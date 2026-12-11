@@ -15,6 +15,8 @@ const KERNEL_SCREENS = {
     // The AI Inbox of proposals: the first tab ("Chờ duyệt") of Tài chính > Chứng từ (#3225), where finance runs.
     { path: 'inbox', app: 'finance', find: 'inbox' },
     { path: 'inbox/$id', app: 'finance' },
+  // Universal multi-file intake dropzone & 3-tier classifier (Wave 66a, #7989).
+  { path: 'intake', app: 'finance' },
     // In-app notifications of the kernel and finance (#671), with the unread count: the bell of the shell, not an app (#3225).
     { path: 'notifications' },
     // The team's tasks (ADR-0029) are in Cộng tác; the AI agents are in Ludy AI, with the AI use and the connections of other AI tools (#3225).
@@ -88,6 +90,7 @@ const FINANCE_SCREENS = {
     { path: 'bank' },
     // The third and second tabs of Sổ sách: not menu items, and found with Ctrl K by their names.
     { path: 'fixed-assets', app: 'finance', find: 'fixedAssets' },
+    { path: 'budgets', app: 'finance', find: 'budgets' },
     { path: 'ledger', app: 'finance', find: 'ledger' },
     { path: 'vat' },
     // The tax portal's list: the second tab of Thuế, after the VAT return.

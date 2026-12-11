@@ -37,7 +37,7 @@ export const financeManifest = defineModule({
       chart_account: columns(['regime', 'version', 'code', 'name', 'parent_code']),
       // What a person told Ludy about an entity and tax year for the CIT estimate (#6774): numbers, dates and a flag, no names or free text.
       cit_year_input: columns(['org_id', 'id', 'legal_entity_id', 'tax_year', 'founded_on', 'filed_revenue', 'expected_revenue', 'related_company', 'updated_by', 'created_at', 'updated_at']),
-      collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'stock_expiry_warn_days', 'set_by', 'created_at', 'updated_at']),
+      collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'stock_expiry_warn_days', 'pre_due_days', 'enable_pre_due', 'enable_due_day', 'default_channel', 'set_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id', 'generation']),
       einvoice_connection: columns(['org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'last_test_state', 'last_tested_at', 'created_by', 'created_at'], { seller_tax_code: 'national_id_if_individual' }),
@@ -61,6 +61,10 @@ export const financeManifest = defineModule({
       household_threshold: columns(['code', 'effective_from', 'amount', 'source', 'status']),
       household_trade_rate: columns(['trade', 'effective_from', 'vat_percent', 'pit_percent', 'source', 'status']),
       input_vat_check: columns(['org_id', 'id', 'document_id', 'outcome', 'voucher_id', 'note', 'marked_by', 'created_at', 'legal_entity_id']),
+      // Universal multi-file intake batches, Tier 1.5 learned classification rules, and per-file intake items (Wave 66a, #7989).
+      intake_batch: columns(['org_id', 'id', 'legal_entity_id', 'status', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
+      intake_classification_rule: columns(['org_id', 'id', 'legal_entity_id', 'match_kind', 'match_text', 'target_kind', 'direction', 'confirmed_by', 'confirmed_at', 'source_item_id', 'created_at', 'updated_at']),
+      intake_item: columns(['org_id', 'id', 'legal_entity_id', 'batch_id', 'file_id', 'content_type', 'status', 'target_kind', 'direction', 'confidence_tier', 'classifier_tier', 'warnings', 'matched_rule_id', 'routed_command', 'routed_entity_id', 'created_by', 'reclassified_by', 'reclassified_at', 'approved_by', 'approved_at', 'created_at', 'updated_at'], { filename: 'pii', reason: 'pii', extracted_preview: 'pii' }),
       journal_entry: columns(['org_id', 'id', 'entry_date', 'source_type', 'source_id', 'created_by', 'created_at', 'created_xact_id', 'created_xact_start', 'reverses_entry_id', 'search', 'source_revision', 'payload_sha256', 'legal_entity_id'], { description: 'pii' }),
       journal_line: columns(['org_id', 'entry_id', 'line_no', 'account_code', 'debit', 'credit', 'party_id', 'legal_entity_id'], { memo: 'pii' }),
       journal_voucher: columns(['org_id', 'id', 'number', 'voucher_date', 'proposal_id', 'created_by', 'created_at', 'closing_year', 'stock_closing_month', 'stock_count_id', 'payroll_run_id', 'settlement_id', 'payout_settlement_id', 'payout_bank_line_id', 'settlement_month', 'fee_document_id', 'surplus_count_id', 'legal_entity_id', 'number_period', 'number_allocation_id'], { description: 'pii' }),
@@ -91,6 +95,7 @@ export const financeManifest = defineModule({
       // The open invoices behind an opening balance line of a customer or supplier (#6898): invoice numbers, dates and amounts, no names (the party is on the journal line they hang on).
       opening_invoice: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'line_no', 'invoice_number', 'issue_date', 'due_date', 'amount', 'created_by', 'created_at']),
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
+      payment_reminder_log: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'channel', 'stage', 'notice_level', 'invoice_count', 'total', 'currency', 'memo', 'mail_message_id', 'external_message_id', 'status', 'sent_by', 'created_at']),
       // Single-row worker cursor tracking the last clean period balance verification pass (#1415); definer-only.
       period_balance_cursor: columns(['id', 'last_clean_at', 'last_full_pass_at', 'last_checked_entry_created_at', 'last_checked_entry_id', 'last_mode', 'last_checked_entries', 'updated_at']),
       period_balance_delta: columns(['org_id', 'id', 'entry_id', 'account_code', 'period_month', 'debit', 'credit', 'line_count', 'legal_entity_id']),
@@ -152,11 +157,15 @@ export const financeManifest = defineModule({
     { type: 'finance.einvoice_series', table: 'einvoice_series', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.export_template', table: 'export_template', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.fixed_asset', table: 'fixed_asset', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.intake_batch', table: 'intake_batch', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.intake_classification_rule', table: 'intake_classification_rule', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.intake_item', table: 'intake_item', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.journal_entry', table: 'journal_entry', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.journal_voucher', table: 'journal_voucher', legalEntityScoped: true, numbering: { docType: 'finance.journal_voucher' }, audit: 'append_only' },
     { type: 'finance.marketplace_connection', table: 'marketplace_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_connection', table: 'misa_amis_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_push', table: 'misa_amis_push', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.payment_reminder_log', table: 'payment_reminder_log', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.purchase_document', table: 'purchase_document', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.stock_item', table: 'stock_item', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.stock_lot', table: 'stock_lot', legalEntityScoped: true, audit: 'command' },

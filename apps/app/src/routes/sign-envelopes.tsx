@@ -33,6 +33,10 @@ import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import { MoveToFolderDialog } from '../components/sign/move-to-folder-dialog.tsx';
 import { SignFoldersBar } from '../components/sign/sign-folders-bar.tsx';
+import {
+  SignBatchObligationTasksDialog,
+  SignObligationRowTaskButton,
+} from '../components/sign/sign-obligation-task-button.tsx';
 import { SignReceivablesPanel } from '../components/sign/sign-receivables-panel.tsx';
 import { FolderIcon, MoreHorizontalIcon, StarIcon } from '../components/sign/sign-icons.tsx';
 import { VoidEnvelopeDialog } from '../components/sign/void-envelope-dialog.tsx';
@@ -71,6 +75,8 @@ import { CoworkerAttribution, ProposalSurface } from '../components/proposal-sur
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
+import { browserTimeZone } from '../lib/my-work.ts';
+import { buildRenewalObligationTaskInput } from '../lib/sign-obligation-tasks.ts';
 import {
   SIGN_UPLOAD_ACCEPT,
   SignSessionMismatchError,
@@ -224,6 +230,7 @@ export interface SignRenewalRadarSectionProps {
   vyBrief: SignRenewalBriefResult | null;
   vyBriefPending: boolean;
   canAskVy?: boolean | undefined;
+  canWriteSign?: boolean | undefined;
   onRequestVyBrief: () => void;
   selectedPeekId: string | null;
   onPeekRowClick: (id: string, event: MouseEvent<HTMLTableRowElement>) => void;
@@ -249,6 +256,7 @@ export function SignRenewalRadarSection({
   vyBrief,
   vyBriefPending,
   canAskVy = true,
+  canWriteSign = false,
   onRequestVyBrief,
   selectedPeekId,
   onPeekRowClick,
@@ -264,6 +272,7 @@ export function SignRenewalRadarSection({
   const locale = useLocale();
   const f = useFormat();
   const activeLang: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
+  const timeZone = browserTimeZone();
 
   const filteredRenewals =
     radarFilter === 'deposits'
@@ -317,18 +326,25 @@ export function SignRenewalRadarSection({
             ))}
           </ul>
         </div>
-        {canAskVy ? (
-          <AiActionButton
-            aiModule="sign"
-            data-testid="sign-renewal-brief-vy-btn"
-            size="sm"
-            variant="outline"
-            className="shrink-0 max-md:min-h-11"
-            loading={vyBriefPending}
-            onClick={onRequestVyBrief}
-          >
-            {vyBriefPending ? t('radar.briefVyLoading') : t('radar.briefVyButton')}
-          </AiActionButton>
+        {canAskVy || (canWriteSign && slug) ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {canWriteSign && slug ? (
+              <SignBatchObligationTasksDialog slug={slug} entries={renewalItems} />
+            ) : null}
+            {canAskVy ? (
+              <AiActionButton
+                aiModule="sign"
+                data-testid="sign-renewal-brief-vy-btn"
+                size="sm"
+                variant="outline"
+                className="shrink-0 max-md:min-h-11"
+                loading={vyBriefPending}
+                onClick={onRequestVyBrief}
+              >
+                {vyBriefPending ? t('radar.briefVyLoading') : t('radar.briefVyButton')}
+              </AiActionButton>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
@@ -463,6 +479,17 @@ export function SignRenewalRadarSection({
                   </TableCell>
                   <TableCell data-label={t('radar.colAction')} className="text-right">
                     <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:justify-start">
+                      {canWriteSign && slug && !obligation.supersededAt && !obligation.supersededByEnvelopeId ? (
+                        <SignObligationRowTaskButton
+                          slug={slug}
+                          taskInput={buildRenewalObligationTaskInput(entry, {
+                            slug,
+                            timeZone,
+                            locale: activeLang,
+                          })}
+                          testId={`sign-renewal-task-btn-${item.id}`}
+                        />
+                      ) : null}
                       {canCreateFollowupFor(item) ? (
                         <Button
                           type="button"
@@ -3492,6 +3519,7 @@ export function SignEnvelopesPage() {
             vyBrief={vyBrief}
             vyBriefPending={renewalBriefMutation.isPending}
             canAskVy={canAskVy}
+            canWriteSign={canWriteSign}
             onRequestVyBrief={() =>
               renewalBriefMutation.mutate({
                 capturedSlug: slug,

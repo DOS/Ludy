@@ -37,6 +37,18 @@ import {
 } from './schemas.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import {
+  zIntakeApproveBatchInput,
+  zIntakeApproveBatchOutput,
+  zIntakeBatch,
+  zIntakeBatchCreateInput,
+  zIntakeBatchDetail,
+  zIntakeItemAddInput,
+  zIntakeItemAddOutput,
+  zIntakeReclassifyInput,
+  zIntakeReclassifyOutput,
+  zIntakeRule,
+} from './finance-intake.ts';
+import {
   zMarketplaceAuthorizeReturn,
   zMarketplaceAuthorizeStarted,
   zMarketplaceAutoConfirmResult,
@@ -298,6 +310,7 @@ import {
   zPaymentReminderSent,
   zPaymentReminderWording,
   zPaymentReminderWordingAsk,
+  zReminderStage,
 } from './payment-reminder.ts';
 import { zVatLateExplainAsk, zVatLateExplanation } from './vat-late.ts';
 import { zVatWorkingExplainAsk, zVatWorkingExplanation } from './vat-working.ts';
@@ -659,8 +672,8 @@ export const financeContractParts = {
     cancel: oc.input(zSupplierPaymentCancel).output(zSupplierPayment),
   },
   paymentReminders: {
-    list: oc.input(z.object({ legalEntityId: zId.optional() }).optional()).output(zPaymentReminderList),
-    draft: oc.input(z.object({ partyId: zId, legalEntityId: zId.optional() })).output(zPaymentReminderDraft),
+    list: oc.input(z.object({ legalEntityId: zId.optional(), stage: zReminderStage.optional() }).optional()).output(zPaymentReminderList),
+    draft: oc.input(z.object({ partyId: zId, legalEntityId: zId.optional(), stage: zReminderStage.optional() })).output(zPaymentReminderDraft),
     send: oc.input(zPaymentReminderSend).output(zPaymentReminderSent),
     // The finance coworker's wording of the lead-in and the closing (#2488, slice 2), read-only and stored nowhere: the model is told the notice level, the
     // language and the sender's name, never a fact of the books, and its text is refused when it holds a figure or a link. Any refusal leaves words null and the
@@ -1228,6 +1241,17 @@ export const financeContractParts = {
     get: oc.input(zStaffAdvancesInput).output(zStaffAdvances),
     settleCandidates: oc.input(zAdvanceSettleCandidatesInput).output(zAdvanceSettleCandidates),
     proposeSettle: oc.input(zAdvanceSettleProposeInput).output(zAdvanceSettleProposal),
+  },
+  // Universal multi-file intake dropzone, 3-tier classifier & batch approval (Wave 66a, #7989).
+  financeIntake: {
+    batchCreate: oc.input(zIntakeBatchCreateInput).output(zIntakeBatch),
+    batchList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeBatch)),
+    batchGet: oc.input(z.object({ batchId: zId })).output(zIntakeBatchDetail),
+    itemAdd: oc.input(zIntakeItemAddInput).output(zIntakeItemAddOutput),
+    reclassify: oc.input(zIntakeReclassifyInput).output(zIntakeReclassifyOutput),
+    approveBatch: oc.input(zIntakeApproveBatchInput).output(zIntakeApproveBatchOutput),
+    ruleList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeRule)),
+    ruleDelete: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),

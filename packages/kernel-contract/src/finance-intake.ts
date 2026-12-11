@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Contract schemas for Universal Multi-File Intake Dropzone, 3-Tier Classifier & Slide-Over XML Preview Drawer
+// (Wave 66a, issue #7989, Refs #7895).
+import { z } from 'zod';
+import { zDocumentDirection, zId } from './schemas.ts';
+
+export const zIntakeBatchStatus = z.enum(['open', 'completed', 'archived']);
+export type IntakeBatchStatusContract = z.infer<typeof zIntakeBatchStatus>;
+
+export const zIntakeRuleMatchKind = z.enum(['tax_code', 'filename_keyword', 'header_keyword']);
+export type IntakeRuleMatchKindContract = z.infer<typeof zIntakeRuleMatchKind>;
+
+export const zIntakeRuleTargetKind = z.enum([
+  'purchase_invoice',
+  'sale_invoice',
+  'bank_statement',
+  'cash_voucher',
+  'portal_list',
+  'supporting_doc',
+]);
+export type IntakeRuleTargetKindContract = z.infer<typeof zIntakeRuleTargetKind>;
+
+export const zIntakeItemTargetKind = z.enum([
+  'purchase_invoice',
+  'sale_invoice',
+  'bank_statement',
+  'cash_voucher',
+  'portal_list',
+  'supporting_doc',
+  'unknown',
+]);
+export type IntakeItemTargetKindContract = z.infer<typeof zIntakeItemTargetKind>;
+
+export const zIntakeItemStatus = z.enum(['pending', 'classified', 'approved', 'routed', 'rejected', 'failed']);
+export type IntakeItemStatusContract = z.infer<typeof zIntakeItemStatus>;
+
+export const zIntakeConfidenceTier = z.enum(['high', 'medium', 'low']);
+export type IntakeConfidenceTierContract = z.infer<typeof zIntakeConfidenceTier>;
+
+export const zIntakeClassifierTier = z.enum(['tier1_deterministic', 'tier1_5_memory', 'tier2_ai', 'manual']);
+export type IntakeClassifierTierContract = z.infer<typeof zIntakeClassifierTier>;
+
+export const zIntakeExtractedPreview = z.object({
+  kind: z.enum(['einvoice_xml', 'portal_list', 'bank_statement', 'invoice_pdf', 'other']).optional(),
+  series: z.string().max(64).optional(),
+  number: z.string().max(64).optional(),
+  issueDate: z.string().max(32).optional(),
+  currency: z.string().max(16).optional(),
+  taxAuthorityCode: z.string().max(128).optional(),
+  sellerName: z.string().max(500).optional(),
+  sellerTaxCode: z.string().max(32).optional(),
+  buyerName: z.string().max(500).optional(),
+  buyerTaxCode: z.string().max(32).optional(),
+  subtotal: z.string().max(40).optional(),
+  vatAmount: z.string().max(40).optional(),
+  total: z.string().max(40).optional(),
+  signatureVerified: z.boolean().optional(),
+  bankTemplate: z.string().max(120).optional(),
+  portalDirection: zDocumentDirection.optional(),
+  lookupHintsCount: z.number().int().min(0).max(50).optional(),
+});
+export type IntakeExtractedPreviewContract = z.infer<typeof zIntakeExtractedPreview>;
+
+export const zIntakeBatch = z.object({
+  id: zId,
+  legalEntityId: zId,
+  status: zIntakeBatchStatus,
+  label: z.string().nullable(),
+  createdBy: zId.optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type IntakeBatchContract = z.infer<typeof zIntakeBatch>;
+
+export const zIntakeItem = z.object({
+  id: zId,
+  batchId: zId,
+  legalEntityId: zId,
+  fileId: zId,
+  filename: z.string(),
+  contentType: z.string(),
+  status: zIntakeItemStatus,
+  targetKind: zIntakeItemTargetKind,
+  direction: zDocumentDirection.nullable(),
+  confidenceTier: zIntakeConfidenceTier,
+  classifierTier: zIntakeClassifierTier,
+  reason: z.string().nullable(),
+  warnings: z.array(z.string()),
+  extractedPreview: zIntakeExtractedPreview.nullable(),
+  matchedRuleId: zId.nullable(),
+  routedCommand: z.string().nullable(),
+  routedEntityId: zId.nullable(),
+  cleanHighConfidence: z.boolean(),
+  reclassifiedBy: zId.nullable(),
+  reclassifiedAt: z.string().nullable(),
+  approvedBy: zId.nullable(),
+  approvedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type IntakeItemContract = z.infer<typeof zIntakeItem>;
+
+export const zIntakeBatchDetail = z.object({
+  batch: zIntakeBatch,
+  items: z.array(zIntakeItem),
+  cleanHighCount: z.number().int().min(0),
+});
+export type IntakeBatchDetailContract = z.infer<typeof zIntakeBatchDetail>;
+
+export const zIntakeRule = z.object({
+  id: zId,
+  legalEntityId: zId,
+  matchKind: zIntakeRuleMatchKind,
+  matchText: z.string(),
+  targetKind: zIntakeRuleTargetKind,
+  direction: zDocumentDirection.nullable(),
+  confirmedBy: zId,
+  confirmedAt: z.string(),
+  sourceItemId: zId.nullable(),
+});
+export type IntakeRuleContract = z.infer<typeof zIntakeRule>;
+
+export const zIntakeBatchCreateInput = z.object({
+  label: z.string().trim().max(200).optional(),
+  legalEntityId: zId.optional(),
+});
+
+export const zIntakeItemAddInput = z.object({
+  batchId: zId,
+  fileId: zId,
+  extractedHeaders: z.array(z.string().max(120)).max(30).optional(),
+  extractedSnippet: z.string().max(4000).optional(),
+  extractedTaxCodes: z.array(z.string().max(32)).max(20).optional(),
+  extractedPreview: zIntakeExtractedPreview.optional(),
+  language: z.enum(['vi', 'en']).optional(),
+});
+
+export const zIntakeItemAddOutput = z.object({
+  item: zIntakeItem,
+  aiStatus: z.enum(['not_needed', 'ok', 'off', 'budget_exceeded', 'failed']),
+});
+
+export const zIntakeReclassifyInput = z.object({
+  itemId: zId,
+  targetKind: zIntakeRuleTargetKind,
+  direction: zDocumentDirection.nullable().optional(),
+  reason: z.string().trim().max(300).optional(),
+  teachRule: z
+    .object({
+      matchKind: zIntakeRuleMatchKind,
+      matchText: z.string().trim().min(1).max(200),
+    })
+    .optional(),
+});
+
+export const zIntakeReclassifyOutput = z.object({
+  item: zIntakeItem,
+  learnedRuleId: zId.nullable(),
+});
+
+export const zIntakeApproveBatchInput = z.object({
+  batchId: zId,
+  itemIds: z.array(zId).min(1).max(100).optional(),
+});
+
+export const zIntakeApproveBatchOutput = z.object({
+  batchId: zId,
+  approvedIds: z.array(zId),
+  routedCommands: z.record(z.string(), z.string()),
+  batchCompleted: z.boolean(),
+});

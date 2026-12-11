@@ -1843,6 +1843,8 @@ export const signApi = {
     client.sign.installment.portfolio_list({
       ...(input.bucket !== undefined ? { bucket: input.bucket } : {}),
       ...(input.search !== undefined ? { search: input.search } : {}),
+      ...(input.quarter !== undefined ? { quarter: input.quarter } : {}),
+      ...(input.year !== undefined ? { year: input.year } : {}),
       ...(input.limit !== undefined ? { limit: input.limit } : {}),
     }),
   replaceInstallments: (input: {

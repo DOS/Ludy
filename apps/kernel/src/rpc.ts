@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -102,6 +102,7 @@ import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type C
 import { conversationTaskTitleAi, suggestConversationTaskTitleWithDy } from './conversation-task-ai.ts';
 import { suggestCompanies, type CompanyAi } from './contact-company-ai.ts';
 import { wordReminder, type ReminderAi } from './payment-reminder-ai.ts';
+import { deliverZaloPaymentReminder, formatZaloReminderText } from './payment-reminder-zalo.ts';
 import { followupWordingOf, type FollowupAi } from './followup-ai.ts';
 import { meetingReminderWordsOf, type MeetingReminderAi } from './meeting-reminder-ai.ts';
 import {
@@ -360,7 +361,8 @@ import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summa
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
-import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
+import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
+import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -948,6 +950,10 @@ export function createRpcHandler(
   const financeAdvanceSettleAi = advanceSettleAi(
     conversationReader?.advanceSettleProposal ? { advanceSettleProposal: conversationReader.advanceSettleProposal.bind(conversationReader) } : null,
     draftBucket(6, 30),
+  );
+  const financeIntakeAi = intakeClassifyAi(
+    conversationReader?.classifyIntakeDocument ? { classifyIntakeDocument: conversationReader.classifyIntakeDocument.bind(conversationReader) } : null,
+    draftBucket(20, 60),
   );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
@@ -6281,6 +6287,66 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeIntake: {
+      batchCreate: os.financeIntake.batchCreate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.batch_create', input, { actor, orgId })),
+      ),
+      batchList: os.financeIntake.batchList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.intake.batch_list', input, { actor, orgId })),
+      ),
+      batchGet: os.financeIntake.batchGet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.intake.batch_get', input, { actor, orgId })),
+      ),
+      itemAdd: os.financeIntake.itemAdd.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { language, ...cmdInput } = input;
+          const added = await runtime.execute<{
+            item: IntakeItemContract;
+            needsAiTier2: boolean;
+            ownTaxCodes: string[];
+          }>('finance.intake.item_add', cmdInput, { actor, orgId });
+          if (!added.needsAiTier2) {
+            return { item: added.item, aiStatus: 'not_needed' as const };
+          }
+          // Tier 2 Ly AI fallback runs strictly outside any DB transaction.
+          const aiRes = await runIntakeTier2Ai(financeIntakeAi, orgId, actor.userId, {
+            filename: added.item.filename,
+            contentType: added.item.contentType,
+            ...(input.extractedHeaders ? { extractedHeaders: input.extractedHeaders } : {}),
+            ...(input.extractedSnippet ? { extractedSnippet: input.extractedSnippet } : {}),
+            ownTaxCodes: added.ownTaxCodes,
+            language: language ?? 'vi',
+          });
+          if (aiRes.aiStatus === 'ok' && aiRes.targetKind && aiRes.reason) {
+            const updated = await runtime.execute<IntakeItemContract>(
+              'finance.intake.item_apply_ai',
+              {
+                itemId: added.item.id,
+                targetKind: aiRes.targetKind,
+                direction: aiRes.direction,
+                confidenceTier: aiRes.confidenceTier,
+                reason: aiRes.reason,
+              },
+              { actor, orgId },
+            );
+            return { item: updated, aiStatus: 'ok' as const };
+          }
+          return { item: added.item, aiStatus: aiRes.aiStatus };
+        }),
+      ),
+      reclassify: os.financeIntake.reclassify.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.reclassify', input, { actor, orgId })),
+      ),
+      approveBatch: os.financeIntake.approveBatch.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.approve_batch', input, { actor, orgId })),
+      ),
+      ruleList: os.financeIntake.ruleList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.intake.rule_list', input, { actor, orgId })),
+      ),
+      ruleDelete: os.financeIntake.ruleDelete.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.rule_delete', input, { actor, orgId })),
+      ),
+    },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
     },
@@ -6325,13 +6391,94 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.payment_reminder.draft', input, { actor, orgId })),
       ),
       send: os.paymentReminders.send.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute('finance.payment_reminder.send', input, { actor, orgId })),
+        inFinance(context, async (orgId, actor) => {
+          const sent = await runtime.execute<PaymentReminderSent>('finance.payment_reminder.send', input, { actor, orgId });
+          if (input.channel === 'zalo_oa' && sent.status === 'queued' && sent.logId) {
+            const systemActor = { type: 'system' as const, component: 'finance.payment_reminder.zalo' };
+            const settleFailed = async (): Promise<PaymentReminderSent> => {
+              await runtime
+                .execute(
+                  'finance.payment_reminder.zalo_settle',
+                  { logId: sent.logId, status: 'failed', externalMessageId: null },
+                  { actor: systemActor, orgId },
+                )
+                .catch(() => {});
+              return { ...sent, status: 'failed', externalMessageId: null };
+            };
+            if (!channels?.broker || channels.broker.id === 'none') {
+              return settleFailed();
+            }
+            try {
+              const target = await runtime.query<{ connectionId: string; recipientId: string } | null>(
+                'finance.payment_reminder.zalo_target',
+                { partyId: input.partyId },
+                { actor: systemActor, orgId },
+              );
+              if (!target) {
+                return settleFailed();
+              }
+              const draft = await runtime.query<PaymentReminderDraft>(
+                'finance.payment_reminder.draft',
+                {
+                  partyId: input.partyId,
+                  ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+                  ...(input.stage ? { stage: input.stage } : {}),
+                },
+                { actor, orgId },
+              );
+              // Re-verify against the exact approved snapshot so books changes between send and delivery never alter figures.
+              if (
+                draft.invoiceKey !== input.invoiceKey ||
+                draft.total !== input.total ||
+                draft.level !== input.level ||
+                (input.stage !== undefined && draft.stage !== input.stage)
+              ) {
+                return settleFailed();
+              }
+              const text = formatZaloReminderText({
+                greeting: input.greeting,
+                lead: input.lead,
+                closing: input.closing,
+                draft,
+                payToId: input.payToId,
+              });
+              const delivered = await deliverZaloPaymentReminder(
+                { runtime, broker: channels.broker },
+                { orgId, logId: sent.logId, connectionId: target.connectionId, recipientId: target.recipientId, text },
+              );
+              return { ...sent, status: delivered.status, externalMessageId: delivered.externalMessageId };
+            } catch {
+              return settleFailed();
+            }
+          }
+          return sent;
+        }),
       ),
       // The wording is asked of the model outside any transaction, from the facts the draft read in the member's own one (their legal entities only).
       wording: os.paymentReminders.wording.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const draft = await runtime.query<PaymentReminderDraft>('finance.payment_reminder.draft', { partyId: input.partyId, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) }, { actor, orgId });
-          return wordReminder(reminderAi, orgId, actor.userId, { level: draft.level, lang: draft.lang, org: draft.org }, input.hint);
+          const draft = await runtime.query<PaymentReminderDraft>(
+            'finance.payment_reminder.draft',
+            {
+              partyId: input.partyId,
+              ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+              ...(input.stage ? { stage: input.stage } : {}),
+            },
+            { actor, orgId },
+          );
+          return wordReminder(
+            reminderAi,
+            orgId,
+            actor.userId,
+            {
+              level: draft.noticeLevel ?? draft.level,
+              stage: draft.stage ?? 'overdue',
+              channel: input.channel ?? 'email',
+              lang: draft.lang,
+              org: draft.org,
+            },
+            input.hint,
+          );
         }),
       ),
       settings: {

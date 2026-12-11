@@ -34,13 +34,13 @@ describe('wordReminder', () => {
   it('asks the model once with the level, the language, the sender and the hint, and answers its words', async () => {
     const { ai, asked } = setup(async () => ({ kind: 'words', words: WORDS }));
     expect(await wordReminder(ai, ORG, USER, FACTS, 'khách quen')).toEqual({ ai: 'used', words: WORDS });
-    expect(asked).toEqual([{ level: 2, language: 'vi', orgName: 'Công ty TNHH Ánh Dương', hint: 'khách quen' }]);
+    expect(asked).toEqual([{ level: 2, stage: 'overdue', channel: 'email', language: 'vi', orgName: 'Công ty TNHH Ánh Dương', hint: 'khách quen' }]);
   });
 
   it('leaves the hint out of the ask when there is none', async () => {
     const { ai, asked } = setup(async () => ({ kind: 'words', words: WORDS }));
     await wordReminder(ai, ORG, USER, FACTS, undefined);
-    expect(asked[0]).toEqual({ level: 2, language: 'vi', orgName: 'Công ty TNHH Ánh Dương' });
+    expect(asked[0]).toEqual({ level: 2, stage: 'overdue', channel: 'email', language: 'vi', orgName: 'Công ty TNHH Ánh Dương' });
   });
 
   it('says off, with no words and no call, when the deployment has no model', async () => {

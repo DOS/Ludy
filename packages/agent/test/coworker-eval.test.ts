@@ -13,6 +13,7 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   AdvanceSettleCoworker,
+  IntakeClassifyCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -229,6 +230,7 @@ function createStubRuntime() {
 
   const inbox = new InboxReader(STUB_CONFIG, {
     reminder: async () => ({ output: { lead: 'Kinh gui quy khach thanh toan hoa don den han.', closing: 'Tran trong.' }, usage: zeroUsage }),
+    reminderDraft: async () => ({ output: { lead: 'Xin nhac nhe hoa don sap den han thanh toan.', closing: 'Cam on quy khach.' }, usage: zeroUsage }),
     overview: async () => ({ output: { sentence: 'Tien mat tang len 12.000.000 dong so voi 10.000.000 dong ky truoc.' }, usage: zeroUsage }),
     monthClose: async () => ({
       output: {
@@ -1066,6 +1068,15 @@ function createStubRuntime() {
       text: JSON.stringify({
         selectedIds: ['11111111-1111-4111-8111-111111111111'],
         note: 'Hoa don 0000123 khop ngay sau tam ung va nam trong so du 141.',
+      }),
+      usage: zeroUsage,
+    })),
+    intakeClassify: new IntakeClassifyCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        targetKind: 'cash_voucher',
+        direction: null,
+        confidenceTier: 'medium',
+        reason: 'Tệp có dấu hiệu là phiếu chi tiền mặt cần đối chiếu thủ công.',
       }),
       usage: zeroUsage,
     })),

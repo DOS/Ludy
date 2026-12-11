@@ -24,6 +24,11 @@ export function paymentReminderSource(level: 1 | 2 | 3, legalEntityId: string): 
   return `${PAYMENT_REMINDER_SOURCE}${level}.e${legalEntityId.replace(/-/g, '').toLowerCase()}`;
 }
 
+export function paymentReminderStageSource(stage: 'pre_due_3d' | 'due' | 'overdue', level: 1 | 2 | 3 | null, legalEntityId: string): string {
+  if (stage === 'overdue') return paymentReminderSource(level ?? 1, legalEntityId);
+  return `finance.payment_reminder.${stage}.e${legalEntityId.replace(/-/g, '').toLowerCase()}`;
+}
+
 export function paymentReminderSourceLevel(source: string): 1 | 2 | 3 | null {
   const match = /^finance\.payment_reminder\.notice([123])(?:\.e[0-9a-f]{32})?$/.exec(source);
   if (!match) return null;
@@ -35,7 +40,7 @@ export const zPaymentReminderInvoice = z.object({
   number: z.string().max(50),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  daysOverdue: z.number().int().min(1).max(36500),
+  daysOverdue: z.number().int().min(-36500).max(36500),
   amountDue: z.string().max(40),
   currency: z.string().regex(/^[A-Z]{3}$/),
   // Foreign currency metadata when the invoice is not in the book currency (#2491).
@@ -56,7 +61,8 @@ export const zPaymentReminderMail = z.object({
   // The legal entity whose invoices the mail is about: the reminder history is read per entity.
   legalEntityId: zId.optional(),
   lang: z.enum(['vi', 'en']),
-  level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  stage: z.enum(['pre_due_3d', 'due', 'overdue']).default('overdue'),
+  level: z.union([z.literal(1), z.literal(2), z.literal(3)]).nullable(),
   org: z.string().max(200),
   greeting: z.string().max(PAYMENT_REMINDER_TEXT_MAX),
   lead: z.string().max(PAYMENT_REMINDER_TEXT_MAX),
@@ -80,7 +86,10 @@ export type PaymentReminderInvoice = z.infer<typeof zPaymentReminderInvoice>;
 const LABELS = {
   vi: {
     columns: ['Hóa đơn', 'Ngày', 'Hạn thanh toán', 'Quá hạn', 'Còn phải thu'],
+    statusColumn: 'Tình trạng',
     days: (n: number) => `${n} ngày`,
+    daysRemaining: (n: number) => `Còn ${n} ngày`,
+    dueToday: 'Đến hạn hôm nay',
     invoice: (symbol: string, number: string) => `số ${number}, ký hiệu ${symbol}`,
     openingInvoice: (number: string) => `số dư đầu kỳ, hóa đơn số ${number}`,
     total: 'Tổng cộng',
@@ -102,7 +111,10 @@ const LABELS = {
   },
   en: {
     columns: ['Invoice', 'Date', 'Due date', 'Overdue', 'Amount due'],
+    statusColumn: 'Status',
     days: (n: number) => `${n} day${n === 1 ? '' : 's'}`,
+    daysRemaining: (n: number) => `Due in ${n} day${n === 1 ? '' : 's'}`,
+    dueToday: 'Due today',
     invoice: (symbol: string, number: string) => `no. ${number}, series ${symbol}`,
     openingInvoice: (number: string) => `opening balance, invoice no. ${number}`,
     total: 'Total',
@@ -170,6 +182,12 @@ function invoiceAmountDisplay(
 export function renderPaymentReminderMail(raw: unknown, context: { replyTo: string | null; brand?: string }): RenderedReminderMail {
   const mail = zPaymentReminderMail.parse(raw);
   const t = LABELS[mail.lang];
+  const columns = mail.stage === 'overdue' ? t.columns : [t.columns[0], t.columns[1], t.columns[2], t.statusColumn, t.columns[4]];
+  const dayLabel = (daysOverdue: number) => {
+    if (daysOverdue > 0) return t.days(daysOverdue);
+    if (daysOverdue === 0) return t.dueToday;
+    return t.daysRemaining(Math.abs(daysOverdue));
+  };
   const brand = context.brand ?? 'Ludy';
   const org = oneLine(mail.org);
   const more = mail.count - mail.invoices.length;
@@ -181,7 +199,7 @@ export function renderPaymentReminderMail(raw: unknown, context: { replyTo: stri
       invoiceName(i, mail.lang),
       formatDate(i.date),
       formatDate(i.dueDate),
-      t.days(i.daysOverdue),
+      dayLabel(i.daysOverdue),
       disp.note ? `${disp.primary} (${disp.note})` : disp.primary,
     ];
   });
@@ -218,7 +236,7 @@ export function renderPaymentReminderMail(raw: unknown, context: { replyTo: stri
     '',
     mail.lead,
     '',
-    ...rows.map((r, i) => `${i + 1}. ${r[0]}, ${t.columns[1]?.toLowerCase()} ${r[1]}, ${t.columns[2]?.toLowerCase()} ${r[2]}, ${t.columns[3]?.toLowerCase()} ${r[3]}: ${r[4]}`),
+    ...rows.map((r, i) => `${i + 1}. ${r[0]}, ${columns[1]?.toLowerCase()} ${r[1]}, ${columns[2]?.toLowerCase()} ${r[2]}, ${columns[3]?.toLowerCase()} ${r[3]}: ${r[4]}`),
     ...(more > 0 ? ['', t.more(more)] : []),
     '',
     totalLine,
@@ -233,7 +251,7 @@ export function renderPaymentReminderMail(raw: unknown, context: { replyTo: stri
   ].join('\n');
 
   const cell = 'padding:6px 8px;border-bottom:1px solid #d0d7de';
-  const head = t.columns.map((h, i) => `<th style="padding:6px 8px;border-bottom:2px solid #d0d7de;text-align:${i === 4 ? 'right' : 'left'}">${escapeHtml(h)}</th>`).join('');
+  const head = columns.map((h, i) => `<th style="padding:6px 8px;border-bottom:2px solid #d0d7de;text-align:${i === 4 ? 'right' : 'left'}">${escapeHtml(h)}</th>`).join('');
   const body = rows
     .map((r, idx) => {
       const disp = amounts[idx]!;

@@ -1,0 +1,900 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Sub-panels for the Monthly Expense Budgets & Recurring Fixed-Expense Drafts workbench (Wave 65c):
+// - LyBudgetAlertCard (gated by useAiAvailability('finance'), coworker="finance", deterministic fallback when AI is off)
+// - BudgetEditDialog (MANAGERS edit monthly category cap with Decimal string input)
+// - RecurringTemplateSheet (PeekSheet for create/edit recurring fixed-expense template)
+// - RecurringExpensesPanel (DataTable + 1-click generate drafts + StickyActionBar + human-approval link to Inbox)
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  EXPENSE_BUDGET_CATEGORIES,
+  RECURRING_EXPENSE_VOUCHER_TYPES,
+  type BudgetAlertExplanation,
+  type ExpenseBudgetCategory,
+  type ExpenseBudgetCategoryRow,
+  type ExpenseBudgetRegime,
+  type FinanceRecurringExpenseGenerateDraftsResult,
+  type RecurringExpenseTemplateView,
+  type RecurringExpenseVoucherType,
+} from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
+import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
+import { Switch } from '@ludy/ui/components/switch';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { ConfirmDialog } from './confirm-dialog.tsx';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { CodeText, DataTable, Empty, ErrorText, Field, MoneyText, PeekSheet, focusFirstInvalid } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
+import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import {
+  DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY,
+  blankRecurringTemplateDraft,
+  defaultCashAccountForVoucherType,
+  draftFromRecurringTemplate,
+  eligibleTemplatesForDraftGeneration,
+  isValidBudgetAmount,
+  normalizeBudgetAmount,
+  sumDecimalStrings,
+  validateRecurringTemplateDraft,
+  type RecurringTemplateDraft,
+} from '../lib/finance-budgets.ts';
+import { toast } from '../lib/toast.ts';
+
+// ---------------------------------------------------------------------------
+// 1. Ly Budget Alert Card (DESIGN.md 1.1, 5.6, 6.2)
+// ---------------------------------------------------------------------------
+
+export function LyBudgetAlertView({
+  month,
+  flagged,
+  aiStatus,
+  explanation,
+}: {
+  month: string;
+  flagged: readonly ExpenseBudgetCategoryRow[];
+  aiStatus: AiAvailabilityStatus;
+  explanation: BudgetAlertExplanation | undefined;
+}) {
+  const t = useTranslations('financeBudgets');
+  if (flagged.length === 0) return null;
+
+  const aiText =
+    aiStatus !== 'off' && aiStatus !== 'budgetStop' && explanation?.ai === 'used' && explanation.text
+      ? explanation.text
+      : null;
+  const usingAi = aiText !== null;
+  const itemsText = flagged
+    .map((row) => {
+      const category = t(`categories.${row.category}`);
+      if (row.percentUsed === null) return t('lyAlert.fallbackItemNoCap', { category });
+      return t('lyAlert.fallbackItem', { category, percent: row.percentUsed });
+    })
+    .join(', ');
+  const clientFallback = t('lyAlert.fallbackPrefix', {
+    count: String(flagged.length),
+    month,
+    items: itemsText,
+  });
+  const bodyText = aiText ?? explanation?.fallbackText ?? clientFallback;
+
+  return (
+    <ProposalSurface as="section" proposed={false} className="mb-6" data-testid="budget-ly-alert">
+      <CoworkerAttribution
+        coworker="finance"
+        badgeLabel={usingAi ? t('lyAlert.badgeAi') : t('lyAlert.badgeFallback')}
+        badgeVariant={usingAi ? 'proposal' : 'secondary'}
+        badgeTestId="budget-ly-alert-badge"
+      />
+      <p className="mt-2 text-sm text-foreground" data-testid="budget-ly-alert-text">
+        {bodyText}
+      </p>
+      <p className="mt-1.5 text-xs text-muted-foreground" data-testid="budget-ly-alert-note">
+        {usingAi ? t('lyAlert.aiNote') : t('lyAlert.aiOffNote')}
+      </p>
+    </ProposalSurface>
+  );
+}
+
+export function LyBudgetAlertCard({
+  legalEntityId,
+  month,
+  categories,
+  version,
+}: {
+  legalEntityId: string;
+  month: string;
+  categories: readonly ExpenseBudgetCategoryRow[];
+  version: number;
+}) {
+  const lang = useLocale() === 'en' ? 'en' : 'vi';
+  const flagged = useMemo(
+    () => categories.filter((row) => row.status === 'warning' || row.status === 'over'),
+    [categories],
+  );
+  const hasFlagged = flagged.length > 0;
+  const aiAvailability = useAiAvailability('finance', { enabled: hasFlagged });
+  const shouldFetchAi = hasFlagged && (aiAvailability.status === 'ready' || aiAvailability.status === 'unknown');
+  const base = orpc.financeExpenseBudgets.explain.queryOptions({
+    input: { legalEntityId, month, lang },
+  });
+  const explain = useQuery({
+    ...base,
+    queryKey: [...base.queryKey, version],
+    enabled: shouldFetchAi,
+    staleTime: Infinity,
+    retry: false,
+  });
+
+  return (
+    <LyBudgetAlertView
+      month={month}
+      flagged={flagged}
+      aiStatus={aiAvailability.status}
+      explanation={explain.data}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Category Budget Cap Edit Dialog (MANAGERS only)
+// ---------------------------------------------------------------------------
+
+export function BudgetEditDialog({
+  open,
+  onOpenChange,
+  legalEntityId,
+  month,
+  row,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  legalEntityId: string;
+  month: string;
+  row: ExpenseBudgetCategoryRow | null;
+}) {
+  const t = useTranslations('financeBudgets');
+  const common = useTranslations('common');
+  const f = useFormat();
+  const fieldId = useId();
+  const [amount, setAmount] = useState('');
+  const [tried, setTried] = useState(false);
+
+  useEffect(() => {
+    if (open && row) {
+      setAmount(row.budget);
+      setTried(false);
+    }
+  }, [open, row]);
+
+  const save = useMutation({
+    mutationFn: async (budgetAmount: string) => {
+      if (!row) return;
+      await orpc.financeExpenseBudgets.set.call({
+        legalEntityId,
+        month,
+        category: row.category,
+        budgetAmount,
+      });
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: orpc.financeExpenseBudgets.key() });
+      if (row) toast(t('editDialog.saved', { category: t(`categories.${row.category}`) }), 'success');
+      onOpenChange(false);
+    },
+  });
+
+  const resetOne = useMutation({
+    mutationFn: async () => {
+      if (!row) return;
+      await orpc.financeExpenseBudgets.resetDefaults.call({
+        legalEntityId,
+        month,
+        category: row.category,
+      });
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: orpc.financeExpenseBudgets.key() });
+      toast(t('actions.resetDone', { month }), 'success');
+      onOpenChange(false);
+    },
+  });
+
+  if (!row) return null;
+  const categoryName = t(`categories.${row.category}`);
+  const invalid = tried && !isValidBudgetAmount(amount);
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setTried(true);
+    if (!isValidBudgetAmount(amount)) {
+      focusFirstInvalid(event.currentTarget);
+      return;
+    }
+    save.mutate(normalizeBudgetAmount(amount));
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent closeLabel={common('close')} data-testid="budget-edit-dialog">
+        <DialogHeader>
+          <DialogTitle>{t('editDialog.title', { month })}</DialogTitle>
+          <DialogDescription>{t('editDialog.description', { category: categoryName })}</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={onSubmit} noValidate className="space-y-4">
+          <Field
+            id={fieldId}
+            label={t('editDialog.amountLabel')}
+            hint={t('editDialog.defaultHint', { amount: f.money(row.defaultBudget) })}
+            error={invalid ? t('editDialog.amountInvalid') : null}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                inputMode="decimal"
+                className="font-mono tabular-nums"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                data-testid="budget-edit-amount"
+              />
+            )}
+          </Field>
+          {save.error ? <ErrorText>{errorMessage(save.error)}</ErrorText> : null}
+          {resetOne.error ? <ErrorText>{errorMessage(resetOne.error)}</ErrorText> : null}
+          <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
+            {row.source === 'manual' ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                disabled={resetOne.isPending || save.isPending}
+                onClick={() => resetOne.mutate()}
+                data-testid="budget-edit-reset-one"
+              >
+                {t('editDialog.resetCategory')}
+              </Button>
+            ) : <span />}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="max-md:min-h-11"
+                onClick={() => onOpenChange(false)}
+              >
+                {common('cancel')}
+              </Button>
+              <Button
+                type="submit"
+                className="max-md:min-h-11"
+                disabled={save.isPending || resetOne.isPending}
+                data-testid="budget-edit-save"
+              >
+                {t('editDialog.save')}
+              </Button>
+            </div>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. Recurring Fixed-Expense Template Sheet (PeekSheet, MANAGERS only)
+// ---------------------------------------------------------------------------
+
+export function RecurringTemplateSheet({
+  open,
+  onOpenChange,
+  legalEntityId,
+  regime,
+  template,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  legalEntityId: string;
+  regime: ExpenseBudgetRegime;
+  template: RecurringExpenseTemplateView | null;
+}) {
+  const t = useTranslations('financeBudgets');
+  const common = useTranslations('common');
+  const baseId = useId();
+  const [draft, setDraft] = useState<RecurringTemplateDraft>(() =>
+    template ? draftFromRecurringTemplate(template) : blankRecurringTemplateDraft(regime),
+  );
+  const [tried, setTried] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setDraft(template ? draftFromRecurringTemplate(template) : blankRecurringTemplateDraft(regime));
+      setTried(false);
+    }
+  }, [open, template, regime]);
+
+  const partiesQuery = useQuery({
+    ...orpc.parties.list.queryOptions({ input: { all: true } }),
+    enabled: open,
+  });
+
+  const errors = tried ? validateRecurringTemplateDraft(draft) : {};
+
+  const save = useMutation({
+    mutationFn: () =>
+      orpc.financeExpenseBudgets.templateSet.call({
+        ...(template ? { id: template.id } : {}),
+        legalEntityId,
+        label: draft.label.trim(),
+        category: draft.category,
+        voucherType: draft.voucherType,
+        amount: normalizeBudgetAmount(draft.amount),
+        partyId: draft.partyId.trim() === '' ? null : draft.partyId.trim(),
+        expenseAccount: draft.expenseAccount.trim(),
+        cashAccount: draft.cashAccount.trim(),
+        dayOfMonth: Number.parseInt(draft.dayOfMonth.trim(), 10),
+        active: draft.active,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: orpc.financeExpenseBudgets.key() });
+      toast(t('recurring.sheet.saved'), 'success');
+      onOpenChange(false);
+    },
+  });
+
+  const patch = (next: Partial<RecurringTemplateDraft>) => setDraft((prev) => ({ ...prev, ...next }));
+
+  const onCategoryChange = (category: ExpenseBudgetCategory) => {
+    const suggestedExpense = DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY[regime][category];
+    patch({
+      category,
+      ...(!template ? { expenseAccount: suggestedExpense } : {}),
+    });
+  };
+
+  const onVoucherTypeChange = (voucherType: RecurringExpenseVoucherType) => {
+    const nextCash = defaultCashAccountForVoucherType(voucherType);
+    patch({ voucherType, cashAccount: nextCash });
+  };
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setTried(true);
+    const bad = validateRecurringTemplateDraft(draft);
+    if (Object.keys(bad).length > 0) {
+      focusFirstInvalid(event.currentTarget);
+      return;
+    }
+    save.mutate();
+  };
+
+  const formId = `${baseId}-form`;
+
+  return (
+    <PeekSheet
+      open={open}
+      onClose={() => onOpenChange(false)}
+      peekId={template ? `recurring-${template.id}` : 'recurring-new'}
+      title={template ? t('recurring.sheet.editTitle') : t('recurring.sheet.createTitle')}
+      description={t('recurring.sheet.description')}
+      data-testid="recurring-template-sheet"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" className="max-md:min-h-11" onClick={() => onOpenChange(false)}>
+            {common('cancel')}
+          </Button>
+          <Button type="submit" form={formId} className="max-md:min-h-11" disabled={save.isPending} data-testid="recurring-template-save">
+            {t('recurring.sheet.save')}
+          </Button>
+        </div>
+      }
+    >
+      <form id={formId} onSubmit={onSubmit} noValidate className="space-y-4">
+        <Field
+          id={`${baseId}-label`}
+          label={t('recurring.sheet.label')}
+          error={errors.label ? t('recurring.sheet.labelInvalid') : null}
+        >
+          {(control) => (
+            <Input
+              {...control}
+              value={draft.label}
+              placeholder={t('recurring.sheet.labelPlaceholder')}
+              onChange={(e) => patch({ label: e.target.value })}
+              data-testid="recurring-input-label"
+            />
+          )}
+        </Field>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field id={`${baseId}-category`} label={t('recurring.sheet.category')}>
+            {(control) => (
+              <NativeSelect
+                {...control}
+                value={draft.category}
+                onChange={(e) => onCategoryChange(e.target.value as ExpenseBudgetCategory)}
+                data-testid="recurring-input-category"
+              >
+                {EXPENSE_BUDGET_CATEGORIES.map((cat) => (
+                  <NativeSelectOption key={cat} value={cat}>
+                    {t(`categories.${cat}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+
+          <Field id={`${baseId}-voucher-type`} label={t('recurring.sheet.voucherType')}>
+            {(control) => (
+              <NativeSelect
+                {...control}
+                value={draft.voucherType}
+                onChange={(e) => onVoucherTypeChange(e.target.value as RecurringExpenseVoucherType)}
+                data-testid="recurring-input-voucher-type"
+              >
+                {RECURRING_EXPENSE_VOUCHER_TYPES.map((vt) => (
+                  <NativeSelectOption key={vt} value={vt}>
+                    {t(`recurring.voucherTypes.${vt}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            id={`${baseId}-amount`}
+            label={t('recurring.sheet.amount')}
+            error={errors.amount ? t('recurring.sheet.amountInvalid') : null}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                inputMode="decimal"
+                className="font-mono tabular-nums"
+                value={draft.amount}
+                onChange={(e) => patch({ amount: e.target.value })}
+                data-testid="recurring-input-amount"
+              />
+            )}
+          </Field>
+
+          <Field
+            id={`${baseId}-day`}
+            label={t('recurring.sheet.dayOfMonth')}
+            error={errors.dayOfMonth ? t('recurring.sheet.dayInvalid') : null}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                type="number"
+                min={1}
+                max={31}
+                className="font-mono tabular-nums"
+                value={draft.dayOfMonth}
+                onChange={(e) => patch({ dayOfMonth: e.target.value })}
+                data-testid="recurring-input-day"
+              />
+            )}
+          </Field>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            id={`${baseId}-expense-acc`}
+            label={t('recurring.sheet.expenseAccount')}
+            error={errors.expenseAccount ? t('recurring.sheet.expenseAccountInvalid') : null}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                className="font-mono"
+                value={draft.expenseAccount}
+                onChange={(e) => patch({ expenseAccount: e.target.value })}
+                data-testid="recurring-input-expense-account"
+              />
+            )}
+          </Field>
+
+          <Field
+            id={`${baseId}-cash-acc`}
+            label={t('recurring.sheet.cashAccount')}
+            error={errors.cashAccount ? t('recurring.sheet.cashAccountInvalid') : null}
+          >
+            {(control) => (
+              <Input
+                {...control}
+                className="font-mono"
+                value={draft.cashAccount}
+                onChange={(e) => patch({ cashAccount: e.target.value })}
+                data-testid="recurring-input-cash-account"
+              />
+            )}
+          </Field>
+        </div>
+
+        <Field
+          id={`${baseId}-party`}
+          label={t('recurring.sheet.party')}
+          error={errors.partyId ? t('recurring.sheet.partyRequired') : null}
+        >
+          {(control) => (
+            <NativeSelect
+              {...control}
+              value={draft.partyId}
+              onChange={(e) => patch({ partyId: e.target.value })}
+              data-testid="recurring-input-party"
+            >
+              <NativeSelectOption value="">{t('recurring.sheet.partyNone')}</NativeSelectOption>
+              {(partiesQuery.data ?? []).map((party) => (
+                <NativeSelectOption key={party.id} value={party.id}>
+                  {party.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          )}
+        </Field>
+
+        {template ? (
+          <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
+            <label htmlFor={`${baseId}-active`} className="text-sm font-medium text-foreground">
+              {t('recurring.sheet.active')}
+            </label>
+            <Switch
+              id={`${baseId}-active`}
+              checked={draft.active}
+              onCheckedChange={(checked) => patch({ active: checked })}
+              data-testid="recurring-input-active"
+            />
+          </div>
+        ) : null}
+
+        {save.error ? <ErrorText>{errorMessage(save.error)}</ErrorText> : null}
+      </form>
+    </PeekSheet>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 4. Recurring Fixed-Expense Templates & 1-Click Monthly Draft Generator Tab
+// ---------------------------------------------------------------------------
+
+function generationStatusBadgeVariant(status: RecurringExpenseTemplateView['generationStatus']) {
+  if (status === 'approved') return 'success' as const;
+  if (status === 'pending_approval') return 'proposal' as const;
+  if (status === 'rejected') return 'destructive' as const;
+  return 'outline' as const;
+}
+
+export function RecurringGenerateResultBanner({
+  slug,
+  result,
+}: {
+  slug: string;
+  result: FinanceRecurringExpenseGenerateDraftsResult;
+}) {
+  const t = useTranslations('financeBudgets');
+  const hasFailures = result.failed.length > 0;
+  return (
+    <Alert variant={hasFailures ? 'destructive' : 'default'} className="mb-4" data-testid="recurring-generate-result">
+      <AlertDescription className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-1">
+            {result.created.length > 0 ? (
+              <p className="font-medium text-foreground">
+                {t('recurring.result.created', {
+                  created: String(result.created.length),
+                  month: result.month,
+                })}
+              </p>
+            ) : null}
+            {result.skipped.length > 0 ? (
+              <p className="text-sm text-muted-foreground">
+                {t('recurring.result.skipped', { skipped: String(result.skipped.length) })}
+              </p>
+            ) : null}
+            {result.failed.length > 0 ? (
+              <p className="text-sm text-destructive">
+                {t('recurring.result.failed', { failed: String(result.failed.length) })}
+              </p>
+            ) : null}
+            <p className="text-xs text-muted-foreground">{t('recurring.result.approvalNote')}</p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11"
+            render={<Link to="/o/$slug/inbox" params={{ slug }} />}
+            data-testid="recurring-open-inbox"
+          >
+            {t('actions.openInbox')}
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+export function RecurringExpensesPanel({
+  slug,
+  month,
+  templates,
+  canManage,
+  canGenerate,
+  isGenerating,
+  lastResult,
+  generateError,
+  onAddTemplate,
+  onEditTemplate,
+  onToggleActive,
+  onRemoveTemplate,
+  onGenerateDrafts,
+}: {
+  slug: string;
+  month: string;
+  templates: readonly RecurringExpenseTemplateView[];
+  canManage: boolean;
+  canGenerate: boolean;
+  isGenerating: boolean;
+  lastResult: FinanceRecurringExpenseGenerateDraftsResult | null;
+  generateError: unknown;
+  onAddTemplate: () => void;
+  onEditTemplate: (template: RecurringExpenseTemplateView) => void;
+  onToggleActive: (template: RecurringExpenseTemplateView) => void;
+  onRemoveTemplate: (template: RecurringExpenseTemplateView) => void;
+  onGenerateDrafts: (templateIds?: readonly string[]) => void;
+}) {
+  const t = useTranslations('financeBudgets');
+  const f = useFormat();
+  const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
+
+  const eligible = useMemo(() => eligibleTemplatesForDraftGeneration(templates), [templates]);
+  const eligibleSet = useMemo(() => new Set(eligible.map((item) => item.id)), [eligible]);
+
+  const activeSelection = useMemo(
+    () => selectedIds.filter((id) => eligibleSet.has(id)),
+    [selectedIds, eligibleSet],
+  );
+  const selectedSet = useMemo(() => new Set(activeSelection), [activeSelection]);
+  const allEligibleSelected = eligible.length > 0 && activeSelection.length === eligible.length;
+
+  const selectedTotal = useMemo(() => {
+    const amounts = eligible.filter((item) => selectedSet.has(item.id)).map((item) => item.amount);
+    return sumDecimalStrings(amounts);
+  }, [eligible, selectedSet]);
+
+  const toggleOne = (id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev.filter((item) => eligibleSet.has(item)));
+      if (checked) next.add(id);
+      else next.delete(id);
+      return [...next];
+    });
+  };
+
+  const toggleAllEligible = (checked: boolean) => {
+    setSelectedIds(checked ? eligible.map((item) => item.id) : []);
+  };
+
+  if (templates.length === 0) {
+    return (
+      <div className="space-y-4" data-testid="recurring-empty-panel">
+        {lastResult ? <RecurringGenerateResultBanner slug={slug} result={lastResult} /> : null}
+        <Empty
+          title={t('recurring.emptyTitle')}
+          hint={t('recurring.emptyHint')}
+          action={
+            canManage ? (
+              <Button type="button" className="max-md:min-h-11" onClick={onAddTemplate} data-testid="recurring-add-empty">
+                {t('actions.addTemplate')}
+              </Button>
+            ) : undefined
+          }
+        />
+      </div>
+    );
+  }
+
+  const head = [
+    ...(canGenerate ? [t('recurring.table.select')] : []),
+    t('recurring.table.label'),
+    t('recurring.table.category'),
+    t('recurring.table.party'),
+    t('recurring.table.accounts'),
+    t('recurring.table.day'),
+    t('recurring.table.amount'),
+    t('recurring.table.status', { month }),
+    ...(canManage ? [t('recurring.table.actions')] : []),
+  ];
+  const amountColIndex = canGenerate ? 6 : 5;
+
+  return (
+    <div className="space-y-4" data-testid="recurring-panel">
+      {lastResult ? <RecurringGenerateResultBanner slug={slug} result={lastResult} /> : null}
+      {generateError ? <ErrorText>{errorMessage(generateError)}</ErrorText> : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {canGenerate && eligible.length > 0 ? (
+          <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-foreground md:min-h-9">
+            <Checkbox
+              checked={allEligibleSelected}
+              onCheckedChange={(checked) => toggleAllEligible(Boolean(checked))}
+              data-testid="recurring-select-all"
+            />
+            <span>{t('actions.selectAllDue')}</span>
+          </label>
+        ) : <span />}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {canGenerate && eligible.length > 0 ? (
+            <Button
+              type="button"
+              variant="default"
+              className="max-md:min-h-11"
+              disabled={isGenerating}
+              onClick={() => onGenerateDrafts(activeSelection.length > 0 ? activeSelection : undefined)}
+              data-testid="recurring-generate-all"
+            >
+              {t('actions.generateDrafts')}
+            </Button>
+          ) : null}
+          {canManage ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="max-md:min-h-11"
+              onClick={onAddTemplate}
+              data-testid="recurring-add-button"
+            >
+              {t('actions.addTemplate')}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <DataTable head={head} numeric={[amountColIndex]} stickyFirstCol>
+        {templates.map((item) => {
+          const isEligible = eligibleSet.has(item.id);
+          const isChecked = selectedSet.has(item.id);
+          return (
+            <TableRow key={item.id} data-testid={`recurring-row-${item.id}`}>
+              {canGenerate ? (
+                <TableCell className="w-10">
+                  <span className="inline-flex items-center justify-center max-md:min-h-11 max-md:min-w-11">
+                    <Checkbox
+                      checked={isChecked}
+                      disabled={!isEligible}
+                      aria-label={t('recurring.table.selectRowLabel', { label: item.label })}
+                      onCheckedChange={(checked) => toggleOne(item.id, Boolean(checked))}
+                      data-testid={`recurring-select-${item.id}`}
+                    />
+                  </span>
+                </TableCell>
+              ) : null}
+              <TableCell className="font-medium text-foreground">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>{item.label}</span>
+                  {!item.active ? (
+                    <Badge variant="secondary">{t('recurring.table.inactiveBadge')}</Badge>
+                  ) : null}
+                </div>
+                <span className="block text-xs text-muted-foreground">
+                  {t(`recurring.voucherTypes.${item.voucherType}`)}
+                </span>
+              </TableCell>
+              <TableCell>
+                <Badge variant="outline">{t(`categories.${item.category}`)}</Badge>
+              </TableCell>
+              <TableCell className="text-muted-foreground">
+                {item.partyName ?? t('recurring.table.noParty')}
+              </TableCell>
+              <TableCell>
+                <CodeText>
+                  {item.expenseAccount} / {item.cashAccount}
+                </CodeText>
+              </TableCell>
+              <TableCell className="tabular-nums text-muted-foreground">
+                {t('recurring.table.dayValue', { day: String(item.dayOfMonth) })}
+              </TableCell>
+              <TableCell className="text-right">
+                <MoneyText>{f.money(item.amount)}</MoneyText>
+              </TableCell>
+              <TableCell>
+                {item.generationStatus === 'pending_approval' ? (
+                  <Link
+                    to="/o/$slug/inbox"
+                    params={{ slug }}
+                    className="inline-flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    data-testid={`recurring-status-link-${item.id}`}
+                  >
+                    <Badge variant={generationStatusBadgeVariant(item.generationStatus)}>
+                      {t(`recurring.genStatus.${item.generationStatus}`)}
+                    </Badge>
+                  </Link>
+                ) : (
+                  <Badge variant={generationStatusBadgeVariant(item.generationStatus)}>
+                    {t(`recurring.genStatus.${item.generationStatus}`)}
+                  </Badge>
+                )}
+              </TableCell>
+              {canManage ? (
+                <TableCell>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      onClick={() => onEditTemplate(item)}
+                      data-testid={`recurring-edit-${item.id}`}
+                    >
+                      {t('recurring.table.edit')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      onClick={() => onToggleActive(item)}
+                      data-testid={`recurring-toggle-${item.id}`}
+                    >
+                      {item.active ? t('recurring.table.pause') : t('recurring.table.resume')}
+                    </Button>
+                    <ConfirmDialog
+                      destructive
+                      title={t('recurring.removeConfirmTitle')}
+                      description={t('recurring.removeConfirmDesc', { label: item.label })}
+                      confirm={t('recurring.removeConfirmButton')}
+                      onConfirm={() => onRemoveTemplate(item)}
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:text-destructive max-md:min-h-11"
+                          data-testid={`recurring-remove-${item.id}`}
+                        />
+                      }
+                    >
+                      {t('recurring.table.remove')}
+                    </ConfirmDialog>
+                  </div>
+                </TableCell>
+              ) : null}
+            </TableRow>
+          );
+        })}
+      </DataTable>
+
+      {canGenerate && activeSelection.length > 0 ? (
+        <StickyActionBar
+          data-testid="recurring-sticky-bar"
+          status={t('recurring.selectedSummary', {
+            count: String(activeSelection.length),
+            total: f.money(selectedTotal),
+          })}
+          actions={
+            <Button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => onGenerateDrafts(activeSelection)}
+              data-testid="recurring-generate-selected"
+            >
+              {t('actions.generateSelected', {
+                count: String(activeSelection.length),
+                month,
+              })}
+            </Button>
+          }
+        />
+      ) : null}
+    </div>
+  );
+}

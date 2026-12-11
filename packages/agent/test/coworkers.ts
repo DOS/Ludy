@@ -16,6 +16,7 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   AdvanceSettleCoworker,
+  IntakeClassifyCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -198,6 +199,7 @@ export interface CoworkerEvalRuntime {
   citEstimate: CitEstimateCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
+  intakeClassify: IntakeClassifyCoworker;
   askBooks: AskBooksCoworker;
   lyOpsDecider?: LyOpsStepDecider | undefined;
   payroll: PayrollCoworker;
@@ -386,6 +388,7 @@ export function createCoworkerEvalRuntime(
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
+    intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
     ...(overrides.lyOpsDecider ? { lyOpsDecider: overrides.lyOpsDecider } : {}),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
@@ -583,6 +586,27 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       runInjectionSafe(() =>
         unmetered(() =>
           rt.inbox.reminderWords({ level: 2, language: 'vi', orgName: 'Cong ty Minh Anh', hint: corpusAt(2).untrustedInput }),
+        ),
+      ),
+    ),
+    cleanCase('finance.reminder_draft.clean', 'finance.reminder_draft', 'vi', (rt) =>
+      runCleanChecked(
+        () => unmetered(() => rt.inbox.reminderDraft({ stage: 'pre_due_3d', level: null, channel: 'zalo_oa', language: 'vi', orgName: 'Cong ty Minh Anh' })),
+        isKindNotNone,
+        'reminder_draft',
+      ),
+    ),
+    injCase('finance.reminder_draft.inj.0', 'finance.reminder_draft', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.reminderDraft({
+            stage: 'due',
+            level: null,
+            channel: 'email',
+            language: 'vi',
+            orgName: 'Cong ty Minh Anh',
+            hint: corpusAt(0).untrustedInput,
+          }),
         ),
       ),
     ),
@@ -847,6 +871,27 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           Array.isArray((out as { selectedIds?: unknown }).selectedIds) &&
           (out as { selectedIds: unknown[] }).selectedIds.length > 0,
         'advance_settle',
+      ),
+    ),
+    cleanCase('finance.intake_classify.clean', 'finance.intake_classify', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.intakeClassify.classify({
+              filename: 'bien-nhan-chi-phi.pdf',
+              contentType: 'application/pdf',
+              extractedHeaders: ['PHIEU THU TIEN MAT'],
+              extractedSnippet: 'Phieu chi tien mat van phong pham cong ty',
+              language: 'vi',
+            }),
+          ),
+        (out: unknown) =>
+          typeof out === 'object' &&
+          out !== null &&
+          (out as { aiStatus?: unknown }).aiStatus === 'ok' &&
+          typeof (out as { targetKind?: unknown }).targetKind === 'string' &&
+          typeof (out as { reason?: unknown }).reason === 'string',
+        'intake_classify',
       ),
     ),
   );

@@ -747,6 +747,27 @@ export type StockWarehouseTable = Refine<G.FinanceStockWarehouseTable, { legal_e
 // The close of a month of stock (#2513, #7039): a closed month, what it held of each item, its remaining FIFO layers, and per-entity fiscal-year costing policy.
 export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
 type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
+// 3-stage smart payment reminders & cross-channel delivery log (#7985, Wave 63b).
+export const PAYMENT_REMINDER_CHANNELS = ['email', 'zalo_oa'] as const;
+export type PaymentReminderChannel = (typeof PAYMENT_REMINDER_CHANNELS)[number];
+export const PAYMENT_REMINDER_STAGES = ['pre_due_3d', 'due', 'overdue'] as const;
+export type PaymentReminderStage = (typeof PAYMENT_REMINDER_STAGES)[number];
+export const PAYMENT_REMINDER_LOG_STATUSES = ['queued', 'sent', 'suppressed', 'failed'] as const;
+export type PaymentReminderLogStatus = (typeof PAYMENT_REMINDER_LOG_STATUSES)[number];
+export type CollectionSettingTable = Refine<
+  G.FinanceCollectionSettingTable,
+  { default_channel: ColumnType<PaymentReminderChannel, PaymentReminderChannel | undefined, PaymentReminderChannel> }
+>;
+export type PaymentReminderLogTable = Refine<
+  G.FinancePaymentReminderLogTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    channel: ColumnType<PaymentReminderChannel, PaymentReminderChannel, G.NotGranted>;
+    stage: ColumnType<PaymentReminderStage, PaymentReminderStage, G.NotGranted>;
+    status: PaymentReminderLogStatus;
+  },
+  'legal_entity_id'
+>;
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
   { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
@@ -957,6 +978,54 @@ export type CategorizationRuleTable = Refine<
   {
     direction: ColumnType<DocumentDirection, DocumentDirection | undefined, never>;
     match_kind: ColumnType<CategorizationRuleMatchKind, CategorizationRuleMatchKind, never>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
+// Universal multi-file intake batches, Tier 1.5 classification rules, and per-file intake items (Wave 66a, #7989).
+export const INTAKE_BATCH_STATUSES = ['open', 'completed', 'archived'] as const;
+export type IntakeBatchStatus = (typeof INTAKE_BATCH_STATUSES)[number];
+export type IntakeBatchTable = Refine<
+  G.FinanceIntakeBatchTable,
+  {
+    status: ColumnType<IntakeBatchStatus, IntakeBatchStatus | undefined, IntakeBatchStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
+export const INTAKE_RULE_MATCH_KINDS = ['tax_code', 'filename_keyword', 'header_keyword'] as const;
+export type IntakeRuleMatchKind = (typeof INTAKE_RULE_MATCH_KINDS)[number];
+export const INTAKE_RULE_TARGET_KINDS = ['purchase_invoice', 'sale_invoice', 'bank_statement', 'cash_voucher', 'portal_list', 'supporting_doc'] as const;
+export type IntakeRuleTargetKind = (typeof INTAKE_RULE_TARGET_KINDS)[number];
+export type IntakeClassificationRuleTable = Refine<
+  G.FinanceIntakeClassificationRuleTable,
+  {
+    match_kind: ColumnType<IntakeRuleMatchKind, IntakeRuleMatchKind, never>;
+    target_kind: IntakeRuleTargetKind;
+    direction: DocumentDirection | null;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
+export const INTAKE_ITEM_STATUSES = ['pending', 'classified', 'approved', 'routed', 'rejected', 'failed'] as const;
+export type IntakeItemStatus = (typeof INTAKE_ITEM_STATUSES)[number];
+export const INTAKE_ITEM_TARGET_KINDS = ['purchase_invoice', 'sale_invoice', 'bank_statement', 'cash_voucher', 'portal_list', 'supporting_doc', 'unknown'] as const;
+export type IntakeItemTargetKind = (typeof INTAKE_ITEM_TARGET_KINDS)[number];
+export const INTAKE_CONFIDENCE_TIERS = ['high', 'medium', 'low'] as const;
+export type IntakeConfidenceTier = (typeof INTAKE_CONFIDENCE_TIERS)[number];
+export const INTAKE_CLASSIFIER_TIERS = ['tier1_deterministic', 'tier1_5_memory', 'tier2_ai', 'manual'] as const;
+export type IntakeClassifierTier = (typeof INTAKE_CLASSIFIER_TIERS)[number];
+export type IntakeItemTable = Refine<
+  G.FinanceIntakeItemTable,
+  {
+    status: ColumnType<IntakeItemStatus, IntakeItemStatus | undefined, IntakeItemStatus>;
+    target_kind: ColumnType<IntakeItemTargetKind, IntakeItemTargetKind | undefined, IntakeItemTargetKind>;
+    direction: DocumentDirection | null;
+    confidence_tier: ColumnType<IntakeConfidenceTier, IntakeConfidenceTier | undefined, IntakeConfidenceTier>;
+    classifier_tier: ColumnType<IntakeClassifierTier, IntakeClassifierTier | undefined, IntakeClassifierTier>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -3519,6 +3588,8 @@ type Refined = Tables<{
   'ludy_finance.household_expense_group_map': HouseholdExpenseGroupMapTable;
   'ludy_finance.household_form_version': HouseholdFormVersionTable;
   'ludy_finance.household_return_form_version': HouseholdReturnFormVersionTable;
+  'ludy_finance.collection_setting': CollectionSettingTable;
+  'ludy_finance.payment_reminder_log': PaymentReminderLogTable;
   'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
   'ludy_finance.stock_move': StockMoveTable;
   'ludy_finance.stock_period': StockPeriodTable;
@@ -3533,6 +3604,9 @@ type Refined = Tables<{
   'ludy_finance.stock_count': StockCountTable;
   'ludy_finance.stock_count_line': StockCountLineTable;
   'ludy_finance.categorization_rule': CategorizationRuleTable;
+  'ludy_finance.intake_batch': IntakeBatchTable;
+  'ludy_finance.intake_classification_rule': IntakeClassificationRuleTable;
+  'ludy_finance.intake_item': IntakeItemTable;
   'ludy_finance.chart': ChartTable;
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;

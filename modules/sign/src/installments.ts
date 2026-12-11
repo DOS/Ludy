@@ -26,6 +26,7 @@ import {
   type SignInstallmentListResult,
   type SignInstallmentPortfolioItem,
   type SignInstallmentPortfolioListResult,
+  type SignInstallmentPortfolioQuarter,
   type SignInstallmentPreset,
   type SignInstallmentRemindSweepResult,
   type SignInstallmentRowBucket,
@@ -1511,6 +1512,57 @@ function classifyInstallmentBucket(
   return 'pending';
 }
 
+function vnYmdFromTimestamp(value: Date | string | null): string | null {
+  if (!value) return null;
+  return vnTodayYmd(value instanceof Date ? value : new Date(value));
+}
+
+function resolvePortfolioPeriodRange(
+  quarter: SignInstallmentPortfolioQuarter | undefined,
+  year: number | undefined,
+  todayYmd: string,
+): { startYmd: string; endYmd: string } | null {
+  if (quarter === undefined && year === undefined) return null;
+  const resolvedYear = year ?? Number(todayYmd.slice(0, 4));
+  if (!quarter) {
+    return { startYmd: `${resolvedYear}-01-01`, endYmd: `${resolvedYear}-12-31` };
+  }
+  switch (quarter) {
+    case 'Q1':
+      return { startYmd: `${resolvedYear}-01-01`, endYmd: `${resolvedYear}-03-31` };
+    case 'Q2':
+      return { startYmd: `${resolvedYear}-04-01`, endYmd: `${resolvedYear}-06-30` };
+    case 'Q3':
+      return { startYmd: `${resolvedYear}-07-01`, endYmd: `${resolvedYear}-09-30` };
+    case 'Q4':
+      return { startYmd: `${resolvedYear}-10-01`, endYmd: `${resolvedYear}-12-31` };
+  }
+}
+
+function matchesPortfolioPeriodRange(
+  row: {
+    due_date: Date | string | null;
+    paid_at: Date | string | null;
+    envelope_completed_at: Date | string | null;
+    envelope_created_at: Date | string;
+  },
+  range: { startYmd: string; endYmd: string },
+): boolean {
+  const dueYmd = dateYmdOrNull(row.due_date);
+  const paidYmd = vnYmdFromTimestamp(row.paid_at);
+  if (dueYmd !== null || paidYmd !== null) {
+    const dueMatches = dueYmd !== null && dueYmd >= range.startYmd && dueYmd <= range.endYmd;
+    const paidMatches = paidYmd !== null && paidYmd >= range.startYmd && paidYmd <= range.endYmd;
+    return dueMatches || paidMatches;
+  }
+  const envelopeYmd =
+    vnYmdFromTimestamp(row.envelope_completed_at) ??
+    vnYmdFromTimestamp(row.envelope_created_at);
+  return (
+    envelopeYmd !== null && envelopeYmd >= range.startYmd && envelopeYmd <= range.endYmd
+  );
+}
+
 export const signInstallmentPortfolioList = defineQuery({
   name: 'sign.installment.portfolio_list',
   input: zSignInstallmentPortfolioListInput,
@@ -1518,43 +1570,49 @@ export const signInstallmentPortfolioList = defineQuery({
   handler: async (ctx, input): Promise<SignInstallmentPortfolioListResult> => {
     const todayYmd = vnTodayYmd(new Date());
     const dueSoonCutoffYmd = addDaysYmd(todayYmd, PORTFOLIO_DUE_SOON_DAYS);
+    const periodRange = resolvePortfolioPeriodRange(input.quarter, input.year, todayYmd);
 
-    const rawRows = await ctx.trx
-      .selectFrom('ludy_sign.envelope_installment as ei')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
-      )
-      .select([
-        'ei.id',
-        'ei.envelope_id',
-        'ei.seq',
-        'ei.label',
-        'ei.amount',
-        'ei.percent',
-        'ei.due_date',
-        'ei.due_trigger',
-        'ei.memo_token',
-        'ei.status',
-        'ei.paid_at',
-        'ei.paid_note',
-        'ei.auto_remind_enabled',
-        'ei.last_reminded_at',
-        'ei.reminder_count',
-        'e.title as envelope_title',
-        'e.status as envelope_status',
-        'e.source_kind',
-        'e.source_id',
-        'e.created_by as envelope_created_by',
-        'e.retained_org_visible',
-        'e.retained_reader_ids',
-      ])
-      .where('ei.org_id', '=', ctx.orgId)
-      .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
-      .orderBy('ei.status', 'asc')
-      .orderBy('ei.due_date', 'asc')
-      .orderBy('ei.seq', 'asc')
-      .limit(PORTFOLIO_SCAN_LIMIT)
-      .execute();
+    const [rawRows, orgName] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_installment as ei')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+        )
+        .select([
+          'ei.id',
+          'ei.envelope_id',
+          'ei.seq',
+          'ei.label',
+          'ei.amount',
+          'ei.percent',
+          'ei.due_date',
+          'ei.due_trigger',
+          'ei.memo_token',
+          'ei.status',
+          'ei.paid_at',
+          'ei.paid_note',
+          'ei.auto_remind_enabled',
+          'ei.last_reminded_at',
+          'ei.reminder_count',
+          'e.title as envelope_title',
+          'e.status as envelope_status',
+          'e.source_kind',
+          'e.source_id',
+          'e.created_by as envelope_created_by',
+          'e.created_at as envelope_created_at',
+          'e.completed_at as envelope_completed_at',
+          'e.retained_org_visible',
+          'e.retained_reader_ids',
+        ])
+        .where('ei.org_id', '=', ctx.orgId)
+        .where('e.source_kind', 'not in', ['hr_contract', 'meeting_minutes'])
+        .orderBy('ei.status', 'asc')
+        .orderBy('ei.due_date', 'asc')
+        .orderBy('ei.seq', 'asc')
+        .limit(PORTFOLIO_SCAN_LIMIT)
+        .execute(),
+      loadOrgName(ctx),
+    ]);
 
     const accessibleRows: typeof rawRows = [];
     for (const row of rawRows) {
@@ -1574,7 +1632,11 @@ export const signInstallmentPortfolioList = defineQuery({
       accessibleRows.push(row);
     }
 
-    const envelopeIds = [...new Set(accessibleRows.map((r) => r.envelope_id))];
+    const periodRows = periodRange
+      ? accessibleRows.filter((row) => matchesPortfolioPeriodRange(row, periodRange))
+      : accessibleRows;
+
+    const envelopeIds = [...new Set(periodRows.map((r) => r.envelope_id))];
     const signerByEnvelopeId = new Map<string, { name: string | null; email: string | null }>();
     if (envelopeIds.length > 0) {
       const signers = await ctx.trx
@@ -1609,13 +1671,20 @@ export const signInstallmentPortfolioList = defineQuery({
     let paidCount = 0;
     let waivedTotal = new Decimal(0);
     let waivedCount = 0;
+    const distinctContractIds = new Set<string>();
+    const signedContractIds = new Set<string>();
 
-    const allItems: SignInstallmentPortfolioItem[] = accessibleRows.map((row) => {
+    const allItems: SignInstallmentPortfolioItem[] = periodRows.map((row) => {
       const amount = trimDepositDecimalString(row.amount);
       const dueDate = dateYmdOrNull(row.due_date);
       const status = row.status as 'pending' | 'paid' | 'waived';
       const bucket = classifyInstallmentBucket(status, dueDate, todayYmd, dueSoonCutoffYmd);
       const amt = new Decimal(amount);
+
+      distinctContractIds.add(row.envelope_id);
+      if (row.envelope_status === 'completed') {
+        signedContractIds.add(row.envelope_id);
+      }
 
       if (bucket === 'overdue') {
         overdueTotal = overdueTotal.plus(amt);
@@ -1659,6 +1728,11 @@ export const signInstallmentPortfolioList = defineQuery({
         signerEmail: signer?.email ?? null,
       };
     });
+
+    const totalContractValue = overdueTotal
+      .plus(dueSoonTotal)
+      .plus(pendingTotal)
+      .plus(paidTotal);
 
     const bucketFilter = input.bucket && input.bucket !== 'all' ? input.bucket : null;
     const searchNeedle = input.search ? input.search.trim().toLowerCase() : '';
@@ -1707,6 +1781,12 @@ export const signInstallmentPortfolioList = defineQuery({
         waivedTotal: waivedTotal.toFixed(0),
         waivedCount,
       },
+      contractSummary: {
+        distinctContracts: distinctContractIds.size,
+        signedContracts: signedContractIds.size,
+        totalContractValueVnd: totalContractValue.toFixed(0),
+      },
+      orgName,
       todayYmd,
     };
   },

@@ -112,6 +112,9 @@ export interface LudyFinanceSchema {
   'ludy_finance.household_threshold': FinanceHouseholdThresholdTable;
   'ludy_finance.household_trade_rate': FinanceHouseholdTradeRateTable;
   'ludy_finance.input_vat_check': FinanceInputVatCheckTable;
+  'ludy_finance.intake_batch': FinanceIntakeBatchTable;
+  'ludy_finance.intake_classification_rule': FinanceIntakeClassificationRuleTable;
+  'ludy_finance.intake_item': FinanceIntakeItemTable;
   'ludy_finance.journal_entry': FinanceJournalEntryTable;
   'ludy_finance.journal_line': FinanceJournalLineTable;
   'ludy_finance.journal_voucher': FinanceJournalVoucherTable;
@@ -132,6 +135,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.misa_goods_code': FinanceMisaGoodsCodeTable;
   'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
+  'ludy_finance.payment_reminder_log': FinancePaymentReminderLogTable;
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
   'ludy_finance.period_lock': FinancePeriodLockTable;
   'ludy_finance.portal_invoice_list': FinancePortalInvoiceListTable;
@@ -1764,6 +1768,10 @@ export interface FinanceCollectionSettingTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   stock_lead_days: Generated<number>;
   stock_expiry_warn_days: Generated<number>;
+  pre_due_days: Generated<number>;
+  enable_pre_due: Generated<boolean>;
+  enable_due_day: Generated<boolean>;
+  default_channel: Generated<string>;
 }
 
 /** ludy_finance.customer_collection */
@@ -2091,6 +2099,63 @@ export interface FinanceInputVatCheckTable {
   marked_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
+}
+
+/** ludy_finance.intake_batch */
+export interface FinanceIntakeBatchTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  label: string | null;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.intake_classification_rule */
+export interface FinanceIntakeClassificationRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  match_kind: ColumnType<string, string, NotGranted>;
+  match_text: ColumnType<string, string, NotGranted>;
+  target_kind: string;
+  direction: string | null;
+  confirmed_by: string;
+  confirmed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  source_item_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.intake_item */
+export interface FinanceIntakeItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  batch_id: ColumnType<string, string, NotGranted>;
+  file_id: ColumnType<string, string, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  target_kind: Generated<string>;
+  direction: string | null;
+  confidence_tier: Generated<string>;
+  classifier_tier: Generated<string>;
+  reason: string | null;
+  warnings: ColumnType<unknown, string | undefined, string>;
+  extracted_preview: ColumnType<unknown, string | null | undefined, string | null>;
+  matched_rule_id: string | null;
+  routed_command: string | null;
+  routed_entity_id: string | null;
+  created_by: ColumnType<string, string, NotGranted>;
+  reclassified_by: string | null;
+  reclassified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.journal_entry */
@@ -2438,6 +2503,26 @@ export interface FinanceOrgAccountTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.payment_reminder_log */
+export interface FinancePaymentReminderLogTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  channel: ColumnType<string, string, NotGranted>;
+  stage: ColumnType<string, string, NotGranted>;
+  notice_level: ColumnType<number | null, number | null, NotGranted>;
+  invoice_count: ColumnType<number, number, NotGranted>;
+  total: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string, NotGranted>;
+  memo: ColumnType<string | null, string | null, NotGranted>;
+  mail_message_id: ColumnType<string | null, string | null, NotGranted>;
+  external_message_id: string | null;
+  status: string;
+  sent_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.period_balance_delta */

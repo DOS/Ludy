@@ -127,6 +127,10 @@ export const EXPORT_TABLES = {
   'finance.bank_account_rule': { from: 'ludy_finance.bank_account_rule', omit: ['key_hash'] },
   // Learned account rules with their provenance (#1399).
   'finance.categorization_rule': { from: 'ludy_finance.categorization_rule', omit: [] },
+  // Universal multi-file intake batches, items, and Tier 1.5 learned classification rules (Wave 66a, #7989).
+  'finance.intake_batch': { from: 'ludy_finance.intake_batch', omit: [] },
+  'finance.intake_classification_rule': { from: 'ludy_finance.intake_classification_rule', omit: [] },
+  'finance.intake_item': { from: 'ludy_finance.intake_item', omit: [] },
   // The org's sub-accounts (#319): journal lines name them by code.
   'finance.org_account': { from: 'ludy_finance.org_account', omit: [] },
   // The MISA item and warehouse codes per stock account (#1398), which the goods purchase export writes.
@@ -220,6 +224,7 @@ export const EXPORT_TABLES = {
   // How long a customer has to pay, and the weekly reminder item.
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
+  'finance.payment_reminder_log': { from: 'ludy_finance.payment_reminder_log', omit: [] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.

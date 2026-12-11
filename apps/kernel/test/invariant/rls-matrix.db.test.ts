@@ -162,12 +162,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.topic',
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
-  // #7986 (Wave 66a, step 0; Refs #7895): universal multi-file intake batches, learned Tier 1.5 classification rules, and per-file intake items. Land before their tables.
-  'ludy_finance.intake_batch',
-  'ludy_finance.intake_classification_rule',
-  'ludy_finance.intake_item',
-  // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log. Lands before its table.
-  'ludy_finance.payment_reminder_log',
+  // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
+  // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
@@ -176,6 +172,9 @@ const PENDING_TABLES = new Set<string>([
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
+  // Stage 19 HR (#8004, #8005, Step 0): monthly timesheet freeze periods and employee sign-off confirmations.
+  'ludy_hr.timesheet_confirmation',
+  'ludy_hr.timesheet_period',
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
   // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.
@@ -320,6 +319,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.shift_open_slot', () => 'false'], // HR Stage 18 (#7863, #7864): closed to agent and sealed contexts; owner/admin/L1 and linked active employee open-slot reads run only in a user context.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_template', () => 'false'], // HR, as above.
+  ['ludy_hr.timesheet_confirmation', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee monthly timesheet confirmations run only in a user context.
+  ['ludy_hr.timesheet_period', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked active employee period reads run only in a user context.
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
   ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
@@ -564,6 +565,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.shift_open_slot', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
   ['ludy_hr.shift_template', 'false'],
+  ['ludy_hr.timesheet_confirmation', 'false'],
+  ['ludy_hr.timesheet_period', 'false'],
   ['ludy_hr.workplace_geofence', 'false'],
   // What Vy keeps about one member (ADR-0049 decision 3, stage A): the member's alone. The system context, an owner, an admin, another member and an org-chart agent read and write none; the cases are in member-vy-private.db.test.ts.
   // A member's own recordings a meeting platform offered (meetings integrations C1, #3173): the member's alone; the worker's system context reads and writes nothing (its writers are definers).
@@ -5250,6 +5253,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         name: 'RLS matrix shift',
         start_minute: 480,
         end_minute: 1020,
+      },
+    }),
+  },
+  // #8004 / #8005 (Stage 19, Step 0): employee confirmation/dispute row on a monthly timesheet review period (owner/admin/L1 and linked self-employee in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.timesheet_confirmation': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      const period = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix timesheet signer' } },
+          { table: 'ludy_hr.timesheet_period', values: { org_id: o.id, id: period, month: payrollMonth() } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_id: period,
+          employee_id: employee,
+        },
+      };
+    },
+  },
+  // #8004 / #8005 (Stage 19, Step 0): monthly timesheet freeze period per legal entity (owner/admin/L1 write and linked active employee read in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.timesheet_period': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        month: payrollMonth(),
       },
     }),
   },

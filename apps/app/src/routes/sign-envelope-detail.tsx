@@ -58,6 +58,7 @@ import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
+import { SignHandoverPackageCard } from '../components/sign/sign-handover-package-card.tsx';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
@@ -110,11 +111,14 @@ import {
 } from '../lib/sign-api.ts';
 import { canManageSignCa } from './sign-settings.tsx';
 import {
+  INITIAL_PAGE_SCOPES,
   SIGN_FIELD_TYPES,
   SIGN_DELIVERY_MODES,
   autoFieldKeyFromLabel,
   checkSendReadiness,
   clampFieldBox,
+  clearPlacedInitials,
+  countInitialedPages,
   createDefaultPricingTableConfig,
   createPlacedFieldBox,
   isChoiceFieldType,
@@ -123,12 +127,14 @@ import {
   nudgeFieldBox,
   planDetectedTagsForSigners,
   planInitialAllPrecedingPages,
+  planInitialsForAllSigners,
   SIGN_ATTACHMENT_CHECKLIST_PACKS,
   planAttachmentChecklistPack,
   type SignAttachmentChecklistPackKey,
   resizeFieldBox,
   type DraftFieldPlacement,
   type InitialAllPosition,
+  type InitialPageScope,
   type NormalizedBox,
   type SignDeliveryMode,
   type SignFieldType,
@@ -562,6 +568,7 @@ export function SignEnvelopeDetailPage() {
   const [activeSignerId, setActiveSignerId] = useState<string | null>(null);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [initialAllPosition, setInitialAllPosition] = useState<InitialAllPosition>('bottom-right');
+  const [initialAllScope, setInitialAllScope] = useState<InitialPageScope>('preceding');
   const [draftFields, setDraftFields] = useState<DraftFieldPlacement[]>([]);
   const [fieldsDirty, setFieldsDirty] = useState(false);
   const [dirtyMetaFields, setDirtyMetaFields] = useState<
@@ -775,6 +782,7 @@ export function SignEnvelopeDetailPage() {
   }, [parentDiffEnvelopeQuery.data?.envelope, envelope]);
   const signers = useMemo(() => detailQuery.data?.signers ?? [], [detailQuery.data?.signers]);
   const assignableSigners = useMemo(() => signers.filter((s) => s.signerRole !== 'cc'), [signers]);
+  const signingSigners = useMemo(() => signers.filter((s) => s.signerRole === 'signer'), [signers]);
   const currentLocationSearch = typeof window !== 'undefined' ? window.location.search : '';
   const installmentHandoff = useMemo(
     () => parseInstallmentHandoffSearch(currentLocationSearch),
@@ -1934,6 +1942,21 @@ export function SignEnvelopeDetailPage() {
     );
   };
 
+  const initialCoverage = useMemo(
+    () =>
+      countInitialedPages({
+        fields: fieldsForActiveDoc,
+        pageCount: effectivePageCount,
+        scope: initialAllScope,
+        signerId: activeSignerId,
+      }),
+    [fieldsForActiveDoc, effectivePageCount, initialAllScope, activeSignerId],
+  );
+  const docInitialsCount = useMemo(
+    () => fieldsForActiveDoc.filter((f) => f.fieldType === 'initials').length,
+    [fieldsForActiveDoc],
+  );
+
   const handleInitialAllPrecedingPages = () => {
     if (!canEditDraft || !activeSignerId || effectivePageCount < 2) return;
     const plan = planInitialAllPrecedingPages({
@@ -1941,7 +1964,12 @@ export function SignEnvelopeDetailPage() {
       pageCount: effectivePageCount,
       existingFields: fieldsForActiveDoc,
       position: initialAllPosition,
+      scope: initialAllScope,
     });
+    if (plan.targetPages === 0) {
+      toast(t('fields.initialAllNoTargetPagesToast'));
+      return;
+    }
     if (plan.added.length === 0) {
       toast(t('fields.initialAllAlreadyPlacedToast'));
       return;
@@ -1964,6 +1992,63 @@ export function SignEnvelopeDetailPage() {
     setSelectedFieldId(placed[0]!.localId);
     setPageNumber(placed[0]!.pageNumber);
     toast(t('fields.initialAllAddedToast', { count: String(placed.length) }));
+  };
+
+  const handleInitialAllSigners = () => {
+    if (!canEditDraft || signingSigners.length < 2 || effectivePageCount < 2) return;
+    const plan = planInitialsForAllSigners({
+      signers: signingSigners,
+      pageCount: effectivePageCount,
+      existingFields: fieldsForActiveDoc,
+      position: initialAllPosition,
+      scope: initialAllScope,
+    });
+    if (plan.targetPages === 0) {
+      toast(t('fields.initialAllNoTargetPagesToast'));
+      return;
+    }
+    if (plan.added.length === 0) {
+      toast(t('fields.initialAllAlreadyPlacedToast'));
+      return;
+    }
+    const placed: DraftFieldPlacement[] = plan.added.map((item) => ({
+      localId: `draft-${globalThis.crypto.randomUUID()}`,
+      documentId: activeDocId,
+      signerId: item.signerId,
+      fieldType: 'initials',
+      pageNumber: item.pageNumber,
+      xNorm: item.xNorm,
+      yNorm: item.yNorm,
+      wNorm: item.wNorm,
+      hNorm: item.hNorm,
+      label: item.label,
+      required: item.required,
+      proposedByAi: false,
+    }));
+    updateDraftFields((prev) => [...prev, ...placed]);
+    setSelectedFieldId(placed[0]!.localId);
+    setPageNumber(placed[0]!.pageNumber);
+    toast(
+      t('fields.initialAllSignersAddedToast', {
+        count: String(placed.length),
+        signers: String(plan.signerCount),
+      }),
+    );
+  };
+
+  const handleClearPlacedInitials = () => {
+    if (!canEditDraft) return;
+    const { remaining, removedCount } = clearPlacedInitials(draftFields, {
+      documentId: activeDocId,
+      fallbackDocumentId: doc1Id,
+    });
+    if (removedCount === 0) return;
+    const remainingIds = new Set(remaining.map((item) => item.localId));
+    updateDraftFields(() => remaining);
+    if (selectedFieldId && !remainingIds.has(selectedFieldId)) {
+      setSelectedFieldId(null);
+    }
+    toast(t('fields.initialClearedToast', { count: String(removedCount) }));
   };
 
   const handleUpdateFieldBox = (localId: string, nextBox: NormalizedBox) => {
@@ -3177,6 +3262,27 @@ export function SignEnvelopeDetailPage() {
                       <NativeSelectOption value="bottom-right">{t('fields.initialAllBottomRight')}</NativeSelectOption>
                       <NativeSelectOption value="bottom-left">{t('fields.initialAllBottomLeft')}</NativeSelectOption>
                     </NativeSelect>
+                    <NativeSelect
+                      aria-label={t('fields.initialAllScopeLabel')}
+                      className="min-h-11 w-auto text-xs"
+                      value={initialAllScope}
+                      onChange={(e) => setInitialAllScope(e.target.value as InitialPageScope)}
+                      data-testid="palette-initial-all-scope"
+                    >
+                      {INITIAL_PAGE_SCOPES.map((scope) => (
+                        <NativeSelectOption
+                          key={scope}
+                          value={scope}
+                          disabled={scope === 'middle' && effectivePageCount < 3}
+                        >
+                          {scope === 'preceding'
+                            ? t('fields.initialScopePreceding')
+                            : scope === 'all'
+                              ? t('fields.initialScopeAll')
+                              : t('fields.initialScopeMiddle')}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
                     <Button
                       type="button"
                       variant="secondary"
@@ -3186,6 +3292,43 @@ export function SignEnvelopeDetailPage() {
                       data-testid="palette-initial-all-pages"
                     >
                       {t('fields.initialAllPages')}
+                    </Button>
+                    {signingSigners.length >= 2 ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 text-xs"
+                        onClick={handleInitialAllSigners}
+                        data-testid="palette-initial-all-signers"
+                      >
+                        {t('fields.initialAllSigners')}
+                      </Button>
+                    ) : null}
+                    <Badge
+                      variant={
+                        initialCoverage.targetPages > 0 && initialCoverage.coveredPages >= initialCoverage.targetPages
+                          ? 'success'
+                          : 'secondary'
+                      }
+                      className="text-xs tabular-nums"
+                      data-testid="palette-initial-coverage-badge"
+                    >
+                      {t('fields.initialCoverageBadge', {
+                        covered: String(initialCoverage.coveredPages),
+                        total: String(initialCoverage.targetPages),
+                      })}
+                    </Badge>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-11 text-xs"
+                      disabled={docInitialsCount === 0}
+                      onClick={handleClearPlacedInitials}
+                      data-testid="palette-initial-clear"
+                    >
+                      {t('fields.initialClearButton')}
                     </Button>
                   </div>
                 ) : null}
@@ -3661,6 +3804,21 @@ export function SignEnvelopeDetailPage() {
                 fields={detailQuery.data?.fields ?? []}
                 canEdit={Boolean(roleHere && roleHere !== 'viewer')}
               />
+            </DetailSidebarSection>
+          ) : null}
+
+          {envelope.status === 'completed' &&
+          envelope.sealStatus === 'sealed' &&
+          envelope.sourceKind !== 'hr_contract' &&
+          envelope.sourceKind !== 'meeting_minutes' &&
+          Boolean(envelope.sealedFileId) ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-handover-package`}
+              title={t('handover.sectionTitle')}
+              defaultOpen
+              testId="sign-detail-handover-section"
+            >
+              <SignHandoverPackageCard envelope={envelope} />
             </DetailSidebarSection>
           ) : null}
 
