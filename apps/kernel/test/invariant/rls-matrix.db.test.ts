@@ -167,8 +167,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.intake_batch',
   'ludy_finance.intake_classification_rule',
   'ludy_finance.intake_item',
-  // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log. Lands before its table.
-  'ludy_finance.payment_reminder_log',
+  // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',

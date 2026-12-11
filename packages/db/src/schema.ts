@@ -747,6 +747,27 @@ export type StockWarehouseTable = Refine<G.FinanceStockWarehouseTable, { legal_e
 // The close of a month of stock (#2513, #7039): a closed month, what it held of each item, its remaining FIFO layers, and per-entity fiscal-year costing policy.
 export const STOCK_COSTING_METHODS = ['monthly_weighted_average', 'moving_average', 'fifo'] as const;
 type StockCostingMethod = (typeof STOCK_COSTING_METHODS)[number];
+// 3-stage smart payment reminders & cross-channel delivery log (#7985, Wave 63b).
+export const PAYMENT_REMINDER_CHANNELS = ['email', 'zalo_oa'] as const;
+export type PaymentReminderChannel = (typeof PAYMENT_REMINDER_CHANNELS)[number];
+export const PAYMENT_REMINDER_STAGES = ['pre_due_3d', 'due', 'overdue'] as const;
+export type PaymentReminderStage = (typeof PAYMENT_REMINDER_STAGES)[number];
+export const PAYMENT_REMINDER_LOG_STATUSES = ['queued', 'sent', 'suppressed', 'failed'] as const;
+export type PaymentReminderLogStatus = (typeof PAYMENT_REMINDER_LOG_STATUSES)[number];
+export type CollectionSettingTable = Refine<
+  G.FinanceCollectionSettingTable,
+  { default_channel: ColumnType<PaymentReminderChannel, PaymentReminderChannel | undefined, PaymentReminderChannel> }
+>;
+export type PaymentReminderLogTable = Refine<
+  G.FinancePaymentReminderLogTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    channel: ColumnType<PaymentReminderChannel, PaymentReminderChannel, G.NotGranted>;
+    stage: ColumnType<PaymentReminderStage, PaymentReminderStage, G.NotGranted>;
+    status: PaymentReminderLogStatus;
+  },
+  'legal_entity_id'
+>;
 export type StockCostingPolicyTable = Refine<
   G.FinanceStockCostingPolicyTable,
   { method: StockCostingMethod; legal_entity_id: LegalEntityColumn },
@@ -3504,6 +3525,8 @@ type Refined = Tables<{
   'ludy_finance.household_expense_group_map': HouseholdExpenseGroupMapTable;
   'ludy_finance.household_form_version': HouseholdFormVersionTable;
   'ludy_finance.household_return_form_version': HouseholdReturnFormVersionTable;
+  'ludy_finance.collection_setting': CollectionSettingTable;
+  'ludy_finance.payment_reminder_log': PaymentReminderLogTable;
   'ludy_finance.stock_costing_policy': StockCostingPolicyTable;
   'ludy_finance.stock_move': StockMoveTable;
   'ludy_finance.stock_period': StockPeriodTable;

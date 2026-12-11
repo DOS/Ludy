@@ -218,6 +218,7 @@ export const EXPORT_TABLES = {
   // How long a customer has to pay, and the weekly reminder item.
   'finance.collection_setting': { from: 'ludy_finance.collection_setting', omit: [] },
   'finance.customer_collection': { from: 'ludy_finance.customer_collection', omit: [] },
+  'finance.payment_reminder_log': { from: 'ludy_finance.payment_reminder_log', omit: [] },
   // The crm module's event types (#1314).
   'crm.event_type': { from: 'ludy_crm.event_type', omit: [] },
   // Visitors' bookings (#1318); the request token's hash is the visitor's credential and stays out.

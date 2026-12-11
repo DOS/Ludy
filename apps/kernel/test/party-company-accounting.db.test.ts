@@ -264,6 +264,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.import_row.match_party_id',
       'ludy_crm.import_row.company_party_id',
       'ludy_finance.customer_collection.party_id',
+      // Cross-channel 3-stage payment reminder delivery log (#7985, Wave 63b) records party_id without reading party.kind.
+      'ludy_finance.payment_reminder_log.party_id',
       'ludy_finance.einvoice_draft.buyer_party_id',
       // A meeting's link to a contact (L1, #2587) only names the party: a person or a company both link.
       'ludy_meetings.meeting_link.party_id',

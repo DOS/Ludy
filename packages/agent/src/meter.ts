@@ -43,6 +43,8 @@ export const AI_FEATURES = {
   'conversations.task_title_suggest': 'conversation',
   // The finance coworker's wording of a payment reminder (#2488): the lead-in and the closing only, never a fact of the books.
   'finance.payment_reminder': 'finance',
+  // Ly's 3-stage, multi-channel (Email + Zalo OA) polite payment reminder wording (#7985, Wave 63b): lead-in and closing only, zero figures/PII.
+  'finance.reminder_draft': 'finance',
   // The meetings coworker's wording of a follow-up email after a meeting (L3, #2590): the lead-in and the closing only, told none of the meeting's content.
   'meetings.followup_words': 'meetings',
   // The meetings coworker's wording of the reminder for an overdue action item (#6055 step 2): the greeting and the closing only, told no content of the meeting, the item or the business.

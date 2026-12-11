@@ -131,6 +131,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.misa_goods_code': FinanceMisaGoodsCodeTable;
   'ludy_finance.opening_invoice': FinanceOpeningInvoiceTable;
   'ludy_finance.org_account': FinanceOrgAccountTable;
+  'ludy_finance.payment_reminder_log': FinancePaymentReminderLogTable;
   'ludy_finance.period_balance_delta': FinancePeriodBalanceDeltaTable;
   'ludy_finance.period_lock': FinancePeriodLockTable;
   'ludy_finance.portal_invoice_list': FinancePortalInvoiceListTable;
@@ -1763,6 +1764,10 @@ export interface FinanceCollectionSettingTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   stock_lead_days: Generated<number>;
   stock_expiry_warn_days: Generated<number>;
+  pre_due_days: Generated<number>;
+  enable_pre_due: Generated<boolean>;
+  enable_due_day: Generated<boolean>;
+  default_channel: Generated<string>;
 }
 
 /** ludy_finance.customer_collection */
@@ -2421,6 +2426,26 @@ export interface FinanceOrgAccountTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.payment_reminder_log */
+export interface FinancePaymentReminderLogTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  party_id: ColumnType<string, string, NotGranted>;
+  channel: ColumnType<string, string, NotGranted>;
+  stage: ColumnType<string, string, NotGranted>;
+  notice_level: ColumnType<number | null, number | null, NotGranted>;
+  invoice_count: ColumnType<number, number, NotGranted>;
+  total: ColumnType<string, string, NotGranted>;
+  currency: ColumnType<string, string, NotGranted>;
+  memo: ColumnType<string | null, string | null, NotGranted>;
+  mail_message_id: ColumnType<string | null, string | null, NotGranted>;
+  external_message_id: string | null;
+  status: string;
+  sent_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.period_balance_delta */

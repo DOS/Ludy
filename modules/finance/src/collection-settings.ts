@@ -11,10 +11,20 @@
 // never a name.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CUSTOMER_COLLECTION_MAX, zCustomerCollectionSet, zId, zTermsDays, type CustomerCollectionList, type CustomerCollectionSummary } from '@ludy/kernel-contract';
+import {
+  CUSTOMER_COLLECTION_MAX,
+  zCustomerCollectionSet,
+  zId,
+  zPreDueDays,
+  zReminderChannel,
+  zTermsDays,
+  type CustomerCollectionList,
+  type CustomerCollectionSummary,
+  type ReminderChannel,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { isCollectionPaused } from './domain/payment-reminder.ts';
+import { DEFAULT_PRE_DUE_DAYS, isCollectionPaused } from './domain/payment-reminder.ts';
 import { databaseToday } from './period-lock.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -29,6 +39,10 @@ export const PAUSE_MAX_DAYS = 730;
 export interface CollectionSetting {
   termsDays: number;
   weeklyItem: boolean;
+  preDueDays: number;
+  enablePreDue: boolean;
+  enableDueDay: boolean;
+  defaultChannel: ReminderChannel;
 }
 export interface CustomerCollection {
   partyId: string;
@@ -42,8 +56,19 @@ export interface CustomerCollection {
 const DAY_MS = 86_400_000;
 
 export async function readCollectionSetting(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<CollectionSetting> {
-  const row = await ctx.trx.selectFrom('ludy_finance.collection_setting').select(['terms_days', 'weekly_item']).where('org_id', '=', ctx.orgId).executeTakeFirst();
-  return { termsDays: row?.terms_days ?? DEFAULT_TERMS_DAYS, weeklyItem: row?.weekly_item ?? false };
+  const row = await ctx.trx
+    .selectFrom('ludy_finance.collection_setting')
+    .select(['terms_days', 'weekly_item', 'pre_due_days', 'enable_pre_due', 'enable_due_day', 'default_channel'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  return {
+    termsDays: row?.terms_days ?? DEFAULT_TERMS_DAYS,
+    weeklyItem: row?.weekly_item ?? false,
+    preDueDays: row?.pre_due_days ?? DEFAULT_PRE_DUE_DAYS,
+    enablePreDue: row?.enable_pre_due ?? true,
+    enableDueDay: row?.enable_due_day ?? true,
+    defaultChannel: row?.default_channel ?? 'email',
+  };
 }
 
 // The kept party of a duplicate group: any party of the org (not only a customer, so custom terms can be set before invoicing) sits its settings here, whichever party of the group a caller names. Callers reading reminder candidates must still join from open 131 receivables rather than treating a row here as a customer. A party of another org, or none, is not found.
@@ -137,7 +162,14 @@ export const collectionSettingGet = defineQuery({
 
 export const collectionSettingSet = defineCommand({
   name: 'finance.collection_setting.set',
-  input: z.object({ termsDays: zTermsDays, weeklyItem: z.boolean() }),
+  input: z.object({
+    termsDays: zTermsDays,
+    weeklyItem: z.boolean(),
+    preDueDays: zPreDueDays.optional(),
+    enablePreDue: z.boolean().optional(),
+    enableDueDay: z.boolean().optional(),
+    defaultChannel: zReminderChannel.optional(),
+  }),
   // It changes when an invoice falls due in the reminders and shows or hides one Home item: no money moves, nothing is sent.
   risk: 'R1',
   sideEffect: 'internal',
@@ -147,13 +179,50 @@ export const collectionSettingSet = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.collection_setting:${ctx.orgId}`}, 0))`.execute(ctx.trx);
     const before = await readCollectionSetting(ctx);
     const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    const preDueDays = input.preDueDays ?? before.preDueDays;
+    const enablePreDue = input.enablePreDue ?? before.enablePreDue;
+    const enableDueDay = input.enableDueDay ?? before.enableDueDay;
+    const defaultChannel = input.defaultChannel ?? before.defaultChannel;
     await ctx.trx
       .insertInto('ludy_finance.collection_setting')
-      .values({ org_id: ctx.orgId, terms_days: input.termsDays, weekly_item: input.weeklyItem, set_by: userId })
-      .onConflict((oc) => oc.column('org_id').doUpdateSet({ terms_days: input.termsDays, weekly_item: input.weeklyItem, set_by: userId, updated_at: ctx.now }))
+      .values({
+        org_id: ctx.orgId,
+        terms_days: input.termsDays,
+        weekly_item: input.weeklyItem,
+        pre_due_days: preDueDays,
+        enable_pre_due: enablePreDue,
+        enable_due_day: enableDueDay,
+        default_channel: defaultChannel,
+        set_by: userId,
+      })
+      .onConflict((oc) =>
+        oc.column('org_id').doUpdateSet({
+          terms_days: input.termsDays,
+          weekly_item: input.weeklyItem,
+          pre_due_days: preDueDays,
+          enable_pre_due: enablePreDue,
+          enable_due_day: enableDueDay,
+          default_channel: defaultChannel,
+          set_by: userId,
+          updated_at: ctx.now,
+        }),
+      )
       .execute();
-    ctx.audit({ termsDays: input.termsDays, previousTermsDays: before.termsDays, weeklyItem: input.weeklyItem, previousWeeklyItem: before.weeklyItem });
-    return { termsDays: input.termsDays, weeklyItem: input.weeklyItem };
+    ctx.audit({
+      termsDays: input.termsDays,
+      previousTermsDays: before.termsDays,
+      weeklyItem: input.weeklyItem,
+      previousWeeklyItem: before.weeklyItem,
+      preDueDays,
+      previousPreDueDays: before.preDueDays,
+      enablePreDue,
+      previousEnablePreDue: before.enablePreDue,
+      enableDueDay,
+      previousEnableDueDay: before.enableDueDay,
+      defaultChannel,
+      previousDefaultChannel: before.defaultChannel,
+    });
+    return { termsDays: input.termsDays, weeklyItem: input.weeklyItem, preDueDays, enablePreDue, enableDueDay, defaultChannel };
   },
 });
 
