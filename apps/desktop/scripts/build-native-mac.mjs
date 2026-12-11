@@ -37,6 +37,9 @@ export function assertSafeClangPath(label, value) {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error(`Invalid ${label}: expected non-empty path`);
   }
+  if (value.startsWith('-')) {
+    throw new Error(`Refused ${label}: path must not start with '-'`);
+  }
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
     if (code < 0x20 || code === 0x7f) {

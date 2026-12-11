@@ -112,9 +112,9 @@ export interface AgendaSuggestionView {
   suggestedId: string | null;
 }
 
-/** Pill window height: base bar, plus the calendar event row, plus the 3-line Vietnamese warning allowance and optional macOS settings button. */
+/** Pill window height: base bar, plus the calendar event row, plus the warning allowance and optional macOS settings button. */
 export function pillWindowHeight(state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable'>): number {
-  return 68 + (state.eventTitle ? 56 : 0) + (state.warning ? 64 : 0) + (state.warning && state.macAudioSettingsAvailable ? 52 : 0);
+  return 68 + (state.eventTitle ? 56 : 0) + (state.warning ? 64 : 0) + (state.warning && state.macAudioSettingsAvailable ? 64 : 0);
 }
 
 /** Top-right workArea position for the pill window with 16 px margin, clamped inside workArea bounds. */

@@ -26,18 +26,16 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <climits>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <memory>
-#include <mutex>
 #include <queue>
 #include <string>
 #include <thread>
@@ -51,8 +49,14 @@ constexpr int kExitUnsupported = 42;
 constexpr int kExitPermissionDenied = 43;
 constexpr int kExitPidNotFound = 44;
 
-constexpr size_t kMaxQueuedChunks = 128;
-constexpr size_t kMaxBufferBytes = 4 * 1024 * 1024;
+// Non-zero sentinel returned by converterInputProc when the current chunk is exhausted so
+// AudioConverterFillComplexBuffer does not treat chunk boundaries as permanent EOF (Apple QA1317).
+constexpr OSStatus kNoMoreInputData = 0x6E6F6461;  // 'noda'
+
+// Power-of-two pre-allocated lock-free SPSC ring buffer (~2 s headroom at 512-frame HAL callbacks).
+constexpr size_t kRingSlots = 128;
+constexpr size_t kRingMask = kRingSlots - 1;
+constexpr uint32_t kMaxSlotFrames = 8192;
 constexpr uint32_t kMaxChannels = 64;
 constexpr uint32_t kMaxBytesPerFrame = 4096;
 constexpr double kTargetSampleRate = 48000.0;
@@ -90,7 +94,7 @@ std::string queryProcPath(pid_t pid) {
   char buf[PROC_PIDPATHINFO_MAXSIZE];
   std::memset(buf, 0, sizeof(buf));
   int len = proc_pidpath(pid, buf, sizeof(buf));
-  if (len <= 0) return {};
+  if (len <= 0 || static_cast<size_t>(len) >= sizeof(buf)) return {};
   return std::string(buf, static_cast<size_t>(len));
 }
 
@@ -109,12 +113,13 @@ std::vector<pid_t> collectTargetPids(pid_t rootPid) {
   const std::string rootPath = queryProcPath(rootPid);
   const std::string bundlePrefix = extractAppContentsPrefix(rootPath);
 
-  int byteCount = proc_listallpids(nullptr, 0);
-  if (byteCount <= 0) {
+  // proc_listallpids(nullptr, 0) returns the COUNT of PIDs (not a byte count).
+  int pidCount = proc_listallpids(nullptr, 0);
+  if (pidCount <= 0) {
     return std::vector<pid_t>(matched.begin(), matched.end());
   }
-  // Allocate headroom in case processes spawn between size probe and list call.
-  size_t capacity = static_cast<size_t>(byteCount) / sizeof(pid_t) + 256;
+  // Allocate headroom in case processes spawn between count probe and list call.
+  size_t capacity = static_cast<size_t>(pidCount) + 256;
   if (capacity > 65536) capacity = 65536;
   std::vector<pid_t> allPids(capacity, 0);
   int actualCount = proc_listallpids(allPids.data(), static_cast<int>(allPids.size() * sizeof(pid_t)));
@@ -206,19 +211,43 @@ NSArray<NSNumber*>* toNSNumberArray(const std::vector<AudioObjectID>& ids) {
   return arr;
 }
 
-struct CapturedChunk {
+// Pre-allocated slot used in the lock-free SPSC ring buffer (zero allocations on the real-time IO thread).
+struct RingSlot {
   std::vector<std::vector<uint8_t>> buffers;
   std::vector<uint32_t> channelsPerBuffer;
   uint32_t frameCount = 0;
 };
 
-struct CaptureState {
+struct LockFreeCaptureRing {
   AudioStreamBasicDescription tapFormat{};
-  std::mutex queueMutex;
-  std::condition_variable queueCv;
-  std::deque<CapturedChunk> queue;
+  uint32_t expectedBuffers = 1;
+  size_t maxBytesPerBuffer = 0;
+  std::array<RingSlot, kRingSlots> slots;
+  std::atomic<size_t> writeIdx{0};
+  std::atomic<size_t> readIdx{0};
+
+  bool init(const AudioStreamBasicDescription& fmt) {
+    tapFormat = fmt;
+    const bool nonInterleaved = (fmt.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+    expectedBuffers = nonInterleaved ? fmt.mChannelsPerFrame : 1;
+    if (expectedBuffers == 0 || expectedBuffers > kMaxChannels || fmt.mBytesPerFrame == 0 ||
+        fmt.mBytesPerFrame > kMaxBytesPerFrame) {
+      return false;
+    }
+    maxBytesPerBuffer = static_cast<size_t>(kMaxSlotFrames) * fmt.mBytesPerFrame;
+    for (auto& slot : slots) {
+      slot.buffers.resize(expectedBuffers);
+      slot.channelsPerBuffer.assign(expectedBuffers, nonInterleaved ? 1u : fmt.mChannelsPerFrame);
+      slot.frameCount = 0;
+      for (uint32_t b = 0; b < expectedBuffers; ++b) {
+        slot.buffers[b].assign(maxBytesPerBuffer, 0);
+      }
+    }
+    return true;
+  }
 };
 
+// Executes on Core Audio's real-time HAL IO thread: strictly lock-free, allocation-free, syscall-free.
 OSStatus ioProcCallback(
     AudioObjectID /*inDevice*/,
     const AudioTimeStamp* /*inNow*/,
@@ -227,8 +256,8 @@ OSStatus ioProcCallback(
     AudioBufferList* /*outOutputData*/,
     const AudioTimeStamp* /*inOutputTime*/,
     void* inClientData) {
-  auto* state = static_cast<CaptureState*>(inClientData);
-  if (!state || !inInputData || inInputData->mNumberBuffers == 0) {
+  auto* ring = static_cast<LockFreeCaptureRing*>(inClientData);
+  if (!ring || !inInputData) {
     return noErr;
   }
   if (gStopRequested.load(std::memory_order_acquire)) {
@@ -236,66 +265,58 @@ OSStatus ioProcCallback(
   }
 
   const uint32_t numBuffers = inInputData->mNumberBuffers;
-  if (numBuffers > kMaxChannels) {
+  if (numBuffers != ring->expectedBuffers) {
     return noErr;
   }
 
-  const uint32_t bytesPerFrame = state->tapFormat.mBytesPerFrame;
+  const uint32_t bytesPerFrame = ring->tapFormat.mBytesPerFrame;
   if (bytesPerFrame == 0) {
     return noErr;
   }
 
-  uint32_t frameCount = 0;
-  CapturedChunk chunk;
-  chunk.buffers.reserve(numBuffers);
-  chunk.channelsPerBuffer.reserve(numBuffers);
-
+  uint32_t frameCount = kMaxSlotFrames;
   for (uint32_t i = 0; i < numBuffers; ++i) {
     const AudioBuffer& buf = inInputData->mBuffers[i];
-    if (!buf.mData || buf.mDataByteSize == 0 || buf.mDataByteSize > kMaxBufferBytes) {
+    if (!buf.mData || buf.mDataByteSize == 0) {
       return noErr;
     }
     uint32_t framesInBuf = buf.mDataByteSize / bytesPerFrame;
     if (framesInBuf == 0) {
       return noErr;
     }
-    if (i == 0) {
-      frameCount = framesInBuf;
-    } else if (framesInBuf < frameCount) {
+    if (framesInBuf < frameCount) {
       frameCount = framesInBuf;
     }
-    size_t copyBytes = static_cast<size_t>(frameCount) * bytesPerFrame;
-    std::vector<uint8_t> copy(copyBytes);
-    std::memcpy(copy.data(), buf.mData, copyBytes);
-    chunk.buffers.push_back(std::move(copy));
-    chunk.channelsPerBuffer.push_back(buf.mNumberChannels > 0 ? buf.mNumberChannels : 1);
   }
-
   if (frameCount == 0) {
     return noErr;
   }
-  // Ensure every buffer matches the minimum frameCount identically.
-  const size_t exactBytes = static_cast<size_t>(frameCount) * bytesPerFrame;
-  for (auto& b : chunk.buffers) {
-    if (b.size() > exactBytes) {
-      b.resize(exactBytes);
-    }
-  }
-  chunk.frameCount = frameCount;
 
-  {
-    std::lock_guard<std::mutex> lock(state->queueMutex);
-    if (state->queue.size() >= kMaxQueuedChunks) {
-      state->queue.pop_front();
-    }
-    state->queue.push_back(std::move(chunk));
+  const size_t w = ring->writeIdx.load(std::memory_order_relaxed);
+  const size_t r = ring->readIdx.load(std::memory_order_acquire);
+  if ((w - r) >= kRingSlots) {
+    // Ring full: drop incoming chunk without blocking the real-time HAL thread.
+    return noErr;
   }
-  state->queueCv.notify_one();
+
+  RingSlot& slot = ring->slots[w & kRingMask];
+  const size_t copyBytes = static_cast<size_t>(frameCount) * bytesPerFrame;
+  if (copyBytes > ring->maxBytesPerBuffer) {
+    return noErr;
+  }
+  for (uint32_t i = 0; i < numBuffers; ++i) {
+    const AudioBuffer& buf = inInputData->mBuffers[i];
+    std::memcpy(slot.buffers[i].data(), buf.mData, copyBytes);
+    slot.channelsPerBuffer[i] = buf.mNumberChannels > 0 ? buf.mNumberChannels : 1;
+  }
+  slot.frameCount = frameCount;
+  ring->writeIdx.store(w + 1, std::memory_order_release);
   return noErr;
 }
 
 struct ConverterInputContext {
-  const CapturedChunk* chunk = nullptr;
+  const RingSlot* slot = nullptr;
+  uint32_t expectedBuffers = 1;
   uint32_t frameOffset = 0;
   uint32_t bytesPerFrame = 0;
 };
@@ -310,25 +331,41 @@ OSStatus converterInputProc(
     *outDataPacketDescription = nullptr;
   }
   auto* ctx = static_cast<ConverterInputContext*>(inUserData);
-  if (!ctx || !ctx->chunk || ctx->frameOffset >= ctx->chunk->frameCount || ctx->bytesPerFrame == 0) {
+  if (!ctx || !ctx->slot || ctx->bytesPerFrame == 0 || ioData->mNumberBuffers != ctx->expectedBuffers) {
     *ioNumberDataPackets = 0;
-    return noErr;
+    for (uint32_t i = 0; i < ioData->mNumberBuffers; ++i) {
+      ioData->mBuffers[i].mData = nullptr;
+      ioData->mBuffers[i].mDataByteSize = 0;
+    }
+    return kNoMoreInputData;
   }
 
-  const uint32_t available = ctx->chunk->frameCount - ctx->frameOffset;
-  const uint32_t toProvide = std::min(*ioNumberDataPackets, available);
-  const uint32_t expectedBuffers = static_cast<uint32_t>(ctx->chunk->buffers.size());
-  if (ioData->mNumberBuffers < expectedBuffers || toProvide == 0) {
+  if (ctx->frameOffset >= ctx->slot->frameCount) {
     *ioNumberDataPackets = 0;
-    return noErr;
+    for (uint32_t i = 0; i < ioData->mNumberBuffers; ++i) {
+      ioData->mBuffers[i].mData = nullptr;
+      ioData->mBuffers[i].mDataByteSize = 0;
+    }
+    return kNoMoreInputData;
+  }
+
+  const uint32_t available = ctx->slot->frameCount - ctx->frameOffset;
+  const uint32_t toProvide = std::min(*ioNumberDataPackets, available);
+  if (toProvide == 0) {
+    *ioNumberDataPackets = 0;
+    for (uint32_t i = 0; i < ioData->mNumberBuffers; ++i) {
+      ioData->mBuffers[i].mData = nullptr;
+      ioData->mBuffers[i].mDataByteSize = 0;
+    }
+    return kNoMoreInputData;
   }
 
   const size_t byteOffset = static_cast<size_t>(ctx->frameOffset) * ctx->bytesPerFrame;
   const UInt32 byteLen = static_cast<UInt32>(static_cast<size_t>(toProvide) * ctx->bytesPerFrame);
-  for (uint32_t i = 0; i < expectedBuffers; ++i) {
-    ioData->mBuffers[i].mNumberChannels = ctx->chunk->channelsPerBuffer[i];
+  for (uint32_t i = 0; i < ctx->expectedBuffers; ++i) {
+    ioData->mBuffers[i].mNumberChannels = ctx->slot->channelsPerBuffer[i];
     ioData->mBuffers[i].mDataByteSize = byteLen;
-    ioData->mBuffers[i].mData = const_cast<uint8_t*>(ctx->chunk->buffers[i].data() + byteOffset);
+    ioData->mBuffers[i].mData = const_cast<uint8_t*>(ctx->slot->buffers[i].data() + byteOffset);
   }
   ctx->frameOffset += toProvide;
   *ioNumberDataPackets = toProvide;
@@ -464,6 +501,15 @@ int main(int argc, char* argv[]) {
         return 1;
       }
 
+      auto ring = std::make_unique<LockFreeCaptureRing>();
+      if (!ring->init(tapFormat)) {
+        std::fputs("COREAUDIO_RING_INIT_ERROR\n", stderr);
+        std::fflush(stderr);
+        CFRelease(tapUID);
+        AudioHardwareDestroyProcessTap(tapID);
+        return 1;
+      }
+
       // Output format: 48 kHz stereo signed 16-bit interleaved PCM matching Ludy's AudioWorklet.
       AudioStreamBasicDescription outFormat;
       std::memset(&outFormat, 0, sizeof(outFormat));
@@ -495,22 +541,26 @@ int main(int argc, char* argv[]) {
           kAudioObjectPropertyElementMain,
       };
       AudioObjectPropertyListenerBlock procListBlock = ^(UInt32 /*inNumberAddresses*/, const AudioObjectPropertyAddress* /*inAddresses*/) {
-        if (gStopRequested.load(std::memory_order_acquire)) return;
-        std::vector<AudioObjectID> currentObjects = collectTargetProcessObjectIds(targetPid);
-        if (currentObjects == *lastObjects) return;
-        *lastObjects = std::move(currentObjects);
-        CATapDescription* updated = [[CATapDescription alloc] initStereoMixdownOfProcesses:toNSNumberArray(*lastObjects)];
-        updated.UUID = tapUUID;
-        updated.name = @"Ludy Desktop Meeting Tap";
-        updated.muteBehavior = CATapUnmuted;
-        updated.privateTap = YES;
-        AudioObjectPropertyAddress descAddr = {
-            kAudioTapPropertyDescription,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain,
-        };
-        CATapDescription* __unsafe_unretained rawDesc = updated;
-        AudioObjectSetPropertyData(tapID, &descAddr, 0, nullptr, sizeof(rawDesc), &rawDesc);
+        @autoreleasepool {
+          if (gStopRequested.load(std::memory_order_acquire)) return;
+          std::vector<AudioObjectID> currentObjects = collectTargetProcessObjectIds(targetPid);
+          if (currentObjects == *lastObjects) return;
+          *lastObjects = std::move(currentObjects);
+          CATapDescription* updated = [[CATapDescription alloc] initStereoMixdownOfProcesses:toNSNumberArray(*lastObjects)];
+          updated.UUID = tapUUID;
+          updated.name = @"Ludy Desktop Meeting Tap";
+          updated.muteBehavior = CATapUnmuted;
+          updated.privateTap = YES;
+          AudioObjectPropertyAddress descAddr = {
+              kAudioTapPropertyDescription,
+              kAudioObjectPropertyScopeGlobal,
+              kAudioObjectPropertyElementMain,
+          };
+          // Pin lifetime explicitly across the C HAL call so ARC -O2 cannot release updated early.
+          CFTypeRef retainedDesc = CFBridgingRetain(updated);
+          AudioObjectSetPropertyData(tapID, &descAddr, 0, nullptr, sizeof(retainedDesc), &retainedDesc);
+          CFRelease(retainedDesc);
+        }
       };
       bool listenerInstalled =
           (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &procListAddr, refreshQueue, procListBlock) == noErr);
@@ -545,11 +595,8 @@ int main(int argc, char* argv[]) {
         return 1;
       }
 
-      auto captureState = std::make_shared<CaptureState>();
-      captureState->tapFormat = tapFormat;
-
       AudioDeviceIOProcID ioProcID = nullptr;
-      status = AudioDeviceCreateIOProcID(aggDeviceID, ioProcCallback, captureState.get(), &ioProcID);
+      status = AudioDeviceCreateIOProcID(aggDeviceID, ioProcCallback, ring.get(), &ioProcID);
       if (status != noErr || !ioProcID) {
         std::fprintf(stderr, "COREAUDIO_IOPROC_ERROR:%d\n", static_cast<int>(status));
         std::fflush(stderr);
@@ -585,7 +632,7 @@ int main(int argc, char* argv[]) {
       }
 
       // Watch stdin EOF so parent closing pipe terminates capture cleanly.
-      std::thread stdinThread([captureState]() {
+      std::thread stdinThread([]() {
         uint8_t sink[64];
         while (!gStopRequested.load(std::memory_order_acquire)) {
           ssize_t n = read(STDIN_FILENO, sink, sizeof(sink));
@@ -598,41 +645,38 @@ int main(int argc, char* argv[]) {
           }
         }
         gStopRequested.store(true, std::memory_order_release);
-        captureState->queueCv.notify_all();
       });
 
       // Signal readiness ONLY after the aggregate tap IOProc has started cleanly.
       std::fputs("COREAUDIO_READY\n", stderr);
       std::fflush(stderr);
 
-      // Dedicated writer loop drains queued chunks, converts to 48 kHz Int16 stereo, writes to stdout.
-      std::vector<uint8_t> outPcm(4096 * kTargetBytesPerFrame);
+      // Dedicated writer loop drains lock-free ring slots, converts to 48 kHz Int16 stereo, writes to stdout.
+      constexpr UInt32 kMaxOutFrames = 4096;
+      std::vector<uint8_t> outPcm(static_cast<size_t>(kMaxOutFrames) * kTargetBytesPerFrame);
       while (!gStopRequested.load(std::memory_order_acquire)) {
-        CapturedChunk chunk;
-        {
-          std::unique_lock<std::mutex> lock(captureState->queueMutex);
-          captureState->queueCv.wait_for(lock, std::chrono::milliseconds(100), [&captureState]() {
-            return gStopRequested.load(std::memory_order_acquire) || !captureState->queue.empty();
-          });
-          if (gStopRequested.load(std::memory_order_acquire)) break;
-          if (captureState->queue.empty()) continue;
-          chunk = std::move(captureState->queue.front());
-          captureState->queue.pop_front();
+        const size_t r = ring->readIdx.load(std::memory_order_relaxed);
+        const size_t w = ring->writeIdx.load(std::memory_order_acquire);
+        if (r == w) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          continue;
         }
 
+        const RingSlot& slot = ring->slots[r & kRingMask];
         ConverterInputContext inputCtx;
-        inputCtx.chunk = &chunk;
+        inputCtx.slot = &slot;
+        inputCtx.expectedBuffers = ring->expectedBuffers;
         inputCtx.frameOffset = 0;
         inputCtx.bytesPerFrame = tapFormat.mBytesPerFrame;
 
-        while (inputCtx.frameOffset < chunk.frameCount && !gStopRequested.load(std::memory_order_acquire)) {
+        while (inputCtx.frameOffset < slot.frameCount && !gStopRequested.load(std::memory_order_acquire)) {
           AudioBufferList outList;
           outList.mNumberBuffers = 1;
           outList.mBuffers[0].mNumberChannels = kTargetChannels;
           outList.mBuffers[0].mDataByteSize = static_cast<UInt32>(outPcm.size());
           outList.mBuffers[0].mData = outPcm.data();
 
-          UInt32 outFrames = static_cast<UInt32>(outPcm.size() / kTargetBytesPerFrame);
+          UInt32 outFrames = kMaxOutFrames;
           OSStatus convStatus = AudioConverterFillComplexBuffer(
               converter,
               converterInputProc,
@@ -640,6 +684,9 @@ int main(int argc, char* argv[]) {
               &outFrames,
               &outList,
               nullptr);
+          if (outFrames > kMaxOutFrames) {
+            outFrames = kMaxOutFrames;
+          }
           if (outFrames > 0) {
             size_t outBytes = static_cast<size_t>(outFrames) * kTargetBytesPerFrame;
             if (!writeAllStdout(outPcm.data(), outBytes)) {
@@ -647,13 +694,15 @@ int main(int argc, char* argv[]) {
               break;
             }
           }
-          if (convStatus != noErr || outFrames == 0) {
+          if (convStatus == kNoMoreInputData || convStatus != noErr || outFrames == 0) {
             break;
           }
         }
+
+        ring->readIdx.store(r + 1, std::memory_order_release);
       }
 
-      // Clean reverse-order teardown.
+      // Clean reverse-order teardown (IOProc stopped & destroyed before ring unique_ptr goes out of scope).
       AudioDeviceStop(aggDeviceID, ioProcID);
       AudioDeviceDestroyIOProcID(aggDeviceID, ioProcID);
       if (listenerInstalled) {
@@ -665,7 +714,6 @@ int main(int argc, char* argv[]) {
       CFRelease(tapUID);
       AudioHardwareDestroyProcessTap(tapID);
 
-      // Detach stdinThread if it is blocked on read(STDIN_FILENO) while we exit via SIGTERM/EPIPE.
       if (stdinThread.joinable()) {
         stdinThread.detach();
       }

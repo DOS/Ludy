@@ -564,7 +564,7 @@ describe('macOS 14.2+ native per-app Core Audio Process Tap (#8094)', () => {
     return ee;
   }
 
-  it('resolves packaged and dev helper paths on darwin only', () => {
+  it('resolves packaged and dev helper paths on darwin only, failing closed in packaged mode', () => {
     expect(resolveMacHelperPath({ platform: 'win32', isPackaged: true, resourcesPath: '/Applications/Ludy.app/Contents/Resources' })).toBeNull();
     const packagedPath = join('/Applications/Ludy Desktop.app/Contents/Resources', 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap');
     expect(
@@ -575,6 +575,31 @@ describe('macOS 14.2+ native per-app Core Audio Process Tap (#8094)', () => {
         exists: (p) => p === packagedPath,
       }),
     ).toBe(packagedPath);
+    // Packaged mode must fail closed and never fall back to dev relative paths outside app.asar.unpacked.
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: '/Applications/Ludy Desktop.app/Contents/Resources',
+        exists: (p) => p !== packagedPath,
+      }),
+    ).toBeNull();
+    expect(
+      resolveMacHelperPath({
+        platform: 'darwin',
+        isPackaged: true,
+        resourcesPath: '',
+        exists: () => true,
+      }),
+    ).toBeNull();
+    // Dev mode resolves apps/desktop/out/native/darwin-<arch>/ludy-coreaudio-tap cleanly.
+    const devHit = resolveMacHelperPath({
+      platform: 'darwin',
+      isPackaged: false,
+      arch: 'arm64',
+      exists: (p) => p.endsWith('/apps/desktop/out/native/darwin-arm64/ludy-coreaudio-tap'),
+    });
+    expect(devHit).toMatch(/\/apps\/desktop\/out\/native\/darwin-arm64\/ludy-coreaudio-tap$/);
     expect(MAC_AUDIO_CAPTURE_SETTINGS_URL).toBe('x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture');
   });
 
@@ -770,7 +795,7 @@ describe('macOS 14.2+ native per-app Core Audio Process Tap (#8094)', () => {
       const latestPill = pillUpdates.at(-1);
       expect(latestPill?.warning).toBe(MAC_SILENT_LOOPBACK_WARNING_TEXT);
       expect(latestPill?.macAudioSettingsAvailable).toBe(true);
-      expect(pillWindowHeight(latestPill!)).toBe(68 + 64 + 52);
+      expect(pillWindowHeight(latestPill!)).toBe(68 + 64 + 64);
 
       await controller.stopCapture('user');
     } finally {

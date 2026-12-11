@@ -404,6 +404,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
       let helperContext: {
         proc: ChildProcessWithoutNullStreams;
+        label: string;
         isExited: () => boolean;
         waitForEarlyExit: () => Promise<never>;
         markIntentionalStop: () => void;
@@ -601,6 +602,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
           helperContext = {
             proc,
+            label,
             isExited: () => helperExited || hasProcessExited(proc),
             waitForEarlyExit: () => earlyExitPromise,
             markIntentionalStop: () => {
@@ -637,7 +639,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
       try {
         if (helperContext?.isExited()) {
-          throw new Error('WASAPI loopback helper exited before worker window opened');
+          throw new Error(`${helperContext.label} helper exited before worker window opened`);
         }
 
         const workerPromise = deps.bridge.openWorkerWindow();
@@ -659,7 +661,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         activeCleanup.push(() => worker.close());
 
         if (helperContext?.isExited()) {
-          throw new Error('WASAPI loopback helper exited before capture started');
+          throw new Error(`${helperContext.label} helper exited before capture started`);
         }
 
         if (helper) {
@@ -734,7 +736,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         }
 
         if (helperContext?.isExited()) {
-          throw new Error('WASAPI loopback helper exited before capture armed');
+          throw new Error(`${helperContext.label} helper exited before capture armed`);
         }
 
         let stopping: Promise<void> | null = null;

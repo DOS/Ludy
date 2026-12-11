@@ -46,6 +46,7 @@ describe('build-native-mac.mjs', () => {
       '/Users/dev/Ludy/native/ludy-coreaudio-tap.mm',
     );
     expect(() => assertSafeClangPath('src', '')).toThrow(/non-empty/);
+    expect(() => assertSafeClangPath('src', '-Wl,evil')).toThrow(/must not start with '-'/);
     expect(() => assertSafeClangPath('src', '/tmp/bad\npath')).toThrow(/control characters/);
     expect(() => assertSafeClangPath('src', '/tmp/bad\0path')).toThrow(/control characters/);
 

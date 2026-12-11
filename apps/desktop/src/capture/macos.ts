@@ -29,16 +29,20 @@ export function resolveMacHelperPath(
   } = {},
 ): string | null {
   if ((options.platform ?? process.platform) !== 'darwin') return null;
-  const arch = options.arch ?? process.arch;
   const checkExists = options.exists ?? existsSync;
+  // Packaged builds fail closed: only trust the signed unpacked binary inside Resources/app.asar.unpacked/bin/.
+  if (options.isPackaged) {
+    if (!options.resourcesPath) return null;
+    const packagedPath = join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap');
+    return checkExists(packagedPath) ? packagedPath : null;
+  }
+  const arch = options.arch ?? process.arch;
+  const validArch = arch === 'arm64' || arch === 'x64' ? arch : null;
   const candidates = [
-    options.isPackaged && options.resourcesPath
-      ? join(options.resourcesPath, 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap')
-      : '',
     fileURLToPath(new URL('../../bin/ludy-coreaudio-tap', import.meta.url)),
-    fileURLToPath(new URL(`../../../out/native/darwin-${arch}/ludy-coreaudio-tap`, import.meta.url)),
-    fileURLToPath(new URL('../../../out/native/ludy-coreaudio-tap', import.meta.url)),
-  ].filter(Boolean);
+    ...(validArch ? [fileURLToPath(new URL(`../../out/native/darwin-${validArch}/ludy-coreaudio-tap`, import.meta.url))] : []),
+    fileURLToPath(new URL('../../out/native/ludy-coreaudio-tap', import.meta.url)),
+  ];
   for (const path of candidates) {
     if (checkExists(path)) return path;
   }
