@@ -204,7 +204,7 @@ BEGIN
     IF p_user_id IS NOT NULL AND v_link_status = 'active' AND v_tenant_status = 'active' THEN
       INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
       VALUES (v_org, p_user_id, v_role)
-      ON CONFLICT (org_id, user_id) DO NOTHING
+      ON CONFLICT ON CONSTRAINT tenant_member_pkey DO NOTHING
       RETURNING role INTO v_existing_role;
 
       IF FOUND THEN
