@@ -19,6 +19,8 @@ const NOT_SHOWN: Record<string, string> = {
   CONVERSATION_MERGE_INVALID: 'conversation merge',
   // Projects automation recursion depth guard (#6621) runs inside background system dispatch, never called by SPA screens.
   PROJECT_AUTOMATION_DEPTH_EXCEEDED: 'projects automation',
+  // User-actor guard on finance intake commands (#7989): SPA callers always authenticate as user actors; only system/agent actors hit this guard.
+  USER_ACTOR_REQUIRED: 'finance intake user actor guard',
   // The ads draft an AI app saves over MCP (#3861) is a new draft only: the refusal answers a connected app, and no screen sends that command.
   ADS_DRAFT_AI_NEW_ONLY: 'mcp ads draft',
   // The automated Boost (W6, #6511): slice 1 has no screen that sends its commands (the sweep runs ads.autoboost.run_one as the system, the card that turns the rule on is slice 2, #6539, which
