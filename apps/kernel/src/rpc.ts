@@ -40,7 +40,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -344,12 +344,14 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, type EInvoiceSuggestSource, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
+import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
+import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -912,12 +914,14 @@ export function createRpcHandler(
   const financeOverviewAi = overviewAi(conversationReader?.overviewSentence ? { overviewSentence: conversationReader.overviewSentence.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
+  const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): the same reader and model, a budget of its own; told strictly non-PII worksheet facts.
   const financeHouseholdQttAi = householdQttAi(conversationReader?.householdQttNote ? { householdQttNote: conversationReader.householdQttNote.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): the same reader and model, a budget of its own; told the computed figures and dates only.
   const financeCashForecastAi = cashForecastAi(conversationReader?.cashForecastSentence ? { cashForecastSentence: conversationReader.cashForecastSentence.bind(conversationReader) } : null, suggestionBudget());
+  const financeBudgetAlertAi = budgetAlertAi(conversationReader?.budgetAlertSentence ? { budgetAlertSentence: conversationReader.budgetAlertSentence.bind(conversationReader) } : null, suggestionBudget());
   // The accounting coworker that reads a question about the books (#5181): the same reader and model, a budget of its own; told only the owner's question with its dates and numbers blanked out, and it chooses an entry of a closed catalogue.
   const financeAskBooksAi = askBooksAi(conversationReader?.askBooksPick ? { askBooksPick: conversationReader.askBooksPick.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's plain-words note beside the VAT worksheet (#5422): the same reader and model, a budget of its own; told closed facts only (no amount, count, date or name).
@@ -6077,6 +6081,56 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeMonthEnd: {
+      summary: os.financeMonthEnd.summary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, month, legalEntityId } = input;
+          const [audit, pnl, receipts] = await Promise.all([
+            runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId }, { actor, orgId }),
+            runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', { month, legalEntityId }, { actor, orgId }),
+            runtime.query<TaxFilingReceiptListResult>('finance.tax_filing_receipt.list', { period: month, legalEntityId }, { actor, orgId }),
+          ]);
+          return explainMonthEndSummary(
+            financeMonthEndSummaryAi,
+            orgId,
+            actor.userId,
+            audit,
+            pnl,
+            receipts.filingStatus ?? 'not_filed',
+            lang ?? 'vi',
+          );
+        }),
+      ),
+      taxFilingReceipts: {
+        record: os.financeMonthEnd.taxFilingReceipts.record.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) =>
+            runtime.execute<TaxFilingReceiptRecordResult>('finance.tax_filing_receipt.record', input, { actor, orgId }),
+          ),
+        ),
+        list: os.financeMonthEnd.taxFilingReceipts.list.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) =>
+            runtime.query<TaxFilingReceiptListResult>('finance.tax_filing_receipt.list', input, { actor, orgId }),
+          ),
+        ),
+        download: os.financeMonthEnd.taxFilingReceipts.download.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const meta = await runtime.query<TaxFilingReceiptMeta>('finance.tax_filing_receipt.meta', input, { actor, orgId });
+            if (!store) {
+              throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+            }
+            const bytes = await readVerifiedTaxFilingReceipt(store, meta);
+            return {
+              receiptId: meta.receiptId,
+              fileName: meta.fileName,
+              contentType: meta.contentType,
+              sizeBytes: meta.sizeBytes,
+              sha256: meta.sha256,
+              contentBase64: Buffer.from(bytes).toString('base64'),
+            };
+          }),
+        ),
+      },
+    },
     financeFxRevaluation: {
       get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
     },
@@ -6135,6 +6189,36 @@ export function createRpcHandler(
           const variance = await runtime.query<FinanceExpenseVariance>('finance.expense_variance', ask, { actor, orgId });
           return explainExpenseVariance(financeExpenseVarianceAi, orgId, actor.userId, variance, lang ?? 'vi');
         }),
+      ),
+    },
+    financeExpenseBudgets: {
+      get: os.financeExpenseBudgets.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', input, { actor, orgId })),
+      ),
+      explain: os.financeExpenseBudgets.explain.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...ask } = input;
+          const budgets = await runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId });
+          return explainBudgetAlert(financeBudgetAlertAi, orgId, actor.userId, budgets, lang ?? 'vi');
+        }),
+      ),
+      set: os.financeExpenseBudgets.set.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceExpenseBudgetSaved>('finance.expense_budget.set', input, { actor, orgId })),
+      ),
+      resetDefaults: os.financeExpenseBudgets.resetDefaults.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceExpenseBudgetResetDefaultsResult>('finance.expense_budget.reset_defaults', input, { actor, orgId })),
+      ),
+      templatesList: os.financeExpenseBudgets.templatesList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query<FinanceRecurringExpenseTemplatesList>('finance.recurring_expense_templates.list', input, { actor, orgId })),
+      ),
+      templateSet: os.financeExpenseBudgets.templateSet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringExpenseTemplateSaved>('finance.recurring_expense_template.set', input, { actor, orgId })),
+      ),
+      templateRemove: os.financeExpenseBudgets.templateRemove.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringExpenseTemplateRemoved>('finance.recurring_expense_template.remove', input, { actor, orgId })),
+      ),
+      generateDrafts: os.financeExpenseBudgets.generateDrafts.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute<FinanceRecurringExpenseGenerateDraftsResult>('finance.recurring_expense.generate_drafts', input, { actor, orgId })),
       ),
     },
     financeUnusualEntries: {
@@ -7142,6 +7226,9 @@ export function createRpcHandler(
     portalList: {
       reconcile: os.portalList.reconcile.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.portal_list.reconcile', input, { actor, orgId })),
+      ),
+      reconcileThreeWay: os.portalList.reconcileThreeWay.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.portal_reconcile.three_way', input, { actor, orgId })),
       ),
       import: os.portalList.import.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.portal_list.import', input, { actor, orgId })),

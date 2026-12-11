@@ -574,6 +574,26 @@ export type CashForecastItemTable = Refine<
   }
 >;
 
+// Monthly operating expense budgets and recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892).
+export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
+export type ExpenseBudgetCategory = (typeof EXPENSE_BUDGET_CATEGORIES)[number];
+export const RECURRING_EXPENSE_VOUCHER_TYPES = ['cash_payment', 'bank_debit'] as const;
+export type RecurringExpenseVoucherType = (typeof RECURRING_EXPENSE_VOUCHER_TYPES)[number];
+export type ExpenseBudgetTable = Refine<
+  G.FinanceExpenseBudgetTable,
+  {
+    category: ColumnType<ExpenseBudgetCategory, ExpenseBudgetCategory, never>;
+  }
+>;
+export type RecurringExpenseTemplateTable = Refine<
+  G.FinanceRecurringExpenseTemplateTable,
+  {
+    category: ColumnType<ExpenseBudgetCategory, ExpenseBudgetCategory, ExpenseBudgetCategory>;
+    voucher_type: ColumnType<RecurringExpenseVoucherType, RecurringExpenseVoucherType, RecurringExpenseVoucherType>;
+  }
+>;
+export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
+
 // A person's mark that one hit of the monthly review of unusual entries was looked at (#5182): one row per (entry, rule); insert-only for the tenant role.
 export const ENTRY_REVIEW_RULES = ['duplicate_invoice', 'control_manual', 'amount_outlier', 'new_account', 'off_day'] as const;
 export type EntryReviewRule = (typeof ENTRY_REVIEW_RULES)[number];
@@ -588,6 +608,19 @@ export type VatReturnFiledTable = Refine<
   {
     status: ColumnType<(typeof VAT_RETURN_FILED_STATUSES)[number], (typeof VAT_RETURN_FILED_STATUSES)[number], never>;
     source: ColumnType<(typeof VAT_RETURN_FILED_SOURCES)[number] | null, (typeof VAT_RETURN_FILED_SOURCES)[number] | null, never>;
+  }
+>;
+
+// Archived electronic tax filing receipts (#7930, Wave 64b): append-only PDF/XML evidence linked to ludy_kernel.file.
+export const TAX_FILING_RETURN_KINDS = ['vat_01_gtgt', 'vat_01_cnkd', 'pit_05_kk', 'pit_05_qtt', 'cit_03_tndn', 'fs_annual'] as const;
+export type TaxFilingReturnKind = (typeof TAX_FILING_RETURN_KINDS)[number];
+export const TAX_FILING_RECEIPT_CONTENT_TYPES = ['application/pdf', 'application/xml', 'text/xml'] as const;
+export type TaxFilingReceiptContentType = (typeof TAX_FILING_RECEIPT_CONTENT_TYPES)[number];
+export type TaxFilingReceiptTable = Refine<
+  G.FinanceTaxFilingReceiptTable,
+  {
+    return_kind: ColumnType<TaxFilingReturnKind, TaxFilingReturnKind, never>;
+    content_type: ColumnType<TaxFilingReceiptContentType, TaxFilingReceiptContentType, never>;
   }
 >;
 
@@ -3457,6 +3490,9 @@ type Refined = Tables<{
   'ludy_finance.channel_settlement_line': ChannelSettlementLineTable;
   'ludy_finance.stock_alias': StockAliasTable;
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
+  'ludy_finance.expense_budget': ExpenseBudgetTable;
+  'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
+  'ludy_finance.recurring_expense_generation': RecurringExpenseGenerationTable;
   'ludy_finance.household_profile': HouseholdProfileTable;
   'ludy_finance.household_qtt_expense_override': HouseholdQttExpenseOverrideTable;
   'ludy_finance.opening_invoice': OpeningInvoiceTable;
@@ -3486,6 +3522,7 @@ type Refined = Tables<{
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
+  'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.vat_return_filed': VatReturnFiledTable;
   'ludy_finance.journal_voucher': JournalVoucherTable;
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;

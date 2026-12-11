@@ -61,6 +61,8 @@ export interface TaxPortalClient {
   login(username: string, password: string, captcha: { key: string; answer: string }): Promise<string>;
   // Every purchase invoice dated in [from, to] (YYYY-MM-DD), one month of the range at a time, every query and page.
   purchaseInvoices(token: string, from: string, to: string, step?: StepLimit): Promise<PortalAnswer[]>;
+  // Every sold invoice dated in [from, to] (YYYY-MM-DD), one month of the range at a time, every query and page.
+  salesInvoices(token: string, from: string, to: string, step?: StepLimit): Promise<PortalAnswer[]>;
   // One invoice's signed XML as the portal serves it (a ZIP holding the XML, or the XML itself).
   invoiceXml(token: string, invoice: PortalXmlItem, step?: StepLimit): Promise<Uint8Array>;
 }
@@ -96,11 +98,19 @@ const MAX_XML_BYTES = 5 * 1024 * 1024;
 // Which list queries a sync runs, in order (PortalQuery in @ludy/mod-finance): purchase invoices with a tax authority
 // code (ttxly 5), received without a code (6), from cash registers on the main endpoint (8), and the cash register
 // endpoint itself.
-const QUERIES: ReadonlyArray<{ query: PortalQuery; path: string; filter: string | null }> = [
+const PURCHASE_QUERIES: ReadonlyArray<{ query: PortalQuery; path: string; filter: string | null }> = [
   { query: 'purchase_5', path: '/query/invoices/purchase', filter: 'ttxly==5' },
   { query: 'purchase_6', path: '/query/invoices/purchase', filter: 'ttxly==6' },
   { query: 'purchase_8', path: '/query/invoices/purchase', filter: 'ttxly==8' },
   { query: 'sco', path: '/sco-query/invoices/purchase', filter: null },
+];
+
+// Outbound ("bán ra") invoice queries on the same GDT CQT endpoints (Wave 66d, #7956).
+const SOLD_QUERIES: ReadonlyArray<{ query: PortalQuery; path: string; filter: string | null }> = [
+  { query: 'sold_5', path: '/query/invoices/sold', filter: 'ttxly==5' },
+  { query: 'sold_6', path: '/query/invoices/sold', filter: 'ttxly==6' },
+  { query: 'sold_8', path: '/query/invoices/sold', filter: 'ttxly==8' },
+  { query: 'sco_sold', path: '/sco-query/invoices/sold', filter: null },
 ];
 
 const zCaptcha = z.object({ key: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/), content: z.string().max(MAX_CAPTCHA_BYTES) });
@@ -192,6 +202,39 @@ export function createTaxPortalClient(options: TaxPortalOptions = {}): TaxPortal
   }
   const authorized = (token: string): GuardedRequest => ({ method: 'GET', headers: { accept: 'application/json', authorization: `Bearer ${token}` } });
 
+  async function fetchInvoices(
+    queries: ReadonlyArray<{ query: PortalQuery; path: string; filter: string | null }>,
+    token: string,
+    from: string,
+    to: string,
+    step?: StepLimit,
+  ): Promise<PortalAnswer[]> {
+    const answers: PortalAnswer[] = queries.map((q) => ({ query: q.query, rows: [] }));
+    let rows = 0;
+    let first = true;
+    for (const range of monthRanges(from, to)) {
+      for (const [i, q] of queries.entries()) {
+        const search = [`tdlap=ge=${vnDate(range.from)}T00:00:00`, `tdlap=le=${vnDate(range.to)}T23:59:59`, ...(q.filter ? [q.filter] : [])].join(';');
+        for (let page = 0; ; page++) {
+          if (page >= maxPages) throw new TaxPortalError('TOO_LARGE');
+          if (!first) await sleep(gapMs);
+          first = false;
+          const r = await send(`${q.path}?sort=tdlap:desc,khmshdon:asc,shdon:desc&size=${pageSize}&page=${page}&search=${search}`, authorized(token), MAX_JSON_BYTES, step);
+          if (r.status !== 200 || isHtml(r)) throw failure(r);
+          const parsed = zPage.safeParse(parsePortalJson(r.body));
+          if (!parsed.success) throw new TaxPortalError('BAD_ANSWER');
+          const got = parsed.data.datas ?? parsed.data.data ?? [];
+          rows += got.length;
+          if (rows > maxRows) throw new TaxPortalError('TOO_LARGE');
+          (answers[i] as PortalAnswer).rows.push(...got);
+          const total = parsed.data.total === undefined ? null : Number(parsed.data.total);
+          if (got.length < pageSize || (total !== null && (page + 1) * pageSize >= total)) break;
+        }
+      }
+    }
+    return answers;
+  }
+
   return {
     origin: base.origin,
 
@@ -225,30 +268,11 @@ export function createTaxPortalClient(options: TaxPortalOptions = {}): TaxPortal
     },
 
     async purchaseInvoices(token, from, to, step) {
-      const answers: PortalAnswer[] = QUERIES.map((q) => ({ query: q.query, rows: [] }));
-      let rows = 0;
-      let first = true;
-      for (const range of monthRanges(from, to)) {
-        for (const [i, q] of QUERIES.entries()) {
-          const search = [`tdlap=ge=${vnDate(range.from)}T00:00:00`, `tdlap=le=${vnDate(range.to)}T23:59:59`, ...(q.filter ? [q.filter] : [])].join(';');
-          for (let page = 0; ; page++) {
-            if (page >= maxPages) throw new TaxPortalError('TOO_LARGE');
-            if (!first) await sleep(gapMs);
-            first = false;
-            const r = await send(`${q.path}?sort=tdlap:desc,khmshdon:asc,shdon:desc&size=${pageSize}&page=${page}&search=${search}`, authorized(token), MAX_JSON_BYTES, step);
-            if (r.status !== 200 || isHtml(r)) throw failure(r);
-            const parsed = zPage.safeParse(parsePortalJson(r.body));
-            if (!parsed.success) throw new TaxPortalError('BAD_ANSWER');
-            const got = parsed.data.datas ?? parsed.data.data ?? [];
-            rows += got.length;
-            if (rows > maxRows) throw new TaxPortalError('TOO_LARGE');
-            (answers[i] as PortalAnswer).rows.push(...got);
-            const total = parsed.data.total === undefined ? null : Number(parsed.data.total);
-            if (got.length < pageSize || (total !== null && (page + 1) * pageSize >= total)) break;
-          }
-        }
-      }
-      return answers;
+      return fetchInvoices(PURCHASE_QUERIES, token, from, to, step);
+    },
+
+    async salesInvoices(token, from, to, step) {
+      return fetchInvoices(SOLD_QUERIES, token, from, to, step);
     },
 
     async invoiceXml(token, invoice, step) {

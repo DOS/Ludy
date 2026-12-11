@@ -9,6 +9,7 @@ import { STOCK_LEAD_DAYS_DEFAULT, STOCK_LOW_MAX, STOCK_REORDER_HINT_MAX, STOCK_R
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -338,7 +339,12 @@ export function LowStock({ legalEntityId, ready, canWrite }: { legalEntityId: st
   const leadDays = setting.data?.leadDays ?? STOCK_LEAD_DAYS_DEFAULT;
   return (
     <section className="mb-8" aria-label={t('title')} data-testid="stock-low">
-      <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-base font-medium text-foreground">{t('title')}</h2>
+        <InfoPopover label={t('title')} side="bottom" align="start">
+          {t('subtitleInfo', { days: leadDays })}
+        </InfoPopover>
+      </div>
       <p className="mb-3 text-sm text-subtle-foreground" data-testid="stock-low-subtitle">{t('subtitle', { days: leadDays })}</p>
       {/* The delivery time could not be read: the list still shows, but it says it assumes the default instead of passing it off as the org's own (#5238). */}
       {setting.isError && <ErrorText>{t('leadDaysFailed', { days: leadDays })}</ErrorText>}

@@ -61,6 +61,13 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ProjectBoardView, type BoardColumnStatus } from '../components/project-board.tsx';
 import { ProjectActiveFilterChips, type ActiveProjectFilterChip } from '../components/project-active-filters.tsx';
 import { ProjectDisplayPopover } from '../components/project-display-popover.tsx';
+import { ProjectShortcutsDialog } from '../components/project-shortcuts-dialog.tsx';
+import {
+  ProjectWorkToolbar,
+  resolveSavedViewDeselectState,
+  type ProjectWorkViewMode,
+  type WorkViewFilterSnapshot,
+} from '../components/project-work-toolbar.tsx';
 import { ProjectTimelineView } from '../components/project-timeline.tsx';
 import { ProjectAcceptanceSignHandoff, useSignAppEnabled } from '../components/project-acceptance-sign-handoff.tsx';
 import { ProjectNavCustomizeDialog } from '../components/project-nav-customize-dialog.tsx';
@@ -158,13 +165,20 @@ import {
 import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/projects-time.ts';
 import {
   EMPTY_TASK_FILTER,
+  TASK_SORT_OPTIONS,
   astToTaskFilter,
   taskConditionLabel,
   taskFilterToAst,
+  taskSortOfValue,
   taskSortValue,
   type TaskFilterState,
 } from '../lib/task-filter.ts';
 import { useProjectDisplayPrefs } from '../lib/project-display-prefs.ts';
+import {
+  stepActiveTaskIndex,
+  useProjectBoardShortcuts,
+} from '../lib/project-board-shortcuts.ts';
+import type { TaskGroupSeedPatch } from '../lib/project-board-grouping.ts';
 import {
   PROJECT_VIEW_SELECT_EVENT,
   clearPendingProjectView,
@@ -829,6 +843,14 @@ export function ProjectDetailView({
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const [displayPrefs, displayPrefsActions] = useProjectDisplayPrefs();
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
+  const [displayPopoverOpen, setDisplayPopoverOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [editingTaskInitialSection, setEditingTaskInitialSection] = useState<'vy' | undefined>(undefined);
+  const [columnMoveRequest, setColumnMoveRequest] = useState<{ taskId: string; delta: -1 | 1; seq: number } | null>(null);
+  const inlineSearchRef = useRef<HTMLInputElement>(null);
+  const visibleTaskIdsRef = useRef<readonly string[]>([]);
+  const columnMoveSeqRef = useRef(0);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddTitle, setQuickAddTitle] = useState('');
   const [quickAddSeatId, setQuickAddSeatId] = useState('');
@@ -867,6 +889,26 @@ export function ProjectDetailView({
   const [sortDirection, setSortDirection] = useState<ProjectCustomFieldSortDirection>('asc');
   const [selectedMetricsCycleId, setSelectedMetricsCycleId] = useState('');
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [selectedSavedViewId, setSelectedSavedViewId] = useState<string | null>(null);
+  const preSavedViewSnapshotRef = useRef<WorkViewFilterSnapshot<
+    ProjectViewMode,
+    {
+      bar: TaskFilterState;
+      sort: SavedViewSort | null;
+      positionId: string;
+      includeCancelled: boolean;
+      timelinePositionId: string;
+      timelineIncludeCancelled: boolean;
+      priorityFilters: ProjectTaskPriority[];
+      issueTypeFilters: ProjectTaskIssueType[];
+      labelFilters: string[];
+      milestoneFilter: string;
+      cycleFilter: ProjectCycleFilter;
+      customFieldFilters: ProjectCustomFieldFilter[];
+      sortByCustomFieldId: string;
+      sortDirection: ProjectCustomFieldSortDirection;
+    }
+  > | null>(null);
   const [savedViewClearKey, setSavedViewClearKey] = useState(0);
   const [kernelViewClearKey, setKernelViewClearKey] = useState(0);
   const lastSelectedTaskIdRef = useRef<string | null>(null);
@@ -899,6 +941,8 @@ export function ProjectDetailView({
     setSort(nextSort);
     setSortByCustomFieldId('');
     setSortDirection('asc');
+    preSavedViewSnapshotRef.current = null;
+    setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
   };
   const applySavedView = (next: ProjectSavedViewState) => {
@@ -967,6 +1011,8 @@ export function ProjectDetailView({
     setSortDirection('asc');
     setSelectedMetricsCycleId('');
     setSelectedTaskIds([]);
+    preSavedViewSnapshotRef.current = null;
+    setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
     lastSelectedTaskIdRef.current = null;
@@ -987,6 +1033,7 @@ export function ProjectDetailView({
       customFieldsOpen ||
       automationsOpen ||
       githubOpen ||
+      shortcutsOpen ||
       editingTask !== null;
     if (dialogOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1011,6 +1058,7 @@ export function ProjectDetailView({
     customFieldsOpen,
     automationsOpen,
     githubOpen,
+    shortcutsOpen,
     editingTask,
   ]);
 
@@ -1067,6 +1115,8 @@ export function ProjectDetailView({
     orpc.projects.triage.list.queryOptions({ input: { projectId: id, statuses: ['pending'], limit: 1 } }),
   );
   const projectTriagePendingCount = projectTriageBadgeQuery.data?.counts.pending ?? 0;
+  const savedViewsQuery = useQuery(orpc.projects.savedView.list.queryOptions({ input: { projectId: id } }));
+  const projectSavedViews = savedViewsQuery.data?.views ?? [];
   const cyclesEnabled = boardQuery.data?.project.cyclesEnabled === true;
   const pointsEnabled = boardQuery.data?.project.pointsEnabled === true;
   useEffect(() => {
@@ -1199,6 +1249,70 @@ export function ProjectDetailView({
     }),
   );
 
+  const setTaskGroupMetadata = useMutation(
+    orpc.projects.task.setMetadata.mutationOptions({
+      onSuccess: refreshProjectQueries,
+    }),
+  );
+
+  const updateTaskGroupAssignee = useMutation(
+    orpc.tasks.update.mutationOptions({
+      onSuccess: refreshProjectQueries,
+    }),
+  );
+
+  const bulkUpdateTaskGroup = useMutation(
+    orpc.projects.task.bulkUpdate.mutationOptions({
+      onSuccess: refreshProjectQueries,
+    }),
+  );
+
+  const handleUpdateTaskGroupFields = (taskId: string, patch: TaskGroupSeedPatch) => {
+    setMoveError(null);
+    const hasMetaPatch =
+      patch.priority !== undefined ||
+      patch.milestoneId !== undefined ||
+      patch.issueType !== undefined;
+    const hasAssigneePatch = patch.assigneePositionId !== undefined;
+    if (!hasMetaPatch && !hasAssigneePatch) return;
+    void (async () => {
+      try {
+        if (hasMetaPatch && hasAssigneePatch) {
+          await bulkUpdateTaskGroup.mutateAsync({
+            projectId: id,
+            taskIds: [taskId],
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.milestoneId !== undefined ? { milestoneId: patch.milestoneId } : {}),
+            ...(patch.issueType !== undefined ? { issueType: patch.issueType } : {}),
+            assigneePositionId: patch.assigneePositionId ?? null,
+            idempotencyKey: crypto.randomUUID(),
+          });
+          return;
+        }
+        if (hasMetaPatch) {
+          await setTaskGroupMetadata.mutateAsync({
+            projectId: id,
+            taskId,
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.milestoneId !== undefined ? { milestoneId: patch.milestoneId } : {}),
+            ...(patch.issueType !== undefined ? { issueType: patch.issueType } : {}),
+            idempotencyKey: crypto.randomUUID(),
+          });
+          return;
+        }
+        if (hasAssigneePatch) {
+          await updateTaskGroupAssignee.mutateAsync({
+            id: taskId,
+            assigneePositionId: patch.assigneePositionId ?? null,
+            idempotencyKey: crypto.randomUUID(),
+          });
+        }
+      } catch (err) {
+        setMoveError(err);
+      }
+    })();
+  };
+
   const [savingTimelineTaskId, setSavingTimelineTaskId] = useState<string | null>(null);
   const setTaskDates = useMutation(
     orpc.projects.setTaskDates.mutationOptions({
@@ -1309,6 +1423,88 @@ export function ProjectDetailView({
       return prev.includes(taskId) ? prev.filter((item) => item !== taskId) : [...prev, taskId];
     });
   };
+
+  const isWorkItemsViewForShortcuts = view === 'board' || view === 'list' || view === 'timeline';
+  useProjectBoardShortcuts({
+    enabled: Boolean(boardQuery.data) && isWorkItemsViewForShortcuts,
+    shortcutsDialogOpen: shortcutsOpen,
+    onAction: (action) => {
+      const currentBoard = boardQuery.data;
+      if (!currentBoard) return false;
+      const canWriteProject = currentBoard.project.canWrite && currentBoard.project.status !== 'archived';
+      const isBoardOrList = view === 'board' || view === 'list';
+      const visibleActiveId =
+        isBoardOrList && activeTaskId && visibleTaskIdsRef.current.includes(activeTaskId)
+          ? activeTaskId
+          : null;
+      switch (action) {
+        case 'new_task':
+          if (!canWriteProject) return false;
+          setQuickAddOpen(true);
+          return true;
+        case 'focus_search':
+          if (!isBoardOrList) return false;
+          inlineSearchRef.current?.focus();
+          return true;
+        case 'next_task':
+          if (!isBoardOrList || visibleTaskIdsRef.current.length === 0) return false;
+          setActiveTaskId((cur) => stepActiveTaskIndex(visibleTaskIdsRef.current, cur, 'next'));
+          return true;
+        case 'prev_task':
+          if (!isBoardOrList || visibleTaskIdsRef.current.length === 0) return false;
+          setActiveTaskId((cur) => stepActiveTaskIndex(visibleTaskIdsRef.current, cur, 'prev'));
+          return true;
+        case 'edit_task': {
+          if (!canWriteProject || !visibleActiveId) return false;
+          const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
+          if (!target) return false;
+          setEditingTaskInitialSection(undefined);
+          setEditingTask(target);
+          return true;
+        }
+        case 'toggle_select':
+          if (!canWriteProject || !visibleActiveId) return false;
+          handleToggleTaskSelect(visibleActiveId, {
+            shiftKey: false,
+            orderedIds: visibleTaskIdsRef.current,
+          });
+          return true;
+        case 'toggle_filter':
+          setFilterPopoverOpen((prev) => !prev);
+          return true;
+        case 'toggle_display':
+          setDisplayPopoverOpen((prev) => !prev);
+          return true;
+        case 'view_board':
+          handleViewChange('board');
+          return true;
+        case 'view_list':
+          handleViewChange('list');
+          return true;
+        case 'move_col_prev':
+          if (!canWriteProject || !visibleActiveId) return false;
+          columnMoveSeqRef.current += 1;
+          setColumnMoveRequest({ taskId: visibleActiveId, delta: -1, seq: columnMoveSeqRef.current });
+          return true;
+        case 'move_col_next':
+          if (!canWriteProject || !visibleActiveId) return false;
+          columnMoveSeqRef.current += 1;
+          setColumnMoveRequest({ taskId: visibleActiveId, delta: 1, seq: columnMoveSeqRef.current });
+          return true;
+        case 'open_vy': {
+          if (!canWriteProject || !visibleActiveId) return false;
+          const target = currentBoard.tasks.find((item) => item.id === visibleActiveId);
+          if (!target) return false;
+          setEditingTaskInitialSection('vy');
+          setEditingTask(target);
+          return true;
+        }
+        case 'toggle_shortcuts':
+          setShortcutsOpen((prev) => !prev);
+          return true;
+      }
+    },
+  });
 
   if (!boardQuery.data) {
     if (boardQuery.error) return <LoadError error={boardQuery.error} refetch={boardQuery.refetch} isFetching={boardQuery.isFetching} />;
@@ -1435,10 +1631,36 @@ export function ProjectDetailView({
     { value: 'story_points:asc', label: t('softwareMeta.sort.storyPointsAsc') },
   ];
 
+  const displaySortOptions = [
+    { value: '', label: tt('sort.default') },
+    ...TASK_SORT_OPTIONS.map((value) => {
+      const labelKey =
+        value === 'due:asc'
+          ? 'sort.due_asc'
+          : value === 'due:desc'
+            ? 'sort.due_desc'
+            : value === 'created:asc'
+              ? 'sort.created_asc'
+              : value === 'created:desc'
+                ? 'sort.created_desc'
+                : value === 'updated:asc'
+                  ? 'sort.updated_asc'
+                  : value === 'updated:desc'
+                    ? 'sort.updated_desc'
+                    : value === 'title:asc'
+                      ? 'sort.title_asc'
+                      : 'sort.title_desc';
+      return { value, label: tt(labelKey) };
+    }),
+    ...extraSortOptions,
+  ];
+
   const clearAllProjectFilters = () => {
     if (view === 'timeline') {
       setTimelinePositionId('');
       setTimelineIncludeCancelled(false);
+      preSavedViewSnapshotRef.current = null;
+      setSelectedSavedViewId(null);
       setSavedViewClearKey((n) => n + 1);
       return;
     }
@@ -1453,6 +1675,8 @@ export function ProjectDetailView({
     setCustomFieldFilters([]);
     setSortByCustomFieldId('');
     setSortDirection('asc');
+    preSavedViewSnapshotRef.current = null;
+    setSelectedSavedViewId(null);
     setSavedViewClearKey((n) => n + 1);
     setKernelViewClearKey((n) => n + 1);
   };
@@ -1646,74 +1870,123 @@ export function ProjectDetailView({
     }
   }
 
+  const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
+  const activeRollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
+  const showCustomFieldsToolbar =
+    (view === 'board' || view === 'list') && (activeCustomFields.length > 0 || activeRollups.length > 0);
+  const handleExportCsv = () => {
+    const assigneeByPositionId = new Map(
+      seats.map((seat) => [
+        seat.id,
+        seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
+      ]),
+    );
+    // board.tasks already populates task.customFields directly; pass undefined to avoid reallocating a map.
+    const csv = buildProjectTasksCsv(tasks, activeCustomFields, undefined, {
+      headers: {
+        taskKey: t('customFields.csvHeaders.taskKey'),
+        title: t('customFields.csvHeaders.title'),
+        status: t('customFields.csvHeaders.status'),
+        priority: t('customFields.csvHeaders.priority'),
+        assignee: t('customFields.csvHeaders.assignee'),
+        due: t('customFields.csvHeaders.due'),
+      },
+      statusLabels: {
+        todo: tt('status.todo'),
+        in_progress: tt('status.in_progress'),
+        waiting: tt('status.waiting'),
+        in_review: tt('status.in_review'),
+        done: tt('status.done'),
+        cancelled: tt('status.cancelled'),
+      },
+      priorityLabels: {
+        none: t('softwareMeta.priorities.none'),
+        low: t('softwareMeta.priorities.low'),
+        medium: t('softwareMeta.priorities.medium'),
+        high: t('softwareMeta.priorities.high'),
+        urgent: t('softwareMeta.priorities.urgent'),
+      },
+      assigneeByPositionId,
+      boolTrue: t('customFields.boolTrue'),
+      boolFalse: t('customFields.boolFalse'),
+    });
+    downloadProjectTasksCsv(projectCsvFilename(project.name), csv);
+  };
+  const activeSavedViewId =
+    selectedSavedViewId !== null && projectSavedViews.some((saved) => saved.id === selectedSavedViewId)
+      ? selectedSavedViewId
+      : null;
+
   return (
     <div className="flex min-w-0 flex-col">
       <header
         data-testid="project-detail-header"
         data-nav-mode={projectNavMode}
-        className="z-20 flex min-h-11.5 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-background/95 px-3 py-1 backdrop-blur-sm md:sticky md:top-12 md:px-4"
+        className="z-20 flex flex-col border-b border-border bg-background/95 backdrop-blur-sm md:sticky md:top-12"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Link
-                  to="/o/$slug/projects"
-                  params={{ slug }}
-                  aria-label={t('backToList')}
-                  className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-                />
-              }
-            >
-              <ProjectIcon name="back" className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipContent>{t('backToList')}</TooltipContent>
-          </Tooltip>
-          <div className="flex min-w-0 items-center gap-1.5">
-            <NavIcon name="projects" className="size-4 shrink-0 text-primary" />
+        <div className="flex min-h-11.5 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1 md:flex-nowrap md:px-4">
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
             <Tooltip>
               <TooltipTrigger
-                render={<h1 className="max-w-44 truncate text-sm font-semibold text-foreground sm:max-w-56" />}
+                render={
+                  <Link
+                    to="/o/$slug/projects"
+                    params={{ slug }}
+                    aria-label={t('backToList')}
+                    className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
+                  />
+                }
               >
-                {project.name}
+                <ProjectIcon name="back" className="size-3.5" />
               </TooltipTrigger>
-              <TooltipContent>{project.name}</TooltipContent>
+              <TooltipContent>{t('backToList')}</TooltipContent>
             </Tooltip>
-            {project.status !== 'active' && (
-              <Badge variant={projectStatusVariant(project.status)} className="h-5 px-1.5 text-xs">
-                {t(`status.${project.status}`)}
-              </Badge>
-            )}
-            {project.visibility === 'private' && (
-              <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-xs" data-testid="project-detail-private-badge">
-                <VisibilityIcon shared={false} className="size-3" />
-                {t('visibility.privateBadge')}
-              </Badge>
-            )}
-            {githubEnabled && (
-              canConfigureGithub ? (
-                <button
-                  type="button"
-                  onClick={() => setGithubOpen(true)}
-                  className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border px-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5"
-                  data-testid="project-github-active-pill"
+            <div className="flex min-w-0 items-center gap-1.5">
+              <NavIcon name="projects" className="size-4 shrink-0 text-primary" />
+              <Tooltip>
+                <TooltipTrigger
+                  render={<h1 className="max-w-44 truncate text-sm font-semibold text-foreground sm:max-w-56" />}
                 >
-                  <ProjectIcon name="link" className="size-3" />
-                  <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
-                </button>
-              ) : (
-                <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="project-github-active-pill">
-                  <ProjectIcon name="link" className="size-3" />
-                  <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
+                  {project.name}
+                </TooltipTrigger>
+                <TooltipContent>{project.name}</TooltipContent>
+              </Tooltip>
+              {project.status !== 'active' && (
+                <Badge variant={projectStatusVariant(project.status)} className="h-5 px-1.5 text-xs">
+                  {t(`status.${project.status}`)}
                 </Badge>
-              )
-            )}
+              )}
+              {project.visibility === 'private' && (
+                <Badge variant="secondary" className="h-5 gap-1 px-1.5 text-xs" data-testid="project-detail-private-badge">
+                  <VisibilityIcon shared={false} className="size-3" />
+                  {t('visibility.privateBadge')}
+                </Badge>
+              )}
+              {githubEnabled && (
+                canConfigureGithub ? (
+                  <button
+                    type="button"
+                    onClick={() => setGithubOpen(true)}
+                    className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border px-2 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5"
+                    data-testid="project-github-active-pill"
+                  >
+                    <ProjectIcon name="link" className="size-3" />
+                    <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
+                  </button>
+                ) : (
+                  <Badge variant="outline" className="h-5 gap-1 px-1.5 text-xs" data-testid="project-github-active-pill">
+                    <ProjectIcon name="link" className="size-3" />
+                    <span>{project.taskKeyPrefix ?? t('github.detailActivePill')}</span>
+                  </Badge>
+                )
+              )}
+            </div>
           </div>
 
-          <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-border sm:inline-block" />
+          <span aria-hidden="true" className="hidden h-4 w-px shrink-0 bg-border md:inline-block" />
 
           {projectNavMode === 'tabbed' ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+            <div className="order-3 flex w-full min-w-0 flex-nowrap items-center gap-0.5 overflow-x-auto md:order-2 md:w-auto md:flex-1">
               <div
                 role="tablist"
                 aria-label={t('detail.featureTabsLabel')}
@@ -1739,7 +2012,7 @@ export function ProjectDetailView({
                   nextTab?.focus();
                   nextTab?.click();
                 }}
-                className="flex flex-wrap items-center gap-0.5"
+                className="flex flex-nowrap items-center gap-0.5"
               >
                 <button
                   type="button"
@@ -1749,7 +2022,7 @@ export function ProjectDetailView({
                   onClick={() => handleViewChange(lastWorkView)}
                   data-testid="project-tab-work-items"
                   className={cn(
-                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     isWorkItemsView
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1772,7 +2045,7 @@ export function ProjectDetailView({
                   onClick={() => handleViewChange('comms')}
                   data-testid="view-toggle-comms"
                   className={cn(
-                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     view === 'comms'
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1797,7 +2070,7 @@ export function ProjectDetailView({
                   onClick={() => handleViewChange('triage')}
                   data-testid="view-toggle-triage"
                   className={cn(
-                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     view === 'triage'
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1819,7 +2092,7 @@ export function ProjectDetailView({
                     onClick={() => handleViewChange('notes')}
                     data-testid="view-toggle-notes"
                     className={cn(
-                      'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                      'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                       view === 'notes'
                         ? 'bg-primary/15 text-primary'
                         : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1836,7 +2109,7 @@ export function ProjectDetailView({
                   onClick={() => handleViewChange('time')}
                   data-testid="view-toggle-time"
                   className={cn(
-                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     view === 'time'
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1852,7 +2125,7 @@ export function ProjectDetailView({
                   onClick={() => handleViewChange('analytics')}
                   data-testid="view-toggle-analytics"
                   className={cn(
-                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     view === 'analytics'
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1868,7 +2141,7 @@ export function ProjectDetailView({
                   onClick={() => handleViewChange('portal')}
                   data-testid="view-toggle-portal"
                   className={cn(
-                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     view === 'portal'
                       ? 'bg-primary/15 text-primary'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1885,7 +2158,7 @@ export function ProjectDetailView({
                     onClick={() => handleViewChange('automations')}
                     data-testid="view-toggle-automations"
                     className={cn(
-                      'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                      'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                       view === 'automations'
                         ? 'bg-primary/15 text-primary'
                         : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1911,7 +2184,7 @@ export function ProjectDetailView({
                   onClick={() => setCyclesExpanded((prev) => !prev)}
                   data-testid="project-tab-cycles"
                   className={cn(
-                    'inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
                     cyclesExpanded
                       ? 'bg-accent text-foreground'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -1924,7 +2197,7 @@ export function ProjectDetailView({
                 type="button"
                 onClick={() => setMilestonesOpen(true)}
                 data-testid="project-milestones-button"
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
+                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
               >
                 <span>{t('softwareMeta.milestonesButton')}</span>
                 {(board.milestones?.length ?? 0) > 0 && (
@@ -1935,7 +2208,10 @@ export function ProjectDetailView({
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground" data-testid="project-accordion-section-indicator">
+            <div
+              className="order-3 flex w-full items-center gap-1.5 text-xs font-medium text-foreground md:order-2 md:w-auto md:flex-1"
+              data-testid="project-accordion-section-indicator"
+            >
               <span>{activeSectionLabel}</span>
               {isWorkItemsView && (
                 <Badge
@@ -1964,69 +2240,277 @@ export function ProjectDetailView({
               )}
             </div>
           )}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {isWorkItemsView && (
-            <Tabs value={view} onValueChange={(next) => handleViewChange(next as ProjectViewMode)}>
-              <TabsList
-                aria-label={t('detail.viewSwitchLabel')}
-                className="flex h-auto items-center gap-0.5 p-0.5 group-data-horizontal/tabs:h-auto"
+          <div className="order-2 flex shrink-0 items-center gap-1.5 md:order-3">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                aria-label={t('detail.projectActionsMenu')}
+                data-testid="project-actions-menu-trigger"
+                className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
               >
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <TabsTrigger
-                        value="board"
-                        data-testid="view-toggle-board"
-                        aria-label={t('detail.viewBoard')}
-                        className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
-                      />
-                    }
+                <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
+                  <circle cx="3" cy="8" r="1.25" />
+                  <circle cx="8" cy="8" r="1.25" />
+                  <circle cx="13" cy="8" r="1.25" />
+                </svg>
+                {pendingAutomationProposalsCount > 0 && (
+                  <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary" aria-hidden="true" />
+                )}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuItem
+                  onClick={() => setWeeklyStatusOpen((prev) => !prev)}
+                  data-testid="project-weekly-status-menu-item"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="calendar" />
+                  <span>{t('weeklyStatus.ask')}</span>
+                </DropdownMenuItem>
+                {canOpenAcceptance && (
+                  <DropdownMenuItem
+                    onClick={() => setAcceptanceOpen(true)}
+                    data-testid="project-acceptance-menu-item"
+                    className="max-md:min-h-11"
                   >
-                    <ProjectIcon name="board" className="size-3.5" />
-                    <span className="hidden xl:inline">{t('detail.viewBoard')}</span>
-                  </TooltipTrigger>
-                  <TooltipContent>{t('detail.viewBoard')}</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <TabsTrigger
-                        value="list"
-                        data-testid="view-toggle-list"
-                        aria-label={t('detail.viewList')}
-                        className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
-                      />
-                    }
+                    <ProjectIcon name="file" />
+                    <span>{t('acceptance.openBtn')}</span>
+                  </DropdownMenuItem>
+                )}
+                {project.canWrite && project.status !== 'archived' && (
+                  <DropdownMenuItem
+                    onClick={() => setProposeSourceOpen(true)}
+                    data-testid="propose-tasks-from-source-button"
+                    className="max-md:min-h-11"
                   >
-                    <ProjectIcon name="list" className="size-3.5" />
-                    <span className="hidden xl:inline">{t('detail.viewList')}</span>
-                  </TooltipTrigger>
-                  <TooltipContent>{t('detail.viewList')}</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <TabsTrigger
-                        value="timeline"
-                        data-testid="view-toggle-timeline"
-                        aria-label={t('detail.viewTimeline')}
-                        className="h-auto min-h-11 flex-none gap-1 px-2 text-xs md:min-h-7"
-                      />
-                    }
+                    <ProjectIcon name="bot" />
+                    <span>{t('detail.proposeFromSource')}</span>
+                  </DropdownMenuItem>
+                )}
+                {project.canWrite && (
+                  <DropdownMenuItem
+                    onClick={() => setAttachOpen(true)}
+                    data-testid="attach-task-button"
+                    className="max-md:min-h-11"
                   >
-                    <ProjectIcon name="calendar" className="size-3.5" />
-                    <span className="hidden xl:inline">{t('detail.viewTimeline')}</span>
-                  </TooltipTrigger>
-                  <TooltipContent>{t('detail.viewTimeline')}</TooltipContent>
-                </Tooltip>
-              </TabsList>
-            </Tabs>
-          )}
+                    <ProjectIcon name="link" />
+                    <span>{t('detail.addExisting')}</span>
+                  </DropdownMenuItem>
+                )}
+                {project.canWrite && project.status !== 'archived' && (board.issueTemplates?.length ?? 0) > 0 && (
+                  <DropdownMenuItem
+                    onClick={() => setCreateFromTemplateOpen(true)}
+                    data-testid="project-new-from-template-button"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="file" />
+                    <span>{t('softwareMeta.newFromTemplateButton')}</span>
+                  </DropdownMenuItem>
+                )}
+                {project.canWrite && project.visibility !== 'private' && (
+                  <DropdownMenuItem
+                    onClick={() => setSaveTemplateOpen(true)}
+                    data-testid="save-as-template-button"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="template" />
+                    <span>{t('detail.saveAsTemplate')}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                {project.canManage && project.status !== 'archived' && (
+                  <DropdownMenuItem
+                    onClick={() => setColumnsOpen(true)}
+                    data-testid="customize-columns-button"
+                    className="max-md:min-h-11"
+                  >
+                    <NavIcon name="settings" />
+                    <span>{t('detail.customizeColumns')}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem
+                  onClick={() => setLabelsOpen(true)}
+                  data-testid="project-labels-button"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="tag" />
+                  <span>{t('softwareMeta.labelsButton')}</span>
+                </DropdownMenuItem>
+                {projectNavMode === 'accordion' && (
+                  <DropdownMenuItem
+                    onClick={() => setMilestonesOpen(true)}
+                    data-testid="project-milestones-button"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="target" />
+                    <span>{t('softwareMeta.milestonesButton')}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem
+                  onClick={() => setIssueTemplatesOpen(true)}
+                  data-testid="project-issue-templates-button"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="template" />
+                  <span>{t('softwareMeta.issueTemplatesButton')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setAutomationsOpen(true)}
+                  data-testid="project-automations-button"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="repeat" />
+                  <span className="flex-1">{t('automations.toolbarButton')}</span>
+                  {pendingAutomationProposalsCount > 0 && (
+                    <Badge variant="proposal" className="tabular-nums" data-testid="project-automations-pending-count">
+                      {String(pendingAutomationProposalsCount)}
+                    </Badge>
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setSettingsOpen(true)}
+                  data-testid="project-settings-button"
+                  className="max-md:min-h-11"
+                >
+                  <NavIcon name="settings" />
+                  <span>{t('detail.settingsTeam')}</span>
+                </DropdownMenuItem>
+                {githubEnabled && canConfigureGithub && (
+                  <DropdownMenuItem
+                    onClick={() => setGithubOpen(true)}
+                    data-testid="project-github-menu-item"
+                    className="max-md:min-h-11"
+                  >
+                    <ProjectIcon name="link" />
+                    <span>{t('github.detailActivePill')}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => setCustomizeNavOpen(true)}
+                  data-testid="project-header-customize-nav"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="filters" />
+                  <span>{tNav('projectNavCustomize.trigger')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <div className="space-y-0.5 px-2 py-1.5 text-xs text-muted-foreground">
+                  <p className="tabular-nums">
+                    {t('detail.progressLabel', {
+                      done: String(doneCount),
+                      total: String(totalTaskCount),
+                      pct: String(pct),
+                    })}
+                  </p>
+                  <p className="tabular-nums" data-testid="project-detail-members-pill">
+                    {t('card.membersCount', { count: String(projectMemberCount) })} ·{' '}
+                    {project.ownerName ? t('card.owner', { name: project.ownerName }) : t('card.noOwner')}
+                  </p>
+                </div>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-          {isWorkItemsView && (
-            <>
+            {project.canWrite && project.status !== 'archived' && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setQuickAddOpen(true)}
+                data-testid="project-header-add-task-button"
+                className="min-h-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0"
+              >
+                <ProjectIcon name="plus" className="size-3.5" />
+                <span>{t('detail.addTaskButton')}</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {isWorkItemsView && (
+        <ProjectWorkToolbar
+            view={view as ProjectWorkViewMode}
+            onViewChange={(next) => handleViewChange(next)}
+            search={bar.search}
+            onSearchChange={(nextSearch) => setBar((prev) => ({ ...prev, search: nextSearch }))}
+            savedViews={projectSavedViews}
+            activeSavedViewId={activeSavedViewId}
+            onSelectSavedView={(saved) => {
+              if (!saved) {
+                const restored = resolveSavedViewDeselectState(preSavedViewSnapshotRef.current, view, {
+                  bar: EMPTY_TASK_FILTER,
+                  sort: null,
+                  positionId: '',
+                  includeCancelled: false,
+                  timelinePositionId: '',
+                  timelineIncludeCancelled: false,
+                  priorityFilters: [],
+                  issueTypeFilters: [],
+                  labelFilters: [],
+                  milestoneFilter: '',
+                  cycleFilter: { mode: 'all' },
+                  customFieldFilters: [],
+                  sortByCustomFieldId: '',
+                  sortDirection: 'asc',
+                });
+                preSavedViewSnapshotRef.current = null;
+                setSelectedSavedViewId(null);
+                userPickedView.current = true;
+                setView(restored.view);
+                setBar(restored.filters.bar);
+                setSort(restored.filters.sort);
+                setPositionId(restored.filters.positionId);
+                setIncludeCancelled(restored.filters.includeCancelled);
+                setTimelinePositionId(restored.filters.timelinePositionId);
+                setTimelineIncludeCancelled(restored.filters.timelineIncludeCancelled);
+                setPriorityFilters(restored.filters.priorityFilters);
+                setIssueTypeFilters(restored.filters.issueTypeFilters);
+                setLabelFilters(restored.filters.labelFilters);
+                setMilestoneFilter(restored.filters.milestoneFilter);
+                setCycleFilter(restored.filters.cycleFilter);
+                setCustomFieldFilters(restored.filters.customFieldFilters);
+                setSortByCustomFieldId(restored.filters.sortByCustomFieldId);
+                setSortDirection(restored.filters.sortDirection);
+                setSelectedTaskIds([]);
+                setKernelViewClearKey((n) => n + 1);
+                lastSelectedTaskIdRef.current = null;
+                return;
+              }
+              if (activeSavedViewId === null) {
+                preSavedViewSnapshotRef.current = {
+                  view,
+                  filters: {
+                    bar,
+                    sort,
+                    positionId,
+                    includeCancelled,
+                    timelinePositionId,
+                    timelineIncludeCancelled,
+                    priorityFilters: [...priorityFilters],
+                    issueTypeFilters: [...issueTypeFilters],
+                    labelFilters: [...labelFilters],
+                    milestoneFilter,
+                    cycleFilter,
+                    customFieldFilters: [...customFieldFilters],
+                    sortByCustomFieldId,
+                    sortDirection,
+                  },
+                };
+              }
+              setSelectedSavedViewId(saved.id);
+              applySavedView({ viewMode: saved.viewMode, filters: saved.filters, sort: saved.sort });
+            }}
+            canEdit={project.canWrite && project.status !== 'archived'}
+            onOpenWeeklyStatus={() => setWeeklyStatusOpen((prev) => !prev)}
+            onOpenProposeFromSource={
+              project.canWrite && project.status !== 'archived' ? () => setProposeSourceOpen(true) : undefined
+            }
+            showExportCsv={!showCustomFieldsToolbar}
+            exportCsvDisabled={tasks.length === 0}
+            onExportCsv={handleExportCsv}
+            searchInputRef={inlineSearchRef}
+            disableBuiltInSearchShortcut
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            filterSlot={
               <Popover open={filterPopoverOpen} onOpenChange={setFilterPopoverOpen}>
                 <PopoverTrigger
                   data-testid="project-filter-button"
@@ -2061,7 +2545,7 @@ export function ProjectDetailView({
                 <PopoverContent
                   data-testid="project-filter-popover"
                   align="end"
-                  className="w-96 max-w-[calc(100vw-2rem)] p-4"
+                  className="max-h-[min(75vh,36rem)] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto p-4"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
                     <PopoverTitle className="text-xs font-semibold">{t('filterPopover.title')}</PopoverTitle>
@@ -2081,23 +2565,31 @@ export function ProjectDetailView({
 
                   <div className="mt-3 space-y-3">
                     {(view === 'board' || view === 'list') && (
-                      <TaskFilterBar
-                        idPrefix="project-tasks-filter"
-                        bar={bar}
-                        setBar={setBar}
-                        sort={sort}
-                        setSort={(nextSort) => {
-                          setSort(nextSort);
-                          if (nextSort !== null) {
-                            setSortByCustomFieldId('');
-                          }
-                        }}
-                        extraSortOptions={extraSortOptions}
-                        positions={filterPositions}
-                      />
+                      <div className="space-y-2">
+                        <p className="text-xs font-medium text-muted-foreground">
+                          {t('filterPopover.sectionQuick')}
+                        </p>
+                        <TaskFilterBar
+                          idPrefix="project-tasks-filter"
+                          bar={bar}
+                          setBar={setBar}
+                          sort={sort}
+                          setSort={(nextSort) => {
+                            setSort(nextSort);
+                            if (nextSort !== null) {
+                              setSortByCustomFieldId('');
+                            }
+                          }}
+                          extraSortOptions={extraSortOptions}
+                          positions={filterPositions}
+                        />
+                      </div>
                     )}
 
                     <div className="space-y-2 border-t border-border pt-3">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        {t('filterPopover.sectionAttributes')}
+                      </p>
                       <div className="flex flex-col gap-1">
                         <Label
                           htmlFor={view === 'timeline' ? 'project-timeline-seat-filter' : 'project-seat-filter'}
@@ -2322,6 +2814,9 @@ export function ProjectDetailView({
                     </div>
 
                     <div className="space-y-2 border-t border-border pt-3">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        {t('filterPopover.sectionViews')}
+                      </p>
                       <ProjectSavedViewsBar
                         slug={slug}
                         projectId={project.id}
@@ -2331,6 +2826,8 @@ export function ProjectDetailView({
                         onApply={applySavedView}
                         clearKey={savedViewClearKey}
                         archived={project.status === 'archived'}
+                        activeId={activeSavedViewId}
+                        onActiveIdChange={setSelectedSavedViewId}
                       />
                       {(view === 'board' || view === 'list') && (
                         <ViewTabs
@@ -2345,194 +2842,34 @@ export function ProjectDetailView({
                   </div>
                 </PopoverContent>
               </Popover>
-
-              <ProjectDisplayPopover prefs={displayPrefs} actions={displayPrefsActions} />
-            </>
-          )}
-
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              aria-label={t('detail.projectActionsMenu')}
-              title={t('detail.projectActionsMenu')}
-              data-testid="project-actions-menu-trigger"
-              className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7 md:min-h-0 md:min-w-0"
-            >
-              <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
-                <circle cx="3" cy="8" r="1.25" />
-                <circle cx="8" cy="8" r="1.25" />
-                <circle cx="13" cy="8" r="1.25" />
-              </svg>
-              {pendingAutomationProposalsCount > 0 && (
-                <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary" aria-hidden="true" />
-              )}
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-60">
-              <DropdownMenuItem
-                onClick={() => setWeeklyStatusOpen((prev) => !prev)}
-                data-testid="project-weekly-status-menu-item"
-                className="max-md:min-h-11"
-              >
-                <ProjectIcon name="calendar" />
-                <span>{t('weeklyStatus.ask')}</span>
-              </DropdownMenuItem>
-              {canOpenAcceptance && (
-                <DropdownMenuItem
-                  onClick={() => setAcceptanceOpen(true)}
-                  data-testid="project-acceptance-menu-item"
-                  className="max-md:min-h-11"
-                >
-                  <ProjectIcon name="file" />
-                  <span>{t('acceptance.openBtn')}</span>
-                </DropdownMenuItem>
-              )}
-              {project.canWrite && project.status !== 'archived' && (
-                <DropdownMenuItem
-                  onClick={() => setProposeSourceOpen(true)}
-                  data-testid="propose-tasks-from-source-button"
-                  className="max-md:min-h-11"
-                >
-                  <ProjectIcon name="bot" />
-                  <span>{t('detail.proposeFromSource')}</span>
-                </DropdownMenuItem>
-              )}
-              {project.canWrite && (
-                <DropdownMenuItem
-                  onClick={() => setAttachOpen(true)}
-                  data-testid="attach-task-button"
-                  className="max-md:min-h-11"
-                >
-                  <ProjectIcon name="link" />
-                  <span>{t('detail.addExisting')}</span>
-                </DropdownMenuItem>
-              )}
-              {project.canWrite && project.status !== 'archived' && (board.issueTemplates?.length ?? 0) > 0 && (
-                <DropdownMenuItem
-                  onClick={() => setCreateFromTemplateOpen(true)}
-                  data-testid="project-new-from-template-button"
-                  className="max-md:min-h-11"
-                >
-                  <ProjectIcon name="file" />
-                  <span>{t('softwareMeta.newFromTemplateButton')}</span>
-                </DropdownMenuItem>
-              )}
-              {project.canWrite && project.visibility !== 'private' && (
-                <DropdownMenuItem
-                  onClick={() => setSaveTemplateOpen(true)}
-                  data-testid="save-as-template-button"
-                  className="max-md:min-h-11"
-                >
-                  <ProjectIcon name="template" />
-                  <span>{t('detail.saveAsTemplate')}</span>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-              {project.canManage && project.status !== 'archived' && (
-                <DropdownMenuItem
-                  onClick={() => setColumnsOpen(true)}
-                  data-testid="customize-columns-button"
-                  className="max-md:min-h-11"
-                >
-                  <NavIcon name="settings" />
-                  <span>{t('detail.customizeColumns')}</span>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem
-                onClick={() => setLabelsOpen(true)}
-                data-testid="project-labels-button"
-                className="max-md:min-h-11"
-              >
-                <ProjectIcon name="tag" />
-                <span>{t('softwareMeta.labelsButton')}</span>
-              </DropdownMenuItem>
-              {projectNavMode === 'accordion' && (
-                <DropdownMenuItem
-                  onClick={() => setMilestonesOpen(true)}
-                  data-testid="project-milestones-button"
-                  className="max-md:min-h-11"
-                >
-                  <ProjectIcon name="target" />
-                  <span>{t('softwareMeta.milestonesButton')}</span>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem
-                onClick={() => setIssueTemplatesOpen(true)}
-                data-testid="project-issue-templates-button"
-                className="max-md:min-h-11"
-              >
-                <ProjectIcon name="template" />
-                <span>{t('softwareMeta.issueTemplatesButton')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => setAutomationsOpen(true)}
-                data-testid="project-automations-button"
-                className="max-md:min-h-11"
-              >
-                <ProjectIcon name="repeat" />
-                <span className="flex-1">{t('automations.toolbarButton')}</span>
-                {pendingAutomationProposalsCount > 0 && (
-                  <Badge variant="proposal" className="tabular-nums" data-testid="project-automations-pending-count">
-                    {String(pendingAutomationProposalsCount)}
-                  </Badge>
-                )}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => setSettingsOpen(true)}
-                data-testid="project-settings-button"
-                className="max-md:min-h-11"
-              >
-                <NavIcon name="settings" />
-                <span>{t('detail.settingsTeam')}</span>
-              </DropdownMenuItem>
-              {githubEnabled && canConfigureGithub && (
-                <DropdownMenuItem
-                  onClick={() => setGithubOpen(true)}
-                  data-testid="project-github-menu-item"
-                  className="max-md:min-h-11"
-                >
-                  <ProjectIcon name="link" />
-                  <span>{t('github.detailActivePill')}</span>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => setCustomizeNavOpen(true)}
-                data-testid="project-header-customize-nav"
-                className="max-md:min-h-11"
-              >
-                <ProjectIcon name="filters" />
-                <span>{tNav('projectNavCustomize.trigger')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <div className="space-y-0.5 px-2 py-1.5 text-xs text-muted-foreground">
-                <p className="tabular-nums">
-                  {t('detail.progressLabel', {
-                    done: String(doneCount),
-                    total: String(totalTaskCount),
-                    pct: String(pct),
-                  })}
-                </p>
-                <p className="tabular-nums" data-testid="project-detail-members-pill">
-                  {t('card.membersCount', { count: String(projectMemberCount) })} ·{' '}
-                  {project.ownerName ? t('card.owner', { name: project.ownerName }) : t('card.noOwner')}
-                </p>
-              </div>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {project.canWrite && project.status !== 'archived' && (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setQuickAddOpen(true)}
-              data-testid="project-header-add-task-button"
-              className="min-h-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0"
-            >
-              <ProjectIcon name="plus" className="size-3.5" />
-              <span>{t('detail.addTaskButton')}</span>
-            </Button>
-          )}
-        </div>
-      </header>
+            }
+            displaySlot={
+              <ProjectDisplayPopover
+                prefs={displayPrefs}
+                actions={displayPrefsActions}
+                view={view === 'board' || view === 'list' || view === 'timeline' ? view : 'board'}
+                open={displayPopoverOpen}
+                onOpenChange={setDisplayPopoverOpen}
+                sortValue={taskSortValue(sort)}
+                sortOptions={displaySortOptions}
+                onSortChange={(nextVal) => {
+                  const nextSort = taskSortOfValue(
+                    nextVal,
+                    extraSortOptions.map((o) => o.value),
+                  );
+                  setSort(nextSort);
+                  if (nextSort !== null) {
+                    setSortByCustomFieldId('');
+                  }
+                }}
+                includeCancelled={view === 'timeline' ? timelineIncludeCancelled : includeCancelled}
+                onIncludeCancelledChange={(checked) =>
+                  view === 'timeline' ? setTimelineIncludeCancelled(checked) : setIncludeCancelled(checked)
+                }
+              />
+            }
+          />
+      )}
 
       {isWorkItemsView && (
         <ProjectActiveFilterChips
@@ -2651,6 +2988,8 @@ export function ProjectDetailView({
           onApply={applySavedView}
           clearKey={savedViewClearKey}
           archived={project.status === 'archived'}
+          activeId={activeSavedViewId}
+          onActiveIdChange={setSelectedSavedViewId}
         />
       )}
 
@@ -2803,157 +3142,114 @@ export function ProjectDetailView({
             <p className="text-xs text-muted-foreground">{t('detail.truncated', { count: String(tasks.length) })}</p>
           )}
 
-          {(() => {
-            const activeCustomFields = (board.customFields ?? []).filter((f) => f.archivedAt === null);
-            const rollups = (board.customFieldRollups ?? []).filter((r) => r.count > 0);
-            const handleExportCsv = () => {
-              const assigneeByPositionId = new Map(
-                seats.map((seat) => [
-                  seat.id,
-                  seatOptionLabel(seat, t('modals.aiSeatSuffix'), t('modals.openSeatSuffix')),
-                ]),
-              );
-              // board.tasks already populates task.customFields directly; pass undefined to avoid reallocating a map.
-              const csv = buildProjectTasksCsv(tasks, activeCustomFields, undefined, {
-                headers: {
-                  taskKey: t('customFields.csvHeaders.taskKey'),
-                  title: t('customFields.csvHeaders.title'),
-                  status: t('customFields.csvHeaders.status'),
-                  priority: t('customFields.csvHeaders.priority'),
-                  assignee: t('customFields.csvHeaders.assignee'),
-                  due: t('customFields.csvHeaders.due'),
-                },
-                statusLabels: {
-                  todo: tt('status.todo'),
-                  in_progress: tt('status.in_progress'),
-                  waiting: tt('status.waiting'),
-                  in_review: tt('status.in_review'),
-                  done: tt('status.done'),
-                  cancelled: tt('status.cancelled'),
-                },
-                priorityLabels: {
-                  none: t('softwareMeta.priorities.none'),
-                  low: t('softwareMeta.priorities.low'),
-                  medium: t('softwareMeta.priorities.medium'),
-                  high: t('softwareMeta.priorities.high'),
-                  urgent: t('softwareMeta.priorities.urgent'),
-                },
-                assigneeByPositionId,
-                boolTrue: t('customFields.boolTrue'),
-                boolFalse: t('customFields.boolFalse'),
-              });
-              downloadProjectTasksCsv(projectCsvFilename(project.name), csv);
-            };
-
-            return (
-              <div
-                data-testid="project-custom-fields-toolbar"
-                className="flex flex-wrap items-center justify-between gap-2"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  {rollups.length > 0 && (
-                    <div
-                      data-testid="project-custom-field-rollups-bar"
-                      className="flex flex-wrap items-center gap-1.5"
-                    >
-                      {rollups.map((r) => (
-                        <div
-                          key={`${r.fieldId}:${r.currencyCode ?? 'number'}`}
-                          data-testid={`project-rollup-pill-${r.fieldId}${r.currencyCode ? `-${r.currencyCode}` : ''}`}
-                          className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs"
-                        >
-                          <span className="font-medium text-foreground">{r.fieldName}:</span>
-                          <span className="text-muted-foreground">
-                            {t('customFields.rollupSum')}{' '}
-                            <span className="font-medium tabular-nums text-foreground">
-                              {formatCustomFieldMoneyDisplay(r.sum, r.currencyCode)}
-                            </span>
-                          </span>
-                          <span className="text-muted-foreground" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className="text-muted-foreground">
-                            {t('customFields.rollupAvg')}{' '}
-                            <span className="font-medium tabular-nums text-foreground">
-                              {formatCustomFieldMoneyDisplay(r.avg, r.currencyCode)}
-                            </span>
-                          </span>
-                          <span className="text-muted-foreground">
-                            ({t('customFields.rollupCount', { count: String(r.count) })})
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {activeCustomFields.length > 0 && (
-                    <div className="flex items-center gap-1.5">
-                      <Label htmlFor="project-custom-field-sort" className="sr-only">
-                        {t('customFields.sortLabel')}
-                      </Label>
-                      <NativeSelect
-                        id="project-custom-field-sort"
-                        data-testid="project-custom-field-sort"
-                        aria-label={t('customFields.sortLabel')}
-                        value={sortByCustomFieldId}
-                        onChange={(e) => {
-                          const nextId = e.target.value;
-                          setSortByCustomFieldId(nextId);
-                          if (nextId) {
-                            setSort(null);
-                          } else {
-                            setSortDirection('asc');
-                          }
-                        }}
-                        className="w-44 text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
-                      >
-                        <NativeSelectOption value="">{t('customFields.sortDefault')}</NativeSelectOption>
-                        {activeCustomFields.map((field) => (
-                          <NativeSelectOption key={field.id} value={field.id}>
-                            {field.name}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
-                      {sortByCustomFieldId && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          data-testid="project-custom-field-sort-direction"
-                          onClick={() => setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                          className="min-h-11 gap-1 px-2.5 text-xs sm:min-h-8"
-                        >
-                          <ProjectIcon
-                            name={sortDirection === 'asc' ? 'arrowUp' : 'arrowDown'}
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {sortDirection === 'asc' ? t('customFields.sortAsc') : t('customFields.sortDesc')}
-                          </span>
-                        </Button>
-                      )}
-                    </div>
-                  )}
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={tasks.length === 0}
-                    onClick={handleExportCsv}
-                    data-testid="project-export-csv-button"
-                    className="min-h-11 gap-1.5 px-2.5 text-xs sm:min-h-8"
+          {showCustomFieldsToolbar && (
+            <div
+              data-testid="project-custom-fields-toolbar"
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {activeRollups.length > 0 && (
+                  <div
+                    data-testid="project-custom-field-rollups-bar"
+                    className="flex flex-wrap items-center gap-1.5"
                   >
-                    <ProjectIcon name="download" className="size-3.5" aria-hidden="true" />
-                    <span>{t('customFields.exportCsvBtn')}</span>
-                  </Button>
-                </div>
+                    {activeRollups.map((r) => (
+                      <div
+                        key={`${r.fieldId}:${r.currencyCode ?? 'number'}`}
+                        data-testid={`project-rollup-pill-${r.fieldId}${r.currencyCode ? `-${r.currencyCode}` : ''}`}
+                        className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs"
+                      >
+                        <span className="font-medium text-foreground">{r.fieldName}:</span>
+                        <span className="text-muted-foreground">
+                          {t('customFields.rollupSum')}{' '}
+                          <span className="font-medium tabular-nums text-foreground">
+                            {formatCustomFieldMoneyDisplay(r.sum, r.currencyCode)}
+                          </span>
+                        </span>
+                        <span className="text-muted-foreground" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-muted-foreground">
+                          {t('customFields.rollupAvg')}{' '}
+                          <span className="font-medium tabular-nums text-foreground">
+                            {formatCustomFieldMoneyDisplay(r.avg, r.currencyCode)}
+                          </span>
+                        </span>
+                        <span className="text-muted-foreground">
+                          ({t('customFields.rollupCount', { count: String(r.count) })})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            );
-          })()}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeCustomFields.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <Label htmlFor="project-custom-field-sort" className="sr-only">
+                      {t('customFields.sortLabel')}
+                    </Label>
+                    <NativeSelect
+                      id="project-custom-field-sort"
+                      data-testid="project-custom-field-sort"
+                      aria-label={t('customFields.sortLabel')}
+                      value={sortByCustomFieldId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setSortByCustomFieldId(nextId);
+                        if (nextId) {
+                          setSort(null);
+                        } else {
+                          setSortDirection('asc');
+                        }
+                      }}
+                      className="w-44 text-xs [&>select]:min-h-11 sm:[&>select]:min-h-8"
+                    >
+                      <NativeSelectOption value="">{t('customFields.sortDefault')}</NativeSelectOption>
+                      {activeCustomFields.map((field) => (
+                        <NativeSelectOption key={field.id} value={field.id}>
+                          {field.name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                    {sortByCustomFieldId && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="project-custom-field-sort-direction"
+                        onClick={() => setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                        className="min-h-11 gap-1 px-2.5 text-xs sm:min-h-8"
+                      >
+                        <ProjectIcon
+                          name={sortDirection === 'asc' ? 'arrowUp' : 'arrowDown'}
+                          className="size-3.5"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {sortDirection === 'asc' ? t('customFields.sortAsc') : t('customFields.sortDesc')}
+                        </span>
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={tasks.length === 0}
+                  onClick={handleExportCsv}
+                  data-testid="project-export-csv-button"
+                  className="min-h-11 gap-1.5 px-2.5 text-xs sm:min-h-8"
+                >
+                  <ProjectIcon name="download" className="size-3.5" aria-hidden="true" />
+                  <span>{t('customFields.exportCsvBtn')}</span>
+                </Button>
+              </div>
+            </div>
+          )}
 
           {boardQuery.error && <ErrorText>{errorMessage(boardQuery.error)}</ErrorText>}
           {moveError !== null && <ErrorText>{errorMessage(moveError)}</ErrorText>}
@@ -2983,6 +3279,10 @@ export function ProjectDetailView({
             githubEnabled={githubEnabled}
             cycleNamesById={new Map((cyclesQuery.data?.cycles ?? []).map((c) => [c.id, `#${c.number} ${c.name}`]))}
             selectedTaskIds={selectedTaskIds}
+            activeTaskId={activeTaskId}
+            visibleTaskIdsRef={visibleTaskIdsRef}
+            columnMoveRequest={columnMoveRequest}
+            onColumnMoveHandled={() => setColumnMoveRequest(null)}
             onToggleTaskSelect={project.canWrite ? handleToggleTaskSelect : undefined}
             onSetTaskPoints={(taskId, storyPoints) => {
               setTaskPoints.mutate({
@@ -3032,8 +3332,20 @@ export function ProjectDetailView({
                 },
               );
             }}
+            onUpdateTaskGroupFields={project.canWrite ? handleUpdateTaskGroupFields : undefined}
             onCreateTask={handleBoardCreateTask}
-            onEditTask={setEditingTask}
+            onQuickVyTask={
+              project.canWrite
+                ? (task) => {
+                    setEditingTaskInitialSection('vy');
+                    setEditingTask(task);
+                  }
+                : undefined
+            }
+            onEditTask={(task) => {
+              setEditingTaskInitialSection(undefined);
+              setEditingTask(task);
+            }}
             onRemoveTask={(taskId) => {
               removeTask.mutate({
                 projectId: project.id,
@@ -3248,11 +3560,16 @@ export function ProjectDetailView({
         customFields={board.customFields ?? []}
         goalsEnabled={board.goalsEnabled === true}
         projectGoals={project.goals ?? []}
+        initialSection={editingTaskInitialSection}
         open={editingTask !== null}
         onOpenChange={(next) => {
-          if (!next) setEditingTask(null);
+          if (!next) {
+            setEditingTask(null);
+            setEditingTaskInitialSection(undefined);
+          }
         }}
       />
+      <ProjectShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <ProjectTemplateDialog
         mode="save"
         open={saveTemplateOpen}

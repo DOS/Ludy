@@ -175,6 +175,8 @@ export function ProjectSavedViewsBar({
   onApply,
   clearKey,
   archived = false,
+  activeId: controlledActiveId,
+  onActiveIdChange,
 }: {
   slug: string;
   projectId: string;
@@ -184,6 +186,8 @@ export function ProjectSavedViewsBar({
   onApply: (next: ProjectSavedViewState) => void;
   clearKey?: number;
   archived?: boolean;
+  activeId?: string | null | undefined;
+  onActiveIdChange?: ((nextId: string | null) => void) | undefined;
 }) {
   const t = useTranslations('projects.softwareMeta.savedViews');
   const nameId = useId();
@@ -192,7 +196,12 @@ export function ProjectSavedViewsBar({
   const viewsQuery = useQuery(orpc.projects.savedView.list.queryOptions({ input: { projectId } }));
   const list = viewsQuery.data?.views ?? [];
 
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [uncontrolledActiveId, setUncontrolledActiveId] = useState<string | null>(null);
+  const activeId = controlledActiveId !== undefined ? controlledActiveId : uncontrolledActiveId;
+  const setActiveId = (nextId: string | null) => {
+    setUncontrolledActiveId(nextId);
+    onActiveIdChange?.(nextId);
+  };
   const [mode, setMode] = useState<'none' | 'create' | 'rename'>('none');
   const [name, setName] = useState('');
   const [shared, setShared] = useState(false);

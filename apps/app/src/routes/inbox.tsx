@@ -7,6 +7,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
+import { CopyField } from '@ludy/ui/components/copy-field';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Label } from '@ludy/ui/components/label';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
@@ -354,12 +355,6 @@ export function InboxPage() {
   const excludedCount = bulkEnabled ? listed.filter((item) => excludedReason(item) !== null).length : 0;
   const allUnverified = allSignaturesUnverified(listed);
 
-  // The browser may refuse the clipboard: say so, and the address stays on screen to select (#1384).
-  const copyAddress = (address: string) =>
-    void navigator.clipboard.writeText(address).then(
-      () => toast(t('addressCopied')),
-      () => toast(t('copyRefused'), 'error'),
-    );
   const dropTarget = {
     onDragOver: (e: DragEvent) => {
       e.preventDefault();
@@ -383,6 +378,7 @@ export function InboxPage() {
       <PageHeader
         title={t('title')}
         subtitle={t('subtitle')}
+        info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap items-center gap-3">
             <UploadEntityPicker slug={slug} />
@@ -432,12 +428,15 @@ export function InboxPage() {
                 <Spinner />
               </div>
             ) : org.data?.inboundAddress ? (
-              <>
-                <p className="mt-2 font-mono text-sm break-all text-foreground">{org.data.inboundAddress}</p>
-                <Button variant="outline" size="lg" className="mt-3" onClick={() => copyAddress(org.data?.inboundAddress ?? '')}>
-                  {t('copyAddress')}
-                </Button>
-              </>
+              <CopyField
+                value={org.data.inboundAddress}
+                inputAriaLabel={t('forwardTitle')}
+                copyLabel={t('copyAddress')}
+                copiedLabel={t('addressCopied')}
+                onCopied={() => toast(t('addressCopied'))}
+                onCopyError={() => toast(t('copyRefused'), 'error')}
+                className="mt-2"
+              />
             ) : (
               <p className="mt-2 text-sm text-muted-foreground">{t('noInbound')}</p>
             )}
@@ -459,10 +458,15 @@ export function InboxPage() {
           {org.data?.inboundAddress && (
             <div className="flex min-w-0 flex-wrap items-center gap-2 sm:ml-auto">
               <span className="text-xs text-subtle-foreground">{t('forwardTo')}</span>
-              <span className="min-w-0 font-mono text-xs break-all text-foreground">{org.data.inboundAddress}</span>
-              <Button variant="outline" size="sm" onClick={() => copyAddress(org.data?.inboundAddress ?? '')}>
-                {t('copyAddress')}
-              </Button>
+              <CopyField
+                value={org.data.inboundAddress}
+                inputAriaLabel={t('forwardTo')}
+                copyLabel={t('copyAddress')}
+                copiedLabel={t('addressCopied')}
+                onCopied={() => toast(t('addressCopied'))}
+                onCopyError={() => toast(t('copyRefused'), 'error')}
+                className="min-w-0 flex-1 sm:w-80 sm:flex-none"
+              />
             </div>
           )}
         </div>

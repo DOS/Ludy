@@ -10,12 +10,14 @@ import { useLocale, useTranslations } from 'use-intl';
 import { UNUSUAL_NEW_ACCOUNT_MONTHS, vietnamToday, type FinanceUnusualEntries, type UnusualEntryHit } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
-import { client, errorMessage, orpc } from '../lib/api.ts';
+import { client, orpc } from '../lib/api.ts';
 import { defaultMonth, pickerMonths } from '../lib/expense-variance.ts';
 import { accountText, canReviewEntries, detailKind, noteFor } from '../lib/unusual-entries.ts';
-import { ErrorText } from '../components/ui.tsx';
+import { ErrorText, LoadError } from '../components/ui.tsx';
 
 function HitRow({ hit, note, slug, canMark, legalEntityId }: { hit: UnusualEntryHit; note: string | undefined; slug: string; canMark: boolean; legalEntityId: string }) {
   const t = useTranslations('financeOverview.unusual');
@@ -114,9 +116,8 @@ export function UnusualEntriesList({
       {data.moreHits > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('more', { count: data.moreHits })}</p>}
       {data.reviewed > 0 && <p className="mt-2 text-xs text-subtle-foreground">{t('reviewed', { count: data.reviewed })}</p>}
       {data.reviewedHits.length > 0 && (
-        <details className="mt-1" data-testid="unusual-reviewed">
-          <summary className="flex min-h-11 cursor-pointer items-center text-xs text-link md:min-h-8">{t('reviewedList.title')}</summary>
-          <ul className="space-y-2 pb-2">
+        <DisclosureCard title={t('reviewedList.title')} keepMounted className="mt-2" data-testid="unusual-reviewed">
+          <ul className="space-y-2">
             {data.reviewedHits.map(({ hit, reviewedByName, reviewedAt }) => (
               <li key={`${hit.rule}:${hit.entryId}`} className="text-xs" data-testid={`unusual-reviewed-${hit.rule}-${hit.entryId}`}>
                 <span className="text-foreground">{t(`rules.${hit.rule}`)}</span>
@@ -129,17 +130,28 @@ export function UnusualEntriesList({
               </li>
             ))}
           </ul>
-        </details>
+        </DisclosureCard>
       )}
-      <p className="mt-3 text-xs text-subtle-foreground">
-        {t('threshold', {
-          factor: String(data.thresholds.amountFactor),
-          months: String(data.thresholds.historyMonths),
-          history: String(data.thresholds.minHistory),
-          minDiff: f.money(data.thresholds.amountMinDiff),
-          offDay: f.money(data.thresholds.offDayMinAmount),
-        })}
-      </p>
+      <div className="mt-3 flex items-center gap-1.5 text-xs text-subtle-foreground">
+        <p>
+          {t('threshold', {
+            factor: String(data.thresholds.amountFactor),
+            months: String(data.thresholds.historyMonths),
+            history: String(data.thresholds.minHistory),
+            minDiff: f.money(data.thresholds.amountMinDiff),
+            offDay: f.money(data.thresholds.offDayMinAmount),
+          })}
+        </p>
+        <InfoPopover label={t('title')} side="top" align="start">
+          {t('thresholdInfo', {
+            factor: String(data.thresholds.amountFactor),
+            months: String(data.thresholds.historyMonths),
+            history: String(data.thresholds.minHistory),
+            minDiff: f.money(data.thresholds.amountMinDiff),
+            offDay: f.money(data.thresholds.offDayMinAmount),
+          })}
+        </InfoPopover>
+      </div>
       <p className="mt-1 text-xs text-subtle-foreground">{t('calendar')}</p>
     </>
   );
@@ -167,9 +179,14 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
     <section aria-labelledby="overview-unusual" className="mt-8" data-testid="unusual-entries">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 id="overview-unusual" tabIndex={-1} className="text-sm font-semibold outline-none">
-            {t('title')}
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 id="overview-unusual" tabIndex={-1} className="text-sm font-semibold outline-none">
+              {t('title')}
+            </h2>
+            <InfoPopover label={t('title')} side="bottom" align="start">
+              {t('subtitleInfo')}
+            </InfoPopover>
+          </div>
           <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
         </div>
         <label className="flex items-center gap-2 text-xs text-subtle-foreground">
@@ -185,12 +202,7 @@ export function UnusualEntriesCard({ slug, legalEntityId, ready }: { slug: strin
       </div>
       <Card className="mt-3 p-4">
         {read.isError ? (
-          <ErrorText>
-            {errorMessage(read.error)}{' '}
-            <button type="button" className="min-h-11 underline md:min-h-8" onClick={() => void read.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
+          <LoadError error={read.error} refetch={read.refetch} isFetching={read.isFetching} />
         ) : !data ? (
           <p className="text-sm text-muted-foreground" aria-busy="true">
             {t('loading')}

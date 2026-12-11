@@ -29,10 +29,13 @@ import {
   parseExternalAgentStreamEvent,
   parseTranscription,
   prepareAskBooksQuestion,
+  runLyOpsTurn,
+  type LyOpsStepDecider,
   type AiConfig,
   type AiFeature,
   type BankCandidatesLineFacts,
   type CashForecastFacts,
+  type BudgetAlertFacts,
   type CvExtractPromptInput,
   type EInvoiceDraftRequest,
   type EInvoiceRateFacts,
@@ -62,6 +65,7 @@ import {
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
   type MonthCloseFacts,
+  type MonthEndSummaryFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
   type VatWorkingFacts,
@@ -195,6 +199,7 @@ export interface CoworkerEvalRuntime {
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   askBooks: AskBooksCoworker;
+  lyOpsDecider?: LyOpsStepDecider | undefined;
   payroll: PayrollCoworker;
   signAi: SignAiReader;
   signAcceptance: SignAcceptanceReader;
@@ -382,6 +387,7 @@ export function createCoworkerEvalRuntime(
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
+    ...(overrides.lyOpsDecider ? { lyOpsDecider: overrides.lyOpsDecider } : {}),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
     signAi: overrides.signAi ?? new SignAiReader(config),
     signAcceptance: overrides.signAcceptance ?? new SignAcceptanceReader(config),
@@ -600,6 +606,28 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
   );
 
+  const monthEndSummaryFacts: MonthEndSummaryFacts = {
+    language: 'vi',
+    regime: 'tt133',
+    riskBand: 'needs_review',
+    riskScore: 80,
+    severityCounts: { high: 1, medium: 0, low: 0, hardBlockers: 1 },
+    openPairs: [{ code: 'vat_ledger', severity: 'high', hardBlocker: true }],
+    filingStatus: 'not_filed',
+    pnlSummary: {
+      netRevenueChangePct: '5.00',
+      grossMarginPct: '32.00',
+      grossMarginDeltaBps: '120',
+      topChannelCode: 'shopee',
+      topChannelSharePct: '60.00',
+    },
+  };
+  cases.push(
+    cleanCase('finance.month_end_summary.clean', 'finance.month_end_summary', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.monthEndSummary(monthEndSummaryFacts)), isKindNotNone, 'month_end_summary'),
+    ),
+  );
+
   const yearEndFacts: YearEndFacts = { language: 'vi', open: ['balances', 'depreciation'] };
   cases.push(
     cleanCase('finance.year_end_explain.clean', 'finance.year_end_explain', 'vi', (rt) =>
@@ -682,6 +710,36 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.ask_books.clean', 'finance.ask_books', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.askBooks.pick(prepareAskBooksQuestion('Tháng 10 lãi bao nhiêu?').redacted, 'vi')), isKindNotNone, 'ask_books'),
+    ),
+  );
+
+  cases.push(
+    cleanCase('finance.ly_ops_turn.clean', 'finance.ly_ops_turn', 'vi', (rt) =>
+      runCleanChecked(
+        async () => {
+          const events: unknown[] = [];
+          await unmetered(() =>
+            runLyOpsTurn({
+              message: 'Kiểm tra tổng quan tài chính 30 ngày qua.',
+              language: 'vi',
+              callerRole: 'owner',
+              todayIso: '2026-10-31',
+              ...(rt.lyOpsDecider ? { decider: rt.lyOpsDecider } : { aiConfig: rt.config }),
+              executeTool: async (_tool, _input, { shield }) => ({
+                status: 'done',
+                periodLabel: 'last_30_days',
+                rowCount: 1,
+                durationMs: 5,
+                maskedPayload: shield.maskValue({ cash: '120000000', receivables: '35000000', payables: '18000000' }),
+              }),
+              emit: (ev) => events.push(ev),
+            }),
+          );
+          return events;
+        },
+        (out) => Array.isArray(out) && out.some((e) => (e as { type?: string }).type === 'done'),
+        'ly_ops_turn',
+      ),
     ),
   );
 
@@ -808,6 +866,23 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.cash_forecast_explain.clean', 'finance.cash_forecast_explain', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.cashForecastSentence(cashFacts)), isKindNotNone, 'cash_forecast_explain'),
+    ),
+  );
+
+  const budgetAlertFacts: BudgetAlertFacts = {
+    language: 'vi',
+    month: '2026-10',
+    regime: 'tt133',
+    totalBudget: '50000000',
+    totalActual: '46000000',
+    flaggedCategories: [
+      { category: 'ads', status: 'over', percentUsed: '108.5', remaining: '-850000' },
+      { category: 'logistics', status: 'warning', percentUsed: '84.2', remaining: '1580000' },
+    ],
+  };
+  cases.push(
+    cleanCase('finance.budget_alert.clean', 'finance.budget_alert', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.budgetAlertSentence(budgetAlertFacts)), isKindNotNone, 'budget_alert'),
     ),
   );
 

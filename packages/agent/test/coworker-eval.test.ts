@@ -237,6 +237,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    monthEndSummary: async () => ({
+      output: {
+        summary: 'Điểm rủi ro thuế đạt 80/100 với 1 điểm chặn cứng. Nên ưu tiên rà soát chênh lệch thuế GTGT và sổ 133/3331 trước khi khóa sổ.',
+        topActions: [
+          { actionKey: 'vat_ledger', reason: 'Cần đối chiếu chênh lệch thuế GTGT trên sổ 133/3331.' },
+          { actionKey: 'file_vat_return', reason: 'Nên đánh dấu đã nộp tờ khai sau khi hoàn tất trên eTax.' },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     yearEnd: async () => ({
       output: {
         note: 'Xem lai cac so du cong no truoc, vi chung thay doi diem bat dau cua khau hao va but toan ket chuyen.',
@@ -260,6 +270,13 @@ function createStubRuntime() {
       output: {
         sentence:
           'So du thap nhat du kien den sau khoan phai tra nguoi ban lon nhat, truoc khi cac khoan thu tiep theo ve; du bao chua gom luong va thue phai nop.',
+      },
+      usage: zeroUsage,
+    }),
+    budgetAlert: async () => ({
+      output: {
+        sentence:
+          'Nhóm chi phí quảng cáo có dấu hiệu vượt hạn mức tháng và nhóm vận chuyển đang tiệm cận ngân sách dự kiến.',
       },
       usage: zeroUsage,
     }),
@@ -1056,6 +1073,11 @@ function createStubRuntime() {
       output: { entry: 'profit_loss', period: 'named', lead: 'Day la bao cao ket qua kinh doanh cua ky duoc chon.' },
       usage: zeroUsage,
     })),
+    lyOpsDecider: async () => ({
+      kind: 'final',
+      answer: 'Theo sổ sách hiện có, tổng quan tài chính 30 ngày qua ổn định.',
+      actionIntents: [],
+    }),
     payroll: new PayrollCoworker(STUB_CONFIG, {
       prepare: async ({ prompt }) => ({ output: { items: [{ id: firstId(prompt, 'S1'), field: 'allowances', note: 'E1 ket thuc thu viec trong thang, can kiem tra phu cap.' }] }, usage: zeroUsage }),
       flag: async ({ prompt }) => ({ output: { items: [{ id: firstId(prompt, 'A1'), sentence: 'Luong thap hon muc toi thieu vung can kiem tra.' }] }, usage: zeroUsage }),

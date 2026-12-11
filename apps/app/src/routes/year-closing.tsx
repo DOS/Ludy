@@ -8,7 +8,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
-import { ErrorText } from '../components/ui.tsx';
+import { ErrorText, LoadError } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 
 // Asks for the year-end closing (#889), kết chuyển: the kernel builds the entry from the ledger (classes 5 to 8 to 911,
@@ -68,14 +68,7 @@ export function YearClosingFormCard({ slug, onClose }: { slug: string; onClose: 
             ))}
           </NativeSelect>
         </label>
-        {taxProfile.isError && (
-          <ErrorText>
-            {errorMessage(taxProfile.error)}{' '}
-            <button type="button" className="inline-flex min-h-11 items-center underline" onClick={() => void taxProfile.refetch()}>
-              {root('common.retry')}
-            </button>
-          </ErrorText>
-        )}
+        {taxProfile.isError && <LoadError error={taxProfile.error} refetch={taxProfile.refetch} isFetching={taxProfile.isFetching} />}
         {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
         <div className="flex gap-2">
           <Button loading={request.isPending} type="submit" disabled={request.isPending || !entity.ready || !taxProfile.isSuccess}>

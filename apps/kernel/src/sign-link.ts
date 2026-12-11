@@ -50,6 +50,7 @@ import {
   type SignPublicOtpRequestResult,
   type SignPublicOtpVerifyResult,
   type SignPublicPasscodeVerifyResult,
+  type SignPublicSignerProgress,
   type SignPublicSubmitResult,
   type SignPublicVerifyResult,
   type SignPublicView,
@@ -101,6 +102,8 @@ export const SIGN_TOKEN_COMMENTS_PER_MINUTE = 10;
 
 const SIGN_ATTACHMENT_MAX_IMAGE_DIMENSION = 20_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const SIGN_SEALED_PDF_SENTINEL_ID = '00000000-0000-0000-0000-000000000001';
+export const SIGN_CERTIFICATE_PDF_SENTINEL_ID = '00000000-0000-0000-0000-000000000002';
 
 interface SqlErrorPayload {
   status: 'error';
@@ -302,6 +305,19 @@ export async function resolvePublicPdf(
 ): Promise<SignPdfLookup> {
   const parsed = zSignPublicPdfInput.safeParse(body);
   if (!parsed.success) return { status: 'not_found' };
+  const requestedDocumentId =
+    parsed.data.artifact === 'sealed'
+      ? SIGN_SEALED_PDF_SENTINEL_ID
+      : parsed.data.artifact === 'certificate'
+        ? SIGN_CERTIFICATE_PDF_SENTINEL_ID
+        : parsed.data.documentId ?? null;
+  if (
+    parsed.data.artifact === undefined &&
+    (requestedDocumentId === SIGN_SEALED_PDF_SENTINEL_ID ||
+      requestedDocumentId === SIGN_CERTIFICATE_PDF_SENTINEL_ID)
+  ) {
+    return { status: 'not_found' };
+  }
   const tokenHash = tokenHashOf(parsed.data.token);
   const decision = limitToken?.(tokenHash);
   if (decision && !decision.allowed) {
@@ -320,7 +336,7 @@ export async function resolvePublicPdf(
         sha256?: string;
       } | null;
     }>`
-      SELECT ludy_sign.public_pdf_source(${tokenHash}, ${parsed.data.documentId ?? null}::uuid) AS source
+      SELECT ludy_sign.public_pdf_source(${tokenHash}, ${requestedDocumentId}::uuid) AS source
     `.execute(db);
     return rows[0]?.source ?? null;
   });
@@ -351,6 +367,32 @@ export async function readPublicPdfBytes(store: BlobStore, source: SignPdfSource
     },
     SIGN_PDF_MAX_BYTES,
   );
+}
+
+function parsePublicSignerProgress(raw: unknown): SignPublicSignerProgress[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const items: SignPublicSignerProgress[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const e = entry as Record<string, unknown>;
+    if (
+      typeof e.name !== 'string' ||
+      typeof e.roleLabel !== 'string' ||
+      typeof e.routingOrder !== 'number' ||
+      typeof e.status !== 'string'
+    ) {
+      continue;
+    }
+    items.push({
+      name: e.name,
+      roleLabel: e.roleLabel,
+      signerRole: e.signerRole === 'approver' ? 'approver' : 'signer',
+      routingOrder: e.routingOrder,
+      status: e.status,
+      signedAt: typeof e.signedAt === 'string' ? e.signedAt : null,
+    });
+  }
+  return items.length > 0 ? items : undefined;
 }
 
 function parsePublicInstallmentBank(raw: unknown): SignPublicInstallmentBank | null {
@@ -503,17 +545,36 @@ export async function runSignView(
     };
   }
   if (view.state === 'already_completed') {
-    const deposit = parsePublicDepositSummary((view as { deposit?: unknown }).deposit ?? null);
-    const installmentBank = parsePublicInstallmentBank((view as { installmentBank?: unknown }).installmentBank ?? null);
-    const installments = parsePublicInstallments((view as { installments?: unknown }).installments ?? null, installmentBank);
+    const rawCompleted = view as {
+      orgName?: unknown;
+      completedAt?: unknown;
+      hasSealedPdf?: unknown;
+      hasCertificate?: unknown;
+      signers?: unknown;
+      deposit?: unknown;
+      installmentBank?: unknown;
+      installments?: unknown;
+    };
+    const deposit = parsePublicDepositSummary(rawCompleted.deposit ?? null);
+    const installmentBank = parsePublicInstallmentBank(rawCompleted.installmentBank ?? null);
+    const installments = parsePublicInstallments(rawCompleted.installments ?? null, installmentBank);
+    const signers = parsePublicSignerProgress(rawCompleted.signers ?? null);
+    const completedAt = typeof rawCompleted.completedAt === 'string' ? rawCompleted.completedAt : null;
+    const hasSealedPdf = rawCompleted.hasSealedPdf === true;
+    const hasCertificate = rawCompleted.hasCertificate === true;
     return {
       status: 'ok',
       view: {
         state: 'already_completed',
+        ...(typeof rawCompleted.orgName === 'string' ? { orgName: rawCompleted.orgName } : {}),
         ...brandingProp,
         title: view.title,
         status: view.status,
         signerRole: view.signerRole === 'approver' || resolved.signerRole === 'approver' ? 'approver' : 'signer',
+        completedAt,
+        hasSealedPdf,
+        hasCertificate,
+        ...(signers ? { signers } : {}),
         deposit,
         ...(installments ? { installments, installmentBank } : {}),
       },

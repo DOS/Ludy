@@ -160,10 +160,15 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #7918 (Wave 65a, step 0; Refs #7892): monthly expense budgets, recurring fixed-expense templates, and per-period draft generation log. Land before their tables.
-  'ludy_finance.expense_budget',
-  'ludy_finance.recurring_expense_generation',
-  'ludy_finance.recurring_expense_template',
+  // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
+  // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export templates (Fast, Bravo, and user profiles). Lands before its table.
+  'ludy_finance.export_template',
+  // #7986 (Wave 66a, step 0; Refs #7895): universal multi-file intake batches, learned Tier 1.5 classification rules, and per-file intake items. Land before their tables.
+  'ludy_finance.intake_batch',
+  'ludy_finance.intake_classification_rule',
+  'ludy_finance.intake_item',
+  // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log. Lands before its table.
+  'ludy_finance.payment_reminder_log',
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
@@ -171,8 +176,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.stock_period_layer',
   // #7041 (Inter-warehouse transfers, Build 14c; Refs #2525): ludy_finance.stock_transfer and ludy_finance.stock_transfer_line graduated to active RLS checks in Step 1.
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
-  // #7918 (Wave 64b, step 0; Refs #7891): append-only electronic tax filing receipts (PDF/XML with SHA-256 verification). Lands before its table.
-  'ludy_finance.tax_filing_receipt',
+  // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
   // Stage 17 HR (#7793, #7795): preboarding_invite graduated to active RLS checks in S17-2.
   // Stage 16 HR (#7405, #7406): contractor, contractor_commitment, and contractor_payout are graduated to active RLS checks.
@@ -2995,6 +2999,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export template (Fast, Bravo, or user profile).
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update editable columns (sheet_name, etc.), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.export_template': {
+    update: { set: 'sheet_name = sheet_name', blindSet: "sheet_name = 'Mua hang'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix template ${tag()}`,
+        voucher_kind: 'purchase',
+        sheet_name: 'Mua hang',
+        date_format: 'DD/MM/YYYY',
+        columns: JSON.stringify([{ header: 'Ngay hach toan', fieldKey: 'entryDate' }]),
+        updated_by: o.owner,
+      },
+    }),
+  },
   'ludy_finance.fixed_asset': {
     // An ended asset is frozen (its before-update trigger refuses any update, 55000), and the seeded rows of fixed_asset_end_proposal are ended assets: the probes touch the rows still open.
     update: { set: 'end_reason = end_reason', where: 'ended_month IS NULL' },
@@ -3036,6 +3057,72 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // insert; nothing updates or deletes a mark.
   'ludy_finance.input_vat_check': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), document_id: o.document, outcome: 'paid_by_bank', marked_by: o.owner } }),
+  },
+  // #7986 (Wave 66a, step 0; Refs #7895): universal multi-file intake session batch header.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, and update status; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.intake_batch': {
+    update: { set: 'status = status', blindSet: "status = 'open'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        status: 'open',
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #7986 (Wave 66a, step 0; Refs #7895): Tier 1.5 org-scoped learned vendor and pattern rule for document intake classification.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); mirrors ludy_finance.categorization_rule with plain normalized match_text (never regex); tenant roles read, insert, update target_kind, and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.intake_classification_rule': {
+    update: { set: 'target_kind = target_kind', blindSet: "target_kind = 'purchase_invoice'" },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        match_kind: 'filename_keyword',
+        match_text: `rls matrix ${tag()}`,
+        target_kind: 'purchase_invoice',
+        confirmed_by: o.owner,
+      },
+    }),
+  },
+  // #7986 (Wave 66a, step 0; Refs #7895): per-file document intake row inside an intake batch.
+  // Takes its batch's legal entity via b_legal_entity and seeds its parent intake_batch and ludy_kernel.file rows; tenant roles read, insert, and update classification/routing status; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.intake_item': {
+    update: { set: 'status = status', blindSet: "status = 'classified'" },
+    make: (o) => {
+      const batchId = randomUUID();
+      const sha256 = hex64();
+      const file = {
+        org_id: o.id,
+        id: randomUUID(),
+        sha256,
+        storage_key: `org/${o.id}/${sha256}`,
+        filename: 'invoice-sample.xml',
+        content_type: 'application/xml',
+        size_bytes: 1,
+        source: 'upload',
+      };
+      return {
+        setup: [
+          { table: 'ludy_finance.intake_batch', values: { org_id: o.id, id: batchId, status: 'open', created_by: o.owner } },
+          { table: 'ludy_kernel.file', values: file },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          batch_id: batchId,
+          file_id: file.id,
+          filename: 'invoice-sample.xml',
+          content_type: 'application/xml',
+          status: 'classified',
+          target_kind: 'purchase_invoice',
+          confidence_tier: 'high',
+          classifier_tier: 'tier1_deterministic',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   'ludy_finance.journal_entry': {
     make: (o) => {
@@ -3420,6 +3507,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // column grant), so the update probes assign name to itself.
   'ludy_finance.org_account': {
     make: (o) => ({ row: { org_id: o.id, code: `6422.${tag().toUpperCase()}`, name: 'RLS matrix sub-account', parent_code: '6422' } }),
+  },
+  // #7981 (Wave 63b, step 0; Refs #7890): cross-channel (Email + Zalo OA) 3-stage payment reminder delivery log.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its customer party; status transitions from queued to sent/failed. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.payment_reminder_log': {
+    update: { set: 'status = status', blindSet: "status = 'sent'" },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'organization', name: `RLS matrix customer ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          channel: 'email',
+          stage: 'pre_due_3d',
+          invoice_count: 1,
+          total: '1000000',
+          currency: 'VND',
+          status: 'sent',
+          sent_by: o.owner,
+        },
+      };
+    },
   },
   // What one journal entry adds to one account in its month (#1284): append-only, one row per (org, entry, account),
   // inserted only by the posting definer (tenant roles read). The row names the fixture's entry, with its own account

@@ -91,12 +91,12 @@ describe('the table of figures', () => {
     expect(html).toMatch(/Tiền đầu quý: [^<]*12[.,]345[.,]678/);
     // The labels are in words as well as a mark.
     expect(html).toContain('data-trend="rose"');
-    expect(html).toContain('<caption class="sr-only">Quý này nói gì</caption>');
+    expect(html).toMatch(/<caption[^>]*data-slot="table-caption"[^>]*class="[^"]*sr-only[^"]*">Quý này nói gì<\/caption>/);
   });
 
   it('puts the sideways scroller of the table in the tab order with a name, so a keyboard can scroll it, and makes it a group so it is no second landmark (axe: scrollable-region-focusable, landmark-unique)', () => {
     const html = render('vi', DATA);
-    expect(html).toMatch(/<div role="group" tabindex="0" aria-label="Quý này nói gì" class="[^"]*overflow-x-auto[^"]*">/);
+    expect(html).toMatch(/<div[^>]*data-slot="table-container"[^>]*role="group"[^>]*tabindex="0"[^>]*aria-label="Quý này nói gì"[^>]*class="[^"]*overflow-x-auto[^"]*">/);
     expect(html).not.toContain('role="region"');
   });
 

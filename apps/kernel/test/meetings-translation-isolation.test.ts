@@ -316,6 +316,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_sign_installment.sql',
       // #7864 (HR Stage 18 S18-1): org_purge restates the full table list adding ludy_hr.shift_open_claim and ludy_hr.shift_open_slot before ludy_hr.shift_swap_request.
       'ludy_hr_stage18_smart_shifts.sql',
+      // #7929 (Wave 65a; Refs #7892): org_purge restates the full table list deleting ludy_finance.recurring_expense_generation, recurring_expense_template, and expense_budget ahead of ludy_kernel.proposal.
+      'ludy_kernel_org_purge_expense_budgets.sql',
+      // #7930 (Wave 64b tax filing receipt archive): org_purge restates the full table list pinning ludy_finance.tax_filing_receipt.file_id in v_keep_file.
+      'ludy_kernel_org_purge_tax_filing_receipt.sql',
     ]);
   });
 });

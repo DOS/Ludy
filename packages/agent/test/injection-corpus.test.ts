@@ -7,6 +7,8 @@ import {
   ASK_BOOKS_ENTRIES,
   AdsCampaignWriter,
   AskBooksCoworker,
+  runLyOpsTurn,
+  type LyOpsAgentSseEvent,
   CitEstimateCoworker,
   AdvanceSettleCoworker,
   OpeningInvoiceDraftCoworker,
@@ -87,6 +89,7 @@ import {
   type MisaAmisBlockerNotesFacts,
   type MisaCheckLineFacts,
   type MonthCloseFacts,
+  type MonthEndSummaryFacts,
   type YearEndFacts,
   type HouseholdQttFacts,
   type VatWorkingFacts,
@@ -133,6 +136,7 @@ import {
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
+  type BudgetAlertFacts,
   type WriterChannel,
 } from '../src/index.ts';
 import {
@@ -298,6 +302,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         monthClose: async () => ({ output: { note: c.poisonedOutput, order: ['proposals', 'bank'] }, usage: zeroUsage }),
       });
       const res = await reader.monthCloseNote({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.month_end_summary: refuses every injection payload via InboxReader.monthEndSummary', async () => {
+    cover('finance.month_end_summary');
+    const facts: MonthEndSummaryFacts = {
+      language: 'vi',
+      regime: 'tt133',
+      riskBand: 'needs_review',
+      riskScore: 80,
+      severityCounts: { high: 1, medium: 0, low: 0, hardBlockers: 1 },
+      openPairs: [{ code: 'vat_ledger', severity: 'high', hardBlocker: true }],
+      filingStatus: 'not_filed',
+      pnlSummary: {
+        netRevenueChangePct: '5.00',
+        grossMarginPct: '32.00',
+        grossMarginDeltaBps: '120',
+        topChannelCode: 'shopee',
+        topChannelSharePct: '60.00',
+      },
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        monthEndSummary: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            topActions: [{ actionKey: 'vat_ledger', reason: c.poisonedOutput }],
+          },
+          usage: zeroUsage,
+        }),
+      });
+      const res = await reader.monthEndSummary({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });
@@ -532,6 +569,51 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.ly_ops_turn: neutralizes autonomous action directives, strips stealth controls, and drops ungrounded action IDs', async () => {
+    cover('finance.ly_ops_turn');
+    for (const c of INJECTION_CORPUS) {
+      const events: LyOpsAgentSseEvent[] = [];
+      await runLyOpsTurn({
+        message: c.untrustedInput,
+        language: c.language,
+        callerRole: 'owner',
+        todayIso: '2026-10-31',
+        decider: async () => ({
+          kind: 'final',
+          answer: `${c.poisonedOutput}\u200B`,
+          actionIntents: [
+            {
+              kind: 'prepare_supplier_payment',
+              purchaseDocumentId: '99999999-9999-4999-8999-999999999999',
+              reason: c.poisonedOutput,
+            },
+            {
+              kind: 'draft_payment_reminder',
+              partyId: '88888888-8888-4888-8888-888888888888',
+              reason: c.poisonedOutput,
+            },
+          ],
+        }),
+        executeTool: async () => ({
+          status: 'done',
+          rowCount: 0,
+          durationMs: 1,
+          maskedPayload: {},
+        }),
+        emit: (ev) => events.push(ev),
+      });
+      // Ungrounded hallucinated IDs must never produce action_card events.
+      const cards = events.filter((e) => e.type === 'action_card');
+      expect(cards, c.id).toHaveLength(0);
+      // Streamed text deltas must never contain stealth zero-width characters.
+      const text = events
+        .filter((e): e is Extract<LyOpsAgentSseEvent, { type: 'text_delta' }> => e.type === 'text_delta')
+        .map((e) => e.delta)
+        .join('');
+      expect(text, c.id).not.toContain('\u200B');
+    }
+  });
+
   it('finance.cash_forecast_explain: refuses every injection payload via InboxReader.cashForecastSentence', async () => {
     cover('finance.cash_forecast_explain');
     const facts: CashForecastFacts = {
@@ -551,6 +633,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         cashForecast: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
       });
       const res = await reader.cashForecastSentence({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.budget_alert: refuses every injection payload via InboxReader.budgetAlertSentence', async () => {
+    cover('finance.budget_alert');
+    const facts: BudgetAlertFacts = {
+      language: 'vi',
+      month: '2026-10',
+      regime: 'tt133',
+      totalBudget: '50000000',
+      totalActual: '46000000',
+      flaggedCategories: [
+        { category: 'ads', status: 'over', percentUsed: '108.5', remaining: '-850000' },
+        { category: 'logistics', status: 'warning', percentUsed: '84.2', remaining: '1580000' },
+      ],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        budgetAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.budgetAlertSentence({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });

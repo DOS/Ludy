@@ -51,6 +51,8 @@ export const AI_FEATURES = {
   'finance.overview_explain': 'finance',
   // The finance coworker's note on the month-close checklist: it puts the open items in the order to do them and says why, told which items are open and no count or date; refused when it states a number, a date, a link, a promise or a done step, or when its order is not exactly the open items.
   'finance.month_close_explain': 'finance',
+  // Ly's 1-page month-end executive brief (#7930, Wave 64b; Refs #7891): reads aggregate counts, risk score, ratios, and closed codes only (zero PII), outputs hedged summary + 1-3 grounded topActions, with deterministic AI-off fallback.
+  'finance.month_end_summary': 'finance',
   // The finance coworker's note on the year-end checklist (#5283): it puts the open items that can be done now in the order to do them and says why, told which items are open and no count, date or amount; refused when it states a number, a date, a link, a promise or a certainty, a done step or advice about money, or when its order is not exactly the open items.
   'finance.year_end_explain': 'finance',
   // The finance coworker's plain-words explanation of the household annual PIT worksheet 02/CNKD-TNCN-QTT (#5293): reads the worksheet result only (zero PII), explains where revenue, the six cost groups, rate band, withheld/prepaid tax, 30% cut memo and holds come from; refused on ungrounded figures/percentages/dates, links, legal/filing/payment commands, promises, urgency or formatting.
@@ -70,11 +72,15 @@ export const AI_FEATURES = {
   // The accounting coworker's note on the 30/60/90-day cash forecast (#4391): written from the figures and dates code computed, in words only (it states no figure and no date, the card carries them), and refused
   // when it holds a digit, a link, advice about money or a promise.
   'finance.cash_forecast_explain': 'finance',
+  // The accounting coworker's hedge-worded monthly expense budget alert (Wave 65b; Refs #7892): written from aggregate-only category facts (zero PII), in words only; refused on digits, dates, links, advice, promises, or unhedged text.
+  'finance.budget_alert': 'finance',
   // The accounting coworker's words on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376): code compared them and the card shows every figure; the model is told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original, and its text is refused as a whole when it holds a digit, a link, a promise, a claim that something was done, advice or a verdict.
   'finance.original_difference_note': 'finance',
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
   // number, date, name, advice or promise. Code validates the choice, resolves the period and runs the read as the asking member; a person reads the card.
   'finance.ask_books': 'finance',
+  // The finance coworker's interactive operations drawer multi-step read-only tool loop (#7934, Wave 67b): PII-masked via request-scoped PiiShield, max 4 read-only tool steps per turn, zero autonomous writes, human approves every Confirmation Action Card.
+  'finance.ly_ops_turn': 'finance',
   // The finance coworker's sentence naming the late sales invoices of a VAT working and their original periods (#3540): written from invoice numbers and periods only, dropped when it names one that is not in the lists.
   'finance.vat_late_explain': 'finance',
   // The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422): told closed facts only (flags and enums derived by code, no amount, count, date or name); refused on any figure, date, link, verdict, advice, promise, urgency or claim the facts do not hold.

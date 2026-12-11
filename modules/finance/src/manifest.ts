@@ -46,6 +46,7 @@ export const financeManifest = defineModule({
       einvoice_notice: columns(['org_id', 'id', 'legal_entity_id', 'draft_id', 'field', 'buyer_notice_state', 'buyer_notified_at', 'buyer_notice_mail_id', 'form_state', 'form_filed_at', 'created_by', 'created_at'], { correct_text: 'pii' }),
       einvoice_series: columns(['org_id', 'id', 'legal_entity_id', 'provider', 'template_no', 'symbol', 'description', 'is_default', 'created_by', 'created_at']),
       entry_review_mark: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'rule', 'marked_by', 'created_at']),
+      expense_budget: columns(['org_id', 'id', 'legal_entity_id', 'period_ym', 'category', 'budget_amount', 'created_by', 'created_at', 'updated_at']),
       fixed_asset: columns(['org_id', 'id', 'kind', 'name', 'cost', 'asset_account', 'accumulated_account', 'expense_account', 'start_month', 'months', 'source_document_id', 'source_line_no', 'ended_month', 'end_reason', 'ended_by', 'created_by', 'created_at', 'legal_entity_id', 'regime', 'chart_version', 'brought_forward_amount', 'brought_forward_months']),
       fixed_asset_end_proposal: columns(['org_id', 'id', 'legal_entity_id', 'asset_id', 'proposal_id', 'created_at', 'created_by']),
       household_expense_group_map: columns(['expense_group', 'account_prefix', 'effective_from', 'source', 'status']),
@@ -99,6 +100,9 @@ export const financeManifest = defineModule({
       purchase_document_void: columns(['org_id', 'document_id', 'reversal_entry_id', 'reason', 'voided_by', 'created_at', 'legal_entity_id']),
       purchase_line: columns(['org_id', 'document_id', 'line_no', 'description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'vat_amount', 'debit_account', 'credit_account', 'legal_entity_id', 'source_kind', 'source_id', 'source_line_no']),
       purchase_tax_rate: columns(['org_id', 'document_id', 'row_no', 'vat_rate', 'taxable_amount', 'vat_amount', 'legal_entity_id']),
+      // Recurring fixed-expense voucher generation log and templates (#7929, Wave 65a; Refs #7892): label is the owner's own words and may name a person (landlord, contractor), so it is classified pii.
+      recurring_expense_generation: columns(['org_id', 'id', 'legal_entity_id', 'template_id', 'period_ym', 'proposal_id', 'created_by', 'created_at']),
+      recurring_expense_template: columns(['org_id', 'id', 'legal_entity_id', 'category', 'voucher_type', 'amount', 'party_id', 'expense_account', 'cash_account', 'day_of_month', 'active', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),
       stock_alias: columns(['org_id', 'id', 'legal_entity_id', 'item_id', 'source', 'alias_key', 'factor', 'source_unit', 'created_by', 'created_at']),
       stock_costing_policy: columns(['org_id', 'id', 'legal_entity_id', 'fiscal_year', 'method', 'set_by', 'created_at', 'updated_at']),
       stock_count: columns(['org_id', 'id', 'legal_entity_id', 'count_date', 'status', 'note', 'loss_norm_percent', 'created_by', 'created_at', 'confirmed_by', 'confirmed_at', 'voucher_id', 'warehouse_id']),
@@ -115,6 +119,8 @@ export const financeManifest = defineModule({
       supplier_bank_account: columns(['org_id', 'id', 'party_id', 'bank_name', 'hash_key_id', 'status', 'retired_at', 'created_by', 'created_at'], { account_holder_sealed: 'payment', number_sealed: 'payment', number_hash: 'payment', last4: 'payment' }),
       supplier_bank_account_change: columns(['org_id', 'id', 'party_id', 'account_id', 'kind', 'changed_by', 'changed_at', 'step_up_at'], { old_number_hash: 'payment', new_number_hash: 'payment' }),
       supplier_payment: columns(['org_id', 'id', 'legal_entity_id', 'party_id', 'purchase_document_id', 'amount', 'currency', 'bank_account_id', 'hash_key_id', 'status', 'proposal_id', 'approved_by', 'approved_at', 'approver_step_up_at', 'payable_after', 'hold_reason', 'confirmed_by', 'confirmed_at', 'confirmed_channel', 'stale_at', 'cancelled_by', 'cancelled_at', 'cancel_reason', 'paid_at', 'created_at', 'exported_by', 'exported_at', 'export_count', 'first_exported_at'], { number_hash: 'payment' }),
+      // Archived electronic tax filing receipts (#7930, Wave 64b): append-only PDF/XML evidence kept with the books.
+      tax_filing_receipt: columns(['org_id', 'id', 'legal_entity_id', 'period', 'return_kind', 'file_id', 'file_sha256', 'content_type', 'receipt_number', 'submitted_on', 'supersedes_receipt_id', 'recorded_by', 'created_at'], { file_name: 'pii' }),
       vat_return_filed: columns(['org_id', 'id', 'period', 'status', 'source', 'carried_in_amount', 'deductible_amount', 'carried_out_amount', 'marked_by', 'created_at', 'legal_entity_id']),
       vendor_account_rule: columns(['org_id', 'party_id', 'debit_account', 'confirmed_by', 'updated_at']),
     },
@@ -159,6 +165,7 @@ export const financeManifest = defineModule({
     { type: 'finance.supplier_bank_account', table: 'supplier_bank_account', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.supplier_bank_account_change', table: 'supplier_bank_account_change', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.supplier_payment', table: 'supplier_payment', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.tax_filing_receipt', table: 'tax_filing_receipt', legalEntityScoped: true, audit: 'append_only' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.finance,

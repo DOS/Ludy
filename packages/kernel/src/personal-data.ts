@@ -19,6 +19,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   bankAccountRuleKey,
   CASH_FORECAST_ITEM_LABEL_MAX,
+  RECURRING_EXPENSE_TEMPLATE_LABEL_MAX,
   FOLLOWUP_MAIL_SOURCE,
   TRACKER_ALERT_MAIL_SOURCE,
   NOTE_BODY_MAX,
@@ -271,6 +272,13 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "The owner's own name for an expected cost or receipt in the cash forecast, which may name a person: mentions are replaced with a redaction marker",
   },
+  // Monthly recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892): the owner's own label may name an individual landlord or contractor,
+  // so an erasure redacts mentions out of the label while keeping the template. Never copied to audit_event, idempotency responses, or LLM prompts.
+  'ludy_finance.recurring_expense_template.label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "The owner's own label for a monthly recurring fixed-expense voucher template, which may name a person: mentions are replaced with a redaction marker",
+  },
   // Stock warehouses (#7040, Refs #2525): street address of the org's own warehouse or stock location.
   'ludy_finance.stock_warehouse.address': {
     kind: 'address',
@@ -402,6 +410,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.portal_invoice_row.seller_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.seller_name': { kind: 'name', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.buyer_name': { kind: 'name', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
+  'ludy_finance.tax_filing_receipt.file_name': {
+    kind: 'free_text',
+    handling: 'keep_legal',
+    reason: 'Filename of an archived electronic tax filing receipt, append-only and kept by law (Accounting Law 88/2015, Art. 41)',
+  },
   // Free text that can name a person (#1948): searched for the value anywhere inside it. Social's posts and comments
   // are left out while Social is paused (decision D5).
   'ludy_kernel.activity.summary': {
@@ -3142,6 +3155,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_update.title',
   'ludy_projects.portal_update.body_md',
   'ludy_finance.cash_forecast_item.label',
+  'ludy_finance.recurring_expense_template.label',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
   'ludy_projects.roadmap_item.public_title',
@@ -5553,6 +5567,20 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = i.org_id AND o.id = i.id AND i.org_id = ${ctx.orgId}::uuid AND ${itemLabel}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_finance.cash_forecast_item.label', forecastItems.filter((r) => r.label).length);
+
+      // Recurring fixed-expense templates whose label quotes the person (#7929, Wave 65a; Refs #7892): replace the mention, bounded to the column limit and trimmed.
+      const recurringLabel = freeTextMatch(probe, sql.ref('r.label'));
+      const { rows: recurringTemplates } = await sql<{ label: boolean }>`
+        UPDATE ludy_finance.recurring_expense_template r
+           SET label = COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('r.label'), REDACTED_MARK)}, ${RECURRING_EXPENSE_TEMPLATE_LABEL_MAX}::int)), ''),
+                 ${REDACTED_MARK}
+               ),
+               updated_at = ${ctx.now}
+          FROM ludy_finance.recurring_expense_template o
+         WHERE o.org_id = r.org_id AND o.id = r.id AND r.org_id = ${ctx.orgId}::uuid AND ${recurringLabel}
+         RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
+      add('ludy_finance.recurring_expense_template.label', recurringTemplates.filter((r) => r.label).length);
 
       // Project cycles whose name or goal quotes the person (#4361): replace mentions bounded to column limits.
       const cycleName = freeTextMatch(probe, sql.ref('c.name'));

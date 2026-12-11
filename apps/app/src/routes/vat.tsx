@@ -8,7 +8,9 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
@@ -205,9 +207,14 @@ export function SupplementaryItems({ data }: { data: Pick<VatReport, 'supplement
   if (data.supplementary.documents.length === 0) return null;
   return (
     <section aria-labelledby="vat-supplementary-title" data-testid="vat-supplementary">
-      <h2 id="vat-supplementary-title" className="mb-1 text-base font-semibold text-foreground">
-        {t('supplementary.title', { count: f.number(data.supplementary.documents.length) })}
-      </h2>
+      <div className="mb-1 flex items-center gap-1.5">
+        <h2 id="vat-supplementary-title" className="text-base font-semibold text-foreground">
+          {t('supplementary.title', { count: f.number(data.supplementary.documents.length) })}
+        </h2>
+        <InfoPopover label={t('supplementary.title', { count: f.number(data.supplementary.documents.length) })} side="bottom" align="start">
+          {t('supplementary.hintInfo', { vat: f.money(data.supplementary.totals.vat) })}
+        </InfoPopover>
+      </div>
       <p className="mb-2 text-sm text-muted-foreground">{t('supplementary.hint', { vat: f.money(data.supplementary.totals.vat) })}</p>
       <InvoiceTable invoices={data.supplementary.documents} partyLabel={t('columns.buyer')} />
     </section>
@@ -365,7 +372,12 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
   const mutationError = mark.error ?? markAll.error;
   return (
     <section>
-      <h2 className="mb-1 text-base font-semibold text-foreground">{t('title', { count: checks.items.length })}</h2>
+      <div className="mb-1 flex items-center gap-1.5">
+        <h2 className="text-base font-semibold text-foreground">{t('title', { count: checks.items.length })}</h2>
+        <InfoPopover label={t('title', { count: checks.items.length })} side="bottom" align="start">
+          {t('hintInfo')}
+        </InfoPopover>
+      </div>
       <p className="mb-2 text-xs text-subtle-foreground">{t('hint')}</p>
       {canMark && readyToMark.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -655,9 +667,16 @@ export function LedgerTie({ period, tie, slug }: { period: VatReport['period']; 
   const off = rows.some((row) => !isZeroAmount(row.line.difference));
   return (
     <section aria-labelledby="vat-ledger-tie" data-testid="vat-ledger-tie" data-off={off ? 'true' : 'false'}>
-      <h2 id="vat-ledger-tie" className="mb-1 text-base font-semibold text-foreground">
-        {t('title')}
-      </h2>
+      <div className="mb-1 flex items-center gap-1.5">
+        <h2 id="vat-ledger-tie" className="text-base font-semibold text-foreground">
+          {t('title')}
+        </h2>
+        {off && (
+          <InfoPopover label={t('title')} side="bottom" align="start">
+            {t('offInfo')}
+          </InfoPopover>
+        )}
+      </div>
       <p className="mb-2 text-xs text-subtle-foreground" role="status">
         {off ? t('off') : t('ok')}
       </p>
@@ -721,7 +740,12 @@ export function VatOffsetPanel({ slug, period, legalEntityId }: { slug: string; 
         });
       }}
     >
-      <p className="text-sm font-medium text-foreground">{t('title', { period })}</p>
+      <div className="flex items-center gap-1.5">
+        <p className="text-sm font-medium text-foreground">{t('title', { period })}</p>
+        <InfoPopover label={t('title', { period })} side="top" align="start">
+          {t('introInfo')}
+        </InfoPopover>
+      </div>
       <p className="text-xs text-subtle-foreground">{t('intro')}</p>
       {check?.filed && check.carriedOut !== null && (
         <div data-testid="vat-offset-check" data-differs={check.differs ? 'true' : 'false'} className="space-y-1 text-xs">
@@ -779,30 +803,47 @@ export function ResultStrip({
         </div>
         <div className="md:shrink-0 [&>*]:w-full md:[&>*]:w-auto">{action}</div>
       </div>
-      <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm md:grid-cols-5">
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('period')}</dt>
-          <dd className="text-foreground">{`${f.date(data.period.from)} - ${f.date(data.period.to)}`}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('inputVat')}</dt>
-          <dd className="tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-input">{f.money(amountOf('24'))}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('outputVat')}</dt>
-          <dd className="tabular-nums whitespace-nowrap text-foreground" data-testid="vat-strip-output">{f.money(amountOf('35'))}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('deadline')}</dt>
-          <dd className="text-foreground" data-testid="vat-strip-deadline">{due ? f.date(due) : t('deadlineUnknown')}</dd>
-        </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t('status')}</dt>
-          <dd>
-            {data.filed ? <Badge variant="success">{t('filed', { date: f.date(data.filed.markedAt.slice(0, 10)) })}</Badge> : <Badge variant="warning">{t('notFiled')}</Badge>}
-          </dd>
-        </div>
-      </dl>
+      <StatStrip columns={4} className="mt-4 gap-3">
+        <StatCard
+          label={t('inputVat')}
+          value={
+            <span className="text-base font-medium whitespace-nowrap" data-testid="vat-strip-input">
+              {f.money(amountOf('24'))}
+            </span>
+          }
+          className="p-3"
+        />
+        <StatCard
+          label={t('outputVat')}
+          value={
+            <span className="text-base font-medium whitespace-nowrap" data-testid="vat-strip-output">
+              {f.money(amountOf('35'))}
+            </span>
+          }
+          className="p-3"
+        />
+        <StatCard
+          label={t('deadline')}
+          value={
+            <span className="text-base font-medium" data-testid="vat-strip-deadline">
+              {due ? f.date(due) : t('deadlineUnknown')}
+            </span>
+          }
+          hint={`${t('period')}: ${f.date(data.period.from)} - ${f.date(data.period.to)}`}
+          className="p-3"
+        />
+        <StatCard
+          label={t('status')}
+          value={
+            data.filed ? (
+              <Badge variant="success">{t('filed', { date: f.date(data.filed.markedAt.slice(0, 10)) })}</Badge>
+            ) : (
+              <Badge variant="warning">{t('notFiled')}</Badge>
+            )
+          }
+          className="p-3"
+        />
+      </StatStrip>
       <p className="mt-3 text-xs text-subtle-foreground">{data.filed ? t('basisFiled') : t('basis', { amount: f.money(suggested25) })}</p>
       {!data.filed && fileDeduct25 !== suggested25 && <p className="mt-1 text-xs text-warning">{t('fileNote', { amount: f.money(fileDeduct25) })}</p>}
     </section>
@@ -1104,8 +1145,18 @@ export function VatPage() {
                 )}
               </Card>
               <CollapsibleAlertBar tone="info" title={t('rules.title')} defaultOpen data-testid="vat-rules">
-                <p className="text-xs text-subtle-foreground">{t('indicatorsNote')}</p>
-                <p className="mt-1 text-xs text-subtle-foreground">{t('xmlNote')}</p>
+                <div className="flex items-center gap-1.5">
+                  <p className="text-xs text-subtle-foreground">{t('indicatorsNote')}</p>
+                  <InfoPopover label={t('rules.title')} side="top" align="start">
+                    {t('indicatorsNoteInfo')}
+                  </InfoPopover>
+                </div>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <p className="text-xs text-subtle-foreground">{t('xmlNote')}</p>
+                  <InfoPopover label={t('xmlDeduct')} side="top" align="start">
+                    {t('xmlNoteInfo')}
+                  </InfoPopover>
+                </div>
               </CollapsibleAlertBar>
             </TabsContent>
           </Tabs>

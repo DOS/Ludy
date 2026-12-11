@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -117,12 +118,11 @@ function Section({ outcome, items, total, folded, slug, direction }: { outcome: 
   const title = t(`${prefix}.${outcome}.title`, { count: String(total) });
   if (folded) {
     return (
-      <details className="group">
-        <summary className="cursor-pointer text-base font-semibold text-foreground">{title}</summary>
-        <p className="mt-1 mb-2 text-sm text-muted-foreground">{t(`${prefix}.${outcome}.hint`)}</p>
+      <DisclosureCard title={title} keepMounted>
+        <p className="mb-2 text-sm text-muted-foreground">{t(`${prefix}.${outcome}.hint`)}</p>
         {table}
         {truncated}
-      </details>
+      </DisclosureCard>
     );
   }
   return (
@@ -324,6 +324,7 @@ export function PortalListPage() {
       <PageHeader
         title={t(`${sx}title`)}
         subtitle={t(`${sx}subtitle`)}
+        info={t(`${sx}subtitleInfo`)}
         actions={
           editor ? (
             <>

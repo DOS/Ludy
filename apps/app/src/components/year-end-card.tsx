@@ -12,9 +12,10 @@ import type { YearEndItem, YearEndKey } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
-import { CardSkeleton, ErrorText } from './ui.tsx';
+import { CardSkeleton, ErrorText, LoadError } from './ui.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -165,7 +166,12 @@ function CarryResultProposePanel({ slug, year, legalEntityId }: { slug: string; 
         });
       }}
     >
-      <p className="text-xs font-medium text-foreground">{t('title', { year: String(year) })}</p>
+      <div className="flex items-center gap-1.5">
+        <p className="text-xs font-medium text-foreground">{t('title', { year: String(year) })}</p>
+        <InfoPopover label={t('title', { year: String(year) })} side="top" align="start">
+          {t('introInfo', { year: String(year) })}
+        </InfoPopover>
+      </div>
       <p className="text-xs text-subtle-foreground">{t('intro', { year: String(year) })}</p>
       {request.error && <ErrorText>{errorMessage(request.error)}</ErrorText>}
       <Button loading={request.isPending} type="submit" disabled={request.isPending} className="min-h-11">
@@ -198,7 +204,12 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
       <Card className="p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 id="year-end-title" className="text-sm font-semibold text-foreground">{t('title')}</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 id="year-end-title" className="text-sm font-semibold text-foreground">{t('title')}</h2>
+              <InfoPopover label={t('title')} side="bottom" align="start">
+                {t('subtitleInfo')}
+              </InfoPopover>
+            </div>
             <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
           </div>
           <label className="flex items-center gap-2 text-xs text-subtle-foreground">
@@ -212,14 +223,7 @@ export function YearEndCard({ slug, today = new Date() }: { slug: string; today?
             </NativeSelect>
           </label>
         </div>
-        {checklist.isError && (
-          <ErrorText>
-            {errorMessage(checklist.error)}{' '}
-            <button type="button" className="inline-flex min-h-11 items-center underline" onClick={() => void checklist.refetch()}>
-              {t('retry')}
-            </button>
-          </ErrorText>
-        )}
+        {checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && !checklist.isError && (
           <div aria-busy="true" className="mt-3">
             <CardSkeleton />
