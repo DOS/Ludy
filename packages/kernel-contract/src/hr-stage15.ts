@@ -131,9 +131,17 @@ export function formatHrChatNotificationText(input: {
                   : input.lang === 'vi'
                     ? 'Ludy HR: Dang ky nhan ca trong khong duoc duyet'
                     : 'Ludy HR: Open shift claim rejected'
-                : input.lang === 'vi'
-                  ? 'Ludy HR: Ban co mot cap nhat moi can xem'
-                  : 'Ludy HR: You have a new HR update';
+                : input.kind === 'timesheet_published'
+                  ? input.lang === 'vi'
+                    ? 'Ludy HR: Bang cham cong thang da duoc phat hanh de ban xac nhan'
+                    : 'Ludy HR: Monthly timesheet published for your confirmation'
+                  : input.kind === 'timesheet_dispute_resolved'
+                    ? input.lang === 'vi'
+                      ? 'Ludy HR: Khieu nai cham cong thang cua ban da duoc xu ly'
+                      : 'Ludy HR: Your monthly timesheet dispute has been resolved'
+                    : input.lang === 'vi'
+                      ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+                      : 'Ludy HR: You have a new HR update';
   const periodOrDate =
     typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
       ? input.summaryMeta.period.trim()

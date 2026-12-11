@@ -619,6 +619,8 @@ export const vi = {
         overtimeAnnualCapExceeded: '{count, plural, other {# nhân sự đã vượt trần OT {cap} giờ/năm}}',
         selfOvertimeAnnualCapNear: 'Tổng OT lũy kế trong năm của bạn ({hours} giờ) sắp chạm trần {cap} giờ/năm',
         selfOvertimeAnnualCapExceeded: 'Tổng OT lũy kế trong năm của bạn ({hours} giờ) đã vượt trần {cap} giờ/năm',
+        timesheetDisputesOpen: '{count, plural, other {# khiếu nại bảng chấm công tháng đang chờ xử lý}}',
+        timesheetUnconfirmedDeadline: '{count, plural, other {# nhân sự chưa xác nhận bảng chấm công tháng sắp đến hoặc quá hạn}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, other {# biên bản nháp}} đang chờ bạn công bố',
@@ -19587,7 +19589,7 @@ export const vi = {
       projects: { project: 'Dự án', roadmap_board: 'Bảng lộ trình công khai', roadmap_item: 'Ý tưởng lộ trình', roadmap_announcement: 'Thông báo phát hành', github_task_link: 'Liên kết GitHub' },
       meetings: { meeting: 'Cuộc họp', minutes_template: 'Mẫu biên bản' },
       notes: { note: 'Ghi chú' },
-      hr: { candidate: 'Ứng viên', approval_delegation: 'Ủy quyền duyệt đơn', candidate_email_delivery: 'Nhật ký gửi email ứng viên', contract_addendum: 'Phụ lục hợp đồng', dependent_request: 'Yêu cầu đăng ký người phụ thuộc', employee_asset_handover: 'Bàn giao tài sản', employee_certificate: 'Chứng chỉ & đào tạo', employee_document: 'Hồ sơ tài liệu nhân sự', employee_profile_change_request: 'Yêu cầu cập nhật hồ sơ', employment_letter_request: 'Yêu cầu giấy xác nhận', leave_request: 'Đơn xin nghỉ phép', attendance_log: 'Chấm công', attendance_correction_request: 'Đơn giải trình chấm công', attendance_qr_config: 'Mã QR chấm công', workplace_geofence: 'Vùng chấm công văn phòng', comp_off_entry: 'Bút toán quỹ nghỉ bù', onboarding_submission: 'Phiếu xác nhận nhận việc', overtime_request: 'Đơn làm thêm giờ', probation_review: 'Đánh giá thử việc', salary_advance_request: 'Đơn tạm ứng lương', payroll_adjustment_item: 'Khoản truy lĩnh / bù trừ lương', business_trip_request: 'Đơn xin đi công tác', business_trip_expense: 'Hoàn ứng công tác', okr_objective: 'Mục tiêu OKR', okr_key_result: 'Kết quả then chốt OKR', shift_template: 'Mẫu ca làm việc', shift_assignment: 'Lịch phân ca', shift_open_slot: 'Ca trống cần nhận', shift_open_claim: 'Đăng ký nhận ca trống', shift_swap_request: 'Yêu cầu đổi ca', payslip_email_delivery: 'Thông báo phiếu lương qua email', payslip_receipt: 'Phiếu lương đã phát hành', policy_acknowledgement: 'Xác nhận đọc nội quy', recurring_allowance: 'Phụ cấp định kỳ', kpi_commission_entry: 'Thưởng KPI / hoa hồng', interview_scorecard: 'Phiếu đánh giá phỏng vấn', interview_booking_link: 'Liên kết tự chọn lịch phỏng vấn', preboarding_invite: 'Lời mời tiếp nhận nhân viên', job_offer: 'Thư mời nhận việc', offboarding_task: 'Đầu mục bàn giao nghỉ việc', one_on_one_note: 'Ghi chú trao đổi 1:1', pulse_survey: 'Khảo sát gắn kết eNPS', record_minutes: 'Bản sao biên bản họp nhân sự', review_cycle: 'Kỳ đánh giá nhân sự', review_participant: 'Hồ sơ đánh giá nhân sự' },
+      hr: { candidate: 'Ứng viên', approval_delegation: 'Ủy quyền duyệt đơn', candidate_email_delivery: 'Nhật ký gửi email ứng viên', contract_addendum: 'Phụ lục hợp đồng', dependent_request: 'Yêu cầu đăng ký người phụ thuộc', employee_asset_handover: 'Bàn giao tài sản', employee_certificate: 'Chứng chỉ & đào tạo', employee_document: 'Hồ sơ tài liệu nhân sự', employee_profile_change_request: 'Yêu cầu cập nhật hồ sơ', employment_letter_request: 'Yêu cầu giấy xác nhận', leave_request: 'Đơn xin nghỉ phép', attendance_log: 'Chấm công', attendance_correction_request: 'Đơn giải trình chấm công', attendance_qr_config: 'Mã QR chấm công', workplace_geofence: 'Vùng chấm công văn phòng', comp_off_entry: 'Bút toán quỹ nghỉ bù', onboarding_submission: 'Phiếu xác nhận nhận việc', overtime_request: 'Đơn làm thêm giờ', probation_review: 'Đánh giá thử việc', salary_advance_request: 'Đơn tạm ứng lương', payroll_adjustment_item: 'Khoản truy lĩnh / bù trừ lương', business_trip_request: 'Đơn xin đi công tác', business_trip_expense: 'Hoàn ứng công tác', okr_objective: 'Mục tiêu OKR', okr_key_result: 'Kết quả then chốt OKR', shift_template: 'Mẫu ca làm việc', shift_assignment: 'Lịch phân ca', shift_open_slot: 'Ca trống cần nhận', shift_open_claim: 'Đăng ký nhận ca trống', shift_swap_request: 'Yêu cầu đổi ca', timesheet_period: 'Kỳ xác nhận công tháng', timesheet_confirmation: 'Xác nhận bảng công nhân sự', payslip_email_delivery: 'Thông báo phiếu lương qua email', payslip_receipt: 'Phiếu lương đã phát hành', policy_acknowledgement: 'Xác nhận đọc nội quy', recurring_allowance: 'Phụ cấp định kỳ', kpi_commission_entry: 'Thưởng KPI / hoa hồng', interview_scorecard: 'Phiếu đánh giá phỏng vấn', interview_booking_link: 'Liên kết tự chọn lịch phỏng vấn', preboarding_invite: 'Lời mời tiếp nhận nhân viên', job_offer: 'Thư mời nhận việc', offboarding_task: 'Đầu mục bàn giao nghỉ việc', one_on_one_note: 'Ghi chú trao đổi 1:1', pulse_survey: 'Khảo sát gắn kết eNPS', record_minutes: 'Bản sao biên bản họp nhân sự', review_cycle: 'Kỳ đánh giá nhân sự', review_participant: 'Hồ sơ đánh giá nhân sự' },
       social: { post: 'Bài đăng', post_comment: 'Bình luận', feed: 'Nguồn tin', idea: 'Ý tưởng' },
       ads: { ad_account: 'Tài khoản quảng cáo', ad_launch: 'Lần chạy quảng cáo' },
       email: {
@@ -30865,6 +30867,15 @@ export const vi = {
         approve: 'Duyệt 1 bước yêu cầu đổi ca và cập nhật lịch phân ca tương ứng',
         list: 'Xem danh sách yêu cầu đổi ca cần duyệt hoặc đã xử lý',
         reject: 'Từ chối yêu cầu đổi ca của nhân viên',
+      },
+      timesheet_confirmation: {
+        resolve_dispute: 'Xử lý khiếu nại bảng công tháng, tính lại số liệu công và ghi nhận phản hồi',
+      },
+      timesheet_period: {
+        get: 'Xem kỳ xác nhận bảng chấm công tháng và chi tiết công từng nhân sự',
+        lock: 'Khóa kỳ xác nhận bảng chấm công tháng trước khi tính lương',
+        publish: 'Phát hành hoặc làm mới bảng chấm công tháng và gửi thông báo an toàn qua chat',
+        reopen: 'Mở lại kỳ bảng chấm công đã khóa khi chưa có bảng lương đã duyệt',
       },
       payslip: {
         chat_notify: 'Xếp hàng gửi thông báo Telegram chỉ gắn liên kết khi phát hành phiếu lương (an toàn PDPL)',

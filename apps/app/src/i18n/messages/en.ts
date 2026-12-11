@@ -617,6 +617,8 @@ export const en = {
         overtimeAnnualCapExceeded: '{count, plural, one {# employee has exceeded the {cap} h annual OT cap} other {# employees have exceeded the {cap} h annual OT cap}}',
         selfOvertimeAnnualCapNear: 'Your YTD overtime ({hours} h) is approaching the {cap} h annual cap',
         selfOvertimeAnnualCapExceeded: 'Your YTD overtime ({hours} h) has exceeded the {cap} h annual cap',
+        timesheetDisputesOpen: '{count, plural, one {# monthly timesheet dispute is waiting for resolution} other {# monthly timesheet disputes are waiting for resolution}}',
+        timesheetUnconfirmedDeadline: '{count, plural, one {# employee has not confirmed their monthly timesheet near or past the deadline} other {# employees have not confirmed their monthly timesheets near or past the deadline}}',
       },
       meetings: {
         draftsWaiting: '{count, plural, one {# set of draft minutes is waiting for you to publish} other {# sets of draft minutes are waiting for you to publish}}',
@@ -19587,7 +19589,7 @@ export const en = {
       projects: { project: 'Project', roadmap_board: 'Public roadmap board', roadmap_item: 'Roadmap item', roadmap_announcement: 'Changelog announcement', github_task_link: 'GitHub link' },
       meetings: { meeting: 'Meeting', minutes_template: 'Minutes template' },
       notes: { note: 'Note' },
-      hr: { candidate: 'Candidate', approval_delegation: 'Approval delegation', candidate_email_delivery: 'Candidate email delivery log', contract_addendum: 'Contract addendum', dependent_request: 'Dependent registration request', employee_asset_handover: 'Asset handover', employee_certificate: 'Certificate & training', employee_document: 'Employee document', employee_profile_change_request: 'Profile change request', employment_letter_request: 'Employment verification letter request', leave_request: 'Leave request', attendance_log: 'Attendance', attendance_correction_request: 'Attendance correction request', attendance_qr_config: 'Office QR stamp', workplace_geofence: 'Workplace geofence', comp_off_entry: 'Comp-off ledger entry', onboarding_submission: 'Onboarding confirmation', overtime_request: 'Overtime request', probation_review: 'Probation review', salary_advance_request: 'Salary advance request', payroll_adjustment_item: 'Payroll adjustment item', business_trip_request: 'Business trip request', business_trip_expense: 'Business trip expense', okr_objective: 'OKR objective', okr_key_result: 'OKR key result', shift_template: 'Shift template', shift_assignment: 'Shift assignment', shift_open_slot: 'Open shift slot', shift_open_claim: 'Open shift claim', shift_swap_request: 'Shift swap request', payslip_email_delivery: 'Payslip email notification', payslip_receipt: 'Published payslip receipt', policy_acknowledgement: 'Policy read acknowledgement', recurring_allowance: 'Recurring allowance', kpi_commission_entry: 'KPI bonus / commission', interview_scorecard: 'Interview scorecard', interview_booking_link: 'Interview booking link', preboarding_invite: 'Pre-boarding invite', job_offer: 'Job offer letter', offboarding_task: 'Offboarding checklist task', one_on_one_note: '1:1 check-in note', pulse_survey: 'Pulse eNPS survey', record_minutes: 'HR meeting minutes copy', review_cycle: 'Performance appraisal cycle', review_participant: 'Performance appraisal review' },
+      hr: { candidate: 'Candidate', approval_delegation: 'Approval delegation', candidate_email_delivery: 'Candidate email delivery log', contract_addendum: 'Contract addendum', dependent_request: 'Dependent registration request', employee_asset_handover: 'Asset handover', employee_certificate: 'Certificate & training', employee_document: 'Employee document', employee_profile_change_request: 'Profile change request', employment_letter_request: 'Employment verification letter request', leave_request: 'Leave request', attendance_log: 'Attendance', attendance_correction_request: 'Attendance correction request', attendance_qr_config: 'Office QR stamp', workplace_geofence: 'Workplace geofence', comp_off_entry: 'Comp-off ledger entry', onboarding_submission: 'Onboarding confirmation', overtime_request: 'Overtime request', probation_review: 'Probation review', salary_advance_request: 'Salary advance request', payroll_adjustment_item: 'Payroll adjustment item', business_trip_request: 'Business trip request', business_trip_expense: 'Business trip expense', okr_objective: 'OKR objective', okr_key_result: 'OKR key result', shift_template: 'Shift template', shift_assignment: 'Shift assignment', shift_open_slot: 'Open shift slot', shift_open_claim: 'Open shift claim', shift_swap_request: 'Shift swap request', timesheet_period: 'Monthly timesheet period', timesheet_confirmation: 'Monthly timesheet confirmation', payslip_email_delivery: 'Payslip email notification', payslip_receipt: 'Published payslip receipt', policy_acknowledgement: 'Policy read acknowledgement', recurring_allowance: 'Recurring allowance', kpi_commission_entry: 'KPI bonus / commission', interview_scorecard: 'Interview scorecard', interview_booking_link: 'Interview booking link', preboarding_invite: 'Pre-boarding invite', job_offer: 'Job offer letter', offboarding_task: 'Offboarding checklist task', one_on_one_note: '1:1 check-in note', pulse_survey: 'Pulse eNPS survey', record_minutes: 'HR meeting minutes copy', review_cycle: 'Performance appraisal cycle', review_participant: 'Performance appraisal review' },
       social: { post: 'Post', post_comment: 'Comment', feed: 'Feed', idea: 'Idea' },
       ads: { ad_account: 'Ad account', ad_launch: 'Ad run' },
       email: {
@@ -30861,6 +30863,15 @@ export const en = {
         approve: 'Approve a shift swap request in 1 step and update shift assignments atomically',
         list: 'List shift swap requests for manager or HR review',
         reject: 'Reject an employee shift swap request',
+      },
+      timesheet_confirmation: {
+        resolve_dispute: 'Resolve an employee monthly timesheet dispute, refresh the snapshot, and record a resolution note',
+      },
+      timesheet_period: {
+        get: 'View a monthly timesheet confirmation period and employee snapshot rows',
+        lock: 'Lock a published monthly timesheet confirmation period before payroll',
+        publish: 'Publish or refresh a monthly timesheet confirmation snapshot and optionally notify employees',
+        reopen: 'Reopen a locked monthly timesheet period when no finalized pay run exists',
       },
       payslip: {
         chat_notify: 'Queue PDPL-safe link-only Telegram payslip publish notifications to consented employees',

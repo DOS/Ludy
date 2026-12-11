@@ -967,6 +967,7 @@ export const employeeErase = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'shift_swap_request', ['status', 'reason', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_email_delivery', ['recipient_hint', 'provider_message_id', 'error_code', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payslip_receipt', ['dispute_reason', 'resolution_note', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'timesheet_confirmation', ['dispute_reason', 'resolution_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'recurring_allowance', ['active', 'label', 'note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'kpi_commission_entry', ['status', 'title', 'note', 'decision_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['referred_by_employee_id', 'updated_at']),
@@ -1542,6 +1543,15 @@ export const employeeErase = defineCommand({
       .where((eb) => eb.or([eb('dispute_reason', 'is not', null), eb('resolution_note', 'is not', null)]))
       .returning('id')
       .execute();
+
+    const erasedTimesheetConfirmations = await ctx.trx
+      .updateTable('ludy_hr.timesheet_confirmation')
+      .set({ dispute_reason: null, resolution_note: null, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) => eb.or([eb('dispute_reason', 'is not', null), eb('resolution_note', 'is not', null)]))
+      .returning('id')
+      .execute();
     await ctx.trx
       .updateTable('ludy_hr.candidate')
       .set({ referred_by_employee_id: null, updated_at: ctx.now })
@@ -1795,6 +1805,7 @@ export const employeeErase = defineCommand({
       erasedShiftSwaps: erasedShiftSwaps.length,
       erasedPayslipDeliveries: erasedPayslipDeliveries.length,
       erasedPayslipReceipts: erasedPayslipReceipts.length,
+      erasedTimesheetConfirmations: erasedTimesheetConfirmations.length,
       erasedBusinessTripExpenses: erasedTripExpenses.length,
       erasedRecurringAllowances: erasedRecurringAllowances.length,
       erasedKpiCommissions: erasedKpiCommissions.length,
@@ -1839,6 +1850,7 @@ export const employeeErase = defineCommand({
         'shift assignment notes and swap notes',
         'payslip email delivery metadata',
         'payslip dispute and resolution notes',
+        'monthly timesheet dispute and resolution notes',
         'recurring allowance labels and notes',
         'kpi and commission titles and notes',
         'offboarding task notes',

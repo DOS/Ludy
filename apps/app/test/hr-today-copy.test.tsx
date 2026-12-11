@@ -77,6 +77,8 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'hr.overtimeAnnualCapExceeded', params: { count: 1, cap: 200 } },
   { key: 'hr.selfOvertimeAnnualCapNear', params: { hours: '165', cap: 200 } },
   { key: 'hr.selfOvertimeAnnualCapExceeded', params: { hours: '205', cap: 200 } },
+  { key: 'hr.timesheetDisputesOpen', params: { count: 2 } },
+  { key: 'hr.timesheetUnconfirmedDeadline', params: { count: 3 } },
 ];
 
 function hrKeysReferencedInTodayModule(): string[] {

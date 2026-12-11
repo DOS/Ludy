@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { HR_HOLIDAY_OVERRIDE_KINDS } from './holidays.ts';
 import { zHrOvertimeAnnualCapHours } from './hr-overtime.ts';
 import { zHrMonth } from './hr-payroll.ts';
+import { HR_TIMESHEET_PERIOD_STATUSES } from './hr-stage19.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
 export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
@@ -342,6 +343,16 @@ export const zHrAttendanceRollupRow = z.object({
 });
 export type HrAttendanceRollupRow = z.infer<typeof zHrAttendanceRollupRow>;
 
+export const zHrAttendanceRollupTimesheetPeriod = z.object({
+  periodId: zId.nullable(),
+  status: z.enum(HR_TIMESHEET_PERIOD_STATUSES).nullable(),
+  deadlineAt: z.string().nullable(),
+  unconfirmedCount: z.number().int().min(0),
+  disputedCount: z.number().int().min(0),
+  warningMessage: z.string().nullable(),
+});
+export type HrAttendanceRollupTimesheetPeriod = z.infer<typeof zHrAttendanceRollupTimesheetPeriod>;
+
 export const zHrAttendanceRollupResult = z.object({
   runId: zId,
   month: zHrMonth,
@@ -349,6 +360,7 @@ export const zHrAttendanceRollupResult = z.object({
   skippedEmployeeCount: z.number().int().min(0),
   missingCheckoutCount: z.number().int().min(0),
   rows: z.array(zHrAttendanceRollupRow),
+  timesheetPeriod: zHrAttendanceRollupTimesheetPeriod.optional(),
 });
 export type HrAttendanceRollupResult = z.infer<typeof zHrAttendanceRollupResult>;
 
