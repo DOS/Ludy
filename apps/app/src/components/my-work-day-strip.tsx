@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Horizontal Mon-Sun 7-day strip for My Work (Wave 14C Slice 2, #6950):
-// Shows weekday, day number, and open item count dot/badge with prev/next week and Today navigation.
+// Horizontal Mon-Sun 7-day strip for My Work (Wave 14C Slice 2, #6950; Wave 16C Slice 1, #8046):
+// Shows Todoist-style month header, < Today > week navigation, weekday, day number, and open item count badge.
 import { useTranslations } from 'use-intl';
 import { addTodoLocalDays } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Locale } from '../i18n/locale.ts';
-import { formatDayBucketWeekday, weekDaysStartingMonday } from '../lib/my-work.ts';
+import { formatDayBucketWeekday, formatWeekStripMonth, weekDaysStartingMonday } from '../lib/my-work.ts';
 
 export interface MyWorkDayStripProps {
   today: string;
@@ -31,50 +31,59 @@ export function MyWorkDayStrip({
 }: MyWorkDayStripProps) {
   const t = useTranslations('myWork');
   const days = weekDaysStartingMonday(weekAnchor);
+  const monthLabel = formatWeekStripMonth(weekAnchor, locale);
 
   return (
     <div
       data-testid="my-work-day-strip"
-      className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5"
+      className="space-y-1.5 rounded-lg border border-border bg-card px-2.5 py-2"
     >
-      <div className="flex shrink-0 items-center gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t('dayStrip.prevWeek')}
-          data-testid="day-strip-prev-week"
-          onClick={() => onWeekAnchorChange(addTodoLocalDays(weekAnchor, -7))}
-          className="max-md:min-h-11 max-md:min-w-11"
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          data-testid="day-strip-month-label"
+          className="text-xs font-semibold tracking-tight text-foreground"
         >
-          <span aria-hidden="true">‹</span>
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          data-testid="day-strip-today"
-          onClick={onTodayClick}
-          className="max-md:min-h-11"
-        >
-          {t('dayStrip.today')}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t('dayStrip.nextWeek')}
-          data-testid="day-strip-next-week"
-          onClick={() => onWeekAnchorChange(addTodoLocalDays(weekAnchor, 7))}
-          className="max-md:min-h-11 max-md:min-w-11"
-        >
-          <span aria-hidden="true">›</span>
-        </Button>
+          {monthLabel}
+        </span>
+        <div className="inline-flex shrink-0 items-center rounded-md border border-border bg-muted/30 p-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('dayStrip.prevWeek')}
+            data-testid="day-strip-prev-week"
+            onClick={() => onWeekAnchorChange(addTodoLocalDays(weekAnchor, -7))}
+            className="max-md:min-h-11 max-md:min-w-11"
+          >
+            <span aria-hidden="true">‹</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            data-testid="day-strip-today"
+            onClick={onTodayClick}
+            className="px-2 text-xs font-medium max-md:min-h-11"
+          >
+            {t('dayStrip.today')}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('dayStrip.nextWeek')}
+            data-testid="day-strip-next-week"
+            onClick={() => onWeekAnchorChange(addTodoLocalDays(weekAnchor, 7))}
+            className="max-md:min-h-11 max-md:min-w-11"
+          >
+            <span aria-hidden="true">›</span>
+          </Button>
+        </div>
       </div>
       <div
         role="group"
         aria-label={t('dayStrip.label')}
-        className="grid w-full min-w-0 basis-full grid-cols-7 gap-1 overflow-x-auto sm:w-auto sm:basis-0 sm:flex-1"
+        className="grid w-full min-w-0 grid-cols-7 gap-1 overflow-x-auto"
       >
         {days.map((day) => {
           const dayNum = Number(day.slice(8, 10));
