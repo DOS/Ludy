@@ -11,6 +11,7 @@ import {
   SIGN_REMIND_MESSAGE_MAX,
   SIGN_REMIND_SUBJECT_MAX,
   type SignReminderTemplateCategory,
+  type SignReminderTemplatesMap,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -28,6 +29,7 @@ import {
 import {
   inferContractReminderCategory,
   interpolateReminderTemplate,
+  isCategoryCustomized,
   resolveReminderTemplate,
 } from '../lib/sign-reminder-templates.ts';
 import { toast } from '../lib/toast.ts';
@@ -36,6 +38,39 @@ import { DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
 export type SignerProgressFilterBucket = 'all' | SignSignerProgressBucket;
 export type WaitingSubView = 'envelopes' | 'signers';
 export type SignerProgressTemplateSelection = 'auto' | SignReminderTemplateCategory;
+
+/**
+ * Resolves optional `{ subject, message }` overrides for 1-click remind in Signer Progress.
+ * In `auto` mode with no customized template for the inferred category, returns `undefined`
+ * so the server preserves its default reminder copy and org `defaultReminderNote`.
+ */
+export function resolveSignerProgressRemindOptions(input: {
+  templateCategory: SignerProgressTemplateSelection;
+  savedTemplates: SignReminderTemplatesMap | null | undefined;
+  item: Pick<SignSignerProgressItem, 'signerName' | 'envelopeTitle' | 'expiresAt'>;
+  deadlineText: string | null;
+  locale: 'vi' | 'en';
+}): { subject: string; message: string } | undefined {
+  const category: SignReminderTemplateCategory =
+    input.templateCategory === 'auto'
+      ? inferContractReminderCategory(input.item.envelopeTitle)
+      : input.templateCategory;
+
+  if (input.templateCategory === 'auto' && !isCategoryCustomized(category, input.savedTemplates)) {
+    return undefined;
+  }
+
+  const tpl = resolveReminderTemplate(category, input.savedTemplates, input.locale);
+  const vars = {
+    signerName: input.item.signerName,
+    contractTitle: input.item.envelopeTitle,
+    deadlineText: input.deadlineText,
+  };
+  return {
+    subject: interpolateReminderTemplate(tpl.emailSubject, vars, input.locale).slice(0, SIGN_REMIND_SUBJECT_MAX),
+    message: interpolateReminderTemplate(tpl.emailBody, vars, input.locale).slice(0, SIGN_REMIND_MESSAGE_MAX),
+  };
+}
 
 export interface WaitingViewToggleProps {
   value: WaitingSubView;
@@ -409,19 +444,18 @@ export function SignSignerProgressPanel({ slug, canWriteSign = false }: SignSign
   const remindMutation = useMutation({
     mutationFn: async (item: SignSignerProgressItem) => {
       setRemindingSignerId(item.signerId);
-      const category: SignReminderTemplateCategory =
-        templateCategory === 'auto'
-          ? inferContractReminderCategory(item.envelopeTitle)
-          : templateCategory;
-      const tpl = resolveReminderTemplate(category, savedTemplates, locale);
-      const vars = {
-        signerName: item.signerName,
-        contractTitle: item.envelopeTitle,
+      const options = resolveSignerProgressRemindOptions({
+        templateCategory,
+        savedTemplates,
+        item,
         deadlineText: item.expiresAt ? f.dateTime(item.expiresAt) : null,
-      };
-      const subject = interpolateReminderTemplate(tpl.emailSubject, vars, locale).slice(0, SIGN_REMIND_SUBJECT_MAX);
-      const message = interpolateReminderTemplate(tpl.emailBody, vars, locale).slice(0, SIGN_REMIND_MESSAGE_MAX);
-      await signApi.remindEnvelope(item.envelopeId, item.signerId, { subject, message });
+        locale,
+      });
+      if (options) {
+        await signApi.remindEnvelope(item.envelopeId, item.signerId, options);
+      } else {
+        await signApi.remindEnvelope(item.envelopeId, item.signerId);
+      }
       return item;
     },
     onSuccess: (item) => {

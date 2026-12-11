@@ -85,10 +85,14 @@ vi.mock('../src/lib/sign-api.ts', async (importOriginal) => {
 
 const {
   SignReminderTemplatesView,
+  buildReminderTemplatesSavePayload,
   canManageSignReminderTemplates,
 } = await import('../src/components/sign/sign-reminder-templates-card.tsx');
 const { SignSmartRemindDialog } = await import('../src/components/sign/sign-smart-remind-dialog.tsx');
-const { SignSignerProgressPanelView } = await import('../src/components/sign-signer-progress-panel.tsx');
+const {
+  SignSignerProgressPanelView,
+  resolveSignerProgressRemindOptions,
+} = await import('../src/components/sign-signer-progress-panel.tsx');
 
 const SAMPLE_SETTINGS: SignReminderSettings = {
   autoRemindEnabled: true,
@@ -287,5 +291,109 @@ describe('eSign Slice 46 custom reminder message templates (#8019)', () => {
 
     expect(viCatalog.sign.reminderTemplates.categories.nda).toBeTruthy();
     expect(en.sign.reminderTemplates.categories.nda).toBeTruthy();
+  });
+
+  it('validates and preserves multi-category drafts when saving reminder templates', () => {
+    const defaultNdaVi = getDefaultReminderTemplate('nda', 'vi');
+    const saved = {
+      lease_contract: {
+        emailSubject: 'Nhắc ký thuê cũ: {{ten_hop_dong}}',
+      },
+      nda: {
+        emailSubject: 'Nhắc ký NDA tùy chỉnh',
+      },
+    };
+    const drafts = {
+      service_contract: {
+        emailSubject: 'Nhắc ký dịch vụ mới: {{ten_hop_dong}}',
+        emailBody: 'Kính gửi {{ten_nguoi_ky}}, vui lòng ký trước {{han_ky}}.',
+        zaloMessage: 'Chào {{ten_nguoi_ky}}, nhắc ký {{ten_hop_dong}}.',
+      },
+      sales_purchase: {
+        emailSubject: 'Nhắc ký đơn hàng: {{ten_hop_dong}}',
+        emailBody: 'Nội dung nhắc ký đơn hàng.',
+        zaloMessage: 'Tin Zalo đơn hàng.',
+      },
+      // Reverted back to default: should be omitted from persisted map.
+      nda: {
+        emailSubject: defaultNdaVi.emailSubject,
+        emailBody: defaultNdaVi.emailBody,
+        zaloMessage: defaultNdaVi.zaloMessage,
+      },
+    };
+
+    const result = buildReminderTemplatesSavePayload(saved, drafts, 'vi');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.reminderTemplates.lease_contract).toEqual(saved.lease_contract);
+      expect(result.reminderTemplates.service_contract?.emailSubject).toBe(
+        'Nhắc ký dịch vụ mới: {{ten_hop_dong}}',
+      );
+      expect(result.reminderTemplates.sales_purchase?.emailSubject).toBe(
+        'Nhắc ký đơn hàng: {{ten_hop_dong}}',
+      );
+      expect(result.reminderTemplates.nda).toBeUndefined();
+    }
+
+    const invalid = buildReminderTemplatesSavePayload(
+      saved,
+      {
+        sales_purchase: {
+          emailSubject: 'x'.repeat(201),
+          emailBody: 'ok',
+          zaloMessage: 'ok',
+        },
+      },
+      'vi',
+    );
+    expect(invalid).toEqual({
+      ok: false,
+      field: 'emailSubject',
+      max: 200,
+      category: 'sales_purchase',
+    });
+  });
+
+  it('preserves server defaults in auto mode when category is uncustomized, and sends overrides when customized or explicit', () => {
+    const item = {
+      signerName: 'Trần Minh',
+      envelopeTitle: 'Hợp đồng dịch vụ 2026',
+      expiresAt: '2026-06-30T10:00:00.000Z',
+    };
+
+    // Auto mode + uncustomized category -> undefined (server preserves defaultReminderNote).
+    expect(
+      resolveSignerProgressRemindOptions({
+        templateCategory: 'auto',
+        savedTemplates: {},
+        item,
+        deadlineText: '30/06/2026',
+        locale: 'vi',
+      }),
+    ).toBeUndefined();
+
+    // Auto mode + customized category -> returns interpolated subject/message.
+    const autoCustom = resolveSignerProgressRemindOptions({
+      templateCategory: 'auto',
+      savedTemplates: SAMPLE_SETTINGS.reminderTemplates,
+      item,
+      deadlineText: '30/06/2026',
+      locale: 'vi',
+    });
+    expect(autoCustom).toEqual({
+      subject: 'Nhắc ký dịch vụ: Hợp đồng dịch vụ 2026',
+      message: 'Kính gửi Trần Minh, vui lòng ký trước 30/06/2026.',
+    });
+
+    // Explicit category selection even when uncustomized -> returns built-in default interpolated.
+    const explicitNda = resolveSignerProgressRemindOptions({
+      templateCategory: 'nda',
+      savedTemplates: {},
+      item,
+      deadlineText: '30/06/2026',
+      locale: 'vi',
+    });
+    expect(explicitNda?.subject).toContain('Hợp đồng dịch vụ 2026');
+    expect(explicitNda?.message).toContain('Trần Minh');
   });
 });

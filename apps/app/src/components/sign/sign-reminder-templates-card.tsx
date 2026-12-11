@@ -52,6 +52,65 @@ const DEFAULT_FALLBACK_SETTINGS: SignReminderSettings = {
 
 type TemplateFieldKey = 'emailSubject' | 'emailBody' | 'zaloMessage';
 
+export type ReminderTemplateDraftsMap = Partial<
+  Record<SignReminderTemplateCategory, { emailSubject: string; emailBody: string; zaloMessage: string }>
+>;
+
+export type BuildReminderTemplatesSaveResult =
+  | { ok: true; reminderTemplates: SignReminderTemplatesMap }
+  | { ok: false; field: TemplateFieldKey; max: number; category: SignReminderTemplateCategory };
+
+/**
+ * Validates and merges all edited category drafts in `draftsByCategory` with untouched
+ * `savedTemplates`, omitting a category only when its edited draft matches the locale default
+ * or is empty.
+ */
+export function buildReminderTemplatesSavePayload(
+  savedTemplates: SignReminderTemplatesMap,
+  draftsByCategory: ReminderTemplateDraftsMap,
+  locale: 'vi' | 'en',
+): BuildReminderTemplatesSaveResult {
+  const nextMap: SignReminderTemplatesMap = {};
+  for (const cat of SIGN_REMINDER_TEMPLATE_CATEGORIES) {
+    const draft = draftsByCategory[cat];
+    if (!draft) {
+      if (savedTemplates[cat]) {
+        nextMap[cat] = savedTemplates[cat];
+      }
+      continue;
+    }
+
+    const subject = draft.emailSubject.trim();
+    const body = draft.emailBody.trim();
+    const zalo = draft.zaloMessage.trim();
+
+    if (subject.length > SIGN_REMINDER_TEMPLATE_SUBJECT_MAX) {
+      return { ok: false, field: 'emailSubject', max: SIGN_REMINDER_TEMPLATE_SUBJECT_MAX, category: cat };
+    }
+    if (body.length > SIGN_REMINDER_TEMPLATE_BODY_MAX) {
+      return { ok: false, field: 'emailBody', max: SIGN_REMINDER_TEMPLATE_BODY_MAX, category: cat };
+    }
+    if (zalo.length > SIGN_REMINDER_TEMPLATE_ZALO_MAX) {
+      return { ok: false, field: 'zaloMessage', max: SIGN_REMINDER_TEMPLATE_ZALO_MAX, category: cat };
+    }
+
+    const defaults = getDefaultReminderTemplate(cat, locale);
+    const matchesDefault =
+      subject === defaults.emailSubject &&
+      body === defaults.emailBody &&
+      zalo === defaults.zaloMessage;
+
+    if (!matchesDefault && (subject.length > 0 || body.length > 0 || zalo.length > 0)) {
+      nextMap[cat] = {
+        ...(subject.length > 0 ? { emailSubject: subject } : {}),
+        ...(body.length > 0 ? { emailBody: body } : {}),
+        ...(zalo.length > 0 ? { zaloMessage: zalo } : {}),
+      };
+    }
+  }
+  return { ok: true, reminderTemplates: nextMap };
+}
+
 export interface SignReminderTemplatesViewProps {
   role: string | null | undefined;
   orgName?: string | null | undefined;
@@ -79,14 +138,11 @@ export function SignReminderTemplatesView({
   const savedTemplates: SignReminderTemplatesMap = saved?.reminderTemplates ?? {};
   const [selectedCategory, setSelectedCategory] = useState<SignReminderTemplateCategory>('service_contract');
   const [activeField, setActiveField] = useState<TemplateFieldKey>('emailBody');
-  const [draftsByCategory, setDraftsByCategory] = useState<
-    Partial<Record<SignReminderTemplateCategory, { emailSubject: string; emailBody: string; zaloMessage: string }>>
-  >({});
+  const [draftsByCategory, setDraftsByCategory] = useState<ReminderTemplateDraftsMap>({});
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const resolvedSaved = resolveReminderTemplate(selectedCategory, savedTemplates, locale);
   const currentDraft = draftsByCategory[selectedCategory] ?? resolvedSaved;
-  const defaultsForCategory = getDefaultReminderTemplate(selectedCategory, locale);
   const categoryCustomized = isCategoryCustomized(selectedCategory, savedTemplates);
 
   const customizedCount = SIGN_REMINDER_TEMPLATE_CATEGORIES.filter((cat) =>
@@ -136,46 +192,22 @@ export function SignReminderTemplatesView({
     event.preventDefault();
     if (!canEdit || !onSave) return;
 
-    const subject = currentDraft.emailSubject.trim();
-    const body = currentDraft.emailBody.trim();
-    const zalo = currentDraft.zaloMessage.trim();
-
-    if (subject.length > SIGN_REMINDER_TEMPLATE_SUBJECT_MAX) {
-      setValidationError(t('validationSubjectTooLong', { max: String(SIGN_REMINDER_TEMPLATE_SUBJECT_MAX) }));
-      return;
-    }
-    if (body.length > SIGN_REMINDER_TEMPLATE_BODY_MAX) {
-      setValidationError(t('validationBodyTooLong', { max: String(SIGN_REMINDER_TEMPLATE_BODY_MAX) }));
-      return;
-    }
-    if (zalo.length > SIGN_REMINDER_TEMPLATE_ZALO_MAX) {
-      setValidationError(t('validationZaloTooLong', { max: String(SIGN_REMINDER_TEMPLATE_ZALO_MAX) }));
-      return;
-    }
-
-    const nextMap: SignReminderTemplatesMap = {};
-    for (const cat of SIGN_REMINDER_TEMPLATE_CATEGORIES) {
-      if (cat === selectedCategory) continue;
-      if (savedTemplates[cat]) {
-        nextMap[cat] = savedTemplates[cat];
+    const result = buildReminderTemplatesSavePayload(savedTemplates, draftsByCategory, locale);
+    if (!result.ok) {
+      setSelectedCategory(result.category);
+      if (result.field === 'emailSubject') {
+        setValidationError(t('validationSubjectTooLong', { max: String(result.max) }));
+      } else if (result.field === 'emailBody') {
+        setValidationError(t('validationBodyTooLong', { max: String(result.max) }));
+      } else {
+        setValidationError(t('validationZaloTooLong', { max: String(result.max) }));
       }
-    }
-
-    const matchesDefault =
-      subject === defaultsForCategory.emailSubject &&
-      body === defaultsForCategory.emailBody &&
-      zalo === defaultsForCategory.zaloMessage;
-
-    if (!matchesDefault && (subject.length > 0 || body.length > 0 || zalo.length > 0)) {
-      nextMap[selectedCategory] = {
-        ...(subject.length > 0 ? { emailSubject: subject } : {}),
-        ...(body.length > 0 ? { emailBody: body } : {}),
-        ...(zalo.length > 0 ? { zaloMessage: zalo } : {}),
-      };
+      return;
     }
 
     setValidationError(null);
-    onSave(nextMap);
+    setDraftsByCategory({});
+    onSave(result.reminderTemplates);
   };
 
   const sampleVars = {
