@@ -347,10 +347,10 @@ suite('HR Stage 19 S19-2 Self-Service Timesheet Sign-off & Dispute (#8006)', () 
     );
     expect(redisputedWithoutCorrection.confirmation.status).toBe('disputed');
     expect(redisputedWithoutCorrection.confirmation.correctionId).toBeNull();
-    const redisputeAuditRows = await o.adminPool.query<{ detail: Record<string, unknown> }>(
-      `SELECT detail FROM audit_event
+    const redisputeAuditRows = await adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM ludy_kernel.audit_event
         WHERE org_id = $1 AND command = 'hr.self.timesheet.dispute' AND target_id = $2
-        ORDER BY seq DESC LIMIT 1`,
+        ORDER BY occurred_at DESC, id DESC LIMIT 1`,
       [o.orgId, empAConf.id],
     );
     expect(redisputeAuditRows.rows[0]?.detail.hasCorrectionLink).toBe(false);
