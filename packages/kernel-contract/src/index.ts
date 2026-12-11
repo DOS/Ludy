@@ -46,6 +46,8 @@ export * from './finance-expense-budgets.ts';
 export * from './finance-unusual-entries.ts';
 export * from './finance-quarter-summary.ts';
 export * from './finance-cit-estimate.ts';
+export * from './finance-export-templates.ts';
+export * from './finance-integration-probe.ts';
 export * from './receivable-review.ts';
 export * from './staff-advances.ts';
 export * from './einvoice.ts';

@@ -99,6 +99,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.einvoice_series': FinanceEinvoiceSeriesTable;
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
   'ludy_finance.expense_budget': FinanceExpenseBudgetTable;
+  'ludy_finance.export_template': FinanceExportTemplateTable;
   'ludy_finance.fixed_asset': FinanceFixedAssetTable;
   'ludy_finance.fixed_asset_end_proposal': FinanceFixedAssetEndProposalTable;
   'ludy_finance.household_expense_group_map': FinanceHouseholdExpenseGroupMapTable;
@@ -1932,6 +1933,22 @@ export interface FinanceExpenseBudgetTable {
   period_ym: ColumnType<string, string, NotGranted>;
   category: ColumnType<string, string, NotGranted>;
   budget_amount: string;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.export_template */
+export interface FinanceExportTemplateTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  voucher_kind: string;
+  sheet_name: string;
+  date_format: string;
+  columns: ColumnType<unknown, string, string>;
+  updated_by: string;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

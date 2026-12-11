@@ -373,6 +373,8 @@ import { explainMarketplaceLine, marketplaceLineAi } from './finance-marketplace
 import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-supplier-payable-line-ai.ts';
 import { misaCheck } from './misa-check.ts';
 import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-amis-blocker-notes-ai.ts';
+import { runIntegrationProbe } from './integration-probe.ts';
+import type { AmisClient } from '@ludy/misa-amis';
 import { explainMisaCheckLine, misaCheckLineAi } from './finance-misa-check-line-ai.ts';
 import { misaAmisPreview } from './misa-amis-preview.ts';
 import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-candidates-line-ai.ts';
@@ -649,6 +651,9 @@ export interface RpcChannels {
   misaAmis?: boolean;
   // Whether it holds the ClientID for MISA ASP too (#4111, S2 of #4103): each product is on only with its own.
   misaAsp?: boolean;
+  // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
+  misaAmisProbeClient?: AmisClient | undefined;
+  misaAspProbeClient?: AmisClient | undefined;
   // The push of vouchers to MISA AMIS is switched on too (MISA_AMIS_PUSH=on, after the sandbox check, #3902). Off: the confirm route answers 404 and the screen draws no button.
   misaAmisPush?: boolean;
   // The push to MISA ASP is switched on too (MISA_ASP_PUSH=on, #4113): its own switch, so AMIS's push and ASP's are on or off apart.
@@ -7740,6 +7745,49 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.bank_account_number.clear', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
+    exportTemplates: {
+      list: os.exportTemplates.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.export_template.list', input ?? {}, { actor, orgId })),
+      ),
+      create: os.exportTemplates.create.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.create', input, { actor, orgId });
+        }),
+      ),
+      update: os.exportTemplates.update.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới sửa được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.update', input, { actor, orgId });
+        }),
+      ),
+      delete: os.exportTemplates.delete.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.delete', input, { actor, orgId });
+        }),
+      ),
+    },
+    integrationProbes: {
+      test: os.integrationProbes.test.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối');
+          return runIntegrationProbe(
+            {
+              runtime,
+              einvoiceProviders: channels?.einvoiceProviders,
+              bankFeedSandbox: channels?.bankFeedSandbox,
+              bankFeedHosted: channels?.bankFeedHosted,
+              misaAmisProbeClient: channels?.misaAmisProbeClient,
+              misaAspProbeClient: channels?.misaAspProbeClient,
+            },
+            actor,
+            orgId,
+            input,
+          );
         }),
       ),
     },

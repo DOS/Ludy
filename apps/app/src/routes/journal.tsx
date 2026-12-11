@@ -14,6 +14,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
+import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -181,6 +182,8 @@ export function JournalPage() {
   // A posted journal voucher a new one is being copied from (#6882): the key makes each copy a fresh form.
   const [copying, setCopying] = useState<{ id: string; copy: JournalCopy } | null>(null);
   const [closing, setClosing] = useState(false);
+  const [templateDrawerOpen, setTemplateDrawerOpen] = useState(false);
+  const tTemplates = useTranslations('exportTemplates');
   const range = { ...(from ? { from } : {}), ...(to ? { to } : {}) };
   // The journal of the entity chosen in the shell (#1280); the exports follow it.
   const entity = useChosenEntity();
@@ -246,6 +249,7 @@ export function JournalPage() {
                   <MenuItem onClick={() => startExport(exportMisa)}>{t('exportMisa')}</MenuItem>
                   <MenuItem onClick={() => startExport(exportMisaGoods)}>{t('exportMisaGoods')}</MenuItem>
                   <MenuItem onClick={() => startExport(exportMisaSales)}>{t('exportMisaSales')}</MenuItem>
+                  <MenuItem onClick={() => setTemplateDrawerOpen(true)}>{tTemplates('trigger')}</MenuItem>
                 </MenuContent>
               </Menu>
             )}
@@ -278,6 +282,15 @@ export function JournalPage() {
       {entering && <JournalVoucherFormPanel slug={slug} onClose={() => setEntering(false)} />}
       {copying && <JournalVoucherFormPanel key={copying.id} slug={slug} copyFrom={copying.copy} onClose={() => setCopying(null)} />}
       {closing && <YearClosingFormCard slug={slug} onClose={() => setClosing(false)} />}
+      <ExportTemplateDrawer
+        open={templateDrawerOpen}
+        onOpenChange={setTemplateDrawerOpen}
+        voucherKind="purchase"
+        canManage={org.data?.role === 'owner' || org.data?.role === 'admin'}
+        legalEntityId={entity.legalEntityId}
+        from={from || undefined}
+        to={to || undefined}
+      />
       <Card className="mb-4 overflow-hidden gap-0 py-0">
         <CardHeader className="border-b py-3">
           <CardTitle className="text-sm font-medium">{t('filterTitle')}</CardTitle>

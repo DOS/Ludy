@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { DateInput, hasInvalidDate } from '../components/date-input.tsx';
+import { IntegrationProbeButton } from '../components/integration-probe-button.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
@@ -142,9 +143,21 @@ function ConnectTingeeForm() {
           <Input id={nameId} className="min-h-11" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
       </div>
-      <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
-        {t('tingee.connect')}
-      </Button>
+      <div className="flex flex-wrap items-start gap-2">
+        <IntegrationProbeButton
+          className="min-h-11"
+          disabled={!clientId.trim() || !secretToken.trim()}
+          buildInput={() => ({
+            family: 'bank_feed',
+            provider: 'bank_tingee',
+            clientId: clientId.trim(),
+            secretToken: secretToken.trim(),
+          })}
+        />
+        <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
+          {t('tingee.connect')}
+        </Button>
+      </div>
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
   );
@@ -235,9 +248,21 @@ function ConnectSepayForm() {
           <Input id={nameId} className="min-h-11" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
       </div>
-      <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
-        {t('sepay.connect')}
-      </Button>
+      <div className="flex flex-wrap items-start gap-2">
+        <IntegrationProbeButton
+          className="min-h-11"
+          disabled={!apiToken.trim()}
+          buildInput={() => ({
+            family: 'bank_feed',
+            provider: 'bank_sepay',
+            apiToken: apiToken.trim(),
+            ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
+          })}
+        />
+        <Button loading={connect.isPending} type="submit" variant="outline" className="min-h-11">
+          {t('sepay.connect')}
+        </Button>
+      </div>
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
     </form>
   );

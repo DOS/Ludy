@@ -31,6 +31,7 @@ import { AmountInput } from '../components/amount-input.tsx';
 import { BankAccountSuggestion } from '../components/bank-account-suggestion.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
+import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
@@ -919,6 +920,8 @@ export function VouchersPage() {
   const setTo = (value: string) => setSearch({ to: value || undefined });
   const setType = (value: VoucherType | '') => setSearch({ type: value || undefined });
   const [entering, setEntering] = useState(false);
+  const [templateDrawerOpen, setTemplateDrawerOpen] = useState(false);
+  const tTemplates = useTranslations('exportTemplates');
   // The posted voucher a new one is being copied from (#6882).
   const [copying, setCopying] = useState<CashVoucherView | null>(null);
   const org = useQuery(orpc.org.get.queryOptions());
@@ -971,6 +974,7 @@ export function VouchersPage() {
                     {t(MISA_EXPORTS[kind].label)}
                   </MenuItem>
                 ))}
+                <MenuItem onClick={() => setTemplateDrawerOpen(true)}>{tTemplates('trigger')}</MenuItem>
               </MenuContent>
             </Menu>
             {allowed && (
@@ -988,6 +992,15 @@ export function VouchersPage() {
       )}
       {entering && <VoucherFormPanel slug={slug} onClose={() => setEntering(false)} />}
       {copying && <VoucherCopyPanel key={copying.id} slug={slug} voucher={copying} onClose={() => setCopying(null)} />}
+      <ExportTemplateDrawer
+        open={templateDrawerOpen}
+        onOpenChange={setTemplateDrawerOpen}
+        voucherKind="cash"
+        canManage={org.data?.role === 'owner' || org.data?.role === 'admin'}
+        legalEntityId={entity.legalEntityId}
+        from={from || undefined}
+        to={to || undefined}
+      />
       <MisaCheckPanel formats={['misa_sme_cash_receipts', 'misa_sme_cash_payments', 'misa_sme_bank_credits', 'misa_sme_bank_debits']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">
