@@ -41,7 +41,7 @@ import {
   TableSkeleton,
 } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   BUDGETS_WORKBENCH_TABS,
   canGenerateRecurringDrafts,
@@ -226,9 +226,9 @@ export function FinanceBudgetsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('financeBudgets');
   const entity = useChosenEntity();
-  const org = getCurrentOrg();
-  const canManage = isBudgetManagerRole(org?.role);
-  const canGenerate = canGenerateRecurringDrafts(org?.role);
+  const org = useQuery(orpc.org.get.queryOptions());
+  const canManage = isBudgetManagerRole(org.data?.role);
+  const canGenerate = canGenerateRecurringDrafts(org.data?.role);
 
   const monthChoices = useMemo(() => recentBudgetMonths(vietnamToday(), 12), []);
   const [month, setMonth] = useState<string>(() => monthChoices[0] ?? vietnamToday().slice(0, 7));
