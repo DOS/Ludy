@@ -4,9 +4,8 @@
 // All untrusted project/channel/thread/message text is fenced with ADR-0018 <<< >>>,
 // all AI outputs are validated against injection/leak/ungrounded-money guards and marked tainted: true,
 // and a 100% deterministic fallback runs whenever AI is off, over budget, unavailable, or refused.
-import { generateText, NoObjectGeneratedError, Output } from 'ai';
+import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
   escapePromptFences,
@@ -599,14 +598,6 @@ export async function digestProjectCommsThread(
         ...deterministic,
         source: 'deterministic',
         fallbackReason: 'budget_exceeded',
-      };
-    }
-    const info = classifyAiError(error);
-    if (info.kind === 'rate_limit' || info.kind !== 'unknown' || NoObjectGeneratedError.isInstance(error)) {
-      return {
-        ...deterministic,
-        source: 'deterministic',
-        fallbackReason: 'unavailable',
       };
     }
     return {
