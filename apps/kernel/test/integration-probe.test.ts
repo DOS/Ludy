@@ -6,7 +6,7 @@ import { AmisError } from '@ludy/misa-amis';
 import { DomainError, EgressError, type Actor, type Runtime } from '@ludy/kernel-runtime';
 import { probeAmisTransport, runIntegrationProbe } from '../src/integration-probe.ts';
 
-const OWNER_ACTOR: Actor = { type: 'user', userId: '00000000-0000-7000-8000-000000000001' };
+const OWNER_ACTOR: Actor = { type: 'user', userId: '00000000-0000-7000-8000-000000000001', aal: 'aal1' };
 const ORG_ID = '00000000-0000-7000-8000-000000000010';
 
 function makeFakeRuntime(entityTaxCode: string | null = '0312345678', options?: { rateLimited?: boolean }) {
@@ -201,7 +201,7 @@ describe('stateless Test-Before-Save integration probes (Wave 66c)', () => {
             id: 'bank_sepay',
             hosts: ['my.sepay.vn'],
             accounts: vi.fn(async () => {
-              throw new SepayError('credentials');
+              throw new SepayError('credentials', 'invalid token');
             }),
             pull: vi.fn(),
           },
