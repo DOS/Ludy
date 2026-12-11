@@ -10,6 +10,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent,
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { FormPanelCloseContext } from './form-panel-context.ts';
 
 // Cmd or Ctrl plus Enter, not in the middle of an IME composition (a Vietnamese Telex or VNI word being typed).
 export function isSaveShortcut(event: { key: string; metaKey: boolean; ctrlKey: boolean; isComposing: boolean }): boolean {
@@ -77,13 +78,27 @@ export function FormPanel({
     [opener],
   );
   const [asking, setAsking] = useState(false);
-  // Escape, the close button and the cancel buttons all end here; a click on the dimmed page never does (see below).
-  const requestClose = () => {
+  const [pendingCloseAction, setPendingCloseAction] = useState<(() => void) | null>(null);
+  // Escape, the close button, cancel buttons, and guarded secondary links all end here; a click on the dimmed page never does (see below).
+  const runRequestClose = (afterClose?: () => void) => {
     if (busy) return;
+    const nextAction = typeof afterClose === 'function' ? afterClose : null;
+    setPendingCloseAction(() => nextAction);
     if (dirty && onSubmit) setAsking(true);
-    else onClose();
+    else {
+      nextAction?.();
+      onClose();
+    }
+  };
+  const requestClose = () => runRequestClose();
+  const confirmDiscard = () => {
+    const action = pendingCloseAction;
+    setPendingCloseAction(null);
+    action?.();
+    onClose();
   };
   const keepEditing = () => {
+    setPendingCloseAction(null);
     setAsking(false);
     // The warning's own button is about to go away, so focus goes back to the first enabled field instead of to the page.
     formRef.current?.querySelector<HTMLElement>('input:not([type=hidden]):not(:disabled), textarea:not(:disabled), select:not(:disabled)')?.focus();
@@ -99,7 +114,7 @@ export function FormPanel({
     <div role="alert" data-testid="panel-discard" className="space-y-3 border-t border-border bg-muted/50 p-4">
       <p className="text-sm text-foreground">{root('common.discardAsk')}</p>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <Button type="button" variant="destructive" disabled={busy} onClick={onClose}>
+        <Button type="button" variant="destructive" disabled={busy} onClick={confirmDiscard}>
           {root('common.discard')}
         </Button>
         <Button type="button" autoFocus onClick={keepEditing}>
@@ -122,11 +137,12 @@ export function FormPanel({
       )}
     </>
   );
+  const wrappedOutside = outside !== undefined ? <FormPanelCloseContext.Provider value={runRequestClose}>{outside}</FormPanelCloseContext.Provider> : null;
   const content = (
     <>
       <SheetBody className="space-y-4">
         {fields}
-        {!onSubmit ? outside : null}
+        {!onSubmit ? wrappedOutside : null}
       </SheetBody>
       {footerArea}
     </>
@@ -160,7 +176,7 @@ export function FormPanel({
                 >
                   {fields}
                 </form>
-                {outside}
+                {wrappedOutside}
               </SheetBody>
               {footerArea}
             </>

@@ -1298,6 +1298,11 @@ export function ProjectAutomationStudio({
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
+                  {triggerEvent === 'meeting.minutes_published' && (
+                    <p className="text-xs text-muted-foreground" data-testid="automations-rule-minutes-published-help">
+                      {t('automations.form.meetingMinutesPublishedHelp')}
+                    </p>
+                  )}
                   {triggerEvent === 'meeting.action_item_overdue' && (
                     <p className="text-xs text-muted-foreground" data-testid="automations-rule-overdue-help">
                       {t('automations.form.meetingOverdueHelp')}
