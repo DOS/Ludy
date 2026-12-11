@@ -294,7 +294,7 @@ export function Form01TndnPage() {
           isFetching={reportQuery.isFetching}
         />
       ) : reportQuery.isPending || !data ? (
-        <TableSkeleton rows={6} cols={9} />
+        <TableSkeleton rows={6} columns={9} />
       ) : (
         <>
           <StatStrip columns={3} className="mb-6 print:grid-cols-3" data-testid="form-01-tndn-kpis">

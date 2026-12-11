@@ -18,8 +18,8 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 export const financeForm01TndnQuery = defineQuery<Form01TndnInput, Form01TndnReport>({
   name: 'finance.tax.form_01_tndn',
   input: zForm01TndnInput,
-  roles: ALL,
-  async run(ctx: QueryContext, input: Form01TndnInput): Promise<Form01TndnReport> {
+  access: ALL,
+  async handler(ctx: QueryContext, input: Form01TndnInput): Promise<Form01TndnReport> {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
 
     const rawRows = await ctx.trx
