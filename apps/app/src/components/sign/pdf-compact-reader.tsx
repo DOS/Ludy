@@ -371,9 +371,9 @@ export function PdfCompactReader({
       </div>
 
       <div className="p-4 sm:p-5">
-        {extractError ? <ErrorText>{extractError}</ErrorText> : null}
-
-        {extractingPage && !currentPageLoaded ? (
+        {extractError ? (
+          <ErrorText>{extractError}</ErrorText>
+        ) : extractingPage && !currentPageLoaded ? (
           <RowsSkeleton rows={5} />
         ) : currentParagraphs.length === 0 ? (
           <div

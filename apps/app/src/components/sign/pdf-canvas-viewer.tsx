@@ -105,6 +105,7 @@ export function PdfCanvasViewer({
   const renderedContinuousRef = useRef<Map<number, { doc: PdfDocumentHandle; scale: number }>>(new Map());
   const dimensionCacheRef = useRef<PageDimensionCache>(new PageDimensionCache());
   const suppressObserverUntilRef = useRef<number>(0);
+  const pendingContinuousScrollPageRef = useRef<number | null>(null);
   const onPageChangeRef = useRef(onPageChange);
   const onScaleChangeRef = useRef(onScaleChange);
   onPageChangeRef.current = onPageChange;
@@ -412,7 +413,7 @@ export function PdfCanvasViewer({
   }, [safePage, scale]);
 
   useEffect(() => {
-    if (!fitWidth) return;
+    if (!fitWidth || readerMode) return;
     applyFitToWidth();
     const container = scrollContainerRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
@@ -424,11 +425,11 @@ export function PdfCanvasViewer({
     return () => {
       observer.disconnect();
     };
-  }, [fitWidth, applyFitToWidth, dimensionsVersion]);
+  }, [fitWidth, readerMode, applyFitToWidth, dimensionsVersion]);
 
   // Feature-detected IntersectionObserver to sync active page while scrolling in continuous mode.
   useEffect(() => {
-    if (effectiveViewMode !== 'continuous' || typeof IntersectionObserver === 'undefined') return;
+    if (readerMode || effectiveViewMode !== 'continuous' || typeof IntersectionObserver === 'undefined') return;
 
     const ratios = new Map<number, number>();
     const observer = new IntersectionObserver(
@@ -462,7 +463,18 @@ export function PdfCanvasViewer({
     return () => {
       observer.disconnect();
     };
-  }, [effectiveViewMode, effectiveTotal]);
+  }, [effectiveViewMode, effectiveTotal, readerMode]);
+
+  // Flush deferred continuous-mode scroll after returning from Compact Reader once page surfaces remount.
+  useEffect(() => {
+    if (readerMode || effectiveViewMode !== 'continuous') return;
+    const target = pendingContinuousScrollPageRef.current;
+    if (target === null) return;
+    pendingContinuousScrollPageRef.current = null;
+    const clamped = Math.min(effectiveTotal, Math.max(1, target));
+    suppressObserverUntilRef.current = Date.now() + 300;
+    pageSurfacesRef.current.get(clamped)?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+  }, [readerMode, effectiveViewMode, effectiveTotal]);
 
   const displayRenderError =
     renderError === PDF_UNSUPPORTED_IMAGE_DECODER_ERROR ? t('unsupportedImageDecoder') : renderError;
@@ -633,7 +645,12 @@ export function PdfCanvasViewer({
             className="min-h-9 max-md:min-h-11"
             aria-pressed={readerMode}
             data-testid="pdf-compact-reader-toggle"
-            onClick={() => setReaderMode((prev) => !prev)}
+            onClick={() => {
+              if (readerMode && effectiveViewMode === 'continuous') {
+                pendingContinuousScrollPageRef.current = safePage;
+              }
+              setReaderMode((prev) => !prev);
+            }}
           >
             {readerMode ? tReader('exitToggle') : tReader('toggle')}
           </Button>
@@ -691,8 +708,12 @@ export function PdfCanvasViewer({
           pageCount={effectiveTotal}
           onPageChange={handleJumpToPage}
           onReturnToCanvas={(targetPage) => {
+            const clamped = Math.min(effectiveTotal, Math.max(1, targetPage));
+            if (effectiveViewMode === 'continuous') {
+              pendingContinuousScrollPageRef.current = clamped;
+            }
             setReaderMode(false);
-            handleJumpToPage(targetPage);
+            handleJumpToPage(clamped);
           }}
         />
       ) : (
