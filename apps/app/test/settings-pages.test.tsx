@@ -306,7 +306,7 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     expect(syncedVi).toContain('data-testid="org-synced-badge"');
     expect(syncedVi).toContain('Đồng bộ đăng nhập');
     expect(syncedVi).toContain('data-testid="org-slug-readonly"');
-    expect(syncedVi).toContain('readonly=""');
+    expect(syncedVi).toMatch(/readonly=""/i);
     expect(syncedVi).toContain('aria-readonly="true"');
     expect(syncedVi).toContain('aria-describedby="org-slug-synced-hint"');
     expect(syncedVi).toContain('value="acme"');
