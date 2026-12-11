@@ -249,9 +249,9 @@ suite('finance.ai_efficiency.summary (#8067)', () => {
       ).rows[0]!.id;
       const leA2 = randomUUID();
       await c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default)
-         VALUES ($1, $2, 'Chi nhanh 2', false)`,
-        [orgAId, leA2],
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
+         VALUES ($1, $2, 'Chi nhanh 2', 'branch', false, $3)`,
+        [orgAId, leA2, ownerA.subject],
       );
       const leB = (
         await c.query<{ id: string }>(

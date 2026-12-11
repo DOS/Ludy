@@ -29804,6 +29804,9 @@ export const vi = {
         rule_list: 'Xem danh sách quy tắc phân loại chứng từ đã học',
         rule_delete: 'Xóa một quy tắc phân loại chứng từ đã học',
       },
+      ai_efficiency: {
+        summary: 'Xem chỉ số chất lượng và hiệu quả phân loại chứng từ của Ly AI',
+      },
       receivable: {
         review: 'Xem công nợ phải thu quá hạn của một công ty theo từng hóa đơn, chia nhóm để rà soát nợ khó đòi cuối năm',
         export: 'Xuất công nợ phải thu quá hạn của một công ty theo từng hóa đơn ra Excel, kèm lưu ý chỉ để tham khảo',

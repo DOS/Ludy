@@ -16,7 +16,7 @@ import { orpc } from '../lib/api.ts';
 const WINDOW_OPTIONS: readonly AiEfficiencyWindowDaysContract[] = [30, 60, 90];
 
 export interface AiEfficiencyStripProps {
-  legalEntityId?: string;
+  legalEntityId?: string | undefined;
 }
 
 function formatRatePct(value: number | null, fallback: string): string {

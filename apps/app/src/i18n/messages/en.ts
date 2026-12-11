@@ -29800,6 +29800,9 @@ export const en = {
         rule_list: 'List learned intake classification rules',
         rule_delete: 'Delete a learned intake classification rule',
       },
+      ai_efficiency: {
+        summary: 'View Ly AI document classification quality and efficiency metrics',
+      },
       receivable: {
         review: 'View the overdue receivables of a company by invoice, in the bands of the year-end review of doubtful debts',
         export: 'Export the overdue receivables of a company by invoice to Excel, with the reference-only caution',
