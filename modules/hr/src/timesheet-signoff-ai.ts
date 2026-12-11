@@ -240,9 +240,12 @@ export const timesheetFreezeAiSource = defineQuery({
           return out;
         }
         const visibleEmps = await loadVisibleEmployees(ctx.trx, ctx.orgId, legalEntityId);
+        const empIdSet = new Set(empIds);
         for (const e of visibleEmps) {
-          addForbidden(e.display_name, 2);
-          out.set(e.id, { displayName: e.display_name, isActive: true });
+          if (empIdSet.has(e.id)) {
+            addForbidden(e.display_name, 2);
+            out.set(e.id, { displayName: e.display_name, isActive: true });
+          }
         }
         return out;
       })(),

@@ -3,7 +3,7 @@
 // Calls `hr.timesheetPeriod.aiFreezeCheck` with E1..En pseudonymized facts (zero PII or free-text notes to LLM,
 // deterministic AI-off / budget-exhausted fallback). Strictly advisory: never auto-locks or auto-resolves disputes.
 import { useMutation } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   HrTimesheetFreezeAiResult,
@@ -38,20 +38,37 @@ export function HrTimesheetAiPanel({
   const t = useTranslations('hrAttendance.timesheetFreeze.freezeAi');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const scopeKey = `${legalEntityId ?? ''}:${month}:${departmentId ?? ''}`;
+  const scopeKeyRef = useRef(scopeKey);
+  const sequenceIdRef = useRef(0);
   const [resultState, setResultState] = useState<{
     scopeKey: string;
     data: HrTimesheetFreezeAiResult;
   } | null>(initialResultOverride ? { scopeKey, data: initialResultOverride } : null);
 
+  useEffect(() => {
+    scopeKeyRef.current = scopeKey;
+    sequenceIdRef.current += 1;
+  }, [scopeKey]);
+
   const checkM = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: {
+      legalEntityId?: string | undefined;
+      month: string;
+      departmentId?: string | undefined;
+      scopeKey: string;
+      sequenceId: number;
+    }) =>
       client.hr.timesheetPeriod.aiFreezeCheck({
-        ...(legalEntityId ? { legalEntityId } : {}),
-        month,
-        ...(departmentId ? { departmentId } : {}),
+        ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
+        month: vars.month,
+        ...(vars.departmentId ? { departmentId: vars.departmentId } : {}),
         language: lang,
       }),
-    onSuccess: (res) => setResultState({ scopeKey, data: res }),
+    onSuccess: (res, variables) => {
+      if (variables.sequenceId === sequenceIdRef.current && variables.scopeKey === scopeKeyRef.current) {
+        setResultState({ scopeKey: variables.scopeKey, data: res });
+      }
+    },
   });
 
   const result = resultState && resultState.scopeKey === scopeKey ? resultState.data : null;
@@ -69,7 +86,16 @@ export function HrTimesheetAiPanel({
           size="sm"
           className={PHONE_TARGET}
           loading={checkM.isPending}
-          onClick={() => checkM.mutate()}
+          onClick={() => {
+            const nextSeqId = ++sequenceIdRef.current;
+            checkM.mutate({
+              ...(legalEntityId ? { legalEntityId } : {}),
+              month,
+              ...(departmentId ? { departmentId } : {}),
+              scopeKey,
+              sequenceId: nextSeqId,
+            });
+          }}
           data-testid="hr-timesheet-ai-btn"
         >
           {checkM.isPending ? t('running') : t('runButton')}

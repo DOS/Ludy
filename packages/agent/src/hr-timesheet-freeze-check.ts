@@ -6,7 +6,7 @@
 // Enforces PayrollPromptLeakError + findForbiddenLeaks before any model call and provides 100% deterministic AI-off fallback.
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
 import { z } from 'zod';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
@@ -203,11 +203,11 @@ function classifyProviderCatch(
   return null;
 }
 
-function dec(value: string): Decimal {
+function dec(value: string): DecimalValue {
   return new Decimal(value || '0');
 }
 
-function totalEmployeeOt(emp: HrTimesheetFreezeCheckEmployeeFact): Decimal {
+function totalEmployeeOt(emp: HrTimesheetFreezeCheckEmployeeFact): DecimalValue {
   return dec(emp.otWeekdayHours)
     .plus(dec(emp.otWeekendHours))
     .plus(dec(emp.otHolidayHours));
