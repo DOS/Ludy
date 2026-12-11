@@ -104,7 +104,7 @@ function parseReferenceDate(todayIso?: string): { iso: string; year: number; mon
   return { iso: candidate, year, month };
 }
 
-function formatWholeVnd(value: Decimal): string | null {
+function formatWholeVnd(value: InstanceType<typeof Decimal>): string | null {
   if (!value.isFinite() || value.lte(0) || value.gt(TEN_THOUSAND_BILLION)) {
     return null;
   }
@@ -264,10 +264,10 @@ function extractVoucherMemo(rawPrompt: string, matchedAmountText?: string): stri
   }
   working = working
     .replace(
-      /^(?:hãy\s+|hay\s+|giúp\s+(?:tôi\s+|mình\s+)?|giup\s+(?:toi\s+|minh\s+)?|vui\s+lòng\s+|vui\s+long\s+|please\s+|ly\s+)?(?:tạo|tao|lập|lap|viết|viet|ghi|mở|mo|create|draft|prepare|new|make|record)?\s*(?:phiếu\s+chi|phieu\s+chi|phiếu\s+thu|phieu\s+thu|báo\s+nợ|bao\s+no|báo\s+có|bao\s+co|ủy\s+nhiệm\s+chi|uy\s+nhiem\s+chi|cash\s+payment(?:\s+voucher)?|cash\s+receipt(?:\s+voucher)?|payment\s+voucher|receipt\s+voucher|bank\s+debit|bank\s+credit|chi\s+tiền\s+mặt|chi\s+tien\s+mat|thu\s+tiền\s+mặt|thu\s+tien\s+mat|chi|thu)\b/iu,
+      /^(?:hãy\s+|hay\s+|giúp\s+(?:tôi\s+|mình\s+)?|giup\s+(?:toi\s+|minh\s+)?|vui\s+lòng\s+|vui\s+long\s+|please\s+|ly\s+)?(?:tạo|tao|lập|lap|viết|viet|ghi|mở|mo|create|draft|prepare|new|make|record)?\s*(?:phiếu\s+chi|phieu\s+chi|phiếu\s+thu|phieu\s+thu|báo\s+nợ|bao\s+no|báo\s+có|bao\s+co|ủy\s+nhiệm\s+chi|uy\s+nhiem\s+chi|cash\s+payment(?:\s+voucher)?|cash\s+receipt(?:\s+voucher)?|payment\s+voucher|receipt\s+voucher|bank\s+debit|bank\s+credit|chi\s+tiền\s+mặt|chi\s+tien\s+mat|thu\s+tiền\s+mặt|thu\s+tien\s+mat|chi|thu)(?=$|[\s,:;!?.-])/iu,
       ' ',
     )
-    .replace(/^(?:số\s+tiền|so\s+tien|với\s+số\s+tiền|voi\s+so\s+tien|amount|for|of)\b/iu, ' ')
+    .replace(/^\s*(?:số\s+tiền|so\s+tien|với\s+số\s+tiền|voi\s+so\s+tien|amount|for|of)(?=$|[\s,:;!?.-])/iu, ' ')
     .replace(/^[\s,:;-]+/, '')
     .replace(/[\s.?!]+$/, '');
 
@@ -278,10 +278,10 @@ function extractVoucherMemo(rawPrompt: string, matchedAmountText?: string): stri
 function extractReminderPartyQuery(rawPrompt: string): string | undefined {
   const stripped = rawPrompt
     .replace(
-      /^(?:hãy\s+|hay\s+|giúp\s+(?:tôi\s+|mình\s+)?|giup\s+(?:toi\s+|minh\s+)?|please\s+|ly\s+)?(?:gửi|gui|soạn|soan|tạo|tao|lập|lap|send|draft|prepare|create)?\s*(?:nhắc\s+nợ|nhac\s+no|nhắc\s+thanh\s+toán|nhac\s+thanh\s+toan|đòi\s+nợ|doi\s+no|payment\s+reminder|overdue\s+reminder|remind\s+customer|remind)\b/iu,
+      /^(?:hãy\s+|hay\s+|giúp\s+(?:tôi\s+|mình\s+)?|giup\s+(?:toi\s+|minh\s+)?|please\s+|ly\s+)?(?:gửi|gui|soạn|soan|tạo|tao|lập|lap|send|draft|prepare|create)?\s*(?:nhắc\s+nợ|nhac\s+no|nhắc\s+thanh\s+toán|nhac\s+thanh\s+toan|đòi\s+nợ|doi\s+no|payment\s+reminder|overdue\s+reminder|remind\s+customer|remind)(?=$|[\s,:;!?.-])/iu,
       ' ',
     )
-    .replace(/^(?:cho|khách\s+hàng|khach\s+hang|khách|khach|to|for|customer)\b/iu, ' ')
+    .replace(/^\s*(?:cho|khách\s+hàng|khach\s+hang|khách|khach|to|for|customer)(?=$|[\s,:;!?.-])/iu, ' ')
     .replace(/^[\s,:;-]+/, '')
     .replace(/[\s.?!]+$/, '');
 
