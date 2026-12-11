@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vietnam business-hours send window advisor and local reminder planner for draft envelopes (#8143, Slice 61a).
 // Renders strictly for draft envelopes, works 100% with AI off, and never claims unattended server auto-dispatch.
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -74,6 +74,8 @@ export function BusinessHoursSendPanel({
 
   const [clockMs, setClockMs] = useState<number>(() => nowMs ?? Date.now());
   const effectiveNowMs = nowMs ?? clockMs;
+  const effectiveNowMsRef = useRef<number>(effectiveNowMs);
+  effectiveNowMsRef.current = effectiveNowMs;
 
   useEffect(() => {
     if (nowMs !== undefined) return;
@@ -123,12 +125,15 @@ export function BusinessHoursSendPanel({
       setCustomDate(formatIctDateInput(loaded.plannedAtMs));
       setCustomTime(formatIctTimeInput(loaded.plannedAtMs));
       setCustomNote(loaded.note);
-    } else if (defaultPreset) {
-      setCustomDate(defaultPreset.ictDateInput);
-      setCustomTime(defaultPreset.ictTimeInput);
+    } else {
+      const initialPreset = buildBusinessHoursPresets(effectiveNowMsRef.current)[0];
+      if (initialPreset) {
+        setCustomDate(initialPreset.ictDateInput);
+        setCustomTime(initialPreset.ictTimeInput);
+      }
       setCustomNote('');
     }
-  }, [scope, storage, defaultPreset]);
+  }, [scope, storage]);
 
   if (envelopeStatus !== 'draft') {
     return null;
