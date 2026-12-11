@@ -278,7 +278,7 @@ describe('HR Stage 19 S19-3 Ly timesheet freeze check (hr.timesheet_freeze_check
       runTimesheetFreezeCheck(
         {
           ...SAMPLE_INPUT,
-          employees: [{ ...SAMPLE_INPUT.employees[0]!, workedDays: '20 days an@x.vn' }],
+          employees: [{ ...SAMPLE_INPUT.employees[0]!, workedDays: '20 days an@example.invalid' }],
         },
         { generate: guardProbe },
       ),

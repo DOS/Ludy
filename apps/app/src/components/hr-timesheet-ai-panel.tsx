@@ -160,7 +160,7 @@ export function HrTimesheetAiPanel({
                   <Badge
                     key={item.employeeId}
                     variant="outline"
-                    className="max-w-full whitespace-normal text-left text-xs font-normal"
+                    className="h-auto max-w-full whitespace-normal py-1 text-left text-xs font-normal"
                   >
                     {item.alias}: {item.displayName?.trim() || t('unnamedEmployee')}
                   </Badge>

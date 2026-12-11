@@ -332,9 +332,9 @@ suite('HR Stage 19 S19-3 Ly timesheet freeze check AI (#8007)', () => {
                     output: {
                       summary:
                         'Tháng 2026-12 có 2 nhân sự (0 đã xác nhận, 1 chờ xác nhận, 1 đang phản hồi) và 1 người thiếu giờ ra.',
-                      highlights: ['E1 đang phản hồi công và E2 còn thiếu giờ ra.'],
+                      highlights: ['E2 đang phản hồi công và E1 còn thiếu giờ ra.'],
                       nextActions: [
-                        'Nhân sự xử lý phản hồi của E1 và đối soát giờ ra của E2 trước khi khóa kỳ.',
+                        'Nhân sự xử lý phản hồi của E2 và đối soát giờ ra của E1 trước khi khóa kỳ.',
                       ],
                     },
                     usage: { inputTokens: 80, outputTokens: 38 },
@@ -353,7 +353,8 @@ suite('HR Stage 19 S19-3 Ly timesheet freeze check AI (#8007)', () => {
     );
     expect(onResult.status).toBe('used');
     expect(onResult.usedAi).toBe(true);
-    expect(capturedPrompt).toContain('E1 | status=disputed');
+    expect(capturedPrompt).toContain('E1 | status=pending');
+    expect(capturedPrompt).toContain('E2 | status=disputed');
     expect(capturedPrompt).not.toContain('Nguyễn Văn An');
     expect(capturedPrompt).not.toContain('Trần Thị Bình');
     expect(capturedPrompt).not.toContain(emp1.employeeId);

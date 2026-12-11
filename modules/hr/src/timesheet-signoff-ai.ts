@@ -274,7 +274,7 @@ export const timesheetFreezeAiSource = defineQuery({
       else if (status === 'resolved') resolvedCount += 1;
 
       const empMeta = empMetaMap.get(row.employee_id);
-      const isActiveEmp = empMeta ? empMeta.isActive : true;
+      const isActiveEmp = empMeta ? empMeta.isActive : false;
       if (isActiveEmp && row.missing_checkout_count > 0) {
         missingCheckoutEmployees += 1;
       }
@@ -364,7 +364,7 @@ export const timesheetFreezeAiSource = defineQuery({
         deadlinePassed,
         totalEmployees: scopedRows.length,
         totalMatchingEmployees,
-        truncated: totalMatchingEmployees > scopedRows.length || scopedRows.length >= FREEZE_FETCH_LIMIT,
+        truncated: totalMatchingEmployees > scopedRows.length,
         pendingCount,
         confirmedCount,
         disputedCount,
