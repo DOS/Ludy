@@ -343,7 +343,7 @@ suite('HR Stage 19 S19-1 Timesheet Period Lifecycle & Rollup Warning (#8005)', (
     expect(rollupWarn.timesheetPeriod?.status).toBe('published');
     expect(rollupWarn.timesheetPeriod?.unconfirmedCount).toBe(1);
     expect(rollupWarn.timesheetPeriod?.disputedCount).toBe(1);
-    expect(rollupWarn.timesheetPeriod?.warningMessage).toContain('chưa chốt');
+    expect(rollupWarn.timesheetPeriod?.warningMessage).toContain('chưa khóa');
 
     // 6. Lock fails without forceLock while unconfirmed & disputed exist, then succeeds with forceLock + lockNote.
     await expect(
@@ -400,12 +400,14 @@ suite('HR Stage 19 S19-1 Timesheet Period Lifecycle & Rollup Warning (#8005)', (
     ).rejects.toMatchObject({ code: 'HR_TIMESHEET_PAYROLL_FINALIZED', status: 409 });
 
     // PDPL erase empB clears dispute_reason and resolution_note on timesheet_confirmation.
-    await o.exec(
-      o.owner,
-      'hr.payroll.employee.erase',
-      { employeeId: o.empBId, reason: 'Nhân viên yêu cầu xóa dữ liệu cá nhân theo PDPL' },
-      asMfa(o.owner),
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: o.empBId, endedOn: '2026-08-31' });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, o.empBId],
     );
+    await o.exec(o.owner, 'hr.payroll.employee.erase', { employeeId: o.empBId }, asMfa(o.owner));
     const afterErase = (
       await adminPool.query<{ dispute_reason: string | null; resolution_note: string | null }>(
         `SELECT dispute_reason, resolution_note FROM ludy_hr.timesheet_confirmation WHERE org_id = $1 AND id = $2`,

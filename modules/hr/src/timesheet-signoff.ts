@@ -1093,9 +1093,14 @@ export const timesheetConfirmationResolveDispute = defineCommand({
     } else {
       const visible = await loadVisibleEmployees(ctx.trx, ctx.orgId, period.legal_entity_id);
       const found = visible.find((v) => v.id === existing.employee_id);
-      if (found) {
-        empMeta = { display_name: found.display_name, user_id: null, erased_at: null };
+      if (!found) {
+        throw new DomainError(
+          'HR_EMPLOYEE_NOT_FOUND',
+          404,
+          'Không tìm thấy nhân viên đang hoạt động để xử lý phản hồi',
+        );
       }
+      empMeta = { display_name: found.display_name, user_id: null, erased_at: null };
     }
 
     const nextStatus: HrTimesheetConfirmationStatus = parsed.requireReconfirm ? 'pending' : 'resolved';

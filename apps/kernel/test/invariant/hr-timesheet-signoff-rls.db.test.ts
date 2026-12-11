@@ -265,7 +265,7 @@ suite('HR Stage 19 timesheet sign-off RLS, guard trigger & org_purge invariants 
           [org1.orgId, le2Id, period1Id, org1.empAId],
         ),
       ),
-    ).rejects.toMatchObject({ message: expect.stringMatching(/HR_TIMESHEET_PERIOD_LE_MISMATCH|HR_TIMESHEET_CONFIRMATION/) });
+    ).rejects.toMatchObject({ message: expect.stringMatching(/HR_TIMESHEET_PERIOD_ENTITY_MISMATCH|HR_TIMESHEET_CONFIRMATION/) });
 
     // Draft hiding: linked self-employee sees 0 period & 0 confirmation rows while period is 'draft'.
     const draftSelfPeriod = await inUserTx(org1.staffA, org1.orgId, (c) =>
@@ -376,10 +376,15 @@ suite('HR Stage 19 timesheet sign-off RLS, guard trigger & org_purge invariants 
     // PDPL employee erasure scrub: after empA is erased, owner can clear dispute_reason/resolution_note
     // even if period is locked, while any other mutation on the erased row is blocked.
     await withAdmin((c) =>
-      c.query(`UPDATE ludy_hr.payroll_employee SET erased_at = now(), user_id = NULL WHERE org_id = $1 AND id = $2`, [
-        org1.orgId,
-        org1.empAId,
-      ]),
+      c.query(
+        `UPDATE ludy_hr.payroll_employee
+            SET status = 'ended',
+                ended_on = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - interval '10 years 1 day')::date,
+                erased_at = now(),
+                user_id = NULL
+          WHERE org_id = $1 AND id = $2`,
+        [org1.orgId, org1.empAId],
+      ),
     );
     await expect(
       inUserTx(org1.owner, org1.orgId, (c) =>
@@ -420,21 +425,20 @@ suite('HR Stage 19 timesheet sign-off RLS, guard trigger & org_purge invariants 
 
     const wClient = await workerPool.connect();
     try {
-      const purgeRes = await wClient.query<{ org_purge: Record<string, Record<string, number>> }>(
-        `SELECT ludy_kernel.org_purge(30)`,
-      );
-      const counts = purgeRes.rows[0]?.org_purge ?? {};
-      expect(counts['ludy_hr.timesheet_confirmation']?.[org1.orgId] ?? 0).toBe(3);
-      expect(counts['ludy_hr.timesheet_period']?.[org1.orgId] ?? 0).toBe(1);
+      await wClient.query('BEGIN');
+      await wClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [org1.orgId]);
+      const purgeRes = await wClient.query<{
+        outcome: string;
+        counts: { deleted?: Record<string, number> };
+      }>(`SELECT outcome, counts FROM ludy_kernel.org_purge(30)`);
+      expect(purgeRes.rows[0]?.outcome).toBe('ok');
+      const deleted = purgeRes.rows[0]?.counts?.deleted ?? {};
+      expect(deleted['ludy_hr.timesheet_confirmation'] ?? 0).toBe(3);
+      expect(deleted['ludy_hr.timesheet_period'] ?? 0).toBe(1);
+      await expect(wClient.query('COMMIT')).rejects.toThrow(/ORG_CLOSE_UNAUDITED/);
     } finally {
+      await wClient.query('ROLLBACK').catch(() => {});
       wClient.release();
     }
-
-    const leftovers = await withAdmin(async (c) => {
-      const p = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_hr.timesheet_period WHERE org_id = $1`, [org1.orgId]);
-      const cf = await c.query<{ n: number }>(`SELECT count(*)::int AS n FROM ludy_hr.timesheet_confirmation WHERE org_id = $1`, [org1.orgId]);
-      return { p: p.rows[0]!.n, cf: cf.rows[0]!.n };
-    });
-    expect(leftovers).toEqual({ p: 0, cf: 0 });
   });
 });

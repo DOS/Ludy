@@ -105,14 +105,11 @@ BEGIN
     '  OR (status IN (''published'', ''locked'') AND ludy_hr.is_active_linked_employee(timesheet_period.org_id, timesheet_period.legal_entity_id))'
     '  OR ludy_hr.has_managed_department(timesheet_period.org_id, timesheet_period.legal_entity_id)'
     '  OR EXISTS ('
-    '    SELECT 1 FROM ludy_hr.approval_delegation del'
-    '     WHERE del.org_id = timesheet_period.org_id'
-    '       AND del.legal_entity_id = timesheet_period.legal_entity_id'
-    '       AND del.delegate_user_id = (SELECT ludy_kernel.ctx_user_id())'
-    '       AND del.status = ''active'''
-    '       AND del.scope IN (''all'', ''operational_l1'')'
-    '       AND del.starts_on <= (pg_catalog.now() AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date'
-    '       AND del.ends_on >= (pg_catalog.now() AT TIME ZONE ''Asia/Ho_Chi_Minh'')::date'
+    '    SELECT 1 FROM ludy_hr.department d'
+    '     WHERE d.org_id = timesheet_period.org_id'
+    '       AND d.legal_entity_id = timesheet_period.legal_entity_id'
+    '       AND d.archived_at IS NULL'
+    '       AND ludy_hr.is_active_operational_l1_delegate(timesheet_period.org_id, d.id)'
     '  )'
     '))';
 
@@ -193,6 +190,9 @@ CREATE INDEX IF NOT EXISTS timesheet_confirmation_emp_created_idx
 
 CREATE INDEX IF NOT EXISTS timesheet_confirmation_entity_period_idx
   ON ludy_hr.timesheet_confirmation (org_id, legal_entity_id, period_id);
+
+CREATE INDEX IF NOT EXISTS timesheet_confirmation_entity_emp_idx
+  ON ludy_hr.timesheet_confirmation (org_id, legal_entity_id, employee_id);
 
 CREATE INDEX IF NOT EXISTS timesheet_confirmation_dept_idx
   ON ludy_hr.timesheet_confirmation (org_id, department_id);
