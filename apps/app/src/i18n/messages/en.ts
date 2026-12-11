@@ -120,6 +120,8 @@ export const en = {
     legalEntity: 'Legal entity',
     uploadEntity: 'Book into',
     org: 'Organization',
+    orgSynced: 'Synced',
+    orgSyncedHint: 'Synced from identity provider',
     allClients: 'All companies',
     addOrg: 'Add organization',
     projectTabs: {
@@ -19690,6 +19692,8 @@ export const en = {
     org: 'Organization',
     name: 'Name',
     slug: 'Organization slug',
+    orgSyncedBadge: 'Synced',
+    slugSyncedHint: 'This slug is synced from your identity provider and is read-only here.',
     taxCode: 'Tax code',
     taxCodeUnset: 'Not set',
     taxCodeSet: 'Set',

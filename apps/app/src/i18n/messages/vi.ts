@@ -118,6 +118,8 @@ export const vi = {
     legalEntity: 'Pháp nhân',
     uploadEntity: 'Ghi sổ vào',
     org: 'Tổ chức',
+    orgSynced: 'Đồng bộ đăng nhập',
+    orgSyncedHint: 'Đồng bộ từ hệ thống đăng nhập',
     allClients: 'Tất cả doanh nghiệp',
     addOrg: 'Thêm tổ chức',
     projectTabs: {
@@ -19690,6 +19692,8 @@ export const vi = {
     org: 'Tổ chức',
     name: 'Tên',
     slug: 'Đường dẫn tổ chức (slug)',
+    orgSyncedBadge: 'Đồng bộ đăng nhập',
+    slugSyncedHint: 'Đường dẫn này được đồng bộ từ hệ thống đăng nhập nên chỉ đọc và không thể chỉnh sửa tại đây.',
     taxCode: 'Mã số thuế',
     taxCodeUnset: 'Chưa nhập',
     taxCodeSet: 'Nhập',

@@ -278,8 +278,8 @@ const indexRoute = createRoute({
       await auth().signOut({ scope: 'local' });
       throw redirect({ to: '/login' });
     });
-    // Several orgs (an accountant's clients): the home screen (issue #318); one: its Inbox; none: onboarding.
-    const landing = landingFor(me.orgs);
+    // Active synced org (ADR-0068 Step 3, #8039) lands on its overview; otherwise several orgs land on clients, one on overview, none on onboarding.
+    const landing = landingFor(me.orgs, me.activeOrgId);
     if (landing.to === 'clients') throw redirect({ to: '/clients' });
     if (landing.to === 'overview') throw redirect({ to: '/o/$slug/overview', params: { slug: landing.slug } });
     throw redirect({ to: '/onboarding' });
