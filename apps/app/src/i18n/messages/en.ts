@@ -16954,6 +16954,32 @@ export const en = {
     coveredNote: '{count, plural, one {# purchase line is not listed: it replaces an invoice that is already in the register} other {# purchase lines are not listed: they replace invoices that are already in the register}}',
     fromLineIntro: 'From the purchase invoice dated {date}: the cost and the asset account are the line\'s. Enter the months of use, which the accountant decides under Circular 45/2013/TT-BTC.',
     columns: { name: 'Asset', accounts: 'Accounts', schedule: 'Period', cost: 'Cost', posted: 'Depreciated', remaining: 'Remaining' },
+    newPrepaid: 'Add prepaid tool (242)',
+    tabs: {
+      all: 'All',
+      prepaid: 'Prepaid tools (242)',
+      fixed_asset: 'Fixed assets (211, 213)',
+    },
+    kpi: {
+      totalCost: 'Total cost',
+      totalPosted: 'Depreciated / allocated',
+      totalRemaining: 'Remaining value',
+      estimatedMonthly: 'Estimated this month',
+      activeHint: '{active} active',
+      activeAndEndedHint: '{active} active, {ended} stopped',
+    },
+    emptyTab: {
+      prepaidTitle: 'No prepaid tools (242) yet',
+      prepaidHint: 'Add a prepaid tool or prepaid cost (242) so {brand} allocates it each month.',
+      fixedAssetTitle: 'No fixed assets (211, 213) yet',
+      fixedAssetHint: 'Add a fixed asset (211, 213) so {brand} depreciates it each month.',
+    },
+    unregisteredBanner: {
+      both: '{fixedAssetCount} fixed asset purchases and {prepaidCount} prepaid tool (242) purchases are not yet in the register',
+      fixedOnly: '{fixedAssetCount} fixed asset purchases (211, 213) are not yet in the register',
+      prepaidOnly: '{prepaidCount} prepaid tool purchases (242) are not yet in the register',
+      quickAdd: 'Register first item',
+    },
   },
   yearClosing: {
     title: 'Year-end closing',
