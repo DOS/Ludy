@@ -17,6 +17,7 @@ import { SignCeremonyDepositCard } from '../components/sign/sign-ceremony-deposi
 import { PublicInstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-table-field.tsx';
 import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-fields-guard.tsx';
+import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -2254,8 +2255,10 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const tPacket = useTranslations('sign.packet');
   const tQr = useTranslations('sign.qrHandoff');
   const tField = useTranslations('sign.fields');
+  const tPreview = useTranslations('sign.ceremonyPreview');
   const common = useTranslations('common');
   const [mobileTermsOpen, setMobileTermsOpen] = useState(false);
+  const [draftPreviewOpen, setDraftPreviewOpen] = useState(false);
 
   const packetDocuments = useMemo(
     () =>
@@ -3814,6 +3817,17 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
                   {t('delegateButton')}
                 </Button>
               ) : null}
+              {!isApproverCeremony ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => setDraftPreviewOpen(true)}
+                  data-testid="ceremony-draft-preview-btn"
+                >
+                  {tPreview('triggerButton')}
+                </Button>
+              ) : null}
             </div>
             <Button
               type="button"
@@ -3844,6 +3858,19 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           jumpToCounterpartySummaryPage(selectDoc, doc1Id, page);
         }}
       />
+
+      {!isApproverCeremony ? (
+        <CeremonyDraftPreviewDialog
+          open={draftPreviewOpen}
+          onOpenChange={setDraftPreviewOpen}
+          viewState={viewState}
+          packetDocuments={packetDocuments}
+          visibleFields={visibleFields}
+          answers={answers}
+          logicEval={logicEval}
+          onJumpToField={handleJumpToField}
+        />
+      ) : null}
 
       {!isApproverCeremony ? (
         <div
