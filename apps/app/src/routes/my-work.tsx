@@ -621,6 +621,7 @@ function TaskTableRow({
   chart,
   projectsActive,
   properties = DEFAULT_MY_WORK_DISPLAY_PREFS.properties,
+  showListCol = properties.list,
   tableGridClass,
 }: {
   task: MyWorkTask;
@@ -628,6 +629,7 @@ function TaskTableRow({
   chart: Chart | undefined;
   projectsActive: boolean;
   properties?: MyWorkDisplayProperties | undefined;
+  showListCol?: boolean | undefined;
   tableGridClass: string;
 }) {
   const t = useTranslations('myWork');
@@ -690,7 +692,7 @@ function TaskTableRow({
           <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
         </div>
       )}
-      {properties.list && (
+      {showListCol && (
         <div role="cell" className="hidden px-3 py-2 whitespace-nowrap md:block">
           <span className="text-xs text-subtle-foreground">{t('teamTask')}</span>
         </div>
@@ -1757,7 +1759,12 @@ export function MyWorkPage() {
   };
 
   const displayProps = displayPrefs.properties;
-  const tableGridClass = myWorkTableGridClass(displayProps);
+  const showListCol = view === 'upcoming' || displayProps.list;
+  const tableGridClass = myWorkTableGridClass({
+    due: displayProps.due,
+    deadline: displayProps.deadline,
+    list: showListCol,
+  });
 
   const row = (todo: TodoSummary, group: readonly TodoSummary[]) => {
     const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'up') : null;
@@ -2367,7 +2374,7 @@ export function MyWorkPage() {
             </div>
           </div>
         )}
-        {displayProps.list && (
+        {showListCol && (
           <div role="cell" className="hidden px-2 py-1.5 whitespace-nowrap md:block">
             {view === 'upcoming' && todo.status === 'open' ? (
               <div className="flex items-center gap-1" data-testid="todo-upcoming-move">
@@ -2480,7 +2487,7 @@ export function MyWorkPage() {
               {displayProps.deadline && (
                 <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap sm:block">{t('table.colDeadline')}</div>
               )}
-              {displayProps.list && (
+              {showListCol && (
                 <div role="columnheader" className="hidden px-3 py-2 font-medium whitespace-nowrap md:block">{t('table.colList')}</div>
               )}
             </div>
@@ -2495,6 +2502,7 @@ export function MyWorkPage() {
                 chart={chart.data}
                 projectsActive={projectsActive}
                 properties={displayProps}
+                showListCol={showListCol}
                 tableGridClass={tableGridClass}
               />
             ))}
@@ -2696,7 +2704,7 @@ export function MyWorkPage() {
           setPriorityFilter(next);
           setSelected(null);
         }}
-        sortMode={sortMode}
+        sortMode={displayPrefs.sortBy}
         onSortModeChange={(next) => {
           updateDisplayPrefs({ ...displayPrefs, sortBy: next });
           setSelected(null);

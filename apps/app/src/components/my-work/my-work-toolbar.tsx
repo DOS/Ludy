@@ -6,7 +6,6 @@ import {
   TODO_PRIORITIES,
   addTodoLocalDays,
   type TodoListColor,
-  type TodoListSort,
   type TodoListSummary,
   type TodoListView,
   type TodoPriority,
@@ -23,6 +22,7 @@ import type { MyWorkCalendarMode, MyWorkProjectOption, UpcomingHorizon } from '.
 import {
   DEFAULT_MY_WORK_DISPLAY_PREFS,
   type MyWorkDisplayPrefs,
+  type MyWorkSortBy,
 } from '../../lib/my-work-display-prefs.ts';
 import type { MyWorkLayoutMode } from '../../lib/my-work-prefs.ts';
 import { MyWorkVyPlannerTrigger } from '../my-work-vy-planner.tsx';
@@ -76,8 +76,8 @@ export interface MyWorkToolbarProps {
   onHorizonChange: (horizon: UpcomingHorizon) => void;
   priorityFilter: TodoPriority | null;
   onPriorityFilterChange: (priority: TodoPriority | null) => void;
-  sortMode: TodoListSort;
-  onSortModeChange: (sort: TodoListSort) => void;
+  sortMode: MyWorkSortBy;
+  onSortModeChange: (sort: MyWorkSortBy) => void;
   projectsActive: boolean;
   projectOptions: readonly MyWorkProjectOption[];
   effectiveProjectFilter: string;
@@ -452,11 +452,14 @@ export function MyWorkToolbar({
                   aria-label={t('sortLabel')}
                   data-testid="my-work-sort"
                   value={sortMode}
-                  onChange={(e) => onSortModeChange(e.target.value as TodoListSort)}
-                  className="h-9 w-32 text-xs sm:h-8"
+                  onChange={(e) => onSortModeChange(e.target.value as MyWorkSortBy)}
+                  className="h-9 w-36 text-xs sm:h-8"
                 >
                   <NativeSelectOption value="manual">{t('sortManual')}</NativeSelectOption>
                   <NativeSelectOption value="priority">{t('sortPriority')}</NativeSelectOption>
+                  <NativeSelectOption value="due_date">{t('display.sortByOptions.due_date')}</NativeSelectOption>
+                  <NativeSelectOption value="deadline">{t('display.sortByOptions.deadline')}</NativeSelectOption>
+                  <NativeSelectOption value="title">{t('display.sortByOptions.title')}</NativeSelectOption>
                 </NativeSelect>
               </>
             )}

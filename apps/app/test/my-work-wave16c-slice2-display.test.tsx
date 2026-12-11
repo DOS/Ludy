@@ -313,6 +313,32 @@ describe('Wave 16C Slice 2 (#8047, #8045): My Work display prefs, grouping engin
     expect(sortMyWorkTodos(todos, 'due_date', 'vi').map((t) => t.id)).toEqual(['d', 'c', 'a', 'b']);
     expect(sortMyWorkTodos(todos, 'deadline', 'vi').map((t) => t.id)).toEqual(['d', 'c', 'b', 'a']);
     expect(sortMyWorkTodos(todos, 'title', 'vi').map((t) => t.id)).toEqual(['d', 'b', 'c', 'a']);
+
+    // Team tasks sort by due date under deadline ordering (earliest first, undated last, stable tie-breaker).
+    const teamTasks = [
+      makeTask({ id: 'k-none-1', title: 'Chưa có hạn 1', due: null }),
+      makeTask({ id: 'k-late', title: 'Hạn muộn', due: '2026-12-20T09:00:00.000Z' }),
+      makeTask({ id: 'k-early-1', title: 'Hạn sớm 1', due: '2026-12-12T09:00:00.000Z' }),
+      makeTask({ id: 'k-early-2', title: 'Hạn sớm 2', due: '2026-12-12T15:00:00.000Z' }),
+      makeTask({ id: 'k-none-2', title: 'Chưa có hạn 2', due: null }),
+    ];
+    const deadlineGroups = buildMyWorkGroups({
+      todos: [],
+      tasks: teamTasks,
+      lists: [],
+      groupBy: 'none',
+      sortBy: 'deadline',
+      showTeamTasks: true,
+      showEmptyGroups: false,
+      locale: 'vi',
+    });
+    expect(deadlineGroups[0]?.tasks.map((t) => t.id)).toEqual([
+      'k-early-1',
+      'k-early-2',
+      'k-late',
+      'k-none-1',
+      'k-none-2',
+    ]);
   });
 
   it('renders MyWorkDisplayPopover trigger and MyWorkDisplayPanel controls in vi and en', () => {

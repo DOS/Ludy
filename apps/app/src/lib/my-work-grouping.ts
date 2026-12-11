@@ -91,12 +91,15 @@ function sortMyWorkTasks(
   locale: Locale,
   viewerTimeZone: string,
 ): MyWorkTask[] {
-  if (sortBy === 'manual' || sortBy === 'deadline' || tasks.length <= 1) return [...tasks];
+  if (sortBy === 'manual' || tasks.length <= 1) return [...tasks];
   const collatorLocale = FORMAT_LOCALE[locale];
   const indexed = tasks.map((task, index) => ({
     task,
     index,
-    dueDay: sortBy === 'due_date' || sortBy === 'priority' ? localDueDayOfTask(task, viewerTimeZone) : null,
+    dueDay:
+      sortBy === 'due_date' || sortBy === 'deadline' || sortBy === 'priority'
+        ? localDueDayOfTask(task, viewerTimeZone)
+        : null,
     title: sortBy === 'title' ? taskTitleText(task) : '',
   }));
   indexed.sort((a, b) => {
@@ -107,7 +110,7 @@ function sortMyWorkTasks(
       if (byDue !== 0) return byDue;
       return a.index - b.index;
     }
-    if (sortBy === 'due_date') {
+    if (sortBy === 'due_date' || sortBy === 'deadline') {
       const byDue = compareNullableAsc(a.dueDay, b.dueDay);
       if (byDue !== 0) return byDue;
       return a.index - b.index;
