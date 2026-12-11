@@ -820,7 +820,8 @@ export class TikTokAdWriter implements AdWriter {
     for (const item of list) {
       if (!isRecord(item)) continue;
       const id = idTextOf(item[idField], idPattern);
-      const name = typeof item[nameField] === 'string' ? item[nameField] : typeof item.name === 'string' ? item.name : null;
+      const rawName = item[nameField];
+      const name = typeof rawName === 'string' ? rawName : typeof item.name === 'string' ? item.name : null;
       if (id && name && name.includes(tag)) found.push({ id, name });
     }
     return found;
