@@ -64,7 +64,7 @@ describe('findDuplicateSupplierInvoices', () => {
         invoiceDate: '2026-08-10',
         total: '9000000',
         currency: 'VND',
-        taxCode: '0399999999',
+        taxCode: '0399999990',
       },
     ];
 
@@ -128,7 +128,7 @@ describe('findHighValueMissingTaxCode', () => {
         invoiceDate: '2026-08-14',
         total: '50000000',
         currency: 'VND',
-        taxCode: '0311111111',
+        taxCode: '0311111110',
       },
       {
         documentId: '00000000-0000-4000-8000-000000000205',
