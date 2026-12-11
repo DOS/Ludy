@@ -150,4 +150,14 @@ describe('Wave 68a Tier 1 deterministic Ly action draft parser', () => {
     expect(parseLyActionDraftDeterministic('Dòng tiền 30 ngày tới có điểm thấp nào cần lưu ý?', TODAY)).toBeNull();
     expect(parseLyActionDraftDeterministic('Doanh thu tháng 11 bao nhiêu', TODAY)).toBeNull();
   });
+
+  it('clamps summaryVi and summaryEn to <= 240 chars even with a 200-char memo', () => {
+    const longMemo = 'thanh toan tien dich vu '.repeat(10).trim().slice(0, 200);
+    expect(longMemo.length).toBe(200);
+    const draft = parseLyActionDraftDeterministic(`tạo phiếu chi 5 triệu ${longMemo}`, TODAY);
+    expect(draft).not.toBeNull();
+    expect(draft!.summaryVi.length).toBeLessThanOrEqual(240);
+    expect(draft!.summaryEn.length).toBeLessThanOrEqual(240);
+    expect(draft!.prefill.memo?.length).toBeLessThanOrEqual(200);
+  });
 });

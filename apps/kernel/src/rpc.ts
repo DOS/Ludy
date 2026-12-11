@@ -6440,7 +6440,7 @@ export function createRpcHandler(
                   prefill: {
                     ...draft.prefill,
                     partyId: first.id,
-                    partyName: first.name,
+                    partyName: first.name.slice(0, 200),
                   },
                 };
               }

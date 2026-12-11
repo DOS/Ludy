@@ -38,7 +38,7 @@ import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fi
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
-import { consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
+import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { isPrintableVoucherType } from '../lib/voucher-print.ts';
@@ -945,12 +945,17 @@ export function VouchersPage() {
   const allowed = canEnterVoucher(org.data?.role);
   useEffect(() => {
     if (!allowed) return;
-    const prefill = consumeLyVoucherPrefill(slug);
-    if (prefill) {
-      setEntering(false);
-      setCopying(null);
-      setLyPrefill(prefill);
-    }
+    const applyPrefill = () => {
+      const prefill = consumeLyVoucherPrefill(slug);
+      if (prefill) {
+        setEntering(false);
+        setCopying(null);
+        setLyPrefill(prefill);
+      }
+    };
+    applyPrefill();
+    window.addEventListener(LY_VOUCHER_PREFILL_EVENT, applyPrefill);
+    return () => window.removeEventListener(LY_VOUCHER_PREFILL_EVENT, applyPrefill);
   }, [allowed, slug]);
   // Cash and bank receipts and payments of the chosen dates in MISA SME's import templates, one file per type (#657).
   const exportMisa = useMutation({

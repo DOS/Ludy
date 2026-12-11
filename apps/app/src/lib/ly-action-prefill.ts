@@ -7,6 +7,7 @@ import type { VoucherCopyStart } from './vouchers.ts';
 
 const STORAGE_PREFIX = 'ludy-ly-action-prefill:';
 const PREFILL_TTL_MS = 2 * 60 * 1000;
+export const LY_VOUCHER_PREFILL_EVENT = 'ludy:ly-voucher-prefill';
 
 interface StoredVoucherPrefill {
   readonly savedAt: number;
@@ -37,6 +38,7 @@ export function saveLyVoucherPrefill(slug: string, draft: LyActionDraftContract,
   try {
     const payload: StoredVoucherPrefill = { savedAt: Date.now(), copy };
     globalThis.sessionStorage?.setItem(`${STORAGE_PREFIX}${slug}`, JSON.stringify(payload));
+    globalThis.window?.dispatchEvent(new Event(LY_VOUCHER_PREFILL_EVENT));
   } catch {
     // Ignore storage quota or private-mode errors.
   }

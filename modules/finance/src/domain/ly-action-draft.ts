@@ -68,6 +68,7 @@ export function targetPathForLyActionIntent(intent: LyActionIntent): LyActionTar
 const MAX_PROMPT_CHARS = 600;
 const MAX_MEMO_CHARS = 200;
 const MAX_PARTY_QUERY_CHARS = 120;
+const MAX_SUMMARY_CHARS = 240;
 const MAX_VND_DIGITS = 15;
 
 const TEN_THOUSAND_BILLION = new Decimal('999999999999999');
@@ -288,6 +289,12 @@ function extractReminderPartyQuery(rawPrompt: string): string | undefined {
   return partyQuery.length >= 2 ? partyQuery : undefined;
 }
 
+function clampSummary(text: string): string {
+  const cleaned = text.trim();
+  if (cleaned.length <= MAX_SUMMARY_CHARS) return cleaned;
+  return `${cleaned.slice(0, MAX_SUMMARY_CHARS - 3).trimEnd()}...`;
+}
+
 export function buildLyActionDraftSummaries(
   intent: LyActionIntent,
   prefill: LyActionDraftPrefill,
@@ -310,22 +317,27 @@ export function buildLyActionDraftSummaries(
             : prefill.voucherType === 'bank_debit'
               ? 'Bank debit voucher'
               : 'Cash payment voucher';
-      const memoPartVi = prefill.memo ? ` (${prefill.memo})` : '';
-      const memoPartEn = prefill.memo ? ` (${prefill.memo})` : '';
+      const memoSnippet = prefill.memo ? prefill.memo.slice(0, 120).trim() : '';
+      const memoPartVi = memoSnippet ? ` (${memoSnippet})` : '';
+      const memoPartEn = memoSnippet ? ` (${memoSnippet})` : '';
       return {
-        summaryVi: `Chuẩn bị bản nháp ${viType}${memoPartVi} để bạn kiểm tra và gửi duyệt.`,
-        summaryEn: `Prepared a draft ${enType}${memoPartEn} for your review and confirmation.`,
+        summaryVi: clampSummary(`Chuẩn bị bản nháp ${viType}${memoPartVi} để bạn kiểm tra và gửi duyệt.`),
+        summaryEn: clampSummary(`Prepared a draft ${enType}${memoPartEn} for your review and confirmation.`),
       };
     }
     case 'prefill_payment_reminder': {
-      const target = prefill.partyName ?? prefill.partyQuery;
+      const target = (prefill.partyName ?? prefill.partyQuery)?.slice(0, 120).trim();
       return {
-        summaryVi: target
-          ? `Mở màn hình nhắc thu nợ cho ${target} để bạn kiểm tra nội dung trước khi gửi.`
-          : 'Mở màn hình nhắc thu nợ để bạn chọn khách hàng và kiểm tra trước khi gửi.',
-        summaryEn: target
-          ? `Open payment reminders for ${target} so you can review the message before sending.`
-          : 'Open payment reminders to review overdue customers before sending.',
+        summaryVi: clampSummary(
+          target
+            ? `Mở màn hình nhắc thu nợ cho ${target} để bạn kiểm tra nội dung trước khi gửi.`
+            : 'Mở màn hình nhắc thu nợ để bạn chọn khách hàng và kiểm tra trước khi gửi.',
+        ),
+        summaryEn: clampSummary(
+          target
+            ? `Open payment reminders for ${target} so you can review the message before sending.`
+            : 'Open payment reminders to review overdue customers before sending.',
+        ),
       };
     }
     case 'open_vat_report': {
