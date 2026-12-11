@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Compact 3-line plain-language pre-sign summary card for the external signing ceremony (#8142).
 // Visible on desktop and 375px mobile when state === 'ready'; works 100% with AI off (zero AI calls).
-import { useId, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -34,7 +34,6 @@ export function CeremonyPreSignSummaryCard({
 }: CeremonyPreSignSummaryCardProps) {
   const t = useTranslations('sign.ceremony.preSignSummary');
   const locale = useLocale();
-  const bodyId = useId();
   const [expanded, setExpanded] = useState(true);
 
   const summary = useMemo(
@@ -72,7 +71,6 @@ export function CeremonyPreSignSummaryCard({
             variant="ghost"
             className="min-h-11 shrink-0 px-2.5 text-xs"
             aria-expanded={expanded}
-            aria-controls={bodyId}
             onClick={() => setExpanded((prev) => !prev)}
             data-testid="ceremony-pre-sign-summary-toggle"
           >
@@ -83,7 +81,6 @@ export function CeremonyPreSignSummaryCard({
 
       {expanded ? (
         <CardContent
-          id={bodyId}
           className="space-y-2.5 px-3 pb-3 pt-0 sm:px-4"
           data-testid="ceremony-pre-sign-summary-body"
         >
