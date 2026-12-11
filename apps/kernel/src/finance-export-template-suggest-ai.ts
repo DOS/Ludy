@@ -4,7 +4,7 @@
 // metered Ly AI fallback strictly OUTSIDE any DB transaction, rate-limited by DraftBudget, and scoped
 // by inFinance's withAiScope. Never writes to the database: returns a previewable draft only.
 import type { InboxReader } from '@ludy/agent';
-import { suggestExportTemplateDeterministic } from '@ludy/module-finance';
+import { suggestExportTemplateDeterministic } from '@ludy/mod-finance';
 import {
   EXPORT_FIELD_KEYS_BY_VOUCHER_KIND,
   EXPORT_TEMPLATE_MAX_COLUMNS,
