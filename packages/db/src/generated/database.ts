@@ -7691,6 +7691,7 @@ export interface SignReminderSettingsTable {
   zalo_remind_enabled: Generated<boolean>;
   approval_threshold_enabled: Generated<boolean>;
   approval_threshold_vnd: string | null;
+  reminder_templates_json: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_sign.signer */

@@ -7,7 +7,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
-import type { ConversationDetail, SignInviteDraftInput, SignInviteDraftResult } from '@ludy/kernel-contract';
+import {
+  SIGN_REMINDER_TEMPLATE_CATEGORIES,
+  type ConversationDetail,
+  type SignInviteDraftInput,
+  type SignInviteDraftResult,
+  type SignReminderTemplateCategory,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -19,6 +25,11 @@ import { safeQrSvgPath } from '../../lib/qr-svg.ts';
 import { putReplyHandoff } from '../../lib/reply-handoff.ts';
 import { signApi, type SignSignerRecord } from '../../lib/sign-api.ts';
 import { SIGN_TOKEN_LENGTH, buildPublicVerifyUrl, buildSigningUrl, copyTextToClipboard } from '../../lib/sign-hash.ts';
+import {
+  inferContractReminderCategory,
+  interpolateReminderTemplate,
+  resolveReminderTemplate,
+} from '../../lib/sign-reminder-templates.ts';
 import { toast } from '../../lib/toast.ts';
 import {
   SIGN_ZALO_DRAFT_MAX,
@@ -150,6 +161,7 @@ function SignZaloHandoffInner({
   initialVyResult: SignInviteDraftResult | null;
 }) {
   const t = useTranslations('sign.zaloHandoff');
+  const tTemplates = useTranslations('sign.reminderTemplates');
   const tc = useTranslations('conversations');
   const locale = useLocale().startsWith('en') ? 'en' : 'vi';
   const f = useFormat();
@@ -174,6 +186,9 @@ function SignZaloHandoffInner({
   });
   const [pickedSignerId, setPickedSignerId] = useState<string | null>(() => requestedSignerId);
   const [pickedThreadId, setPickedThreadId] = useState<string | null>(null);
+  const [templateCategory, setTemplateCategory] = useState<SignReminderTemplateCategory>(() =>
+    inferContractReminderCategory(envelope.title, envelope.sourceKind),
+  );
   const [remindCustomNote, setRemindCustomNote] = useState<string>('');
   const [localMintedUrls, setLocalMintedUrls] = useState<Record<string, string>>({});
   const [storageFailed, setStorageFailed] = useState(false);
@@ -203,6 +218,25 @@ function SignZaloHandoffInner({
     : allowRemind && mode === 'remind'
       ? 'remind'
       : 'invite';
+
+  const reminderOrpc = (
+    orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
+  )?.sign?.reminderSettings;
+
+  const reminderSettingsQuery = useQuery(
+    reminderOrpc
+      ? {
+          ...reminderOrpc.get.queryOptions({ input: {} }),
+          enabled: effectiveMode === 'remind',
+          retry: false,
+        }
+      : {
+          queryKey: ['sign', 'reminderSettings', 'get', 'zalo-handoff-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const savedTemplates = reminderSettingsQuery.data?.settings?.reminderTemplates;
 
   const isQuoteSource = crmOn && envelope.sourceKind === 'crm_quote' && Boolean(envelope.sourceId);
   const isOrderSource = crmOn && envelope.sourceKind === 'crm_order' && Boolean(envelope.sourceId);
@@ -617,6 +651,54 @@ function SignZaloHandoffInner({
                 ))}
               </NativeSelect>
             </div>
+
+            {effectiveMode === 'remind' && selectedSigner ? (
+              <div className="space-y-1" data-testid="sign-zalo-template-picker">
+                <label htmlFor="sign-zalo-template-category" className="text-xs font-medium text-muted-foreground">
+                  {tTemplates('pickerLabel')}
+                </label>
+                <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+                  <NativeSelect
+                    id="sign-zalo-template-category"
+                    className="min-h-11 w-full flex-1"
+                    disabled={opening}
+                    value={templateCategory}
+                    onChange={(e) => setTemplateCategory(e.target.value as SignReminderTemplateCategory)}
+                    data-testid="sign-zalo-template-select"
+                  >
+                    {SIGN_REMINDER_TEMPLATE_CATEGORIES.map((category) => (
+                      <NativeSelectOption key={category} value={category}>
+                        {tTemplates(`categories.${category}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 shrink-0"
+                    disabled={opening}
+                    onClick={() => {
+                      const tpl = resolveReminderTemplate(templateCategory, savedTemplates, locale);
+                      const rendered = interpolateReminderTemplate(
+                        tpl.zaloMessage,
+                        {
+                          signerName: selectedSigner.name,
+                          contractTitle: envelope.title,
+                          deadlineText: expiresAtText,
+                        },
+                        locale,
+                      );
+                      setRemindCustomNote(rendered);
+                      setActionError(null);
+                    }}
+                    data-testid="sign-zalo-apply-template-btn"
+                  >
+                    {tTemplates('applyButton')}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
             {(effectiveMode === 'remind' || (effectiveMode === 'invite' && selectedSigner?.hasPasscode)) && selectedSigner ? (
               <VyInviteComposer
