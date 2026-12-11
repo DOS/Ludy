@@ -40,7 +40,7 @@ export const zMcpGrantApprove = z.strictObject({
   clientId: z.string().min(1).max(512),
   clientName: z.string().trim().min(1).max(120),
   clientHost: z.string().trim().min(1).max(253),
-  scopes: z.array(z.enum(MCP_SCOPE_IDS)).min(1).max(4),
+  scopes: z.array(z.enum(MCP_SCOPE_IDS)).min(1).max(5),
   oauthGrantId: z.string().min(1).max(200),
   expiresInDays: z.number().int().min(1).max(89).default(89),
   // A company grant (an owner or admin, for the company) or a member grant (a member, for themself, under their own rights).
