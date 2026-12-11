@@ -52,7 +52,8 @@ export function FormPanel({
   // Without it the panel shows a result (no form), with only the footer's buttons.
   onSubmit?: ((event: FormEvent<HTMLFormElement>) => void) | undefined;
   // Secondary sections or independent sub-forms rendered inside SheetBody outside the main form so HTML forms never nest.
-  outside?: ReactNode | undefined;
+  // A function receives the panel's guarded close helper, which accepts an optional callback run only once close is allowed or confirmed.
+  outside?: ReactNode | ((requestClose: (afterClose?: () => void) => void) => ReactNode) | undefined;
   // The buttons, cancel first: on a phone they stack with the first one last, so the main action is on top. A function gets the
   // panel's own close, which asks first when there is unsaved input: the cancel button goes through it like Escape does.
   footer: ReactNode | ((requestClose: () => void) => ReactNode);
@@ -77,13 +78,28 @@ export function FormPanel({
     [opener],
   );
   const [asking, setAsking] = useState(false);
-  // Escape, the close button and the cancel buttons all end here; a click on the dimmed page never does (see below).
-  const requestClose = () => {
+  const [pendingCloseAction, setPendingCloseAction] = useState<(() => void) | null>(null);
+  // Escape, the close button, cancel buttons, and guarded secondary links all end here; a click on the dimmed page never does (see below).
+  const runRequestClose = (afterClose?: () => void) => {
     if (busy) return;
-    if (dirty && onSubmit) setAsking(true);
-    else onClose();
+    const nextAction = typeof afterClose === 'function' ? afterClose : null;
+    if (dirty && onSubmit) {
+      setPendingCloseAction(() => nextAction);
+      setAsking(true);
+    } else {
+      nextAction?.();
+      onClose();
+    }
+  };
+  const requestClose = () => runRequestClose();
+  const confirmDiscard = () => {
+    const action = pendingCloseAction;
+    setPendingCloseAction(null);
+    action?.();
+    onClose();
   };
   const keepEditing = () => {
+    setPendingCloseAction(null);
     setAsking(false);
     // The warning's own button is about to go away, so focus goes back to the first enabled field instead of to the page.
     formRef.current?.querySelector<HTMLElement>('input:not([type=hidden]):not(:disabled), textarea:not(:disabled), select:not(:disabled)')?.focus();
@@ -99,7 +115,7 @@ export function FormPanel({
     <div role="alert" data-testid="panel-discard" className="space-y-3 border-t border-border bg-muted/50 p-4">
       <p className="text-sm text-foreground">{root('common.discardAsk')}</p>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <Button type="button" variant="destructive" disabled={busy} onClick={onClose}>
+        <Button type="button" variant="destructive" disabled={busy} onClick={confirmDiscard}>
           {root('common.discard')}
         </Button>
         <Button type="button" autoFocus onClick={keepEditing}>
@@ -122,11 +138,12 @@ export function FormPanel({
       )}
     </>
   );
+  const renderedOutside = typeof outside === 'function' ? outside(runRequestClose) : outside;
   const content = (
     <>
       <SheetBody className="space-y-4">
         {fields}
-        {!onSubmit ? outside : null}
+        {!onSubmit ? renderedOutside : null}
       </SheetBody>
       {footerArea}
     </>
@@ -160,7 +177,7 @@ export function FormPanel({
                 >
                   {fields}
                 </form>
-                {outside}
+                {renderedOutside}
               </SheetBody>
               {footerArea}
             </>

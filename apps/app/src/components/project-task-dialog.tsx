@@ -930,7 +930,7 @@ export function EditProjectTaskPanel({
           </Button>
         </>
       )}
-      outside={
+      outside={(requestClose) => (
         <div className="space-y-4 border-t border-border pt-4">
           <ProjectSubIssuesSection
             slug={slug}
@@ -994,10 +994,10 @@ export function EditProjectTaskPanel({
             slug={slug}
             projectId={projectId}
             taskId={task.id}
-            onNavigateThread={() => onOpenChange(false)}
+            onNavigateThread={(navigate) => requestClose(navigate)}
           />
         </div>
-      }
+      )}
     >
       {task.checkedOut && (
         <Alert className="border-warning/30 bg-warning/10">

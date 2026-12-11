@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 15G Slice 1 (#7717, Refs #7715; docs/plan/projects-comms-wave15g.md):
 // Async Project Comms (Channels, Threads, Messages, Read Cursors & Cross-Project Inbox).
+import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   PROJECT_COMMS_CHANNELS_MAX,
@@ -8,7 +9,6 @@ import {
   PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
   PROJECT_COMMS_REACTION_EMOJIS_MAX,
   PROJECT_COMMS_THREAD_TITLE_MAX,
-  normalizeCommsChannelSlug,
   tableWrite,
   zProjectCommsAiDigestSourceInput,
   zProjectCommsChannelCreateInput,
@@ -534,15 +534,15 @@ export const projectCommsThreadGet = defineQuery({
     if (!threadRow) throw threadNotFound();
 
     const limit = input.limit ?? 100;
-    const [messages, readRow] = await Promise.all([
+    const [messagesDesc, readRow] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_projects.project_comms_message')
         .selectAll()
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
         .where('thread_id', '=', threadRow.id)
-        .orderBy('created_at', 'asc')
-        .orderBy('id', 'asc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
         .limit(limit)
         .execute(),
       ctx.trx
@@ -556,7 +556,7 @@ export const projectCommsThreadGet = defineQuery({
 
     return {
       thread: toThreadItem(threadRow),
-      messages: messages.map(toMessageItem),
+      messages: messagesDesc.reverse().map(toMessageItem),
       readCursor: {
         lastReadAt: isoOrNull(readRow?.last_read_at),
         muted: Boolean(readRow?.muted),
@@ -717,7 +717,8 @@ export const projectCommsChannelCreate = defineCommand({
       throw new DomainError('COMMS_CHANNEL_LIMIT', 422, 'Dự án đã đạt giới hạn tối đa 50 kênh thảo luận');
     }
 
-    const slug = input.slug ?? normalizeCommsChannelSlug(input.name);
+    // Avoid deriving an unredacted slug from a free-text channel name that may contain PII (#7769).
+    const slug = input.slug ?? `ch-${randomBytes(4).toString('hex')}`;
     const isDefault = input.isDefault === true;
     if (isDefault) {
       await ctx.trx
@@ -1303,30 +1304,6 @@ export const projectCommsMessageConvertToTask = defineCommand({
   handler: async (ctx, input): Promise<ProjectCommsMessageConvertToTaskResult> => {
     const me = userOf(ctx.actor);
 
-    const previewProject = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    assertNotArchived(previewProject);
-
-    const previewMsg = await ctx.trx
-      .selectFrom('ludy_projects.project_comms_message')
-      .select(['id', 'body', 'deleted_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', previewProject.id)
-      .where('thread_id', '=', input.threadId)
-      .where('id', '=', input.messageId)
-      .executeTakeFirst();
-    if (!previewMsg) throw messageNotFound();
-    if (previewMsg.deleted_at !== null) {
-      throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể tạo công việc từ tin nhắn đã xóa');
-    }
-
-    const rawTitle = input.title ?? previewMsg.body.split('\n')[0]?.trim() ?? '';
-    const taskTitle = (rawTitle || 'Công việc từ thảo luận').slice(0, PROJECT_COMMS_THREAD_TITLE_MAX);
-    const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create', {
-      title: taskTitle,
-      description: previewMsg.body,
-      assigneePositionId: null,
-    });
-
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
@@ -1340,6 +1317,7 @@ export const projectCommsMessageConvertToTask = defineCommand({
       .executeTakeFirst();
     if (!thread) throw threadNotFound();
 
+    // Lock the message row before reading its body so concurrent PDPL erasure cannot race ahead of the task snapshot (#7769).
     const message = await ctx.trx
       .selectFrom('ludy_projects.project_comms_message')
       .selectAll()
@@ -1353,6 +1331,14 @@ export const projectCommsMessageConvertToTask = defineCommand({
     if (message.deleted_at !== null) {
       throw new DomainError('COMMS_MESSAGE_DELETED', 409, 'Không thể tạo công việc từ tin nhắn đã xóa');
     }
+
+    const rawTitle = input.title ?? message.body.split('\n')[0]?.trim() ?? '';
+    const taskTitle = (rawTitle || 'Công việc từ thảo luận').slice(0, PROJECT_COMMS_THREAD_TITLE_MAX);
+    const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create', {
+      title: taskTitle,
+      description: message.body,
+      assigneePositionId: null,
+    });
 
     const columns = await loadProjectColumns(ctx.trx, ctx.orgId, project.id, false);
     const columnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;

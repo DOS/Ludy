@@ -299,8 +299,9 @@ suite('projects wave 15G slice 3 @Vy thread digest (#7719)', () => {
         }),
       },
     );
+    const tightBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
     const refusedDigest = await prepareProjectCommsThreadDigest(
-      projectCommsAi(poisonedReader, new DraftBudget()),
+      projectCommsAi(poisonedReader, tightBudget),
       org.orgId,
       member.userId,
       source,
@@ -309,6 +310,31 @@ suite('projects wave 15G slice 3 @Vy thread digest (#7719)', () => {
     expect(refusedDigest.source).toBe('deterministic');
     expect(refusedDigest.fallbackReason).toBe('leak_refused');
     expect(refusedDigest.tainted).toBe(true);
+
+    // Budget ticket is refunded on deterministic fallback and unexpected errors so the next call is allowed (#7769)
+    const throwingReader = {
+      projectCommsThreadDigest: async () => {
+        throw new Error('upstream timeout');
+      },
+    };
+    const errorDigest = await prepareProjectCommsThreadDigest(
+      projectCommsAi(throwingReader, tightBudget),
+      org.orgId,
+      member.userId,
+      source,
+      'vi',
+    );
+    expect(errorDigest.source).toBe('deterministic');
+    expect(errorDigest.fallbackReason).toBe('unavailable');
+
+    const recoveredDigest = await prepareProjectCommsThreadDigest(
+      projectCommsAi(happyReader, tightBudget),
+      org.orgId,
+      member.userId,
+      source,
+      'vi',
+    );
+    expect(recoveredDigest.source).toBe('ai');
 
     // 6. Archived project rejected 409 (PROJECT_ARCHIVED) BEFORE metering
     await exec(owner.userId, org.orgId, 'projects.project.archive', { projectId });
