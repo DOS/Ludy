@@ -388,6 +388,11 @@ import { QuarterSummaryCoworker } from './quarter-summary-coworker.ts';
 import { CitEstimateCoworker } from './cit-estimate-coworker.ts';
 import { AdvanceSettleCoworker, type AdvanceSettleProposalRequest, type AdvanceSettleRawResult } from './advance-settle.ts';
 import { IntakeClassifyCoworker, type IntakeClassifyRequest, type IntakeClassifyResult } from './intake-classify.ts';
+import {
+  ExportTemplateSuggestCoworker,
+  type ExportTemplateSuggestAiResult,
+  type ExportTemplateSuggestRequest,
+} from './export-template-suggest.ts';
 import { OpeningInvoiceDraftCoworker, type OpeningInvoiceDraftRawResult, type OpeningInvoiceDraftRequest } from './opening-invoice-draft.ts';
 import type { CitEstimateFacts, CitEstimateNoteResult } from './cit-estimate.ts';
 import type { QuarterSummaryNoteFacts, QuarterSummaryNotesResult } from './quarter-summary.ts';
@@ -987,6 +992,7 @@ export class InboxReader {
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
+  private readonly exportTemplateSuggestCoworker: ExportTemplateSuggestCoworker;
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
@@ -999,6 +1005,7 @@ export class InboxReader {
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
+    this.exportTemplateSuggestCoworker = new ExportTemplateSuggestCoworker(config);
     this.askBooks = new AskBooksCoworker(config);
     this.generateLaborCheck = generators.laborCheck ?? createLaborComplianceGenerator(config);
     this.generateRecruitingBrief = generators.recruitingBrief ?? createRecruitingBriefGenerator(config);
@@ -1984,6 +1991,14 @@ export class InboxReader {
   /** The finance coworker's Tier 2 fallback classification for ambiguous uploaded documents (Wave 66a, #7989). */
   classifyIntakeDocument(input: IntakeClassifyRequest, onUsage?: (usage: AiUsage) => void): Promise<IntakeClassifyResult> {
     return this.intakeClassifyCoworker.classify(input, onUsage);
+  }
+
+  /** The finance coworker's Tier 2 fallback for AI-assisted custom Excel export template mapping (Wave 68b, #8066). */
+  suggestExportTemplate(
+    input: ExportTemplateSuggestRequest,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<ExportTemplateSuggestAiResult> {
+    return this.exportTemplateSuggestCoworker.suggest(input, onUsage);
   }
 
   /** The accounting coworker's choice of one catalogue report and period kind for a question about the books (#5181), from the redacted question only; a choice outside the closed lists is refused whole and a sentence that

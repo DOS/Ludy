@@ -365,6 +365,7 @@ import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts'
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
+import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
@@ -959,6 +960,10 @@ export function createRpcHandler(
   const financeIntakeAi = intakeClassifyAi(
     conversationReader?.classifyIntakeDocument ? { classifyIntakeDocument: conversationReader.classifyIntakeDocument.bind(conversationReader) } : null,
     draftBucket(20, 60),
+  );
+  const financeExportTemplateSuggestAi = exportTemplateSuggestAi(
+    conversationReader?.suggestExportTemplate ? { suggestExportTemplate: conversationReader.suggestExportTemplate.bind(conversationReader) } : null,
+    draftBucket(10, 40),
   );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
@@ -7812,6 +7817,12 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được mẫu xuất Excel');
           return runtime.execute('finance.export_template.delete', input, { actor, orgId });
+        }),
+      ),
+      suggest: os.exportTemplates.suggest.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
+          return suggestExportTemplateDraft(financeExportTemplateSuggestAi, orgId, actor.userId, input);
         }),
       ),
     },

@@ -140,6 +140,8 @@ import {
   zExportTemplateDelete,
   zExportTemplateListInput,
   zExportTemplateListResult,
+  zExportTemplateSuggestInput,
+  zExportTemplateSuggestResult,
   zExportTemplateUpdate,
 } from './finance-export-templates.ts';
 import { zIntegrationProbeInput, zIntegrationProbeResult } from './finance-integration-probe.ts';
@@ -1422,12 +1424,13 @@ export const financeContractParts = {
     set: oc.input(zBankAccountNumberSet.extend({ idempotencyKey: zId })).output(z.object({ id: zId })),
     clear: oc.input(z.object({ id: zId, idempotencyKey: zId })).output(z.object({ id: zId })),
   },
-  // Custom Excel export templates (Wave 66c, #7990): built-in presets (MISA SME, Fast Accounting, Bravo) and org-scoped profiles.
+  // Custom Excel export templates (Wave 66c, #7990; Wave 68b, #8066): built-in presets, org-scoped profiles, and AI-assisted draft suggest.
   exportTemplates: {
     list: oc.input(zExportTemplateListInput.optional()).output(zExportTemplateListResult),
     create: oc.input(zExportTemplateCreate).output(zExportTemplate),
     update: oc.input(zExportTemplateUpdate).output(zExportTemplate),
     delete: oc.input(zExportTemplateDelete).output(z.object({ removed: z.boolean() })),
+    suggest: oc.input(zExportTemplateSuggestInput).output(zExportTemplateSuggestResult),
   },
   // Stateless 1-click Test-Before-Save integration probes (Wave 66c, #7990): owners and admins test credentials in memory before saving.
   integrationProbes: {
