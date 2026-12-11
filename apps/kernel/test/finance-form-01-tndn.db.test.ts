@@ -182,19 +182,27 @@ suite('finance.tax.form_01_tndn (#8128)', () => {
           );
         }
       }
-      if (params.voided) {
-        const origEntryId = randomUUID();
-        const revEntryId = randomUUID();
+      const origEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3, 'Seeded document entry', 'finance.purchase_document', $4, $5)`,
+        [params.orgId, origEntryId, params.invoiceDate, docId, params.legalEntityId],
+      );
+      if (params.direction === 'sale') {
         await c.query(
-          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-           VALUES ($1, $2, $3, 'Original purchase', 'finance.purchase_document', $4, $5)`,
-          [params.orgId, origEntryId, params.invoiceDate, docId, params.legalEntityId],
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '131', $3, 0, $5, $4), ($1, $2, 2, '511', 0, $3, NULL, $4)`,
+          [params.orgId, origEntryId, params.total, params.legalEntityId, params.partyId],
         );
+      } else {
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
            VALUES ($1, $2, 1, '6422', $3, 0, NULL, $4), ($1, $2, 2, '331', 0, $3, $5, $4)`,
           [params.orgId, origEntryId, params.total, params.legalEntityId, params.partyId],
         );
+      }
+      if (params.voided) {
+        const revEntryId = randomUUID();
         await c.query(
           `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
            VALUES ($1, $2, $3, 'Void purchase', 'finance.journal_voucher', $4, $5, $6)`,
