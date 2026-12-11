@@ -16,6 +16,7 @@ import { StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { AccountingWorkbench } from '../components/accounting-workbench.tsx';
 import { AskBooksPanel } from '../components/ask-books-card.tsx';
 import { CashForecastCard } from '../components/cash-forecast-card.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -296,6 +297,7 @@ export function AccountingOverviewPage() {
           </label>
         }
       />
+      <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (
         <StatStrip columns={4} aria-busy="true">

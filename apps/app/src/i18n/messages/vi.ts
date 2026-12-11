@@ -1102,6 +1102,46 @@ export const vi = {
     },
   },
   // The Tổng quan of the Kế toán app (#2631): the first screen of the app.
+  accountingWorkbench: {
+    title: 'Bàn làm việc kế toán',
+    subtitle: 'Các chứng từ đang chờ duyệt, nghiệp vụ định kỳ và lối tắt thao tác nhanh hằng ngày.',
+    unmatchedBank: '{count} dòng sao kê chưa đối chiếu',
+    cards: {
+      purchase: {
+        title: 'Hóa đơn đầu vào chờ duyệt',
+        hint: 'Chứng từ mua hàng mới tải lên và đề xuất ghi sổ đang chờ xác nhận.',
+        action: 'Mở hàng chờ đầu vào',
+      },
+      sale: {
+        title: 'Hóa đơn đầu ra chờ duyệt',
+        hint: 'Chứng từ bán hàng đang chờ rà soát trước khi ghi sổ.',
+        action: 'Mở hàng chờ đầu ra',
+      },
+      periodic: {
+        title: 'Nghiệp vụ định kỳ tháng',
+        hint: 'Khấu hao tài sản cố định, phân bổ công cụ dụng cụ và chi phí định kỳ.',
+        breakdown: '{assets} TSCĐ, {prepaid} CCDC/trả trước, {recurring} mẫu chi định kỳ',
+        action: 'Mở trung tâm chốt tháng',
+      },
+    },
+    quickActions: {
+      title: 'Nghiệp vụ thường dùng',
+      cashReceipt: 'Thu tiền mặt',
+      cashPayment: 'Chi tiền mặt',
+      bankCredit: 'Thu tiền gửi',
+      bankDebit: 'Chi tiền gửi',
+      purchaseDocument: 'Chứng từ mua hàng',
+      multiIntake: 'Tải hóa đơn đa tệp',
+      salesDocument: 'Chứng từ bán hàng',
+    },
+    utilities: {
+      title: 'Tiện ích thường dùng',
+      portalSync: 'Đồng bộ hóa đơn Cổng CQT',
+      excelExport: 'Xuất Excel mẫu MISA/Fast/Bravo',
+      fixedAssets: 'Công cụ dụng cụ & TSCĐ',
+      monthEnd: 'Kiểm soát rủi ro & chốt tháng',
+    },
+  },
   financeOverview: {
     title: 'Tổng quan tài chính',
     subtitle: 'Tiền, lợi nhuận và công nợ của pháp nhân đang chọn.',
@@ -30013,6 +30053,9 @@ export const vi = {
       },
       ai_efficiency: {
         summary: 'Xem chỉ số chất lượng và hiệu quả phân loại chứng từ của Ly AI',
+      },
+      workbench: {
+        summary: 'Xem số lượng chứng từ chờ duyệt, nghiệp vụ định kỳ và sao kê mở trên bàn làm việc kế toán',
       },
       receivable: {
         review: 'Xem công nợ phải thu quá hạn của một công ty theo từng hóa đơn, chia nhóm để rà soát nợ khó đòi cuối năm',
