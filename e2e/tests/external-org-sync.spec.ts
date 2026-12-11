@@ -42,7 +42,7 @@ test('self-host mode (EXTERNAL_ORG_SYNC_MODE=off) renders org switcher, Settings
 
   // Settings -> General shows plain slug with no synced badge and no read-only input.
   await page.goto(`/o/${first}/settings`);
-  await expect(page.getByText(first, { exact: true })).toBeVisible();
+  await expect(page.getByRole('main').getByText(first, { exact: true })).toBeVisible();
   await expect(page.getByTestId('org-synced-badge')).toHaveCount(0);
   await expect(page.getByTestId('org-slug-readonly')).toHaveCount(0);
 
@@ -123,7 +123,7 @@ test('externally synced org shows badge, read-only slug lock, activeOrgId routin
 
     // Local org remains unchanged.
     await page.goto(`/o/${localSlug}/settings`);
-    await expect(page.getByText(localSlug, { exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByText(localSlug, { exact: true })).toBeVisible();
     await expect(page.getByTestId('org-synced-badge')).toHaveCount(0);
     await expect(page.getByTestId('org-slug-readonly')).toHaveCount(0);
   });
