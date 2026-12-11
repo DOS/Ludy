@@ -244,7 +244,7 @@ export function SignReminderTemplatesView({
             </NativeSelect>
           </div>
 
-          <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
+          <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-3">
             <p className="text-xs font-medium text-foreground">{t('placeholdersTitle')}</p>
             <p className="text-xs text-muted-foreground">{t('placeholdersHint')}</p>
             <div className="flex flex-wrap gap-1.5 pt-1">

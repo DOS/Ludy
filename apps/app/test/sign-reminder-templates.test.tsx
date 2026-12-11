@@ -253,6 +253,10 @@ describe('eSign Slice 46 custom reminder message templates (#8019)', () => {
             declinedAt: null,
             declineReason: null,
             signatureKind: null,
+            otpVerifiedAt: null,
+            consentAcceptedAt: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
           },
         ]}
         onSend={vi.fn(async () => ({}))}
