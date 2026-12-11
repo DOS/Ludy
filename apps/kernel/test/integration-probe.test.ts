@@ -222,7 +222,7 @@ describe('stateless Test-Before-Save integration probes (Wave 66c)', () => {
         runtime,
         misaAmisProbeClient: {
           companyInfo: vi.fn(async () => {
-            throw new AmisError('rate_limited');
+            throw new AmisError('refused');
           }),
           dictionary: vi.fn(),
           saveDictionary: vi.fn(),
@@ -239,7 +239,7 @@ describe('stateless Test-Before-Save integration probes (Wave 66c)', () => {
         accessCode: 'amis-secret-code-123',
       },
     );
-    expect(amisRes).toEqual({ status: 'RATE_LIMITED' });
+    expect(amisRes).toEqual({ status: 'PERMISSION_DENIED' });
     expect(JSON.stringify(executed)).not.toContain('sepay-secret-token-xyz');
     expect(JSON.stringify(executed)).not.toContain('amis-secret-code-123');
   });

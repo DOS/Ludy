@@ -350,12 +350,22 @@ import {
   zFinanceExpenseVarianceInput,
 } from './finance-expense-variance.ts';
 import {
+  zBudgetAlertExplanation,
   zFinanceExpenseBudgetResetDefaultsInput,
   zFinanceExpenseBudgetResetDefaultsResult,
   zFinanceExpenseBudgetSaved,
   zFinanceExpenseBudgetSetInput,
   zFinanceExpenseBudgets,
+  zFinanceExpenseBudgetsExplainAsk,
   zFinanceExpenseBudgetsGetInput,
+  zFinanceRecurringExpenseGenerateDraftsInput,
+  zFinanceRecurringExpenseGenerateDraftsResult,
+  zFinanceRecurringExpenseTemplateRemoveInput,
+  zFinanceRecurringExpenseTemplateRemoved,
+  zFinanceRecurringExpenseTemplateSaved,
+  zFinanceRecurringExpenseTemplateSetInput,
+  zFinanceRecurringExpenseTemplatesList,
+  zFinanceRecurringExpenseTemplatesListInput,
 } from './finance-expense-budgets.ts';
 import {
   zFinanceUnusualEntries,
@@ -1175,12 +1185,19 @@ export const financeContractParts = {
     get: oc.input(zFinanceExpenseVarianceInput).output(zFinanceExpenseVariance),
     explain: oc.input(zFinanceExpenseVarianceExplainAsk).output(zExpenseVarianceExplanation),
   },
-  // Monthly operating expense budgets (Budget vs Actual, #7929, Wave 65a; Refs #7892): get returns live posted 641/642/154
-  // actuals vs manual caps or trailing 3-month defaults for one entity and month; set and resetDefaults are R1 user-only writes for owners and admins.
+  // Monthly operating expense budgets (Budget vs Actual, #7929, Wave 65a; Refs #7892) and recurring fixed-expense voucher drafts
+  // + Ly finance.budget_alert (Wave 65b): get returns live posted 641/642/154 actuals vs manual caps or trailing 3-month defaults;
+  // set/resetDefaults and template CRUD are R1 user-only writes for owners and admins; generateDrafts creates unposted voucher proposals
+  // idempotently per (template_id, period_ym) requiring human approval; explain runs Ly outside any transaction with deterministic fallback.
   financeExpenseBudgets: {
     get: oc.input(zFinanceExpenseBudgetsGetInput).output(zFinanceExpenseBudgets),
+    explain: oc.input(zFinanceExpenseBudgetsExplainAsk).output(zBudgetAlertExplanation),
     set: oc.input(zFinanceExpenseBudgetSetInput).output(zFinanceExpenseBudgetSaved),
     resetDefaults: oc.input(zFinanceExpenseBudgetResetDefaultsInput).output(zFinanceExpenseBudgetResetDefaultsResult),
+    templatesList: oc.input(zFinanceRecurringExpenseTemplatesListInput).output(zFinanceRecurringExpenseTemplatesList),
+    templateSet: oc.input(zFinanceRecurringExpenseTemplateSetInput).output(zFinanceRecurringExpenseTemplateSaved),
+    templateRemove: oc.input(zFinanceRecurringExpenseTemplateRemoveInput).output(zFinanceRecurringExpenseTemplateRemoved),
+    generateDrafts: oc.input(zFinanceRecurringExpenseGenerateDraftsInput).output(zFinanceRecurringExpenseGenerateDraftsResult),
   },
   // The monthly review of posted entries that look unusual (#5182) on the Tổng quan: get answers the entries of one ended month that five rules flag (a second copy of an invoice, a manual voucher on a control
   // account, an amount far outside the usual range, an account never used with this party or kind of voucher, an entry typed on a day off), ranked and capped in SQL, every role, read only; explain is the finance

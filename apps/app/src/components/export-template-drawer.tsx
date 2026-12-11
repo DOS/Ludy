@@ -45,6 +45,32 @@ interface DraftTemplate {
   columns: ExportTemplateColumn[];
 }
 
+const FIELD_LABEL_KEY = {
+  entryDate: 'entryDate',
+  voucherNo: 'voucherNo',
+  description: 'description',
+  'invoice.series': 'invoice_series',
+  'invoice.number': 'invoice_number',
+  'invoice.date': 'invoice_date',
+  'party.name': 'party_name',
+  'party.taxCode': 'party_taxCode',
+  'party.address': 'party_address',
+  personName: 'personName',
+  'line.lineNo': 'line_lineNo',
+  'line.description': 'line_description',
+  'line.unit': 'line_unit',
+  'line.quantity': 'line_quantity',
+  'line.unitPrice': 'line_unitPrice',
+  'line.amount': 'line_amount',
+  'line.debitAccount': 'line_debitAccount',
+  'line.creditAccount': 'line_creditAccount',
+  'vat.code': 'vat_code',
+  'vat.otherRate': 'vat_otherRate',
+  vatAmount: 'vatAmount',
+  vatAccount: 'vatAccount',
+  static: 'static',
+} as const satisfies Record<CanonicalVoucherFieldKey, string>;
+
 function emptyDraft(voucherKind: ExportTemplateVoucherKind): DraftTemplate {
   return {
     id: null,
@@ -130,12 +156,15 @@ export function ExportTemplateDrawer({
         filename = `${getCurrentOrg() ?? 'org'}-${target.preset.id}-${target.preset.voucherKind}.xlsx`;
       }
       const response = await apiFetch(`/api/export/custom.xlsx?${query.toString()}`);
+      if (!response.ok) {
+        throw new Error(`Export failed (${response.status})`);
+      }
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = url;
       link.download = filename;
       link.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
   });
 
@@ -353,7 +382,7 @@ export function ExportTemplateDrawer({
                       >
                         {CANONICAL_VOUCHER_FIELD_KEYS.map((key) => (
                           <NativeSelectOption key={key} value={key}>
-                            {t(`fields.${key}`)}
+                            {t(`fields.${FIELD_LABEL_KEY[key]}`)}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>

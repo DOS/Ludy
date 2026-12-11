@@ -85,11 +85,10 @@ function mapEInvoiceError(error: unknown): Exclude<IntegrationProbeOutcome, 'OK'
   if (error instanceof EInvoiceProviderError) {
     switch (error.kind) {
       case 'credentials': return 'AUTH_FAILED';
-      case 'rate_limited': return 'RATE_LIMITED';
       case 'timeout': return 'TIMEOUT';
-      case 'unreachable': return 'ENDPOINT_UNREACHABLE';
-      case 'rejected': return 'PERMISSION_DENIED';
-      default: return 'BAD_RESPONSE';
+      case 'unreachable':
+      case 'unavailable': return 'ENDPOINT_UNREACHABLE';
+      case 'lost_answer': return 'BAD_RESPONSE';
     }
   }
   return 'BAD_RESPONSE';
@@ -118,12 +117,16 @@ function mapAmisError(error: unknown): Exclude<IntegrationProbeOutcome, 'OK'> {
   }
   if (error instanceof AmisError) {
     switch (error.kind) {
-      case 'credentials': return 'AUTH_FAILED';
-      case 'rate_limited': return 'RATE_LIMITED';
+      case 'credentials':
+      case 'token': return 'AUTH_FAILED';
       case 'timeout': return 'TIMEOUT';
-      case 'unreachable': return 'ENDPOINT_UNREACHABLE';
-      case 'rejected': return 'PERMISSION_DENIED';
-      default: return 'BAD_RESPONSE';
+      case 'unreachable':
+      case 'unavailable': return 'ENDPOINT_UNREACHABLE';
+      case 'refused':
+      case 'unsupported': return 'PERMISSION_DENIED';
+      case 'invalid_request':
+      case 'invalid_response':
+      case 'lost_answer': return 'BAD_RESPONSE';
     }
   }
   return 'BAD_RESPONSE';

@@ -7351,22 +7351,30 @@ export function createHttpApp(deps: HttpDeps) {
         const presetParam = c.req.query('preset')?.trim() || '';
         const voucherKindParam = c.req.query('voucherKind')?.trim() || '';
         const cashTypeParam = c.req.query('cashType')?.trim() || undefined;
-        const range = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT, ...entityQuery(c) };
+        const requestedEntity = entityQuery(c);
+        const baseRange = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT };
 
         let voucherKind: 'purchase' | 'sale' | 'cash';
         let fileTag: string;
+        let effectiveEntity: { legalEntityId?: string } = requestedEntity;
         let customTemplate: { sheetName: string; dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD'; columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }> } | null = null;
         let presetId: 'misa_sme' | 'fast_accounting' | 'bravo' | null = null;
 
         if (templateId) {
           const loaded = await runtime.query<{
             id: string;
+            legalEntityId: string;
             name: string;
             voucherKind: 'purchase' | 'sale' | 'cash';
             sheetName: string;
             dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD';
             columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }>;
           }>('finance.export_template.get', { id: templateId }, { actor, orgId });
+          // Ensure a template belonging to Entity A can never export Entity B's vouchers.
+          if (requestedEntity.legalEntityId && loaded.legalEntityId !== requestedEntity.legalEntityId) {
+            throw new DomainError('EXPORT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu xuất Excel này');
+          }
+          effectiveEntity = { legalEntityId: loaded.legalEntityId };
           voucherKind = loaded.voucherKind;
           customTemplate = loaded;
           fileTag = `template-${voucherKind}`;
@@ -7377,6 +7385,7 @@ export function createHttpApp(deps: HttpDeps) {
         } else {
           throw new DomainError('EXPORT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu xuất Excel này');
         }
+        const range = { ...baseRange, ...effectiveEntity };
 
         let bytes: Uint8Array;
         let entryCount = 0;
@@ -7418,7 +7427,7 @@ export function createHttpApp(deps: HttpDeps) {
 
         await runtime.execute(
           'finance.journal.export',
-          { from: range.from, to: range.to, ...entityQuery(c), entries: entryCount, format: 'custom_template' },
+          { from: range.from, to: range.to, ...effectiveEntity, entries: entryCount, format: 'custom_template' },
           { actor, orgId },
         );
         return new Response(body(bytes), {
