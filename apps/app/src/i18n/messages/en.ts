@@ -27644,6 +27644,8 @@ export const en = {
       HR_TIMESHEET_ALREADY_CONFIRMED: 'You have already confirmed this monthly timesheet',
       HR_TIMESHEET_ALREADY_DISPUTED: 'Your timesheet discrepancy dispute is already pending review',
       HR_TIMESHEET_CORRECTION_NOT_FOUND: 'Linked attendance correction request was not found',
+      HR_TIMESHEET_SNAPSHOT_STALE: 'Timesheet figures were updated. Reload the page before confirming',
+      HR_TIMESHEET_DISPUTE_STALE: 'The employee submitted a newer discrepancy note. Reload before resolving',
       HR_PAYSLIP_DISPUTE_SELF_RESOLVE_FORBIDDEN: 'You cannot resolve your own payslip dispute',
       HR_PAYSLIP_NOT_DISPUTED: 'This payslip is not currently in disputed status',
       HR_PAYSLIP_RECEIPT_INVALID_STATE: 'Cannot update payslip receipt in its current status',

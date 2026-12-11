@@ -27648,6 +27648,8 @@ export const vi = {
       HR_TIMESHEET_ALREADY_CONFIRMED: 'Bạn đã xác nhận bảng công tháng này trước đó',
       HR_TIMESHEET_ALREADY_DISPUTED: 'Phản hồi sai lệch bảng công của bạn đang chờ quản lý xử lý',
       HR_TIMESHEET_CORRECTION_NOT_FOUND: 'Không tìm thấy đơn giải trình chấm công hợp lệ để liên kết',
+      HR_TIMESHEET_SNAPSHOT_STALE: 'Số liệu bảng công vừa được cập nhật mới. Vui lòng tải lại trước khi xác nhận',
+      HR_TIMESHEET_DISPUTE_STALE: 'Nhân viên vừa cập nhật phản hồi mới cho bảng công. Vui lòng tải lại trước khi xử lý',
       HR_PAYSLIP_DISPUTE_SELF_RESOLVE_FORBIDDEN: 'Không thể tự xử lý thắc mắc phiếu lương của chính mình',
       HR_PAYSLIP_NOT_DISPUTED: 'Phiếu lương này hiện không ở trạng thái đang thắc mắc',
       HR_PAYSLIP_RECEIPT_INVALID_STATE: 'Không thể cập nhật phiếu lương ở trạng thái hiện tại',

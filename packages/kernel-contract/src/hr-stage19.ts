@@ -140,6 +140,7 @@ export type HrTimesheetPeriodReopenResult = z.infer<typeof zHrTimesheetPeriodReo
 
 export const zHrTimesheetConfirmationResolveDispute = z.strictObject({
   confirmationId: zId,
+  expectedDisputedAt: z.iso.datetime({ offset: true }).optional(),
   requireReconfirm: z.boolean().default(false),
   resolutionNote: z.string().trim().min(1).max(HR_TIMESHEET_NOTE_MAX),
   notifyEmployee: z.boolean().default(false),
@@ -185,6 +186,7 @@ export type HrSelfTimesheetGet = z.input<typeof zHrSelfTimesheetGet>;
 
 export const zHrSelfTimesheetConfirm = z.strictObject({
   confirmationId: zId,
+  expectedSnapshotAt: z.iso.datetime({ offset: true }).optional(),
 });
 export type HrSelfTimesheetConfirm = z.input<typeof zHrSelfTimesheetConfirm>;
 

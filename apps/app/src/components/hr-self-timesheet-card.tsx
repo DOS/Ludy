@@ -22,6 +22,12 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+export const SELF_TIMESHEET_REFRESH_OPTIONS = {
+  staleTime: 15_000,
+  refetchOnWindowFocus: true,
+  refetchOnReconnect: true,
+  refetchInterval: 30_000,
+} as const;
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -90,7 +96,7 @@ export function HrSelfTimesheetCard({
 
   const listQ = useQuery({
     ...orpc.hr.self.timesheet.list.queryOptions({ input: { limit: 12 } }),
-    ...ONCE,
+    ...SELF_TIMESHEET_REFRESH_OPTIONS,
     gcTime: 0,
     enabled,
   });
@@ -103,7 +109,7 @@ export function HrSelfTimesheetCard({
     ...orpc.hr.self.timesheet.get.queryOptions({
       input: deepLinkedPeriodId ? { periodId: deepLinkedPeriodId } : { month: '2000-01' },
     }),
-    ...ONCE,
+    ...SELF_TIMESHEET_REFRESH_OPTIONS,
     gcTime: 0,
     retry: false,
     enabled: enabled && Boolean(deepLinkedPeriodId) && missingDeepLinkedPeriod && !listQ.isPending,
@@ -145,7 +151,11 @@ export function HrSelfTimesheetCard({
     ]);
 
   const confirmMut = useMutation({
-    mutationFn: (confirmationId: string) => client.hr.self.timesheet.confirm({ confirmationId }),
+    mutationFn: (vars: { confirmationId: string; expectedSnapshotAt?: string | undefined }) =>
+      client.hr.self.timesheet.confirm({
+        confirmationId: vars.confirmationId,
+        ...(vars.expectedSnapshotAt !== undefined ? { expectedSnapshotAt: vars.expectedSnapshotAt } : {}),
+      }),
     onSuccess: async () => {
       setDisputing(false);
       setDisputeReason('');
@@ -387,7 +397,10 @@ export function HrSelfTimesheetCard({
                   disabled={confirmMut.isPending || disputeMut.isPending}
                   onClick={() => {
                     disputeMut.reset();
-                    confirmMut.mutate(selected.confirmation.id);
+                    confirmMut.mutate({
+                      confirmationId: selected.confirmation.id,
+                      expectedSnapshotAt: selected.confirmation.snapshotAt,
+                    });
                   }}
                   data-testid="hr-my-timesheet-confirm"
                 >
