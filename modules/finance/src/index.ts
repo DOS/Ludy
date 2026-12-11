@@ -659,5 +659,6 @@ export * from './domain/export-template-suggest.ts';
 export * from './domain/invoice-adjustment-draft.ts';
 export * from './domain/ai-efficiency-metrics.ts';
 export * from './domain/periodic-ops.ts';
+export * from './domain/fixed-assets-summary.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';

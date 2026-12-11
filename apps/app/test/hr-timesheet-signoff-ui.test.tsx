@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   HrSelfTimesheetListResult,
+  HrTimesheetFreezeAiResult,
   HrTimesheetPeriodGetResult,
 } from '@ludy/kernel-contract';
 import {
@@ -11,6 +12,7 @@ import {
   readDeepLinkedTimesheetPeriodId,
   reconcileSelfTimesheetSelection,
 } from '../src/components/hr-self-timesheet-card.tsx';
+import { HrTimesheetAiPanel } from '../src/components/hr-timesheet-ai-panel.tsx';
 import {
   defaultDeadlineVnLocal,
   HrTimesheetFreezePanel,
@@ -90,6 +92,24 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
     expect(Object.keys(viMessages.hrAttendance.timesheetFreeze.counts).sort()).toEqual(
       Object.keys(enMessages.hrAttendance.timesheetFreeze.counts).sort(),
     );
+    expect(Object.keys(viMessages.hrAttendance.timesheetFreeze.freezeAi).sort()).toEqual(
+      Object.keys(enMessages.hrAttendance.timesheetFreeze.freezeAi).sort(),
+    );
+    expect(Object.keys(viMessages.hrAttendance.timesheetFreeze.freezeAi.status).sort()).toEqual(
+      Object.keys(enMessages.hrAttendance.timesheetFreeze.freezeAi.status).sort(),
+    );
+    expect(Object.keys(viMessages.hrAttendance.timesheetFreeze.freezeAi.fallbackCta).sort()).toEqual(
+      Object.keys(enMessages.hrAttendance.timesheetFreeze.freezeAi.fallbackCta).sort(),
+    );
+    expect(Object.keys(viMessages.hrAttendance.timesheetFreeze.freezeAi.counts).sort()).toEqual(
+      Object.keys(enMessages.hrAttendance.timesheetFreeze.freezeAi.counts).sort(),
+    );
+    expect(viMessages.aiMeter.features.hr_timesheet_freeze_check).toBeTruthy();
+    expect(enMessages.aiMeter.features.hr_timesheet_freeze_check).toBeTruthy();
+    expect(viMessages.commands.hr.timesheet_period.ai_source).toBeTruthy();
+    expect(enMessages.commands.hr.timesheet_period.ai_source).toBeTruthy();
+    expect(viMessages.commands.hr.timesheet_period.ai_audit).toBeTruthy();
+    expect(enMessages.commands.hr.timesheet_period.ai_audit).toBeTruthy();
     expect(Object.keys(viMessages.hrMy.timesheet).sort()).toEqual(
       Object.keys(enMessages.hrMy.timesheet).sort(),
     );
@@ -236,6 +256,8 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
 
     const adminVi = wrap(<HrTimesheetFreezePanel legalEntityId={LE_ID} month={month} isAdmin={true} />, 'vi');
     expect(adminVi).toContain('data-testid="hr-timesheet-freeze-panel"');
+    expect(adminVi).toContain('data-testid="hr-timesheet-ai-panel"');
+    expect(adminVi).toContain('data-testid="hr-timesheet-ai-btn"');
     expect(adminVi).toContain('data-testid="hr-timesheet-admin-actions"');
     expect(adminVi).toContain('data-testid="hr-timesheet-publish-btn"');
     expect(adminVi).toContain('data-testid="hr-timesheet-lock-btn"');
@@ -487,5 +509,139 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
       '2026-09-03T00:00:00.000Z',
     );
     expect(vnLocalDateTimeToIso('2026-09-03T07:00:30')).toBe('2026-09-03T00:00:30.000Z');
+  });
+
+  it('renders HrTimesheetAiPanel across AI-on, AI-off, and budget-exhausted states in VI and EN with E1..En mapping and 44px targets', () => {
+    const baseResult: HrTimesheetFreezeAiResult = {
+      status: 'off',
+      usedAi: false,
+      tainted: true,
+      legalEntityId: LE_ID,
+      month: '2026-12',
+      periodStatus: 'published',
+      summary:
+        'Tháng 2026-12 (đang mở xác nhận): 2 nhân sự (1 đã xác nhận, 0 đã xử lý, 0 chờ xác nhận, 1 đang phản hồi), 1 người thiếu giờ ra, 1 đơn giải trình chờ duyệt.',
+      highlights: ['E1: đang phản hồi sai lệch công (20.00/22.00 ngày, có kèm đơn giải trình).'],
+      nextActions: ['Kiểm tra và xử lý 1 phản hồi sai lệch bảng công đang chờ.'],
+      deterministicSummary:
+        'Tháng 2026-12 (đang mở xác nhận): 2 nhân sự (1 đã xác nhận, 0 đã xử lý, 0 chờ xác nhận, 1 đang phản hồi).',
+      counts: {
+        month: '2026-12',
+        periodStatus: 'published',
+        deadlinePassed: false,
+        totalEmployees: 2,
+        totalMatchingEmployees: 2,
+        truncated: false,
+        pendingCount: 0,
+        confirmedCount: 1,
+        disputedCount: 1,
+        resolvedCount: 0,
+        missingCheckoutEmployees: 1,
+        pendingCorrectionsCount: 1,
+        highLateOrEarlyCount: 0,
+        highOtCount: 0,
+        zeroWorkedDaysCount: 0,
+        lockReady: false,
+      },
+      employees: [
+        {
+          alias: 'E1',
+          employeeId: EMP_A_ID,
+          displayName: 'Nguyễn Văn An',
+          departmentName: 'Vận hành',
+          confirmationStatus: 'disputed',
+          standardDays: '22.00',
+          workedDays: '20.00',
+          workedHours: '160.00',
+          paidLeaveDays: '1.00',
+          unpaidDays: '1.00',
+          otWeekdayHours: '4.00',
+          otWeekendHours: '0.00',
+          otHolidayHours: '0.00',
+          nightHours: '0.00',
+          lateCount: 1,
+          earlyLeaveCount: 0,
+          missingCheckoutCount: 1,
+          hasLinkedCorrection: true,
+          hasDisputeReason: true,
+          hasResolutionNote: false,
+        },
+        {
+          alias: 'E2',
+          employeeId: EMP_B_ID,
+          displayName: 'Trần Thị Bình',
+          departmentName: 'Vận hành',
+          confirmationStatus: 'confirmed',
+          standardDays: '22.00',
+          workedDays: '22.00',
+          workedHours: '176.00',
+          paidLeaveDays: '0.00',
+          unpaidDays: '0.00',
+          otWeekdayHours: '0.00',
+          otWeekendHours: '0.00',
+          otHolidayHours: '0.00',
+          nightHours: '0.00',
+          lateCount: 0,
+          earlyLeaveCount: 0,
+          missingCheckoutCount: 0,
+          hasLinkedCorrection: false,
+          hasDisputeReason: false,
+          hasResolutionNote: false,
+        },
+      ],
+      totalCount: 2,
+      truncated: false,
+      promptTruncated: false,
+    };
+
+    const offVi = wrap(
+      <HrTimesheetAiPanel legalEntityId={LE_ID} month="2026-12" initialResultOverride={baseResult} />,
+      'vi',
+    ).replaceAll('&amp;', '&');
+    expect(offVi).toContain('data-testid="hr-timesheet-ai-panel"');
+    expect(offVi).toContain('data-testid="hr-timesheet-ai-btn"');
+    expect(offVi).toContain('data-testid="hr-timesheet-ai-status"');
+    expect(offVi).toContain('data-testid="hr-timesheet-ai-fallback-note"');
+    expect(offVi).toContain(viMessages.hrAttendance.timesheetFreeze.freezeAi.status.off);
+    expect(offVi).toContain(viMessages.hrAttendance.timesheetFreeze.freezeAi.fallbackCta.off);
+    expect(offVi).toContain('E1: Nguyễn Văn An');
+    expect(offVi).toContain('E2: Trần Thị Bình');
+    expect(offVi).toContain('max-md:min-h-11');
+    expect(offVi).toContain(viMessages.hrAttendance.timesheetFreeze.freezeAi.advisoryNote);
+    expect(offVi).not.toMatch(/[\u2014\u2013]/);
+
+    const budgetEn = wrap(
+      <HrTimesheetAiPanel
+        legalEntityId={LE_ID}
+        month="2026-12"
+        initialResultOverride={{ ...baseResult, status: 'budget' }}
+      />,
+      'en',
+    ).replaceAll('&amp;', '&');
+    expect(budgetEn).toContain(enMessages.hrAttendance.timesheetFreeze.freezeAi.status.budget);
+    expect(budgetEn).toContain(enMessages.hrAttendance.timesheetFreeze.freezeAi.fallbackCta.budget);
+    expect(budgetEn).not.toMatch(/[\u2014\u2013]/);
+
+    const usedEn = wrap(
+      <HrTimesheetAiPanel
+        legalEntityId={LE_ID}
+        month="2026-12"
+        initialResultOverride={{
+          ...baseResult,
+          status: 'used',
+          usedAi: true,
+          truncated: true,
+          promptTruncated: true,
+          totalCount: 250,
+          counts: { ...baseResult.counts, totalMatchingEmployees: 250, truncated: true },
+        }}
+      />,
+      'en',
+    ).replaceAll('&amp;', '&');
+    expect(usedEn).toContain(enMessages.hrAttendance.timesheetFreeze.freezeAi.status.used);
+    expect(usedEn).not.toContain('data-testid="hr-timesheet-ai-fallback-note"');
+    expect(usedEn).toContain('data-testid="hr-timesheet-ai-truncated"');
+    expect(usedEn).toContain('data-testid="hr-timesheet-ai-prompt-truncated"');
+    expect(usedEn).toContain(enMessages.hrAttendance.timesheetFreeze.freezeAi.advisoryNote);
   });
 });
