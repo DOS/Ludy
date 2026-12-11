@@ -37026,7 +37026,7 @@ export const vi = {
     },
   },
   integrationProbe: {
-    button: 'Kiểm tra kết nối',
+    button: 'Thử kết nối trước khi lưu',
     testing: 'Đang kiểm tra...',
     ok: 'Kết nối hợp lệ (chưa lưu thông tin).',
     okTemplates: 'Kết nối hợp lệ, tìm thấy {count} mẫu hóa đơn (chưa lưu thông tin).',

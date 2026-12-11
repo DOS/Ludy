@@ -37022,7 +37022,7 @@ export const en = {
     },
   },
   integrationProbe: {
-    button: 'Test connection',
+    button: 'Test before saving',
     testing: 'Testing...',
     ok: 'Connection valid (credentials not saved yet).',
     okTemplates: 'Connection valid, found {count} invoice template(s) (not saved yet).',
