@@ -135,16 +135,26 @@ export function MonthCloseCard({ slug, today = new Date() }: { slug: string; tod
             <h2 id="month-close-title" className="text-sm font-semibold text-foreground">{t('title')}</h2>
             <p className="mt-1 text-xs text-subtle-foreground">{t('subtitle')}</p>
           </div>
-          <label className="flex items-center gap-2 text-xs text-subtle-foreground">
-            <span className="whitespace-nowrap">{t('month.label')}</span>
-            <NativeSelect className="w-40 [&_select]:min-h-11" value={month} onChange={(e) => setMonth(e.target.value)} data-testid="month-close-month">
-              {closeMonths(today).map((m) => (
-                <NativeSelectOption key={m} value={m}>
-                  {t('month.option', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to="/o/$slug/accounting/month-end"
+              params={{ slug }}
+              className={LINK_CLASS}
+              data-testid="month-close-open-hub"
+            >
+              {t('openHub')}
+            </Link>
+            <label className="flex items-center gap-2 text-xs text-subtle-foreground">
+              <span className="whitespace-nowrap">{t('month.label')}</span>
+              <NativeSelect className="w-40 [&_select]:min-h-11" value={month} onChange={(e) => setMonth(e.target.value)} data-testid="month-close-month">
+                {closeMonths(today).map((m) => (
+                  <NativeSelectOption key={m} value={m}>
+                    {t('month.option', { month: String(Number(m.slice(5))), year: m.slice(0, 4) })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </label>
+          </div>
         </div>
         {checklist.isError && <LoadError error={checklist.error} refetch={checklist.refetch} isFetching={checklist.isFetching} />}
         {!data && !checklist.isError && (

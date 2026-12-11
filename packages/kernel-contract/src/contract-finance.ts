@@ -320,12 +320,16 @@ import {
 import {
   zFinanceMonthEndSummaryAsk,
   zFinanceMonthEndSummaryOut,
+  zManagerialPnlAsk,
+  zManagerialPnlOut,
   zTaxFilingReceiptDownloadAsk,
   zTaxFilingReceiptDownloadOut,
   zTaxFilingReceiptListAsk,
   zTaxFilingReceiptListOut,
   zTaxFilingReceiptRecordAsk,
   zTaxFilingReceiptRecordOut,
+  zTaxRiskAuditAsk,
+  zTaxRiskAuditOut,
 } from './finance-month-end.ts';
 import {
   zFinanceYearEndExplainAsk,
@@ -1146,6 +1150,8 @@ export const financeContractParts = {
   // Wave 64b (#7930; Refs #7891): Ly's 1-page month-end executive summary (aggregate PII-free facts + deterministic fallback)
   // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
   financeMonthEnd: {
+    crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
+    managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     taxFilingReceipts: {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),

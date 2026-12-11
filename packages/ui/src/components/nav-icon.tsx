@@ -102,6 +102,7 @@ const ICONS = {
   bank: LandmarkIcon,
   fixedAssets: BoxesIcon,
   ledger: BookOpenCheckIcon,
+  monthEndHub: ListChecksIcon,
   vat: FileSpreadsheetIcon,
   // Engage's own: Ads and Reports no longer borrow the banknote of the vouchers and the spreadsheet of the VAT return.
   ads: TargetIcon,
