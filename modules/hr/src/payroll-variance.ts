@@ -462,6 +462,7 @@ export const payrollRunVariance = defineQuery({
         .where('legal_entity_id', '=', run.legal_entity_id)
         .where('id', '=', input.baselineRunId)
         .where('id', '!=', run.id)
+        .where('month', '<', run.month)
         .executeTakeFirst();
       if (!explicitBaseline) throw runNotFound();
       baselineRow = explicitBaseline;
@@ -755,7 +756,12 @@ export const payrollRunVariance = defineQuery({
         return false;
       }
       if (minPct !== null && minPct.greaterThan(0)) {
-        if (row.deltaPercent === null || money(row.deltaPercent).abs().lessThan(minPct)) {
+        if (!hasBaselineRun) {
+          return false;
+        }
+        if (row.deltaPercent === null) {
+          if (money(row.deltaNet).isZero()) return false;
+        } else if (money(row.deltaPercent).abs().lessThan(minPct)) {
           return false;
         }
       }

@@ -424,6 +424,10 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
       query('hr.payroll.run.variance', { runId: runMarId, baselineRunId: runMarId }, asUser(ownerId), orgId),
     ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
 
+    await expect(
+      query('hr.payroll.run.variance', { runId: runFebId, baselineRunId: runMarId }, asUser(ownerId), orgId),
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
+
     for (const actorId of [memberId, viewerId]) {
       await expect(
         query('hr.payroll.run.variance', { runId: runMarId }, asUser(actorId), orgId),
@@ -521,6 +525,18 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
     expect(filtered.totalRowCount).toBe(1);
     expect(filtered.rows).toHaveLength(1);
     expect(filtered.rows[0]?.employeeId).toBe(empRaiseId);
+
+    const thresholdOnly = await query<HrPayrollVarianceView>('hr.payroll.run.variance', {
+      runId: runMarId,
+      minNetDeltaPercent: '20',
+    });
+    const newHireThresholdRow = thresholdOnly.rows.find((r) => r.employeeId === empNewHireId);
+    expect(newHireThresholdRow).toBeDefined();
+    expect(newHireThresholdRow?.baselineNet).toBe('0');
+    expect(money(newHireThresholdRow!.currentNet).greaterThan(0)).toBe(true);
+    expect(newHireThresholdRow?.deltaPercent).toBeNull();
+    expect(thresholdOnly.rows.some((r) => r.employeeId === empUnchangedId)).toBe(false);
+    expect(thresholdOnly.rows.some((r) => r.employeeId === empRefusedId)).toBe(false);
 
     // runMayId should auto-select runMarId (skipping empty runAprEmptyId)
     const mayVariance = await query<HrPayrollVarianceView>('hr.payroll.run.variance', { runId: runMayId });
