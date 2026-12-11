@@ -68,6 +68,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting' },
     // Unified Month-End Close Hub (Wave 64c): 6-pair tax risk cross-audit, Managerial P&L, filing receipts, and Ly brief.
     { path: 'accounting/month-end', app: 'finance', find: 'monthEndHub' },
+    // Unified SME Accounting Reports Hub (Wave 69c): searchable Vietnamese SME report catalog, pinned favorites, and Excel export.
+    { path: 'accounting/reports', app: 'finance', find: 'financeReports' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
     // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".

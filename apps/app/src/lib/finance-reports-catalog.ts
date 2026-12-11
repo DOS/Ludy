@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unified SME Accounting Reports Hub catalog, linear O(n) Vietnamese diacritic-insensitive search,
+// and org-scoped localStorage pinned-favorites helpers (Wave 69c, Refs #8104).
+import type { ExportTemplateVoucherKind } from '@ludy/kernel-contract';
+import type { LedgerTab } from './ledger.ts';
+
+export const FINANCE_REPORT_CATEGORIES = [
+  'tax_invoices',
+  'receivables_cash',
+  'ledger_statements',
+  'stock_assets',
+] as const;
+
+export type FinanceReportCategory = (typeof FINANCE_REPORT_CATEGORIES)[number];
+
+export type FinanceReportRoute =
+  | '/o/$slug/documents'
+  | '/o/$slug/sales-invoices'
+  | '/o/$slug/vat'
+  | '/o/$slug/portal-invoices'
+  | '/o/$slug/customers'
+  | '/o/$slug/vendors'
+  | '/o/$slug/payment-reminders'
+  | '/o/$slug/bank'
+  | '/o/$slug/ledger'
+  | '/o/$slug/journal'
+  | '/o/$slug/accounting/month-end'
+  | '/o/$slug/stock'
+  | '/o/$slug/fixed-assets';
+
+export interface FinanceReportItem {
+  id: string;
+  code: string;
+  category: FinanceReportCategory;
+  titleVi: string;
+  titleEn: string;
+  descriptionVi: string;
+  descriptionEn: string;
+  to: FinanceReportRoute;
+  ledgerReport?: LedgerTab | undefined;
+  exportVoucherKind: ExportTemplateVoucherKind;
+  keywords: readonly string[];
+}
+
+export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
+  // Thuế & Hóa đơn (tax_invoices)
+  {
+    id: 'purchase_invoices',
+    code: 'BK-MV',
+    category: 'tax_invoices',
+    titleVi: 'Bảng kê hóa đơn mua vào',
+    titleEn: 'Purchase invoice register',
+    descriptionVi: 'Tổng hợp hóa đơn đầu vào, thuế GTGT được khấu trừ và chứng từ mua hàng.',
+    descriptionEn: 'Input VAT invoices, deductible tax amounts, and purchase documents.',
+    to: '/o/$slug/documents',
+    exportVoucherKind: 'purchase',
+    keywords: ['mua vao', 'hoa don dau vao', 'bang ke mua vao', 'chung tu', 'purchase', 'input vat'],
+  },
+  {
+    id: 'sales_invoices',
+    code: 'BK-BR',
+    category: 'tax_invoices',
+    titleVi: 'Bảng kê hóa đơn bán ra',
+    titleEn: 'Sales invoice register',
+    descriptionVi: 'Danh sách hóa đơn điện tử bán ra, doanh thu chưa thuế và thuế GTGT đầu ra.',
+    descriptionEn: 'Issued e-invoices, net sales revenue, and output VAT.',
+    to: '/o/$slug/sales-invoices',
+    exportVoucherKind: 'sale',
+    keywords: ['ban ra', 'hoa don ban ra', 'bang ke ban ra', 'doanh thu', 'sales', 'output vat'],
+  },
+  {
+    id: 'vat_return',
+    code: '01/GTGT',
+    category: 'tax_invoices',
+    titleVi: 'Tờ khai thuế GTGT 01/GTGT & đối chiếu sổ cái',
+    titleEn: 'VAT return 01/GTGT & ledger check',
+    descriptionVi: 'Tính thuế GTGT theo tháng/quý, đối chiếu TK 133/3331 và xuất XML HTKK.',
+    descriptionEn: 'Monthly or quarterly VAT return, 133/3331 reconciliation, and HTKK XML export.',
+    to: '/o/$slug/vat',
+    exportVoucherKind: 'purchase',
+    keywords: ['vat', 'gtgt', '01/gtgt', 'to khai thue', 'khau tru', 'htkk', '133', '3331'],
+  },
+  {
+    id: 'portal_invoices',
+    code: 'CQT',
+    category: 'tax_invoices',
+    titleVi: 'Bảng kê Cổng CQT',
+    titleEn: 'Tax portal invoice reconciliation',
+    descriptionVi: 'Đối chiếu hóa đơn mua vào và bán ra với dữ liệu Tổng cục Thuế để phát hiện thiếu sót.',
+    descriptionEn: 'Match purchase and sales invoices against the General Department of Taxation portal.',
+    to: '/o/$slug/portal-invoices',
+    exportVoucherKind: 'purchase',
+    keywords: ['cong cqt', 'cong thue', 'doi chieu hoa don', 'gdt', 'tax portal', 'vat'],
+  },
+
+  // Công nợ & Tiền (receivables_cash)
+  {
+    id: 'ar_customers',
+    code: 'CN-131',
+    category: 'receivables_cash',
+    titleVi: 'Tổng hợp & chi tiết công nợ phải thu',
+    titleEn: 'Accounts receivable summary & detail',
+    descriptionVi: 'Theo dõi dư nợ khách hàng TK 131, phát sinh bán hàng và thanh toán từng đối tác.',
+    descriptionEn: 'Track customer balances on account 131, billings, and collections per party.',
+    to: '/o/$slug/customers',
+    exportVoucherKind: 'sale',
+    keywords: ['cong no', 'phai thu', 'khach hang', '131', 'ar', 'receivable'],
+  },
+  {
+    id: 'ap_vendors',
+    code: 'CN-331',
+    category: 'receivables_cash',
+    titleVi: 'Tổng hợp & chi tiết công nợ phải trả',
+    titleEn: 'Accounts payable summary & detail',
+    descriptionVi: 'Theo dõi dư nợ nhà cung cấp TK 331, hóa đơn chưa thanh toán và lịch chi trả.',
+    descriptionEn: 'Track vendor balances on account 331, unpaid bills, and payment schedules.',
+    to: '/o/$slug/vendors',
+    exportVoucherKind: 'purchase',
+    keywords: ['cong no', 'phai tra', 'nha cung cap', '331', 'ap', 'payable', 'vendor'],
+  },
+  {
+    id: 'payment_reminders',
+    code: 'TN-131',
+    category: 'receivables_cash',
+    titleVi: 'Nhắc nợ & tuổi nợ quá hạn',
+    titleEn: 'Overdue aging & payment reminders',
+    descriptionVi: 'Phân tích tuổi nợ quá hạn theo khách hàng và gửi thư nhắc thanh toán kịp thời.',
+    descriptionEn: 'Review overdue customer aging buckets and send payment reminders.',
+    to: '/o/$slug/payment-reminders',
+    exportVoucherKind: 'sale',
+    keywords: ['cong no', 'tuoi no', 'qua han', 'nhac no', 'thu no', 'aging', 'overdue'],
+  },
+  {
+    id: 'cash_bank',
+    code: 'SQ-111/112',
+    category: 'receivables_cash',
+    titleVi: 'Sổ quỹ tiền mặt & tiền gửi',
+    titleEn: 'Cash book & bank statements',
+    descriptionVi: 'Đối soát sao kê ngân hàng TK 112, sổ quỹ tiền mặt TK 111 và khớp chứng từ thu chi.',
+    descriptionEn: 'Reconcile bank accounts 112, cash book 111, and matched receipt or payment vouchers.',
+    to: '/o/$slug/bank',
+    exportVoucherKind: 'cash',
+    keywords: ['so quy', 'tien mat', 'tien gui', 'ngan hang', 'sao ke', '111', '112', 'cash', 'bank'],
+  },
+
+  // Sổ sách & BCTC (ledger_statements)
+  {
+    id: 'trial_balance',
+    code: 'CDPS',
+    category: 'ledger_statements',
+    titleVi: 'Bảng cân đối tài khoản',
+    titleEn: 'Trial balance',
+    descriptionVi: 'Số dư đầu kỳ, phát sinh nợ/có trong kỳ và số dư cuối kỳ của toàn bộ hệ thống tài khoản.',
+    descriptionEn: 'Opening balances, period debit/credit turnover, and closing balances by account.',
+    to: '/o/$slug/ledger',
+    ledgerReport: 'trialBalance',
+    exportVoucherKind: 'purchase',
+    keywords: ['can doi tai khoan', 'can doi phat sinh', 'cdps', 'trial balance', 'so sach'],
+  },
+  {
+    id: 'general_ledger',
+    code: 'SCTK',
+    category: 'ledger_statements',
+    titleVi: 'Sổ chi tiết các tài khoản',
+    titleEn: 'General ledger by account',
+    descriptionVi: 'Xem sổ cái và chi tiết phát sinh nợ/có, tài khoản đối ứng cho từng tài khoản kế toán.',
+    descriptionEn: 'Inspect posted debit/credit lines and offset accounts for any account.',
+    to: '/o/$slug/ledger',
+    ledgerReport: 'generalLedger',
+    exportVoucherKind: 'purchase',
+    keywords: ['so chi tiet', 'so cai', 'tai khoan', 'general ledger', 'doi ung'],
+  },
+  {
+    id: 'balance_sheet_b01',
+    code: 'B01-DN',
+    category: 'ledger_statements',
+    titleVi: 'B01-DN / B01a-DNN Tình hình tài chính',
+    titleEn: 'B01-DN / B01a-DNN Balance sheet',
+    descriptionVi: 'Báo cáo tình hình tài chính (tài sản, nợ phải trả, vốn chủ sở hữu) theo Thông tư 133/200.',
+    descriptionEn: 'Balance sheet covering assets, liabilities, and equity under Circular 133/200.',
+    to: '/o/$slug/ledger',
+    ledgerReport: 'statements',
+    exportVoucherKind: 'purchase',
+    keywords: ['b01', 'b01-dn', 'b01a-dnn', 'bctc', 'bang can doi ke toan', 'tinh hinh tai chinh', 'balance sheet'],
+  },
+  {
+    id: 'income_cashflow_b02_b03',
+    code: 'B02/B03',
+    category: 'ledger_statements',
+    titleVi: 'B02-DN & B03-DN Kết quả HĐKD & Lưu chuyển tiền tệ',
+    titleEn: 'B02-DN & B03-DN Income & cash flow',
+    descriptionVi: 'Báo cáo kết quả hoạt động kinh doanh và lưu chuyển tiền tệ so sánh kỳ trước.',
+    descriptionEn: 'Profit and loss statement and cash flow statement with prior-period comparison.',
+    to: '/o/$slug/ledger',
+    ledgerReport: 'statements',
+    exportVoucherKind: 'purchase',
+    keywords: ['b02', 'b03', 'b02-dn', 'b03-dn', 'bctc', 'ket qua kinh doanh', 'luu chuyen tien te', 'pnl', 'cash flow'],
+  },
+  {
+    id: 'general_journal',
+    code: 'NKC',
+    category: 'ledger_statements',
+    titleVi: 'Nhật ký chung',
+    titleEn: 'General journal',
+    descriptionVi: 'Toàn bộ bút toán hạch toán theo trình tự thời gian, tìm kiếm theo kỳ và chứng từ gốc.',
+    descriptionEn: 'Chronological list of posted journal entries filterable by period and voucher.',
+    to: '/o/$slug/journal',
+    exportVoucherKind: 'purchase',
+    keywords: ['nhat ky chung', 'but toan', 'hach toan', 'journal', 'nkc'],
+  },
+  {
+    id: 'month_end_close',
+    code: 'CST',
+    category: 'ledger_statements',
+    titleVi: 'Kiểm soát rủi ro thuế & chốt tháng',
+    titleEn: 'Tax risk cross-audit & month-end close',
+    descriptionVi: 'Đối chiếu 6 cặp rủi ro thuế, lãi lỗ quản trị và lưu biên nhận khai thuế điện tử.',
+    descriptionEn: 'Six-pair tax risk cross-audit, managerial P&L, and electronic filing receipts.',
+    to: '/o/$slug/accounting/month-end',
+    exportVoucherKind: 'purchase',
+    keywords: ['chot thang', 'chot so', 'rui ro thue', 'kiem soat', 'month end', 'close', 'lai lo'],
+  },
+
+  // Kho & Tài sản (stock_assets)
+  {
+    id: 'stock_summary',
+    code: 'TK-156',
+    category: 'stock_assets',
+    titleVi: 'Tổng hợp tồn kho & thẻ kho',
+    titleEn: 'Inventory summary & stock cards',
+    descriptionVi: 'Nhập xuất tồn theo mặt hàng, giá vốn bình quân và kiểm soát mã hàng chưa gán kho.',
+    descriptionEn: 'Stock movements, closing quantities, average cost, and unassigned goods lines.',
+    to: '/o/$slug/stock',
+    exportVoucherKind: 'purchase',
+    keywords: ['ton kho', 'the kho', 'nhap xuat ton', 'hang hoa', '156', 'stock', 'inventory'],
+  },
+  {
+    id: 'fixed_assets_register',
+    code: 'TSCD-211',
+    category: 'stock_assets',
+    titleVi: 'Sổ tài sản cố định & công cụ dụng cụ 211/213/242',
+    titleEn: 'Fixed assets & prepaid tools 211/213/242',
+    descriptionVi: 'Theo dõi nguyên giá, khấu hao TSCĐ và phân bổ chi phí trả trước CCDC hàng tháng.',
+    descriptionEn: 'Track fixed asset depreciation and monthly prepaid tool amortization schedules.',
+    to: '/o/$slug/fixed-assets',
+    exportVoucherKind: 'purchase',
+    keywords: ['tai san', 'tscd', 'ccdc', 'cong cu dung cu', 'khau hao', 'phan bo', '211', '213', '242', 'fixed assets'],
+  },
+];
+
+export const FREQUENT_FINANCE_REPORT_IDS = [
+  'purchase_invoices',
+  'sales_invoices',
+  'vat_return',
+  'ar_customers',
+  'ap_vendors',
+  'cash_bank',
+  'trial_balance',
+  'balance_sheet_b01',
+  'stock_summary',
+] as const;
+
+const REPORT_BY_ID = new Map<string, FinanceReportItem>(
+  FINANCE_REPORTS_CATALOG.map((item) => [item.id, item]),
+);
+
+// Linear O(n) Vietnamese diacritic-insensitive normalizer (zero regexes, CodeQL-safe).
+export function normalizeVietnameseSearch(input: string): string {
+  const decomposed = input.trim().toLowerCase().normalize('NFD');
+  let out = '';
+  let prevSpace = false;
+  for (let i = 0; i < decomposed.length; i += 1) {
+    const code = decomposed.charCodeAt(i);
+    if (code >= 0x0300 && code <= 0x036f) continue;
+    const ch = decomposed[i] ?? '';
+    if (ch === 'đ' || ch === 'Đ') {
+      out += 'd';
+      prevSpace = false;
+    } else if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      if (!prevSpace && out.length > 0) {
+        out += ' ';
+        prevSpace = true;
+      }
+    } else {
+      out += ch;
+      prevSpace = false;
+    }
+  }
+  return out.endsWith(' ') ? out.slice(0, -1) : out;
+}
+
+const NORMALIZED_HAYSTACK = new Map<string, string>(
+  FINANCE_REPORTS_CATALOG.map((item) => [
+    item.id,
+    normalizeVietnameseSearch(
+      [item.code, item.titleVi, item.titleEn, item.descriptionVi, item.descriptionEn, ...item.keywords].join(' '),
+    ),
+  ]),
+);
+
+export function filterFinanceReports(
+  query: string,
+  category: FinanceReportCategory | 'all' = 'all',
+  pinnedIds: readonly string[] = [],
+): FinanceReportItem[] {
+  const normalizedQuery = normalizeVietnameseSearch(query);
+  const tokens = normalizedQuery.length > 0 ? normalizedQuery.split(' ') : [];
+  const pinnedSet = new Set(pinnedIds);
+
+  const matched = FINANCE_REPORTS_CATALOG.filter((item) => {
+    if (category !== 'all' && item.category !== category) return false;
+    if (tokens.length === 0) return true;
+    const haystack = NORMALIZED_HAYSTACK.get(item.id) ?? '';
+    for (const token of tokens) {
+      if (!haystack.includes(token)) return false;
+    }
+    return true;
+  });
+
+  if (pinnedSet.size === 0) return matched;
+
+  const pinned: FinanceReportItem[] = [];
+  const rest: FinanceReportItem[] = [];
+  for (const item of matched) {
+    if (pinnedSet.has(item.id)) pinned.push(item);
+    else rest.push(item);
+  }
+  return [...pinned, ...rest];
+}
+
+export function getFrequentFinanceReports(): FinanceReportItem[] {
+  const out: FinanceReportItem[] = [];
+  for (const id of FREQUENT_FINANCE_REPORT_IDS) {
+    const item = REPORT_BY_ID.get(id);
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+function pinnedStorageKey(slug: string): string {
+  return `ludy.finance.reports.pinned.${slug}`;
+}
+
+function defaultStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadPinnedFinanceReports(slug: string, storage: Storage | null = defaultStorage()): string[] {
+  if (!slug || !storage) return [];
+  try {
+    const raw = storage.getItem(pinnedStorageKey(slug));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const valid: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry === 'string' && REPORT_BY_ID.has(entry) && !seen.has(entry)) {
+        seen.add(entry);
+        valid.push(entry);
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+export function togglePinnedFinanceReport(
+  slug: string,
+  reportId: string,
+  storage: Storage | null = defaultStorage(),
+): string[] {
+  if (!slug || !REPORT_BY_ID.has(reportId)) return loadPinnedFinanceReports(slug, storage);
+  const current = loadPinnedFinanceReports(slug, storage);
+  const next = current.includes(reportId)
+    ? current.filter((id) => id !== reportId)
+    : [reportId, ...current];
+  if (storage) {
+    try {
+      storage.setItem(pinnedStorageKey(slug), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or private-mode errors and return updated in-memory list.
+    }
+  }
+  return next;
+}

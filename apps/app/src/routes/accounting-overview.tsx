@@ -19,6 +19,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { AskBooksPanel } from '../components/ask-books-card.tsx';
 import { CashForecastCard } from '../components/cash-forecast-card.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { FrequentReportsCard } from '../components/frequent-reports-card.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
@@ -333,6 +334,7 @@ export function AccountingOverviewPage() {
                 <ExpenseMix expenses={data.expenses} />
                 <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <FrequentReportsCard slug={slug} />
               </TabsContent>
               <TabsContent value="books" className="pt-2">
                 <MonthCloseCard slug={slug} />
