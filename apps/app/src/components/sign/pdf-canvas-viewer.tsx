@@ -14,6 +14,7 @@ import {
   releaseCanvasMemory,
 } from '../../lib/sign-pdf-lazy.ts';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
+import { PdfCompactReader } from './pdf-compact-reader.tsx';
 
 export interface PdfCanvasViewerProps {
   pdfBytes: Uint8Array | null;
@@ -93,6 +94,7 @@ export function PdfCanvasViewer({
   panelAriaLabelledBy,
 }: PdfCanvasViewerProps) {
   const t = useTranslations('sign.fields');
+  const tReader = useTranslations('sign.compactReader');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -117,6 +119,7 @@ export function PdfCanvasViewer({
   const [renderedTarget, setRenderedTarget] = useState<RenderedPdfTarget | null>(null);
   const [viewMode, setViewMode] = useState<PdfViewMode>('single');
   const [fitWidth, setFitWidth] = useState(false);
+  const [readerMode, setReaderMode] = useState(false);
   const [dimensionsVersion, setDimensionsVersion] = useState(0);
 
   // Reset bitmap backing stores when switching documents without clearing mounted DOM refs.
@@ -287,6 +290,7 @@ export function PdfCanvasViewer({
 
   // Single-page render effect (default mode and all 1-page documents).
   useEffect(() => {
+    if (readerMode) return;
     if (effectiveViewMode !== 'single') return;
     if (!doc || !canvasRef.current) return;
     const controller = new AbortController();
@@ -318,10 +322,11 @@ export function PdfCanvasViewer({
     return () => {
       controller.abort();
     };
-  }, [doc, effectiveViewMode, safePage, scale]);
+  }, [doc, effectiveViewMode, readerMode, safePage, scale]);
 
   // Continuous multi-page lazy render effect: active page renders first, then adjacent window pages.
   useEffect(() => {
+    if (readerMode) return;
     if (effectiveViewMode !== 'continuous' || !doc) return;
     const controller = new AbortController();
     const activeCanvas = pageCanvasesRef.current.get(safePage);
@@ -388,7 +393,7 @@ export function PdfCanvasViewer({
     return () => {
       controller.abort();
     };
-  }, [doc, effectiveViewMode, lazyWindowPages, safePage, scale]);
+  }, [doc, effectiveViewMode, lazyWindowPages, readerMode, safePage, scale]);
 
   // Feature-detected ResizeObserver for Fit-to-Width mode.
   const applyFitToWidth = useCallback(() => {
@@ -623,6 +628,18 @@ export function PdfCanvasViewer({
 
           <Button
             type="button"
+            variant={readerMode ? 'secondary' : 'outline'}
+            size="sm"
+            className="min-h-9 max-md:min-h-11"
+            aria-pressed={readerMode}
+            data-testid="pdf-compact-reader-toggle"
+            onClick={() => setReaderMode((prev) => !prev)}
+          >
+            {readerMode ? tReader('exitToggle') : tReader('toggle')}
+          </Button>
+
+          <Button
+            type="button"
             variant={fitWidth ? 'secondary' : 'outline'}
             size="sm"
             className="min-h-9 max-md:min-h-11"
@@ -667,7 +684,19 @@ export function PdfCanvasViewer({
 
       {displayRenderError ? <ErrorText>{displayRenderError}</ErrorText> : null}
 
-      <div ref={scrollContainerRef} className="overflow-auto rounded-lg border bg-muted/40 p-3 sm:p-4">
+      {readerMode ? (
+        <PdfCompactReader
+          doc={doc}
+          pageNumber={safePage}
+          pageCount={effectiveTotal}
+          onPageChange={handleJumpToPage}
+          onReturnToCanvas={(targetPage) => {
+            setReaderMode(false);
+            handleJumpToPage(targetPage);
+          }}
+        />
+      ) : (
+        <div ref={scrollContainerRef} className="overflow-auto rounded-lg border bg-muted/40 p-3 sm:p-4">
         {effectiveViewMode === 'single' ? (
           <div
             ref={surfaceRef}
@@ -724,6 +753,7 @@ export function PdfCanvasViewer({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

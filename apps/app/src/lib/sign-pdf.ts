@@ -2,6 +2,7 @@
 // Pure-JS PDF canvas renderer built on unpdf/pdfjs with zero .wasm binaries and zero Worker threads (#3325).
 // Because unpdf/pdfjs binds WorkerMessageHandler in-process and we disable WASM and eval/font-face injection,
 // rendering satisfies Ludy's zero-wasm image guard and strict CSP / Trusted Types headers.
+import { groupPdfTextItemsToParagraphs } from './sign-pdf-reader.ts';
 
 export interface PdfPageSize {
   readonly width: number;
@@ -12,6 +13,7 @@ export interface PdfDocumentHandle {
   readonly pageCount: number;
   getPageSize(pageNumber: number): Promise<PdfPageSize>;
   renderPage(pageNumber: number, canvas: HTMLCanvasElement, scale: number, signal?: AbortSignal): Promise<PdfPageSize>;
+  getPageText?: (pageNumber: number) => Promise<string[]>;
   destroy(): Promise<void>;
 }
 
@@ -295,6 +297,19 @@ export async function loadPdfDocument(rawBytes: Uint8Array | ArrayBuffer): Promi
         }
 
         return { width: viewport.width, height: viewport.height };
+      } finally {
+        page.cleanup();
+      }
+    },
+
+    async getPageText(pageNumber: number): Promise<string[]> {
+      if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > doc.numPages) {
+        return [];
+      }
+      const page = await doc.getPage(pageNumber);
+      try {
+        const textContent = await page.getTextContent();
+        return groupPdfTextItemsToParagraphs(textContent.items);
       } finally {
         page.cleanup();
       }
