@@ -20,6 +20,7 @@ const WRITE_OPTIONS = [
   { scope: 'ludy.social.draft', option: 'draftOption', detail: 'scope.draft', testId: 'oauth-consent-draft' },
   { scope: 'ludy.engage.write', option: 'engageOption', detail: 'scope.engage', testId: 'oauth-consent-engage' },
   { scope: 'ludy.ads.draft', option: 'adsOption', detail: 'scope.ads', testId: 'oauth-consent-ads' },
+  { scope: 'ludy.notes.draft_write', option: 'notesDraftOption', detail: 'scope.notesDraft', testId: 'oauth-consent-notes-draft' },
 ] as const;
 
 export function OauthConsentPage({ uid }: { uid: string }) {

@@ -6416,6 +6416,10 @@ export interface NotesNoteTable {
   notebook_id: string | null;
   source_meeting_id: ColumnType<string | null, string | null, NotGranted>;
   source_kind: ColumnType<string, string | undefined, NotGranted>;
+  actor_origin: ColumnType<string, string | undefined, NotGranted>;
+  ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  ai_coworker: ColumnType<string | null, string | null, NotGranted>;
+  mcp_dedupe_key: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_notes.note_template */

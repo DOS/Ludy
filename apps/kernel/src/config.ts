@@ -650,6 +650,12 @@ const schema = z.object({
   // developer token: Google sunset them in 2026-09), and the callback URI is APP_URL/channels/oauth/google_ads/callback.
   CHANNEL_GOOGLE_ADS_CLIENT_ID: optional,
   CHANNEL_GOOGLE_ADS_CLIENT_SECRET: optional,
+  // The Google Cloud OAuth web client and developer token for Google Ads write connections (ADR-0043, #8082):
+  // set all three together to offer connecting Google Ads accounts to run ads; leave all three empty to hide it.
+  // Callback URI is APP_URL/channels/oauth/googlewrite_ads/callback.
+  CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: optional,
+  CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET: optional,
+  CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN: optional,
   // The LinkedIn Marketing API OAuth client for LinkedIn Ads, read only (ADR-0040, #7926): set both to offer "Connect a
   // LinkedIn Ads account" on the Ads screen; neither hides it. Callback URI is APP_URL/channels/oauth/linkedin_ads/callback.
   CHANNEL_LINKEDIN_ADS_CLIENT_ID: optional,
@@ -1491,6 +1497,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (Boolean(config.CHANNEL_GOOGLE_CLIENT_ID) !== Boolean(config.CHANNEL_GOOGLE_CLIENT_SECRET)) throw new Error('set both CHANNEL_GOOGLE_CLIENT_ID and CHANNEL_GOOGLE_CLIENT_SECRET, or neither');
   if (Boolean(config.CHANNEL_GOOGLE_ADS_CLIENT_ID) !== Boolean(config.CHANNEL_GOOGLE_ADS_CLIENT_SECRET)) throw new Error('set both CHANNEL_GOOGLE_ADS_CLIENT_ID and CHANNEL_GOOGLE_ADS_CLIENT_SECRET, or neither');
   if (config.CHANNEL_GOOGLE_ADS_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CHANNEL_GOOGLE_ADS_CLIENT_ID)) throw new Error('CHANNEL_GOOGLE_ADS_CLIENT_ID is the client id of a Google OAuth web client');
+  const googleAdsWriteVars = [
+    config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID,
+    config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET,
+    config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN,
+  ];
+  if (googleAdsWriteVars.some(Boolean) && !googleAdsWriteVars.every(Boolean)) {
+    throw new Error('set CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET, and CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN together, or none');
+  }
+  if (config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID)) {
+    throw new Error('CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID is the client id of a Google OAuth web client');
+  }
+  if (config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN && !/^[\x21-\x7e]{6,128}$/.test(config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN)) {
+    throw new Error('CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN is the Google Ads developer token (6 to 128 visible ASCII characters)');
+  }
   if (Boolean(config.CHANNEL_LINKEDIN_ADS_CLIENT_ID) !== Boolean(config.CHANNEL_LINKEDIN_ADS_CLIENT_SECRET)) throw new Error('set both CHANNEL_LINKEDIN_ADS_CLIENT_ID and CHANNEL_LINKEDIN_ADS_CLIENT_SECRET, or neither');
   if (config.CHANNEL_LINKEDIN_ADS_CLIENT_ID && !/^[A-Za-z0-9_-]{6,64}$/.test(config.CHANNEL_LINKEDIN_ADS_CLIENT_ID)) throw new Error('CHANNEL_LINKEDIN_ADS_CLIENT_ID is the client id of the LinkedIn Ads app');
   if (Boolean(config.CHANNEL_TIKTOK_ADS_APP_ID) !== Boolean(config.CHANNEL_TIKTOK_ADS_APP_SECRET)) throw new Error('set both CHANNEL_TIKTOK_ADS_APP_ID and CHANNEL_TIKTOK_ADS_APP_SECRET, or neither');
@@ -1751,6 +1771,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ) {
       throw new Error('CHANNEL_META_ADS_WRITE_APP_ID is the read ads app or the Pages app: a public deployment runs ads with a Meta app of its own, so no reading token can hold the permission to change campaigns');
     }
+    if (
+      config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID &&
+      ([config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CALENDAR_GOOGLE_CLIENT_ID].includes(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID) ||
+        (config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET !== undefined && config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET === config.CHANNEL_GOOGLE_ADS_CLIENT_SECRET))
+    ) {
+      throw new Error('CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID is shared with another Google OAuth client: a public deployment runs Google Ads writes with an OAuth client of its own');
+    }
     if (config.AUTH_SESSION_CHECK === 'off') {
       throw new Error('AUTH_SESSION_CHECK=off keeps signed-out sessions working; use db (bundled Supabase Auth) or jwt');
     }
@@ -1762,7 +1789,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     // A provider sends the authorization code to APP_URL (else PUBLIC_URL)/channels/oauth/<provider>/callback (#375, and /channels/oauth/github_app/callback for GitHub App setup/OAuth #5158), a
     // page of the web app.
-    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
+    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
     if (oauthApps.some(Boolean) && !appUrl(config).startsWith('https://')) {
       throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, or GITHUB_APP_CLIENT_ID app is set');
     }

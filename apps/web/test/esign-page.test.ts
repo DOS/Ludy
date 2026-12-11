@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -144,6 +144,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // zero-login customer status portal, signer progress tracking & auto-pause reminders, quote-to-installment presets, deterministic VND approval threshold rules.
       // Live Wave 8-9 eSign packages (#8051): multi-party page-by-page initials, 1-click acceptance & liquidation drafts, quarterly .xlsx/PDF receivables export,
       // custom Zalo/Email reminder templates per contract type, multi-installment combined Finance draft invoice, 1-click customer handover ZIP, obligation task reminders.
+      // Live Wave 10-11 eSign packages (#8117): fast lazy multi-page PDF rendering with fit-width & page-jump, counter kiosk sequential multi-contract signing queue,
+      // live missing-required-fields inline guard & 1-tap jump, 5 ready-to-use multi-file SME contract bundles, clone contract for new counterparty preserving field layout,
+      // instant CRM company/MST/address/legal-rep autofill, filter & track pending signing progress by responsible staff.
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -196,6 +199,13 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'gộp nhiều đợt thành 1 hoá đơn',
               'gói bàn giao khách .zip',
               'tạo việc nhắc nghĩa vụ lên Công việc',
+              'tải nhanh PDF nhiều trang',
+              'hàng đợi ký quầy',
+              'báo ô thiếu & nhảy 1 chạm',
+              '5 bộ hồ sơ SME nhiều tệp',
+              'nhân bản đổi đối tác',
+              'tự điền MST từ CRM',
+              'lọc tiến độ theo nhân viên',
             ]
           : [
               'Folders',
@@ -247,6 +257,13 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Combined multi-installment invoice',
               '1-click handover ZIP',
               'obligation task reminders',
+              'fast multi-page PDF',
+              'counter kiosk queue',
+              'missing-field jump',
+              '5 multi-file SME bundles',
+              'clone for new counterparty',
+              'CRM tax ID autofill',
+              'filter progress by staff',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

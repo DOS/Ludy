@@ -54,6 +54,16 @@ describe('the launch writers\' view', () => {
     expect(Object.isFrozen(both.metawrite_ads)).toBe(true);
     expect(both.metawrite_ads?.capabilities.objectives).toEqual(['traffic']);
     expect(both.sandboxwrite_ads?.capabilities.objectives).toEqual(['traffic', 'engagement', 'messenger']);
+    const withGoogle = adLaunchWriters({
+      google: {
+        clientId: '123456789012-abcdef0123456789.apps.googleusercontent.com',
+        clientSecret: 'secret-1',
+        developerToken: 'dev-token-123',
+      },
+    });
+    expect(Object.keys(withGoogle)).toEqual(['googlewrite_ads']);
+    expect(Object.isFrozen(withGoogle.googlewrite_ads)).toBe(true);
+    expect(withGoogle.googlewrite_ads?.capabilities.objectives).toEqual(['traffic']);
   });
 
   it('refuses verify with a missing or blank currency before reaching the writer, so the currency check is never skipped', async () => {

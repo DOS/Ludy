@@ -2,7 +2,7 @@
 // HR Stage 19 S19-2 (#8006): Manager & owner/admin monthly timesheet sign-off panel
 // inside /hr/attendance (publish snapshot, resolve disputes, lock/force-lock, reopen).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_TIMESHEET_CONFIRMATION_STATUSES,
@@ -47,6 +47,39 @@ export function vnLocalDateTimeToIso(raw: string): string | null {
   return new Date(parsed).toISOString();
 }
 
+export function isoToVnLocalDateTime(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return '';
+  return new Date(parsed + VN_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+export function resolvePublishDeadlinePayload(args: {
+  isExistingPeriod: boolean;
+  deadlineDirty: boolean;
+  deadlineLocal: string;
+}): { deadlineAt?: string | null } {
+  if (args.isExistingPeriod && !args.deadlineDirty) {
+    return {};
+  }
+  const trimmed = args.deadlineLocal.trim();
+  if (!trimmed) {
+    return { deadlineAt: null };
+  }
+  return { deadlineAt: vnLocalDateTimeToIso(trimmed) };
+}
+
+export function resolveForceLockPromptPeriodId(args: {
+  error: unknown;
+  requestedPeriodId: string;
+  activePeriodId: string | null;
+}): string | null {
+  const code = (args.error as { code?: string } | null)?.code;
+  if (code !== 'HR_TIMESHEET_LOCK_BLOCKED') return null;
+  if (!args.activePeriodId || args.requestedPeriodId !== args.activePeriodId) return null;
+  return args.requestedPeriodId;
+}
+
 export function timesheetPeriodBadgeVariant(
   status: HrTimesheetPeriodStatus | null | undefined,
 ): 'brand' | 'success' | 'warning' | 'outline' {
@@ -88,31 +121,6 @@ export function HrTimesheetFreezePanel({
   };
 
   const [statusFilter, setStatusFilter] = useState<'' | HrTimesheetConfirmationStatus>('');
-  const [deadlineLocal, setDeadlineLocal] = useState(() => defaultDeadlineVnLocal());
-  const [notifyEmployees, setNotifyEmployees] = useState(true);
-  const [publishResult, setPublishResult] = useState<HrTimesheetPeriodPublishResult | null>(null);
-
-  const [forceLockOpen, setForceLockOpen] = useState(false);
-  const [lockNote, setLockNote] = useState('');
-
-  const [reopenOpen, setReopenOpen] = useState(false);
-  const [reopenReason, setReopenReason] = useState('');
-
-  const [resolvingRow, setResolvingRow] = useState<HrTimesheetConfirmationView | null>(null);
-  const [resolutionNote, setResolutionNote] = useState('');
-  const [requireReconfirm, setRequireReconfirm] = useState(false);
-  const [notifyEmployee, setNotifyEmployee] = useState(true);
-
-  useEffect(() => {
-    setPublishResult(null);
-    setForceLockOpen(false);
-    setLockNote('');
-    setReopenOpen(false);
-    setReopenReason('');
-    setResolvingRow(null);
-    setResolutionNote('');
-    setRequireReconfirm(false);
-  }, [month, legalEntityId]);
 
   const periodQueryInput = {
     ...(legalEntityId ? { legalEntityId } : {}),
@@ -125,6 +133,67 @@ export function HrTimesheetFreezePanel({
     staleTime: 15_000,
   });
 
+  const data = periodQ.data;
+  const period = data?.period ?? null;
+  const counts = data?.counts ?? { total: 0, pending: 0, confirmed: 0, disputed: 0, resolved: 0 };
+  const rows = data?.rows ?? [];
+
+  const activeScopeKey = `${legalEntityId ?? ''}:${month}`;
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  activeScopeKeyRef.current = activeScopeKey;
+
+  const activePeriodIdRef = useRef<string | null>(period?.id ?? null);
+  activePeriodIdRef.current = period?.id ?? null;
+
+  const lockSeqRef = useRef(0);
+  const resolveSeqRef = useRef(0);
+
+  const [deadlineLocal, setDeadlineLocal] = useState(() =>
+    period ? isoToVnLocalDateTime(period.deadlineAt) : defaultDeadlineVnLocal(),
+  );
+  const [deadlineDirty, setDeadlineDirty] = useState(false);
+  const [notifyEmployees, setNotifyEmployees] = useState(true);
+  const [publishResult, setPublishResult] = useState<HrTimesheetPeriodPublishResult | null>(null);
+
+  const [forceLockPeriodId, setForceLockPeriodId] = useState<string | null>(null);
+  const [lockNote, setLockNote] = useState('');
+
+  const [reopenOpen, setReopenOpen] = useState(false);
+  const [reopenReason, setReopenReason] = useState('');
+
+  const [resolvingRow, setResolvingRow] = useState<HrTimesheetConfirmationView | null>(null);
+  const resolvingRowIdRef = useRef<string | null>(resolvingRow?.id ?? null);
+  resolvingRowIdRef.current = resolvingRow?.id ?? null;
+  const [resolutionNote, setResolutionNote] = useState('');
+  const [requireReconfirm, setRequireReconfirm] = useState(false);
+  const [notifyEmployee, setNotifyEmployee] = useState(true);
+
+  useEffect(() => {
+    lockSeqRef.current += 1;
+    resolveSeqRef.current += 1;
+    setPublishResult(null);
+    setDeadlineDirty(false);
+    setForceLockPeriodId(null);
+    setLockNote('');
+    setReopenOpen(false);
+    setReopenReason('');
+    setResolvingRow(null);
+    setResolutionNote('');
+    setRequireReconfirm(false);
+  }, [month, legalEntityId]);
+
+  useEffect(() => {
+    if (periodQ.isPending || deadlineDirty) return;
+    setDeadlineLocal(period ? isoToVnLocalDateTime(period.deadlineAt) : defaultDeadlineVnLocal());
+  }, [month, legalEntityId, period?.id, period?.updatedAt, period?.deadlineAt, periodQ.isPending, deadlineDirty]);
+
+  useEffect(() => {
+    if (forceLockPeriodId && forceLockPeriodId !== (period?.id ?? null)) {
+      setForceLockPeriodId(null);
+      setLockNote('');
+    }
+  }, [forceLockPeriodId, period?.id]);
+
   const invalidateTimesheet = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.hr.timesheetPeriod.key() }),
@@ -132,36 +201,52 @@ export function HrTimesheetFreezePanel({
     ]);
 
   const publishMut = useMutation({
-    mutationFn: () =>
+    mutationFn: (vars: {
+      legalEntityId?: string | undefined;
+      month: string;
+      deadlineAt?: string | null;
+      notifyEmployees: boolean;
+    }) =>
       client.hr.timesheetPeriod.publish({
-        ...(legalEntityId ? { legalEntityId } : {}),
-        month,
-        deadlineAt: vnLocalDateTimeToIso(deadlineLocal),
-        notifyEmployees,
+        ...(vars.legalEntityId ? { legalEntityId: vars.legalEntityId } : {}),
+        month: vars.month,
+        ...('deadlineAt' in vars ? { deadlineAt: vars.deadlineAt } : {}),
+        notifyEmployees: vars.notifyEmployees,
       }),
-    onSuccess: async (res) => {
-      setPublishResult(res);
-      setForceLockOpen(false);
+    onSuccess: async (res, vars) => {
+      if (`${vars.legalEntityId ?? ''}:${vars.month}` === activeScopeKeyRef.current) {
+        setPublishResult(res);
+        setForceLockPeriodId(null);
+        setDeadlineDirty(false);
+        setDeadlineLocal(isoToVnLocalDateTime(res.period.deadlineAt));
+      }
       await invalidateTimesheet();
     },
   });
 
   const lockMut = useMutation({
-    mutationFn: (vars: { periodId: string; forceLock: boolean; lockNote?: string }) =>
+    mutationFn: (vars: { periodId: string; forceLock: boolean; lockNote?: string; sequenceId: number }) =>
       client.hr.timesheetPeriod.lock({
         periodId: vars.periodId,
         forceLock: vars.forceLock,
         ...(vars.lockNote ? { lockNote: vars.lockNote } : {}),
       }),
-    onSuccess: async () => {
-      setForceLockOpen(false);
-      setLockNote('');
+    onSuccess: async (_data, vars) => {
+      if (vars.sequenceId === lockSeqRef.current && vars.periodId === activePeriodIdRef.current) {
+        setForceLockPeriodId(null);
+        setLockNote('');
+      }
       await invalidateTimesheet();
     },
-    onError: (err) => {
-      const code = (err as { code?: string } | null)?.code;
-      if (code === 'HR_TIMESHEET_LOCK_BLOCKED') {
-        setForceLockOpen(true);
+    onError: (err, vars) => {
+      if (vars.sequenceId !== lockSeqRef.current) return;
+      const nextPeriodId = resolveForceLockPromptPeriodId({
+        error: err,
+        requestedPeriodId: vars.periodId,
+        activePeriodId: activePeriodIdRef.current,
+      });
+      if (nextPeriodId) {
+        setForceLockPeriodId(nextPeriodId);
       }
     },
   });
@@ -169,9 +254,11 @@ export function HrTimesheetFreezePanel({
   const reopenMut = useMutation({
     mutationFn: (vars: { periodId: string; reopenReason: string }) =>
       client.hr.timesheetPeriod.reopen(vars),
-    onSuccess: async () => {
-      setReopenOpen(false);
-      setReopenReason('');
+    onSuccess: async (_data, vars) => {
+      if (vars.periodId === activePeriodIdRef.current) {
+        setReopenOpen(false);
+        setReopenReason('');
+      }
       await invalidateTimesheet();
     },
   });
@@ -179,37 +266,40 @@ export function HrTimesheetFreezePanel({
   const resolveMut = useMutation({
     mutationFn: (vars: {
       confirmationId: string;
+      expectedDisputedAt?: string | undefined;
       resolutionNote: string;
       requireReconfirm: boolean;
       notifyEmployee: boolean;
+      sequenceId: number;
     }) =>
       client.hr.timesheetPeriod.resolveDispute({
         confirmationId: vars.confirmationId,
+        ...(vars.expectedDisputedAt ? { expectedDisputedAt: vars.expectedDisputedAt } : {}),
         resolutionNote: vars.resolutionNote,
         requireReconfirm: vars.requireReconfirm,
         notifyEmployee: isAdmin ? vars.notifyEmployee : false,
       }),
-    onSuccess: async () => {
-      setResolvingRow(null);
-      setResolutionNote('');
-      setRequireReconfirm(false);
+    onSuccess: async (_data, vars) => {
+      if (vars.sequenceId === resolveSeqRef.current && vars.confirmationId === resolvingRowIdRef.current) {
+        setResolvingRow(null);
+        setResolutionNote('');
+        setRequireReconfirm(false);
+      }
       await invalidateTimesheet();
     },
   });
 
-  const data = periodQ.data;
-  const period = data?.period ?? null;
-  const counts = data?.counts ?? { total: 0, pending: 0, confirmed: 0, disputed: 0, resolved: 0 };
-  const rows = data?.rows ?? [];
-
   const handleResolveSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!resolvingRow || !resolutionNote.trim() || resolveMut.isPending) return;
+    resolveSeqRef.current += 1;
     resolveMut.mutate({
       confirmationId: resolvingRow.id,
+      ...(resolvingRow.disputedAt ? { expectedDisputedAt: resolvingRow.disputedAt } : {}),
       resolutionNote: resolutionNote.trim(),
       requireReconfirm,
       notifyEmployee,
+      sequenceId: resolveSeqRef.current,
     });
   };
 
@@ -258,11 +348,18 @@ export function HrTimesheetFreezePanel({
                 type="month"
                 value={month}
                 onChange={(e) => {
+                  lockSeqRef.current += 1;
+                  resolveSeqRef.current += 1;
                   setMonth(e.target.value);
                   setPublishResult(null);
-                  setForceLockOpen(false);
+                  setDeadlineDirty(false);
+                  setForceLockPeriodId(null);
                   setReopenOpen(false);
                   setResolvingRow(null);
+                  publishMut.reset();
+                  lockMut.reset();
+                  reopenMut.reset();
+                  resolveMut.reset();
                 }}
                 className={`w-40 ${PHONE_INPUT_TARGET}`}
                 data-testid="hr-timesheet-month"
@@ -311,7 +408,10 @@ export function HrTimesheetFreezePanel({
                     id="hr-timesheet-deadline"
                     type="datetime-local"
                     value={deadlineLocal}
-                    onChange={(e) => setDeadlineLocal(e.target.value)}
+                    onChange={(e) => {
+                      setDeadlineDirty(true);
+                      setDeadlineLocal(e.target.value);
+                    }}
                     className={`w-56 ${PHONE_INPUT_TARGET}`}
                     data-testid="hr-timesheet-deadline"
                   />
@@ -328,7 +428,18 @@ export function HrTimesheetFreezePanel({
                   type="button"
                   className={PHONE_TARGET}
                   loading={publishMut.isPending}
-                  onClick={() => publishMut.mutate()}
+                  onClick={() =>
+                    publishMut.mutate({
+                      ...(legalEntityId ? { legalEntityId } : {}),
+                      month,
+                      ...resolvePublishDeadlinePayload({
+                        isExistingPeriod: period !== null,
+                        deadlineDirty,
+                        deadlineLocal,
+                      }),
+                      notifyEmployees,
+                    })
+                  }
                   data-testid="hr-timesheet-publish-btn"
                 >
                   {period ? t('republishBtn') : t('publishBtn')}
@@ -339,7 +450,10 @@ export function HrTimesheetFreezePanel({
                     variant="outline"
                     className={PHONE_TARGET}
                     loading={lockMut.isPending}
-                    onClick={() => lockMut.mutate({ periodId: period.id, forceLock: false })}
+                    onClick={() => {
+                      lockSeqRef.current += 1;
+                      lockMut.mutate({ periodId: period.id, forceLock: false, sequenceId: lockSeqRef.current });
+                    }}
                     data-testid="hr-timesheet-lock-btn"
                   >
                     {t('lockBtn')}
@@ -377,8 +491,10 @@ export function HrTimesheetFreezePanel({
               </p>
             )}
 
-            {lockMut.error && <ErrorText>{errorMessage(lockMut.error)}</ErrorText>}
-            {forceLockOpen && period?.status === 'published' && (
+            {lockMut.error && period && lockMut.variables?.periodId === period.id && (
+              <ErrorText>{errorMessage(lockMut.error)}</ErrorText>
+            )}
+            {period?.status === 'published' && forceLockPeriodId === period.id && (
               <div
                 className="space-y-3 rounded-lg border border-warning/40 bg-warning/10 p-3"
                 data-testid="hr-timesheet-force-lock-panel"
@@ -406,9 +522,15 @@ export function HrTimesheetFreezePanel({
                     className={PHONE_TARGET}
                     loading={lockMut.isPending}
                     disabled={lockNote.trim().length < 3 || lockMut.isPending}
-                    onClick={() =>
-                      lockMut.mutate({ periodId: period.id, forceLock: true, lockNote: lockNote.trim() })
-                    }
+                    onClick={() => {
+                      lockSeqRef.current += 1;
+                      lockMut.mutate({
+                        periodId: period.id,
+                        forceLock: true,
+                        lockNote: lockNote.trim(),
+                        sequenceId: lockSeqRef.current,
+                      });
+                    }}
                     data-testid="hr-timesheet-force-lock-confirm"
                   >
                     {t('confirmForceLockBtn')}
@@ -418,8 +540,10 @@ export function HrTimesheetFreezePanel({
                     variant="ghost"
                     className={PHONE_TARGET}
                     onClick={() => {
-                      setForceLockOpen(false);
+                      lockSeqRef.current += 1;
+                      setForceLockPeriodId(null);
                       setLockNote('');
+                      lockMut.reset();
                     }}
                   >
                     {t('cancelForceLockBtn')}
@@ -549,8 +673,10 @@ export function HrTimesheetFreezePanel({
                 variant="ghost"
                 className={PHONE_TARGET}
                 onClick={() => {
+                  resolveSeqRef.current += 1;
                   setResolvingRow(null);
                   setResolutionNote('');
+                  resolveMut.reset();
                 }}
               >
                 {t('cancelResolveBtn')}
@@ -649,6 +775,8 @@ export function HrTimesheetFreezePanel({
                       variant="outline"
                       className={PHONE_TARGET}
                       onClick={() => {
+                        resolveSeqRef.current += 1;
+                        resolveMut.reset();
                         setResolvingRow(row);
                         setResolutionNote('');
                         setRequireReconfirm(false);

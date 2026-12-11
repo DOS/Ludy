@@ -25,9 +25,9 @@ export const esignVi = {
     title: 'Bốn bước đến hợp đồng niêm phong',
     lead: 'Chạy ngay với bộ mặc định cho SME, kể cả khi tắt AI.',
     steps: [
-      { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 9 mẫu SME, kho điều khoản dùng lại, nhân bản 1 chạm hoặc tải PDF/Word.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
+      { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, tự điền MST từ CRM hoặc tải PDF/Word.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
       { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, ký nháy mọi trang nhiều bên, bảng giá VAT, giấy tờ & ngưỡng duyệt VND.', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
-      { name: 'Gửi qua Zalo hoặc QR', body: 'Gửi Zalo PIN, QR quầy đổi mỗi 5 phút; theo tiến độ ký & tự dừng nhắc.', outcome: 'Đã gửi ký', tone: 'ok' as const },
+      { name: 'Gửi qua Zalo hoặc QR', body: 'Zalo PIN, hàng đợi ký quầy đổi QR 5 phút, báo ô thiếu & nhảy 1 chạm khi ký.', outcome: 'Đã gửi ký', tone: 'ok' as const },
       { name: 'Niêm phong & thu cọc', body: 'Biên nhận QR Zalo sau ký, gói bàn giao .zip, VietQR nhiều đợt & Projects.', outcome: 'Niêm phong xong', tone: 'ok' as const },
     ],
   },
@@ -37,10 +37,10 @@ export const esignVi = {
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
-        title: '9 mẫu SME, Word (.docx) & kho điều khoản',
-        lead: '9 mẫu SME, Word, biên bản nghiệm thu & thanh lý 1 chạm & ngưỡng duyệt VND.',
+        title: '9 mẫu SME, 5 bộ hồ sơ & kho điều khoản',
+        lead: '5 bộ hồ sơ SME nhiều tệp, tự điền MST từ CRM, biên bản nghiệm thu & thanh lý 1 chạm.',
         points: [
-          '9 mẫu SME Việt Nam, kho điều khoản dùng lại và nhân bản hợp đồng 1 chạm',
+          '9 mẫu SME, kho điều khoản dùng lại, tự điền MST từ CRM & nhân bản đổi đối tác',
           'Chuyển Word (.docx) sang PDF A4, gửi theo lô, danh bạ người ký & so sánh sửa',
         ],
       },
@@ -76,7 +76,7 @@ export const esignVi = {
         title: 'Nhịp chuyển đổi, Radar cọc & sổ tay SME',
         lead: 'Radar gia hạn, lọc kẹt >48h, tạo việc nhắc nghĩa vụ lên Công việc & tóm tắt 3 dòng.',
         points: [
-          'Nhịp chuyển đổi ký, lọc kẹt >48h, nhắc thu VietQR tự động & xuất CSV kế toán',
+          'Nhịp chuyển đổi ký, lọc tiến độ theo nhân viên & nhắc thu VietQR tự động',
           'Sổ tay 6 quy tắc (kiểm giá trị/VAT, phạt 8%), phụ lục gia hạn 1 chạm & đối tác',
         ],
       },
@@ -126,7 +126,7 @@ export const esignVi = {
     title: 'Ludy eSign dành cho ai',
     lead: 'Gọn nhẹ cho chủ doanh nghiệp nhỏ, nối liền phòng ban hoặc tự host.',
     items: [
-      { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: 'Dùng 9 mẫu SME, gửi Zalo hoặc QR 5 phút, đóng dấu đỏ, ngưỡng duyệt VND & thu VietQR không AI.' },
+      { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, hàng đợi ký quầy, ngưỡng duyệt VND & thu VietQR không AI.' },
       { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Mốc cọc từ báo giá, gộp nhiều đợt thành 1 hoá đơn, xuất .xlsx/PDF quý, bàn giao .zip & khoá HR.' },
       { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 chạy bằng Docker Compose, sẵn Webhook, MCP và REST API.' },
     ],
@@ -140,11 +140,11 @@ export const esignVi = {
       },
       {
         q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?',
-        a: 'Không. Khách mở link Zalo (kèm PIN), QR 5 phút hoặc cổng tra cứu khách để xem tiến độ, trả VietQR và tải PDF niêm phong không cần tài khoản hay CAPTCHA.',
+        a: 'Không. Khách mở link Zalo (PIN), hàng đợi ký quầy hay cổng tra cứu khách; tải nhanh PDF nhiều trang, báo ô thiếu & nhảy 1 chạm, không tài khoản hay CAPTCHA.',
       },
       {
         q: 'Tắt AI thì các tính năng ký có chạy bình thường không?',
-        a: `Có. Word, 9 mẫu SME, QR 5 phút, Zalo OA, VietQR 36 NH, cổng tra cứu khách, ngưỡng duyệt VND & gói bàn giao khách .zip chạy 100% không AI.`,
+        a: `Có. 9 mẫu SME, 5 bộ hồ sơ, tải nhanh PDF nhiều trang, QR 5 phút, Zalo OA, VietQR 36 NH, ngưỡng duyệt VND & gói bàn giao khách .zip chạy 100% không AI.`,
       },
       {
         q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?',
@@ -277,8 +277,8 @@ export const esignVi = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Tự cài đặt & thương hiệu riêng', values: ['AGPL-3.0, 0 phí ghế, logo riêng', 'Bản CE tự cài; logo trả phí', 'Chỉ SaaS đóng, phí theo năm', 'SaaS năm + gói lượt ký & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo PIN, QR 5p, tiến độ ký, tự dừng nhắc & 2 bước', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
-      { id: 'docx-multi-doc', label: 'Word (.docx), kho điều khoản & bảng giá', values: ['9 mẫu SME, Word, kho điều khoản, ngưỡng duyệt VND', 'LibreOffice; chưa gửi lô/VAT', 'Đủ tính năng ở gói Pro/IAM', 'Word & ký lô; chưa có VAT'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo PIN, hàng đợi ký quầy, tải nhanh PDF & 2 bước', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
+      { id: 'docx-multi-doc', label: 'Word (.docx), kho điều khoản & bảng giá', values: ['9 mẫu SME, 5 bộ hồ sơ, tự điền MST & duyệt VND', 'LibreOffice; chưa gửi lô/VAT', 'Đủ tính năng ở gói Pro/IAM', 'Word & ký lô; chưa có VAT'] },
       { id: 'post-sign-vietqr', label: 'Đặt cọc VietQR động & kế toán', values: ['VietQR nhiều đợt, gộp đợt hoá đơn, .xlsx/PDF & CSV', 'Không hỗ trợ thu tiền/VietQR', 'Thẻ/ACH gói cao, không VietQR', 'Tách riêng sang AMIS Kế toán'] },
       { id: 'vn-signatures-kyc', label: 'Ký nháy, con dấu đỏ & CCCD', values: ['Ký nháy nhiều bên, dấu đỏ, đối ký 1 chạm & CCCD', 'Ký nháy tay, không kiểm KYC', 'Dấu gói cao, không kiểm CCCD', 'Ký nháy, dấu đỏ & eKYC CCCD'] },
       { id: 'public-ca-decree-337', label: 'Chữ ký số công cộng VN (CA)', values: ['Sandbox PAdES; CA sắp mở', 'X.509 chung, không CA VN', 'CA quốc tế, không Bộ Nội vụ', 'Tích hợp sẵn MISA eSign CA'] },

@@ -724,6 +724,9 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
       expect(withOffer(on, 'owner', accounts, { meta: true, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
       expect(withOffer(on, 'owner', accounts, { meta: false, sandbox: true }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
       expect(withOffer(on, 'owner', accounts, { meta: false, sandbox: false })).not.toContain(`>${en.ads.write.accountConnect}<`);
+      const googleAcc = account({ id: 'a4', name: 'Google cửa hàng', provider: 'google_ads' });
+      expect(withOffer(on, 'owner', [googleAcc], { meta: false, google: true, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', [googleAcc], { meta: true, google: false, sandbox: true })).not.toContain(`>${en.ads.write.accountConnect}<`);
       // The card as the Ads screen drew it before the server could offer anything: no offer, no button.
       client.current.setQueryData(['ads', 'writeState'], on);
       expect(render(<AdsWriteCard role="owner" accounts={accounts} slug="shop" />)).not.toContain(`>${en.ads.write.accountConnect}<`);

@@ -446,6 +446,24 @@
       "outputSchemaSha256": "ac2d27d6248c18b4642b1ce7933ad3c3f65cc05e883ad9efff98af9368afd7b6"
     },
     {
+      "name": "ludy_marketing_month_summary",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "reportMonth",
+        "scheduleDate"
+      ],
+      "required": [],
+      "inputSchemaSha256": "6cdb7362166e6891d64dde0b579417fb787b9cff787c617bb1aee9ce1aba80dd",
+      "outputSchemaSha256": "af71618062fcdbf9c3c94dcf2066002752efb8a84aeab3fb703057d5bd038e9e"
+    },
+    {
       "name": "ludy_meeting_minutes",
       "module": "meetings",
       "writeScope": null,
@@ -2024,6 +2042,24 @@
       "outputSchemaSha256": "ac2d27d6248c18b4642b1ce7933ad3c3f65cc05e883ad9efff98af9368afd7b6"
     },
     {
+      "name": "ludy_marketing_month_summary",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "reportMonth",
+        "scheduleDate"
+      ],
+      "required": [],
+      "inputSchemaSha256": "6cdb7362166e6891d64dde0b579417fb787b9cff787c617bb1aee9ce1aba80dd",
+      "outputSchemaSha256": "af71618062fcdbf9c3c94dcf2066002752efb8a84aeab3fb703057d5bd038e9e"
+    },
+    {
       "name": "ludy_meeting_minutes",
       "module": "meetings",
       "writeScope": null,
@@ -2194,6 +2230,31 @@
       ],
       "inputSchemaSha256": "4b8398a59484d5ebc298672e3f8ad37735d2fc94c977abe1db0a0774407e864f",
       "outputSchemaSha256": "8fd8fad6c0b24b048a2c46934c26b73ba3287a3c1e86011d1c151d1485c65387"
+    },
+    {
+      "name": "ludy_notes_draft_create",
+      "module": "notes",
+      "writeScope": "ludy.notes.draft_write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "body",
+        "coworker",
+        "reportMonth",
+        "tags",
+        "title"
+      ],
+      "required": [
+        "body",
+        "reportMonth",
+        "title"
+      ],
+      "inputSchemaSha256": "dbcac15404840eb54ed9859345ad1817cd8191ef193189512c2f54ae98bae991",
+      "outputSchemaSha256": "05545a5a0d3bdb048b864926ff85fcef31a60ef96d8c136cc28711ea321e3f4b"
     },
     {
       "name": "ludy_order_shipment_create",
