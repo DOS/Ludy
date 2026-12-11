@@ -155,7 +155,7 @@ suite('finance.workbench.summary (#8102)', () => {
     legalEntityId: string;
     approverId: string;
     direction: 'purchase' | 'sale';
-    status?: 'pending' | 'approved';
+    status?: 'pending' | 'executed' | 'rejected' | 'failed';
   }) {
     await admin(async (c) => {
       await c.query(
@@ -294,6 +294,18 @@ suite('finance.workbench.summary (#8102)', () => {
     const orgBId = String(createdB.body.orgId);
 
     const entityInfo = await admin(async (c) => {
+      const userA = (
+        await c.query<{ user_id: string }>(
+          'SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 LIMIT 1',
+          [orgAId],
+        )
+      ).rows[0]!.user_id;
+      const userB = (
+        await c.query<{ user_id: string }>(
+          'SELECT user_id FROM ludy_kernel.tenant_member WHERE org_id = $1 LIMIT 1',
+          [orgBId],
+        )
+      ).rows[0]!.user_id;
       const leA = (
         await c.query<{ id: string }>(
           'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
@@ -304,7 +316,7 @@ suite('finance.workbench.summary (#8102)', () => {
       await c.query(
         `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by)
          VALUES ($1, $2, 'Chi nhanh 2', 'branch', false, $3)`,
-        [orgAId, leA2, ownerA.subject],
+        [orgAId, leA2, userA],
       );
       const leB = (
         await c.query<{ id: string }>(
@@ -319,9 +331,9 @@ suite('finance.workbench.summary (#8102)', () => {
       await c.query(
         `INSERT INTO ludy_finance.intake_batch (org_id, id, legal_entity_id, status, created_by)
          VALUES ($1, $2, $3, 'open', $4), ($1, $5, $6, 'open', $4), ($7, $8, $9, 'open', $10)`,
-        [orgAId, batchA1, leA, ownerA.subject, batchA2, leA2, orgBId, batchB, leB, ownerB.subject],
+        [orgAId, batchA1, leA, userA, batchA2, leA2, orgBId, batchB, leB, userB],
       );
-      return { leA, leA2, leB, batchA1, batchA2, batchB };
+      return { userA, userB, leA, leA2, leB, batchA1, batchA2, batchB };
     });
 
     orgA = {
@@ -346,27 +358,27 @@ suite('finance.workbench.summary (#8102)', () => {
     // - 1 active prepaid cost = 1 activePrepaidCount
     // - 2 active recurring rules + 1 inactive rule (ignored) = 2 dueRecurringRulesCount
     // => periodicReadyCount = 2 + 1 + 2 = 5
-    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: ownerA.subject, direction: 'purchase', status: 'pending' });
-    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: ownerA.subject, direction: 'purchase', status: 'classified' });
-    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: ownerA.subject, direction: 'purchase', status: 'approved' });
-    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: ownerA.subject, direction: 'sale', status: 'pending' });
-    await seedProposal({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, approverId: ownerA.subject, direction: 'purchase', status: 'pending' });
-    await seedProposal({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, approverId: ownerA.subject, direction: 'sale', status: 'pending' });
+    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: entityInfo.userA, direction: 'purchase', status: 'pending' });
+    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: entityInfo.userA, direction: 'purchase', status: 'classified' });
+    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: entityInfo.userA, direction: 'purchase', status: 'approved' });
+    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, batchId: orgA.batchA1, createdBy: entityInfo.userA, direction: 'sale', status: 'pending' });
+    await seedProposal({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, approverId: entityInfo.userA, direction: 'purchase', status: 'pending' });
+    await seedProposal({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, approverId: entityInfo.userA, direction: 'sale', status: 'pending' });
     await seedFixedAsset({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, kind: 'fixed_asset' });
     await seedFixedAsset({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, kind: 'fixed_asset' });
-    await seedFixedAsset({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, kind: 'fixed_asset', endedMonth: '2026-06-01', endedBy: ownerA.subject });
+    await seedFixedAsset({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, kind: 'fixed_asset', endedMonth: '2026-06-01', endedBy: entityInfo.userA });
     await seedFixedAsset({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, kind: 'prepaid_cost' });
-    await seedRecurringRule({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, active: true, createdBy: ownerA.subject });
-    await seedRecurringRule({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, active: true, createdBy: ownerA.subject });
-    await seedRecurringRule({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, active: false, createdBy: ownerA.subject });
+    await seedRecurringRule({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, active: true, createdBy: entityInfo.userA });
+    await seedRecurringRule({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, active: true, createdBy: entityInfo.userA });
+    await seedRecurringRule({ orgId: orgA.orgId, legalEntityId: orgA.defaultEntityId, active: false, createdBy: entityInfo.userA });
 
     // Seed Org A second entity (must stay isolated from default entity):
-    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.secondEntityId, batchId: orgA.batchA2, createdBy: ownerA.subject, direction: 'purchase', status: 'pending' });
+    await seedIntakeItem({ orgId: orgA.orgId, legalEntityId: orgA.secondEntityId, batchId: orgA.batchA2, createdBy: entityInfo.userA, direction: 'purchase', status: 'pending' });
     await seedFixedAsset({ orgId: orgA.orgId, legalEntityId: orgA.secondEntityId, kind: 'prepaid_cost' });
 
     // Seed Org B (must stay isolated from Org A):
-    await seedIntakeItem({ orgId: orgB.orgId, legalEntityId: orgB.defaultEntityId, batchId: orgB.batchB, createdBy: ownerB.subject, direction: 'sale', status: 'classified' });
-    await seedRecurringRule({ orgId: orgB.orgId, legalEntityId: orgB.defaultEntityId, active: true, createdBy: ownerB.subject });
+    await seedIntakeItem({ orgId: orgB.orgId, legalEntityId: orgB.defaultEntityId, batchId: orgB.batchB, createdBy: entityInfo.userB, direction: 'sale', status: 'classified' });
+    await seedRecurringRule({ orgId: orgB.orgId, legalEntityId: orgB.defaultEntityId, active: true, createdBy: entityInfo.userB });
   });
 
   afterAll(async () => {
@@ -434,6 +446,6 @@ suite('finance.workbench.summary (#8102)', () => {
       { legalEntityId: orgA.defaultEntityId },
       orgB.slug,
     );
-    expect(crossEntity.status).toBe(404);
+    expect(crossEntity.status).toBe(403);
   });
 });
