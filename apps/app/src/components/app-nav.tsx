@@ -589,6 +589,7 @@ export function ShellNav({
           | '/o/$slug/journal'
           | '/o/$slug/ledger'
           | '/o/$slug/fixed-assets'
+          | '/o/$slug/budgets'
           | '/o/$slug/accounting/month-end';
         label: string;
         icon: NavIconName;
@@ -721,6 +722,7 @@ export function ShellNav({
             { key: 'journal', to: '/o/$slug/journal', label: t('financeSidebar.booksJournal'), icon: 'journal', testId: 'sidebar-finance-books-journal', active: activeFinanceBooks === 'journal' },
             { key: 'ledger', to: '/o/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
             { key: 'fixedAssets', to: '/o/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
+            { key: 'budgets', to: '/o/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
             { key: 'monthEnd', to: '/o/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
           ],
         });
