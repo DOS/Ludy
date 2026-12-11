@@ -152,53 +152,69 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
       cogsTotal: string;
     },
   ): Promise<{ docId: string; entryId: string }> {
+    if (!adminPool) throw new Error('adminPool not initialized');
     const docId = randomUUID();
+    const entryId = randomUUID();
     const totalRev = opts.items.reduce((acc, i) => acc + Number(i.amount), 0);
     const totalRevStr = String(totalRev);
 
-    await adminQuery(
-      `INSERT INTO ludy_finance.purchase_document
-         (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'C26TAA', $4, $5::date, 'VND', $6, 0, $6, 'sale', $7::uuid)`,
-      [org.orgId, docId, opts.customerId, opts.invoiceNo, opts.date, totalRevStr, org.entity],
-    );
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'C26TAA', $4, $5::date, 'VND', $6, 0, $6, 'sale', $7::uuid)`,
+        [org.orgId, docId, opts.customerId, opts.invoiceNo, opts.date, totalRevStr, org.entity],
+      );
 
-    let lineNo = 1;
-    for (const item of opts.items) {
-      await adminQuery(
-        `INSERT INTO ludy_finance.purchase_line
-           (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, legal_entity_id)
-         VALUES ($1::uuid, $2::uuid, $3, $4, 'cai', $5, $6, $7, 0, $8::uuid)`,
-        [
-          org.orgId,
-          docId,
-          lineNo,
-          item.desc,
-          String(item.qty),
-          String(Number(item.amount) / item.qty),
-          item.amount,
-          org.entity,
-        ],
+      let lineNo = 1;
+      for (const item of opts.items) {
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_line
+             (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, $3, $4, 'cai', $5, $6, $7, 0, $8::uuid)`,
+          [
+            org.orgId,
+            docId,
+            lineNo,
+            item.desc,
+            String(item.qty),
+            String(Number(item.amount) / item.qty),
+            item.amount,
+            org.entity,
+          ],
+        );
+        await client.query(
+          `INSERT INTO ludy_finance.stock_move
+             (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, 'document_line', $6::uuid, $7, 1)`,
+          [org.orgId, org.entity, item.itemId, opts.date, String(-item.qty), docId, lineNo],
+        );
+        lineNo += 1;
+      }
+
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, 'Sale invoice', 'finance.purchase_document', $4::uuid, $5::uuid)`,
+        [org.orgId, entryId, opts.date, docId, org.entity],
       );
-      await adminQuery(
-        `INSERT INTO ludy_finance.stock_move
-           (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, 'document_line', $6::uuid, $7, 1)`,
-        [org.orgId, org.entity, item.itemId, opts.date, String(-item.qty), docId, lineNo],
+      await client.query(
+        `INSERT INTO ludy_finance.journal_line
+           (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '131', $3, 0, $4::uuid, $5::uuid),
+           ($1::uuid, $2::uuid, 2, '5111', 0, $3, NULL, $5::uuid)`,
+        [org.orgId, entryId, totalRevStr, opts.customerId, org.entity],
       );
-      lineNo += 1;
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-
-    const entryId = await seedJournalEntry(org, {
-      date: opts.date,
-      description: 'Sale invoice',
-      sourceType: 'finance.purchase_document',
-      sourceId: docId,
-      lines: [
-        { account: '131', debit: totalRevStr, credit: '0', partyId: opts.customerId },
-        { account: '5111', debit: '0', credit: totalRevStr },
-      ],
-    });
 
     await seedJournalEntry(org, {
       date: opts.date,
