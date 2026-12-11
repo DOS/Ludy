@@ -98,7 +98,10 @@ function assertUser(ctx: QueryContext): void {
 
 function extractTemplateIdFromEventPayload(raw: unknown): string | null {
   const payload = parseEventPayload(raw);
-  const candidate = payload['templateId'];
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return null;
+  }
+  const candidate = (payload as Record<string, unknown>)['templateId'];
   if (typeof candidate !== 'string') return null;
   const trimmed = candidate.trim();
   return UUID_RE.test(trimmed) ? trimmed : null;

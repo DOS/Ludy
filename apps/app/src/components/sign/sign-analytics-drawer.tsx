@@ -325,13 +325,14 @@ export function SignAnalyticsDrawerView({
                 {activeTab === 'staff' ? (
                   summary.byStaff.length === 0 ? (
                     <div
+                      role="tabpanel"
                       className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground"
                       data-testid="sign-analytics-empty-staff"
                     >
                       {t('analytics.emptyState')}
                     </div>
                   ) : (
-                    <div className="overflow-x-auto rounded-md border border-border">
+                    <div role="tabpanel" className="overflow-x-auto rounded-md border border-border">
                       <table
                         className="w-full border-collapse text-left text-xs"
                         data-testid="sign-analytics-staff-table"
@@ -403,13 +404,14 @@ export function SignAnalyticsDrawerView({
                   )
                 ) : summary.byTemplate.length === 0 ? (
                   <div
+                    role="tabpanel"
                     className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground"
                     data-testid="sign-analytics-empty-template"
                   >
                     {t('analytics.emptyState')}
                   </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-md border border-border">
+                  <div role="tabpanel" className="overflow-x-auto rounded-md border border-border">
                     <table
                       className="w-full border-collapse text-left text-xs"
                       data-testid="sign-analytics-template-table"
