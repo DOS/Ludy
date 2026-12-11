@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import type { SignEnvelopeDetail, SignSignerRecord } from '../src/lib/sign-api.ts';
+import type { SignEnvelopeDetail } from '../src/lib/sign-api.ts';
 import {
   INITIAL_PAGE_SCOPES,
   clearPlacedInitials,
@@ -154,7 +154,9 @@ function renderLocale(locale: 'vi' | 'en', node: ReactNode, qc?: QueryClient): s
   );
 }
 
-function makeSigner(overrides: Partial<SignSignerRecord> & { id: string; name: string }): SignSignerRecord {
+type DetailSigner = SignEnvelopeDetail['signers'][number];
+
+function makeSigner(overrides: Partial<DetailSigner> & { id: string; name: string }): DetailSigner {
   return {
     routingOrder: 1,
     signerRole: 'signer',
@@ -178,7 +180,7 @@ function makeSigner(overrides: Partial<SignSignerRecord> & { id: string; name: s
   };
 }
 
-function makeDraftDetail(signers: SignSignerRecord[], pageCount = 4): SignEnvelopeDetail {
+function makeDraftDetail(signers: DetailSigner[], pageCount = 4): SignEnvelopeDetail {
   const ownerId = '01900000-0000-7000-8000-000000000001';
   return {
     envelope: {
@@ -216,9 +218,6 @@ function makeDraftDetail(signers: SignSignerRecord[], pageCount = 4): SignEnvelo
       certificateCode: null,
       autoRemindBeforeExpiry: true,
       autoRemindCadenceEnabled: false,
-      reminderFirstDays: null,
-      reminderRepeatDays: null,
-      reminderMaxCount: null,
       reminderCustomNote: null,
       expiresAt: null,
       sentAt: null,
