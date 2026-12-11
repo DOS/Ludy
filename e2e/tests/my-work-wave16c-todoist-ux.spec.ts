@@ -153,10 +153,10 @@ test('Wave 16C full My Work UX: chrome, search, week strip, display popover, inl
     // Group by Priority, List, None.
     const groupSelect = page.getByTestId('my-work-display-group-by');
     await groupSelect.selectOption('priority');
-    await expect(page.getByTestId('todo-group-priority-p4')).toBeVisible();
+    await expect(page.getByTestId('todo-group-p4')).toBeVisible();
 
     await groupSelect.selectOption('list');
-    await expect(page.getByTestId('todo-group-list-inbox')).toBeVisible();
+    await expect(page.getByTestId('todo-group-inbox')).toBeVisible();
 
     await groupSelect.selectOption('none');
     await expect(page.getByTestId('todo-group-all')).toBeVisible();

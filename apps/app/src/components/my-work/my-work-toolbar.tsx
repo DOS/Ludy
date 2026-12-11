@@ -239,7 +239,7 @@ export function MyWorkToolbar({
               onClick={onOpenShortcuts}
               className="font-mono text-xs text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
             >
-              ?
+              <span aria-hidden="true">?</span>
             </Button>
           )}
           <MyWorkVyPlannerTrigger

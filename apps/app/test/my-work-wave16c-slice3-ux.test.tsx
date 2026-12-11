@@ -32,18 +32,18 @@ function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
 
 interface MockTarget {
   tagName: string;
-  isContentEditable?: boolean;
-  closest?: (selector: string) => object | null;
+  isContentEditable?: boolean | undefined;
+  closest?: ((selector: string) => object | null) | undefined;
 }
 
 function makeKeyEvent(
   key: string,
-  overrides: Partial<MyWorkKeyboardEventLike> & { target?: MockTarget | null } = {},
+  overrides: Omit<Partial<MyWorkKeyboardEventLike>, 'target'> & { target?: MockTarget | null | undefined } = {},
 ): MyWorkKeyboardEventLike {
   const target: EventTarget | null =
     overrides.target === undefined
       ? ({ tagName: 'DIV', closest: () => null } as unknown as EventTarget)
-      : (overrides.target as unknown as EventTarget | null);
+      : ((overrides.target ?? null) as unknown as EventTarget | null);
   return {
     key,
     altKey: overrides.altKey ?? false,

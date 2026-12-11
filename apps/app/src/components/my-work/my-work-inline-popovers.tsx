@@ -127,7 +127,6 @@ export function MyWorkInlinePriorityPopover({
             type="button"
             disabled={pending}
             data-testid={`todo-inline-priority-trigger-${todoId}`}
-            aria-label={t('inlinePriority.changeAria', { title: todoTitle, priority: priorityLabel })}
             className="inline-flex shrink-0 items-center rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:px-1"
           />
         }
@@ -143,6 +142,10 @@ export function MyWorkInlinePriorityPopover({
             <span>{t('priorityShort', { level: String(priority) })}</span>
           </span>
         )}
+        <span className="sr-only">
+          {' '}
+          {t('inlinePriority.changeAria', { title: todoTitle, priority: priorityLabel })}
+        </span>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-48 p-2">
         <MyWorkInlinePriorityMenu
