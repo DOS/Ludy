@@ -1215,16 +1215,11 @@ export function SignCeremonyPage() {
 
   const handleRestoreDraft = useCallback(() => {
     if (!pendingDraft || viewState?.state !== 'ready') return;
-    let restoredCount = pendingDraft.restorableCount;
-    setAnswers((prev) => {
-      const result = filterRestorableDraftAnswers(pendingDraft.record, viewState.fields, prev);
-      restoredCount = result.restoredFieldCount;
-      return result.answers;
-    });
+    setAnswers((prev) => filterRestorableDraftAnswers(pendingDraft.record, viewState.fields, prev).answers);
     setPendingDraft(null);
     setDraftAutosaveArmed(true);
     setSubmitError(null);
-    toast(tDraft('restoredToast', { count: String(restoredCount) }));
+    toast(tDraft('restoredToast', { count: String(pendingDraft.restorableCount) }));
   }, [pendingDraft, viewState, tDraft]);
 
   const handleDiscardDraft = useCallback(() => {
@@ -1232,7 +1227,7 @@ export function SignCeremonyPage() {
       void clearCeremonyDraft(token);
     }
     setPendingDraft(null);
-    setDraftAutosaveArmed(true);
+    setDraftAutosaveArmed(false);
     toast(tDraft('discardedToast'));
   }, [token, tDraft]);
   const incompleteRequired = useMemo(
@@ -1795,6 +1790,9 @@ export function SignCeremonyPage() {
         setQrOpen(false);
         setQrPollTimedOut(false);
         forgetSignToken();
+        void clearCeremonyDraft(token);
+        setPendingDraft(null);
+        setDraftAutosaveArmed(false);
         setPdfBytes(null);
         setQrHandoffEndedTitle(readyTitle ?? tQr('qrEndedTitle'));
         setViewState(null);
