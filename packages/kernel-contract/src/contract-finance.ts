@@ -329,6 +329,16 @@ import {
   zMonthCloseNote,
 } from './finance-month-close.ts';
 import {
+  zFinanceMonthEndSummaryAsk,
+  zFinanceMonthEndSummaryOut,
+  zTaxFilingReceiptDownloadAsk,
+  zTaxFilingReceiptDownloadOut,
+  zTaxFilingReceiptListAsk,
+  zTaxFilingReceiptListOut,
+  zTaxFilingReceiptRecordAsk,
+  zTaxFilingReceiptRecordOut,
+} from './finance-month-end.ts';
+import {
   zFinanceYearEndExplainAsk,
   zFinanceYearEndInput,
   zYearEnd,
@@ -342,6 +352,14 @@ import {
   zFinanceExpenseVarianceExplainAsk,
   zFinanceExpenseVarianceInput,
 } from './finance-expense-variance.ts';
+import {
+  zFinanceExpenseBudgetResetDefaultsInput,
+  zFinanceExpenseBudgetResetDefaultsResult,
+  zFinanceExpenseBudgetSaved,
+  zFinanceExpenseBudgetSetInput,
+  zFinanceExpenseBudgets,
+  zFinanceExpenseBudgetsGetInput,
+} from './finance-expense-budgets.ts';
 import {
   zFinanceUnusualEntries,
   zFinanceUnusualEntriesExplainAsk,
@@ -1126,6 +1144,16 @@ export const financeContractParts = {
     get: oc.input(zFinanceMonthCloseInput).output(zMonthClose),
     explain: oc.input(zFinanceMonthCloseExplainAsk).output(zMonthCloseNote),
   },
+  // Wave 64b (#7930; Refs #7891): Ly's 1-page month-end executive summary (aggregate PII-free facts + deterministic fallback)
+  // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
+  financeMonthEnd: {
+    summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
+    taxFilingReceipts: {
+      record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),
+      list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),
+      download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
+    },
+  },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
   // each return from the tax calendar; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count,
@@ -1149,6 +1177,13 @@ export const financeContractParts = {
   financeExpenseVariance: {
     get: oc.input(zFinanceExpenseVarianceInput).output(zFinanceExpenseVariance),
     explain: oc.input(zFinanceExpenseVarianceExplainAsk).output(zExpenseVarianceExplanation),
+  },
+  // Monthly operating expense budgets (Budget vs Actual, #7929, Wave 65a; Refs #7892): get returns live posted 641/642/154
+  // actuals vs manual caps or trailing 3-month defaults for one entity and month; set and resetDefaults are R1 user-only writes for owners and admins.
+  financeExpenseBudgets: {
+    get: oc.input(zFinanceExpenseBudgetsGetInput).output(zFinanceExpenseBudgets),
+    set: oc.input(zFinanceExpenseBudgetSetInput).output(zFinanceExpenseBudgetSaved),
+    resetDefaults: oc.input(zFinanceExpenseBudgetResetDefaultsInput).output(zFinanceExpenseBudgetResetDefaultsResult),
   },
   // The monthly review of posted entries that look unusual (#5182) on the Tổng quan: get answers the entries of one ended month that five rules flag (a second copy of an invoice, a manual voucher on a control
   // account, an amount far outside the usual range, an account never used with this party or kind of voucher, an entry typed on a day off), ranked and capped in SQL, every role, read only; explain is the finance

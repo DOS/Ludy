@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 66a (#7989, Refs #7895, shared-core):
--- Restate ludy_kernel.org_purge verbatim from 20270514180000_ludy_hr_stage18_smart_shifts.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270515090000_ludy_kernel_org_purge_tax_filing_receipt.sql
 -- adding ludy_finance.intake_item, ludy_finance.intake_classification_rule, and ludy_finance.intake_batch in FK order in v_kernel_first.
 SET LOCAL lock_timeout = '2s';
 
@@ -334,8 +334,20 @@ BEGIN
     JOIN ludy_kernel.extraction x ON x.org_id = d.org_id AND x.original_of_proposal_id = d.proposal_id
     WHERE d.org_id = v_org AND d.proposal_id IS NOT NULL
     UNION
-    SELECT l.file_id FROM ludy_finance.portal_invoice_list l WHERE l.org_id = v_org AND l.file_id IS NOT NULL);
+    SELECT l.file_id FROM ludy_finance.portal_invoice_list l WHERE l.org_id = v_org AND l.file_id IS NOT NULL
+    UNION
+    SELECT r.file_id FROM ludy_finance.tax_filing_receipt r WHERE r.org_id = v_org AND r.file_id IS NOT NULL);
   v_keep_file := v_keep_file || v_keep_signed_file;
+
+  DELETE FROM ludy_finance.recurring_expense_generation WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_expense_generation', v_n);
+  DELETE FROM ludy_finance.recurring_expense_template WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_expense_template', v_n);
+  DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
 
   DELETE FROM ludy_kernel.proposal r WHERE r.org_id = v_org AND r.id <> ALL (v_keep_proposal);
   GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -471,7 +483,6 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module restated org_purge EXECUTE matrix: revoke from PUBLIC (#7864).
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 DO $$
 DECLARE
@@ -485,5 +496,4 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module restated org_purge EXECUTE matrix: grant to ludy_worker only (#7864).
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

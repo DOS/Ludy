@@ -282,6 +282,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.party_attention_seen.party_id',
       // Email contact points (#542, Email E5) attach email/phone contact points to a party without reading party.kind.
       'ludy_kernel.contact_point.party_id',
+      // Recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892) store an optional counterparty reference for draft vouchers without reading party.kind.
+      'ludy_finance.recurring_expense_template.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

@@ -98,6 +98,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.einvoice_notice': FinanceEinvoiceNoticeTable;
   'ludy_finance.einvoice_series': FinanceEinvoiceSeriesTable;
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
+  'ludy_finance.expense_budget': FinanceExpenseBudgetTable;
   'ludy_finance.fixed_asset': FinanceFixedAssetTable;
   'ludy_finance.fixed_asset_end_proposal': FinanceFixedAssetEndProposalTable;
   'ludy_finance.household_expense_group_map': FinanceHouseholdExpenseGroupMapTable;
@@ -141,6 +142,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.purchase_document_void': FinancePurchaseDocumentVoidTable;
   'ludy_finance.purchase_line': FinancePurchaseLineTable;
   'ludy_finance.purchase_tax_rate': FinancePurchaseTaxRateTable;
+  'ludy_finance.recurring_expense_generation': FinanceRecurringExpenseGenerationTable;
+  'ludy_finance.recurring_expense_template': FinanceRecurringExpenseTemplateTable;
   'ludy_finance.stock_alias': FinanceStockAliasTable;
   'ludy_finance.stock_costing_policy': FinanceStockCostingPolicyTable;
   'ludy_finance.stock_count': FinanceStockCountTable;
@@ -157,6 +160,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.supplier_bank_account': FinanceSupplierBankAccountTable;
   'ludy_finance.supplier_bank_account_change': FinanceSupplierBankAccountChangeTable;
   'ludy_finance.supplier_payment': FinanceSupplierPaymentTable;
+  'ludy_finance.tax_filing_receipt': FinanceTaxFilingReceiptTable;
   'ludy_finance.vat_return_filed': FinanceVatReturnFiledTable;
   'ludy_finance.vendor_account_rule': FinanceVendorAccountRuleTable;
 }
@@ -1912,6 +1916,19 @@ export interface FinanceEntryReviewMarkTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_finance.expense_budget */
+export interface FinanceExpenseBudgetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_ym: ColumnType<string, string, NotGranted>;
+  category: ColumnType<string, string, NotGranted>;
+  budget_amount: string;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.fixed_asset_end_proposal */
 export interface FinanceFixedAssetEndProposalTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2616,6 +2633,37 @@ export interface FinancePurchaseTaxRateTable {
   legal_entity_id: ColumnType<string, string, NotGranted>;
 }
 
+/** ludy_finance.recurring_expense_generation */
+export interface FinanceRecurringExpenseGenerationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  template_id: ColumnType<string | null, string | null, NotGranted>;
+  period_ym: ColumnType<string, string, NotGranted>;
+  proposal_id: ColumnType<string, string, NotGranted>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_finance.recurring_expense_template */
+export interface FinanceRecurringExpenseTemplateTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  label: string;
+  category: string;
+  voucher_type: string;
+  amount: string;
+  party_id: string | null;
+  expense_account: string;
+  cash_account: string;
+  day_of_month: number;
+  active: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.stock_alias */
 export interface FinanceStockAliasTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2889,6 +2937,24 @@ export interface FinanceSupplierPaymentTable {
   exported_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   export_count: Generated<number>;
   first_exported_at: ColumnType<Date | null, Date | string | null, NotGranted>;
+}
+
+/** ludy_finance.tax_filing_receipt */
+export interface FinanceTaxFilingReceiptTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period: ColumnType<string, string, NotGranted>;
+  return_kind: ColumnType<string, string, NotGranted>;
+  file_id: ColumnType<string, string, NotGranted>;
+  file_sha256: ColumnType<string, string, NotGranted>;
+  file_name: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  receipt_number: ColumnType<string | null, string | null, NotGranted>;
+  submitted_on: ColumnType<string, string, NotGranted>;
+  supersedes_receipt_id: ColumnType<string | null, string | null, NotGranted>;
+  recorded_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.vat_return_filed */
