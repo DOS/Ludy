@@ -36,6 +36,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
   CardSkeleton,
@@ -1236,6 +1237,8 @@ export function MonthEndHubView({
   const checklistOpen = checklistTotal - checklistDone;
   const filingStatus = receipts?.filingStatus ?? null;
   const canFile = canMarkFiled(orgQuery.data?.role);
+  const canRunPeriodicBatch =
+    orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin' || orgQuery.data?.role === 'member';
 
   return (
     <PageCanvas>
@@ -1424,7 +1427,14 @@ export function MonthEndHubView({
 
       <div role="tabpanel" data-testid={`month-end-tabpanel-${activeTab}`}>
         {activeTab === 'checklist' && (
-          <Card className="p-4" data-testid="month-end-checklist-panel">
+          <div className="space-y-4">
+            <PeriodicOpsPanel
+              month={month}
+              legalEntityId={entity.legalEntityId}
+              slug={slug}
+              canRun={canRunPeriodicBatch}
+            />
+            <Card className="p-4" data-testid="month-end-checklist-panel">
             <div className="mb-3">
               <h2 className="text-sm font-semibold text-foreground">{t('checklist.title')}</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">{t('checklist.subtitle')}</p>
@@ -1483,7 +1493,8 @@ export function MonthEndHubView({
                 </ul>
               </>
             )}
-          </Card>
+            </Card>
+          </div>
         )}
 
         {activeTab === 'cross_audit' && (

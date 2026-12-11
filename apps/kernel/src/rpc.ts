@@ -41,7 +41,7 @@ import {
   type GithubLinkPrepareResult,
   type GithubTaskLinkView,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, sandbox, sandboxNoticeBody, type OAuthConnector } from '@ludy/channel';
@@ -208,6 +208,11 @@ import {
   type HrShiftScheduleAiPorts,
 } from './hr-shift-schedule-ai.ts';
 import {
+  checkHrTimesheetFreezeWithLy,
+  hrTimesheetFreezeAi,
+  type HrTimesheetFreezeAiPorts,
+} from './hr-timesheet-freeze-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -266,6 +271,7 @@ import type {
   HrPitFinalizationAiSource,
   HrPreboardingAiSource,
   HrShiftScheduleAiSource,
+  HrTimesheetFreezeAiSource,
   HrRecruitingBriefSnapshot,
   HrRecruitingScreenSnapshot,
   HrSalaryAdvanceAiSource,
@@ -670,9 +676,10 @@ export interface RpcChannels {
   // The provider ids of the write connections this deployment has a launch writer for (adWritersOf: the sandbox's with ADS_SANDBOX, Meta's only with ADS_LIVE_LAUNCH,
   // #3675): ids only. The approval card says when a plan cannot launch here. Left out, none.
   adsLaunchProviders?: readonly string[];
-  // The write Meta app is the read ads app or the Pages app (metaWriteAppShared of the config): switching running ads off then closes every
-  // Meta reading connection (ADR-0043 point 4). Left out, it is taken as shared, the safe side.
-  adsWriteAppShared?: boolean;
+  // Per-provider map (or legacy boolean for Meta) of write providers whose OAuth app is shared with a read/Pages app
+  // (adsWriteAppsShared of the config): switching running ads off then closes clean reading connections only for those providers
+  // (ADR-0043 point 4). Left out, Meta is taken as shared, the safe side.
+  adsWriteAppShared?: boolean | Readonly<Record<string, boolean>>;
   // Bluesky accounts may connect with an app password (CHANNEL_BLUESKY).
   bluesky?: boolean;
   // Telegram channels may connect with a bot token (CHANNEL_TELEGRAM).
@@ -1216,6 +1223,14 @@ export function createRpcHandler(
     conversationReader?.hrShiftScheduleCheck
       ? {
           hrShiftScheduleCheck: conversationReader.hrShiftScheduleCheck.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const timesheetFreezeAi = hrTimesheetFreezeAi(
+    conversationReader?.hrTimesheetFreezeCheck
+      ? {
+          hrTimesheetFreezeCheck: conversationReader.hrTimesheetFreezeCheck.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -1776,6 +1791,11 @@ export function createRpcHandler(
   const hrShiftScheduleAiPorts = (orgId: string, actor: UserActor): HrShiftScheduleAiPorts => ({
     readSource: (input) => runtime.query<HrShiftScheduleAiSource>('hr.shift.schedule_ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.shift.schedule_ai', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrTimesheetFreezeAiPorts = (orgId: string, actor: UserActor): HrTimesheetFreezeAiPorts => ({
+    readSource: (input) => runtime.query<HrTimesheetFreezeAiSource>('hr.timesheet_period.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.timesheet_period.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2498,6 +2518,18 @@ export function createRpcHandler(
         lock: os.hr.timesheetPeriod.lock.handler(hrCommand('hr.timesheet_period.lock')),
         reopen: os.hr.timesheetPeriod.reopen.handler(hrCommand('hr.timesheet_period.reopen')),
         resolveDispute: os.hr.timesheetPeriod.resolveDispute.handler(hrCommand('hr.timesheet_confirmation.resolve_dispute')),
+        aiFreezeCheck: os.hr.timesheetPeriod.aiFreezeCheck.handler(({ context, input }) =>
+          inHr(context, (orgId, actor) =>
+            checkHrTimesheetFreezeWithLy(
+              timesheetFreezeAi,
+              hrTimesheetFreezeAiPorts(orgId, actor),
+              runtime,
+              orgId,
+              actor,
+              input,
+            ),
+          ),
+        ),
       },
       shifts: {
         templates: {
@@ -6164,6 +6196,11 @@ export function createRpcHandler(
           const checklist = await runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId });
           return explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi');
         }),
+      ),
+    },
+    financePeriodic: {
+      checklist: os.financePeriodic.checklist.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query<FinancePeriodicChecklist>('finance.periodic.checklist', input, { actor, orgId })),
       ),
     },
     financeMonthEnd: {

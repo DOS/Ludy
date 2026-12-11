@@ -20,6 +20,7 @@
 #import <CoreAudio/CATapDescription.h>
 #import <Foundation/Foundation.h>
 
+#include <fcntl.h>
 #include <libproc.h>
 #include <poll.h>
 #include <signal.h>
@@ -105,6 +106,47 @@ std::string extractAppContentsPrefix(const std::string& execPath) {
   size_t pos = execPath.find(marker);
   if (pos == std::string::npos || pos == 0) return {};
   return execPath.substr(0, pos + marker.size());
+}
+
+struct ProcessIdentity {
+  pid_t pid = 0;
+  uint64_t startSec = 0;
+  uint64_t startUsec = 0;
+  bool hasStartTime = false;
+  std::string bundlePrefix;
+};
+
+void queryProcessIdentity(pid_t pid, ProcessIdentity& out) {
+  out = ProcessIdentity{};
+  out.pid = pid;
+  struct proc_bsdinfo info;
+  std::memset(&info, 0, sizeof(info));
+  int n = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info));
+  if (n == static_cast<int>(sizeof(info))) {
+    out.startSec = static_cast<uint64_t>(info.pbi_start_tvsec);
+    out.startUsec = static_cast<uint64_t>(info.pbi_start_tvusec);
+    out.hasStartTime = true;
+  }
+  out.bundlePrefix = extractAppContentsPrefix(queryProcPath(pid));
+}
+
+bool matchesTargetIdentity(const ProcessIdentity& expected) {
+  if (!processExists(expected.pid)) return false;
+  if (expected.hasStartTime) {
+    struct proc_bsdinfo info;
+    std::memset(&info, 0, sizeof(info));
+    int n = proc_pidinfo(expected.pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info));
+    if (n != static_cast<int>(sizeof(info))) return false;
+    if (static_cast<uint64_t>(info.pbi_start_tvsec) != expected.startSec ||
+        static_cast<uint64_t>(info.pbi_start_tvusec) != expected.startUsec) {
+      return false;
+    }
+  }
+  if (!expected.bundlePrefix.empty()) {
+    const std::string currentPrefix = extractAppContentsPrefix(queryProcPath(expected.pid));
+    if (currentPrefix != expected.bundlePrefix) return false;
+  }
+  return true;
 }
 
 std::vector<pid_t> collectTargetPids(pid_t rootPid) {
@@ -376,13 +418,28 @@ OSStatus converterInputProc(
 bool writeAllStdout(const uint8_t* data, size_t len) {
   size_t written = 0;
   while (written < len) {
+    if (gStopRequested.load(std::memory_order_acquire)) return false;
+    struct pollfd pfd;
+    pfd.fd = STDOUT_FILENO;
+    pfd.events = POLLOUT;
+    pfd.revents = 0;
+    int ready = poll(&pfd, 1, 100);
+    if (ready < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    if (ready == 0) {
+      continue;
+    }
+    if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+      return false;
+    }
     ssize_t n = write(STDOUT_FILENO, data + written, len - written);
     if (n > 0) {
       written += static_cast<size_t>(n);
       continue;
     }
-    if (n < 0 && errno == EINTR) {
-      if (gStopRequested.load(std::memory_order_acquire)) return false;
+    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
       continue;
     }
     return false;
@@ -433,6 +490,9 @@ int main(int argc, char* argv[]) {
       std::fflush(stderr);
       return kExitPidNotFound;
     }
+
+    auto targetIdentity = std::make_shared<ProcessIdentity>();
+    queryProcessIdentity(targetPid, *targetIdentity);
 
     if (@available(macOS 14.2, *)) {
       std::vector<AudioObjectID> initialObjects = collectTargetProcessObjectIds(targetPid);
@@ -544,10 +604,13 @@ int main(int argc, char* argv[]) {
       AudioObjectPropertyListenerBlock procListBlock = ^(UInt32 /*inNumberAddresses*/, const AudioObjectPropertyAddress* /*inAddresses*/) {
         @autoreleasepool {
           if (gStopRequested.load(std::memory_order_acquire)) return;
+          if (!matchesTargetIdentity(*targetIdentity)) {
+            gStopRequested.store(true, std::memory_order_release);
+            return;
+          }
           std::vector<AudioObjectID> currentObjects = collectTargetProcessObjectIds(targetPid);
           if (currentObjects == *lastObjects) return;
-          *lastObjects = std::move(currentObjects);
-          CATapDescription* updated = [[CATapDescription alloc] initStereoMixdownOfProcesses:toNSNumberArray(*lastObjects)];
+          CATapDescription* updated = [[CATapDescription alloc] initStereoMixdownOfProcesses:toNSNumberArray(currentObjects)];
           updated.UUID = tapUUID;
           updated.name = @"Ludy Desktop Meeting Tap";
           updated.muteBehavior = CATapUnmuted;
@@ -559,8 +622,15 @@ int main(int argc, char* argv[]) {
           };
           // Pin lifetime explicitly across the C HAL call so ARC -O2 cannot release updated early.
           CFTypeRef retainedDesc = CFBridgingRetain(updated);
-          AudioObjectSetPropertyData(tapID, &descAddr, 0, nullptr, sizeof(retainedDesc), &retainedDesc);
+          OSStatus setStatus =
+              AudioObjectSetPropertyData(tapID, &descAddr, 0, nullptr, sizeof(retainedDesc), &retainedDesc);
           CFRelease(retainedDesc);
+          if (setStatus == noErr) {
+            *lastObjects = std::move(currentObjects);
+          } else {
+            std::fprintf(stderr, "COREAUDIO_TAP_UPDATE_ERROR:%d\n", static_cast<int>(setStatus));
+            std::fflush(stderr);
+          }
         }
       };
       bool listenerInstalled =
@@ -632,6 +702,12 @@ int main(int argc, char* argv[]) {
         return (status == kAudioDevicePermissionsError || status == EPERM) ? kExitPermissionDenied : 1;
       }
 
+      // Set stdout non-blocking so writeAllStdout polls with bounded timeouts and never hangs on stop.
+      int stdoutFlags = fcntl(STDOUT_FILENO, F_GETFL, 0);
+      if (stdoutFlags >= 0) {
+        fcntl(STDOUT_FILENO, F_SETFL, stdoutFlags | O_NONBLOCK);
+      }
+
       // Watch stdin EOF with poll() so main() can always join stdinThread cleanly on shutdown.
       std::thread stdinThread([]() {
         uint8_t sink[64];
@@ -670,7 +746,16 @@ int main(int argc, char* argv[]) {
       // Dedicated writer loop drains lock-free ring slots, converts to 48 kHz Int16 stereo, writes to stdout.
       constexpr UInt32 kMaxOutFrames = 4096;
       std::vector<uint8_t> outPcm(static_cast<size_t>(kMaxOutFrames) * kTargetBytesPerFrame);
+      auto lastIdentityCheck = std::chrono::steady_clock::now();
       while (!gStopRequested.load(std::memory_order_acquire)) {
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastIdentityCheck >= std::chrono::milliseconds(500)) {
+          lastIdentityCheck = now;
+          if (!matchesTargetIdentity(*targetIdentity)) {
+            gStopRequested.store(true, std::memory_order_release);
+            break;
+          }
+        }
         const size_t r = ring->readIdx.load(std::memory_order_relaxed);
         const size_t w = ring->writeIdx.load(std::memory_order_acquire);
         if (r == w) {

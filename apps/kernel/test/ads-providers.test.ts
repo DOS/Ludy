@@ -4,7 +4,7 @@
 // and the adapters' own. This is the one place that depends on both, and keeps them equal (ADR-0043, #2294, W0b).
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
-import { adPlatformsOf, channelConnectors, channelRefreshers, metaWriteAppShared } from '../src/kernel.ts';
+import { adPlatformsOf, adsWriteAppsShared, channelConnectors, channelRefreshers, metaWriteAppShared } from '../src/kernel.ts';
 import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, TIKTOK_ADS_SCOPES, X_ADS_SCOPES } from '@ludy/ad-platform';
 import { ADS_SPEND_SCOPES, AD_PROVIDERS, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
 import { extraScopesForAdAccount } from '@ludy/mod-ads';
@@ -67,6 +67,8 @@ describe('whether the write Meta app is shared', () => {
     expect(metaWriteAppShared(config('1', '2', '3'))).toBe(false);
     expect(metaWriteAppShared(config('1', undefined, undefined))).toBe(false);
     expect(metaWriteAppShared(config(undefined, '1', '1'))).toBe(false);
+    expect(adsWriteAppsShared(config('1', '1', undefined))).toEqual({ metawrite_ads: true });
+    expect(adsWriteAppsShared(config('1', '2', '3'))).toEqual({ metawrite_ads: false });
   });
 });
 

@@ -91,7 +91,7 @@ async function unmatchedInvoices(ctx: QueryContext, entity: string, month: strin
 
 // Bank statement lines dated in the month that no posted, unreversed bank voucher settles, no posted, unreversed platform payout voucher names and no pending voucher proposal holds: the lines the bank
 // screen shows as still to do (the rule of finance.bank.open_lines and bankLineStates, here for one month).
-async function unbookedBankLines(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
+export async function unbookedBankLines(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
   const row = await ctx.trx
     .selectFrom('ludy_finance.bank_line as l')
     .select(sql<string>`pg_catalog.count(*)`.as('n'))

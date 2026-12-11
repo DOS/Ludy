@@ -84,6 +84,7 @@ import {
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
+import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import {
   zMisaAmisConnect,
   zMisaAmisConnection,
@@ -1187,6 +1188,10 @@ export const financeContractParts = {
       list: oc.input(zTaxFilingReceiptListAsk).output(zTaxFilingReceiptListOut),
       download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
     },
+  },
+  // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
+  financePeriodic: {
+    checklist: oc.input(zFinancePeriodicChecklistInput).output(zFinancePeriodicChecklist),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
