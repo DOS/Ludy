@@ -1624,7 +1624,7 @@ export const selfTimesheetDispute = defineCommand({
       );
     }
 
-    if (parsed.correctionId !== undefined) {
+    if (parsed.correctionId !== undefined && parsed.correctionId !== null) {
       const correction = await ctx.trx
         .selectFrom('ludy_hr.attendance_correction_request')
         .select(['id'])
@@ -1648,7 +1648,7 @@ export const selfTimesheetDispute = defineCommand({
         status: 'disputed',
         disputed_at: ctx.now,
         dispute_reason: parsed.reason,
-        correction_id: parsed.correctionId ?? existing.correction_id,
+        correction_id: parsed.correctionId ?? null,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)

@@ -191,6 +191,6 @@ export type HrSelfTimesheetConfirm = z.input<typeof zHrSelfTimesheetConfirm>;
 export const zHrSelfTimesheetDispute = z.strictObject({
   confirmationId: zId,
   reason: z.string().trim().min(1).max(HR_TIMESHEET_NOTE_MAX),
-  correctionId: zId.optional(),
+  correctionId: zId.nullable().optional(),
 });
 export type HrSelfTimesheetDispute = z.input<typeof zHrSelfTimesheetDispute>;

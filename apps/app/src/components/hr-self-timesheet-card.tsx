@@ -155,7 +155,7 @@ export function HrSelfTimesheetCard({
   });
 
   const disputeMut = useMutation({
-    mutationFn: (vars: { confirmationId: string; reason: string; correctionId?: string }) =>
+    mutationFn: (vars: { confirmationId: string; reason: string; correctionId?: string | null }) =>
       client.hr.self.timesheet.dispute(vars),
     onSuccess: async () => {
       setDisputing(false);
@@ -172,7 +172,7 @@ export function HrSelfTimesheetCard({
     disputeMut.mutate({
       confirmationId: selected.confirmation.id,
       reason: disputeReason.trim(),
-      ...(selectedCorrectionId ? { correctionId: selectedCorrectionId } : {}),
+      correctionId: selectedCorrectionId || null,
     });
   };
 

@@ -11,7 +11,11 @@ import {
   readDeepLinkedTimesheetPeriodId,
   reconcileSelfTimesheetSelection,
 } from '../src/components/hr-self-timesheet-card.tsx';
-import { HrTimesheetFreezePanel } from '../src/components/hr-timesheet-freeze-panel.tsx';
+import {
+  defaultDeadlineVnLocal,
+  HrTimesheetFreezePanel,
+  vnLocalDateTimeToIso,
+} from '../src/components/hr-timesheet-freeze-panel.tsx';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
@@ -455,5 +459,11 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
       nextSelectedPeriodId: PERIOD_LOCKED_ID,
       nextDeepLinkedApplied: PERIOD_PUBLISHED_ID,
     });
+
+    // Default VN (+07:00) deadline equals now + 48h UTC and parses optional seconds cleanly.
+    expect(vnLocalDateTimeToIso(defaultDeadlineVnLocal(Date.parse('2026-09-01T00:00:00Z')))).toBe(
+      '2026-09-03T00:00:00.000Z',
+    );
+    expect(vnLocalDateTimeToIso('2026-09-03T07:00:30')).toBe('2026-09-03T00:00:30.000Z');
   });
 });

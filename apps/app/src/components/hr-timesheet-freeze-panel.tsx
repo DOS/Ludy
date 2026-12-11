@@ -40,7 +40,8 @@ export function defaultDeadlineVnLocal(nowMs: number = Date.now()): string {
 export function vnLocalDateTimeToIso(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const parsed = Date.parse(`${trimmed}:00+07:00`);
+  const hasSeconds = (trimmed.match(/:/g) ?? []).length === 2;
+  const parsed = Date.parse(`${trimmed}${hasSeconds ? '' : ':00'}+07:00`);
   if (!Number.isFinite(parsed)) return null;
   return new Date(parsed).toISOString();
 }

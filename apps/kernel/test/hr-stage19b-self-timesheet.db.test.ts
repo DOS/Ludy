@@ -335,6 +335,38 @@ suite('HR Stage 19 S19-2 Self-Service Timesheet Sign-off & Dispute (#8006)', () 
       'Đã kiểm tra đơn giải trình ngày 04/08, mời bạn xác nhận lại',
     );
 
+    // 9b. Re-disputing without a correction clears stale correction_id and audit hasCorrectionLink (#8006).
+    const redisputedWithoutCorrection = await o.exec<HrSelfTimesheetItem>(
+      o.staffA,
+      'hr.self.timesheet.dispute',
+      {
+        confirmationId: empAConf.id,
+        reason: 'Kiểm tra lại vẫn thiếu 0.5 ngày công phép',
+        correctionId: null,
+      },
+    );
+    expect(redisputedWithoutCorrection.confirmation.status).toBe('disputed');
+    expect(redisputedWithoutCorrection.confirmation.correctionId).toBeNull();
+    const redisputeAuditRows = await o.adminPool.query<{ detail: Record<string, unknown> }>(
+      `SELECT detail FROM audit_event
+        WHERE org_id = $1 AND command = 'hr.self.timesheet.dispute' AND target_id = $2
+        ORDER BY seq DESC LIMIT 1`,
+      [o.orgId, empAConf.id],
+    );
+    expect(redisputeAuditRows.rows[0]?.detail.hasCorrectionLink).toBe(false);
+
+    const resolvedAgainByL1 = await o.exec<HrTimesheetConfirmationResolveDisputeResult>(
+      o.managerA,
+      'hr.timesheet_confirmation.resolve_dispute',
+      {
+        confirmationId: empAConf.id,
+        requireReconfirm: true,
+        resolutionNote: 'Đã bổ sung 0.5 ngày công phép, mời bạn xác nhận lại',
+        notifyEmployee: false,
+      },
+    );
+    expect(resolvedAgainByL1.confirmation.status).toBe('pending');
+
     // 10. staffA confirms, double-confirm is idempotent, post-confirm dispute returns 409.
     const confirmedA = await o.exec<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.confirm', {
       confirmationId: empAConf.id,
