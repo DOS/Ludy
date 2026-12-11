@@ -279,6 +279,26 @@ suite('the create-only Notes MCP draft-write scope (ludy.notes.draft_write, #682
             `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, tainted, actor_origin, ai_coworker, mcp_dedupe_key) VALUES ($1, $2, 'private', 'T', 'B', true, 'mcp', 'uy', 'uy:monthly_marketing_report:2026-07')`,
             [orgB, users.ownerA],
           ],
+          [
+            'revision=2',
+            `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, revision, tainted, actor_origin, ai_coworker, mcp_dedupe_key) VALUES ($1, $2, 'private', 'T', 'B', 2, true, 'mcp', 'uy', 'uy:monthly_marketing_report:2026-08')`,
+            [orgA, users.ownerA],
+          ],
+          [
+            'source_meeting_id set',
+            `INSERT INTO ludy_notes.note (org_id, author_user_id, source_meeting_id, visibility, title, body, tainted, actor_origin, ai_coworker, mcp_dedupe_key) VALUES ($1, $2, $3, 'private', 'T', 'B', true, 'mcp', 'uy', 'uy:monthly_marketing_report:2026-09')`,
+            [orgA, users.ownerA, randomUUID()],
+          ],
+          [
+            'archived_at set',
+            `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, archived_at, tainted, actor_origin, ai_coworker, mcp_dedupe_key) VALUES ($1, $2, 'private', 'T', 'B', now(), true, 'mcp', 'uy', 'uy:monthly_marketing_report:2026-10')`,
+            [orgA, users.ownerA],
+          ],
+          [
+            'deleted_at set',
+            `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, title, body, deleted_at, tainted, actor_origin, ai_coworker, mcp_dedupe_key) VALUES ($1, $2, 'private', 'T', 'B', now(), true, 'mcp', 'uy', 'uy:monthly_marketing_report:2026-11')`,
+            [orgA, users.ownerA],
+          ],
         ];
         for (const [label, sqlText, params] of badInserts) {
           expect(await attempt(sqlText, params), label).toMatch(REFUSED);

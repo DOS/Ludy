@@ -62,9 +62,9 @@ export const mcpNoteDraftCreate = defineCommand({
         created: true,
         visibility: 'private',
         tainted: true,
-        title: auditValue(NOTE.title, input.title),
-        body: auditValue(NOTE.body, input.body),
-        tags: auditValue(NOTE.tags, input.tags),
+        title: auditValue(NOTE, 'title', input.title),
+        body: auditValue(NOTE, 'body', input.body),
+        tags: auditValue(NOTE, 'tags', input.tags.length > 0 ? input.tags : null),
       });
       return {
         noteId: inserted.id,

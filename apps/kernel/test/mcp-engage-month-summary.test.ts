@@ -132,6 +132,25 @@ describe('deterministic figure check on Uy monthly report drafts (#6826)', () =>
     expect(flaggedBody).toContain('`50.000.000`');
     expect(flaggedBody).toContain(body);
   });
+
+  it('catches and flags currency-prefixed and unit/multiplier-suffixed marketing figures while ignoring alphanumeric IDs', () => {
+    const emptySummary: Pick<MarketingMonthSummary, 'reportMonth' | 'figures'> = { reportMonth: '2026-11', figures: ['14'] };
+    const title = 'Báo cáo tháng 11/2026';
+    const body = 'Chiến dịch campaign_1 (v2, T11, Q4): chi tiêu 12tr, 500k, 50M, ROAS 4.2x, 500000VND, 150USD, 4.500.000d, VND500000, và 14tr doanh thu ảo.';
+    const checked = checkReportDraftFigures(title, body, emptySummary);
+    expect(checked.unmatched).toEqual(['12tr', '500k', '50M', '4.2x', '500000VND', '150USD', '4.500.000d', 'VND500000', '14tr']);
+    expect(checked.checkedCount).toBe(9);
+
+    // Genuine alphanumeric IDs alone do not trigger false positives.
+    const idsOnly = checkReportDraftFigures('Báo cáo tháng 11/2026', 'Chiến dịch campaign_1 bản v2 cho T11 và Q4 ổn định.', emptySummary);
+    expect(idsOnly.checkedCount).toBe(0);
+    expect(idsOnly.unmatched).toEqual([]);
+
+    // Currency-suffixed and multiplier-shorthand figures whose scaled canonical value IS in summary.figures match cleanly.
+    const matched = checkReportDraftFigures('Báo cáo tháng 11/2026', 'Chi phí quảng cáo 4.500.000d (tức 4.5tr hay VND4500000) cho 14 bài đăng.', summary);
+    expect(matched.unmatched).toEqual([]);
+    expect(matched.checkedCount).toBe(4);
+  });
 });
 
 describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
@@ -208,5 +227,26 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
     const savedPayload = execute.mock.calls[0]?.[1] as { body: string };
     expect(savedPayload.body).toContain('Cảnh báo kiểm tra số liệu (AI - Uy)');
     expect(savedPayload.body).toContain('`888,888`');
+  });
+
+  it('refuses ludy_notes_draft_create before consuming rate/daily budgets or running reads when grant lacks ludy.notes.draft_write', async () => {
+    const query = vi.fn();
+    const execute = vi.fn();
+    const chargeDailyDraft = vi.fn(async () => 0);
+    const rt = { query, execute } as unknown as Runtime;
+    const readOnlyActor = grant(['ludy.read']);
+    const tools = marketingReportTools(rt, readOnlyActor, '00000000-0000-4000-8000-000000000099', new McpWriteBudget(), chargeDailyDraft);
+    const createTool = tools.find((t) => t.name === 'ludy_notes_draft_create');
+    expect(createTool).toBeDefined();
+    await expect(
+      createTool!.read({
+        reportMonth: '2026-11',
+        title: 'Báo cáo tháng 11/2026',
+        body: 'Nội dung',
+      }),
+    ).rejects.toThrow(DomainError);
+    expect(chargeDailyDraft).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
   });
 });

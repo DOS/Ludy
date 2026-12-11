@@ -42,11 +42,10 @@ const schemaOf = (schema: z.ZodType): Obj => {
   return json;
 };
 
-export const zMcpMarketingMonthSummaryInput = z.strictObject({
+const zMcpMarketingMonthSummaryInput = z.strictObject({
   reportMonth: zReportMonth.optional().describe('Calendar month to summarize (YYYY-MM). Omit when passing scheduleDate from a schedule.due wake.'),
   scheduleDate: zLocalDate.optional().describe('Optional YYYY-MM-DD date from a schedule.due wake; resolves to the previous completed calendar month when reportMonth is omitted.'),
 });
-export type McpMarketingMonthSummaryInput = z.infer<typeof zMcpMarketingMonthSummaryInput>;
 
 /** Maps a `schedule.due` wake date (YYYY-MM-DD) to the completed previous calendar month (YYYY-MM). */
 export function previousReportMonthForScheduleDate(scheduleDate: string): string {
@@ -616,8 +615,48 @@ function tokenCandidates(raw: string): string[] {
   return [...out];
 }
 
-// Matches grouped or plain numeric literals without nested quantifiers (safe against ReDoS).
-const NUMBER_TOKEN_RE = /(?<![A-Za-z0-9_])(?:-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d{1,3}(?:\.\d{3})+(?:,\d+)?|-?\d+(?:[.,]\d+)?)(?![A-Za-z0-9_])/g;
+const MULTIPLIER_SCALE: Readonly<Record<string, string>> = {
+  k: '1000',
+  m: '1000000',
+  tr: '1000000',
+  trieu: '1000000',
+  'triệu': '1000000',
+  b: '1000000000',
+  ty: '1000000000',
+  'tỷ': '1000000000',
+};
+
+const CURRENCY_PREFIX = '(?:vnđ|vnd|usd|eur)';
+const NUMBER_CORE = '(?:-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d{1,3}(?:\\.\\d{3})+(?:,\\d+)?|-?\\d+(?:[.,]\\d+)?)';
+const UNIT_SUFFIX = '(?:triệu|trieu|vnđ|vnd|usd|eur|tỷ|ty|tr|k|m|b|x|đ|d)';
+
+// Matches plain/grouped numbers as well as Vietnamese/English currency-prefixed or unit/multiplier-suffixed figures
+// (e.g. `12tr`, `500k`, `50M`, `4.2x`, `500000VND`, `150USD`, `4.500.000d`, `VND500000`) while ignoring alphanumeric IDs
+// (`v2`, `T11`, `Q4`, `campaign_1`). Linear-time without nested quantifiers (safe against ReDoS).
+const NUMBER_TOKEN_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}_])(?:(?<prefix>${CURRENCY_PREFIX}))?(?<num>${NUMBER_CORE})(?<suffix>${UNIT_SUFFIX})?(?![\\p{L}\\p{N}_])`,
+  'giu',
+);
+
+function scaledCandidates(rawToken: string, numPart: string, suffix: string | undefined): string[] {
+  const base = tokenCandidates(numPart);
+  if (base.length === 0) return [];
+  if (!suffix) return base;
+  const lower = suffix.toLowerCase();
+  // Ratio suffixes like `4.2x` never match bare counts in `summary.figures`; flag conservatively.
+  if (lower === 'x') return [rawToken];
+  const scale = MULTIPLIER_SCALE[lower];
+  if (scale !== undefined) {
+    const out = new Set<string>();
+    for (const c of base) {
+      const scaled = canonicalNumber(new Decimal(c).times(scale).toFixed());
+      if (scaled !== null) out.add(scaled);
+    }
+    return [...out];
+  }
+  // Adjacent currency suffixes (`VND`, `VNĐ`, `USD`, `EUR`, `đ`, `d`) keep scale 1.
+  return base;
+}
 
 export interface FigureCheckResult {
   matched: string[];
@@ -636,7 +675,9 @@ export function checkReportDraftFigures(title: string, body: string, summary: Pi
 
   for (const match of cleaned.matchAll(NUMBER_TOKEN_RE)) {
     const raw = match[0];
-    const candidates = tokenCandidates(raw);
+    const numPart = match.groups?.num;
+    if (!numPart) continue;
+    const candidates = scaledCandidates(raw, numPart, match.groups?.suffix);
     if (candidates.length === 0) continue;
     checkedCount += 1;
     if (candidates.some((c) => allowed.has(c))) {
@@ -738,8 +779,8 @@ export function marketingReportTools(
     outputSchema: NOTE_DRAFT_OUTPUT_SCHEMA,
     annotations: WRITE,
     read: async (args) => {
-      if (grantId === undefined || actor.mcp?.kind === 'member') {
-        throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được công cụ này', { rule: 'mcp_scope' });
+      if (grantId === undefined || actor.mcp?.kind === 'member' || !actor.mcp.scopes.includes(NOTES_DRAFT_SCOPE)) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty có quyền soạn bản nháp ghi chú mới dùng được công cụ này', { rule: 'mcp_scope' });
       }
       const parsed = zMcpNoteDraftCreate.parse(args);
       const ticket = writeBudget.take(grantId);
