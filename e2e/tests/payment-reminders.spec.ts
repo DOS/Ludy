@@ -3,7 +3,7 @@
 // level -> the owner adds the customer's email -> opens the draft, edits the opening words and sends -> the mail reaches the customer's inbox (Mailpit)
 // with the invoice, the amount and the total built from the books, whatever the edit says -> a second send of the same level asks to be confirmed.
 import { fileURLToPath } from 'node:url';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { confirmUnverifiedSignature } from '../lib/inbox.ts';
 import { MAILPIT_URL } from '../lib/mail.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
@@ -40,6 +40,12 @@ async function mailTo(to: string): Promise<{ Subject: string; Text: string; HTML
   return (await message.json()) as { Subject: string; Text: string; HTML: string };
 }
 
+async function closeReviewSheet(page: Page): Promise<void> {
+  const sheet = page.getByTestId('reminder-review-sheet');
+  await sheet.getByRole('button', { name: 'Đóng' }).first().click();
+  await expect(sheet).toBeHidden();
+}
+
 test('lists an overdue customer, drafts the reminder, sends it on a click with the facts from the books, and asks before a repeat', async ({ page }) => {
   await page.goto('/');
   await signUp(page, newEmail('reminders'));
@@ -60,7 +66,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     await expect(page.getByRole('heading', { name: 'Nhắc thu nợ' })).toBeVisible();
-    await expect(page.getByText('Không có khách hàng nào quá hạn thanh toán.')).toBeVisible();
+    await expect(page.getByText('Không có khách hàng nào cần nhắc thanh toán.')).toBeVisible();
   });
 
   await test.step('book the sale (dated 15/09/2026) with a second factor', async () => {
@@ -88,10 +94,11 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await expect(row).toContainText('Chưa có email');
     await expect(row).toContainText(NOTICE);
     await expect(row).toContainText('1.980.000');
-    await row.getByRole('button', { name: `Soạn thư nhắc cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
     const draft = page.getByTestId('reminder-draft');
-    await expect(draft.getByText('Khách hàng này chưa có email nên chưa gửi được.')).toBeVisible();
+    await expect(draft.getByText('Khách hàng này chưa có email nên chưa gửi được qua Email.')).toBeVisible();
     await expect(page.getByTestId('reminder-send')).toBeDisabled();
+    await closeReviewSheet(page);
   });
 
   await test.step('the owner adds the email in the customers screen', async () => {
@@ -108,18 +115,19 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await openCustomers(page);
     await page.getByRole('link', { name: 'Nhắc thu nợ' }).click();
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
-    await row.getByRole('button', { name: `Soạn thư nhắc cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
     const draft = page.getByTestId('reminder-draft');
     await expect(draft.getByLabel('Tiêu đề')).toHaveValue(SUBJECT);
     await expect(draft.getByText('Số 1', { exact: false }).first()).toBeVisible();
-    // The deployment has no model: the coworker's wording says so and the template words stay.
-    await draft.getByTestId('reminder-wording').click();
-    await expect(draft.getByTestId('reminder-wording-state')).toContainText('chưa bật AI');
+    // The deployment has no model: useAiAvailability('finance') disables Ly drafting and shows the fallback notice while template words stay.
+    await expect(draft.getByTestId('reminder-wording')).toBeDisabled();
+    await expect(draft.getByTestId('reminder-ai-off')).toContainText('AI đang tắt');
     await expect(draft.getByLabel('Mở đầu')).toHaveValue(OPENING);
     // The words are editable; what they say about money is only words.
     await draft.getByLabel('Mở đầu').fill('Kính nhờ Quý khách kiểm tra giúp các hóa đơn dưới đây. Con số 1 đồng trong câu này chỉ là lời, không phải số liệu.');
     await page.getByTestId('reminder-send').click();
     await expect(page.getByTestId('reminder-sent')).toBeVisible();
+    await closeReviewSheet(page);
   });
 
   await test.step('the mail is in the customer inbox with the facts from the books', async () => {
@@ -136,7 +144,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
   await test.step('the list shows the reminder, and a second send of the level asks to be confirmed', async () => {
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
     await expect(row).toContainText(NOTICE);
-    await row.getByRole('button', { name: `Soạn thư nhắc cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
     await page.getByTestId('reminder-send').click();
     await expect(page.getByText(/đã được nhắc ở mức này trong 3 ngày qua/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Gửi lại, tôi xác nhận' })).toBeVisible();
@@ -151,6 +159,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await draft.getByTestId('reminder-customer-save').click();
     const paused = page.getByTestId('reminder-paused');
     await expect(paused).toContainText(BUYER);
+    await closeReviewSheet(page);
     await expect(page.getByTestId('reminder-row').filter({ hasText: BUYER })).toHaveCount(0);
     await paused.getByRole('button', { name: `Bỏ tạm dừng nhắc ${BUYER}` }).click();
     await expect(page.getByTestId('reminder-row').filter({ hasText: BUYER })).toBeVisible();
@@ -159,28 +168,29 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
 
   await test.step('the org\'s payment terms move every due date: with long terms nobody is overdue, and the list returns with the terms back', async () => {
     const settings = page.getByTestId('reminder-settings');
-    await settings.getByLabel('Hạn thanh toán (ngày kể từ ngày hóa đơn)').fill('365');
+    await settings.getByLabel('Hạn thanh toán (ngày)').fill('365');
     await settings.getByRole('button', { name: 'Lưu' }).click();
-    await expect(page.getByText('Không có khách hàng nào quá hạn thanh toán.')).toBeVisible();
-    await settings.getByLabel('Hạn thanh toán (ngày kể từ ngày hóa đơn)').fill('30');
+    await expect(page.getByText('Không có khách hàng nào cần nhắc thanh toán.')).toBeVisible();
+    await settings.getByLabel('Hạn thanh toán (ngày)').fill('30');
     await settings.getByRole('button', { name: 'Lưu' }).click();
     await expect(page.getByTestId('reminder-row').filter({ hasText: BUYER })).toBeVisible();
   });
 
   await test.step('raising a customer\'s own terms removes it from overdue reminders, lists it under own terms, and editing or clearing returns it (#2544)', async () => {
     const row = page.getByTestId('reminder-row').filter({ hasText: BUYER });
-    await row.getByRole('button', { name: `Soạn thư nhắc cho ${BUYER}` }).click();
+    await row.getByRole('button', { name: `Xem và gửi nhắc nhở cho ${BUYER}` }).click();
     const draft = page.getByTestId('reminder-draft');
     await draft.getByText('Hạn thanh toán riêng và tạm dừng nhắc khách này').click();
     await draft.getByLabel('Hạn thanh toán riêng của khách (ngày)').fill('365');
     await draft.getByTestId('reminder-customer-save').click();
 
-    await expect(page.getByText('Không có khách hàng nào quá hạn thanh toán.')).toBeVisible();
-    await expect(page.getByTestId('reminder-row').filter({ hasText: BUYER })).toHaveCount(0);
-
     const customTerms = page.getByTestId('reminder-custom-terms');
     await expect(customTerms).toContainText(BUYER);
     await expect(customTerms).toContainText('365 ngày');
+    await closeReviewSheet(page);
+
+    await expect(page.getByText('Không có khách hàng nào cần nhắc thanh toán.')).toBeVisible();
+    await expect(page.getByTestId('reminder-row').filter({ hasText: BUYER })).toHaveCount(0);
 
     await customTerms.getByRole('button', { name: `Sửa hạn thanh toán riêng của ${BUYER}` }).click();
     const editForm = customTerms.getByRole('form', { name: `Sửa hạn riêng cho ${BUYER}` });
