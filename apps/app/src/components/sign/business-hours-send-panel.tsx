@@ -146,17 +146,17 @@ export function BusinessHoursSendPanel({
 
   const formatCountdown = (days: number, hours: number, minutes: number): string => {
     if (days > 0) {
-      return t('countdownDaysHours', { days, hours });
+      return t('countdownDaysHours', { days: String(days), hours: String(hours) });
     }
     if (hours > 0) {
-      return t('countdownHoursMinutes', { hours, minutes });
+      return t('countdownHoursMinutes', { hours: String(hours), minutes: String(minutes) });
     }
-    return t('countdownMinutes', { minutes });
+    return t('countdownMinutes', { minutes: String(minutes) });
   };
 
   const handleApplyPreset = (preset: BusinessHoursPreset) => {
     if (!scope) {
-      toast.error(t('storageUnavailable'));
+      toast(t('storageUnavailable'), 'error');
       return;
     }
     const writer = savedPlan ? rescheduleSignSendPlan : saveSignSendPlan;
@@ -171,7 +171,7 @@ export function BusinessHoursSendPanel({
       { storage, nowMs: effectiveNowMs },
     );
     if (!saved) {
-      toast.error(t('storageUnavailable'));
+      toast(t('storageUnavailable'), 'error');
       return;
     }
     setSavedPlan(saved);
@@ -179,12 +179,12 @@ export function BusinessHoursSendPanel({
     setValidationError(null);
     setCustomDate(preset.ictDateInput);
     setCustomTime(preset.ictTimeInput);
-    toast.success(t('savedToast', { time: formatIctDateTime(saved.plannedAtMs, lang) }));
+    toast(t('savedToast', { time: formatIctDateTime(saved.plannedAtMs, lang) }), 'success');
   };
 
   const handleSaveCustomSlot = () => {
     if (!scope) {
-      toast.error(t('storageUnavailable'));
+      toast(t('storageUnavailable'), 'error');
       return;
     }
     const result = validateCustomIctSendSlot(customDate, customTime, effectiveNowMs);
@@ -204,13 +204,13 @@ export function BusinessHoursSendPanel({
       { storage, nowMs: effectiveNowMs },
     );
     if (!saved) {
-      toast.error(t('storageUnavailable'));
+      toast(t('storageUnavailable'), 'error');
       return;
     }
     setSavedPlan(saved);
     setRescheduling(false);
     setValidationError(null);
-    toast.success(t('savedToast', { time: formatIctDateTime(saved.plannedAtMs, lang) }));
+    toast(t('savedToast', { time: formatIctDateTime(saved.plannedAtMs, lang) }), 'success');
   };
 
   const handleCancelPlan = () => {
@@ -219,7 +219,7 @@ export function BusinessHoursSendPanel({
     setSavedPlan(null);
     setRescheduling(false);
     setValidationError(null);
-    toast.success(t('cancelledToast'));
+    toast(t('cancelledToast'), 'success');
   };
 
   const handleDownloadIcs = () => {
@@ -237,9 +237,9 @@ export function BusinessHoursSendPanel({
     });
     const ok = downloadSignSendPlanIcs(ics);
     if (ok) {
-      toast.success(t('icsDownloadedToast'));
+      toast(t('icsDownloadedToast'), 'success');
     } else {
-      toast.error(t('icsDownloadFailed'));
+      toast(t('icsDownloadFailed'), 'error');
     }
   };
 
@@ -254,9 +254,9 @@ export function BusinessHoursSendPanel({
     });
     const copied = await copyTextToClipboard(noteText);
     if (copied) {
-      toast.success(t('noteCopiedToast'));
+      toast(t('noteCopiedToast'), 'success');
     } else {
-      toast.error(t('noteCopyFailed'));
+      toast(t('noteCopyFailed'), 'error');
     }
   };
 
@@ -277,7 +277,7 @@ export function BusinessHoursSendPanel({
             variant={evaluation.isBusinessHours ? 'secondary' : 'outline'}
             data-testid="sign-business-hours-status-badge"
           >
-            {evaluation.isBusinessHours
+            {evaluation.status === 'business_hours'
               ? t('statusBadges.inBusinessHours')
               : t(`statusBadges.${evaluation.status}`)}
           </Badge>
