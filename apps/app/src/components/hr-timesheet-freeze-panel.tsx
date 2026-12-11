@@ -69,10 +69,10 @@ export function HrTimesheetFreezePanel({
   isAdmin,
   onMonthChange,
 }: {
-  legalEntityId?: string;
-  month?: string;
+  legalEntityId?: string | undefined;
+  month?: string | undefined;
   isAdmin: boolean;
-  onMonthChange?: (nextMonth: string) => void;
+  onMonthChange?: ((nextMonth: string) => void) | undefined;
 }) {
   const t = useTranslations('hrAttendance.timesheetFreeze');
   const ta = useTranslations('hrAttendance');

@@ -69,9 +69,9 @@ export function HrSelfTimesheetCard({
   initialPeriodId,
   onCreateCorrection,
 }: {
-  enabled?: boolean;
-  initialPeriodId?: string | null;
-  onCreateCorrection?: (month: string) => void;
+  enabled?: boolean | undefined;
+  initialPeriodId?: string | null | undefined;
+  onCreateCorrection?: ((month: string) => void) | undefined;
 }) {
   const t = useTranslations('hrMy.timesheet');
   const tc = useTranslations('hrMy.attendance.corrections');
