@@ -23669,7 +23669,7 @@ export const vi = {
     cancel: 'Hủy',
     delete: 'Chuyển vào thùng rác',
     truncated: 'Chỉ hiển thị {count} việc đầu tiên.',
-    shortcuts: 'Phím tắt: N thêm việc, / tìm kiếm, Alt+Q thêm nhanh mọi nơi, J và K chọn việc, X đánh dấu xong, E sửa.',
+    shortcuts: 'Phím tắt: N thêm việc, Alt+Q thêm nhanh mọi nơi, J và K chọn việc, X đánh dấu xong, E sửa, / tìm kiếm.',
     quickAddButton: 'Thêm',
     quickAddButtonAria: 'Thêm việc',
     quickAddChipsLabel: 'Thông tin đã nhận diện',

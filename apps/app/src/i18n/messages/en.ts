@@ -23665,7 +23665,7 @@ export const en = {
     cancel: 'Cancel',
     delete: 'Move to the trash',
     truncated: 'Showing only the first {count} to-dos.',
-    shortcuts: 'Shortcuts: N new to-do, / search, Alt+Q quick capture anywhere, J and K next or previous, X done, E edit.',
+    shortcuts: 'Shortcuts: N new to-do, Alt+Q quick capture anywhere, J and K next or previous, X done, E edit, / search.',
     quickAddButton: 'Add',
     quickAddButtonAria: 'Add to-do',
     quickAddChipsLabel: 'Detected details',

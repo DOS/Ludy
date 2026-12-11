@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Compact 2-row Todoist-style chrome and unified workbar for /o/$slug/my-work (Wave 16C Slice 1, #8046).
-import type { RefObject } from 'react';
+import { useRef, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   TODO_PRIORITIES,
@@ -130,6 +130,7 @@ export function MyWorkToolbar({
   onClearTagFilter,
 }: MyWorkToolbarProps) {
   const t = useTranslations('myWork');
+  const fallbackVyTriggerRef = useRef<HTMLButtonElement>(null);
   const needsWork = view === 'open' || view === 'upcoming' || view === 'calendar';
 
   return (
@@ -202,7 +203,7 @@ export function MyWorkToolbar({
             slug={slug}
             open={vyOpen}
             onToggle={onToggleVy}
-            {...(vyTriggerRef ? { buttonRef: vyTriggerRef } : {})}
+            buttonRef={vyTriggerRef ?? fallbackVyTriggerRef}
           />
           {writer && (
             <>
