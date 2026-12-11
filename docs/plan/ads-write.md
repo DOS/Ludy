@@ -302,3 +302,53 @@ Without an answer it waits.
 **What counts against the cap.** The rule's month is the ledger's own commitment (`launch_commitments_pick`: a stopped launch holds until its objects are paused, raises and extensions count, a cancelled launch holds nothing), never a plain sum of budgets, so stopping a boost gives no room back before the platform confirms. The approval stands only while its approver is still an owner or an admin, a new approval cancels the rule's queued launches, and the account moving to another legal entity moves the rule with it.
 
 **Follow-ups (slice 2, parts 2a and 2b built; the rest not built, issue [#6539](https://github.com/DOS/Ludy/issues/6539)):** the worker sweep that finds the qualifying posts from what Social already stores (its engagement signal, passed in as input, no new ingestion), Uy's ranking and wording, the card on the Ads screen and the weekly note line, the approval card for the enable proposal, and the screen strings.
+
+## Amendment (2026-12-11): Multi-platform campaign creation (Google Ads, TikTok Ads, X Ads, issue #8074)
+
+> Owner decision (JOY, 2026-12-11, Engage PO popup A1), issue [#8074](https://github.com/DOS/Ludy/issues/8074), amending section 2 (W6) and [ADR-0043](../adr/0043-ads-write-running-ads.md). Expands Ludy Engage Ads write-side campaign creation, launch, pause, and management from Meta Ads (`metawrite_ads`) and the offline sandbox (`sandboxwrite_ads`) to **Google Ads**, **TikTok Ads**, and **X Ads** under the exact same ADR-0043 3-layer safety model.
+
+### 1. Write twin providers and platform specifications
+
+Each new write platform is registered as a separate write twin provider paired with its existing read-only provider, never reusing or mutating the read-only adapter files (`google.ts`, `tiktok.ts`, `x-ads.ts` stay strictly read-only with pinned endpoint tests):
+
+1. **Google Ads write twin (`googlewrite_ads`, paired with `google_ads`):**
+   - **API:** Google Ads API v26.1 REST.
+   - **Pinned hosts:** `googleads.googleapis.com` and `oauth2.googleapis.com` over HTTPS only.
+   - **OAuth and config:** scope `https://www.googleapis.com/auth/adwords` behind separate write OAuth app environment variables (`CHANNEL_GOOGLE_ADS_WRITE_*`), kept distinct from read-only `CHANNEL_GOOGLE_ADS_*` credentials.
+   - **Money and micro-currency:** budgets and spend amounts (`amount_micros`, `cost_micros`) are converted strictly via `Decimal` (`decimal.js`, multiplying or dividing by `1000000`) from exact decimal strings in the account currency; JS numbers are never used, and fractional micros or unsupported currencies fail fast before any platform call.
+   - **Create-PAUSED-first:** every campaign, ad group, and ad is created with `status: PAUSED` set last in the payload; activation happens last through `adActivators`.
+2. **TikTok Ads write twin (`tiktokwrite_ads`, paired with `tiktok_ads`):**
+   - **API:** TikTok for Business Marketing API v1.3.
+   - **Pinned host:** `business-api.tiktok.com` over HTTPS only.
+   - **OAuth and config:** uses TikTok's `auth_code` callback parameter behind separate write app environment variables (`CHANNEL_TIKTOK_ADS_WRITE_*`).
+   - **Money:** budgets are validated and formatted as exact decimal strings via `Decimal` (`decimal.js`) in the ad account's currency (no JS number arithmetic).
+   - **Create-PAUSED-first:** every create call sets `operation_status: DISABLE` last so every campaign, ad group, and ad starts PAUSED until the separate activation step runs.
+3. **X Ads write twin (`xwrite_ads`, paired with `x_ads`):**
+   - **API:** X Ads API v12 with OAuth 2.0 PKCE.
+   - **Pinned hosts:** `ads-api.x.com` and `api.x.com` over HTTPS only.
+   - **OAuth and config:** scopes `ads.read ads.write offline.access` behind separate write app environment variables (`CHANNEL_X_ADS_WRITE_*`), with **rotating refresh-token deduplication** (serialized per-connection refresh lock so concurrent worker jobs share a single token rotation and never invalidate each other's refresh token).
+   - **Money and micro-currency:** local micro-currency amounts (`1 unit = 1,000,000 micros`) are converted strictly via `Decimal` (`decimal.js`); JS numbers are never used.
+   - **Create-PAUSED-first:** every create call sets `entity_status: PAUSED` last so every campaign, line item, and promoted ad starts PAUSED until activation runs.
+
+### 2. Preserved ADR-0043 safety invariants
+
+Every safety boundary from sections 3 through 9 applies identically to `googlewrite_ads`, `tiktokwrite_ads`, and `xwrite_ads`:
+- **Read-only isolation:** `packages/ad-platform/src/google.ts`, `tiktok.ts`, and `x-ads.ts` stay strictly read-only with pinned endpoint and host-allowlist tests.
+- **Separate write connection and 3-layer gate:** each ad account stores its write credential on `ad_account.write_connection_id` via an explicit write OAuth flow; launching requires (1) deployment write app credentials (`CHANNEL_*_ADS_WRITE_*`) and `ADS_LIVE_LAUNCH`, (2) the org `ads.write` switch (R3, owner, step-up), and (3) per-account `write_enabled` (R3, owner, step-up).
+- **Spend caps and ledger:** daily and monthly caps per account and per org in the account's currency remain required (no cap, no launch), checked authoritatively under the per-org transaction advisory lock before writing `ludy_ads.ad_launch` or `ludy_ads.ad_manage_change`.
+- **Create-PAUSED-first, `ludy:` tag reconciliation, and frozen views:** `AdWriter` has no activate method; every object carries the `ludy:<short id>` tail tag so `findByTag` reconciles ambiguous `external_call` steps without duplicate creates (paginated responses return `PAGED_ANSWER` and never guess). Worker capabilities stay separated into six frozen views in `@ludy/ad-platform`: `adLaunchWriters`, `adActivators`, `adPausers`, `adStateReaders`, `adManagers`, and `adRevokers`.
+- **Kill switch and pause-before-revoke:** `ads.pause_all` (R2 external) pauses Ludy-launched objects across every enabled platform and sets `launches_blocked`. Switching writing off, disabling an account, disconnecting, or removing a member retains a 7-day sealed copy in `ludy_ads.ad_token_seal` (owner decision 2026-12-11) so the worker pauses launched objects before revoking the token at the platform and wiping the sealed copy.
+- **Human approval, AI drafts only:** launches, activations, resumes, budget raises, and schedule extensions remain R3 `financial` proposals approved by a human (four-eyes with OPC self-approval and fresh second factor P11). Uy (the marketing AI coworker) drafts only (R1, through the AI budget meter; the core works with AI off) and never launches, activates, resumes, raises, or sets caps.
+- **Optional external OAuth hub adapter (open-source AGPL boundary):** self-hosted Ludy (`docker compose up`, ADR-0027) runs with direct OAuth callbacks (`<APP_URL>/channels/oauth/<provider>/callback`) and requires no external service. Hosted multi-app deployments may plug an optional external OAuth hub adapter behind the channel and credential broker port ([ADR-0025](../adr/0025-channel-layer.md)) while keeping open-source Ludy self-contained and preserving every database, egress, and token-sealing guard.
+
+### 3. Slice breakdown and acceptance criteria
+
+Build order after this docs-only amendment merges (each slice is one end-to-end issue with contract, server, adapter, UI, and tests; protected-path PRs follow the two-step invariant route and independent security review):
+
+| Slice | Scope | Key acceptance criteria |
+|---|---|---|
+| **Step 0: Invariant suite generalization** | Generalize Ads write invariant tests (`test/invariant/`) to support multi-platform write twins and frozen view registries (`adLaunchWriters`, `adActivators`, `adPausers`, `adStateReaders`, `adManagers`, `adRevokers`) | Base and head invariant suites pass with zero weakened checks; read-only adapter endpoint pins for `google.ts`, `tiktok.ts`, and `x-ads.ts` stay intact; no write method or `ACTIVE` status leaks outside the dedicated activator files |
+| **W6a: `googlewrite_ads` end-to-end** | Write OAuth connector (`CHANNEL_GOOGLE_ADS_WRITE_*`), Google Ads API v26.1 `AdWriter`, activator, pauser, state reader, manager, revoker, `Decimal` micro-currency helpers, config, UI connect/status wiring, and tests | Pinned hosts (`googleads.googleapis.com`, `oauth2.googleapis.com`); `cost_micros`/`amount_micros` exact via `Decimal`; objects created `PAUSED`, reconciled by `ludy:` tag, activated last; switch-off pauses then revokes; `google.ts` unchanged and read-only |
+| **W6b: `tiktokwrite_ads` end-to-end** | Write OAuth connector (`CHANNEL_TIKTOK_ADS_WRITE_*`, `auth_code`), TikTok Marketing API v1.3 `AdWriter`, activator, pauser, state reader, manager, revoker, config, UI connect/status wiring, and tests | Pinned host (`business-api.tiktok.com`); `operation_status: DISABLE` enforced on every create; exact `Decimal` budgets; `ludy:` tag reconciliation and pause-before-revoke verified; `tiktok.ts` unchanged and read-only |
+| **W6c: `xwrite_ads` end-to-end** | OAuth 2.0 PKCE write connector (`CHANNEL_X_ADS_WRITE_*`, `ads.read ads.write offline.access`, rotating refresh-token deduplication), X Ads API v12 `AdWriter`, activator, pauser, state reader, manager, revoker, `Decimal` micro-currency helpers, config, UI, and tests | Pinned hosts (`ads-api.x.com`, `api.x.com`); concurrent refresh deduplication prevents refresh-token race; `entity_status: PAUSED` enforced on create; micro-currency exact via `Decimal`; `ludy:` tag reconciliation and pause-before-revoke verified; `x-ads.ts` unchanged and read-only |
+| **W6d: Multi-platform Campaign Builder validation & UI polish** | Platform-aware validation in `modules/ads/src/campaign-plan.ts`, builder form rules (objectives, targeting, copy limits, currency/micro step checks), status/review-reason translations, and connect/revoke guidance in English and Vietnamese | One Campaign Builder flow supports Meta, Google, TikTok, and X accounts with clear per-platform validation messages, cap checks, largest-amount approval card, Uy draft assistance (with AI off fallback), and accessibility checks passing |
