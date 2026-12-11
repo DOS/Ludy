@@ -6,7 +6,7 @@
 // minimal runtime package.json with zero external dependencies.
 //   node scripts/build.mjs [--version X.Y.Z] [--default-ludy-url <https://...|none>] [--default-ludy-api-url <https://...|none>]
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,6 +111,7 @@ export async function build(versionOrOptions) {
   const opts = typeof versionOrOptions === 'string' || versionOrOptions == null ? { version: versionOrOptions ?? undefined } : versionOrOptions;
   const version = opts.version;
   const defaultLudyUrl = opts.defaultLudyUrl === undefined ? PACKAGED_DEFAULT_LUDY_URL : resolveDefaultLudyUrlArg(opts.defaultLudyUrl);
+  const macNativeHelper = opts.macNativeHelper ?? null;
   const defaultLudyApiUrl = resolveDefaultLudyApiUrlArg(opts.defaultLudyApiUrl, defaultLudyUrl);
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   await rm(stage, { recursive: true, force: true });
@@ -142,6 +143,16 @@ export async function build(versionOrOptions) {
     const binDir = join(stage, 'bin');
     await mkdir(binDir, { recursive: true });
     await copyFile(nativeHelper, join(binDir, 'ludy-wasapi-loopback.exe'));
+  }
+  if (macNativeHelper) {
+    if (!existsSync(macNativeHelper)) {
+      throw new Error(`Expected macOS native helper at ${macNativeHelper}`);
+    }
+    const binDir = join(stage, 'bin');
+    await mkdir(binDir, { recursive: true });
+    const target = join(binDir, 'ludy-coreaudio-tap');
+    await copyFile(macNativeHelper, target);
+    await chmod(target, 0o755);
   }
   await writeFile(
     join(stage, 'package.json'),

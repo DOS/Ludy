@@ -6,6 +6,7 @@
     "test",
     "scripts/build.d.mts",
     "scripts/build-native.d.mts",
+    "scripts/build-native-mac.d.mts",
     "scripts/fuses.d.mts",
     "scripts/macos-signing.d.mts",
     "scripts/package.d.mts",

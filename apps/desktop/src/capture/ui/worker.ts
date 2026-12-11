@@ -20,7 +20,7 @@ function rmsFloat(samples: Float32Array<ArrayBuffer>): number {
 }
 
 interface WorkerBridge {
-  onWorkerStart(cb: (cfg: { source: string; mode: 'wasapi' | 'system-fallback' | 'mic-only'; liveNotes: boolean }) => void): () => void;
+  onWorkerStart(cb: (cfg: { source: string; mode: 'wasapi' | 'coreaudio' | 'system-fallback' | 'mic-only'; liveNotes: boolean }) => void): () => void;
   onWorkerStop(cb: () => void): () => void;
   onWorkerPcm(cb: (buf: ArrayBuffer) => void): () => void;
   workerReady(res: { ok: boolean; error?: string; micMissing?: boolean; mimeType?: string }): void;
@@ -59,7 +59,7 @@ export function bootCaptureWorker(): void {
       let micAnalyser: AnalyserNode | null = null;
       let micMissing = false;
 
-      if (cfg.mode === 'wasapi') {
+      if (cfg.mode === 'wasapi' || cfg.mode === 'coreaudio') {
         await ctx.audioWorklet.addModule('./pcm-worklet.js');
         const worklet = new AudioWorkletNode(ctx, PCM_WORKLET_NAME, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
         loopbackAnalyser = ctx.createAnalyser();

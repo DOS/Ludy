@@ -26,6 +26,8 @@ import {
   type RecordingNoticeLanguage,
 } from './consent.ts';
 import {
+  AUDIO_CAPTURE_PERMISSION_DENIED,
+  AudioCapturePermissionDeniedError,
   CAPTURE_CANCELLED,
   CaptureCancelledError,
   PROCESS_LOOPBACK_UNSUPPORTED,
@@ -87,6 +89,7 @@ export interface ConsentWindowViewState {
   /** True once: the window drops its drop-down choice (the server refused the event). */
   clearEventSelection: boolean;
   strictConsentPolicy?: boolean;
+  macAudioSettingsAvailable?: boolean;
   noticeVersion: string;
   noticeText: { vi: string; en: string };
 }
@@ -100,6 +103,8 @@ export interface PillViewState {
   eventTitle: string | null;
   /** True after the person took the event off this capture; the capture keeps recording. */
   eventDetached: boolean;
+  /** True on macOS when a silent-loopback warning can be resolved in System Settings -> System Audio Recording Only. */
+  macAudioSettingsAvailable?: boolean;
 }
 
 export interface AgendaSuggestionView {
@@ -107,15 +112,15 @@ export interface AgendaSuggestionView {
   suggestedId: string | null;
 }
 
-/** Pill window height: base bar, plus the calendar event row, plus the 3-line Vietnamese warning allowance. */
-export function pillWindowHeight(state: Pick<PillViewState, 'warning' | 'eventTitle'>): number {
-  return 68 + (state.eventTitle ? 56 : 0) + (state.warning ? 64 : 0);
+/** Pill window height: base bar, plus the calendar event row, plus the warning allowance and optional macOS settings button. */
+export function pillWindowHeight(state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable'>): number {
+  return 68 + (state.eventTitle ? 56 : 0) + (state.warning ? 64 : 0) + (state.warning && state.macAudioSettingsAvailable ? 64 : 0);
 }
 
 /** Top-right workArea position for the pill window with 16 px margin, clamped inside workArea bounds. */
 export function pillWindowBounds(
   workArea: { x: number; y: number; width: number; height: number },
-  state: Pick<PillViewState, 'warning' | 'eventTitle'>,
+  state: Pick<PillViewState, 'warning' | 'eventTitle' | 'macAudioSettingsAvailable'>,
 ): { x: number; y: number; width: number; height: number } {
   const width = PILL_WINDOW_WIDTH;
   const height = pillWindowHeight(state);
@@ -135,6 +140,7 @@ export interface CaptureControllerDeps {
   onTrayState(patch: Partial<CaptureTrayState>): void;
   onUploadFailed?: (info: { meetingId: string; keptOnDisk: boolean }) => void;
   ui: CaptureUIHost;
+  platform?: NodeJS.Platform;
   now?: () => number;
   setInterval?: (cb: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
@@ -145,6 +151,9 @@ const SILENT_WARNING_TEXT: Record<'silent-loopback' | 'silent-mic', string> = {
   'silent-loopback': 'Không nghe thấy âm thanh từ ứng dụng họp (kiểm tra loa/ứng dụng hoặc quyền ghi âm hệ thống).',
   'silent-mic': 'Micro đang im lặng hoặc chưa bật; bản ghi chỉ có âm thanh cuộc họp.',
 };
+
+export const MAC_SILENT_LOOPBACK_WARNING_TEXT =
+  'Không nghe thấy âm thanh từ ứng dụng họp. Trên macOS, hãy mở Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Chỉ ghi âm thanh hệ thống và kiểm tra Ludy Desktop đã được bật.';
 
 export const EVENT_NOT_NEAR_MESSAGE = 'Sự kiện lịch này không còn gần giờ họp. Hãy chọn lại hoặc bỏ chọn sự kiện.';
 export const STRICT_CONSENT_POLICY_MESSAGE =
@@ -200,6 +209,12 @@ function mapCaptureStartErrorVi(error: unknown): string {
   if (message === 'CAPTURE_WORKER_FAILED' || /CAPTURE_WORKER_FAILED|\bworker\b/i.test(message)) {
     return 'Không thể khởi tạo trình ghi âm nội bộ. Hãy thử lại hoặc khởi động lại Ludy Desktop.';
   }
+  if (message === 'TARGET_PID_NOT_FOUND' || /TARGET_PID_NOT_FOUND/.test(message)) {
+    return 'Ứng dụng cuộc họp đã đóng. Vui lòng bấm Làm mới và chọn lại.';
+  }
+  if (/Core Audio|COREAUDIO/i.test(message)) {
+    return 'Không thể kết nối âm thanh từ ứng dụng họp qua Core Audio. Hãy kiểm tra quyền ghi âm thanh hệ thống hoặc chọn Ghi âm trực tiếp (Micro).';
+  }
   if (/WASAPI|loopback/i.test(message)) {
     return 'Không thể kết nối âm thanh từ ứng dụng họp. Hãy kiểm tra ứng dụng họp đang mở hoặc chọn Ghi âm trực tiếp (Micro).';
   }
@@ -243,10 +258,12 @@ export interface CaptureStartOutcome {
   ok: boolean;
   error?: string;
   systemFallbackRequired?: boolean;
+  macAudioSettingsAvailable?: boolean;
   meetingId?: string;
 }
 
 export function createCaptureController(deps: CaptureControllerDeps) {
+  const platform = deps.platform ?? process.platform;
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setInterval ?? ((cb: () => void, ms: number) => setInterval(cb, ms));
   const clearTimer = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
@@ -272,6 +289,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     heartbeatTimer: unknown;
     elapsedTimer: unknown;
     warning: string | null;
+    macAudioSettingsAvailable: boolean;
     eventTitle: string | null;
     eventDetached: boolean;
     stopPromise: Promise<void> | null;
@@ -301,6 +319,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       suggestedEventId,
       clearEventSelection: false,
       strictConsentPolicy: isStrictConsentPolicy(sess),
+      macAudioSettingsAvailable: false,
       noticeVersion: RECORDING_NOTICE.version,
       noticeText: RECORDING_NOTICE.text,
       ...overrides,
@@ -334,6 +353,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     warning: run.warning,
     eventTitle: run.eventTitle,
     eventDetached: run.eventDetached,
+    ...(run.macAudioSettingsAvailable ? { macAudioSettingsAvailable: true } : {}),
   });
 
   async function openConsent(): Promise<ConsentWindowViewState> {
@@ -533,8 +553,10 @@ export function createCaptureController(deps: CaptureControllerDeps) {
           },
           onSilentAlert(kind) {
             if (!active) return;
-            const warning = SILENT_WARNING_TEXT[kind];
+            const isMacSilentLoopback = kind === 'silent-loopback' && platform === 'darwin';
+            const warning = isMacSilentLoopback ? MAC_SILENT_LOOPBACK_WARNING_TEXT : SILENT_WARNING_TEXT[kind];
             active.warning = warning;
+            if (isMacSilentLoopback) active.macAudioSettingsAvailable = true;
             deps.onTrayState({ warning });
             deps.ui.updatePill(pillView(active, now() - active.startedAt));
           },
@@ -603,6 +625,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
         heartbeatTimer,
         elapsedTimer,
         warning: initialWarning,
+        macAudioSettingsAvailable: false,
         // Only an event the person chose or confirmed was sent as agendaId; the window never sends a bare suggestion.
         eventTitle: draft.agendaId ? (agendaEvents.find((e) => e.id === draft.agendaId)?.title ?? DEFAULT_EVENT_TITLE) : null,
         eventDetached: false,
@@ -638,6 +661,19 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       log(`startCapture failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
       phase = 'consent';
       deps.onTrayState({ phase: 'consent', meetingTitle: null, elapsedMs: 0, warning: null });
+
+      if ((error as { code?: unknown })?.code === AUDIO_CAPTURE_PERMISSION_DENIED) {
+        const custom = error instanceof AudioCapturePermissionDeniedError ? error.messages : undefined;
+        const msg = custom
+          ? custom.vi
+          : 'Chưa được cấp quyền ghi âm thanh hệ thống trên macOS. Mở Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Chỉ ghi âm thanh hệ thống (System Audio Recording Only), bật Ludy Desktop rồi thử lại.';
+        const canOpenSettings =
+          platform === 'darwin' && (error instanceof AudioCapturePermissionDeniedError ? error.canOpenSettings : true);
+        deps.ui.updateConsentState(
+          currentView({ busy: false, error: msg, systemFallbackRequired: false, macAudioSettingsAvailable: canOpenSettings }),
+        );
+        return { ok: false, error: msg, macAudioSettingsAvailable: canOpenSettings };
+      }
 
       if ((error as { code?: unknown })?.code === PROCESS_LOOPBACK_UNSUPPORTED) {
         const custom = error instanceof ProcessLoopbackUnsupportedError ? error.messages : undefined;
