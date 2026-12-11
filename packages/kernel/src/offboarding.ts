@@ -127,6 +127,10 @@ export const EXPORT_TABLES = {
   'finance.bank_account_rule': { from: 'ludy_finance.bank_account_rule', omit: ['key_hash'] },
   // Learned account rules with their provenance (#1399).
   'finance.categorization_rule': { from: 'ludy_finance.categorization_rule', omit: [] },
+  // Universal multi-file intake batches, items, and Tier 1.5 learned classification rules (Wave 66a, #7989).
+  'finance.intake_batch': { from: 'ludy_finance.intake_batch', omit: [] },
+  'finance.intake_classification_rule': { from: 'ludy_finance.intake_classification_rule', omit: [] },
+  'finance.intake_item': { from: 'ludy_finance.intake_item', omit: [] },
   // The org's sub-accounts (#319): journal lines name them by code.
   'finance.org_account': { from: 'ludy_finance.org_account', omit: [] },
   // The MISA item and warehouse codes per stock account (#1398), which the goods purchase export writes.

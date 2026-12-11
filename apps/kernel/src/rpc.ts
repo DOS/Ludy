@@ -361,7 +361,8 @@ import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summa
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
-import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
+import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
+import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -944,6 +945,10 @@ export function createRpcHandler(
   const financeAdvanceSettleAi = advanceSettleAi(
     conversationReader?.advanceSettleProposal ? { advanceSettleProposal: conversationReader.advanceSettleProposal.bind(conversationReader) } : null,
     draftBucket(6, 30),
+  );
+  const financeIntakeAi = intakeClassifyAi(
+    conversationReader?.classifyIntakeDocument ? { classifyIntakeDocument: conversationReader.classifyIntakeDocument.bind(conversationReader) } : null,
+    draftBucket(20, 60),
   );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
   const financePayrollMatchAi = payrollMatchAi(conversationReader?.payrollMatchSentence ? { payrollMatchSentence: conversationReader.payrollMatchSentence.bind(conversationReader) } : null, suggestionBudget());
@@ -6275,6 +6280,66 @@ export function createRpcHandler(
           );
           return proposeAdvanceSettle(financeAdvanceSettleAi, orgId, actor.userId, source, input.language);
         }),
+      ),
+    },
+    financeIntake: {
+      batchCreate: os.financeIntake.batchCreate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.batch_create', input, { actor, orgId })),
+      ),
+      batchList: os.financeIntake.batchList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.intake.batch_list', input, { actor, orgId })),
+      ),
+      batchGet: os.financeIntake.batchGet.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.intake.batch_get', input, { actor, orgId })),
+      ),
+      itemAdd: os.financeIntake.itemAdd.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { language, ...cmdInput } = input;
+          const added = await runtime.execute<{
+            item: IntakeItemContract;
+            needsAiTier2: boolean;
+            ownTaxCodes: string[];
+          }>('finance.intake.item_add', cmdInput, { actor, orgId });
+          if (!added.needsAiTier2) {
+            return { item: added.item, aiStatus: 'not_needed' as const };
+          }
+          // Tier 2 Ly AI fallback runs strictly outside any DB transaction.
+          const aiRes = await runIntakeTier2Ai(financeIntakeAi, orgId, actor.userId, {
+            filename: added.item.filename,
+            contentType: added.item.contentType,
+            ...(input.extractedHeaders ? { extractedHeaders: input.extractedHeaders } : {}),
+            ...(input.extractedSnippet ? { extractedSnippet: input.extractedSnippet } : {}),
+            ownTaxCodes: added.ownTaxCodes,
+            language: language ?? 'vi',
+          });
+          if (aiRes.aiStatus === 'ok' && aiRes.targetKind && aiRes.reason) {
+            const updated = await runtime.execute<IntakeItemContract>(
+              'finance.intake.item_apply_ai',
+              {
+                itemId: added.item.id,
+                targetKind: aiRes.targetKind,
+                direction: aiRes.direction,
+                confidenceTier: aiRes.confidenceTier,
+                reason: aiRes.reason,
+              },
+              { actor, orgId },
+            );
+            return { item: updated, aiStatus: 'ok' as const };
+          }
+          return { item: added.item, aiStatus: aiRes.aiStatus };
+        }),
+      ),
+      reclassify: os.financeIntake.reclassify.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.reclassify', input, { actor, orgId })),
+      ),
+      approveBatch: os.financeIntake.approveBatch.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.approve_batch', input, { actor, orgId })),
+      ),
+      ruleList: os.financeIntake.ruleList.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.intake.rule_list', input, { actor, orgId })),
+      ),
+      ruleDelete: os.financeIntake.ruleDelete.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.rule_delete', input, { actor, orgId })),
       ),
     },
     financeReceivableReview: {

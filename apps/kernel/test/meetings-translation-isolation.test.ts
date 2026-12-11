@@ -322,6 +322,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_tax_filing_receipt.sql',
       // #7985 (Wave 63b, Refs #7890): org_purge restates the full table list adding ludy_finance.payment_reminder_log before ludy_finance.customer_collection.
       'ludy_kernel_org_purge_payment_reminder_log.sql',
+      // #7989 (Wave 66a universal intake): org_purge restates the full table list adding ludy_finance.intake_item, intake_classification_rule, and intake_batch before vendor_account_rule.
+      'ludy_kernel_org_purge_finance_intake.sql',
     ]);
   });
 });
