@@ -10,6 +10,7 @@ import {
   type SignSignerProgressItem,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { resolveMemberDisplayMap } from './approval.ts';
 import { applyEnvelopeVisibilityFilter } from './hr-visibility.ts';
 import { applyMeetingMinutesVisibilityFilter } from './meeting-visibility.ts';
 import { readOrgReminderDefaults } from './reminders.ts';
@@ -121,9 +122,12 @@ export const envelopeSignerProgress = defineQuery({
 
     let envQuery = ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'title', 'status', 'source_kind', 'expires_at', 'sent_at', 'created_at'])
+      .select(['id', 'title', 'status', 'source_kind', 'expires_at', 'sent_at', 'created_at', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('status', 'in', ['sent', 'in_progress']);
+    if (input.createdBy !== undefined) {
+      envQuery = envQuery.where('created_by', '=', input.createdBy);
+    }
     envQuery = applyEnvelopeVisibilityFilter(envQuery, ctx);
     envQuery = applyMeetingMinutesVisibilityFilter(envQuery, ctx);
 
@@ -150,30 +154,36 @@ export const envelopeSignerProgress = defineQuery({
 
     const envelopeById = new Map(envelopes.map((env) => [env.id, env]));
     const envelopeIds = envelopes.map((env) => env.id);
+    const creatorIds = envelopes
+      .map((env) => env.created_by)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
-    const signerRows = await ctx.trx
-      .selectFrom('ludy_sign.signer')
-      .select([
-        'id',
-        'envelope_id',
-        'name',
-        'email',
-        'signer_role',
-        'status',
-        'delivery_mode',
-        'viewed_at',
-        'signed_at',
-        'token_last_reminded_at',
-        'last_auto_reminded_at',
-        'pre_expiry_reminded_at',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('envelope_id', 'in', envelopeIds)
-      .where('signer_role', '!=', 'cc')
-      .where('status', 'in', ['waiting', 'pending', 'viewed', 'signed'])
-      .orderBy('routing_order', 'asc')
-      .orderBy('id', 'asc')
-      .execute();
+    const [signerRows, memberDisplayMap] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.signer')
+        .select([
+          'id',
+          'envelope_id',
+          'name',
+          'email',
+          'signer_role',
+          'status',
+          'delivery_mode',
+          'viewed_at',
+          'signed_at',
+          'token_last_reminded_at',
+          'last_auto_reminded_at',
+          'pre_expiry_reminded_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('envelope_id', 'in', envelopeIds)
+        .where('signer_role', '!=', 'cc')
+        .where('status', 'in', ['waiting', 'pending', 'viewed', 'signed'])
+        .orderBy('routing_order', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      resolveMemberDisplayMap(ctx.trx, creatorIds),
+    ]);
 
     const allItems: SignSignerProgressItem[] = [];
     for (const signer of signerRows) {
@@ -228,6 +238,8 @@ export const envelopeSignerProgress = defineQuery({
           signer.pre_expiry_reminded_at,
         ]),
         expiresAt: isoOrNull(env.expires_at),
+        createdBy: env.created_by ?? null,
+        createdByName: env.created_by ? (memberDisplayMap.get(env.created_by) ?? null) : null,
       });
     }
 
