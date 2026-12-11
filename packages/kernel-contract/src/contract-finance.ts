@@ -42,6 +42,8 @@ import {
   zIntakeBatch,
   zIntakeBatchCreateInput,
   zIntakeBatchDetail,
+  zIntakeEfficiencySummary,
+  zIntakeEfficiencySummaryInput,
   zIntakeItemAddInput,
   zIntakeItemAddOutput,
   zIntakeReclassifyInput,
@@ -1252,6 +1254,7 @@ export const financeContractParts = {
     approveBatch: oc.input(zIntakeApproveBatchInput).output(zIntakeApproveBatchOutput),
     ruleList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeRule)),
     ruleDelete: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+    efficiencySummary: oc.input(zIntakeEfficiencySummaryInput).output(zIntakeEfficiencySummary),
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),
