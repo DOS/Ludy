@@ -4,24 +4,38 @@
 // Email / Zalo OA channel badges, 1-click remind via sign.envelope.remind, and auto-pause for signed signers.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useId, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import {
+  SIGN_REMINDER_TEMPLATE_CATEGORIES,
+  SIGN_REMIND_MESSAGE_MAX,
+  SIGN_REMIND_SUBJECT_MAX,
+  type SignReminderTemplateCategory,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, queryClient } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   signApi,
   type SignEnvelopeSignerProgressResult,
   type SignSignerProgressBucket,
   type SignSignerProgressItem,
 } from '../lib/sign-api.ts';
+import {
+  inferContractReminderCategory,
+  interpolateReminderTemplate,
+  resolveReminderTemplate,
+} from '../lib/sign-reminder-templates.ts';
 import { toast } from '../lib/toast.ts';
 import { DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
 
 export type SignerProgressFilterBucket = 'all' | SignSignerProgressBucket;
 export type WaitingSubView = 'envelopes' | 'signers';
+export type SignerProgressTemplateSelection = 'auto' | SignReminderTemplateCategory;
 
 export interface WaitingViewToggleProps {
   value: WaitingSubView;
@@ -89,6 +103,8 @@ export interface SignSignerProgressPanelViewProps {
   onBucketFilterChange: (next: SignerProgressFilterBucket) => void;
   remindingSignerId: string | null;
   onRemind: (item: SignSignerProgressItem) => void;
+  templateCategory?: SignerProgressTemplateSelection | undefined;
+  onTemplateCategoryChange?: ((next: SignerProgressTemplateSelection) => void) | undefined;
 }
 
 export function SignSignerProgressPanelView({
@@ -102,9 +118,12 @@ export function SignSignerProgressPanelView({
   onBucketFilterChange,
   remindingSignerId,
   onRemind,
+  templateCategory = 'auto',
+  onTemplateCategoryChange,
 }: SignSignerProgressPanelViewProps) {
   const t = useTranslations('sign');
   const f = useFormat();
+  const templateSelectId = useId();
 
   const counts = data?.counts ?? {
     all: 0,
@@ -144,26 +163,52 @@ export function SignSignerProgressPanelView({
 
   return (
     <div className="space-y-3" data-testid="sign-signer-progress-panel">
-      <div
-        role="group"
-        aria-label={t('signerProgress.filterGroupLabel')}
-        data-testid="sign-signer-progress-filters"
-        className="flex flex-wrap items-center gap-1.5"
-      >
-        {filterChips.map((chip) => (
-          <Button
-            key={chip.key}
-            type="button"
-            size="sm"
-            variant={bucketFilter === chip.key ? 'secondary' : 'outline'}
-            className="max-md:min-h-11 text-xs"
-            aria-pressed={bucketFilter === chip.key}
-            data-testid={`signer-progress-chip-${chip.key}`}
-            onClick={() => onBucketFilterChange(chip.key)}
-          >
-            {chip.label}
-          </Button>
-        ))}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+        <div
+          role="group"
+          aria-label={t('signerProgress.filterGroupLabel')}
+          data-testid="sign-signer-progress-filters"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {filterChips.map((chip) => (
+            <Button
+              key={chip.key}
+              type="button"
+              size="sm"
+              variant={bucketFilter === chip.key ? 'secondary' : 'outline'}
+              className="max-md:min-h-11 text-xs"
+              aria-pressed={bucketFilter === chip.key}
+              data-testid={`signer-progress-chip-${chip.key}`}
+              onClick={() => onBucketFilterChange(chip.key)}
+            >
+              {chip.label}
+            </Button>
+          ))}
+        </div>
+
+        {canWriteSign && onTemplateCategoryChange ? (
+          <div className="min-w-0 space-y-1 sm:w-64" data-testid="signer-progress-template-picker">
+            <Label htmlFor={templateSelectId} className="text-xs font-medium text-muted-foreground">
+              {t('reminderTemplates.pickerLabel')}
+            </Label>
+            <NativeSelect
+              id={templateSelectId}
+              className="min-h-11 w-full [&_select]:min-h-11"
+              value={templateCategory}
+              onChange={(event) =>
+                onTemplateCategoryChange(event.target.value as SignerProgressTemplateSelection)
+              }
+              data-testid="signer-progress-template-select"
+            >
+              <NativeSelectOption value="auto">{t('reminderTemplates.autoOption')}</NativeSelectOption>
+              {SIGN_REMINDER_TEMPLATE_CATEGORIES.map((category) => (
+                <NativeSelectOption key={category} value={category}>
+                  {t(`reminderTemplates.categories.${category}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        ) : null}
       </div>
 
       {isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
@@ -329,8 +374,30 @@ export interface SignSignerProgressPanelProps {
 
 export function SignSignerProgressPanel({ slug, canWriteSign = false }: SignSignerProgressPanelProps) {
   const t = useTranslations('sign');
+  const locale: 'vi' | 'en' = useLocale().startsWith('en') ? 'en' : 'vi';
+  const f = useFormat();
   const [bucketFilter, setBucketFilter] = useState<SignerProgressFilterBucket>('all');
+  const [templateCategory, setTemplateCategory] = useState<SignerProgressTemplateSelection>('auto');
   const [remindingSignerId, setRemindingSignerId] = useState<string | null>(null);
+
+  const reminderOrpc = (
+    orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
+  )?.sign?.reminderSettings;
+
+  const reminderSettingsQuery = useQuery(
+    reminderOrpc
+      ? {
+          ...reminderOrpc.get.queryOptions({ input: {} }),
+          enabled: Boolean(slug),
+          retry: false,
+        }
+      : {
+          queryKey: ['sign', 'reminderSettings', 'get', 'signer-progress-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const savedTemplates = reminderSettingsQuery.data?.settings?.reminderTemplates;
 
   const progressQuery = useQuery({
     queryKey: ['sign', 'signer-progress', slug, bucketFilter],
@@ -342,7 +409,19 @@ export function SignSignerProgressPanel({ slug, canWriteSign = false }: SignSign
   const remindMutation = useMutation({
     mutationFn: async (item: SignSignerProgressItem) => {
       setRemindingSignerId(item.signerId);
-      await signApi.remindEnvelope(item.envelopeId, item.signerId);
+      const category: SignReminderTemplateCategory =
+        templateCategory === 'auto'
+          ? inferContractReminderCategory(item.envelopeTitle)
+          : templateCategory;
+      const tpl = resolveReminderTemplate(category, savedTemplates, locale);
+      const vars = {
+        signerName: item.signerName,
+        contractTitle: item.envelopeTitle,
+        deadlineText: item.expiresAt ? f.dateTime(item.expiresAt) : null,
+      };
+      const subject = interpolateReminderTemplate(tpl.emailSubject, vars, locale).slice(0, SIGN_REMIND_SUBJECT_MAX);
+      const message = interpolateReminderTemplate(tpl.emailBody, vars, locale).slice(0, SIGN_REMIND_MESSAGE_MAX);
+      await signApi.remindEnvelope(item.envelopeId, item.signerId, { subject, message });
       return item;
     },
     onSuccess: (item) => {
@@ -369,6 +448,8 @@ export function SignSignerProgressPanel({ slug, canWriteSign = false }: SignSign
       onBucketFilterChange={setBucketFilter}
       remindingSignerId={remindingSignerId}
       onRemind={(item) => remindMutation.mutate(item)}
+      templateCategory={templateCategory}
+      onTemplateCategoryChange={setTemplateCategory}
     />
   );
 }

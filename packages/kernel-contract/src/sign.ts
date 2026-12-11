@@ -4948,7 +4948,39 @@ export const zSignIntakeCheckResult = z.strictObject({
 });
 export type SignIntakeCheckResult = z.infer<typeof zSignIntakeCheckResult>;
 
-// Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519; Slice 11B-a, #6592).
+// Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519; Slice 11B-a, #6592; Slice 46, #8019).
+export const SIGN_REMINDER_TEMPLATE_CATEGORIES = [
+  'service_contract',
+  'lease_contract',
+  'sales_purchase',
+  'nda',
+  'acceptance_liquidation',
+  'general',
+] as const;
+export const zSignReminderTemplateCategory = z.enum(SIGN_REMINDER_TEMPLATE_CATEGORIES);
+export type SignReminderTemplateCategory = z.infer<typeof zSignReminderTemplateCategory>;
+
+export const SIGN_REMINDER_TEMPLATE_SUBJECT_MAX = 200;
+export const SIGN_REMINDER_TEMPLATE_BODY_MAX = 1000;
+export const SIGN_REMINDER_TEMPLATE_ZALO_MAX = 1000;
+
+export const zSignReminderTemplateEntry = z.strictObject({
+  emailSubject: z.string().max(SIGN_REMINDER_TEMPLATE_SUBJECT_MAX * 2).nullable().optional(),
+  emailBody: z.string().max(SIGN_REMINDER_TEMPLATE_BODY_MAX * 2).nullable().optional(),
+  zaloMessage: z.string().max(SIGN_REMINDER_TEMPLATE_ZALO_MAX * 2).nullable().optional(),
+});
+export type SignReminderTemplateEntry = z.infer<typeof zSignReminderTemplateEntry>;
+
+export const zSignReminderTemplatesMap = z.strictObject({
+  service_contract: zSignReminderTemplateEntry.optional(),
+  lease_contract: zSignReminderTemplateEntry.optional(),
+  sales_purchase: zSignReminderTemplateEntry.optional(),
+  nda: zSignReminderTemplateEntry.optional(),
+  acceptance_liquidation: zSignReminderTemplateEntry.optional(),
+  general: zSignReminderTemplateEntry.optional(),
+});
+export type SignReminderTemplatesMap = z.infer<typeof zSignReminderTemplatesMap>;
+
 export const zSignReminderSettings = z.strictObject({
   autoRemindEnabled: z.boolean(),
   firstReminderDays: z.number().int().min(SIGN_REMINDER_FIRST_DAYS_MIN).max(SIGN_REMINDER_FIRST_DAYS_MAX),
@@ -4960,6 +4992,7 @@ export const zSignReminderSettings = z.strictObject({
   zaloRemindEnabled: z.boolean(),
   approvalThresholdEnabled: z.boolean(),
   approvalThresholdVnd: z.string().nullable(),
+  reminderTemplates: zSignReminderTemplatesMap.optional(),
   version: z.number().int(),
   updatedAt: z.string().nullable(),
 });
@@ -4988,6 +5021,7 @@ export const zSignReminderSettingsSaveInput = z.strictObject({
   zaloRemindEnabled: z.boolean().optional(),
   approvalThresholdEnabled: z.boolean().optional(),
   approvalThresholdVnd: z.string().max(32).nullable().optional(),
+  reminderTemplates: zSignReminderTemplatesMap.optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignReminderSettingsSaveInput = z.infer<typeof zSignReminderSettingsSaveInput>;

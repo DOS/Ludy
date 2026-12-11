@@ -15,6 +15,10 @@ import {
   SIGN_REMINDER_NOTE_MAX,
   SIGN_REMINDER_REPEAT_DAYS_MAX,
   SIGN_REMINDER_REPEAT_DAYS_MIN,
+  SIGN_REMINDER_TEMPLATE_BODY_MAX,
+  SIGN_REMINDER_TEMPLATE_CATEGORIES,
+  SIGN_REMINDER_TEMPLATE_SUBJECT_MAX,
+  SIGN_REMINDER_TEMPLATE_ZALO_MAX,
   tableWrite,
   zId,
   zSignEnvelopeExtendExpiryInput,
@@ -26,6 +30,8 @@ import {
   type SignReminderSettingsGetResult,
   type SignReminderSettingsResetResult,
   type SignReminderSettingsSaveResult,
+  type SignReminderTemplateEntry,
+  type SignReminderTemplatesMap,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { appendSigningEvent } from './events.ts';
@@ -53,6 +59,7 @@ export const DEFAULT_SIGN_REMINDER_SETTINGS: SignReminderSettings = {
   zaloRemindEnabled: true,
   approvalThresholdEnabled: false,
   approvalThresholdVnd: null,
+  reminderTemplates: {},
   version: 0,
   updatedAt: null,
 };
@@ -122,6 +129,7 @@ const SIGN_REMINDER_SETTINGS_WRITE = tableWrite(signManifest.tables, 'ludy_sign'
   'zalo_remind_enabled',
   'approval_threshold_enabled',
   'approval_threshold_vnd',
+  'reminder_templates_json',
   'version',
   'updated_by',
   'created_at',
@@ -190,6 +198,107 @@ export function normalizeSignReminderText(raw: string | null | undefined, max: n
   return cleaned;
 }
 
+/**
+ * Normalizes NFC, preserves intentional line breaks while stripping bidi/format and control characters,
+ * and enforces the maximum character length. Returns null when empty.
+ */
+function normalizeSignReminderMultilineText(
+  raw: string | null | undefined,
+  max: number,
+  label: string,
+): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = raw
+    .normalize('NFC')
+    .replace(/\r\n?/gu, '\n')
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (ch) => (ch === '\n' ? '\n' : ' '))
+    .split('\n')
+    .map((line) => line.replace(/[^\S\n]+/gu, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
+  if (cleaned.length === 0) return null;
+  if (cleaned.length > max) {
+    throw new DomainError('SIGN_REMINDER_NOTE_TOO_LONG', 422, `${label} must be at most ${max} characters`);
+  }
+  return cleaned;
+}
+
+function normalizeSignReminderTemplates(raw: SignReminderTemplatesMap | undefined): SignReminderTemplatesMap {
+  if (!raw) return {};
+  const result: SignReminderTemplatesMap = {};
+  for (const category of SIGN_REMINDER_TEMPLATE_CATEGORIES) {
+    const entry = raw[category];
+    if (!entry) continue;
+    const emailSubject = normalizeSignReminderText(
+      entry.emailSubject,
+      SIGN_REMINDER_TEMPLATE_SUBJECT_MAX,
+      `Reminder template (${category}) email subject`,
+    );
+    const emailBody = normalizeSignReminderMultilineText(
+      entry.emailBody,
+      SIGN_REMINDER_TEMPLATE_BODY_MAX,
+      `Reminder template (${category}) email body`,
+    );
+    const zaloMessage = normalizeSignReminderMultilineText(
+      entry.zaloMessage,
+      SIGN_REMINDER_TEMPLATE_ZALO_MAX,
+      `Reminder template (${category}) Zalo message`,
+    );
+    if (emailSubject !== null || emailBody !== null || zaloMessage !== null) {
+      const cleanedEntry: SignReminderTemplateEntry = {
+        ...(emailSubject !== null ? { emailSubject } : {}),
+        ...(emailBody !== null ? { emailBody } : {}),
+        ...(zaloMessage !== null ? { zaloMessage } : {}),
+      };
+      result[category] = cleanedEntry;
+    }
+  }
+  return result;
+}
+
+function parseStoredReminderTemplates(raw: unknown): SignReminderTemplatesMap {
+  let obj: unknown = raw;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return {};
+  }
+  const record = obj as Record<string, unknown>;
+  const result: SignReminderTemplatesMap = {};
+  for (const category of SIGN_REMINDER_TEMPLATE_CATEGORIES) {
+    const rawEntry = record[category];
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+    const entryObj = rawEntry as Record<string, unknown>;
+    const emailSubject =
+      typeof entryObj.emailSubject === 'string' && entryObj.emailSubject.length > 0
+        ? entryObj.emailSubject
+        : undefined;
+    const emailBody =
+      typeof entryObj.emailBody === 'string' && entryObj.emailBody.length > 0
+        ? entryObj.emailBody
+        : undefined;
+    const zaloMessage =
+      typeof entryObj.zaloMessage === 'string' && entryObj.zaloMessage.length > 0
+        ? entryObj.zaloMessage
+        : undefined;
+    if (emailSubject !== undefined || emailBody !== undefined || zaloMessage !== undefined) {
+      result[category] = {
+        ...(emailSubject !== undefined ? { emailSubject } : {}),
+        ...(emailBody !== undefined ? { emailBody } : {}),
+        ...(zaloMessage !== undefined ? { zaloMessage } : {}),
+      };
+    }
+  }
+  return result;
+}
+
 function parseApprovalThresholdVnd(raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined) return null;
   const trimmed = raw.trim();
@@ -215,6 +324,7 @@ function toReminderSettings(row: {
   zalo_remind_enabled: boolean;
   approval_threshold_enabled: boolean;
   approval_threshold_vnd: string | null;
+  reminder_templates_json?: unknown;
   version: number;
   updated_at: Date | string;
 }): SignReminderSettings {
@@ -232,6 +342,7 @@ function toReminderSettings(row: {
       row.approval_threshold_vnd !== null
         ? trimDepositDecimalString(new Decimal(row.approval_threshold_vnd).toFixed())
         : null,
+    reminderTemplates: parseStoredReminderTemplates(row.reminder_templates_json),
     version: row.version,
     updatedAt: (row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at)).toISOString(),
   };
@@ -301,6 +412,7 @@ export const signReminderSettingsGet = defineQuery({
         'zalo_remind_enabled',
         'approval_threshold_enabled',
         'approval_threshold_vnd',
+        'reminder_templates_json',
         'version',
         'updated_at',
       ])
@@ -344,6 +456,7 @@ export const signReminderSettingsSave = defineCommand({
         'zalo_remind_enabled',
         'approval_threshold_enabled',
         'approval_threshold_vnd',
+        'reminder_templates_json',
       ])
       .where('org_id', '=', ctx.orgId)
       .forUpdate()
@@ -379,6 +492,14 @@ export const signReminderSettingsSave = defineCommand({
       );
     }
 
+    const reminderTemplates =
+      input.reminderTemplates !== undefined
+        ? normalizeSignReminderTemplates(input.reminderTemplates)
+        : existing
+          ? parseStoredReminderTemplates(existing.reminder_templates_json)
+          : {};
+    const reminderTemplatesJson = JSON.stringify(reminderTemplates);
+
     const nextVersion = existing ? existing.version + 1 : 1;
     const saved = existing
       ? await ctx.trx
@@ -394,6 +515,7 @@ export const signReminderSettingsSave = defineCommand({
             zalo_remind_enabled: zaloRemindEnabled,
             approval_threshold_enabled: approvalThresholdEnabled,
             approval_threshold_vnd: approvalThresholdVnd,
+            reminder_templates_json: reminderTemplatesJson,
             version: nextVersion,
             updated_by: userId,
             updated_at: ctx.now,
@@ -411,6 +533,7 @@ export const signReminderSettingsSave = defineCommand({
             'zalo_remind_enabled',
             'approval_threshold_enabled',
             'approval_threshold_vnd',
+            'reminder_templates_json',
             'version',
             'updated_at',
           ])
@@ -429,6 +552,7 @@ export const signReminderSettingsSave = defineCommand({
             zalo_remind_enabled: zaloRemindEnabled,
             approval_threshold_enabled: approvalThresholdEnabled,
             approval_threshold_vnd: approvalThresholdVnd,
+            reminder_templates_json: reminderTemplatesJson,
             version: 1,
             updated_by: userId,
             created_at: ctx.now,
@@ -445,12 +569,13 @@ export const signReminderSettingsSave = defineCommand({
             'zalo_remind_enabled',
             'approval_threshold_enabled',
             'approval_threshold_vnd',
+            'reminder_templates_json',
             'version',
             'updated_at',
           ])
           .executeTakeFirstOrThrow();
 
-    // Never persist free-text note content in the append-only audit log.
+    // Never persist free-text note or template content in the append-only audit log.
     ctx.audit({
       autoRemindEnabled: saved.auto_remind_enabled,
       firstReminderDays: saved.first_reminder_days,
@@ -465,6 +590,7 @@ export const signReminderSettingsSave = defineCommand({
         saved.approval_threshold_vnd !== null
           ? trimDepositDecimalString(new Decimal(saved.approval_threshold_vnd).toFixed())
           : null,
+      reminderTemplateCategories: Object.keys(reminderTemplates),
       version: saved.version,
     });
 
