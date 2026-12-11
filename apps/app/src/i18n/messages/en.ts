@@ -30618,6 +30618,9 @@ export const en = {
       recurring_expense: {
         generate_drafts: 'Generate unposted monthly voucher drafts from recurring expense templates for approval',
       },
+      periodic: {
+        checklist: 'View monthly periodic operations checklist (depreciation, prepaid allocation, recurring expenses, bank review)',
+      },
       aging: 'View receivables or payables by days past due',
       party_ranking: 'View the customers who bought the most or the suppliers bought from the most in a period',
       home_money: 'See what customers owe, what you owe and the bank balance on Home',
@@ -37991,6 +37994,54 @@ export const en = {
       crossAudit: '2. 6-pair cross-audit & tax risk',
       managerialPnl: '3. Managerial P&L',
       receipts: '4. Lock & tax receipts',
+    },
+    periodicOps: {
+      title: 'Monthly periodic operations',
+      subtitle: 'Prepare periodic proposals for {month} for human approval in Inbox.',
+      summaryCounts: '{done} done, {open} action needed',
+      runBatchButton: 'Prepare monthly periodic proposals',
+      runningBatch: 'Preparing proposals...',
+      goToInbox: 'Open Inbox for approval',
+      viewPendingDepreciation: 'View pending depreciation proposal',
+      viewerHint: 'You have read-only access and cannot prepare periodic proposals.',
+      estimatedLabel: 'Estimated this month',
+      status: {
+        done: 'Done',
+        action_needed: 'Action needed',
+        not_applicable: 'Not applicable',
+      },
+      steps: {
+        depreciation_fixed_assets: {
+          title: 'Fixed-asset depreciation (Account 214)',
+          count: '{count} fixed assets',
+          link: 'Open fixed assets',
+        },
+        allocation_prepaid_tools: {
+          title: 'Prepaid & tools allocation (Account 242)',
+          count: '{count} prepaid items',
+          link: 'Open fixed assets',
+        },
+        recurring_expenses: {
+          title: 'Monthly recurring expenses',
+          count: '{count} recurring templates',
+          link: 'Open recurring expenses',
+        },
+        bank_and_fx_review: {
+          title: 'Bank statement & FX review',
+          count: '{count} unmatched bank lines',
+          doneHint: 'No unmatched bank lines in this month',
+          link: 'Open bank statements',
+        },
+      },
+      result: {
+        title: 'Periodic proposal preparation results',
+        depreciationCreated: 'Created depreciation and prepaid allocation proposal in the Inbox for approval.',
+        depreciationSkipped: 'Depreciation and prepaid allocation: nothing new to prepare.',
+        depreciationError: 'Depreciation and prepaid allocation failed: {message}',
+        recurringCreated: 'Created {created} recurring expense proposals for approval ({skipped} skipped, {failed} failed).',
+        recurringSkipped: 'Recurring expenses: no new templates to generate ({skipped} skipped).',
+        recurringError: 'Recurring expenses failed: {message}',
+      },
     },
     ly: {
       title: 'Month-end executive brief',

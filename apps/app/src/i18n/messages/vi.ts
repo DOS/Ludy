@@ -30622,6 +30622,9 @@ export const vi = {
       recurring_expense: {
         generate_drafts: 'Tạo chứng từ chi nháp chờ duyệt cho tháng từ các mẫu chi phí định kỳ',
       },
+      periodic: {
+        checklist: 'Xem danh sách bút toán định kỳ cuối tháng (khấu hao, phân bổ CCDC, chi phí định kỳ, ngân hàng)',
+      },
       aging: 'Xem công nợ phải thu hoặc phải trả theo số ngày quá hạn',
       party_ranking: 'Xem các khách hàng bán nhiều nhất hoặc nhà cung cấp mua nhiều nhất của một kỳ',
       home_money: 'Xem số tiền chưa thu, chưa trả và tiền ngân hàng trên Tổng quan',
@@ -37995,6 +37998,54 @@ export const vi = {
       crossAudit: '2. Đối chiếu 6 cặp & Rủi ro thuế',
       managerialPnl: '3. Lãi lỗ quản trị',
       receipts: '4. Khóa sổ & Biên nhận thuế',
+    },
+    periodicOps: {
+      title: 'Bút toán định kỳ cuối tháng',
+      subtitle: 'Chuẩn bị đề xuất định kỳ tháng {month}, chờ duyệt trong Hộp duyệt.',
+      summaryCounts: '{done} đã xong, {open} cần thực hiện',
+      runBatchButton: 'Chuẩn bị đề xuất định kỳ tháng này',
+      runningBatch: 'Đang chuẩn bị đề xuất...',
+      goToInbox: 'Mở Hộp duyệt để phê duyệt',
+      viewPendingDepreciation: 'Xem đề xuất khấu hao đang chờ duyệt',
+      viewerHint: 'Bạn đang ở quyền chỉ xem nên không thể tạo đề xuất định kỳ.',
+      estimatedLabel: 'Ước tính kỳ này',
+      status: {
+        done: 'Đã xong',
+        action_needed: 'Cần thực hiện',
+        not_applicable: 'Không phát sinh',
+      },
+      steps: {
+        depreciation_fixed_assets: {
+          title: 'Khấu hao TSCĐ (TK 214)',
+          count: '{count} tài sản cố định',
+          link: 'Mở sổ tài sản',
+        },
+        allocation_prepaid_tools: {
+          title: 'Phân bổ CCDC & chi phí trả trước (TK 242)',
+          count: '{count} khoản trả trước / CCDC',
+          link: 'Mở sổ tài sản',
+        },
+        recurring_expenses: {
+          title: 'Chi phí định kỳ hàng tháng',
+          count: '{count} mẫu chi phí định kỳ',
+          link: 'Mở chi phí định kỳ',
+        },
+        bank_and_fx_review: {
+          title: 'Đối chiếu sao kê ngân hàng & chênh lệch tỷ giá',
+          count: '{count} dòng sao kê chưa đối chiếu',
+          doneHint: 'Không có dòng sao kê chưa đối chiếu trong tháng',
+          link: 'Mở sao kê ngân hàng',
+        },
+      },
+      result: {
+        title: 'Kết quả chuẩn bị đề xuất định kỳ',
+        depreciationCreated: 'Đã tạo đề xuất khấu hao & phân bổ CCDC chờ duyệt trong Hộp duyệt.',
+        depreciationSkipped: 'Khấu hao & phân bổ CCDC: không cần tạo thêm.',
+        depreciationError: 'Khấu hao & phân bổ CCDC gặp lỗi: {message}',
+        recurringCreated: 'Đã tạo {created} đề xuất chi phí định kỳ chờ duyệt (bỏ qua {skipped}, lỗi {failed}).',
+        recurringSkipped: 'Chi phí định kỳ: không có mẫu mới cần tạo (bỏ qua {skipped}).',
+        recurringError: 'Chi phí định kỳ gặp lỗi: {message}',
+      },
     },
     ly: {
       title: 'Tóm tắt chốt sổ cuối tháng',
