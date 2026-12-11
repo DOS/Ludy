@@ -122,3 +122,93 @@ export const zExportTemplateDelete = z.object({
   id: zId,
 });
 export type ExportTemplateDelete = z.infer<typeof zExportTemplateDelete>;
+
+// Closed field catalog per voucher kind (purchase/sale vs cash) for deterministic & AI template suggestion (Wave 68b, #8066).
+export const EXPORT_FIELD_KEYS_BY_VOUCHER_KIND: Record<ExportTemplateVoucherKind, readonly CanonicalVoucherFieldKey[]> = {
+  purchase: [
+    'entryDate',
+    'voucherNo',
+    'description',
+    'invoice.series',
+    'invoice.number',
+    'invoice.date',
+    'party.name',
+    'party.taxCode',
+    'party.address',
+    'line.lineNo',
+    'line.description',
+    'line.unit',
+    'line.quantity',
+    'line.unitPrice',
+    'line.amount',
+    'line.debitAccount',
+    'line.creditAccount',
+    'vat.code',
+    'vat.otherRate',
+    'vatAmount',
+    'vatAccount',
+    'static',
+  ],
+  sale: [
+    'entryDate',
+    'voucherNo',
+    'description',
+    'invoice.series',
+    'invoice.number',
+    'invoice.date',
+    'party.name',
+    'party.taxCode',
+    'party.address',
+    'line.lineNo',
+    'line.description',
+    'line.unit',
+    'line.quantity',
+    'line.unitPrice',
+    'line.amount',
+    'line.debitAccount',
+    'line.creditAccount',
+    'vat.code',
+    'vat.otherRate',
+    'vatAmount',
+    'vatAccount',
+    'static',
+  ],
+  cash: [
+    'entryDate',
+    'voucherNo',
+    'description',
+    'party.name',
+    'party.taxCode',
+    'party.address',
+    'personName',
+    'line.lineNo',
+    'line.description',
+    'line.amount',
+    'line.debitAccount',
+    'line.creditAccount',
+    'static',
+  ],
+};
+
+export const EXPORT_TEMPLATE_SUGGEST_SOURCES = ['deterministic', 'ai'] as const;
+export type ExportTemplateSuggestSource = (typeof EXPORT_TEMPLATE_SUGGEST_SOURCES)[number];
+
+export const EXPORT_TEMPLATE_SUGGEST_AI_STATUSES = ['ok', 'off', 'budget_exceeded', 'failed'] as const;
+export type ExportTemplateSuggestAiStatus = (typeof EXPORT_TEMPLATE_SUGGEST_AI_STATUSES)[number];
+
+export const zExportTemplateSuggestInput = z.object({
+  voucherKind: z.enum(EXPORT_TEMPLATE_VOUCHER_KINDS),
+  prompt: z.string().trim().min(1).max(4000),
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type ExportTemplateSuggestInput = z.infer<typeof zExportTemplateSuggestInput>;
+
+export const zExportTemplateSuggestResult = z.object({
+  sheetName: zExportSheetName,
+  dateFormat: z.enum(EXPORT_TEMPLATE_DATE_FORMATS),
+  columns: z.array(zExportTemplateColumn).max(EXPORT_TEMPLATE_MAX_COLUMNS),
+  source: z.enum(EXPORT_TEMPLATE_SUGGEST_SOURCES),
+  aiStatus: z.enum(EXPORT_TEMPLATE_SUGGEST_AI_STATUSES),
+  unmatchedTokens: z.array(z.string().max(120)).max(EXPORT_TEMPLATE_MAX_COLUMNS),
+});
+export type ExportTemplateSuggestResult = z.infer<typeof zExportTemplateSuggestResult>;
