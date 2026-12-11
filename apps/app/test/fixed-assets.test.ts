@@ -1,7 +1,24 @@
 // The register form (#919): its defaults per kind, its checks and the input it sends, and the months offered for a
 // depreciation.
 import { describe, expect, it } from 'vitest';
-import { canEnterFromLine, defaultAccounts, findDuplicateAsset, FIXED_ASSET_FORM_FIELDS, fixedAssetFieldProblem, fixedAssetFormProblem, fixedAssetInput, formFromUnregistered, monthLabel, previousMonth, recentMonths, type FixedAssetForm } from '../src/lib/fixed-assets.ts';
+import {
+  canEnterFromLine,
+  countUnregisteredByKind,
+  defaultAccounts,
+  defaultKindForTab,
+  filterFixedAssetsByTab,
+  findDuplicateAsset,
+  FIXED_ASSET_FORM_FIELDS,
+  fixedAssetFieldProblem,
+  fixedAssetFormProblem,
+  fixedAssetInput,
+  formFromUnregistered,
+  monthLabel,
+  previousMonth,
+  recentMonths,
+  summarizeFixedAssets,
+  type FixedAssetForm,
+} from '../src/lib/fixed-assets.ts';
 
 const form = (over: Partial<FixedAssetForm> = {}): FixedAssetForm => ({
   kind: 'fixed_asset',
@@ -147,5 +164,70 @@ describe('the brought-forward fields of the form', () => {
     const prepaid = carried({ kind: 'prepaid_cost', ...defaultAccounts('prepaid_cost') });
     expect(fixedAssetFieldProblem(prepaid, 'broughtForward')).toBe(false);
     expect(fixedAssetInput(prepaid)).not.toHaveProperty('broughtForward');
+  });
+});
+
+describe('split tabs, KPI summary, and unregistered counters (#8105)', () => {
+  const items = [
+    {
+      kind: 'fixed_asset' as const,
+      cost: '36000000',
+      posted: '6000000',
+      remaining: '30000000',
+      startMonth: '2026-01',
+      months: 36,
+      ended: null,
+      broughtForward: null,
+    },
+    {
+      kind: 'prepaid_cost' as const,
+      cost: '12000000',
+      posted: '4000000',
+      remaining: '8000000',
+      startMonth: '2026-06',
+      months: 12,
+      ended: null,
+      broughtForward: null,
+    },
+    {
+      kind: 'prepaid_cost' as const,
+      cost: '6000000',
+      posted: '3000000',
+      remaining: '3000000',
+      startMonth: '2026-01',
+      months: 6,
+      ended: { month: '2026-03', reason: 'Hỏng' },
+      broughtForward: null,
+    },
+  ];
+
+  it('filters rows by tab and picks the matching default kind', () => {
+    expect(filterFixedAssetsByTab(items, 'all')).toHaveLength(3);
+    expect(filterFixedAssetsByTab(items, 'prepaid')).toHaveLength(2);
+    expect(filterFixedAssetsByTab(items, 'fixed_asset')).toHaveLength(1);
+    expect(defaultKindForTab('all')).toBe('fixed_asset');
+    expect(defaultKindForTab('fixed_asset')).toBe('fixed_asset');
+    expect(defaultKindForTab('prepaid')).toBe('prepaid_cost');
+  });
+
+  it('computes decimal.js KPI totals and excludes ended assets from estimatedMonthlyCharge', () => {
+    expect(summarizeFixedAssets(items, 'prepaid', '2026-10')).toEqual({
+      count: 2,
+      activeCount: 1,
+      endedCount: 1,
+      totalCost: '18000000',
+      totalPosted: '7000000',
+      totalRemaining: '11000000',
+      estimatedMonthlyCharge: '1000000',
+    });
+    expect(summarizeFixedAssets(items, 'all', '2026-10').estimatedMonthlyCharge).toBe('2000000');
+  });
+
+  it('splits unregistered purchase lines by TK 242 vs TK 211/213', () => {
+    expect(countUnregisteredByKind([{ account: '2111' }, { account: '2131' }, { account: '242' }, { account: '2421' }])).toEqual({
+      total: 4,
+      fixedAssetCount: 2,
+      prepaidCount: 2,
+    });
   });
 });
