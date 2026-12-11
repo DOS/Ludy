@@ -118,8 +118,16 @@ export function downloadSignAnalyticsCsv(filename: string, csvContent: string): 
   anchor.href = url;
   anchor.download = filename;
   anchor.style.display = 'none';
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
+  try {
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
+  } catch (err) {
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    throw err;
+  }
 }

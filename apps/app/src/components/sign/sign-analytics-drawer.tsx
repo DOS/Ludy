@@ -4,7 +4,6 @@
 // and formula-safe UTF-8 CSV export.
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { BarChart3, Download, Info } from 'lucide-react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -15,6 +14,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@ludy/ui/components/dialog';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import {
   SIGN_ANALYTICS_WINDOWS,
@@ -152,7 +161,7 @@ export function SignAnalyticsDrawerView({
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-lg font-semibold">
-            <BarChart3 className="h-5 w-5 text-primary" aria-hidden="true" />
+            <NavIcon name="reports" className="h-5 w-5 text-primary" />
             <span>{t('analytics.title')}</span>
           </DialogTitle>
           <DialogDescription>{t('analytics.subtitle')}</DialogDescription>
@@ -191,7 +200,7 @@ export function SignAnalyticsDrawerView({
                 data-testid="sign-analytics-export-staff-csv"
                 onClick={onExportStaffCsv}
               >
-                <Download className="h-4 w-4" aria-hidden="true" />
+                <ProjectIcon name="download" className="h-4 w-4" />
                 <span>{t('analytics.exportStaffCsv')}</span>
               </Button>
               <Button
@@ -203,7 +212,7 @@ export function SignAnalyticsDrawerView({
                 data-testid="sign-analytics-export-template-csv"
                 onClick={onExportTemplateCsv}
               >
-                <Download className="h-4 w-4" aria-hidden="true" />
+                <ProjectIcon name="download" className="h-4 w-4" />
                 <span>{t('analytics.exportTemplateCsv')}</span>
               </Button>
             </div>
@@ -231,7 +240,10 @@ export function SignAnalyticsDrawerView({
                   role="status"
                   data-testid="sign-analytics-truncated-notice"
                 >
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <NavIcon
+                    name="info"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                  />
                   <span>{t('analytics.truncatedNotice', { count: summary.scannedCount })}</span>
                 </div>
               ) : null}
@@ -279,7 +291,7 @@ export function SignAnalyticsDrawerView({
                   <span className="text-xs font-medium text-foreground">
                     {t('analytics.insightsTitle')}
                   </span>
-                  <Badge variant="secondary" className="text-[11px] font-normal">
+                  <Badge variant="secondary" className="text-xs font-normal">
                     {t('analytics.insightsDeterministicBadge')}
                   </Badge>
                 </div>
@@ -332,74 +344,76 @@ export function SignAnalyticsDrawerView({
                       {t('analytics.emptyState')}
                     </div>
                   ) : (
-                    <div role="tabpanel" className="overflow-x-auto rounded-md border border-border">
-                      <table
-                        className="w-full border-collapse text-left text-xs"
+                    <div role="tabpanel" className="rounded-md border border-border">
+                      <Table
+                        className="text-xs"
                         data-testid="sign-analytics-staff-table"
                       >
-                        <thead className="border-b border-border bg-muted/40 text-muted-foreground">
-                          <tr>
-                            <th scope="col" className="px-3 py-2.5 font-medium">
+                        <TableHeader className="bg-muted/40 [&_th]:text-muted-foreground">
+                          <TableRow className="hover:bg-transparent">
+                            <TableHead scope="col" className="px-3 py-2.5 font-medium">
                               {t('analytics.colStaff')}
-                            </th>
-                            <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                               {t('analytics.colSent')}
-                            </th>
-                            <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                               {t('analytics.colCompleted')}
-                            </th>
-                            <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                               {t('analytics.colInProgress')}
-                            </th>
-                            <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                               {t('analytics.colDeclined')}
-                            </th>
-                            <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                               {t('analytics.colExpired')}
-                            </th>
-                            <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                               {t('analytics.colCompletionRate')}
-                            </th>
-                            <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                               {t('analytics.colAvgTurnaround')}
-                            </th>
-                            <th scope="col" className="px-3 py-2.5 text-right font-medium">
+                            </TableHead>
+                            <TableHead scope="col" className="px-3 py-2.5 text-right font-medium">
                               {t('analytics.colMedianTurnaround')}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border">
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
                           {summary.byStaff.map((row) => (
-                            <tr key={row.userId} className="hover:bg-muted/20">
-                              <td className="px-3 py-2.5 font-medium text-foreground">
+                            <TableRow key={row.userId} className="hover:bg-muted/20">
+                              <TableCell className="px-3 py-2.5 text-xs font-medium text-foreground">
                                 {row.displayName}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">{row.sentCount}</td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
+                                {row.sentCount}
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.completedCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.inProgressCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.declinedCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.expiredCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right font-medium tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs font-medium tabular-nums">
                                 {formatRate(row.completionRatePct)}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {formatHours(row.avgTurnaroundHours, formatHoursLabel)}
-                              </td>
-                              <td className="px-3 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-3 py-2.5 text-right text-xs tabular-nums">
                                 {formatHours(row.medianTurnaroundHours, formatHoursLabel)}
-                              </td>
-                            </tr>
+                              </TableCell>
+                            </TableRow>
                           ))}
-                        </tbody>
-                      </table>
+                        </TableBody>
+                      </Table>
                     </div>
                   )
                 ) : summary.byTemplate.length === 0 ? (
@@ -411,43 +425,43 @@ export function SignAnalyticsDrawerView({
                     {t('analytics.emptyState')}
                   </div>
                 ) : (
-                  <div role="tabpanel" className="overflow-x-auto rounded-md border border-border">
-                    <table
-                      className="w-full border-collapse text-left text-xs"
+                  <div role="tabpanel" className="rounded-md border border-border">
+                    <Table
+                      className="text-xs"
                       data-testid="sign-analytics-template-table"
                     >
-                      <thead className="border-b border-border bg-muted/40 text-muted-foreground">
-                        <tr>
-                          <th scope="col" className="px-3 py-2.5 font-medium">
+                      <TableHeader className="bg-muted/40 [&_th]:text-muted-foreground">
+                        <TableRow className="hover:bg-transparent">
+                          <TableHead scope="col" className="px-3 py-2.5 font-medium">
                             {t('analytics.colTemplate')}
-                          </th>
-                          <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                             {t('analytics.colSent')}
-                          </th>
-                          <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                             {t('analytics.colCompleted')}
-                          </th>
-                          <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                             {t('analytics.colInProgress')}
-                          </th>
-                          <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                             {t('analytics.colDeclined')}
-                          </th>
-                          <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                             {t('analytics.colExpired')}
-                          </th>
-                          <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                             {t('analytics.colCompletionRate')}
-                          </th>
-                          <th scope="col" className="px-2 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-2 py-2.5 text-right font-medium">
                             {t('analytics.colAvgTurnaround')}
-                          </th>
-                          <th scope="col" className="px-3 py-2.5 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="px-3 py-2.5 text-right font-medium">
                             {t('analytics.colMedianTurnaround')}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
                         {summary.byTemplate.map((row) => {
                           const rowKey = row.templateId ?? 'standalone';
                           const label =
@@ -455,39 +469,41 @@ export function SignAnalyticsDrawerView({
                               ? standaloneLabel
                               : row.templateTitle?.trim() || unknownTemplateLabel;
                           return (
-                            <tr key={rowKey} className="hover:bg-muted/20">
-                              <td className="px-3 py-2.5 font-medium text-foreground">
+                            <TableRow key={rowKey} className="hover:bg-muted/20">
+                              <TableCell className="px-3 py-2.5 text-xs font-medium text-foreground">
                                 <span className={cn(row.kind === 'standalone' && 'text-muted-foreground')}>
                                   {label}
                                 </span>
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">{row.sentCount}</td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
+                                {row.sentCount}
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.completedCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.inProgressCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.declinedCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {row.expiredCount}
-                              </td>
-                              <td className="px-2 py-2.5 text-right font-medium tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs font-medium tabular-nums">
                                 {formatRate(row.completionRatePct)}
-                              </td>
-                              <td className="px-2 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-2 py-2.5 text-right text-xs tabular-nums">
                                 {formatHours(row.avgTurnaroundHours, formatHoursLabel)}
-                              </td>
-                              <td className="px-3 py-2.5 text-right tabular-nums">
+                              </TableCell>
+                              <TableCell className="px-3 py-2.5 text-right text-xs tabular-nums">
                                 {formatHours(row.medianTurnaroundHours, formatHoursLabel)}
-                              </td>
-                            </tr>
+                              </TableCell>
+                            </TableRow>
                           );
                         })}
-                      </tbody>
-                    </table>
+                      </TableBody>
+                    </Table>
                   </div>
                 )}
               </div>
