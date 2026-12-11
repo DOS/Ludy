@@ -12,6 +12,7 @@ import { createAccount, setVendorDefaultAccount, updateAccount } from './account
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, type FinanceCommandList, type FinanceQueryList } from './intake.ts';
 import { financeInvoiceAdjustmentMatchQuery } from './invoice-adjustment.ts';
+import { financeAiEfficiencySummaryQuery } from './ai-efficiency.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
 import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
@@ -609,6 +610,7 @@ export const financeQueries: FinanceQueryList = [
   ...categorizationQueries,
   ...intakeQueries(),
   financeInvoiceAdjustmentMatchQuery,
+  financeAiEfficiencySummaryQuery,
   financeLyOpsKillSwitchQuery,
 ];
 export {
@@ -651,4 +653,6 @@ export { INTEGRATION_PROBE_PER_HOUR, INTEGRATION_PROBE_TARGET } from './integrat
 export { financeManifest } from './manifest.ts';
 export * from './domain/intake-classifier.ts';
 export * from './domain/invoice-adjustment-draft.ts';
+export * from './domain/ai-efficiency-metrics.ts';
+export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';

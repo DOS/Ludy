@@ -77,3 +77,37 @@ Chi tiêu vẫn vào sổ qua chứng từ như cũ; Ads không ghi sổ. Ludy c
 8. **Automated Boost?** A. Có, sau này, dưới dạng quy tắc trong hạn mức chủ đã duyệt, mỗi lần chi vẫn được ghi (**khuyến nghị**). B. Không bao giờ: Boost luôn thủ công. *Không trả lời: chờ.*
 
 Ngoài ra ADR-0043 đề xuất **trợ lý AI chỉ soạn nháp, không bao giờ chạy** (đây là khuyến nghị của PO Marketing; JOY có thể đảo lại).
+
+## Bản bổ sung ngày 2026-12-11: Mở rộng tạo và chạy chiến dịch đa nền tảng (Google Ads, TikTok Ads, X Ads)
+
+> Quyết định của JOY ngày 2026-12-11 (hộp thoại chọn A1 với PO Engage), issue [#8074](https://github.com/DOS/Ludy/issues/8074), cập nhật [ADR-0043](../adr/0043-ads-write-running-ads.md) và [ads-write.md](ads-write.md).
+
+### 1. Ba bộ kết nối ghi mới đi song song với bộ đọc
+
+Bên cạnh Meta (`metawrite_ads`) và hộp cát ngoại tuyến (`sandboxwrite_ads`), Ludy bổ sung ba bộ kết nối ghi riêng biệt (gọi là "bản song sinh ghi" - write twin), mỗi bộ đi cặp với bộ đọc sẵn có và gắn vào cột kết nối ghi riêng của tài khoản quảng cáo (`ad_account.write_connection_id`):
+
+- **Google Ads (`googlewrite_ads`, đi cặp với `google_ads`):** dùng Google Ads API v26.1 (REST), khóa cứng tên miền đích là `googleads.googleapis.com` và `oauth2.googleapis.com`, xin quyền `https://www.googleapis.com/auth/adwords` qua cặp biến cấu hình ứng dụng ghi riêng `CHANNEL_GOOGLE_ADS_WRITE_*`. Quy đổi đơn vị siêu nhỏ (micro-currency: `cost_micros`, `amount_micros`, 1 đơn vị tiền = 1.000.000 micro) hoàn toàn bằng thư viện số thập phân chính xác `Decimal`, không bao giờ dùng số thực của JavaScript. Mọi chiến dịch, nhóm và mẫu quảng cáo đều được tạo ở trạng thái **tạm dừng** (`PAUSED`).
+- **TikTok Ads (`tiktokwrite_ads`, đi cặp với `tiktok_ads`):** dùng TikTok for Business Marketing API v1.3, khóa cứng tên miền đích là `business-api.tiktok.com`, nhận tham số `auth_code` khi đăng nhập OAuth qua cấu hình ứng dụng ghi riêng `CHANNEL_TIKTOK_ADS_WRITE_*`. Mọi đối tượng tạo mới đều buộc gán `operation_status: DISABLE` (tạm dừng) trước khi bật ở bước cuối; ngân sách tính bằng chuỗi số thập phân chính xác `Decimal`.
+- **X Ads (`xwrite_ads`, đi cặp với `x_ads`):** dùng X Ads API v12 với cơ chế đăng nhập OAuth 2.0 PKCE, khóa cứng tên miền đích là `ads-api.x.com` và `api.x.com`, xin quyền `ads.read ads.write offline.access` qua cấu hình ứng dụng ghi riêng `CHANNEL_X_ADS_WRITE_*`. Có cơ chế khử trùng lặp khi làm mới mã thông báo xoay vòng (rotating refresh-token deduplication) để nhiều tác vụ chạy nền không làm hỏng mã đăng nhập của nhau. Mọi đối tượng tạo mới buộc gán `entity_status: PAUSED`; đơn vị tiền siêu nhỏ quy đổi chính xác bằng `Decimal`.
+
+### 2. Giữ nguyên toàn bộ chốt an toàn của ADR-0043 trên mọi nền tảng
+
+Mọi nguyên tắc bảo vệ tiền và dữ liệu đã áp dụng cho Meta được giữ y nguyên cho Google Ads, TikTok Ads và X Ads:
+
+- **Phần đọc giữ nguyên chỉ đọc:** các tệp kết nối đọc (`google.ts`, `tiktok.ts`, `x-ads.ts`) không bao giờ nhận thêm lệnh ghi và giữ nguyên bài kiểm tra khóa cứng điểm cuối API.
+- **Kết nối ghi riêng và 3 lớp khóa:** luôn cần đủ (1) ứng dụng ghi ở tầng triển khai (`CHANNEL_*_ADS_WRITE_*`), (2) công tắc `ads.write` cấp tổ chức (chủ sở hữu bật, xác thực hai lớp), và (3) cờ `write_enabled` theo từng tài khoản quảng cáo kèm bước đăng nhập cấp quyền ghi riêng. Không bao giờ nâng cấp ngầm kết nối đọc thành kết nối ghi.
+- **Hạn mức chi tiêu và sổ cam kết:** chưa đặt hạn mức ngày/tháng thì không cho chạy; kiểm tra dứt điểm dưới khóa giao dịch cấp tổ chức trước khi gọi nền tảng.
+- **Tạo tạm dừng trước, đối chiếu theo nhãn `ludy:`, tách riêng từng quyền xử lý:** bộ tạo (`AdWriter`) không có lệnh bật quảng cáo; mỗi đối tượng mang nhãn đuôi `ludy:` để hàm `findByTag` đối chiếu tránh tạo trùng khi mạng chập chờn. Nền tảng chạy nền chỉ nhận 6 giao diện đóng băng tách biệt (`adLaunchWriters`, `adActivators`, `adPausers`, `adStateReaders`, `adManagers`, `adRevokers`), mỗi giao diện chỉ làm đúng một việc.
+- **Nút dừng khẩn cấp và tạm dừng trước khi thu hồi mã:** nút `ads.pause_all` tạm dừng mọi chiến dịch Ludy đã chạy trên tất cả các nền tảng và chặn chạy mới. Khi tắt công tắc, ngắt kết nối hoặc xóa thành viên, bản sao mã đã niêm phong được giữ tối đa 7 ngày (mở rộng quyết định ngày 2026-11-03 sang `googlewrite_ads`, `tiktokwrite_ads`, `xwrite_ads`) để worker tạm dừng quảng cáo trước, sau đó thu hồi mã ở nền tảng rồi xóa sạch bản sao.
+- **Con người duyệt chi tiền, AI chỉ soạn nháp:** chạy mới, bật lại, tăng ngân sách hay kéo dài lịch luôn là đề xuất R3 có người duyệt và xác thực hai lớp; đồng nghiệp AI (Uy) chỉ soạn nháp (đi qua đồng hồ ngân sách AI, tắt AI hệ thống lõi vẫn chạy bình thường) và không bao giờ tự chạy hay tăng tiền.
+- **Giữ trọn tính mã nguồn mở (AGPL) cho bản tự vận hành:** bản Ludy mã nguồn mở chạy bằng `docker compose up` dùng địa chỉ callback OAuth trực tiếp `<APP_URL>/channels/oauth/<provider>/callback`, không phụ thuộc dịch vụ bên ngoài nào. Các bản triển khai lưu trữ đa ứng dụng có thể gắn thêm bộ chuyển đổi trung tâm OAuth (external OAuth hub adapter) tùy chọn sau cổng kết nối/mã niêm phong (ADR-0025) mà không làm thay đổi lõi mã nguồn mở hay nới lỏng bất kỳ chốt an toàn nào.
+
+### 3. Lộ trình chia lát xây dựng
+
+Thứ tự triển khai các lát sau khi bản cập nhật tài liệu này được gộp:
+
+1. **Bước 0 (Chuẩn hóa bộ kiểm tra bất biến):** mở rộng bộ kiểm tra bất biến (invariant suite) của Ads để bao phủ nhiều nền tảng ghi và các danh mục giao diện đóng băng mà không làm yếu bất kỳ ranh giới an toàn nào.
+2. **W6a (`googlewrite_ads` trọn gói):** bộ kết nối OAuth ghi, `AdWriter`, bật, tạm dừng, đọc trạng thái, quản lý, thu hồi mã, cấu hình, giao diện và kiểm thử cho Google Ads.
+3. **W6b (`tiktokwrite_ads` trọn gói):** bộ kết nối OAuth ghi (`auth_code`), `AdWriter` (`operation_status: DISABLE`), bật, tạm dừng, đọc trạng thái, quản lý, thu hồi mã, cấu hình, giao diện và kiểm thử cho TikTok Ads.
+4. **W6c (`xwrite_ads` trọn gói):** bộ kết nối OAuth 2.0 PKCE có khử trùng lặp mã làm mới xoay vòng, `AdWriter` (`entity_status: PAUSED`), bật, tạm dừng, đọc trạng thái, quản lý, thu hồi mã, cấu hình, giao diện và kiểm thử cho X Ads.
+5. **W6d (Hoàn thiện kiểm tra hợp lệ và giao diện trình dựng chiến dịch đa nền tảng):** thống nhất kiểm tra hợp lệ theo đặc thù từng nền tảng (mục tiêu, nhắm đối tượng, độ dài chữ, đơn vị tiền), thông báo trạng thái duyệt và hướng dẫn kết nối/thu hồi song ngữ Việt - Anh.

@@ -148,3 +148,49 @@ The eight questions of [the amendment, section 11](../plan/ads-write.md#11-quest
 - **A default cap.** Offered as Q3 option B; not recommended: a high default is a surprise bill.
 - **Let an agent launch inside a cap.** Rejected for the first slices: an R3 action by a non-user actor is a review (P05) and the owner asked for approval before spend; revisit with Automated Boost (Q8).
 - **Customer-list audiences in the first slices.** Rejected: personal data transfer needing a legal basis and a lawyer first.
+
+## Amendment (2026-12-11): Multi-platform write twins (Google Ads, TikTok Ads, X Ads)
+
+- Date: 2026-12-11
+- Deciders: owner (JOY, Engage PO popup A1, 2026-12-11)
+- Issue: [#8074](https://github.com/DOS/Ludy/issues/8074)
+- Amends: points 3, 4, 5, 7a, and 9 of this ADR (and extends the ADR-0025 7-day sealed-copy revoke/pause amendment of 2026-11-03 from Meta and the sandbox to the three additional write twins below).
+
+### Context
+
+The original ADR-0043 scoped live ad writing to Meta (`metawrite_ads`) plus the offline sandbox (`sandboxwrite_ads`) and deferred other ad platforms to separate ADRs. On 2026-12-11, the owner decided to expand Ludy Engage Ads write-side campaign creation, activation, pause, and management to **Google Ads**, **TikTok Ads**, and **X Ads** under the exact same ADR-0043 risk, approval, cap, and credential safety model.
+
+### 1. Multi-platform write twins
+
+Three new write twin providers join `metawrite_ads` and `sandboxwrite_ads`, each paired 1:1 with its existing read-only provider and attached to `ad_account.write_connection_id` through an explicit write OAuth step:
+
+| Read provider | Write twin | API & version | Pinned egress hosts | OAuth & env prefix | Pause-on-create & money rules |
+|---|---|---|---|---|---|
+| `google_ads` | `googlewrite_ads` | Google Ads API v26.1 REST | `googleads.googleapis.com`, `oauth2.googleapis.com` | Scope `https://www.googleapis.com/auth/adwords`; separate write OAuth app via `CHANNEL_GOOGLE_ADS_WRITE_*` | Created paused (`status: PAUSED`); `cost_micros` and `amount_micros` converted with `Decimal` (`decimal.js`, 1 unit = 1,000,000 micros), never JS numbers |
+| `tiktok_ads` | `tiktokwrite_ads` | TikTok for Business Marketing API v1.3 | `business-api.tiktok.com` | OAuth callback `auth_code` parameter; separate write app via `CHANNEL_TIKTOK_ADS_WRITE_*` | Created paused (`operation_status: DISABLE` on every created object); budgets formatted as exact decimal strings with `Decimal` (`decimal.js`) |
+| `x_ads` | `xwrite_ads` | X Ads API v12 (OAuth 2.0 PKCE) | `ads-api.x.com`, `api.x.com` | Scopes `ads.read ads.write offline.access` with rotating refresh-token deduplication; separate write app via `CHANNEL_X_ADS_WRITE_*` | Created paused (`entity_status: PAUSED` on every created object); micro-currency amounts converted with `Decimal` (`decimal.js`, 1 unit = 1,000,000 micros), never JS numbers |
+
+Provider-specific safeguards:
+- **Google Ads (`googlewrite_ads`):** read-only `google.ts` stays read-only with its pinned endpoint tests; write calls carry the separate write app credentials and developer token, convert `amount_micros` / `cost_micros` strictly via `Decimal` (refusing fractional micros or unsupported currencies), and revoke tokens via `oauth2.googleapis.com` inside the 7-day sealed-copy revoke path.
+- **TikTok Ads (`tiktokwrite_ads`):** read-only `tiktok.ts` stays read-only; the write OAuth callback consumes TikTok's `auth_code` query parameter under `CHANNEL_TIKTOK_ADS_WRITE_*`; every create payload sets `operation_status: DISABLE` last so no input can create a live object.
+- **X Ads (`xwrite_ads`):** read-only `x-ads.ts` stays read-only; the write connector implements OAuth 2.0 PKCE with `ads.read ads.write offline.access` and serialized rotating refresh-token deduplication (so concurrent worker steps never race and invalidate a rotated refresh token); every create payload sets `entity_status: PAUSED` last and converts micro-currency amounts strictly with `Decimal`.
+
+### 2. ADR-0043 safety invariants preserved identically
+
+Every safety invariant established in points 1 through 8 applies without exception across `metawrite_ads`, `sandboxwrite_ads`, `googlewrite_ads`, `tiktokwrite_ads`, and `xwrite_ads`:
+- **Read-only adapters untouched:** `google.ts`, `tiktok.ts`, and `x-ads.ts` (alongside `meta.ts` and `linkedin-ads.ts`) stay strictly read-only with pinned endpoint and host allowlist tests.
+- **Separate write connection and 3-layer gate:** every platform requires (1) deployment write app credentials (`CHANNEL_<PLATFORM>_ADS_WRITE_*`) and `ADS_LIVE_LAUNCH`, (2) the org `ads.write` switch (R3, owner, step-up), and (3) per-account `write_enabled` (R3, owner, step-up) plus an explicit write OAuth flow stored on `ad_account.write_connection_id`. A read connection is never upgraded in place.
+- **Spend caps and launch ledger:** daily and monthly caps per account and per org in the account's currency remain mandatory (no cap, no launch), enforced authoritatively under the per-org transaction advisory lock in `ludy_ads.ad_launch` and `ludy_ads.ad_manage_change`.
+- **Create-PAUSED-first and separate frozen views:** `AdWriter` / `LaunchWriter` has no activate method; every write adapter creates objects paused (`PAUSED` / `DISABLE`) and reconciles ambiguous `external_call` steps via the `ludy:<short id>` tail tag (`findByTag`, with paginated answers treated as unknowable `PAGED_ANSWER`). Worker capabilities remain split into six separate frozen views in `@ludy/ad-platform` (`adLaunchWriters`, `adActivators`, `adPausers`, `adStateReaders`, `adManagers`, `adRevokers`), each pinned by source-invariant tests.
+- **Kill switch and 7-day sealed-copy revoke/pause:** `ads.pause_all` (R2 external) pauses every Ludy-launched object across all enabled write platforms and sets `launches_blocked`. Switching writing off, disabling an account, disconnecting, or removing a member holds a sealed copy in `ludy_ads.ad_token_seal` for at most 7 days (owner decision 2026-12-11 extending the 2026-11-03 ADR-0025 amendment to `googlewrite_ads`, `tiktokwrite_ads`, and `xwrite_ads`) so the worker pauses launched objects before revoking the write token at the platform and wiping the copy.
+- **Human approval, AI drafts only:** launches, activations, resumes, budget raises, and schedule extensions stay R3 `financial` proposals approved by a human (four-eyes with the OPC path and fresh second factor P11); the marketing AI coworker (Uy) writes drafts only (R1, through the AI budget meter; the core works with AI off) and never launches, activates, resumes, raises, or sets caps.
+- **Optional external OAuth hub adapter (AGPL open-source purity):** self-hosted open-source Ludy (`docker compose up`, ADR-0027) uses direct callbacks `<APP_URL>/channels/oauth/<provider>/callback` with no external service required. Hosted multi-app deployments may plug an optional external OAuth hub adapter behind the channel and credential broker port (ADR-0025) without adding any proprietary service dependency to open-source Ludy or relaxing any database, egress, or token-sealing invariant.
+
+### 3. Delivery slices
+
+Build order for multi-platform write support:
+1. **Step 0 (invariant suite generalization):** generalize the Ads write invariant suite (`test/invariant/`) to cover multi-platform write twins and frozen view registries through the two-step invariant route without weakening any boundary.
+2. **W6a (`googlewrite_ads`):** end-to-end Google Ads write twin (write connector, `AdWriter`, activator, pauser, state reader, manager, revoker, `CHANNEL_GOOGLE_ADS_WRITE_*` config, `Decimal` micro-currency helpers, UI, and tests).
+3. **W6b (`tiktokwrite_ads`):** end-to-end TikTok Ads write twin (`auth_code` write connector, `AdWriter` with `operation_status: DISABLE`, activator, pauser, state reader, manager, revoker, `CHANNEL_TIKTOK_ADS_WRITE_*` config, UI, and tests).
+4. **W6c (`xwrite_ads`):** end-to-end X Ads write twin (OAuth 2.0 PKCE connector with rotating refresh-token deduplication, `AdWriter` with `entity_status: PAUSED` and `Decimal` micro-currency helpers, activator, pauser, state reader, manager, revoker, `CHANNEL_X_ADS_WRITE_*` config, UI, and tests).
+5. **W6d (multi-platform Campaign Builder validation and UI polish):** unified multi-platform Campaign Builder validation, platform-specific objective/targeting/copy limits, status and review-reason copy, and connection/revoke guidance across Meta, Google, TikTok, and X Ads.

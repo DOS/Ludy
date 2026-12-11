@@ -28,6 +28,7 @@ import {
   createEmptyQuoteRow,
   hasQuoteTableMergeVariables,
 } from '../components/sign/sign-quote-table-editor.tsx';
+import { SignBundleStarterGallery } from '../components/sign/sign-bundle-starter-gallery.tsx';
 import { SignStarterGallery } from '../components/sign/sign-starter-gallery.tsx';
 import {
   DocxConversionNotice,
@@ -2868,6 +2869,23 @@ export function SignTemplatesPage() {
               setDrafterOpen(true);
             }}
           />
+          <SignBundleStarterGallery
+            canWrite={canWriteSign}
+            orgName={orgQuery.data?.name}
+            onTemplateCreated={async (templateId) => {
+              pendingCreatedIdRef.current = templateId;
+              const nextFilters = nextFiltersAfterTemplateCreate(tab);
+              if (nextFilters.tab !== tab) setTab(nextFilters.tab);
+              setSearchQuery(nextFilters.searchQuery);
+              setSelectedId(templateId);
+              await invalidateTemplates(templateId);
+            }}
+            onDraftCreated={async (envelopeId) => {
+              if (slug) {
+                await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
+            }}
+          />
           <Empty
             title={t('emptyTitle')}
             hint={t('emptyHint')}
@@ -2897,6 +2915,26 @@ export function SignTemplatesPage() {
             onCustomizeWithVy={(kind) => {
               setDrafterInitialKind(kind);
               setDrafterOpen(true);
+            }}
+          />
+          <SignBundleStarterGallery
+            compact
+            collapsible
+            defaultExpanded={false}
+            canWrite={canWriteSign}
+            orgName={orgQuery.data?.name}
+            onTemplateCreated={async (templateId) => {
+              pendingCreatedIdRef.current = templateId;
+              const nextFilters = nextFiltersAfterTemplateCreate(tab);
+              if (nextFilters.tab !== tab) setTab(nextFilters.tab);
+              setSearchQuery(nextFilters.searchQuery);
+              setSelectedId(templateId);
+              await invalidateTemplates(templateId);
+            }}
+            onDraftCreated={async (envelopeId) => {
+              if (slug) {
+                await navigate({ to: '/o/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
             }}
           />
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">

@@ -210,3 +210,29 @@ export const zInvoiceAdjustmentMatchOutput = z.object({
   recommendedActionVi: z.string(),
 });
 export type InvoiceAdjustmentMatchOutputContract = z.infer<typeof zInvoiceAdjustmentMatchOutput>;
+
+// Ly AI Quality & Efficiency Metrics summary (Wave 68c, Issue #8067).
+export const zAiEfficiencyWindowDays = z.union([z.literal(30), z.literal(60), z.literal(90)]);
+export type AiEfficiencyWindowDaysContract = z.infer<typeof zAiEfficiencyWindowDays>;
+
+export const zIntakeEfficiencySummaryInput = z.object({
+  legalEntityId: zId.optional(),
+  windowDays: zAiEfficiencyWindowDays.optional(),
+});
+
+export const zIntakeEfficiencySummary = z.object({
+  legalEntityId: zId,
+  windowDays: zAiEfficiencyWindowDays,
+  totalItems: z.number().int().min(0),
+  approvedCount: z.number().int().min(0),
+  straightThroughCount: z.number().int().min(0),
+  straightThroughRatePct: z.number().min(0).max(100).nullable(),
+  zeroAiCount: z.number().int().min(0),
+  zeroAiHitRatePct: z.number().min(0).max(100).nullable(),
+  tier2AiCount: z.number().int().min(0),
+  medianTriageSeconds: z.number().int().min(0).nullable(),
+  estimatedMinutesSaved: z.number().int().min(0),
+  learnedRulesCount: z.number().int().min(0),
+  truncated: z.boolean(),
+});
+export type IntakeEfficiencySummaryContract = z.infer<typeof zIntakeEfficiencySummary>;

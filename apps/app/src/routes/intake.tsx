@@ -15,6 +15,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { AiEfficiencyStrip } from '../components/ai-efficiency-strip.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CodeText, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { XmlPreviewDrawer } from '../components/xml-preview-drawer.tsx';
@@ -88,6 +89,7 @@ export function IntakePage() {
     await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.batchList.key() });
     await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.batchGet.key() });
     await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.ruleList.key() });
+    await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.efficiencySummary.key() });
   }, []);
 
   const handleFiles = useCallback(
@@ -218,6 +220,8 @@ export function IntakePage() {
           </div>
         }
       />
+
+      <AiEfficiencyStrip legalEntityId={legalEntityId} />
 
       <Card>
         <CardContent className="pt-6">
