@@ -37939,6 +37939,7 @@ export const en = {
       goToInbox: 'Open Inbox for approval',
       viewPendingDepreciation: 'View pending depreciation proposal',
       viewerHint: 'You have read-only access and cannot prepare periodic proposals.',
+      estimatedLabel: 'Estimated this month',
       status: {
         done: 'Done',
         action_needed: 'Action needed',
@@ -37948,19 +37949,16 @@ export const en = {
         depreciation_fixed_assets: {
           title: 'Fixed-asset depreciation (Account 214)',
           count: '{count} fixed assets',
-          estimatedLabel: 'Estimated this month',
           link: 'Open fixed assets',
         },
         allocation_prepaid_tools: {
           title: 'Prepaid & tools allocation (Account 242)',
           count: '{count} prepaid items',
-          estimatedLabel: 'Estimated this month',
           link: 'Open fixed assets',
         },
         recurring_expenses: {
           title: 'Monthly recurring expenses',
           count: '{count} recurring templates',
-          estimatedLabel: 'Estimated this month',
           link: 'Open recurring expenses',
         },
         bank_and_fx_review: {

@@ -24,6 +24,24 @@ import { CardSkeleton, LoadError, MoneyText } from './ui.tsx';
 
 const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline';
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 interface StepOutcome {
   kind: 'created' | 'skipped' | 'error';
   message: string;
@@ -121,7 +139,7 @@ export function PeriodicOpsPanel({
         try {
           const res = await client.inbox.request({
             command: DEPRECIATION_COMMAND,
-            idempotencyKey: crypto.randomUUID(),
+            idempotencyKey: generateIdempotencyKey(),
             input: {
               month,
               ...(legalEntityId ? { legalEntityId } : {}),
@@ -184,12 +202,15 @@ export function PeriodicOpsPanel({
     if (step.key === 'bank_and_fx_review' && step.status === 'done') {
       return <span className="text-xs text-muted-foreground">{t('steps.bank_and_fx_review.doneHint')}</span>;
     }
+    if (step.count === 0 && step.estimatedAmount === null) {
+      return null;
+    }
     return (
       <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
         {step.count > 0 && <span>{t(`steps.${step.key}.count`, { count: String(step.count) })}</span>}
         {step.estimatedAmount !== null && (
           <span>
-            {t(`steps.${step.key}.estimatedLabel`)}:{' '}
+            {t('estimatedLabel')}:{' '}
             <MoneyText className="font-medium text-foreground">{formatMoney(step.estimatedAmount, locale, 'VND')}</MoneyText>
           </span>
         )}

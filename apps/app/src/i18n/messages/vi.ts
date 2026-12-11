@@ -37943,6 +37943,7 @@ export const vi = {
       goToInbox: 'Mở Hộp duyệt để phê duyệt',
       viewPendingDepreciation: 'Xem đề xuất khấu hao đang chờ duyệt',
       viewerHint: 'Bạn đang ở quyền chỉ xem nên không thể tạo đề xuất định kỳ.',
+      estimatedLabel: 'Ước tính kỳ này',
       status: {
         done: 'Đã xong',
         action_needed: 'Cần thực hiện',
@@ -37952,19 +37953,16 @@ export const vi = {
         depreciation_fixed_assets: {
           title: 'Khấu hao TSCĐ (TK 214)',
           count: '{count} tài sản cố định',
-          estimatedLabel: 'Ước tính kỳ này',
           link: 'Mở sổ tài sản',
         },
         allocation_prepaid_tools: {
           title: 'Phân bổ CCDC & chi phí trả trước (TK 242)',
           count: '{count} khoản trả trước / CCDC',
-          estimatedLabel: 'Ước tính kỳ này',
           link: 'Mở sổ tài sản',
         },
         recurring_expenses: {
           title: 'Chi phí định kỳ hàng tháng',
           count: '{count} mẫu chi phí định kỳ',
-          estimatedLabel: 'Ước tính kỳ này',
           link: 'Mở chi phí định kỳ',
         },
         bank_and_fx_review: {

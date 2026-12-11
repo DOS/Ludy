@@ -58,6 +58,11 @@ export const financePeriodicChecklistQuery = defineQuery({
             .where('org_id', '=', ctx.orgId)
             .where('legal_entity_id', '=', legalEntityId)
             .where('month', '=', bounds.from)
+            .where(
+              'asset_id',
+              'in',
+              assets.map((a) => a.id),
+            )
             .where(liveDepreciationLine('depreciation_line'))
             .limit(ASSETS_LIMIT)
             .execute();
