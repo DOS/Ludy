@@ -270,6 +270,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   bank: 'ngan hang sao ke ngan hang bank statement statements',
   journal: 'so sach but toan books journal ledger',
   financeReports: 'bao cao ke toan bctc b01 b02 b03 cong no ton kho vat reports',
+  riskControl: 'kiem soat rui ro hoa don trung thieu mst de xuat treo doi chieu thue risk control',
   // Settings (lean nav F9, #4799): the account page took in the notification preferences and was named "Bảo mật tài khoản".
   settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
