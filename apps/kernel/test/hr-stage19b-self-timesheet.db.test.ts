@@ -383,10 +383,20 @@ suite('HR Stage 19 S19-2 Self-Service Timesheet Sign-off & Dispute (#8006)', () 
       o.exec(o.staffA, 'hr.self.timesheet.dispute', { confirmationId: empAConf.id, reason: 'Đổi ý sau xác nhận' }),
     ).rejects.toMatchObject({ code: 'HR_TIMESHEET_ALREADY_CONFIRMED', status: 409 });
 
-    // 11. staffB confirms -> owner locks cleanly without forceLock -> locked period refuses confirm/dispute (409) but stays readable.
+    // 11. staffB confirms -> non-force lock blocks while corrections are pending -> cancel both -> lock cleanly -> locked period refuses confirm/dispute (409) but stays readable.
     await o.exec<HrSelfTimesheetItem>(o.staffB, 'hr.self.timesheet.confirm', {
       confirmationId: empBConf.id,
     });
+    await expect(
+      o.exec<HrTimesheetPeriodLockResult>(o.owner, 'hr.timesheet_period.lock', {
+        periodId: pub.period.id,
+        forceLock: false,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_TIMESHEET_LOCK_BLOCKED', status: 409 });
+
+    await o.exec(o.staffA, 'hr.self.attendance.corrections.cancel', { requestId: corrA.requestId });
+    await o.exec(o.staffB, 'hr.self.attendance.corrections.cancel', { requestId: corrB.requestId });
+
     const locked = await o.exec<HrTimesheetPeriodLockResult>(o.owner, 'hr.timesheet_period.lock', {
       periodId: pub.period.id,
       forceLock: false,
