@@ -283,7 +283,7 @@ export function MyWorkToolbar({
                 placeholder={t('search.placeholder')}
                 aria-label={t('search.label')}
                 data-testid="my-work-search-input"
-                className="h-9 w-48 pr-7 pl-8 text-xs sm:h-8 sm:w-52"
+                className="h-9 w-48 pr-7 pl-8 text-xs max-md:min-h-11 max-md:pr-11 sm:h-8 sm:w-52"
               />
               {searchQuery && (
                 <Button
@@ -293,7 +293,7 @@ export function MyWorkToolbar({
                   aria-label={t('search.clear')}
                   data-testid="my-work-search-clear"
                   onClick={() => onSearchQueryChange('')}
-                  className="absolute right-1 size-6 text-muted-foreground hover:text-foreground"
+                  className="absolute right-1 size-6 text-muted-foreground hover:text-foreground max-md:right-0 max-md:min-h-11 max-md:min-w-11"
                 >
                   <ProjectIcon name="remove" className="size-3" />
                 </Button>
