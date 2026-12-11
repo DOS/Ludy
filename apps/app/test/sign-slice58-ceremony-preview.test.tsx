@@ -464,7 +464,7 @@ describe('eSign Slice 58: CeremonyDraftPreviewDialog & SignCeremonyReadyView SSR
 
     expect(html).toContain('data-testid="ceremony-draft-preview-dialog"');
     expect(html).toContain('data-testid="ceremony-draft-preview-watermark-banner"');
-    expect(html).toContain(DRAFT_PREVIEW_WATERMARK_VI);
+    expect(html).toContain('Bản xem trước chưa ký - Không có giá trị pháp lý');
     expect(html).toContain('data-testid="ceremony-draft-preview-missing-badge"');
     expect(html).toContain('data-testid="ceremony-draft-preview-jump-f-sig"');
     expect(html).not.toContain('data-testid="ceremony-draft-preview-jump-f-txt"');
@@ -482,7 +482,12 @@ describe('eSign Slice 58: CeremonyDraftPreviewDialog & SignCeremonyReadyView SSR
     const approverHtml = renderLocale(
       <SignCeremonyReadyView
         {...baseProps}
-        viewState={{ ...baseProps.viewState, signerRole: 'approver', roleLabel: 'Người duyệt' }}
+        viewState={{
+          ...baseProps.viewState,
+          signerRole: 'approver',
+          roleLabel: 'Người duyệt',
+          fields: [],
+        }}
       />,
       'vi',
     );

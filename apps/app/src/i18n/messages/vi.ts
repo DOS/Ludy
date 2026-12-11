@@ -36389,7 +36389,7 @@ export const vi = {
       triggerButton: 'Xem trước bản đã điền',
       dialogTitle: 'Xem trước bản đã điền trước khi ký',
       dialogSubtitle: 'Kiểm tra lại toàn bộ thông tin bạn đã nhập theo từng tài liệu và trang trước khi gửi ký chính thức.',
-      watermarkText: 'BAN XEM TRUOC CHUA KY - KHONG CO GIA TRI PHAP LY',
+      watermarkText: 'Bản xem trước chưa ký - Không có giá trị pháp lý',
       watermarkNotice: 'Bản xem trước chưa ký, chưa đóng dấu niêm phong và không có giá trị pháp lý.',
       orgLabel: 'Đơn vị gửi',
       documentCountLabel: 'Số tài liệu',

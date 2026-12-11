@@ -155,7 +155,7 @@ export function CeremonyDraftPreviewDialog({
             className="rounded-lg border border-dashed border-warning bg-warning/10 p-3 text-xs text-foreground"
             data-testid="ceremony-draft-preview-watermark-banner"
           >
-            <p className="font-semibold uppercase tracking-wide">
+            <p className="font-semibold">
               {t('watermarkText')}
             </p>
             <p className="mt-1 text-muted-foreground">{t('watermarkNotice')}</p>
@@ -241,7 +241,7 @@ export function CeremonyDraftPreviewDialog({
                         key={`${doc.docKey}-p${String(page.pageNumber)}`}
                         className="space-y-2"
                       >
-                        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <div className="text-xs font-semibold text-muted-foreground">
                           {t('pageHeading', { page: String(page.pageNumber) })}
                         </div>
                         <div className="divide-y divide-border/60 rounded-lg border border-border/70">
