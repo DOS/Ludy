@@ -14,7 +14,6 @@ import {
   TODO_LIST_NAME_MAX,
   TODO_LIST_SECTION_NAME_MAX,
   TODO_LIST_SECTIONS_MAX,
-  TODO_PRIORITIES,
   TODO_RECURRENCE_FREQS,
   TODO_RECURRENCE_INTERVAL_MAX,
   addTodoLocalDays,
@@ -24,6 +23,7 @@ import {
   type MyWorkTask,
   type NoteSummary,
   type TodoCompleteResult,
+  type TodoDueGroup,
   type TodoListColor,
   type TodoListSectionInput,
   type TodoListSort,
@@ -41,13 +41,11 @@ import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Input } from '@ludy/ui/components/input';
-import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
-import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
@@ -55,7 +53,9 @@ import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { MyWorkCalendarSyncBar } from '../components/my-work-calendar-sync-bar.tsx';
 import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
 import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
-import { MyWorkVyPlannerPanel, MyWorkVyPlannerTrigger } from '../components/my-work-vy-planner.tsx';
+import { MyWorkVyPlannerPanel } from '../components/my-work-vy-planner.tsx';
+import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
+import { OverdueReschedulePopover } from '../components/my-work/overdue-reschedule-popover.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { refreshNotes } from '../components/notes-panel.tsx';
 import { TimeInput } from '../components/time-input.tsx';
@@ -82,11 +82,13 @@ import {
   groupTodosBySection,
   groupUpcomingAgenda,
   localDueDayOfTask,
+  matchesMyWorkSearchQuery,
   mergeMyWorkCalendarItems,
   moveTarget,
   myWorkProjects,
   myWorkShortcut,
   stepSelection,
+  thisWeekendFrom,
   todoRecurrencePreset,
   type MyWorkAction,
   type MyWorkCalendarItem,
@@ -112,14 +114,7 @@ import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
-const LIST_COLOR_DOT: Record<TodoListColor, string> = {
-  slate: 'bg-muted-foreground',
-  blue: 'bg-label-blue',
-  emerald: 'bg-label-green',
-  amber: 'bg-label-yellow',
-  rose: 'bg-label-red',
-  violet: 'bg-label-purple',
-};
+const LIST_COLOR_DOT = MY_WORK_LIST_COLOR_DOT;
 
 const PRIORITY_BADGE_VARIANT: Record<TodoPriority, 'destructive' | 'warning' | 'brand' | 'outline'> = {
   1: 'destructive',
@@ -998,7 +993,6 @@ function TimeblockDialog({
   );
 }
 
-type MyWorkTab = TodoListView | 'upcoming' | 'calendar';
 export function collectTodosForImportPreview(
   openTodos: ReadonlyArray<Pick<TodoSummary, 'id' | 'title' | 'listId'>>,
   doneTodos: ReadonlyArray<Pick<TodoSummary, 'id' | 'title' | 'listId'>>,
@@ -1034,6 +1028,7 @@ export function MyWorkPage() {
   }, []);
   const today = useMemo(() => zonedDate(viewerTz, Date.now()), [viewerTz, dayTick]);
   const tomorrow = addTodoLocalDays(today, 1);
+  const thisWeekend = thisWeekendFrom(today);
   const nextMon = nextMondayFrom(today);
   const freshToday = () => zonedDate(viewerTz, Date.now());
   const freshTomorrow = () => addTodoLocalDays(zonedDate(viewerTz, Date.now()), 1);
@@ -1058,6 +1053,8 @@ export function MyWorkPage() {
   const [priorityFilter, setPriorityFilter] = useState<TodoPriority | null>(null);
   const [sortMode, setSortMode] = useState<TodoListSort>('manual');
   const [projectFilter, setProjectFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Partial<Record<TodoDueGroup, boolean>>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [listDialog, setListDialog] = useState<{ mode: 'create'; list: null } | { mode: 'edit'; list: TodoListSummary } | null>(null);
@@ -1076,6 +1073,7 @@ export function MyWorkPage() {
   const [vyOpen, setVyOpen] = useState(false);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
   const quickAdd = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const live = useStreamLive();
   // Read again every minute while the stream is down, and every few minutes anyway: the groups move with the clock
   // (midnight, a due time passing), which sends no hint. The open view also brings the tasks of my positions.
@@ -1133,10 +1131,31 @@ export function MyWorkPage() {
   const projectOptions = useMemo(() => (projectsActive ? myWorkProjects(tasks) : []), [projectsActive, tasks]);
   const effectiveProjectFilter =
     projectsActive && projectOptions.length > 0 && (projectFilter === 'none' || projectOptions.some((p) => p.id === projectFilter)) ? projectFilter : '';
-  const filtered = useMemo(
-    () => (needsWork ? filterMyWork(todos, tasks, effectiveProjectFilter) : { todos, tasks }),
-    [needsWork, todos, tasks, effectiveProjectFilter],
-  );
+  const filtered = useMemo(() => {
+    const base = needsWork ? filterMyWork(todos, tasks, effectiveProjectFilter) : { todos, tasks };
+    if (!searchQuery.trim()) return base;
+    return {
+      todos: base.todos.filter((item) =>
+        matchesMyWorkSearchQuery(
+          {
+            title: item.title,
+            tags: item.tags,
+            listName: item.listId ? (listById.get(item.listId)?.name ?? null) : null,
+          },
+          searchQuery,
+        ),
+      ),
+      tasks: base.tasks.filter((task) =>
+        matchesMyWorkSearchQuery(
+          {
+            title: taskTitleText(task),
+            projectName: task.project?.name ?? null,
+          },
+          searchQuery,
+        ),
+      ),
+    };
+  }, [needsWork, todos, tasks, effectiveProjectFilter, searchQuery, listById]);
   const groups = useMemo(() => (view === 'open' && !activeList ? groupTodos(filtered.todos, filtered.tasks) : []), [view, activeList, filtered.todos, filtered.tasks]);
   const sectionGroups = useMemo(
     () => (view === 'open' && activeList ? groupTodosBySection(filtered.todos, activeList.sections) : []),
@@ -1556,6 +1575,7 @@ export function MyWorkPage() {
   useEffect(() => {
     shortcuts.current = {
       new: () => quickAdd.current?.focus(),
+      search: () => searchInputRef.current?.focus(),
       next: () => setSelected(stepSelection(order, visibleSelected, 1)),
       previous: () => setSelected(stepSelection(order, visibleSelected, -1)),
       ...(visibleSelected && needsWork
@@ -2357,12 +2377,16 @@ export function MyWorkPage() {
     );
   };
 
-  const hasFilters = tagFilter !== '' || priorityFilter !== null || effectiveProjectFilter !== '';
+  const hasFilters = tagFilter !== '' || priorityFilter !== null || effectiveProjectFilter !== '' || searchQuery.trim() !== '';
   const clearFilters = () => {
     setTagFilter('');
     setPriorityFilter(null);
     setProjectFilter('');
+    setSearchQuery('');
     setSelected(null);
+  };
+  const toggleGroupCollapsed = (groupId: TodoDueGroup) => {
+    setCollapsedGroups((cur) => ({ ...cur, [groupId]: !cur[groupId] }));
   };
 
   const overdueBulkBar = needsWork && overduePersonalTodos.length > 0 && (
@@ -2433,92 +2457,92 @@ export function MyWorkPage() {
 
   const splitRailItems = calendarItemsByDay[splitRailDay] ?? [];
   const showSplitCalendar = splitCalendarOpen && view !== 'calendar' && needsWork;
+  const visibleCount =
+    view === 'open'
+      ? activeList
+        ? visibleSectionGroups.reduce((sum, s) => sum + s.items.length, 0)
+        : visibleGroups.reduce((sum, g) => sum + g.items.length + g.tasks.length, 0)
+      : view === 'upcoming' && upcoming
+        ? upcoming.overdueTodos.length +
+          upcoming.overdueTasks.length +
+          upcoming.days.reduce((sum, d) => sum + d.todos.length + d.tasks.length, 0)
+        : view === 'calendar'
+          ? filtered.todos.length + filtered.tasks.length
+          : filtered.todos.length;
 
   return (
     <div className="space-y-3 px-4 pb-6 md:px-6" data-testid="my-work-workspace">
-      <header
-        data-testid="my-work-header"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3"
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
-          <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{t('title')}</h1>
-          <div
-            role="group"
-            aria-label={t('layout.label')}
-            className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5"
-            data-testid="my-work-layout-toggle"
-          >
-            <Button
-              type="button"
-              size="xs"
-              variant={layoutMode === 'table' ? 'secondary' : 'ghost'}
-              aria-pressed={layoutMode === 'table'}
-              data-testid="my-work-layout-table"
-              onClick={() => setLayoutMode('table')}
-              className="gap-1.5 max-md:min-h-11"
-            >
-              <ProjectIcon name="board" className="size-3.5" />
-              {t('layout.table')}
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant={layoutMode === 'list' ? 'secondary' : 'ghost'}
-              aria-pressed={layoutMode === 'list'}
-              data-testid="my-work-layout-list"
-              onClick={() => setLayoutMode('list')}
-              className="gap-1.5 max-md:min-h-11"
-            >
-              <ProjectIcon name="list" className="size-3.5" />
-              {t('layout.list')}
-            </Button>
-          </div>
-          <Button
-            type="button"
-            size="xs"
-            variant={splitCalendarOpen ? 'secondary' : 'outline'}
-            aria-pressed={splitCalendarOpen}
-            data-testid="my-work-split-calendar-toggle"
-            onClick={() => setSplitCalendarOpen(!splitCalendarOpen)}
-            className="gap-1.5 max-md:min-h-11"
-          >
-            <ProjectIcon name="calendar" className="size-3.5" />
-            {t('layout.splitCalendar')}
-          </Button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <MyWorkVyPlannerTrigger
-            slug={slug}
-            open={vyOpen}
-            onToggle={() => setVyOpen((v) => !v)}
-            buttonRef={vyTriggerRef}
-          />
-          {writer && (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="my-work-ics-feed-btn"
-                className="max-md:min-h-11"
-                onClick={() => setFeedDialogOpen(true)}
-              >
-                {t('feed.button')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="my-work-import-csv-btn"
-                className="max-md:min-h-11"
-                onClick={() => setImportOpen(true)}
-              >
-                {t('import.button')}
-              </Button>
-            </>
-          )}
-        </div>
-      </header>
+      <MyWorkToolbar
+        slug={slug}
+        today={today}
+        view={view}
+        onViewChange={(next) => {
+          setView(next);
+          setSelected(null);
+          setEditing(null);
+        }}
+        layoutMode={layoutMode}
+        onLayoutModeChange={setLayoutMode}
+        splitCalendarOpen={splitCalendarOpen}
+        onToggleSplitCalendar={() => setSplitCalendarOpen(!splitCalendarOpen)}
+        vyOpen={vyOpen}
+        onToggleVy={() => setVyOpen((v) => !v)}
+        vyTriggerRef={vyTriggerRef}
+        writer={writer}
+        onOpenFeedDialog={() => setFeedDialogOpen(true)}
+        onOpenImportDialog={() => setImportOpen(true)}
+        visibleCount={visibleCount}
+        activeList={activeList}
+        effectiveListFilter={effectiveListFilter}
+        onSelectListFilter={(nextList) => {
+          setListFilter(nextList);
+          setSelected(null);
+          setEditing(null);
+        }}
+        personalLists={personalLists}
+        inboxCount={listsQuery.data?.inboxCount}
+        onCreateList={() => setListDialog({ mode: 'create', list: null })}
+        onEditList={(item) => setListDialog({ mode: 'edit', list: item })}
+        searchQuery={searchQuery}
+        onSearchQueryChange={(next) => {
+          setSearchQuery(next);
+          setSelected(null);
+        }}
+        searchInputRef={searchInputRef}
+        calendarMode={calendarMode}
+        onCalendarModeChange={setCalendarMode}
+        calendarAnchor={calendarAnchor}
+        onCalendarAnchorChange={setCalendarAnchor}
+        horizon={horizon}
+        onHorizonChange={setHorizon}
+        priorityFilter={priorityFilter}
+        onPriorityFilterChange={(next) => {
+          setPriorityFilter(next);
+          setSelected(null);
+        }}
+        sortMode={sortMode}
+        onSortModeChange={(next) => {
+          setSortMode(next);
+          setSelected(null);
+        }}
+        projectsActive={projectsActive}
+        projectOptions={projectOptions}
+        effectiveProjectFilter={effectiveProjectFilter}
+        onProjectFilterChange={(next) => {
+          setProjectFilter(next);
+          setSelected(null);
+          setEditing(null);
+        }}
+        hasFilters={hasFilters}
+        onClearFilters={clearFilters}
+        tagChips={tagChips}
+        tagFilter={tagFilter}
+        onToggleTagFilter={(tag) => {
+          setTagFilter((current) => (current === tag ? '' : tag));
+          setSelected(null);
+        }}
+        onClearTagFilter={() => setTagFilter('')}
+      />
       <MyWorkVyPlannerPanel
         slug={slug}
         open={vyOpen}
@@ -2526,103 +2550,8 @@ export function MyWorkPage() {
         triggerRef={vyTriggerRef}
         onClose={() => setVyOpen(false)}
       />
-      <div className="space-y-4">
-        <div
-          data-testid="my-work-lists-sidebar"
-          className="flex flex-wrap items-center gap-1.5 border-b border-border pb-3"
-        >
-          <nav className="flex flex-wrap items-center gap-1.5" aria-label={t('listsTitle')}>
-            <Button
-              type="button"
-              variant={effectiveListFilter === 'all' ? 'secondary' : 'ghost'}
-              size="xs"
-              data-testid="list-nav-all"
-              aria-current={effectiveListFilter === 'all' ? 'page' : undefined}
-              onClick={() => {
-                setListFilter('all');
-                setSelected(null);
-                setEditing(null);
-              }}
-              className="rounded-full px-3 max-md:min-h-11"
-            >
-              <span className="truncate">{t('listAll')}</span>
-            </Button>
-            <Button
-              type="button"
-              variant={effectiveListFilter === 'inbox' ? 'secondary' : 'ghost'}
-              size="xs"
-              data-testid="list-nav-inbox"
-              aria-current={effectiveListFilter === 'inbox' ? 'page' : undefined}
-              onClick={() => {
-                setListFilter('inbox');
-                setSelected(null);
-                setEditing(null);
-              }}
-              className="gap-1.5 rounded-full px-3 max-md:min-h-11"
-            >
-              <span className="truncate">{t('listInbox')}</span>
-              {listsQuery.data && <span className="text-xs tabular-nums text-subtle-foreground">{listsQuery.data.inboxCount}</span>}
-            </Button>
-            {personalLists.map((item) => (
-              <div key={item.id} className="inline-flex items-center gap-0.5">
-                <Button
-                  type="button"
-                  variant={effectiveListFilter === item.id ? 'secondary' : 'ghost'}
-                  size="xs"
-                  data-testid="list-nav-item"
-                  aria-current={effectiveListFilter === item.id ? 'page' : undefined}
-                  onClick={() => {
-                    setListFilter(item.id);
-                    setSelected(null);
-                    setEditing(null);
-                  }}
-                  className="gap-1.5 rounded-full px-3 max-md:min-h-11"
-                >
-                  <span className={cn('size-2 shrink-0 rounded-full', LIST_COLOR_DOT[item.color ?? 'slate'])} aria-hidden="true" />
-                  <span className="truncate max-w-40">{item.name}</span>
-                  <span className="text-xs tabular-nums text-subtle-foreground">{item.openCount}</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  data-testid="list-edit-button"
-                  aria-label={`${t('editList')}: ${item.name}`}
-                  onClick={() => setListDialog({ mode: 'edit', list: item })}
-                  className="max-md:min-h-11 max-md:min-w-11"
-                >
-                  <ProjectIcon name="edit" className="size-3.5" />
-                </Button>
-              </div>
-            ))}
-          </nav>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="new-list-button"
-            onClick={() => setListDialog({ mode: 'create', list: null })}
-            className="ml-auto gap-1 rounded-full max-md:min-h-11"
-          >
-            <ProjectIcon name="plus" className="size-3.5" />
-            {t('newList')}
-          </Button>
-        </div>
-
-        <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
+      <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
         <div className="min-w-0 space-y-3">
-          {activeList && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" data-testid="selected-list-header">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className={cn('size-3 shrink-0 rounded-full', LIST_COLOR_DOT[activeList.color ?? 'slate'])} aria-hidden="true" />
-                <h2 className="truncate text-base font-medium text-foreground">{activeList.name}</h2>
-              </div>
-              <Button type="button" size="sm" variant="outline" data-testid="edit-selected-list-button" onClick={() => setListDialog({ mode: 'edit', list: activeList })}>
-                <ProjectIcon name="edit" className="size-3.5" />
-                {t('editList')}
-              </Button>
-            </div>
-          )}
           <TodoQuickAddBar
             inputRef={quickAdd}
             listId={activeList ? activeList.id : null}
@@ -2647,232 +2576,6 @@ export function MyWorkPage() {
                 </Link>
               </AlertDescription>
             </Alert>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Tabs
-              value={view}
-              onValueChange={(value) => {
-                setView(value as MyWorkTab);
-                setSelected(null);
-                setEditing(null);
-              }}
-            >
-              <TabsList className="h-auto max-w-full flex-wrap justify-start">
-                <TabsTrigger value="open" data-testid="my-work-tab-open" className="max-md:min-h-11">
-                  {t('viewOpen')}
-                </TabsTrigger>
-                <TabsTrigger value="upcoming" data-testid="my-work-tab-upcoming" className="max-md:min-h-11">
-                  {t('viewUpcoming')}
-                </TabsTrigger>
-                <TabsTrigger value="calendar" data-testid="my-work-tab-calendar" className="max-md:min-h-11">
-                  {t('viewCalendar')}
-                </TabsTrigger>
-                <TabsTrigger value="done" data-testid="my-work-tab-done" className="max-md:min-h-11">
-                  {t('viewDone')}
-                </TabsTrigger>
-                <TabsTrigger value="trash" data-testid="my-work-tab-trash" className="max-md:min-h-11">
-                  {t('viewTrash')}
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
-            <div className="flex flex-wrap items-center gap-2">
-              {view === 'calendar' && (
-                <div className="flex flex-wrap items-center gap-2" data-testid="calendar-controls">
-                  <div role="group" aria-label={t('viewCalendar')} className="inline-flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={calendarMode === 'day' ? 'secondary' : 'outline'}
-                      aria-pressed={calendarMode === 'day'}
-                      onClick={() => setCalendarMode('day')}
-                      data-testid="calendar-mode-day"
-                      className="max-md:min-h-11"
-                    >
-                      {t('calendar.dayMode')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={calendarMode === 'week' ? 'secondary' : 'outline'}
-                      aria-pressed={calendarMode === 'week'}
-                      onClick={() => setCalendarMode('week')}
-                      data-testid="calendar-mode-week"
-                      className="max-md:min-h-11"
-                    >
-                      {t('calendar.weekMode')}
-                    </Button>
-                  </div>
-                  <div className="inline-flex items-center gap-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setCalendarAnchor((cur) => addTodoLocalDays(cur, calendarMode === 'day' ? -1 : -7))}
-                      data-testid="calendar-prev"
-                      className="max-md:min-h-11"
-                    >
-                      {t('calendar.prev')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setCalendarAnchor(today)}
-                      data-testid="calendar-today"
-                      className="max-md:min-h-11"
-                    >
-                      {t('calendar.today')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setCalendarAnchor((cur) => addTodoLocalDays(cur, calendarMode === 'day' ? 1 : 7))}
-                      data-testid="calendar-next"
-                      className="max-md:min-h-11"
-                    >
-                      {t('calendar.next')}
-                    </Button>
-                  </div>
-                  {writer && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setFeedDialogOpen(true)}
-                      data-testid="calendar-ics-feed-btn"
-                      className="max-md:min-h-11"
-                    >
-                      {t('feed.shortButton')}
-                    </Button>
-                  )}
-                </div>
-              )}
-              {view === 'upcoming' && (
-                <div role="group" aria-label={t('upcoming.rangeLabel')} className="inline-flex items-center gap-1" data-testid="upcoming-range-toggle">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={horizon === 7 ? 'secondary' : 'outline'}
-                    aria-pressed={horizon === 7}
-                    onClick={() => setHorizon(7)}
-                    data-testid="upcoming-range-7"
-                  >
-                    {t('upcoming.days7')}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={horizon === 30 ? 'secondary' : 'outline'}
-                    aria-pressed={horizon === 30}
-                    onClick={() => setHorizon(30)}
-                    data-testid="upcoming-range-30"
-                  >
-                    {t('upcoming.days30')}
-                  </Button>
-                </div>
-              )}
-              <Label htmlFor="my-work-priority-filter" className="sr-only">
-                {t('priorityFilter')}
-              </Label>
-              <NativeSelect
-                id="my-work-priority-filter"
-                aria-label={t('priorityFilter')}
-                data-testid="my-work-priority-filter"
-                value={priorityFilter === null ? '' : String(priorityFilter)}
-                onChange={(e) => {
-                  setPriorityFilter(e.target.value ? (Number(e.target.value) as TodoPriority) : null);
-                  setSelected(null);
-                }}
-                className="h-9 w-36 text-xs sm:h-8"
-              >
-                <NativeSelectOption value="">{t('allPriorities')}</NativeSelectOption>
-                {TODO_PRIORITIES.map((p) => (
-                  <NativeSelectOption key={p} value={String(p)}>
-                    {t(`priorities.p${p}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              {view === 'open' && (
-                <>
-                  <Label htmlFor="my-work-sort" className="sr-only">
-                    {t('sortLabel')}
-                  </Label>
-                  <NativeSelect
-                    id="my-work-sort"
-                    aria-label={t('sortLabel')}
-                    data-testid="my-work-sort"
-                    value={sortMode}
-                    onChange={(e) => {
-                      setSortMode(e.target.value as TodoListSort);
-                      setSelected(null);
-                    }}
-                    className="h-9 w-36 text-xs sm:h-8"
-                  >
-                    <NativeSelectOption value="manual">{t('sortManual')}</NativeSelectOption>
-                    <NativeSelectOption value="priority">{t('sortPriority')}</NativeSelectOption>
-                  </NativeSelect>
-                </>
-              )}
-              {needsWork && effectiveListFilter === 'all' && projectsActive && projectOptions.length > 0 && (
-                <div className="flex min-w-44 items-center gap-2">
-                  <Label htmlFor="my-work-project-filter" className="sr-only">
-                    {t('projectFilter')}
-                  </Label>
-                  <NativeSelect
-                    id="my-work-project-filter"
-                    aria-label={t('projectFilter')}
-                    data-testid="my-work-project-filter"
-                    value={effectiveProjectFilter}
-                    onChange={(e) => {
-                      setProjectFilter(e.target.value);
-                      setSelected(null);
-                      setEditing(null);
-                    }}
-                    className="h-9 w-full text-xs sm:h-8"
-                  >
-                    <NativeSelectOption value="">{t('allProjects')}</NativeSelectOption>
-                    {projectOptions.map((project) => (
-                      <NativeSelectOption key={project.id} value={project.id}>
-                        {project.name}
-                      </NativeSelectOption>
-                    ))}
-                    <NativeSelectOption value="none">{t('noProject')}</NativeSelectOption>
-                  </NativeSelect>
-                </div>
-              )}
-              {hasFilters && (
-                <Button type="button" size="sm" variant="ghost" data-testid="clear-filters-button" onClick={clearFilters} className="h-9 px-2 text-xs sm:h-8">
-                  {t('clearFilters')}
-                </Button>
-              )}
-            </div>
-          </div>
-          {tagChips.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5" data-testid="my-work-tag-bar">
-              {tagChips.map(({ tag, count }) => (
-                <Button
-                  key={tag}
-                  type="button"
-                  size="sm"
-                  variant={tagFilter === tag ? 'secondary' : 'outline'}
-                  data-testid={`tag-filter-${tag}`}
-                  aria-pressed={tagFilter === tag}
-                  onClick={() => {
-                    setTagFilter((current) => (current === tag ? '' : tag));
-                    setSelected(null);
-                  }}
-                  className="h-auto rounded-full px-2.5 py-0.5 text-xs"
-                >
-                  #{tag} ({count})
-                </Button>
-              ))}
-              {tagFilter && (
-                <Button type="button" size="sm" variant="ghost" onClick={() => setTagFilter('')} className="h-auto px-2 py-0.5 text-xs">
-                  {t('clearTagFilter', { tag: tagFilter })}
-                </Button>
-              )}
-            </div>
           )}
           {(view === 'open' || view === 'upcoming') && (
             <div className="space-y-2">
@@ -3212,17 +2915,24 @@ export function MyWorkPage() {
                         {t('groups.overdue')} <span className="text-subtle-foreground tabular-nums">({upcoming.overdueTodos.length + upcoming.overdueTasks.length})</span>
                       </h2>
                       {upcoming.overdueTodos.length > 0 && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          disabled={reschedule.isPending}
-                          aria-label={t('reschedule.todayAria')}
-                          onClick={() => reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn: freshToday(), bulk: true })}
-                          className="text-destructive hover:text-destructive max-md:min-h-11"
-                        >
-                          {t('reschedule.today')}
-                        </Button>
+                        <OverdueReschedulePopover
+                          today={today}
+                          tomorrow={tomorrow}
+                          thisWeekend={thisWeekend}
+                          nextMonday={nextMon}
+                          locale={locale}
+                          pending={reschedule.isPending}
+                          onRescheduleTo={(dueOn) =>
+                            reschedule.mutate({ todoIds: upcoming.overdueTodos.map((item) => item.id), dueOn, bulk: true })
+                          }
+                          onPickDate={() =>
+                            setReschedulePrompt({
+                              todoIds: upcoming.overdueTodos.map((item) => item.id),
+                              bulk: true,
+                              dueOn: freshTomorrow(),
+                            })
+                          }
+                        />
                       )}
                     </div>
                     <Card className="block p-0">
@@ -3416,35 +3126,76 @@ export function MyWorkPage() {
               }
             />
           ) : view === 'open' ? (
-            visibleGroups.map((g) => (
-              <section key={g.id} aria-labelledby={`todo-group-${g.id}`} data-testid={`todo-group-${g.id}`}>
-                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-                  <h2 id={`todo-group-${g.id}`} className={cn('text-sm font-medium', g.id === 'overdue' ? 'text-destructive' : 'text-foreground')}>
-                    {t(`groups.${g.id}`)} <span className="text-subtle-foreground">({g.items.length + g.tasks.length})</span>
-                  </h2>
-                  {g.id === 'overdue' && g.items.length > 0 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={reschedule.isPending}
-                      aria-label={t('reschedule.todayAria')}
-                      onClick={() => reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn: freshToday(), bulk: true })}
-                      className="text-destructive hover:text-destructive max-md:min-h-11"
-                    >
-                      {t('reschedule.today')}
-                    </Button>
+            visibleGroups.map((g) => {
+              const isCollapsed = collapsedGroups[g.id] === true;
+              const groupLabel = t(`groups.${g.id}`);
+              const groupCount = g.items.length + g.tasks.length;
+              return (
+                <section key={g.id} aria-labelledby={`todo-group-${g.id}`} data-testid={`todo-group-${g.id}`}>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-expanded={!isCollapsed}
+                        aria-controls={`todo-group-body-${g.id}`}
+                        aria-label={isCollapsed ? t('groupExpand', { group: groupLabel }) : t('groupCollapse', { group: groupLabel })}
+                        data-testid={`todo-group-toggle-${g.id}`}
+                        onClick={() => toggleGroupCollapsed(g.id)}
+                        className="text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                      >
+                        <svg
+                          viewBox="0 0 12 12"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={1.5}
+                          aria-hidden="true"
+                          className={cn('size-3 shrink-0 transition-transform motion-reduce:transition-none', isCollapsed && '-rotate-90')}
+                        >
+                          <path d="M2.5 4.25L6 7.75L9.5 4.25" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </Button>
+                      <h2 id={`todo-group-${g.id}`} className={cn('text-sm font-medium', g.id === 'overdue' ? 'text-destructive' : 'text-foreground')}>
+                        {groupLabel}
+                      </h2>
+                      <Badge variant="secondary" className="tabular-nums" data-testid={`todo-group-count-${g.id}`}>
+                        {groupCount}
+                      </Badge>
+                    </div>
+                    {g.id === 'overdue' && g.items.length > 0 && (
+                      <OverdueReschedulePopover
+                        today={today}
+                        tomorrow={tomorrow}
+                        thisWeekend={thisWeekend}
+                        nextMonday={nextMon}
+                        locale={locale}
+                        pending={reschedule.isPending}
+                        onRescheduleTo={(dueOn) =>
+                          reschedule.mutate({ todoIds: g.items.map((item) => item.id), dueOn, bulk: true })
+                        }
+                        onPickDate={() =>
+                          setReschedulePrompt({
+                            todoIds: g.items.map((item) => item.id),
+                            bulk: true,
+                            dueOn: freshTomorrow(),
+                          })
+                        }
+                      />
+                    )}
+                  </div>
+                  {!isCollapsed && (
+                    <Card id={`todo-group-body-${g.id}`} className="block p-0">
+                      {renderGroupItems(g.items, g.tasks)}
+                      {g.id === 'today' && renderInlineDayQuickAdd(today)}
+                    </Card>
                   )}
-                </div>
-                <Card className="block p-0">
-                  {renderGroupItems(g.items, g.tasks)}
-                  {g.id === 'today' && renderInlineDayQuickAdd(today)}
-                </Card>
-              </section>
-            ))
+                </section>
+              );
+            })
           ) : (
             <Card className="block p-0">
-              {renderGroupItems(todos)}
+              {renderGroupItems(filtered.todos)}
             </Card>
           )}
           {(!effectiveProjectFilter || !needsWork) && todos.length >= LIST_LIMIT && <p className="text-xs text-subtle-foreground">{t('truncated', { count: String(LIST_LIMIT) })}</p>}
@@ -3519,7 +3270,6 @@ export function MyWorkPage() {
             onOpenVyPlanner={() => setVyOpen(true)}
           />
         )}
-        </div>
       </div>
       <TodoDetailModal
         todoId={editing}
