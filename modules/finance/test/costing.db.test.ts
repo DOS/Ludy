@@ -91,6 +91,57 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
     return id;
   }
 
+  async function seedJournalEntry(
+    org: OrgCtx,
+    opts: {
+      date: string;
+      description: string;
+      sourceType: string;
+      sourceId: string;
+      reversesEntryId?: string | null;
+      lines: ReadonlyArray<{ account: string; debit: string; credit: string; partyId?: string | null }>;
+    },
+  ): Promise<string> {
+    if (!adminPool) throw new Error('adminPool not initialized');
+    const entryId = randomUUID();
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, $3::date, $4, $5, $6::uuid, $7::uuid, $8::uuid)`,
+        [
+          org.orgId,
+          entryId,
+          opts.date,
+          opts.description,
+          opts.sourceType,
+          opts.sourceId,
+          opts.reversesEntryId ?? null,
+          org.entity,
+        ],
+      );
+      let lineNo = 1;
+      for (const line of opts.lines) {
+        await client.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::uuid, $8::uuid)`,
+          [org.orgId, entryId, lineNo, line.account, line.debit, line.credit, line.partyId ?? null, org.entity],
+        );
+        lineNo += 1;
+      }
+      await client.query('COMMIT');
+      return entryId;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async function seedSaleWithStock(
     org: OrgCtx,
     opts: {
@@ -131,42 +182,34 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
       );
       await adminQuery(
         `INSERT INTO ludy_finance.stock_move
-           (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, 'finance.purchase_document', $6::uuid, $7)`,
+           (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::date, $5, 'document_line', $6::uuid, $7, 1)`,
         [org.orgId, org.entity, item.itemId, opts.date, String(-item.qty), docId, lineNo],
       );
       lineNo += 1;
     }
 
-    const entryId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_entry
-         (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, $3::date, 'Sale invoice', 'finance.purchase_document', $4::uuid, $5::uuid)`,
-      [org.orgId, entryId, opts.date, docId, org.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-       VALUES
-         ($1::uuid, $2::uuid, 1, '131', $3, 0, $4::uuid, $5::uuid),
-         ($1::uuid, $2::uuid, 2, '5111', 0, $3, NULL, $5::uuid)`,
-      [org.orgId, entryId, totalRevStr, opts.customerId, org.entity],
-    );
+    const entryId = await seedJournalEntry(org, {
+      date: opts.date,
+      description: 'Sale invoice',
+      sourceType: 'finance.purchase_document',
+      sourceId: docId,
+      lines: [
+        { account: '131', debit: totalRevStr, credit: '0', partyId: opts.customerId },
+        { account: '5111', debit: '0', credit: totalRevStr },
+      ],
+    });
 
-    const cogsEntryId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_entry
-         (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, $3::date, 'COGS posting', 'finance.journal_voucher', $4::uuid, $5::uuid)`,
-      [org.orgId, cogsEntryId, opts.date, randomUUID(), org.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-       VALUES
-         ($1::uuid, $2::uuid, 1, '632', $3, 0, NULL, $4::uuid),
-         ($1::uuid, $2::uuid, 2, '156', 0, $3, NULL, $4::uuid)`,
-      [org.orgId, cogsEntryId, opts.cogsTotal, org.entity],
-    );
+    await seedJournalEntry(org, {
+      date: opts.date,
+      description: 'COGS posting',
+      sourceType: 'finance.journal_voucher',
+      sourceId: randomUUID(),
+      lines: [
+        { account: '632', debit: opts.cogsTotal, credit: '0' },
+        { account: '156', debit: '0', credit: opts.cogsTotal },
+      ],
+    });
 
     return { docId, entryId };
   }
@@ -273,50 +316,39 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
     ]);
 
     // Seed a 911 closing entry in 2026-10 (MUST be excluded from totals).
-    const closingId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_entry
-         (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, '2026-10-31'::date, 'Closing 911', 'finance.year_closing', $3::uuid, $4::uuid)`,
-      [orgA.orgId, closingId, randomUUID(), orgA.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-       VALUES
-         ($1::uuid, $2::uuid, 1, '5111', 30000000, 0, $3::uuid),
-         ($1::uuid, $2::uuid, 2, '911', 0, 30000000, $3::uuid)`,
-      [orgA.orgId, closingId, orgA.entity],
-    );
+    await seedJournalEntry(orgA, {
+      date: '2026-10-31',
+      description: 'Closing 911',
+      sourceType: 'finance.year_closing',
+      sourceId: randomUUID(),
+      lines: [
+        { account: '5111', debit: '30000000', credit: '0' },
+        { account: '911', debit: '0', credit: '30000000' },
+      ],
+    });
 
     // Seed a reversed entry + its reversal in 2026-10 (MUST be excluded).
-    const origRevId = randomUUID();
-    const reversalId = randomUUID();
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_entry
-         (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, '2026-10-20'::date, 'Mistaken revenue', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
-      [orgA.orgId, origRevId, randomUUID(), orgA.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-       VALUES
-         ($1::uuid, $2::uuid, 1, '131', 99000000, 0, $3::uuid),
-         ($1::uuid, $2::uuid, 2, '5111', 0, 99000000, $3::uuid)`,
-      [orgA.orgId, origRevId, orgA.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_entry
-         (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
-       VALUES ($1::uuid, $2::uuid, '2026-10-20'::date, 'Reversal', 'finance.journal_reversal', $3::uuid, $4::uuid, $5::uuid)`,
-      [orgA.orgId, reversalId, randomUUID(), origRevId, orgA.entity],
-    );
-    await adminQuery(
-      `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-       VALUES
-         ($1::uuid, $2::uuid, 1, '5111', 99000000, 0, $3::uuid),
-         ($1::uuid, $2::uuid, 2, '131', 0, 99000000, $3::uuid)`,
-      [orgA.orgId, reversalId, orgA.entity],
-    );
+    const origRevId = await seedJournalEntry(orgA, {
+      date: '2026-10-20',
+      description: 'Mistaken revenue',
+      sourceType: 'finance.journal_voucher',
+      sourceId: randomUUID(),
+      lines: [
+        { account: '131', debit: '99000000', credit: '0' },
+        { account: '5111', debit: '0', credit: '99000000' },
+      ],
+    });
+    await seedJournalEntry(orgA, {
+      date: '2026-10-20',
+      description: 'Reversal',
+      sourceType: 'finance.journal_reversal',
+      sourceId: randomUUID(),
+      reversesEntryId: origRevId,
+      lines: [
+        { account: '5111', debit: '99000000', credit: '0' },
+        { account: '131', debit: '0', credit: '99000000' },
+      ],
+    });
 
     const report = await rt.query<CostingProfitabilityReport>(
       'finance.costing.profitability',
