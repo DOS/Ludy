@@ -129,7 +129,8 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
   const preview = input.extractedPreview ?? null;
 
   // 1. ND123 e-invoice XML (structured preview from crove-extract or XML file metadata)
-  if (preview?.kind === 'einvoice_xml' || lowerName.endsWith('.xml') || lowerType.includes('xml')) {
+  const isXmlMime = lowerType === 'application/xml' || lowerType === 'text/xml' || lowerType.endsWith('+xml');
+  if (preview?.kind === 'einvoice_xml' || lowerName.endsWith('.xml') || isXmlMime) {
     const isSale = hasOwnTaxCode(preview?.sellerTaxCode, ownTaxCodes);
     const warnings: string[] = [];
     if (preview?.signatureVerified === false) {

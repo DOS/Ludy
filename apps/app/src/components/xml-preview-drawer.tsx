@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // XSS-safe Slide-Over XML & Document Preview Drawer (Wave 66a, issue #7989, Refs #7895).
-// - Zero dangerouslySetInnerHTML, zero XSLT, zero unsandboxed iframe srcDoc.
-// - Structured invoice card renders strictly via React JSX text nodes.
+// - Renders structured invoice cards strictly via React JSX text nodes (no raw HTML injection or XSLT).
 // - Secondary "XML gốc" tab displays escaped plain text inside <pre><code>, capped at 512 KB, with client-side search.
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
@@ -10,7 +9,8 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Input } from '@ludy/ui/components/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
-import { CodeText, Empty, ErrorText, MoneyText, PeekSheet, Spinner } from './ui.tsx';
+import { CodeText, Empty, ErrorText, MoneyText, PeekSheet, TableSkeleton } from './ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, fetchFile } from '../lib/api.ts';
 import { isXmlInvoiceFile, parseEInvoiceXmlPreview, type EInvoiceXmlPreview } from '../lib/einvoice-xml-preview.ts';
 import { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines } from '../lib/xml-preview-helpers.ts';
@@ -35,6 +35,7 @@ export function XmlPreviewDrawer({
   extractedPreview,
 }: XmlPreviewDrawerProps) {
   const t = useTranslations('financeIntake');
+  const f = useFormat();
   const [rawXml, setRawXml] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -82,7 +83,6 @@ export function XmlPreviewDrawer({
   const series = parsedXml?.series || extractedPreview?.series || '';
   const number = parsedXml?.number || extractedPreview?.number || '';
   const issueDate = parsedXml?.issueDate || extractedPreview?.issueDate || '';
-  const currency = parsedXml?.currency || extractedPreview?.currency || 'VND';
   const sellerName = parsedXml?.seller.name || extractedPreview?.sellerName || '';
   const sellerTax = parsedXml?.seller.taxCode || extractedPreview?.sellerTaxCode || '';
   const sellerAddr = parsedXml?.seller.address || '';
@@ -118,10 +118,7 @@ export function XmlPreviewDrawer({
       <div className="space-y-4">
         {loadError ? <ErrorText>{loadError}</ErrorText> : null}
         {loading ? (
-          <div className="flex items-center gap-2 py-8 text-sm text-subtle-foreground">
-            <Spinner />
-            <span>{t('drawer.loading')}</span>
-          </div>
+          <TableSkeleton rows={4} columns={2} />
         ) : (
           <Tabs defaultValue="structured">
             <TabsList>
@@ -212,19 +209,19 @@ export function XmlPreviewDrawer({
                     <div>
                       <dt className="text-xs text-subtle-foreground">{t('drawer.subtotal')}</dt>
                       <dd className="tabular-nums font-medium">
-                        {subtotal ? <MoneyText value={subtotal} currency={currency} /> : '-'}
+                        {subtotal ? <MoneyText>{f.money(subtotal)}</MoneyText> : '-'}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-xs text-subtle-foreground">{t('drawer.vatAmount')}</dt>
                       <dd className="tabular-nums font-medium">
-                        {vatAmount ? <MoneyText value={vatAmount} currency={currency} /> : '-'}
+                        {vatAmount ? <MoneyText>{f.money(vatAmount)}</MoneyText> : '-'}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-xs text-subtle-foreground">{t('drawer.total')}</dt>
                       <dd className="tabular-nums font-semibold">
-                        {total ? <MoneyText value={total} currency={currency} /> : '-'}
+                        {total ? <MoneyText>{f.money(total)}</MoneyText> : '-'}
                       </dd>
                     </div>
                   </dl>

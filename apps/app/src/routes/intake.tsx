@@ -110,11 +110,11 @@ export function IntakePage() {
           const ingested = await uploadDocument(file, legalEntityId);
           await client.financeIntake.itemAdd({
             batchId,
-            fileId: ingested.id,
+            fileId: ingested.fileId,
           });
           uploaded += 1;
         }
-        toast.success(t('uploadSuccess', { count: String(uploaded) }));
+        toast(t('uploadSuccess', { count: String(uploaded) }), 'success');
         await refreshIntake();
       } catch (err) {
         setUploadError(errorMessage(err));
@@ -138,11 +138,11 @@ export function IntakePage() {
   const approveBatchMutation = useMutation({
     mutationFn: async (batchId: string) => client.financeIntake.approveBatch({ batchId }),
     onSuccess: async (res) => {
-      toast.success(t('approveSuccess', { count: String(res.approvedIds.length) }));
+      toast(t('approveSuccess', { count: String(res.approvedIds.length) }), 'success');
       await refreshIntake();
     },
     onError: (err) => {
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -153,23 +153,23 @@ export function IntakePage() {
       teachRule?: { matchKind: IntakeRuleMatchKindContract; matchText: string } | undefined;
     }) => client.financeIntake.reclassify(input),
     onSuccess: async (res) => {
-      toast.success(res.learnedRuleId ? t('reclassifyAndTaught') : t('reclassifySuccess'));
+      toast(res.learnedRuleId ? t('reclassifyAndTaught') : t('reclassifySuccess'), 'success');
       setEditingItemId(null);
       await refreshIntake();
     },
     onError: (err) => {
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     },
   });
 
   const deleteRuleMutation = useMutation({
     mutationFn: async (id: string) => client.financeIntake.ruleDelete({ id }),
     onSuccess: async () => {
-      toast.success(t('ruleDeleted'));
+      toast(t('ruleDeleted'), 'success');
       await refreshIntake();
     },
     onError: (err) => {
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -196,7 +196,7 @@ export function IntakePage() {
                   setActiveBatchId(created.id);
                   await refreshIntake();
                 } catch (err) {
-                  toast.error(errorMessage(err));
+                  toast(errorMessage(err), 'error');
                 }
               }}
             >
@@ -246,8 +246,7 @@ export function IntakePage() {
             />
             {uploadingCount > 0 ? (
               <div className="flex items-center gap-2 text-sm text-foreground">
-                <Spinner />
-                <span>{t('uploadingFiles', { count: String(uploadingCount) })}</span>
+                <Spinner /> <span>{t('uploadingFiles', { count: String(uploadingCount) })}</span>
               </div>
             ) : (
               <div className="space-y-1">
@@ -292,7 +291,7 @@ export function IntakePage() {
         </CardHeader>
         <CardContent>
           {batchDetailQuery.isError ? (
-            <LoadError error={batchDetailQuery.error} onRetry={() => void batchDetailQuery.refetch()} />
+            <LoadError error={batchDetailQuery.error} refetch={() => void batchDetailQuery.refetch()} />
           ) : batchDetailQuery.isLoading ? (
             <TableSkeleton rows={4} columns={5} />
           ) : items.length === 0 ? (

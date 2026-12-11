@@ -167,9 +167,8 @@ export const createIntakeBatch = defineCommand({
 
     ctx.audit({
       entity_type: 'finance.intake_batch',
-      batch_id: row.id,
-      legal_entity_id: row.legal_entity_id,
-      has_label: Boolean(input.label),
+      batch_id: id,
+      legal_entity_id: legalEntityId,
     });
 
     return {
@@ -281,11 +280,11 @@ export const addIntakeItem = defineCommand({
     const item = serializeItem(row);
     ctx.audit({
       entity_type: 'finance.intake_item',
-      item_id: item.id,
-      batch_id: item.batchId,
-      target_kind: item.targetKind,
-      confidence_tier: item.confidenceTier,
-      classifier_tier: item.classifierTier,
+      item_id: id,
+      batch_id: batch.id,
+      target_kind: targetKind,
+      confidence_tier: confidenceTier,
+      classifier_tier: classifierTier,
     });
 
     return {
