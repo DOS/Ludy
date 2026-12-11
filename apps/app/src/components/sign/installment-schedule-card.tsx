@@ -29,9 +29,11 @@ import {
 } from '../../lib/sign-api.ts';
 import { copyTextToClipboard } from '../../lib/sign-hash.ts';
 import {
+  buildCombinedInstallmentsEInvoiceDraftSaveInput,
   buildInstallmentEInvoiceDraftSaveInput,
   isSignInstallmentPreset,
   normalizePositiveWholeVnd,
+  sumInstallmentsDecimal,
 } from '../../lib/sign-installment-invoice.ts';
 import { toast } from '../../lib/toast.ts';
 import { InstallmentRemindDialog } from './installment-remind-dialog.tsx';
@@ -179,6 +181,8 @@ export function InstallmentScheduleCard({
   const [remindingItem, setRemindingItem] = useState<SignEnvelopeInstallmentRecordContract | null>(null);
   const [createdDraftIdsByInstallment, setCreatedDraftIdsByInstallment] = useState<Record<string, string>>({});
   const [creatingDraftForId, setCreatingDraftForId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [combinedDraftId, setCombinedDraftId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!userEditedTotal && totalInput === '' && suggestedTotal) {
@@ -215,6 +219,8 @@ export function InstallmentScheduleCard({
       setEditing(false);
       setVyDraftNote(null);
       setLocalError(null);
+      setSelectedIds([]);
+      setCombinedDraftId(null);
       toast(t('savedToast'));
     },
   });
@@ -229,7 +235,9 @@ export function InstallmentScheduleCard({
 
   const waiveMutation = useMutation({
     mutationFn: (installmentId: string) => signApi.waiveInstallment({ envelopeId, installmentId }),
-    onSuccess: async () => {
+    onSuccess: async (_data, installmentId) => {
+      setSelectedIds((prev) => prev.filter((id) => id !== installmentId));
+      setCombinedDraftId(null);
       await queryClient.invalidateQueries({ queryKey: installmentsQueryKey(envelopeId) });
       toast(t('waivedToast'));
     },
@@ -282,6 +290,36 @@ export function InstallmentScheduleCard({
     },
   });
 
+  const createCombinedDraftInvoiceMutation = useMutation({
+    mutationFn: async (selected: SignEnvelopeInstallmentRecordContract[]) => {
+      const payload = buildCombinedInstallmentsEInvoiceDraftSaveInput({
+        installments: selected,
+        envelopeTitle: envelopeTitle ?? null,
+        seriesId: defaultSeriesId,
+        legalEntityId: entityId ?? null,
+        buyerName: resolvedBuyerName,
+        buyerTaxCode: resolvedBuyerTaxCode,
+        buyerEmail: resolvedBuyerEmail,
+        buyerAddress: resolvedBuyerAddress,
+        buyerPartyId: resolvedBuyerPartyId,
+        unit: t('draftInvoiceLineUnit'),
+        draftId: combinedDraftId,
+      });
+      const draft = await client.einvoice.drafts.save(payload);
+      return { draftId: draft.id, count: selected.length };
+    },
+    onSuccess: ({ draftId, count }) => {
+      setCombinedDraftId(draftId);
+      toast(t('combinedDraftInvoiceCreatedToast', { count: String(count) }), 'success');
+      if (typeof orpc.einvoice?.drafts?.key === 'function') {
+        void queryClient.invalidateQueries({ queryKey: orpc.einvoice.drafts.key() });
+      }
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+
   const vyExtractMutation = useMutation({
     mutationFn: () => {
       const cleanedTotal = effectiveTotalInput.replace(/[,\s._]/g, '').trim();
@@ -321,6 +359,17 @@ export function InstallmentScheduleCard({
   const items = data?.items ?? [];
   const hasPaidRows = items.some((item) => item.status === 'paid');
   const editableNow = canEdit && !isClosed && !hasPaidRows;
+  const eligibleNonWaivedItems = items.filter((item) => item.status !== 'waived');
+  const canCombineDraftInvoice = hasFinance && canEdit && !isClosed && eligibleNonWaivedItems.length >= 2;
+  const paidEligibleItems = eligibleNonWaivedItems.filter((item) => item.status === 'paid');
+  const selectedIdSet = new Set(selectedIds);
+  const selectedItems = eligibleNonWaivedItems.filter((item) => selectedIdSet.has(item.id));
+  const combinedTotal = selectedItems.length >= 2 ? sumInstallmentsDecimal(selectedItems) : '0';
+
+  const updateSelection = (nextIds: string[]) => {
+    setSelectedIds(nextIds);
+    setCombinedDraftId(null);
+  };
 
   const handleApplyPreset = (preset: SignInstallmentPreset) => {
     setSelectedPreset(preset);
@@ -388,7 +437,8 @@ export function InstallmentScheduleCard({
     markPaidMutation.isPending ||
     waiveMutation.isPending ||
     setAutoRemindMutation.isPending ||
-    createDraftInvoiceMutation.isPending;
+    createDraftInvoiceMutation.isPending ||
+    createCombinedDraftInvoiceMutation.isPending;
 
   const presetLabel = (preset: SignInstallmentPreset): string =>
     preset === '50_50' ? t('preset5050') : preset === '30_40_30' ? t('preset304030') : t('preset3070');
@@ -645,11 +695,95 @@ export function InstallmentScheduleCard({
               </div>
             ) : null}
 
+            {canCombineDraftInvoice ? (
+              <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-9 text-xs"
+                    disabled={busy || paidEligibleItems.length === 0}
+                    onClick={() => updateSelection(paidEligibleItems.map((item) => item.id))}
+                    data-testid="sign-installments-select-paid"
+                  >
+                    {t('selectPaidInstallments')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 sm:min-h-9 text-xs"
+                    disabled={busy}
+                    onClick={() => updateSelection(eligibleNonWaivedItems.map((item) => item.id))}
+                    data-testid="sign-installments-select-all"
+                  >
+                    {t('selectAllInstallments')}
+                  </Button>
+                  {selectedItems.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="min-h-11 sm:min-h-9 text-xs"
+                      disabled={busy}
+                      onClick={() => updateSelection([])}
+                      data-testid="sign-installments-select-clear"
+                    >
+                      {t('clearInstallmentSelection')}
+                    </Button>
+                  ) : null}
+                </div>
+                {selectedItems.length >= 2 ? (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs"
+                    data-testid="sign-installments-combined-bar"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-muted-foreground">
+                        {t('combinedSelectedSummary', { count: String(selectedItems.length) })}
+                      </span>
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {f.money(combinedTotal, 'VND')}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="min-h-11 sm:min-h-9 text-xs"
+                        disabled={busy}
+                        onClick={() => createCombinedDraftInvoiceMutation.mutate(selectedItems)}
+                        data-testid="sign-installments-combined-draft-btn"
+                      >
+                        {createCombinedDraftInvoiceMutation.isPending
+                          ? t('creatingCombinedDraftInvoice')
+                          : combinedDraftId
+                            ? t('updateCombinedDraftInvoice', { count: String(selectedItems.length) })
+                            : t('createCombinedDraftInvoice', { count: String(selectedItems.length) })}
+                      </Button>
+                      {combinedDraftId ? (
+                        <Link
+                          to="/o/$slug/sales-invoices"
+                          params={{ slug }}
+                          className="inline-flex min-h-11 sm:min-h-9 items-center px-1 text-xs font-medium text-link underline underline-offset-2"
+                          data-testid="sign-installments-combined-draft-link"
+                        >
+                          {t('openDraftInvoice')}
+                        </Link>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {items.map((item) => {
               const qrSvg =
                 expandedQrId === item.id && item.emvcoPayload
                   ? safeQrSvgPath(item.emvcoPayload, SIGN_QR_QUIET_ZONE)
                   : null;
+              const isSelected = selectedIdSet.has(item.id);
               return (
                 <div
                   key={item.id}
@@ -657,14 +791,39 @@ export function InstallmentScheduleCard({
                   data-testid={`sign-installment-row-${item.seq}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-medium text-foreground">
-                        #{item.seq} {item.label}
-                      </p>
-                      <p className="font-semibold tabular-nums text-foreground">
-                        {f.money(item.amount, 'VND')}
-                        {item.percent ? ` (${item.percent}%)` : ''}
-                      </p>
+                    <div className="flex min-w-0 items-start gap-2">
+                      {canCombineDraftInvoice && item.status !== 'waived' ? (
+                        <div className="flex min-h-11 min-w-11 sm:min-h-6 sm:min-w-6 items-center justify-center">
+                          <Checkbox
+                            id={`${idPrefix}-select-${item.id}`}
+                            checked={isSelected}
+                            disabled={busy}
+                            aria-label={t('selectInstallmentAria', {
+                              seq: String(item.seq),
+                              label: item.label,
+                            })}
+                            onCheckedChange={(checked) => {
+                              const next =
+                                checked === true
+                                  ? selectedIdSet.has(item.id)
+                                    ? selectedIds
+                                    : [...selectedIds, item.id]
+                                  : selectedIds.filter((id) => id !== item.id);
+                              updateSelection(next);
+                            }}
+                            data-testid={`sign-installment-select-${item.seq}`}
+                          />
+                        </div>
+                      ) : null}
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground">
+                          #{item.seq} {item.label}
+                        </p>
+                        <p className="font-semibold tabular-nums text-foreground">
+                          {f.money(item.amount, 'VND')}
+                          {item.percent ? ` (${item.percent}%)` : ''}
+                        </p>
+                      </div>
                     </div>
                     <Badge
                       variant={

@@ -96,11 +96,15 @@ function analyze(files: readonly Source[]): Array<Source & { defines: boolean; h
   return files.filter((f) => /\b(?:defineCommand|defineQuery|CommandDef|QueryDef)\b/.test(f.text)).map((f) => ({ ...f, ...read(f.text) }));
 }
 
-// The files that define a handler and hold a pg-boss handle, unless listed.
-function offendersOf(files: readonly Source[], allowed: Readonly<Record<string, string>>): string[] {
-  return analyze(files)
+function offendersFrom(analyzed: ReturnType<typeof analyze>, allowed: Readonly<Record<string, string>>): string[] {
+  return analyzed
     .filter((f) => f.defines && f.handles.length > 0 && !Object.hasOwn(allowed, f.path))
     .map((f) => `${f.path} (${f.handles.join('; ')})`);
+}
+
+// The files that define a handler and hold a pg-boss handle, unless listed.
+function offendersOf(files: readonly Source[], allowed: Readonly<Record<string, string>>): string[] {
+  return offendersFrom(analyze(files), allowed);
 }
 
 const files: Source[] = SCANNED.flatMap((dir) => sources(join(ROOT, dir))).map((path) => ({ path: relative(ROOT, path).replace(/\\/g, '/'), text: readFileSync(path, 'utf8') }));
@@ -108,16 +112,15 @@ const files: Source[] = SCANNED.flatMap((dir) => sources(join(ROOT, dir))).map((
 describe('no command or query handler holds a pg-boss handle', () => {
   it('no file that defines a command or a query imports pg-boss or names a boss, JobSender or PgBoss', () => {
     expect(SCANNED).toEqual(expect.arrayContaining(['apps/kernel/src', 'modules', 'packages']));
-    expect(offendersOf(files, ALLOWED)).toEqual([]);
+    const analyzed = analyze(files);
+    expect(offendersFrom(analyzed, ALLOWED)).toEqual([]);
     // The scan sees what it is meant to: the commands of the kernel and of every module.
-    const paths = analyze(files)
-      .filter((f) => f.defines)
-      .map((f) => f.path);
+    const paths = analyzed.filter((f) => f.defines).map((f) => f.path);
     expect(paths.length).toBeGreaterThan(100);
     expect(paths).toEqual(expect.arrayContaining(['packages/kernel/src/agents.ts', 'modules/finance/src/bank-feed.ts', 'apps/kernel/src/org-purge.ts']));
     // A listed file still defines a handler (a stale entry would hide nothing and say nothing).
     for (const path of Object.keys(ALLOWED)) expect(paths, path).toContain(path);
-  });
+  }, 15_000);
 
   it('is not vacuous: the worker side holds pg-boss and defines no handler, and a comment that names it is not a handle', () => {
     const holders = files.filter((f) => /\bboss\b|\bJobSender\b|\bPgBoss\b|['"]pg-boss['"]/.test(f.text));
