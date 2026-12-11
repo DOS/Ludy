@@ -11,6 +11,7 @@ import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, type FinanceCommandList, type FinanceQueryList } from './intake.ts';
+import { financeAiEfficiencySummaryQuery } from './ai-efficiency.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
 import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
@@ -99,6 +100,8 @@ import { partyInvoiceSummaryQuery } from './invoice-summary.ts';
 import { supplierBriefSummaryQuery } from './supplier-brief-summary.ts';
 import { customerBriefSummaryQuery } from './customer-brief-summary.ts';
 import { einvoiceConnectionCommands, einvoiceConnectionQueries } from './einvoice-connections.ts';
+import { exportTemplateCommands, exportTemplateQueries } from './export-templates.ts';
+import { integrationProbeCommands } from './integration-probe.ts';
 import { marketplaceColumnsCommands, marketplaceColumnsQueries } from './marketplace-columns.ts';
 import { marketplaceConnectionCommands, marketplaceConnectionQueries } from './marketplace-connections.ts';
 import { marketplaceStockWritebackCommands, marketplaceStockWritebackQueries } from './marketplace-stock-writeback.ts';
@@ -456,7 +459,7 @@ export { type FinancialStatements, type StatementLine, type UnmappedRow } from '
 export { type FinanceAging } from './aging.ts';
 export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...recurringExpenseCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, unusualEntriesReview];
+export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...recurringExpenseCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, unusualEntriesReview];
 export const financeQueries: FinanceQueryList = [
   ...mcpFinanceQueries,
   financeOverdueReceivablesSignals,
@@ -572,6 +575,7 @@ export const financeQueries: FinanceQueryList = [
   ...supplierPaymentSettleQueries,
   ...orderHandoffQueries,
   ...einvoiceConnectionQueries,
+  ...exportTemplateQueries,
   ...marketplaceColumnsQueries,
   ...marketplaceConnectionQueries,
   ...marketplaceStockWritebackQueries,
@@ -604,6 +608,7 @@ export const financeQueries: FinanceQueryList = [
   ...misaGoodsCodeQueries,
   ...categorizationQueries,
   ...intakeQueries(),
+  financeAiEfficiencySummaryQuery,
   financeLyOpsKillSwitchQuery,
 ];
 export {
@@ -629,6 +634,23 @@ export { extractReceiptTransferTags, matchDescriptionToOpenInvoice } from './nam
 export * from './reminder-memo.ts';
 export { reminderQr } from './payment-reminders.ts';
 export * from './ly-ops-tools.ts';
+export * from './domain/ly-action-draft.ts';
+export {
+  BUILTIN_EXPORT_PRESETS,
+  buildCustomExportWorkbook,
+  buildPresetExportWorkbook,
+  builtinPreset,
+  isBuiltinExportPresetId,
+  resolveCashField,
+  resolvePurchaseField,
+  resolveSalesField,
+  safeExportText,
+  type CustomExportSpec,
+  type ExportCellValue,
+} from './export-templates.ts';
+export { INTEGRATION_PROBE_PER_HOUR, INTEGRATION_PROBE_TARGET } from './integration-probe.ts';
 export { financeManifest } from './manifest.ts';
 export * from './domain/intake-classifier.ts';
+export * from './domain/ai-efficiency-metrics.ts';
+export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
 export { INTAKE_APPROVE_BATCH_MAX, INTAKE_RULE_LIMIT } from './intake.ts';

@@ -368,12 +368,21 @@ export const zPurchaseProposal = z.object({
 });
 export type PurchaseProposal = z.infer<typeof zPurchaseProposal>;
 
-export const zOrgSummary = z.object({ orgId: zId, slug: z.string(), name: z.string(), role: zRole });
+export const zOrgSummary = z.object({
+  orgId: zId,
+  slug: z.string(),
+  name: z.string(),
+  role: zRole,
+  // True when this org is linked to an external OIDC directory via ludy_kernel.org_external_link (ADR-0068).
+  externallySynced: z.boolean().optional(),
+});
 export const zMe = z.object({
   userId: zId,
   email: z.string(),
   displayName: z.string().nullable(),
   orgs: z.array(zOrgSummary),
+  // Resolved Ludy orgId matching the verified JWT's active_org_id claim when EXTERNAL_ORG_SYNC_MODE=jwt (ADR-0068).
+  activeOrgId: zId.nullable().optional(),
 });
 
 // The per-org toggleable modules (ADR-0053, #3313; wire/table names keep `org.apps` / `apps_off` for compatibility):
@@ -420,6 +429,8 @@ export const zOrgDetail = z.object({
   // True when the caller's sealed context covers every legal entity of the org ('*'). Screens use it to hide
   // org-wide authoring controls (for example org note templates) for branch-scoped writers; the server enforces it too.
   wholeOrgScope: z.boolean().optional(),
+  // True when this org is linked to an external OIDC directory via ludy_kernel.org_external_link (ADR-0068).
+  externallySynced: z.boolean().optional(),
 });
 
 // An org's Social figures on the multi-client home (#1261), read as the member in that org, each as the Social screen it

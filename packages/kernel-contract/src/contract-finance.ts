@@ -42,6 +42,8 @@ import {
   zIntakeBatch,
   zIntakeBatchCreateInput,
   zIntakeBatchDetail,
+  zIntakeEfficiencySummary,
+  zIntakeEfficiencySummaryInput,
   zIntakeItemAddInput,
   zIntakeItemAddOutput,
   zIntakeReclassifyInput,
@@ -78,6 +80,7 @@ import {
   zMarketplaceStockWritebackSetInput,
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
+import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
 import {
   zMisaAmisConnect,
   zMisaAmisConnection,
@@ -134,6 +137,15 @@ import {
   zMarketplaceColumnsConfirmed,
 } from './marketplace-column-profile.ts';
 import { zOriginalExplain, zOriginalExplainAsk, zOriginalRemedy } from './original-difference.ts';
+import {
+  zExportTemplate,
+  zExportTemplateCreate,
+  zExportTemplateDelete,
+  zExportTemplateListInput,
+  zExportTemplateListResult,
+  zExportTemplateUpdate,
+} from './finance-export-templates.ts';
+import { zIntegrationProbeInput, zIntegrationProbeResult } from './finance-integration-probe.ts';
 import {
   zMarketplaceBalance,
   zMarketplaceBalanceInput,
@@ -1243,6 +1255,11 @@ export const financeContractParts = {
     approveBatch: oc.input(zIntakeApproveBatchInput).output(zIntakeApproveBatchOutput),
     ruleList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeRule)),
     ruleDelete: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),
+    efficiencySummary: oc.input(zIntakeEfficiencySummaryInput).output(zIntakeEfficiencySummary),
+  },
+  // Natural-language Ly action drafts with pre-filled navigation (Wave 68a, #8065): strictly read-only, zero writes.
+  financeLy: {
+    draftAction: oc.input(zLyActionDraftInput).output(zLyActionDraftOutput),
   },
   financeReceivableReview: {
     get: oc.input(zReceivableReviewInput).output(zReceivableReview),
@@ -1412,5 +1429,16 @@ export const financeContractParts = {
     list: oc.output(z.array(zBankAccountNumberView)),
     set: oc.input(zBankAccountNumberSet.extend({ idempotencyKey: zId })).output(z.object({ id: zId })),
     clear: oc.input(z.object({ id: zId, idempotencyKey: zId })).output(z.object({ id: zId })),
+  },
+  // Custom Excel export templates (Wave 66c, #7990): built-in presets (MISA SME, Fast Accounting, Bravo) and org-scoped profiles.
+  exportTemplates: {
+    list: oc.input(zExportTemplateListInput.optional()).output(zExportTemplateListResult),
+    create: oc.input(zExportTemplateCreate).output(zExportTemplate),
+    update: oc.input(zExportTemplateUpdate).output(zExportTemplate),
+    delete: oc.input(zExportTemplateDelete).output(z.object({ removed: z.boolean() })),
+  },
+  // Stateless 1-click Test-Before-Save integration probes (Wave 66c, #7990): owners and admins test credentials in memory before saving.
+  integrationProbes: {
+    test: oc.input(zIntegrationProbeInput).output(zIntegrationProbeResult),
   },
 };

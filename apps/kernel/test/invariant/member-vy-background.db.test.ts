@@ -112,8 +112,8 @@ const OPT_IN_MEETINGS_CATALOG: Record<
 // Scope boundary: dynamic SQL inside PL/pgSQL EXECUTE that builds a function or GUC name by concatenating string fragments, custom aggregates
 // (`prokind = 'a'`), custom operators (`pg_operator`), and postfix composite calls (`r.fn`) fall outside static `pg_depend` / body scanning;
 // the 10 standard ctx_* field accessors (ctx_org_id, ctx_user_id, ctx_actor_type, ctx_agent_id, ctx_has_flag, ctx_le_scope, ctx_le_allowed,
-// ctx_position_id, ctx_run_id, ctx_run_tainted) are excluded, and the 3 MCP helpers pinned in mcp-grant-read.db.test.ts and
-// mcp-engage-write.db.test.ts (ctx_mcp_member_id, conversation_access_mcp_member, ctx_mcp_engage_write) are excluded only on the exact
+// ctx_position_id, ctx_run_id, ctx_run_tainted) are excluded, and the 4 MCP helpers pinned in mcp-grant-read.db.test.ts and
+// mcp-engage-write.db.test.ts (ctx_mcp_member_id, conversation_access_mcp_member, ctx_mcp_engage_write, ctx_mcp_notes_draft_write) are excluded only on the exact
 // policies pinned to use them (calls from other policies, wrappers, or views are flagged).
 const COMPANY_READ_POLICIES = [
   { t: "ludy_kernel.conversation", n: "conversation_scope_read", allowRoleList: false },
@@ -346,7 +346,7 @@ const UNICODE_ESCAPE_RE = /\bU&["']/i;
 const STD_STRINGS_RE = /\bstandard_conforming_strings\b/i;
 const RAW_CTX_GUC_RE =
   /(?:crove|ludy)\.(?:ctx(?:_seal)?|org_id|user_id)(?![a-z0-9_])|\b(?:pg_settings|pg_show_all_settings)\b|"?current_setting"?\s*\(\s*(?!'[a-z0-9_]+(?:\.[a-z0-9_]+)?'(?:\s*::\s*text)?\s*(?:,|\)))/i;
-const MCP_HELPER_RE = /\b(ctx_mcp_member_id|conversation_access_mcp_member|ctx_mcp_engage_write)\b/i;
+const MCP_HELPER_RE = /\b(ctx_mcp_member_id|conversation_access_mcp_member|ctx_mcp_engage_write|ctx_mcp_notes_draft_write)\b/i;
 const BRIEFING_HELPER_RE = /\bctx_briefing_user_id\b/i;
 const BRIEFING_HELPER_GLOBAL_RE =
   /(?:\(\s*SELECT\s+(?:(?:crove|ludy)_kernel\.ctx_briefing_user_id\(\)|\(\s*(?:crove|ludy)_kernel\.ctx_briefing_user_id\(\)\s*\))(?:\s+AS\s+ctx_briefing_user_id)?\s*\)|(?<![A-Za-z0-9_.]|\.\s+)(?:crove|ludy)_kernel\.ctx_briefing_user_id\(\))/gi;
@@ -392,6 +392,13 @@ const PINNED_MCP_HELPER_POLICIES: Record<string, ReadonlyArray<readonly [string,
     ["ludy_kernel.conversation", "conversation_scope_update"],
     ["ludy_kernel.conversation_message", "conversation_message_scope_read"],
     ["ludy_kernel.conversation_note", "conversation_note_scope"],
+  ],
+  // #6826 (Step 0): narrow create-only Notes MCP draft write scope (`ludy.notes.draft_write`, kind `mcp_notes_draft_write`).
+  // Pinned strictly to `ludy_notes.note` INSERT (`note_insert`) and own-grant AI-draft-only SELECT (`note_read` for `INSERT ... RETURNING` / idempotency);
+  // never `note_update`, never `todo`, never `notebook`, never any other table or policy.
+  "ctx_mcp_notes_draft_write()": [
+    ["ludy_notes.note", "note_insert"],
+    ["ludy_notes.note", "note_read"],
   ],
 };
 

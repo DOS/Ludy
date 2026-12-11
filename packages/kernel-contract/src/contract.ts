@@ -81,6 +81,7 @@ export type ContractRouter = {
   financeReceivableReview: typeof financeContractParts.financeReceivableReview;
   financeStaffAdvances: typeof financeContractParts.financeStaffAdvances;
   financeIntake: typeof financeContractParts.financeIntake;
+  financeLy: typeof financeContractParts.financeLy;
   ledger: typeof financeContractParts.ledger;
   bookEntities: typeof financeContractParts.bookEntities;
   periodLock: typeof financeContractParts.periodLock;
@@ -90,6 +91,8 @@ export type ContractRouter = {
   bank: typeof financeContractParts.bank;
   bankFeeds: typeof financeContractParts.bankFeeds;
   bankAccountNumbers: typeof financeContractParts.bankAccountNumbers;
+  exportTemplates: typeof financeContractParts.exportTemplates;
+  integrationProbes: typeof financeContractParts.integrationProbes;
   ads: typeof adsContract;
   email: typeof emailContract;
   chart: typeof inboxContractParts.chart;
@@ -167,6 +170,7 @@ export const contract: ContractRouter = {
   financeReceivableReview: financeContractParts.financeReceivableReview,
   financeStaffAdvances: financeContractParts.financeStaffAdvances,
   financeIntake: financeContractParts.financeIntake,
+  financeLy: financeContractParts.financeLy,
   ledger: financeContractParts.ledger,
   bookEntities: financeContractParts.bookEntities,
   periodLock: financeContractParts.periodLock,
@@ -176,6 +180,8 @@ export const contract: ContractRouter = {
   bank: financeContractParts.bank,
   bankFeeds: financeContractParts.bankFeeds,
   bankAccountNumbers: financeContractParts.bankAccountNumbers,
+  exportTemplates: financeContractParts.exportTemplates,
+  integrationProbes: financeContractParts.integrationProbes,
   ads: adsContract,
   email: emailContract,
   chart: inboxContractParts.chart,

@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Fragment, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import {
@@ -31,12 +31,14 @@ import { AmountInput } from '../components/amount-input.tsx';
 import { BankAccountSuggestion } from '../components/bank-account-suggestion.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
+import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
+import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { isPrintableVoucherType } from '../lib/voucher-print.ts';
@@ -919,8 +921,12 @@ export function VouchersPage() {
   const setTo = (value: string) => setSearch({ to: value || undefined });
   const setType = (value: VoucherType | '') => setSearch({ type: value || undefined });
   const [entering, setEntering] = useState(false);
+  const [templateDrawerOpen, setTemplateDrawerOpen] = useState(false);
+  const tTemplates = useTranslations('exportTemplates');
   // The posted voucher a new one is being copied from (#6882).
   const [copying, setCopying] = useState<CashVoucherView | null>(null);
+  // One-shot prefill handed off by a Ly Draft Action Card (Wave 68a, #8065).
+  const [lyPrefill, setLyPrefill] = useState<VoucherCopyStart | null>(null);
   const org = useQuery(orpc.org.get.queryOptions());
   // The vouchers of the entity chosen in the shell (#1280).
   const entity = useChosenEntity();
@@ -937,6 +943,20 @@ export function VouchersPage() {
   });
   const rows = vouchers.data?.pages.flatMap((p) => p.items) ?? [];
   const allowed = canEnterVoucher(org.data?.role);
+  useEffect(() => {
+    if (!allowed) return;
+    const applyPrefill = () => {
+      const prefill = consumeLyVoucherPrefill(slug);
+      if (prefill) {
+        setEntering(false);
+        setCopying(null);
+        setLyPrefill(prefill);
+      }
+    };
+    applyPrefill();
+    window.addEventListener(LY_VOUCHER_PREFILL_EVENT, applyPrefill);
+    return () => window.removeEventListener(LY_VOUCHER_PREFILL_EVENT, applyPrefill);
+  }, [allowed, slug]);
   // Cash and bank receipts and payments of the chosen dates in MISA SME's import templates, one file per type (#657).
   const exportMisa = useMutation({
     mutationFn: async (kind: MisaExportKind) => {
@@ -971,6 +991,7 @@ export function VouchersPage() {
                     {t(MISA_EXPORTS[kind].label)}
                   </MenuItem>
                 ))}
+                <MenuItem onClick={() => setTemplateDrawerOpen(true)}>{tTemplates('trigger')}</MenuItem>
               </MenuContent>
             </Menu>
             {allowed && (
@@ -987,7 +1008,17 @@ export function VouchersPage() {
         </div>
       )}
       {entering && <VoucherFormPanel slug={slug} onClose={() => setEntering(false)} />}
+      {lyPrefill && <VoucherFormPanel slug={slug} copy={lyPrefill} onClose={() => setLyPrefill(null)} />}
       {copying && <VoucherCopyPanel key={copying.id} slug={slug} voucher={copying} onClose={() => setCopying(null)} />}
+      <ExportTemplateDrawer
+        open={templateDrawerOpen}
+        onOpenChange={setTemplateDrawerOpen}
+        voucherKind="cash"
+        canManage={org.data?.role === 'owner' || org.data?.role === 'admin'}
+        legalEntityId={entity.legalEntityId}
+        from={from || undefined}
+        to={to || undefined}
+      />
       <MisaCheckPanel formats={['misa_sme_cash_receipts', 'misa_sme_cash_payments', 'misa_sme_bank_credits', 'misa_sme_bank_debits']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       {/* The accounts a voucher is entered against are the chart of accounts of Settings (#3589). */}
       <p className="mb-3 text-sm">

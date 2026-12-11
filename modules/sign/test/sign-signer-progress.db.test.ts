@@ -386,4 +386,86 @@ suite('eSign Slice 40 signer progress tracking & auto-pause on PostgreSQL 17 (#7
     );
     expect(afterRemind.items[0]?.lastRemindedAt).not.toBeNull();
   });
+
+  it('attributes createdBy/createdByName, filters by createdBy, and enforces HR and cross-org isolation (#8072)', async () => {
+    const nowMs = Date.now();
+    const hoursFromNow = (h: number) => new Date(nowMs + h * 3_600_000).toISOString();
+    const hoursAgo = (h: number) => new Date(nowMs - h * 3_600_000).toISOString();
+
+    // Member A creates an active standalone envelope in orgA
+    const envMember = await createEnvelope(memberA, orgA, 'Hop dong Nhan vien A');
+    const signerMember = await addSigner(memberA, orgA, envMember, 'Khach Member A', 'khach-m@example.com', {
+      deliveryMode: 'email',
+    });
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET status = 'sent', sent_at = $3, expires_at = $4 WHERE org_id = $1 AND id = $2`,
+      [orgA, envMember, hoursAgo(6), hoursFromNow(120)],
+    );
+    await adminReplica(
+      `UPDATE ludy_sign.signer SET status = 'pending', viewed_at = NULL WHERE org_id = $1 AND id = $2`,
+      [orgA, signerMember],
+    );
+
+    // Owner A creates a confidential hr_contract envelope in orgA
+    const envOwnerHr = await createEnvelope(ownerA, orgA, 'HD Lao Dong Rieng Tu S56', 'hr_contract');
+    const signerOwnerHr = await addSigner(ownerA, orgA, envOwnerHr, 'Nhan su S56', 'hr-s56@example.com', {
+      deliveryMode: 'email',
+    });
+    await adminReplica(
+      `UPDATE ludy_sign.envelope SET status = 'sent', sent_at = $3, expires_at = $4 WHERE org_id = $1 AND id = $2`,
+      [orgA, envOwnerHr, hoursAgo(4), hoursFromNow(120)],
+    );
+    await adminReplica(
+      `UPDATE ludy_sign.signer SET status = 'pending', viewed_at = NULL WHERE org_id = $1 AND id = $2`,
+      [orgA, signerOwnerHr],
+    );
+
+    // Full org query attributes createdBy and createdByName for both ownerA and memberA
+    const fullRes = await runtime.query<SignEnvelopeSignerProgressResult>(
+      'sign.envelope.signer_progress',
+      {},
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const byId = new Map(fullRes.items.map((item) => [item.signerId, item]));
+    expect(byId.get(signerMember)).toMatchObject({
+      createdBy: memberA,
+      createdByName: 'Member A',
+    });
+    expect(byId.get(signerOwnerHr)).toMatchObject({
+      createdBy: ownerA,
+      createdByName: 'Owner A',
+    });
+
+    // Filtering by createdBy = memberA returns only Member A's envelope signers
+    const memberOnlyRes = await runtime.query<SignEnvelopeSignerProgressResult>(
+      'sign.envelope.signer_progress',
+      { createdBy: memberA },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(memberOnlyRes.counts.all).toBe(1);
+    expect(memberOnlyRes.items).toHaveLength(1);
+    expect(memberOnlyRes.items[0]).toMatchObject({
+      signerId: signerMember,
+      createdBy: memberA,
+      createdByName: 'Member A',
+    });
+
+    // Member A filtering by createdBy = ownerA still cannot see confidential hr_contract signers
+    const memberViewingOwnerRes = await runtime.query<SignEnvelopeSignerProgressResult>(
+      'sign.envelope.signer_progress',
+      { createdBy: ownerA },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(memberViewingOwnerRes.items.every((item) => item.createdBy === ownerA)).toBe(true);
+    expect(memberViewingOwnerRes.items.map((item) => item.signerId)).not.toContain(signerOwnerHr);
+
+    // Cross-org isolation: filtering by ownerB inside orgA returns empty
+    const crossOrgRes = await runtime.query<SignEnvelopeSignerProgressResult>(
+      'sign.envelope.signer_progress',
+      { createdBy: ownerB },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(crossOrgRes.items).toHaveLength(0);
+    expect(crossOrgRes.counts.all).toBe(0);
+  });
 });

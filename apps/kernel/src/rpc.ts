@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
@@ -71,11 +72,13 @@ import {
   clientOverviews,
   createOrg,
   isHouseholdTaxLookupResult,
+  listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
   previewInvite,
   revokeOwnSessionsWithoutOrg,
   sessionOrgs,
+  syncUserExternalOrgs,
   upstreamAuth,
   type AcceptedInvite,
   type BulkApproveResult,
@@ -345,7 +348,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -362,6 +365,7 @@ import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts'
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
+import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
 import type { AdvanceSettleCandidates, FinanceCitEstimate, FinanceQuarterSummary, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
@@ -373,6 +377,8 @@ import { explainMarketplaceLine, marketplaceLineAi } from './finance-marketplace
 import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-supplier-payable-line-ai.ts';
 import { misaCheck } from './misa-check.ts';
 import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-amis-blocker-notes-ai.ts';
+import { runIntegrationProbe } from './integration-probe.ts';
+import type { AmisClient } from '@ludy/misa-amis';
 import { explainMisaCheckLine, misaCheckLineAi } from './finance-misa-check-line-ai.ts';
 import { misaAmisPreview } from './misa-amis-preview.ts';
 import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-candidates-line-ai.ts';
@@ -649,6 +655,9 @@ export interface RpcChannels {
   misaAmis?: boolean;
   // Whether it holds the ClientID for MISA ASP too (#4111, S2 of #4103): each product is on only with its own.
   misaAsp?: boolean;
+  // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
+  misaAmisProbeClient?: AmisClient | undefined;
+  misaAspProbeClient?: AmisClient | undefined;
   // The push of vouchers to MISA AMIS is switched on too (MISA_AMIS_PUSH=on, after the sandbox check, #3902). Off: the confirm route answers 404 and the screen draws no button.
   misaAmisPush?: boolean;
   // The push to MISA ASP is switched on too (MISA_ASP_PUSH=on, #4113): its own switch, so AMIS's push and ASP's are on or off apart.
@@ -860,6 +869,8 @@ export function createRpcHandler(
   extract?: ExtractClient,
   // API replica count (LUDY_API_REPLICAS, #6044) used to scale in-process DraftBudget per-minute caps.
   apiReplicas: number = drafts.replicas,
+  // Optional external OIDC/JWT organization JIT sync on me.get (ADR-0068 Step 2, #8037). Unset or mode 'off': zero extra queries.
+  externalOrgSync?: { mode: 'off' | 'jwt'; db: Db },
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -948,6 +959,10 @@ export function createRpcHandler(
   );
   const financeIntakeAi = intakeClassifyAi(
     conversationReader?.classifyIntakeDocument ? { classifyIntakeDocument: conversationReader.classifyIntakeDocument.bind(conversationReader) } : null,
+    draftBucket(20, 60),
+  );
+  const financeLyDraftAi = lyActionDraftAi(
+    conversationReader?.draftLyAction ? { draftLyAction: conversationReader.draftLyAction.bind(conversationReader) } : null,
     draftBucket(20, 60),
   );
   // The finance coworker's one line on why a bank line may be a payroll payment (#2532): the same reader and model, a budget of its own; told the kind, month, amount and date only.
@@ -1931,12 +1946,51 @@ export function createRpcHandler(
   const router = os.router({
     me: {
       get: os.me.get.handler(({ context }) =>
-        guard(async () => ({
-          userId: context.user.userId,
-          email: context.user.email,
-          displayName: context.user.name,
-          orgs: await runtime.forUser(actorOf(context.user), (db) => sessionOrgs(db, context.user.userId, context.user.sessionId ?? null)),
-        })),
+        guard(async () => {
+          const actor = actorOf(context.user);
+          if (externalOrgSync?.mode !== 'jwt' || context.user.extension) {
+            return {
+              userId: context.user.userId,
+              email: context.user.email,
+              displayName: context.user.name,
+              orgs: await runtime.forUser(actor, (db) => sessionOrgs(db, context.user.userId, context.user.sessionId ?? null)),
+            };
+          }
+
+          let activeOrgId: string | null = null;
+          if (context.user.issuer && context.user.externalOrgs !== undefined) {
+            const synced = await syncUserExternalOrgs(runtime, externalOrgSync.db, {
+              actor,
+              externalIssuer: context.user.issuer,
+              claims: context.user.externalOrgs,
+              activeExternalOrgId: context.user.activeExternalOrgId ?? null,
+            });
+            activeOrgId = synced.activeOrgId;
+          }
+
+          const { orgs, linked } = await runtime.forUser(actor, async (db) => {
+            const visibleOrgs = await sessionOrgs(db, context.user.userId, context.user.sessionId ?? null);
+            const externalLinks = context.user.issuer ? await listUserExternalOrgs(db, context.user.userId, context.user.issuer) : [];
+            return { orgs: visibleOrgs, linked: externalLinks };
+          });
+
+          const linkedOrgIds = new Set(linked.map((entry) => entry.orgId));
+          if (activeOrgId === null && context.user.activeExternalOrgId) {
+            activeOrgId =
+              linked.find((entry) => entry.externalOrgId === context.user.activeExternalOrgId && entry.linkStatus === 'active')?.orgId ?? null;
+          }
+          if (activeOrgId !== null && !orgs.some((org) => org.orgId === activeOrgId)) {
+            activeOrgId = null;
+          }
+
+          return {
+            userId: context.user.userId,
+            email: context.user.email,
+            displayName: context.user.name,
+            orgs: orgs.map((org) => ({ ...org, externallySynced: linkedOrgIds.has(org.orgId) })),
+            activeOrgId,
+          };
+        }),
       ),
       // The multi-client home screen (issue #318): each org's figures are read in that org's own context.
       clients: os.me.clients.handler(({ context, signal }) =>
@@ -6345,6 +6399,62 @@ export function createRpcHandler(
       ruleDelete: os.financeIntake.ruleDelete.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.rule_delete', input, { actor, orgId })),
       ),
+      efficiencySummary: os.financeIntake.efficiencySummary.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.ai_efficiency.summary', input, { actor, orgId })),
+      ),
+    },
+    financeLy: {
+      // Natural-language Ly action drafts (Wave 68a, #8065): strictly read-only + out-of-transaction metered AI fallback; ZERO Runtime.execute() writes.
+      draftAction: os.financeLy.draftAction.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const todayIso = vietnamToday();
+          const tier1 = parseLyActionDraftDeterministic(input.prompt, todayIso);
+          let draft: LyActionDraft | null = tier1;
+          let aiStatus: 'not_needed' | 'ok' | 'off' | 'budget_exceeded' | 'failed' = 'not_needed';
+
+          if (!draft) {
+            if (input.deterministicOnly) {
+              return { draft: null, aiStatus: 'off' as const };
+            }
+            const killCheck = await runtime.query<{ stopped: boolean }>('finance.ly_ops.kill_switch.check', {}, { actor, orgId });
+            if (killCheck.stopped) {
+              return { draft: null, aiStatus: 'off' as const };
+            }
+            const aiRes = await runLyActionDraftTier2Ai(financeLyDraftAi, orgId, actor.userId, {
+              prompt: input.prompt,
+              todayIso,
+              language: input.language ?? 'vi',
+            });
+            aiStatus = aiRes.aiStatus;
+            draft = aiRes.draft;
+          }
+
+          if (draft && draft.prefill.partyQuery && !draft.prefill.partyId) {
+            try {
+              const matches = await runtime.query<Array<{ id: string; name: string }>>(
+                'finance.vendors.list',
+                { q: draft.prefill.partyQuery.slice(0, 100), all: true },
+                { actor, orgId },
+              );
+              const first = Array.isArray(matches) && matches.length > 0 ? matches[0] : null;
+              if (first && typeof first.id === 'string' && typeof first.name === 'string') {
+                draft = {
+                  ...draft,
+                  prefill: {
+                    ...draft.prefill,
+                    partyId: first.id,
+                    partyName: first.name.slice(0, 200),
+                  },
+                };
+              }
+            } catch {
+              // Read-only counterparty enrichment is best-effort; never fail the draft if lookup is restricted.
+            }
+          }
+
+          return { draft, aiStatus };
+        }),
+      ),
     },
     financeReceivableReview: {
       get: os.financeReceivableReview.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.receivable.review', input, { actor, orgId }))),
@@ -7740,6 +7850,49 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.bank_account_number.clear', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
+    exportTemplates: {
+      list: os.exportTemplates.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.export_template.list', input ?? {}, { actor, orgId })),
+      ),
+      create: os.exportTemplates.create.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.create', input, { actor, orgId });
+        }),
+      ),
+      update: os.exportTemplates.update.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới sửa được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.update', input, { actor, orgId });
+        }),
+      ),
+      delete: os.exportTemplates.delete.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.delete', input, { actor, orgId });
+        }),
+      ),
+    },
+    integrationProbes: {
+      test: os.integrationProbes.test.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối');
+          return runIntegrationProbe(
+            {
+              runtime,
+              einvoiceProviders: channels?.einvoiceProviders,
+              bankFeedSandbox: channels?.bankFeedSandbox,
+              bankFeedHosted: channels?.bankFeedHosted,
+              misaAmisProbeClient: channels?.misaAmisProbeClient,
+              misaAspProbeClient: channels?.misaAspProbeClient,
+            },
+            actor,
+            orgId,
+            input,
+          );
         }),
       ),
     },

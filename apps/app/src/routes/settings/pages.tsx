@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Link, useLocation, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
 import { ConversationRetentionCard } from '../../components/conversation-retention.tsx';
 import { EngageWakeRulesCard } from '../../components/engage-wake-rules.tsx';
@@ -58,8 +60,35 @@ export function SettingsOrgPage() {
                 <dd className="text-foreground">{org.name}</dd>
               </div>
               <div>
-                <dt className="text-subtle-foreground">{t('slug')}</dt>
-                <dd className="font-mono text-foreground">{org.slug}</dd>
+                <dt className="flex flex-wrap items-center gap-2 text-subtle-foreground">
+                  <span>{t('slug')}</span>
+                  {org.externallySynced && (
+                    <Badge variant="secondary" data-testid="org-synced-badge">
+                      <span aria-hidden="true">{t('orgSyncedBadge')}</span>
+                      <span className="sr-only">{t('slugSyncedHint')}</span>
+                    </Badge>
+                  )}
+                </dt>
+                {org.externallySynced ? (
+                  <>
+                    <dd className="mt-1">
+                      <Input
+                        readOnly
+                        aria-readonly="true"
+                        aria-label={t('slug')}
+                        aria-describedby="org-slug-synced-hint"
+                        value={org.slug}
+                        data-testid="org-slug-readonly"
+                        className="max-w-xs cursor-default bg-muted/50 font-mono text-foreground"
+                      />
+                    </dd>
+                    <dd id="org-slug-synced-hint" className="mt-1 text-xs text-subtle-foreground">
+                      {t('slugSyncedHint')}
+                    </dd>
+                  </>
+                ) : (
+                  <dd className="font-mono text-foreground">{org.slug}</dd>
+                )}
               </div>
               {/* Keyed by org too: a value typed in one org must not stay in the form when the page shows another. */}
               <AddressField key={`address:${org.slug}:${org.address ?? ''}`} address={org.address ?? null} canManage={canManage} />

@@ -32,6 +32,12 @@ import {
   isCategoryCustomized,
   resolveReminderTemplate,
 } from '../lib/sign-reminder-templates.ts';
+import {
+  SIGNER_PROGRESS_STAFF_ALL,
+  filterSignerProgressByStaff,
+  summarizeSignerProgressByStaff,
+  type SignerProgressStaffSummary,
+} from '../lib/sign-signer-progress-staff.ts';
 import { toast } from '../lib/toast.ts';
 import { DataTable, Empty, ErrorText, TableSkeleton } from './ui.tsx';
 
@@ -140,6 +146,9 @@ export interface SignSignerProgressPanelViewProps {
   onRemind: (item: SignSignerProgressItem) => void;
   templateCategory?: SignerProgressTemplateSelection | undefined;
   onTemplateCategoryChange?: ((next: SignerProgressTemplateSelection) => void) | undefined;
+  staffFilter?: string | undefined;
+  onStaffFilterChange?: ((next: string) => void) | undefined;
+  currentUserId?: string | null | undefined;
 }
 
 export function SignSignerProgressPanelView({
@@ -155,10 +164,14 @@ export function SignSignerProgressPanelView({
   onRemind,
   templateCategory = 'auto',
   onTemplateCategoryChange,
+  staffFilter = SIGNER_PROGRESS_STAFF_ALL,
+  onStaffFilterChange,
+  currentUserId = null,
 }: SignSignerProgressPanelViewProps) {
   const t = useTranslations('sign');
   const f = useFormat();
   const templateSelectId = useId();
+  const staffSelectId = useId();
 
   const counts = data?.counts ?? {
     all: 0,
@@ -167,7 +180,17 @@ export function SignSignerProgressPanelView({
     expiring_soon: 0,
     signed: 0,
   };
-  const items = data?.items ?? [];
+  const allItems = data?.items ?? [];
+  const staffFallbackLabel = t('signerProgress.staffFallback');
+  const staffSummaries: readonly SignerProgressStaffSummary[] = summarizeSignerProgressByStaff(
+    allItems,
+    staffFallbackLabel,
+  );
+  const items = filterSignerProgressByStaff(allItems, staffFilter);
+  const isMineActive = Boolean(currentUserId && staffFilter === currentUserId);
+  const hasCurrentUserOption = Boolean(
+    currentUserId && staffSummaries.some((summary) => summary.staffKey === currentUserId),
+  );
 
   const filterChips: ReadonlyArray<{ key: SignerProgressFilterBucket; label: string }> = [
     { key: 'all', label: t('signerProgress.filterAll', { count: String(counts.all) }) },
@@ -221,30 +244,124 @@ export function SignSignerProgressPanelView({
           ))}
         </div>
 
-        {canWriteSign && onTemplateCategoryChange ? (
-          <div className="min-w-0 space-y-1 sm:w-64" data-testid="signer-progress-template-picker">
-            <Label htmlFor={templateSelectId} className="text-xs font-medium text-muted-foreground">
-              {t('reminderTemplates.pickerLabel')}
-            </Label>
-            <NativeSelect
-              id={templateSelectId}
-              className="min-h-11 w-full [&_select]:min-h-11"
-              value={templateCategory}
-              onChange={(event) =>
-                onTemplateCategoryChange(event.target.value as SignerProgressTemplateSelection)
+        <div className="flex flex-wrap items-end gap-2">
+          {currentUserId && onStaffFilterChange ? (
+            <Button
+              type="button"
+              size="sm"
+              variant={isMineActive ? 'secondary' : 'outline'}
+              className="max-md:min-h-11 text-xs"
+              aria-pressed={isMineActive}
+              data-testid="signer-progress-mine-btn"
+              onClick={() =>
+                onStaffFilterChange(isMineActive ? SIGNER_PROGRESS_STAFF_ALL : currentUserId)
               }
-              data-testid="signer-progress-template-select"
             >
-              <NativeSelectOption value="auto">{t('reminderTemplates.autoOption')}</NativeSelectOption>
-              {SIGN_REMINDER_TEMPLATE_CATEGORIES.map((category) => (
-                <NativeSelectOption key={category} value={category}>
-                  {t(`reminderTemplates.categories.${category}`)}
+              {t('signerProgress.mineButton')}
+            </Button>
+          ) : null}
+
+          {onStaffFilterChange ? (
+            <div className="min-w-0 space-y-1 sm:w-56" data-testid="signer-progress-staff-picker">
+              <Label htmlFor={staffSelectId} className="text-xs font-medium text-muted-foreground">
+                {t('signerProgress.staffFilterLabel')}
+              </Label>
+              <NativeSelect
+                id={staffSelectId}
+                className="min-h-11 w-full [&_select]:min-h-11"
+                value={staffFilter}
+                onChange={(event) => onStaffFilterChange(event.target.value)}
+                data-testid="signer-progress-staff-select"
+              >
+                <NativeSelectOption value={SIGNER_PROGRESS_STAFF_ALL}>
+                  {t('signerProgress.staffAllOption')}
                 </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-        ) : null}
+                {currentUserId && isMineActive && !hasCurrentUserOption ? (
+                  <NativeSelectOption value={currentUserId}>
+                    {t('signerProgress.mineButton')}
+                  </NativeSelectOption>
+                ) : null}
+                {staffSummaries.map((summary) => (
+                  <NativeSelectOption key={summary.staffKey} value={summary.staffKey}>
+                    {t('signerProgress.staffOptionWithCount', {
+                      name: summary.displayName,
+                      count: String(summary.totalPending),
+                    })}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          ) : null}
+
+          {canWriteSign && onTemplateCategoryChange ? (
+            <div className="min-w-0 space-y-1 sm:w-64" data-testid="signer-progress-template-picker">
+              <Label htmlFor={templateSelectId} className="text-xs font-medium text-muted-foreground">
+                {t('reminderTemplates.pickerLabel')}
+              </Label>
+              <NativeSelect
+                id={templateSelectId}
+                className="min-h-11 w-full [&_select]:min-h-11"
+                value={templateCategory}
+                onChange={(event) =>
+                  onTemplateCategoryChange(event.target.value as SignerProgressTemplateSelection)
+                }
+                data-testid="signer-progress-template-select"
+              >
+                <NativeSelectOption value="auto">{t('reminderTemplates.autoOption')}</NativeSelectOption>
+                {SIGN_REMINDER_TEMPLATE_CATEGORIES.map((category) => (
+                  <NativeSelectOption key={category} value={category}>
+                    {t(`reminderTemplates.categories.${category}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          ) : null}
+        </div>
       </div>
+
+      {!isLoading && !isError && staffSummaries.length > 0 ? (
+        <div
+          role="group"
+          aria-label={t('signerProgress.staffStripLabel')}
+          data-testid="signer-progress-staff-strip"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 p-2"
+        >
+          {staffSummaries.map((summary) => {
+            const isSelected = staffFilter === summary.staffKey;
+            return (
+              <Button
+                key={summary.staffKey}
+                type="button"
+                size="sm"
+                variant={isSelected ? 'secondary' : 'outline'}
+                className="h-auto max-md:min-h-11 flex-col items-start gap-0.5 py-1.5 text-left"
+                aria-pressed={isSelected}
+                data-testid={`signer-progress-staff-card-${summary.staffKey}`}
+                onClick={() =>
+                  onStaffFilterChange?.(isSelected ? SIGNER_PROGRESS_STAFF_ALL : summary.staffKey)
+                }
+              >
+                <span className="text-xs font-medium text-foreground">{summary.displayName}</span>
+                <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                  <span>
+                    {t('signerProgress.staffPendingCount', { count: String(summary.totalPending) })}
+                  </span>
+                  {summary.urgentCount > 0 ? (
+                    <span className="font-medium text-destructive">
+                      {t('signerProgress.staffUrgentCount', { count: String(summary.urgentCount) })}
+                    </span>
+                  ) : null}
+                  <span>
+                    {t('signerProgress.staffRemindableCount', {
+                      count: String(summary.remindableCount),
+                    })}
+                  </span>
+                </span>
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
 
       {isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
       {isError ? <ErrorText>{errorText ?? ''}</ErrorText> : null}
@@ -252,14 +369,18 @@ export function SignSignerProgressPanelView({
       {!isLoading && !isError && items.length === 0 ? (
         <Empty
           title={
-            bucketFilter === 'all'
-              ? t('signerProgress.emptyTitle')
-              : t('signerProgress.emptyBucketTitle')
+            staffFilter !== SIGNER_PROGRESS_STAFF_ALL
+              ? t('signerProgress.emptyStaffTitle')
+              : bucketFilter === 'all'
+                ? t('signerProgress.emptyTitle')
+                : t('signerProgress.emptyBucketTitle')
           }
           hint={
-            bucketFilter === 'all'
-              ? t('signerProgress.emptyHint')
-              : t('signerProgress.emptyBucketHint')
+            staffFilter !== SIGNER_PROGRESS_STAFF_ALL
+              ? t('signerProgress.emptyStaffHint')
+              : bucketFilter === 'all'
+                ? t('signerProgress.emptyHint')
+                : t('signerProgress.emptyBucketHint')
           }
         />
       ) : null}
@@ -312,6 +433,14 @@ export function SignSignerProgressPanelView({
                         {item.envelopeTitle}
                       </span>
                     )}
+                    <div
+                      className="truncate text-xs text-muted-foreground"
+                      data-testid={`signer-progress-sender-${item.signerId}`}
+                    >
+                      {t('signerProgress.senderLabel', {
+                        name: item.createdByName?.trim() || staffFallbackLabel,
+                      })}
+                    </div>
                     {item.expiresAt ? (
                       <div className="text-xs text-muted-foreground tabular-nums">
                         {t('signerProgress.expiresLabel', { time: f.dateTime(item.expiresAt) })}
@@ -412,8 +541,28 @@ export function SignSignerProgressPanel({ slug, canWriteSign = false }: SignSign
   const locale: 'vi' | 'en' = useLocale().startsWith('en') ? 'en' : 'vi';
   const f = useFormat();
   const [bucketFilter, setBucketFilter] = useState<SignerProgressFilterBucket>('all');
+  const [staffFilter, setStaffFilter] = useState<string>(SIGNER_PROGRESS_STAFF_ALL);
   const [templateCategory, setTemplateCategory] = useState<SignerProgressTemplateSelection>('auto');
   const [remindingSignerId, setRemindingSignerId] = useState<string | null>(null);
+
+  const meOrpc = (
+    orpc as { me?: { get?: typeof orpc.me.get } } | undefined
+  )?.me?.get;
+
+  const meQuery = useQuery(
+    meOrpc
+      ? {
+          ...meOrpc.queryOptions(),
+          enabled: Boolean(slug),
+          retry: false,
+        }
+      : {
+          queryKey: ['me', 'get', 'signer-progress-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const currentUserId = meQuery.data?.userId ?? null;
 
   const reminderOrpc = (
     orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
@@ -484,6 +633,9 @@ export function SignSignerProgressPanel({ slug, canWriteSign = false }: SignSign
       onRemind={(item) => remindMutation.mutate(item)}
       templateCategory={templateCategory}
       onTemplateCategoryChange={setTemplateCategory}
+      staffFilter={staffFilter}
+      onStaffFilterChange={setStaffFilter}
+      currentUserId={currentUserId}
     />
   );
 }

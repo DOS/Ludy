@@ -285,8 +285,9 @@ async function runUpsertInContext(
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirstOrThrow();
 
-  // Fail closed: a stale JWT never reactivates a suspended org link or mutates a non-active tenant.
-  if ((link.status === 'suspended' && params.trigger === 'jwt') || tenantSnapshot.status !== 'active') {
+  // Fail closed: neither a stale JWT nor an out-of-order webhook ever reactivates a suspended org link
+  // or mutates a non-active tenant.
+  if (link.status === 'suspended' || tenantSnapshot.status !== 'active') {
     const skipCode = link.status === 'suspended' ? 'link_suspended' : 'tenant_not_active';
     ctx.audit({
       action: 'upsert',
@@ -741,7 +742,7 @@ export async function syncExternalOrg(
   params: SyncExternalOrgParams,
 ): Promise<SyncExternalOrgUpsertResult> {
   const existing = await lookupExternalOrg(db, params.externalIssuer, params.externalOrgId);
-  if (existing && ((existing.status === 'suspended' && params.trigger === 'jwt') || existing.tenantStatus !== 'active')) {
+  if (existing && (existing.status === 'suspended' || existing.tenantStatus !== 'active')) {
     return {
       action: 'upsert',
       orgId: existing.orgId,
@@ -878,4 +879,29 @@ export async function suspendExternalOrg(
       ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
     },
   );
+}
+
+export const EXTERNAL_ORG_SLUG_LOCKED_CODE = 'EXTERNAL_ORG_SLUG_LOCKED';
+
+// Returns true when an org is linked to an external OIDC directory via ludy_kernel.org_external_link.
+export async function isOrgExternallySynced(db: Db, orgId: string): Promise<boolean> {
+  const row = await db
+    .selectFrom('ludy_kernel.org_external_link')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+// Server-side slug read-only guard for externally synced orgs (ADR-0068 Step 3, #8039):
+// Any command or handler that mutates ludy_kernel.tenant.slug must call assertOrgSlugMutable(ctx.trx, ctx.orgId)
+// before updating the slug column. Refuses externally synced orgs with a 403 DomainError while allowing local orgs.
+export async function assertOrgSlugMutable(db: Db, orgId: string): Promise<void> {
+  if (await isOrgExternallySynced(db, orgId)) {
+    throw new DomainError(
+      EXTERNAL_ORG_SLUG_LOCKED_CODE,
+      403,
+      'Đường dẫn tổ chức được đồng bộ từ hệ thống đăng nhập và không thể thay đổi',
+    );
+  }
 }
