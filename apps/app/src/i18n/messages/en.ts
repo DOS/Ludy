@@ -15882,6 +15882,8 @@ export const en = {
       revokeGaveUp: 'Could not remove {brand}’s app permission at Meta for {account}, and {brand} has deleted the token. Remove {brand}’s app in your Facebook settings (Settings, Business integrations); until you do, Meta still honours the permission.',
       revokePendingGoogle: 'Removing {brand}’s access at Google Ads for {account} (tried {attempts} time(s), next {when}). The encrypted token is kept 7 days at most.',
       revokeGaveUpGoogle: 'Could not remove {brand}’s access at Google Ads for {account}; token deleted. Remove {brand} in Google Account security settings.',
+      revokePendingTikTok: 'Removing {brand}’s access at TikTok Ads for {account} (tried {attempts} time(s), next at {when}). Token copy deleted within 7 days.',
+      revokeGaveUpTikTok: 'Could not remove {brand}’s access at TikTok Ads for {account}. Token deleted; remove the app in TikTok Business Center (Authorized Apps).',
       revokePendingSandbox: 'Removing the practice connection’s permission for {account}. Tried {attempts} time(s), next try at {when}. An encrypted copy of the practice token is kept for seven days at most for this alone, then deleted.',
       revokeGaveUpSandbox: 'Could not remove the practice connection’s permission for {account}, and {brand} has deleted the token. It is a practice connection: nothing is left at any platform to remove.',
       revokeAccountFallback: 'an ad account',

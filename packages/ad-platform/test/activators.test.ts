@@ -64,6 +64,7 @@ describe('the activation view', () => {
         }),
       ),
     ).toEqual(['googlewrite_ads']);
+    expect(Object.keys(adActivators({ tiktok: { appId: '7123456789012345678', appSecret: 'tt-secret' } }))).toEqual(['tiktokwrite_ads']);
     expect(Object.isFrozen(adActivators({ sandbox: true }))).toBe(true);
   });
 });
