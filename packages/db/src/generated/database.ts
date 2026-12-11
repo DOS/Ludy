@@ -1932,13 +1932,13 @@ export interface FinanceExportTemplateTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
-  name: ColumnType<string, string, string>;
-  voucher_kind: ColumnType<string, string, string>;
-  sheet_name: ColumnType<string, string, string>;
-  date_format: ColumnType<string, string, string>;
+  name: string;
+  voucher_kind: string;
+  sheet_name: string;
+  date_format: string;
   columns: ColumnType<unknown, string, string>;
-  updated_by: ColumnType<string, string, string>;
-  created_by: ColumnType<string | null, string | null | undefined, NotGranted>;
+  updated_by: string;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
