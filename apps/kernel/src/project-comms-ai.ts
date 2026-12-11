@@ -73,6 +73,9 @@ export async function prepareProjectCommsThreadDigest(
 
   try {
     const out = await ai.reader.projectCommsThreadDigest(input);
+    if (out.source === 'deterministic') {
+      ticket.refund?.();
+    }
     return {
       projectId: source.projectId,
       threadId: source.threadId,
@@ -85,8 +88,8 @@ export async function prepareProjectCommsThreadDigest(
       tainted: true,
     };
   } catch (error: unknown) {
+    ticket.refund?.();
     if (error instanceof AiMeterMissingError) {
-      ticket.refund?.();
       throw error;
     }
     if (error instanceof AiBudgetExhaustedError) {

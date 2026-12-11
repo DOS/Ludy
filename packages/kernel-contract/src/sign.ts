@@ -4948,7 +4948,39 @@ export const zSignIntakeCheckResult = z.strictObject({
 });
 export type SignIntakeCheckResult = z.infer<typeof zSignIntakeCheckResult>;
 
-// Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519; Slice 11B-a, #6592).
+// Custom org auto-reminder cadence settings & per-envelope schedule (Slice 11a, #6519; Slice 11B-a, #6592; Slice 46, #8019).
+export const SIGN_REMINDER_TEMPLATE_CATEGORIES = [
+  'service_contract',
+  'lease_contract',
+  'sales_purchase',
+  'nda',
+  'acceptance_liquidation',
+  'general',
+] as const;
+export const zSignReminderTemplateCategory = z.enum(SIGN_REMINDER_TEMPLATE_CATEGORIES);
+export type SignReminderTemplateCategory = z.infer<typeof zSignReminderTemplateCategory>;
+
+export const SIGN_REMINDER_TEMPLATE_SUBJECT_MAX = 200;
+export const SIGN_REMINDER_TEMPLATE_BODY_MAX = 1000;
+export const SIGN_REMINDER_TEMPLATE_ZALO_MAX = 1000;
+
+export const zSignReminderTemplateEntry = z.strictObject({
+  emailSubject: z.string().max(SIGN_REMINDER_TEMPLATE_SUBJECT_MAX * 2).nullable().optional(),
+  emailBody: z.string().max(SIGN_REMINDER_TEMPLATE_BODY_MAX * 2).nullable().optional(),
+  zaloMessage: z.string().max(SIGN_REMINDER_TEMPLATE_ZALO_MAX * 2).nullable().optional(),
+});
+export type SignReminderTemplateEntry = z.infer<typeof zSignReminderTemplateEntry>;
+
+export const zSignReminderTemplatesMap = z.strictObject({
+  service_contract: zSignReminderTemplateEntry.optional(),
+  lease_contract: zSignReminderTemplateEntry.optional(),
+  sales_purchase: zSignReminderTemplateEntry.optional(),
+  nda: zSignReminderTemplateEntry.optional(),
+  acceptance_liquidation: zSignReminderTemplateEntry.optional(),
+  general: zSignReminderTemplateEntry.optional(),
+});
+export type SignReminderTemplatesMap = z.infer<typeof zSignReminderTemplatesMap>;
+
 export const zSignReminderSettings = z.strictObject({
   autoRemindEnabled: z.boolean(),
   firstReminderDays: z.number().int().min(SIGN_REMINDER_FIRST_DAYS_MIN).max(SIGN_REMINDER_FIRST_DAYS_MAX),
@@ -4960,6 +4992,7 @@ export const zSignReminderSettings = z.strictObject({
   zaloRemindEnabled: z.boolean(),
   approvalThresholdEnabled: z.boolean(),
   approvalThresholdVnd: z.string().nullable(),
+  reminderTemplates: zSignReminderTemplatesMap.optional(),
   version: z.number().int(),
   updatedAt: z.string().nullable(),
 });
@@ -4988,6 +5021,7 @@ export const zSignReminderSettingsSaveInput = z.strictObject({
   zaloRemindEnabled: z.boolean().optional(),
   approvalThresholdEnabled: z.boolean().optional(),
   approvalThresholdVnd: z.string().max(32).nullable().optional(),
+  reminderTemplates: zSignReminderTemplatesMap.optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignReminderSettingsSaveInput = z.infer<typeof zSignReminderSettingsSaveInput>;
@@ -5772,12 +5806,18 @@ export const SIGN_INSTALLMENT_ROW_BUCKETS = ['overdue', 'due_soon', 'pending', '
 export type SignInstallmentRowBucket = (typeof SIGN_INSTALLMENT_ROW_BUCKETS)[number];
 export const zSignInstallmentRowBucket = z.enum(SIGN_INSTALLMENT_ROW_BUCKETS);
 
+export const SIGN_INSTALLMENT_PORTFOLIO_QUARTERS = ['Q1', 'Q2', 'Q3', 'Q4'] as const;
+export type SignInstallmentPortfolioQuarter = (typeof SIGN_INSTALLMENT_PORTFOLIO_QUARTERS)[number];
+export const zSignInstallmentPortfolioQuarter = z.enum(SIGN_INSTALLMENT_PORTFOLIO_QUARTERS);
+
 export const SIGN_INSTALLMENT_PORTFOLIO_DEFAULT_LIMIT = 50;
 export const SIGN_INSTALLMENT_PORTFOLIO_MAX_LIMIT = 100;
 
 export const zSignInstallmentPortfolioListInput = z.strictObject({
   bucket: zSignInstallmentPortfolioBucketFilter.optional(),
   search: z.string().trim().max(200).optional(),
+  quarter: zSignInstallmentPortfolioQuarter.optional(),
+  year: z.number().int().min(2020).max(2100).optional(),
   limit: z.number().int().min(1).max(SIGN_INSTALLMENT_PORTFOLIO_MAX_LIMIT).optional(),
 });
 export type SignInstallmentPortfolioListInput = z.infer<typeof zSignInstallmentPortfolioListInput>;
@@ -5821,10 +5861,21 @@ export const zSignInstallmentPortfolioSummary = z.strictObject({
 });
 export type SignInstallmentPortfolioSummary = z.infer<typeof zSignInstallmentPortfolioSummary>;
 
+export const zSignInstallmentPortfolioContractSummary = z.strictObject({
+  distinctContracts: z.number().int().min(0),
+  signedContracts: z.number().int().min(0),
+  totalContractValueVnd: z.string(),
+});
+export type SignInstallmentPortfolioContractSummary = z.infer<
+  typeof zSignInstallmentPortfolioContractSummary
+>;
+
 export const zSignInstallmentPortfolioListResult = z.strictObject({
   items: z.array(zSignInstallmentPortfolioItem),
   totalMatched: z.number().int().min(0),
   summary: zSignInstallmentPortfolioSummary,
+  contractSummary: zSignInstallmentPortfolioContractSummary.optional(),
+  orgName: z.string().optional(),
   todayYmd: z.string(),
 });
 export type SignInstallmentPortfolioListResult = z.infer<typeof zSignInstallmentPortfolioListResult>;

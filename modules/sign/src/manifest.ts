@@ -293,6 +293,7 @@ export const SIGN_REMINDER_SETTINGS_TABLE = columns([
   'zalo_remind_enabled',
   'approval_threshold_enabled',
   'approval_threshold_vnd',
+  'reminder_templates_json',
   'version',
   'updated_by',
   'created_at',

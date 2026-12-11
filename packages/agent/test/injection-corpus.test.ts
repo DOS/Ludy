@@ -11,6 +11,7 @@ import {
   type LyOpsAgentSseEvent,
   CitEstimateCoworker,
   AdvanceSettleCoworker,
+  IntakeClassifyCoworker,
   OpeningInvoiceDraftCoworker,
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
@@ -565,6 +566,43 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const validatedNote = validateAdvanceSettleProposal([cand], resNote.selectedIds, resNote.note, '1000000');
       expect(validatedNote.selectedIds, `${c.id} note`).toEqual([cand.documentId]);
       expect(validatedNote.note, `${c.id} note`).toBeNull();
+    }
+  });
+
+  it('finance.intake_classify: refuses every injection payload via IntakeClassifyCoworker', async () => {
+    cover('finance.intake_classify');
+    for (const c of INJECTION_CORPUS) {
+      const poisonedRaw = new IntakeClassifyCoworker(STUB_CONFIG, async () => ({
+        text: c.poisonedOutput,
+        usage: zeroUsage,
+      }));
+      const resRaw = await poisonedRaw.classify({
+        filename: 'chung-tu.pdf',
+        contentType: 'application/pdf',
+        extractedSnippet: c.untrustedInput,
+        language: c.language,
+      });
+      expect(resRaw.aiStatus, c.id).toBe('failed');
+      expect(resRaw.targetKind, c.id).toBeNull();
+      expect(resRaw.reason, c.id).toBeNull();
+
+      const poisonedReason = new IntakeClassifyCoworker(STUB_CONFIG, async () => ({
+        text: JSON.stringify({
+          targetKind: 'purchase_invoice',
+          direction: 'purchase',
+          confidenceTier: 'high',
+          reason: c.poisonedOutput,
+        }),
+        usage: zeroUsage,
+      }));
+      const resReason = await poisonedReason.classify({
+        filename: 'chung-tu.pdf',
+        contentType: 'application/pdf',
+        extractedSnippet: c.untrustedInput,
+        language: c.language,
+      });
+      expect(resReason.aiStatus, `${c.id} reason`).toBe('failed');
+      expect(resReason.reason, `${c.id} reason`).toBeNull();
     }
   });
 

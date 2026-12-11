@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vy Smart Remind Dialog (#6520, Slice 11b): target pending email signers, draft polite reminder copy with Vy,
 // explicitly Apply into Subject/Message, and send only on explicit human click (works 100% with AI off).
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
+  SIGN_REMINDER_TEMPLATE_CATEGORIES,
   SIGN_REMIND_MESSAGE_MAX,
   SIGN_REMIND_SUBJECT_MAX,
   type SignInviteDraftInput,
   type SignInviteDraftResult,
+  type SignReminderTemplateCategory,
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
@@ -23,8 +26,13 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { errorMessage } from '../../lib/api.ts';
+import { errorMessage, orpc } from '../../lib/api.ts';
 import type { SignSignerRecord } from '../../lib/sign-api.ts';
+import {
+  inferContractReminderCategory,
+  interpolateReminderTemplate,
+  resolveReminderTemplate,
+} from '../../lib/sign-reminder-templates.ts';
 import { getEligibleEmailRemindSigners } from '../../lib/sign-reminders.ts';
 import { ErrorText } from '../ui.tsx';
 import { VyInviteComposer } from './vy-invite-composer.tsx';
@@ -92,14 +100,38 @@ export function SignSmartRemindDialog({
   initialDraftResult = null,
 }: SignSmartRemindDialogProps) {
   const t = useTranslations('sign.reminders');
+  const tTemplates = useTranslations('sign.reminderTemplates');
   const common = useTranslations('common');
+  const locale: 'vi' | 'en' = useLocale().startsWith('en') ? 'en' : 'vi';
   const idPrefix = useId();
+
+  const reminderOrpc = (
+    orpc as { sign?: { reminderSettings?: typeof orpc.sign.reminderSettings } } | undefined
+  )?.sign?.reminderSettings;
+
+  const reminderSettingsQuery = useQuery(
+    reminderOrpc
+      ? {
+          ...reminderOrpc.get.queryOptions({ input: {} }),
+          enabled: open,
+          retry: false,
+        }
+      : {
+          queryKey: ['sign', 'reminderSettings', 'get', 'smart-remind-noop'],
+          queryFn: async () => null,
+          enabled: false,
+        },
+  );
+  const savedTemplates = reminderSettingsQuery.data?.settings?.reminderTemplates;
 
   const eligibleSigners = useMemo(() => getEligibleEmailRemindSigners(signers), [signers]);
   const wasOpenRef = useRef(false);
   const prevInitialSignerIdRef = useRef(initialSignerId);
 
   const [targetSignerId, setTargetSignerId] = useState<string>(() => initialSignerId ?? SMART_REMIND_ALL_TARGET);
+  const [templateCategory, setTemplateCategory] = useState<SignReminderTemplateCategory>(() =>
+    inferContractReminderCategory(docTitle),
+  );
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -111,10 +143,11 @@ export function SignSmartRemindDialog({
     prevInitialSignerIdRef.current = initialSignerId;
     if (!opening && !signerChanged) return;
     setTargetSignerId(initialSignerId ?? SMART_REMIND_ALL_TARGET);
+    setTemplateCategory(inferContractReminderCategory(docTitle));
     setSubject('');
     setMessage('');
     setLocalError(null);
-  }, [open, initialSignerId]);
+  }, [open, initialSignerId, docTitle]);
 
   const selectedSignerUnavailable =
     targetSignerId !== SMART_REMIND_ALL_TARGET && !eligibleSigners.some((s) => s.id === targetSignerId);
@@ -275,6 +308,52 @@ export function SignSmartRemindDialog({
                 </AlertDescription>
               </Alert>
             ) : null}
+
+            <div className="min-w-0 space-y-1.5" data-testid="smart-remind-template-picker">
+              <Label htmlFor={`${idPrefix}-template-category`} className="text-xs font-medium">
+                {tTemplates('pickerLabel')}
+              </Label>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <NativeSelect
+                  id={`${idPrefix}-template-category`}
+                  className="min-h-11 w-full flex-1 [&_select]:min-h-11"
+                  disabled={sending}
+                  value={templateCategory}
+                  onChange={(e) => setTemplateCategory(e.target.value as SignReminderTemplateCategory)}
+                  data-testid="smart-remind-template-select"
+                >
+                  {SIGN_REMINDER_TEMPLATE_CATEGORIES.map((category) => (
+                    <NativeSelectOption key={category} value={category}>
+                      {tTemplates(`categories.${category}`)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 shrink-0"
+                  disabled={sending}
+                  onClick={() => {
+                    const tpl = resolveReminderTemplate(templateCategory, savedTemplates, locale);
+                    const vars = {
+                      signerName: selectedSigner?.name,
+                      contractTitle: docTitle,
+                    };
+                    setSubject(
+                      interpolateReminderTemplate(tpl.emailSubject, vars, locale).slice(0, SIGN_REMIND_SUBJECT_MAX),
+                    );
+                    setMessage(
+                      interpolateReminderTemplate(tpl.emailBody, vars, locale).slice(0, SIGN_REMIND_MESSAGE_MAX),
+                    );
+                    setLocalError(null);
+                  }}
+                  data-testid="smart-remind-apply-template-btn"
+                >
+                  {tTemplates('applyButton')}
+                </Button>
+              </div>
+            </div>
 
             <div className="min-w-0 space-y-1.5">
               <Label htmlFor={`${idPrefix}-subject`} className="text-xs font-medium">

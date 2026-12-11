@@ -296,7 +296,7 @@ test('closing the organization asks for two-factor first', async ({ page }) => {
 
   // Offboarding is R3 (#212): without a second factor the confirmation turns into the step-up prompt.
   await page.getByRole('button', { name: 'Bắt đầu đóng tổ chức' }).click();
-  await page.getByPlaceholder('Nhập mã rút gọn').fill(slug);
+  await page.getByPlaceholder('Nhập đường dẫn tổ chức (slug)').fill(slug);
   await page.getByRole('button', { name: 'Xác nhận đóng tổ chức' }).click();
   await expect(page.getByText('Đang chờ: đóng tổ chức Công ty đóng cửa và xuất dữ liệu.')).toBeVisible();
   await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
