@@ -31664,6 +31664,8 @@ export const vi = {
         set_hr_minutes_attach: 'Bật hoặc tắt tính năng gắn biên bản họp vào hồ sơ nhân sự',
         set_tax_code: 'Đặt mã số thuế',
         set_vat_filing_period: 'Đặt kỳ khai thuế GTGT',
+        sync_external: 'Đồng bộ tổ chức từ hệ thống đăng nhập ngoài',
+        sync_external_system: 'Đồng bộ tổ chức ngoài theo hệ thống',
       },
       party: {
         create: 'Thêm liên hệ',

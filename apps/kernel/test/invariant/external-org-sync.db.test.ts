@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Invariant suite (Decision 7, ADR-0068 Step 1, #8036, Refs #8026):
 // Verifies security, tenancy, fail-closed role mapping, finance isolation, idempotency, auditability,
-// and 10-year retention-safe suspension for ludy_kernel.org_external_link and kernel.org.sync_external
-// against a real PostgreSQL 17 database. Keep this directory self-contained.
+// and 10-year retention-safe suspension for ludy_kernel.org_external_link, kernel.org.sync_external,
+// and kernel.org.sync_external_system against a real PostgreSQL 17 database. Keep this directory self-contained.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -22,7 +22,7 @@ import {
   syncUserExternalOrgs,
   upsertIdentity,
 } from '@ludy/kernel';
-import { DomainError, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
@@ -30,12 +30,16 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
+const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+
 suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)', () => {
   const dbName = `ludy_test_extorgsync_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let dbIds: DbIdentifiers | undefined;
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let runtime: Runtime;
+  let worker: Runtime;
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -67,19 +71,23 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw' }, dbIds);
-    const appUrl = new URL(adminUrl);
-    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
-    appUrl.password = 'test-app-pw';
-    pool = createDbPool({ connectionString: appUrl.toString(), max: 5 }, dbIds);
-    runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
-      commands: kernelCommands,
-      queries: kernelQueries({ inboundDomain: null }),
-    });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+    const loginUrl = (username: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = dbIds ? dbIds.roleName(username) : username;
+      u.password = password;
+      return u.toString();
+    };
+    pool = createDbPool({ connectionString: loginUrl('ludy_app', 'test-app-pw'), max: 5 }, dbIds);
+    workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', 'test-worker-pw'), max: 5 }, dbIds);
+    const registry = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
+    runtime = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register(registry);
+    worker = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
   });
 
   afterAll(async () => {
     await pool?.end();
+    await workerPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -96,24 +104,23 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     const extId = `org-ext-${randomUUID().slice(0, 8)}`;
 
     // Pre-existing local org claims the target slug 'acme-corp'.
-    const localOrg = await createOrg(runtime, { type: 'user', userId: localOwner, aal: 'aal1' }, 'Acme Corp');
+    const localOrg = await createOrg(runtime, asUser(localOwner), 'Acme Corp');
     expect(localOrg.slug).toBe('acme-corp');
 
     const synced = await syncExternalOrg(runtime, db, {
+      actor: asUser(externalOwner),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId,
       name: 'Acme External',
       slug: 'acme-corp',
-      userId: externalOwner,
       externalRole: 'owner',
     });
 
-    expect(synced).not.toBeNull();
-    expect(synced!.orgId).not.toBe(localOrg.orgId);
-    expect(synced!.orgCreated).toBe(true);
+    expect(synced.orgId).not.toBe(localOrg.orgId);
+    expect(synced.orgCreated).toBe(true);
     const expectedHash = createHash('sha256').update(`${issuer}|${extId}`).digest('hex').slice(0, 8);
-    expect(synced!.slug).toBe(`acme-corp-${expectedHash}`);
+    expect(synced.slug).toBe(`acme-corp-${expectedHash}`);
 
     // The pre-existing local org must remain untouched and have no external link or external owner membership.
     const localState = await withAdmin(async (c) => {
@@ -133,18 +140,18 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     const results = await Promise.all(
       [1, 2, 3].map(() =>
         syncExternalOrg(runtime, db, {
+          actor: asUser(userId),
           trigger: 'jwt',
           externalIssuer: issuer,
           externalOrgId: extId,
           name: 'Concurrent Org',
           slug: `conc-${extId.slice(-6)}`,
-          userId,
           externalRole: 'owner',
         }),
       ),
     );
 
-    const orgIds = new Set(results.map((r) => r?.orgId));
+    const orgIds = new Set(results.map((r) => r.orgId));
     expect(orgIds.size).toBe(1);
     const orgId = results[0]!.orgId;
 
@@ -178,45 +185,45 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     const extId = `org-roles-${randomUUID().slice(0, 8)}`;
 
     const first = await syncExternalOrg(runtime, db, {
+      actor: asUser(ownerId),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId,
       name: 'Role Org',
       slug: `role-org-${extId.slice(-6)}`,
-      userId: ownerId,
       externalRole: 'owner',
     });
-    expect(first!.role).toBe('owner');
+    expect(first.role).toBe('owner');
 
     const second = await syncExternalOrg(runtime, db, {
+      actor: asUser(secondId),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId,
       name: 'Role Org Renamed',
       slug: `role-org-${extId.slice(-6)}`,
-      userId: secondId,
       externalRole: 'finance.chief_accountant',
     });
-    expect(second!.orgId).toBe(first!.orgId);
-    expect(second!.role).toBe('viewer');
-    expect(second!.renamed).toBe(true);
+    expect(second.orgId).toBe(first.orgId);
+    expect(second.role).toBe('viewer');
+    expect(second.renamed).toBe(true);
 
     // Promote second user to admin via sync; verify role_assignment remains empty.
     const promoted = await syncExternalOrg(runtime, db, {
+      actor: asUser(secondId),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId,
       name: 'Role Org Renamed',
       slug: `role-org-${extId.slice(-6)}`,
-      userId: secondId,
       externalRole: 'admin',
     });
-    expect(promoted!.previousRole).toBe('viewer');
-    expect(promoted!.role).toBe('admin');
-    expect(promoted!.roleChanged).toBe(true);
+    expect(promoted.previousRole).toBe('viewer');
+    expect(promoted.role).toBe('admin');
+    expect(promoted.roleChanged).toBe(true);
 
     const roleAssignments = await withAdmin(async (c) => {
-      const res = await c.query('SELECT count(*)::int AS n FROM ludy_kernel.role_assignment WHERE org_id = $1', [first!.orgId]);
+      const res = await c.query('SELECT count(*)::int AS n FROM ludy_kernel.role_assignment WHERE org_id = $1', [first.orgId]);
       return res.rows[0].n;
     });
     expect(roleAssignments).toBe(0);
@@ -232,26 +239,26 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
 
     // Provision two external orgs with ownerId as owner, and add memberId to both.
     const org1 = await syncExternalOrg(runtime, db, {
+      actor: asUser(ownerId),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId1,
       name: 'Retention Org 1',
       slug: `ret1-${extId1.slice(-6)}`,
-      userId: ownerId,
       externalRole: 'owner',
     });
     const org2 = await syncExternalOrg(runtime, db, {
+      actor: asUser(ownerId),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId2,
       name: 'Retention Org 2',
       slug: `ret2-${extId2.slice(-6)}`,
-      userId: ownerId,
       externalRole: 'owner',
     });
 
     await syncUserExternalOrgs(runtime, db, {
-      userId: memberId,
+      actor: asUser(memberId),
       externalIssuer: issuer,
       claims: [
         { id: extId1, name: 'Retention Org 1', slug: `ret1-${extId1.slice(-6)}`, role: 'member' },
@@ -263,26 +270,26 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
 
     // Next JWT for memberId drops extId2 -> membership in org2 is revoked, org1 remains active.
     const reconciled = await syncUserExternalOrgs(runtime, db, {
-      userId: memberId,
+      actor: asUser(memberId),
       externalIssuer: issuer,
       claims: [{ id: extId1, name: 'Retention Org 1', slug: `ret1-${extId1.slice(-6)}`, role: 'member' }],
       activeExternalOrgId: extId1,
     });
-    expect(reconciled.activeOrgId).toBe(org1!.orgId);
+    expect(reconciled.activeOrgId).toBe(org1.orgId);
     expect(reconciled.revoked).toHaveLength(1);
-    expect(reconciled.revoked[0]).toMatchObject({ orgId: org2!.orgId, userId: memberId, previousRole: 'admin', revoked: true });
-    expect((await listUserExternalOrgs(db, memberId, issuer)).map((o) => o.orgId)).toEqual([org1!.orgId]);
+    expect(reconciled.revoked[0]).toMatchObject({ orgId: org2.orgId, userId: memberId, previousRole: 'admin', revoked: true });
+    expect((await listUserExternalOrgs(db, memberId, issuer)).map((o) => o.orgId)).toEqual([org1.orgId]);
 
     // Webhook organization.deleted suspends org1 link and removes non-pinned memberships,
     // while keeping tenant row, last owner (for offboarding), and every audit_event row intact.
-    const suspended = await suspendExternalOrg(runtime, db, {
+    const suspended = await suspendExternalOrg(worker, db, {
       trigger: 'webhook',
       externalIssuer: issuer,
       externalOrgId: extId1,
     });
     expect(suspended).toMatchObject({
       action: 'suspend_org',
-      orgId: org1!.orgId,
+      orgId: org1.orgId,
       linkStatus: 'suspended',
       suspendedMembers: 1,
       preservedOwners: 1,
@@ -292,9 +299,14 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     expect(lookupAfter?.status).toBe('suspended');
 
     const persisted = await withAdmin(async (c) => {
-      const tenant = await c.query('SELECT status FROM ludy_kernel.tenant WHERE org_id = $1', [org1!.orgId]);
-      const audits = await c.query(`SELECT detail->>'action' AS action FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.org.sync_external' ORDER BY occurred_at ASC`, [org1!.orgId]);
-      const members = await c.query('SELECT user_id, role FROM ludy_kernel.tenant_member WHERE org_id = $1', [org1!.orgId]);
+      const tenant = await c.query('SELECT status FROM ludy_kernel.tenant WHERE org_id = $1', [org1.orgId]);
+      const audits = await c.query(
+        `SELECT command, detail->>'action' AS action FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND command IN ('kernel.org.sync_external', 'kernel.org.sync_external_system')
+         ORDER BY occurred_at ASC`,
+        [org1.orgId],
+      );
+      const members = await c.query('SELECT user_id, role FROM ludy_kernel.tenant_member WHERE org_id = $1', [org1.orgId]);
       return { tenantStatus: tenant.rows[0]?.status, actions: audits.rows.map((r) => r.action), members: members.rows };
     });
     expect(persisted.tenantStatus).toBe('active');
@@ -304,24 +316,24 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
 
     // A stale JWT for the revoked member MUST NOT reactivate the suspended org or re-add the revoked member.
     const staleJwtRes = await syncExternalOrg(runtime, db, {
+      actor: asUser(memberId),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId1,
       name: 'Stale JWT Attempt',
       slug: `ret1-${extId1.slice(-6)}`,
-      userId: memberId,
       externalRole: 'admin',
     });
     expect(staleJwtRes).toMatchObject({
-      orgId: org1!.orgId,
+      orgId: org1.orgId,
       linkStatus: 'suspended',
       membershipCreated: false,
       renamed: false,
       role: null,
     });
     const afterStaleJwt = await withAdmin(async (c) => {
-      const link = await c.query('SELECT status FROM ludy_kernel.org_external_link WHERE org_id = $1', [org1!.orgId]);
-      const members = await c.query('SELECT user_id, role FROM ludy_kernel.tenant_member WHERE org_id = $1', [org1!.orgId]);
+      const link = await c.query('SELECT status FROM ludy_kernel.org_external_link WHERE org_id = $1', [org1.orgId]);
+      const members = await c.query('SELECT user_id, role FROM ludy_kernel.tenant_member WHERE org_id = $1', [org1.orgId]);
       return { linkStatus: link.rows[0]?.status, members: members.rows };
     });
     expect(afterStaleJwt.linkStatus).toBe('suspended');
@@ -338,52 +350,52 @@ suite('external OIDC org sync invariants on PostgreSQL (ADR-0068 Step 1, #8036)'
     const extId2 = `org-long2-${randomUUID().slice(0, 8)}`;
 
     const first = await syncExternalOrg(runtime, db, {
+      actor: asUser(localOwner),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId1,
       name: 'Long Slug Org 1',
       slug: longSlug,
-      userId: localOwner,
       externalRole: 'owner',
     });
-    expect(first!.slug.length).toBeLessThanOrEqual(48);
+    expect(first.slug.length).toBeLessThanOrEqual(48);
 
     // Second external org with the exact same long slug collides and must still fit within 48 chars.
     const second = await syncExternalOrg(runtime, db, {
+      actor: asUser(extOwner),
       trigger: 'jwt',
       externalIssuer: issuer,
       externalOrgId: extId2,
       name: 'Long Slug Org 2',
       slug: longSlug,
-      userId: extOwner,
       externalRole: 'owner',
     });
-    expect(second!.orgId).not.toBe(first!.orgId);
-    expect(second!.slug.length).toBeLessThanOrEqual(48);
+    expect(second.orgId).not.toBe(first.orgId);
+    expect(second.slug.length).toBeLessThanOrEqual(48);
   });
 
   it('refuses non-system actors and mismatched external links fail-closed', async () => {
     const ownerId = await newUser('authz-owner');
-    const localOrg = await createOrg(runtime, { type: 'user', userId: ownerId, aal: 'aal1' }, 'Local Only Org');
+    const localOrg = await createOrg(runtime, asUser(ownerId), 'Local Only Org');
 
-    // User actor is refused by access: 'system'.
+    // User actor is refused by access: 'system' on kernel.org.sync_external_system.
     await expect(
       runtime.execute(
-        'kernel.org.sync_external',
+        'kernel.org.sync_external_system',
         {
           action: 'suspend_org',
           trigger: 'webhook',
           externalIssuer: 'https://idp.example.test',
           externalOrgId: 'non-existent',
         },
-        { orgId: localOrg.orgId, actor: { type: 'user', userId: ownerId, aal: 'aal1' } },
+        { orgId: localOrg.orgId, actor: asUser(ownerId) },
       ),
     ).rejects.toThrow(DomainError);
 
     // System actor targeting an unlinked org is refused with EXTERNAL_LINK_NOT_FOUND.
     await expect(
-      runtime.execute(
-        'kernel.org.sync_external',
+      worker.execute(
+        'kernel.org.sync_external_system',
         {
           action: 'suspend_org',
           trigger: 'webhook',

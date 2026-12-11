@@ -324,6 +324,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_payment_reminder_log.sql',
       // #7989 (Wave 66a universal intake): org_purge restates the full table list adding ludy_finance.intake_item, intake_classification_rule, and intake_batch before vendor_account_rule.
       'ludy_kernel_org_purge_finance_intake.sql',
+      // #8036 (ADR-0068 Step 1, Refs #8026): org_purge restates the full table list adding ludy_kernel.org_external_link before ludy_kernel.member_invite.
+      'ludy_kernel_org_external_link.sql',
     ]);
   });
 });

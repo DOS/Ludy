@@ -263,6 +263,31 @@ $$;
 REVOKE ALL ON FUNCTION ludy_kernel.external_org_list_for_user(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION ludy_kernel.external_org_list_for_user(uuid, text) TO ludy_app;
 
+-- Allow kernel.org.sync_external (alongside kernel.org.create) to satisfy the tenant creation audit trigger
+-- when executed atomically as the creating user via Runtime.executeOrgless().
+CREATE OR REPLACE FUNCTION ludy_kernel.tenant_requires_audit()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM ludy_kernel.audit_event a
+    WHERE a.org_id = NEW.org_id
+      AND a.command IN ('kernel.org.create', 'kernel.org.sync_external')
+      AND a.outcome = 'ok'
+      AND a.actor_type = 'user'
+      AND a.actor_id = NEW.created_by
+  ) THEN
+    RAISE EXCEPTION 'ORG_CREATE_UNAUDITED' USING ERRCODE = '42501';
+  END IF;
+  RETURN NULL;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.tenant_requires_audit()
+FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
