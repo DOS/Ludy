@@ -1464,9 +1464,18 @@ export type NoteSourceKind = (typeof NOTE_SOURCE_KINDS)[number];
 export const NOTE_LINK_TARGET_TYPES = ['kernel.party', 'kernel.file', 'kernel.task', 'finance.purchase_document', 'finance.journal_entry', 'crm.booking', 'projects.project', 'meetings.meeting'] as const;
 export const NOTE_ATTACHMENT_EXTRACT_STATUSES = ['pending', 'done', 'skipped', 'failed'] as const;
 export type NoteAttachmentExtractStatus = (typeof NOTE_ATTACHMENT_EXTRACT_STATUSES)[number];
+export const NOTE_ACTOR_ORIGINS = ['ui', 'mcp'] as const;
+export type NoteActorOrigin = (typeof NOTE_ACTOR_ORIGINS)[number];
+export const NOTE_AI_COWORKERS = ['uy'] as const;
+export type NoteAiCoworker = (typeof NOTE_AI_COWORKERS)[number];
 export type NotesNoteTable = Refine<
   G.NotesNoteTable,
-  { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]>; source_kind: ColumnType<NoteSourceKind, NoteSourceKind | undefined, never> }
+  {
+    visibility: Generated<(typeof NOTE_VISIBILITIES)[number]>;
+    source_kind: ColumnType<NoteSourceKind, NoteSourceKind | undefined, never>;
+    actor_origin: ColumnType<NoteActorOrigin, NoteActorOrigin | undefined, never>;
+    ai_coworker: ColumnType<NoteAiCoworker | null, NoteAiCoworker | null, never>;
+  }
 >;
 export type NotesNoteTemplateTable = Refine<G.NotesNoteTemplateTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;
 export type NotesNotebookTable = Refine<G.NotesNotebookTable, { visibility: Generated<(typeof NOTE_VISIBILITIES)[number]> }>;

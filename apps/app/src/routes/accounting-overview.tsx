@@ -16,9 +16,11 @@ import { StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
+import { AccountingWorkbench } from '../components/accounting-workbench.tsx';
 import { AskBooksPanel } from '../components/ask-books-card.tsx';
 import { CashForecastCard } from '../components/cash-forecast-card.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { FrequentReportsCard } from '../components/frequent-reports-card.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
@@ -296,6 +298,7 @@ export function AccountingOverviewPage() {
           </label>
         }
       />
+      <AccountingWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
       {overview.isError && <LoadError error={overview.error} refetch={overview.refetch} isFetching={overview.isFetching} />}
       {!data && !overview.isError && (
         <StatStrip columns={4} aria-busy="true">
@@ -333,6 +336,7 @@ export function AccountingOverviewPage() {
                 <ExpenseMix expenses={data.expenses} />
                 <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
                 <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                <FrequentReportsCard slug={slug} />
               </TabsContent>
               <TabsContent value="books" className="pt-2">
                 <MonthCloseCard slug={slug} />

@@ -3138,16 +3138,16 @@ suite('ads on PostgreSQL (#2217)', () => {
               const unmappedLaunch = randomUUID();
               const unmappedRevoke = randomUUID();
               await admin(async (c) => {
-                await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, status, connected_by) VALUES ($1, $2, 'google_ads', 'gads-notwin-1', 'Google NoTwin', '{}', 'active', $3)`, [orgId, unmappedConn, owner.userId]);
-                await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency) VALUES ($1, $2, $3, 'google_ads', 'gads-notwin-1', 'Google NoTwin', '2025-10-01', 'VND')`, [orgId, unmappedAcc, unmappedConn]);
-                await c.query(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Google NoTwin', 'traffic', $4)`, [orgId, unmappedDraft, unmappedAcc, owner.userId]);
+                await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, scopes, status, connected_by) VALUES ($1, $2, 'pinterest_ads', 'pads-notwin-1', 'Pinterest NoTwin', '{}', 'active', $3)`, [orgId, unmappedConn, owner.userId]);
+                await c.query(`INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency) VALUES ($1, $2, $3, 'pinterest_ads', 'pads-notwin-1', 'Pinterest NoTwin', '2025-10-01', 'VND')`, [orgId, unmappedAcc, unmappedConn]);
+                await c.query(`INSERT INTO ludy_ads.ad_campaign_draft (org_id, id, ad_account_id, name, objective, created_by) VALUES ($1, $2, $3, 'Pinterest NoTwin', 'traffic', $4)`, [orgId, unmappedDraft, unmappedAcc, owner.userId]);
                 await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
                 try {
                   await c.query(`INSERT INTO ludy_ads.ad_launch (org_id, id, ad_account_id, draft_id, proposal_id, plan_hash, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, state, started_at) VALUES ($1, $2, $3, $4, $5, $6, 'VND', '100000', $7, $8, '300000', $8, $9, 'live', now() - interval '1 hour')`, [orgId, unmappedLaunch, unmappedAcc, unmappedDraft, randomUUID(), `sha256:${'c'.repeat(64)}`, inDays(0), inDays(2), owner.userId]);
                 } finally {
                   await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
                 }
-                await c.query(`INSERT INTO ludy_ads.ad_token_revoke (org_id, id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by) VALUES ($1, $2, $3, $4, 'googlewrite_ads', 'gads-notwin-1', 'write', 'disconnected', NULL, $5)`, [orgId, unmappedRevoke, randomUUID(), unmappedAcc, owner.userId]);
+                await c.query(`INSERT INTO ludy_ads.ad_token_revoke (org_id, id, connection_id, ad_account_id, provider, external_account_id, kind, reason, grantor_hash, connected_by) VALUES ($1, $2, $3, $4, 'pinterestwrite_ads', 'pads-notwin-1', 'write', 'disconnected', NULL, $5)`, [orgId, unmappedRevoke, randomUUID(), unmappedAcc, owner.userId]);
               });
               expect(await worker.query('ads.pause.pending', { revokeId: unmappedRevoke }, { actor: SYSTEM, orgId })).toEqual({ launches: [unmappedLaunch], blocked: false, lastChance: false });
               await admin(async (c) => {

@@ -19,7 +19,7 @@ export type AdReadProviderId = (typeof AD_READ_PROVIDERS)[number];
 // provider id is the read provider's own kind with a write twin: `metawrite_ads` beside `meta_ads`, `sandboxwrite_ads` beside `sandbox_ads`.
 // A write connection is never an ad account of its own: it hangs off the account the read connection linked (`ad_account.write_connection_id`),
 // and it never goes through `ads.account.link`. The readers (@ludy/ad-platform adPlatforms) never see these ids.
-export const AD_WRITE_PROVIDERS = ['metawrite_ads', 'sandboxwrite_ads'] as const;
+export const AD_WRITE_PROVIDERS = ['metawrite_ads', 'sandboxwrite_ads', 'googlewrite_ads', 'tiktokwrite_ads'] as const;
 export type AdWriteProviderId = (typeof AD_WRITE_PROVIDERS)[number];
 export const isAdWriteProviderId = (provider: string): provider is AdWriteProviderId => (AD_WRITE_PROVIDERS as readonly string[]).includes(provider);
 
@@ -27,7 +27,12 @@ export const AD_PROVIDERS = [...AD_READ_PROVIDERS, ...AD_WRITE_PROVIDERS] as con
 export type AdProviderId = (typeof AD_PROVIDERS)[number];
 export const isAdProviderId = (provider: string): provider is AdProviderId => (AD_PROVIDERS as readonly string[]).includes(provider);
 // The read provider whose accounts a write provider's connections belong to.
-export const READ_PROVIDER_OF_WRITE: Readonly<Record<AdWriteProviderId, string>> = { metawrite_ads: 'meta_ads', sandboxwrite_ads: 'sandbox_ads' };
+export const READ_PROVIDER_OF_WRITE: Readonly<Record<AdWriteProviderId, string>> = {
+  metawrite_ads: 'meta_ads',
+  sandboxwrite_ads: 'sandbox_ads',
+  googlewrite_ads: 'google_ads',
+  tiktokwrite_ads: 'tiktok_ads',
+};
 // The permissions that can change campaigns or the business behind them: a connection whose recorded scopes hold one is spend-capable.
 export const ADS_SPEND_SCOPES = ['ads_management', 'business_management'] as const;
 

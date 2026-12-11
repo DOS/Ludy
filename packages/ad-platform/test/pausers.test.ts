@@ -50,6 +50,18 @@ describe('the pause view of a writer', () => {
     expect(Object.keys(adPausers({ sandbox: true }))).toEqual(['sandboxwrite_ads']);
     expect(Object.keys(adPausers({ meta: { writeAppSecret: 'w'.repeat(32) } }))).toEqual(['metawrite_ads']);
     expect(Object.keys(adPausers({ sandbox: true, meta: { writeAppSecret: 'w'.repeat(32) } })).sort()).toEqual(['metawrite_ads', 'sandboxwrite_ads']);
+    expect(
+      Object.keys(
+        adPausers({
+          google: {
+            clientId: '123456789012-abcdef0123456789.apps.googleusercontent.com',
+            clientSecret: 'secret-1',
+            developerToken: 'dev-token-123',
+          },
+        }),
+      ),
+    ).toEqual(['googlewrite_ads']);
+    expect(Object.keys(adPausers({ tiktok: { appId: '7123456789012345678', appSecret: 'tt-secret' } }))).toEqual(['tiktokwrite_ads']);
   });
 
   it('names no member of a writer but findByTag and setStatus, no status but paused, and reaches no network by itself', () => {

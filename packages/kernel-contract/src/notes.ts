@@ -120,6 +120,37 @@ export function formatClippedNoteBody(body: string, sourceUrl: string | null): s
 export const zNoteLinkTarget = z.strictObject({ targetType: z.enum(NOTE_LINK_TARGETS), targetId: zId });
 export type NoteLinkTargetInput = z.infer<typeof zNoteLinkTarget>;
 
+// Narrow create-only MCP AI draft note contract (#6826; scope `ludy.notes.draft_write`):
+// Uy creates one unpublished, AI-marked (`tainted: true`) draft note per `(org_id, reportMonth)`.
+export const NOTE_MCP_COWORKERS = ['uy'] as const;
+export type NoteMcpCoworker = (typeof NOTE_MCP_COWORKERS)[number];
+export const zReportMonth = z
+  .string()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'reportMonth must be YYYY-MM')
+  .describe('Calendar month covered by the marketing report (YYYY-MM).');
+
+export function mcpMonthlyReportDedupeKey(reportMonth: string, coworker: NoteMcpCoworker = 'uy'): string {
+  return `${coworker}:monthly_marketing_report:${reportMonth}`;
+}
+
+export const zMcpNoteDraftCreate = z.strictObject({
+  reportMonth: zReportMonth,
+  title: zTitle.describe('Title of the monthly marketing report draft note (1 to 200 characters).'),
+  body: zBody.describe('Markdown body of the monthly marketing report draft note. Every numeric figure is checked deterministically against the org month-summary read; unmatched figures are flagged visibly on the draft for human review.'),
+  tags: zTags.default(['marketing', 'bao-cao-thang', 'ai-draft']).describe('Optional lowercase tags (at most 20).'),
+  coworker: z.enum(NOTE_MCP_COWORKERS).default('uy').describe('AI coworker attribution (fixed to uy).'),
+});
+export type McpNoteDraftCreateInput = z.input<typeof zMcpNoteDraftCreate>;
+
+export const zMcpNoteDraftCreated = z.object({
+  noteId: z.string().nullable(),
+  revision: z.number().int().nullable(),
+  created: z.boolean(),
+  reportMonth: zReportMonth,
+  dedupeKey: z.string(),
+});
+export type McpNoteDraftCreated = z.infer<typeof zMcpNoteDraftCreated>;
+
 // Notebooks and 2-level stacks (#3559, notes-v2.md V2-4 / E1): private to their author or shared with the org.
 export const zNotebookCreate = z.strictObject({
   name: zNotebookName,

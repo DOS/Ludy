@@ -414,4 +414,163 @@ suite('HR Stage 19 S19-2 Self-Service Timesheet Sign-off & Dispute (#8006)', () 
       o.exec(o.staffB, 'hr.self.timesheet.dispute', { confirmationId: empBConf.id, reason: 'Thử sau khi đã khóa' }),
     ).rejects.toMatchObject({ code: 'HR_TIMESHEET_PERIOD_NOT_PUBLISHED', status: 409 });
   });
+
+  it('enforces optimistic snapshot/dispute concurrency guards and preserves deadline on republish (#8112)', async () => {
+    const o = await seedOrg();
+    const month = '2026-09';
+
+    await o.exec(o.owner, 'hr.attendance.adjust', {
+      employeeId: o.empAId,
+      workDate: '2026-09-07',
+      checkedInAt: '2026-09-07T08:00:00+07:00',
+      checkedOutAt: '2026-09-07T17:30:00+07:00',
+      workedMinutes: 480,
+      status: 'present',
+      note: 'Ngày công ban đầu',
+    });
+
+    const pub1 = await o.exec<HrTimesheetPeriodPublishResult>(o.owner, 'hr.timesheet_period.publish', {
+      month,
+      deadlineAt: '2026-10-02T17:00:00+07:00',
+      notifyEmployees: false,
+    });
+    expect(pub1.period.deadlineAt).toBe('2026-10-02T10:00:00.000Z');
+
+    // Republish omitting deadlineAt preserves the saved deadline; deadlineAt: null clears it.
+    const repubKeepDeadline = await o.exec<HrTimesheetPeriodPublishResult>(o.owner, 'hr.timesheet_period.publish', {
+      month,
+      notifyEmployees: false,
+    });
+    expect(repubKeepDeadline.period.deadlineAt).toBe('2026-10-02T10:00:00.000Z');
+
+    const self1 = await o.query<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.get', { month });
+    const snap1 = self1.confirmation.snapshotAt;
+    const staleSnap = new Date(Date.parse(snap1) - 10_000).toISOString();
+
+    // Stale expectedSnapshotAt is rejected before confirming.
+    await expect(
+      o.exec(o.staffA, 'hr.self.timesheet.confirm', {
+        confirmationId: self1.confirmation.id,
+        expectedSnapshotAt: staleSnap,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_TIMESHEET_SNAPSHOT_STALE', status: 409 });
+
+    // Matching expectedSnapshotAt confirms, and idempotent retry with matching snapshotAt succeeds.
+    const confirmed1 = await o.exec<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.confirm', {
+      confirmationId: self1.confirmation.id,
+      expectedSnapshotAt: snap1,
+    });
+    expect(confirmed1.confirmation.status).toBe('confirmed');
+
+    const idempotentRetry = await o.exec<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.confirm', {
+      confirmationId: self1.confirmation.id,
+      expectedSnapshotAt: snap1,
+    });
+    expect(idempotentRetry.confirmation.status).toBe('confirmed');
+
+    // Already-confirmed row still rejects a mismatched expectedSnapshotAt.
+    await expect(
+      o.exec(o.staffA, 'hr.self.timesheet.confirm', {
+        confirmationId: self1.confirmation.id,
+        expectedSnapshotAt: staleSnap,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_TIMESHEET_SNAPSHOT_STALE', status: 409 });
+
+    // Changing attendance and republishing advances snapshotAt and resets confirmation to pending.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await o.exec(o.owner, 'hr.attendance.adjust', {
+      employeeId: o.empAId,
+      workDate: '2026-09-08',
+      checkedInAt: '2026-09-08T08:00:00+07:00',
+      checkedOutAt: '2026-09-08T17:30:00+07:00',
+      workedMinutes: 480,
+      status: 'present',
+      note: 'Bổ sung ngày công 2',
+    });
+    const pub2 = await o.exec<HrTimesheetPeriodPublishResult>(o.owner, 'hr.timesheet_period.publish', {
+      month,
+      notifyEmployees: false,
+    });
+    expect(pub2.period.deadlineAt).toBe('2026-10-02T10:00:00.000Z');
+    expect(pub2.reconfirmedResetCount).toBe(1);
+
+    const self2 = await o.query<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.get', { month });
+    expect(self2.confirmation.status).toBe('pending');
+    expect(self2.confirmation.snapshotAt).not.toBe(snap1);
+
+    // Confirming with the old snapshotAt fails with 409 HR_TIMESHEET_SNAPSHOT_STALE.
+    await expect(
+      o.exec(o.staffA, 'hr.self.timesheet.confirm', {
+        confirmationId: self2.confirmation.id,
+        expectedSnapshotAt: snap1,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_TIMESHEET_SNAPSHOT_STALE', status: 409 });
+
+    // Dispute revision concurrency check (`expectedDisputedAt`):
+    const disputed1 = await o.exec<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.dispute', {
+      confirmationId: self2.confirmation.id,
+      reason: 'Phản hồi lần 1',
+    });
+    const disputedAt1 = disputed1.confirmation.disputedAt!;
+    await o.exec<HrTimesheetConfirmationResolveDisputeResult>(
+      o.managerA,
+      'hr.timesheet_confirmation.resolve_dispute',
+      {
+        confirmationId: self2.confirmation.id,
+        expectedDisputedAt: disputedAt1,
+        requireReconfirm: true,
+        resolutionNote: 'Đã xem xét lần 1',
+        notifyEmployee: false,
+      },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const disputed2 = await o.exec<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.dispute', {
+      confirmationId: self2.confirmation.id,
+      reason: 'Phản hồi lần 2 mới hơn',
+    });
+    const disputedAt2 = disputed2.confirmation.disputedAt!;
+    expect(disputedAt2).not.toBe(disputedAt1);
+
+    await expect(
+      o.exec<HrTimesheetConfirmationResolveDisputeResult>(
+        o.managerA,
+        'hr.timesheet_confirmation.resolve_dispute',
+        {
+          confirmationId: self2.confirmation.id,
+          expectedDisputedAt: disputedAt1,
+          requireReconfirm: false,
+          resolutionNote: 'Xử lý theo phản hồi cũ',
+          notifyEmployee: false,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_TIMESHEET_DISPUTE_STALE', status: 409 });
+
+    const resolved2 = await o.exec<HrTimesheetConfirmationResolveDisputeResult>(
+      o.managerA,
+      'hr.timesheet_confirmation.resolve_dispute',
+      {
+        confirmationId: self2.confirmation.id,
+        expectedDisputedAt: disputedAt2,
+        requireReconfirm: true,
+        resolutionNote: 'Đã cập nhật theo phản hồi lần 2',
+        notifyEmployee: false,
+      },
+    );
+    expect(resolved2.confirmation.status).toBe('pending');
+
+    // Confirming with latest snapshotAt succeeds; clearing deadline explicitly sets null.
+    const confirmed2 = await o.exec<HrSelfTimesheetItem>(o.staffA, 'hr.self.timesheet.confirm', {
+      confirmationId: self2.confirmation.id,
+      expectedSnapshotAt: self2.confirmation.snapshotAt,
+    });
+    expect(confirmed2.confirmation.status).toBe('confirmed');
+
+    const repubClearDeadline = await o.exec<HrTimesheetPeriodPublishResult>(o.owner, 'hr.timesheet_period.publish', {
+      month,
+      deadlineAt: null,
+      notifyEmployees: false,
+    });
+    expect(repubClearDeadline.period.deadlineAt).toBeNull();
+  });
 });

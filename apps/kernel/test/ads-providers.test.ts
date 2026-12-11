@@ -4,8 +4,8 @@
 // and the adapters' own. This is the one place that depends on both, and keeps them equal (ADR-0043, #2294, W0b).
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.ts';
-import { adPlatformsOf, channelConnectors, channelRefreshers, metaWriteAppShared } from '../src/kernel.ts';
-import { AD_PLATFORM_PROVIDERS, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, TIKTOK_ADS_SCOPES, X_ADS_SCOPES } from '@ludy/ad-platform';
+import { adActivatorsOf, adManagersOf, adPausersOf, adPlatformsOf, adRevokersOf, adStateReadersOf, adWritersOf, adsWriteAppsShared, channelConnectors, channelRefreshers, metaWriteAppShared, tiktokWriteAppShared } from '../src/kernel.ts';
+import { AD_PLATFORM_PROVIDERS, GOOGLE_WRITE_PROVIDER, META_FORBIDDEN_SCOPES, META_WRITE_PROVIDER, META_WRITE_SCOPES, SANDBOX_WRITE_PROVIDER, SANDBOX_WRITE_SCOPES, TIKTOK_ADS_SCOPES, TIKTOK_WRITE_PROVIDER, X_ADS_SCOPES } from '@ludy/ad-platform';
 import { ADS_SPEND_SCOPES, AD_PROVIDERS, AD_READ_PROVIDERS, AD_WRITE_PROVIDERS, READ_PROVIDER_OF_WRITE, isAdProviderId, isAdWriteProviderId } from '@ludy/kernel-contract';
 import { extraScopesForAdAccount } from '@ludy/mod-ads';
 
@@ -22,14 +22,19 @@ describe('the read and write providers of ads', () => {
   });
 
   it('are the adapters’ own, each an ad provider id whose read provider is registered', () => {
-    expect([...AD_WRITE_PROVIDERS].sort()).toEqual([META_WRITE_PROVIDER, SANDBOX_WRITE_PROVIDER].sort());
+    expect([...AD_WRITE_PROVIDERS].sort()).toEqual([GOOGLE_WRITE_PROVIDER, META_WRITE_PROVIDER, SANDBOX_WRITE_PROVIDER, TIKTOK_WRITE_PROVIDER].sort());
     for (const provider of AD_WRITE_PROVIDERS) {
       expect(isAdProviderId(provider), provider).toBe(true);
       expect(isAdWriteProviderId(provider), provider).toBe(true);
       expect(isAdWriteProviderId(READ_PROVIDER_OF_WRITE[provider]), provider).toBe(false);
       expect(isAdProviderId(READ_PROVIDER_OF_WRITE[provider]), provider).toBe(true);
     }
-    expect(READ_PROVIDER_OF_WRITE).toEqual({ metawrite_ads: 'meta_ads', sandboxwrite_ads: 'sandbox_ads' });
+    expect(READ_PROVIDER_OF_WRITE).toEqual({
+      metawrite_ads: 'meta_ads',
+      sandboxwrite_ads: 'sandbox_ads',
+      googlewrite_ads: 'google_ads',
+      tiktokwrite_ads: 'tiktok_ads',
+    });
   });
 
   // The database guard (ludy_ads.write_connection_guard) names the twin of an account's provider by a rule, not a list: the write
@@ -67,6 +72,32 @@ describe('whether the write Meta app is shared', () => {
     expect(metaWriteAppShared(config('1', '2', '3'))).toBe(false);
     expect(metaWriteAppShared(config('1', undefined, undefined))).toBe(false);
     expect(metaWriteAppShared(config(undefined, '1', '1'))).toBe(false);
+    expect(adsWriteAppsShared(config('1', '1', undefined))).toEqual({ metawrite_ads: true });
+    expect(adsWriteAppsShared(config('1', '2', '3'))).toEqual({ metawrite_ads: false });
+    expect(
+      adsWriteAppsShared({
+        ...config('1', '2', '3'),
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: '123456-same.apps.googleusercontent.com',
+        CHANNEL_GOOGLE_ADS_CLIENT_ID: '123456-same.apps.googleusercontent.com',
+      }),
+    ).toEqual({ metawrite_ads: false, googlewrite_ads: true });
+    expect(tiktokWriteAppShared({ CHANNEL_TIKTOK_ADS_WRITE_APP_ID: 'tt-1', CHANNEL_TIKTOK_ADS_APP_ID: 'tt-1' })).toBe(true);
+    expect(tiktokWriteAppShared({ CHANNEL_TIKTOK_ADS_WRITE_APP_ID: 'tt-1', CHANNEL_TIKTOK_CLIENT_KEY: 'tt-1' })).toBe(true);
+    expect(tiktokWriteAppShared({ CHANNEL_TIKTOK_ADS_WRITE_APP_ID: 'tt-1', CHANNEL_TIKTOK_ADS_APP_ID: 'tt-2' })).toBe(false);
+    expect(
+      adsWriteAppsShared({
+        ...config('1', '2', '3'),
+        CHANNEL_TIKTOK_ADS_WRITE_APP_ID: '7123456789012345678',
+        CHANNEL_TIKTOK_ADS_APP_ID: '7123456789012345678',
+      }),
+    ).toEqual({ metawrite_ads: false, tiktokwrite_ads: true });
+    expect(
+      adsWriteAppsShared({
+        ...config('1', '2', '3'),
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: '123456-write.apps.googleusercontent.com',
+        CHANNEL_GOOGLE_ADS_CLIENT_ID: '123456-read.apps.googleusercontent.com',
+      }),
+    ).toEqual({ metawrite_ads: false, googlewrite_ads: false });
   });
 });
 
@@ -109,6 +140,56 @@ describe('Google Ads configuration and wiring (#2220)', () => {
     expect(Object.keys(adPlatformsOf(configured))).toContain('google_ads');
     expect(adPlatformsOf(configured).google_ads?.capabilities.resultKinds).toEqual(['conversion']);
     expect(Object.keys(channelConnectors(configured))).toContain('google_ads');
+  });
+
+  it('requires all three CHANNEL_GOOGLE_ADS_WRITE_* vars together or none, and wires googlewrite_ads behind ADS_LIVE_LAUNCH (#8082)', () => {
+    const writeClientId = '987654321098-writeclient012345.apps.googleusercontent.com';
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: writeClientId })).toThrow(
+      'set CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET, and CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN together, or none',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: writeClientId,
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET: 'write-secret-1',
+      }),
+    ).toThrow('set CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET, and CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN together, or none');
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: 'not-a-google-client-id',
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET: 'write-secret-1',
+        CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN: 'dev-token-1234',
+      }),
+    ).toThrow('CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID is the client id of a Google OAuth web client');
+
+    const offLive = loadConfig({
+      ...baseEnv,
+      CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: writeClientId,
+      CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET: 'write-secret-1',
+      CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN: 'dev-token-1234',
+    });
+    expect(Object.keys(channelConnectors(offLive))).toContain('googlewrite_ads');
+    expect(Object.keys(adRevokersOf(offLive))).toContain('googlewrite_ads');
+    expect(Object.keys(adPlatformsOf(offLive))).not.toContain('googlewrite_ads');
+    expect(Object.keys(adWritersOf(offLive))).not.toContain('googlewrite_ads');
+    expect(Object.keys(adPausersOf(offLive))).not.toContain('googlewrite_ads');
+    expect(Object.keys(adActivatorsOf(offLive))).not.toContain('googlewrite_ads');
+    expect(Object.keys(adManagersOf(offLive))).not.toContain('googlewrite_ads');
+    expect(Object.keys(adStateReadersOf(offLive))).not.toContain('googlewrite_ads');
+
+    const onLive = loadConfig({
+      ...baseEnv,
+      ADS_LIVE_LAUNCH: 'true',
+      CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: writeClientId,
+      CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET: 'write-secret-1',
+      CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN: 'dev-token-1234',
+    });
+    expect(Object.keys(adWritersOf(onLive))).toContain('googlewrite_ads');
+    expect(Object.keys(adPausersOf(onLive))).toContain('googlewrite_ads');
+    expect(Object.keys(adActivatorsOf(onLive))).toContain('googlewrite_ads');
+    expect(Object.keys(adManagersOf(onLive))).toContain('googlewrite_ads');
+    expect(Object.keys(adStateReadersOf(onLive))).toContain('googlewrite_ads');
   });
 });
 
@@ -219,6 +300,95 @@ describe('TikTok Ads configuration and wiring (#7924)', () => {
     expect(extraScopesForAdAccount('tiktok_ads', [...TIKTOK_ADS_SCOPES])).toEqual([]);
     expect(extraScopesForAdAccount('tiktok_ads', ['reporting', 'campaign.management'])).toEqual(['campaign.management']);
     expect(extraScopesForAdAccount('meta_ads', ['reporting'])).toEqual(['reporting']);
+  });
+});
+
+describe('TikTok Ads write configuration and wiring (#8084)', () => {
+  const baseEnv = {
+    DATABASE_URL: 'postgres://u:p@localhost:5432/ludy',
+    PUBLIC_URL: 'http://localhost:8787',
+    AUTH_ISSUER: 'http://localhost:9999/auth/v1',
+    AUTH_JWT_SECRET: 'a'.repeat(32),
+    AUTH_UPSTREAM_URL: 'http://localhost:9999',
+  };
+  const readAppId = '7123456789012345678';
+  const writeAppId = '7987654321098765432';
+
+  it('requires both CHANNEL_TIKTOK_ADS_WRITE_APP_ID and CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET or neither, and checks app id format', () => {
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_TIKTOK_ADS_WRITE_APP_ID: writeAppId })).toThrow(
+      'set both CHANNEL_TIKTOK_ADS_WRITE_APP_ID and CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET, or neither',
+    );
+    expect(() => loadConfig({ ...baseEnv, CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'write-secret' })).toThrow(
+      'set both CHANNEL_TIKTOK_ADS_WRITE_APP_ID and CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET, or neither',
+    );
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        CHANNEL_TIKTOK_ADS_WRITE_APP_ID: 'bad id!',
+        CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'write-secret',
+      }),
+    ).toThrow('CHANNEL_TIKTOK_ADS_WRITE_APP_ID is the app id of the TikTok for Business write app');
+  });
+
+  it('wires tiktokwrite_ads connector and revoker when configured, and gates live launch views behind ADS_LIVE_LAUNCH=true', () => {
+    const unconfigured = loadConfig(baseEnv);
+    expect(Object.keys(channelConnectors(unconfigured))).not.toContain('tiktokwrite_ads');
+    expect(Object.keys(adRevokersOf(unconfigured))).not.toContain('tiktokwrite_ads');
+
+    const writeOff = loadConfig({
+      ...baseEnv,
+      CHANNEL_TIKTOK_ADS_WRITE_APP_ID: writeAppId,
+      CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'write-secret',
+    });
+    expect(Object.keys(channelConnectors(writeOff))).toContain('tiktokwrite_ads');
+    expect(Object.keys(adPlatformsOf(writeOff))).not.toContain('tiktokwrite_ads');
+    expect(Object.keys(adRevokersOf(writeOff))).toContain('tiktokwrite_ads');
+    expect(Object.keys(adWritersOf(writeOff))).not.toContain('tiktokwrite_ads');
+    expect(Object.keys(adPausersOf(writeOff))).not.toContain('tiktokwrite_ads');
+    expect(Object.keys(adActivatorsOf(writeOff))).not.toContain('tiktokwrite_ads');
+    expect(Object.keys(adManagersOf(writeOff))).not.toContain('tiktokwrite_ads');
+    expect(Object.keys(adStateReadersOf(writeOff))).not.toContain('tiktokwrite_ads');
+
+    const writeLive = loadConfig({
+      ...baseEnv,
+      ADS_LIVE_LAUNCH: 'true',
+      CHANNEL_TIKTOK_ADS_WRITE_APP_ID: writeAppId,
+      CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'write-secret',
+    });
+    expect(Object.keys(adWritersOf(writeLive))).toContain('tiktokwrite_ads');
+    expect(Object.keys(adPausersOf(writeLive))).toContain('tiktokwrite_ads');
+    expect(Object.keys(adActivatorsOf(writeLive))).toContain('tiktokwrite_ads');
+    expect(Object.keys(adManagersOf(writeLive))).toContain('tiktokwrite_ads');
+    expect(Object.keys(adStateReadersOf(writeLive))).toContain('tiktokwrite_ads');
+  });
+
+  it('requires distinct read/write TikTok apps and https on a public deployment', () => {
+    const publicBase = {
+      ...baseEnv,
+      PUBLIC_URL: 'https://app.example.com',
+      EXPORT_ENCRYPTION_KEY: 'a'.repeat(64),
+      ADS_SANDBOX: 'false',
+      EINVOICE_SANDBOX: 'false',
+      BANK_FEED_SANDBOX: 'false',
+      CHANNEL_TIKTOK_ADS_APP_ID: readAppId,
+      CHANNEL_TIKTOK_ADS_APP_SECRET: 'read-secret',
+    };
+    expect(() =>
+      loadConfig({
+        ...publicBase,
+        CHANNEL_TIKTOK_ADS_WRITE_APP_ID: readAppId,
+        CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'write-secret',
+      }),
+    ).toThrow('CHANNEL_TIKTOK_ADS_WRITE_APP_ID is the read TikTok Ads app');
+
+    expect(() =>
+      loadConfig({
+        ...publicBase,
+        PUBLIC_URL: 'http://app.example.com',
+        CHANNEL_TIKTOK_ADS_WRITE_APP_ID: writeAppId,
+        CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'write-secret',
+      }),
+    ).toThrow('on a public deployment it must be https');
   });
 });
 

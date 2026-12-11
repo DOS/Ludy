@@ -2,7 +2,7 @@
 // The frozen view the manage job is given (ADR-0043, #3835, ads W4): four closures and nothing else, a call for a level or a status that is not manageable never reaches an
 // adapter, a budget and an end time belong to an ad set only, and what the job passes (the secret, the ids, the money) reaches the adapter untouched.
 import { describe, expect, it } from 'vitest';
-import { AdPlatformError, MANAGE_LEVELS, MANAGE_STATUSES, managerOf, type AdManager, type ManagedRead } from '../src/index.ts';
+import { AdPlatformError, MANAGE_LEVELS, MANAGE_STATUSES, adManagers, managerOf, type AdManager, type ManagedRead } from '../src/index.ts';
 
 const ACCOUNT = { externalAccountId: 'act_1', currency: 'VND' };
 
@@ -129,5 +129,18 @@ describe('the manage view', () => {
     expect(await refusal(view.setBudget('s', target, ACCOUNT, '1'))).toMatchObject({ kind: 'permission', code: 'NO' });
     expect(await refusal(view.setEndTime('s', target, 'x'))).toMatchObject({ kind: 'rate_limited', code: 'SLOW' });
     expect(await refusal(view.read('s', target, ACCOUNT))).toMatchObject({ kind: 'unknown', code: 'ODD' });
+  });
+
+  it('builds a frozen Google Ads manager when google credentials are provided (#8082)', () => {
+    const managers = adManagers({
+      google: {
+        clientId: '123456789012-abcdef0123456789.apps.googleusercontent.com',
+        clientSecret: 'secret-1',
+        developerToken: 'dev-token-123',
+      },
+    });
+    expect(Object.keys(managers)).toEqual(['googlewrite_ads']);
+    expect(Object.isFrozen(managers)).toBe(true);
+    expect(Object.isFrozen(managers.googlewrite_ads)).toBe(true);
   });
 });

@@ -24,9 +24,9 @@ export const esignEn: EsignCopy = {
     title: 'Four steps to a sealed contract',
     lead: 'Works out of the box with SME defaults, even with AI off.',
     steps: [
-      { name: 'Pick template or file', body: 'Use 9 SME templates, clause snippets, 1-click duplicate or upload PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
+      { name: 'Pick template or file', body: 'Use 9 SME templates, 5 multi-file SME bundles, 1-click duplicate or PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Place fields, multi-party page initials, VAT pricing, docs & VND approval rules.', outcome: 'Approved to send', tone: 'accent' },
-      { name: 'Send via Zalo or QR', body: 'Send Zalo PIN or 5-min rotating QR; track signer progress & auto-pause nudges.', outcome: 'Sent to signers', tone: 'ok' },
+      { name: 'Send via Zalo or QR', body: 'Zalo PIN, counter kiosk queue (5-min QR), fast multi-page PDF & missing-field jump.', outcome: 'Sent to signers', tone: 'ok' },
       { name: 'Seal & collect deposit', body: 'Post-seal QR Zalo receipt, 1-click handover ZIP, installment VietQR & Projects.', outcome: 'Sealed & archived', tone: 'ok' },
     ],
   },
@@ -36,10 +36,10 @@ export const esignEn: EsignCopy = {
     items: [
       {
         id: 'templates-and-drafting',
-        title: '9 SME templates, Word & clause snippets',
-        lead: '9 SME templates, Word, 1-click acceptance & liquidation drafts & VND approval rules.',
+        title: '9 SME templates, bundles & clause snippets',
+        lead: '5 multi-file SME bundles, CRM tax ID autofill, 1-click acceptance & liquidation drafts.',
         points: [
-          '9 Vietnam SME templates, reusable clause snippets library & 1-click duplicate',
+          'Reusable clause snippets, CRM tax ID autofill & clone for new counterparty',
           'Native Word (.docx) to A4 PDF, bulk send, saved signer directory & redline diff',
         ],
       },
@@ -55,7 +55,7 @@ export const esignEn: EsignCopy = {
       {
         id: 'signing-links-and-ceremony',
         title: 'Guided signing, 5-min QR & status portal',
-        lead: 'Zalo-first signer PIN, 2-step forms, custom Zalo/Email reminder templates & auto-pause.',
+        lead: 'Zalo-first signer PIN, custom Zalo/Email reminder templates & signer progress auto-pause.',
         points: [
           '2-step PDF forms, supporting document checklist & auto-rotating 5-min counter QR',
           'Guided signing, Viewed status, 1-tap Zalo reminder & post-seal QR Zalo receipt',
@@ -75,7 +75,7 @@ export const esignEn: EsignCopy = {
         title: 'Conversion pulse, Radar & SME playbook',
         lead: `Conversion pulse, stuck >48h filter, Deposit Radar, obligation task reminders & 3-line ${N.gm}.`,
         points: [
-          'Auto VietQR installment reminders, signer progress auto-pause & 1-tap Zalo nudge',
+          'Auto VietQR installment reminders, filter progress by staff & 1-tap Zalo nudge',
           '6 SME playbook rules (value/VAT, 8% cap), 1-click renewal addendum & lineage',
         ],
       },
@@ -125,7 +125,7 @@ export const esignEn: EsignCopy = {
     title: 'Who Ludy eSign is for',
     lead: 'Simple for solo founders, connected across teams or ready to self-host.',
     items: [
-      { title: 'Solo founders & small businesses', body: 'Use 9 SME templates, Zalo or 5-min counter QR, VND approval rules & VietQR with AI off.' },
+      { title: 'Solo founders & small businesses', body: '9 SME templates, 5 multi-file SME bundles, counter kiosk queue, VND rules & VietQR AI off.' },
       { title: 'Sales, project, finance & HR teams', body: 'Combined multi-installment invoice, quarterly .xlsx/PDF export, handover ZIP & paper archive.' },
       { title: 'Technical teams who self-host', body: 'AGPL-3.0 open source on Docker Compose with signed webhooks, MCP and REST API.' },
     ],
@@ -139,11 +139,11 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do signers via Zalo or counter QR need an account?',
-        a: 'No. Signers use a Zalo link (optional PIN), 5-min counter QR or zero-login customer status portal for progress, VietQR & sealed PDF download, with zero accounts.',
+        a: 'No. Signers use Zalo (PIN), counter kiosk queue or zero-login customer status portal with fast multi-page PDF & missing-field jump, zero accounts.',
       },
       {
         q: 'Does everything keep working when AI is switched off?',
-        a: 'Yes. Word, 9 SME templates, 5-min QR, Zalo OA, 36-bank VietQR, status portal, VND approval threshold rules & 1-click handover ZIP all work 100% without AI.',
+        a: 'Yes. Word, 9 SME templates, 5 bundles, fast multi-page PDF, Zalo OA, 36-bank VietQR, VND approval threshold rules & 1-click handover ZIP work 100% AI off.',
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
@@ -276,8 +276,8 @@ export const esignEn: EsignCopy = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Self-host & custom branding', values: ['AGPL-3.0, zero seat fees, custom logo', 'Community self-host; branding paid', 'Closed SaaS, annual per-user fees', 'Closed SaaS + doc packs & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo PIN, 5-min QR, signer progress & auto-pause', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
-      { id: 'docx-multi-doc', label: 'Word, clause snippets & pricing table', values: ['9 SME templates, Word, clauses & VND approval rules', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo PIN, counter kiosk queue, fast PDF & 2-step', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
+      { id: 'docx-multi-doc', label: 'Word, clause snippets & pricing table', values: ['9 SME templates, 5 bundles, CRM tax ID & VND rules', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
       { id: 'post-sign-vietqr', label: 'Dynamic VietQR deposits & accounting', values: ['Installment VietQR, combined invoice, .xlsx & CSV', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
       { id: 'vn-signatures-kyc', label: 'Initials, red stamp & ID check', values: ['Multi-party initials, red stamp, countersign & ID', 'Manual initials, no KYC check', 'Stamps upper tiers, no CCCD', 'Initials, seal & eKYC'] },
       { id: 'public-ca-decree-337', label: 'Vietnam Public CA signing', values: ['Sandbox PAdES; live CA soon', 'Generic X.509, no Vietnam CA', 'Global CAs, no VN labor sync', 'Built-in MISA eSign CA'] },

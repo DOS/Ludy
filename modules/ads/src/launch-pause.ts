@@ -529,7 +529,7 @@ export const adsPausePending = defineQuery({
                   ON c.org_id = a.org_id
                  AND (
                    c.id = a.write_connection_id
-                   OR (c.external_account_id = a.external_account_id AND c.provider = CASE a.provider WHEN 'meta_ads' THEN 'metawrite_ads' WHEN 'sandbox_ads' THEN 'sandboxwrite_ads' END)
+                   OR (c.external_account_id = a.external_account_id AND pg_catalog.right(a.provider, 4) = '_ads' AND c.provider = pg_catalog.left(a.provider, -4) || 'write_ads')
                  )
                 WHERE a.org_id = l.org_id AND a.id = l.ad_account_id AND c.status <> 'active')
             )

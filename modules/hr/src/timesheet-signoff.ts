@@ -71,6 +71,14 @@ const confirmationNotFound = () =>
 const isoTs = (value: Date | string | null | undefined): string | null =>
   value === null || value === undefined ? null : new Date(value).toISOString();
 
+function isTimestampMatch(expectedIso: string, actual: Date | string | null | undefined): boolean {
+  const actualIso = isoTs(actual);
+  if (actualIso === null) return false;
+  const expectedMs = Date.parse(expectedIso);
+  const actualMs = Date.parse(actualIso);
+  return Number.isFinite(expectedMs) && Number.isFinite(actualMs) && expectedMs === actualMs;
+}
+
 const fixed2 = (value: string | number): string => money(value).toDecimalPlaces(2).toFixed(2);
 
 function emptyCounts(): HrTimesheetPeriodCounts {
@@ -1137,6 +1145,14 @@ export const timesheetConfirmationResolveDispute = defineCommand({
       throw new DomainError('HR_TIMESHEET_NOT_DISPUTED', 409, 'Dòng chấm công này không ở trạng thái đang phản hồi');
     }
 
+    if (parsed.expectedDisputedAt !== undefined && !isTimestampMatch(parsed.expectedDisputedAt, existing.disputed_at)) {
+      throw new DomainError(
+        'HR_TIMESHEET_DISPUTE_STALE',
+        409,
+        'Nhân viên vừa cập nhật phản hồi mới cho bảng công. Vui lòng tải lại trước khi xử lý',
+      );
+    }
+
     const isAdmin = authorityRole === 'owner' || authorityRole === 'admin';
     let freshSnap: MonthlyEmployeeSnapshotMetrics | undefined;
     let empMeta: { display_name: string; user_id: string | null; erased_at: Date | null } | undefined;
@@ -1573,6 +1589,14 @@ export const selfTimesheetConfirm = defineCommand({
       'Chỉ nhân viên đang làm việc mới có thể xác nhận bảng công',
       'Chỉ có thể xác nhận bảng công khi kỳ công đang mở xác nhận',
     );
+
+    if (parsed.expectedSnapshotAt !== undefined && !isTimestampMatch(parsed.expectedSnapshotAt, existing.snapshot_at)) {
+      throw new DomainError(
+        'HR_TIMESHEET_SNAPSHOT_STALE',
+        409,
+        'Số liệu bảng công vừa được cập nhật mới. Vui lòng tải lại bảng công trước khi xác nhận',
+      );
+    }
 
     if (existing.status === 'confirmed') {
       const deptName = await resolveDepartmentName(ctx.trx, ctx.orgId, existing.department_id);

@@ -79,6 +79,11 @@ describe('the consent page and the per-line write scopes (ADR-0051 decision 11, 
     const vietnamese = render(details(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'], 'admin'), 'vi');
     expect(vietnamese).toContain(viMessages.oauthConsent.engageOption);
     expect(vietnamese).toContain(viMessages.oauthConsent.adsOption);
+    const withNotesDraft = render(details(['ludy.read', 'ludy.notes.draft_write'], 'owner'));
+    expect(withNotesDraft).toContain('data-testid="oauth-consent-notes-draft"');
+    expect(withNotesDraft).toContain(en.oauthConsent.notesDraftOption);
+    expect(withNotesDraft).not.toMatch(/<input[^>]*type="checkbox"[^>]*checked/);
+    expect(render(details(['ludy.read', 'ludy.notes.draft_write'], 'member'))).not.toContain('data-testid="oauth-consent-notes-draft"');
   });
 
   it('offers a scope the client did not ask for to nobody, and never to a member, who connects only for themself', () => {

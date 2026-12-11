@@ -33,6 +33,7 @@ import { zMcpRoadmapDemandSummaryInput, zMcpRoadmapIdeasInput, zMcpTriageSummary
 import { DraftBudget } from './ai-draft-limit.ts';
 import { engageProposalTools } from './mcp-proposal-tools.ts';
 import { engageWriteTools } from './mcp-engage-write.ts';
+import { marketingReportTools } from './mcp-engage-month-summary.ts';
 import { McpWriteBudget } from './mcp-write-limit.ts';
 import type { AuthUser } from './auth.ts';
 import { actorOf } from './auth.ts';
@@ -1726,6 +1727,8 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
     draftTool(runtime, actor, orgId, draftBudget, draftCaps),
     reviseTool(runtime, actor, orgId, draftBudget, draftCaps),
     ...engageWriteTools(runtime, actor, orgId, writeBudget, (grantId) => chargeDailyDraft(runtime, orgId, grantId, draftCaps)),
+    // Uy's monthly marketing report over MCP (#6826): read-only month summary + create-only AI draft note (`ludy.notes.draft_write`).
+    ...marketingReportTools(runtime, actor, orgId, writeBudget, (grantId) => chargeDailyDraft(runtime, orgId, grantId, draftCaps)),
     // What an AI app asks a person for (E4 #3863): each runs the proposal-only twin of an Engage command, which leaves a pending proposal and nothing else.
     ...engageProposalTools(runtime, actor, orgId),
   ];

@@ -6,6 +6,11 @@
 // this file.
 import { AdPlatformError } from './index.ts';
 import { activatorOf, type AdActivator } from './activators.ts';
+import { GoogleAdActivator } from './google-activate.ts';
+import { GoogleAdManager } from './google-manage.ts';
+import { GoogleAdStateReader } from './google-state.ts';
+import { GOOGLE_WRITE_PROVIDER } from './google-write-connector.ts';
+import { GoogleAdWriter } from './google-write.ts';
 import { MetaAdActivator } from './meta-activate.ts';
 import { MetaAdManager } from './meta-manage.ts';
 import { managerOf, type AdManager } from './managers.ts';
@@ -18,6 +23,11 @@ import { SandboxAdActivator } from './sandbox-activate.ts';
 import { SandboxAdStateReader } from './sandbox-state.ts';
 import { sandboxAdWriter, type SandboxAdWriter } from './sandbox-write.ts';
 import { stateReaderOf, type AdStateReader } from './state-readers.ts';
+import { TikTokAdActivator } from './tiktok-activate.ts';
+import { TikTokAdManager } from './tiktok-manage.ts';
+import { TikTokAdStateReader } from './tiktok-state.ts';
+import { TIKTOK_WRITE_PROVIDER } from './tiktok-write-connector.ts';
+import { TikTokAdWriter } from './tiktok-write.ts';
 import type { AdWriter, AdWriterAccount, AdWriterVerification } from './writer.ts';
 
 export type LaunchWriter = Omit<Pick<AdWriter, 'capabilities' | 'verify' | 'resolveTargeting' | 'createCampaign' | 'createAdSet' | 'createCreative' | 'createAd' | 'findByTag'>, 'verify'> & {
@@ -46,6 +56,10 @@ export interface LaunchWritersOptions {
   sandbox?: boolean | SandboxAdWriter;
   // Meta's: only a deployment that was told to launch live has it (ADS_LIVE_LAUNCH), with the secret of the write app that issued the token.
   meta?: { writeAppSecret: string; graphVersion?: string };
+  // Google Ads: only a deployment that was told to launch live has it (ADS_LIVE_LAUNCH), with its own write OAuth client and developer token.
+  google?: { clientId: string; clientSecret: string; developerToken: string; version?: string };
+  // TikTok's: only a deployment that was told to launch live has it (ADS_LIVE_LAUNCH), with the write app credentials.
+  tiktok?: { appId: string; appSecret: string; version?: string };
 }
 
 // The launch writers of a deployment, by the provider id of the write connection they work with. A provider without one has no entry: its launches stay queued,
@@ -60,6 +74,15 @@ export function adLaunchWriters(options: LaunchWritersOptions): Readonly<Record<
     const graphVersion = options.meta.graphVersion;
     const meta = new MetaAdWriter({ appSecret: options.meta.writeAppSecret, ...(graphVersion ? { graphVersion } : {}) });
     writers[meta.provider] = launchWriterOf(meta);
+  }
+  if (options.google) {
+    const google = new GoogleAdWriter(options.google);
+    writers[google.provider] = launchWriterOf(google);
+  }
+  if (options.tiktok) {
+    const version = options.tiktok.version;
+    const tiktok = new TikTokAdWriter({ appId: options.tiktok.appId, appSecret: options.tiktok.appSecret, ...(version ? { version } : {}) });
+    writers[tiktok.provider] = launchWriterOf(tiktok);
   }
   return Object.freeze(writers);
 }
@@ -77,6 +100,15 @@ export function adPausers(options: LaunchWritersOptions): Readonly<Record<string
     const meta = new MetaAdWriter({ appSecret: options.meta.writeAppSecret, ...(graphVersion ? { graphVersion } : {}) });
     pausers[meta.provider] = pauserOf(meta);
   }
+  if (options.google) {
+    const google = new GoogleAdWriter(options.google);
+    pausers[google.provider] = pauserOf(google);
+  }
+  if (options.tiktok) {
+    const version = options.tiktok.version;
+    const tiktok = new TikTokAdWriter({ appId: options.tiktok.appId, appSecret: options.tiktok.appSecret, ...(version ? { version } : {}) });
+    pausers[tiktok.provider] = pauserOf(tiktok);
+  }
   return Object.freeze(pausers);
 }
 
@@ -93,6 +125,13 @@ export function adActivators(options: LaunchWritersOptions): Readonly<Record<str
     const graphVersion = options.meta.graphVersion;
     activators[META_WRITE_PROVIDER] = activatorOf(new MetaAdActivator({ appSecret: options.meta.writeAppSecret, ...(graphVersion ? { graphVersion } : {}) }));
   }
+  if (options.google) {
+    activators[GOOGLE_WRITE_PROVIDER] = activatorOf(new GoogleAdActivator(options.google));
+  }
+  if (options.tiktok) {
+    const version = options.tiktok.version;
+    activators[TIKTOK_WRITE_PROVIDER] = activatorOf(new TikTokAdActivator(version ? { version } : {}));
+  }
   return Object.freeze(activators);
 }
 
@@ -108,6 +147,13 @@ export function adStateReaders(options: LaunchWritersOptions): Readonly<Record<s
   if (options.meta) {
     const graphVersion = options.meta.graphVersion;
     readers[META_WRITE_PROVIDER] = stateReaderOf(new MetaAdStateReader({ appSecret: options.meta.writeAppSecret, ...(graphVersion ? { graphVersion } : {}) }));
+  }
+  if (options.google) {
+    readers[GOOGLE_WRITE_PROVIDER] = stateReaderOf(new GoogleAdStateReader(options.google));
+  }
+  if (options.tiktok) {
+    const version = options.tiktok.version;
+    readers[TIKTOK_WRITE_PROVIDER] = stateReaderOf(new TikTokAdStateReader(version ? { version } : {}));
   }
   return Object.freeze(readers);
 }
@@ -129,6 +175,18 @@ export function adManagers(options: LaunchWritersOptions): Readonly<Record<strin
     const writer = new MetaAdWriter({ appSecret: options.meta.writeAppSecret, ...versioned });
     const activator = new MetaAdActivator({ appSecret: options.meta.writeAppSecret, ...versioned });
     managers[META_WRITE_PROVIDER] = managerOf(new MetaAdManager({ appSecret: options.meta.writeAppSecret, writer, activator, ...versioned }));
+  }
+  if (options.google) {
+    const googleWriter = new GoogleAdWriter(options.google);
+    const googleActivator = new GoogleAdActivator(options.google);
+    managers[GOOGLE_WRITE_PROVIDER] = managerOf(new GoogleAdManager({ ...options.google, writer: googleWriter, activator: googleActivator }));
+  }
+  if (options.tiktok) {
+    const version = options.tiktok.version;
+    const versioned = version ? { version } : {};
+    const tiktokWriter = new TikTokAdWriter({ appId: options.tiktok.appId, appSecret: options.tiktok.appSecret, ...versioned });
+    const tiktokActivator = new TikTokAdActivator(versioned);
+    managers[TIKTOK_WRITE_PROVIDER] = managerOf(new TikTokAdManager({ writer: tiktokWriter, activator: tiktokActivator, ...versioned }));
   }
   return Object.freeze(managers);
 }

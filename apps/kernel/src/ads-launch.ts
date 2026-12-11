@@ -345,13 +345,13 @@ async function runStep(deps: AdsLaunchDeps, job: AdsLaunchJob, writer: LaunchWri
           startTime: request.startTime,
           endTime: request.endTime,
           targeting: targeting as AdTargeting,
-          pageId: request.pageId,
+          pageId: request.pageId ?? '',
         });
       }
       if (request.level === 'creative') {
         return writer.createCreative(secret, work.account, {
           name: request.name,
-          pageId: request.pageId,
+          pageId: request.pageId ?? '',
           linkUrl: request.linkUrl,
           headline: request.headline,
           primaryText: request.primaryText,

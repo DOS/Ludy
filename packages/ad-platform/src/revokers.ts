@@ -4,9 +4,12 @@
 // 2026-11-03), so what it holds must not be able to do anything a token can: `verify`, creating or changing an object are not reachable through it, not
 // even by a cast, because the view is a new, frozen object that has the one method and calls the writer's through a closure. A test pins both the view and
 // the source of this file (it names `revokeToken` on a writer and no other member).
+import { GOOGLE_WRITE_PROVIDER } from './google-write-connector.ts';
+import { GoogleAdWriter } from './google-write.ts';
 import { MetaAdWriter } from './meta-write.ts';
 import { pauserOf, type AdPauser } from './pausers.ts';
 import { sandboxAdWriter } from './sandbox-write.ts';
+import { TikTokAdWriter } from './tiktok-write.ts';
 import type { AdWriter, AdWriterRevocation } from './writer.ts';
 
 // The revoke worker's view: the revoke, and the pause that must come before it on a switch-off (W2-4a). A switch-off closes the write connection in its own
@@ -34,6 +37,17 @@ export interface AdRevokerOptions {
     readAppSecret?: string;
     graphVersion?: string;
   };
+  google?: {
+    clientId: string;
+    clientSecret: string;
+    developerToken: string;
+    version?: string;
+  };
+  tiktok?: {
+    writeAppId?: string;
+    writeAppSecret?: string;
+    version?: string;
+  };
 }
 
 // The revokers of a deployment, by the provider id of the connection the token belonged to. A provider without one has no entry: a token of it that
@@ -45,5 +59,12 @@ export function adRevokers(options: AdRevokerOptions): Readonly<Record<string, A
   const meta = (appSecret: string) => revokerOf(new MetaAdWriter({ appSecret, ...(graphVersion ? { graphVersion } : {}) }));
   if (options.meta?.writeAppSecret) revokers.metawrite_ads = meta(options.meta.writeAppSecret);
   if (options.meta?.readAppSecret) revokers.meta_ads = meta(options.meta.readAppSecret);
+  if (options.google) revokers[GOOGLE_WRITE_PROVIDER] = revokerOf(new GoogleAdWriter(options.google));
+  if (options.tiktok?.writeAppId && options.tiktok.writeAppSecret) {
+    const version = options.tiktok.version;
+    revokers.tiktokwrite_ads = revokerOf(
+      new TikTokAdWriter({ appId: options.tiktok.writeAppId, appSecret: options.tiktok.writeAppSecret, ...(version ? { version } : {}) }),
+    );
+  }
   return Object.freeze(revokers);
 }

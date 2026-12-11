@@ -668,7 +668,7 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
   });
 
   describe('the connection that can run ads (W0b)', () => {
-    const both = { meta: true, sandbox: true } as const;
+    const both = { meta: true, google: true, tiktok: true, sandbox: true } as const;
     const on = stateOf({ writeEnabled: true });
     const withOffer = (state: AdsWriteState, role: 'owner' | 'admin', accounts: AdAccountView[], offer: Parameters<typeof AdsWriteCard>[0]['offer'] = both, locale: 'en' | 'vi' = 'en') => {
       client.current.setQueryData(['ads', 'writeState'], state);
@@ -719,11 +719,15 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
     });
 
     it('offers each platform its own way only where the deployment has it, and none by default', () => {
-      const accounts = [account(), meta()];
-      // Meta alone: the Meta account only. The sandbox alone: the sandbox account only.
-      expect(withOffer(on, 'owner', accounts, { meta: true, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
-      expect(withOffer(on, 'owner', accounts, { meta: false, sandbox: true }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
-      expect(withOffer(on, 'owner', accounts, { meta: false, sandbox: false })).not.toContain(`>${en.ads.write.accountConnect}<`);
+      const googleAcc = account({ id: 'a4', name: 'Google cửa hàng', provider: 'google_ads' });
+      const tiktok = account({ id: 'a5', name: 'TikTok cửa hàng', provider: 'tiktok_ads' });
+      const accounts = [account(), meta(), googleAcc, tiktok];
+      // Meta alone: the Meta account only. Google alone: Google only. TikTok alone: TikTok only. Sandbox alone: sandbox only.
+      expect(withOffer(on, 'owner', accounts, { meta: true, google: false, tiktok: false, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: true, tiktok: false, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: true, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: false, sandbox: true }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: false, sandbox: false })).not.toContain(`>${en.ads.write.accountConnect}<`);
       // The card as the Ads screen drew it before the server could offer anything: no offer, no button.
       client.current.setQueryData(['ads', 'writeState'], on);
       expect(render(<AdsWriteCard role="owner" accounts={accounts} slug="shop" />)).not.toContain(`>${en.ads.write.accountConnect}<`);
@@ -741,6 +745,46 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
       expect(html).toContain(`>${viMessages.ads.write.accountCanRun}<`);
       expect(html).toContain(viMessages.ads.write.accountStopped);
       expect(viMessages.ads.write.accountConnect).toBe('Kết nối để chạy quảng cáo');
+    });
+
+    it('renders TikTok-specific token revoke notices (pending and gave_up) in English and Vietnamese', () => {
+      const tikTokRevokes: AdsWriteState['tokenRevokes'] = [
+        {
+          id: 'r-tt-1',
+          adAccountId: 'a-tt-1',
+          accountName: 'TikTok Shop A',
+          provider: 'tiktokwrite_ads',
+          externalAccountId: '7000111222333',
+          kind: 'write',
+          state: 'pending',
+          giveUp: null,
+          attempts: 2,
+          nextAttemptAt: '2026-12-11T12:00:00Z',
+          lastErrorKind: 'transient',
+          createdAt: '2026-12-11T10:00:00Z',
+        },
+        {
+          id: 'r-tt-2',
+          adAccountId: 'a-tt-2',
+          accountName: 'TikTok Shop B',
+          provider: 'tiktokwrite_ads',
+          externalAccountId: '7000111222334',
+          kind: 'write',
+          state: 'gave_up',
+          giveUp: 'attempts',
+          attempts: 10,
+          nextAttemptAt: null,
+          lastErrorKind: 'transient',
+          createdAt: '2026-12-11T09:00:00Z',
+        },
+      ];
+      const revokeState = stateOf({ writeEnabled: true, tokenRevokes: tikTokRevokes });
+      const enHtml = withOffer(revokeState, 'owner', [account()], both, 'en');
+      expect(enHtml).toContain('TikTok Ads for TikTok Shop A');
+      expect(enHtml).toContain('TikTok Business Center (Authorized Apps)');
+      const viHtml = withOffer(revokeState, 'owner', [account()], both, 'vi');
+      expect(viHtml).toContain('TikTok Ads cho TikTok Shop A');
+      expect(viHtml).toContain('TikTok Business Center (Ứng dụng đã cấp quyền)');
     });
   });
 

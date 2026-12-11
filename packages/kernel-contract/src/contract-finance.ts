@@ -36,6 +36,7 @@ import {
   zVoucherType,
 } from './schemas.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
+import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -83,6 +84,7 @@ import {
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
+import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import {
   zMisaAmisConnect,
   zMisaAmisConnection,
@@ -1187,6 +1189,10 @@ export const financeContractParts = {
       download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
     },
   },
+  // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
+  financePeriodic: {
+    checklist: oc.input(zFinancePeriodicChecklistInput).output(zFinancePeriodicChecklist),
+  },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
   // each return from the tax calendar; explain is the finance coworker's short note ordering the open items, asked of the model outside any transaction from which items are open (no count,
@@ -1446,5 +1452,9 @@ export const financeContractParts = {
   // Stateless 1-click Test-Before-Save integration probes (Wave 66c, #7990): owners and admins test credentials in memory before saving.
   integrationProbes: {
     test: oc.input(zIntegrationProbeInput).output(zIntegrationProbeResult),
+  },
+  // Accounting Workbench live pending queue counts (Wave 69a, #8102): read-only, scoped by org and legal entity.
+  financeWorkbench: {
+    summary: oc.input(zFinanceWorkbenchSummaryInput.optional()).output(zFinanceWorkbenchSummary),
   },
 };

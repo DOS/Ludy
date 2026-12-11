@@ -128,7 +128,7 @@ import {
   signManifest,
   signQueries,
 } from '@ludy/mod-sign';
-import { GoogleAdsConnector, LinkedInAdsConnector, MetaAdsConnector, MetaWriteConnector, TikTokAdsConnector, XAdsConnector, XAdsRefresher, adActivators, adLaunchWriters, adManagers, adPausers, adPlatforms, adRevokers, adStateReaders, type AdActivator, type AdManager, type AdPauser, type AdPlatform, type AdRevoker, type AdStateReader, type LaunchWriter } from '@ludy/ad-platform';
+import { GoogleAdsConnector, GoogleWriteConnector, LinkedInAdsConnector, MetaAdsConnector, MetaWriteConnector, TikTokAdsConnector, TikTokWriteConnector, XAdsConnector, XAdsRefresher, adActivators, adLaunchWriters, adManagers, adPausers, adPlatforms, adRevokers, adStateReaders, type AdActivator, type AdManager, type AdPauser, type AdPlatform, type AdRevoker, type AdStateReader, type LaunchWriter, type LaunchWritersOptions } from '@ludy/ad-platform';
 import { createMisaEInvoiceProvider, createSandboxEInvoiceProvider, misaBlockers, type EInvoiceProvider } from '@ludy/einvoice';
 import { misaTransport } from './einvoice-transport.ts';
 import { createAmisClient, type AmisCallbackKey, type AmisClient, type AmisTransport } from '@ludy/misa-amis';
@@ -569,7 +569,7 @@ export function serverRuntime(
 // OAuth connectors of the providers this deployment has app credentials for (Social plan S6); a provider without
 // them is not offered.
 type ChannelConfig = Pick<Config, 'CHANNEL_SANDBOX' | 'CHANNEL_BLUESKY' | 'CHANNEL_TELEGRAM' | 'CHANNEL_MASTODON' | 'CHANNEL_DISCORD' | 'CHANNEL_WORDPRESS' | 'CHANNEL_THREADS_APP_ID' | 'CHANNEL_THREADS_APP_SECRET' | 'CHANNEL_LINKEDIN_CLIENT_ID' | 'CHANNEL_LINKEDIN_CLIENT_SECRET' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_BUSINESS' | 'CHANNEL_TIKTOK_CLIENT_KEY' | 'CHANNEL_TIKTOK_CLIENT_SECRET' | 'CHANNEL_TIKTOK_VIDEO_LIST' | 'CHANNEL_TIKTOK_INBOX' | 'CHANNEL_X_CLIENT_ID' | 'CHANNEL_X_CLIENT_SECRET' | 'CHANNEL_PINTEREST_APP_ID' | 'CHANNEL_PINTEREST_APP_SECRET' | 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION' | 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_SECRET' | 'MARKETPLACE_PROVIDERS'> &
-  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET' | 'CHANNEL_X_ADS_CLIENT_ID' | 'CHANNEL_X_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
+  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET' | 'CHANNEL_TIKTOK_ADS_WRITE_APP_ID' | 'CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET' | 'CHANNEL_X_ADS_CLIENT_ID' | 'CHANNEL_X_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
 // The LinkedIn app, for Company Pages too once it has the Community Management API (#1077).
 // The Company Pages app: its own when set (LinkedIn grants the Community Management API only to an app with no other
 // product), the member app otherwise.
@@ -627,6 +627,45 @@ export function calendarAdapters(config: Pick<Config, 'CALENDAR_GOOGLE_CLIENT_ID
 export function metaWriteAppShared(config: Pick<Config, 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_APP_ID'> & Partial<Pick<Config, 'CHANNEL_INSTAGRAM_APP_ID'>>): boolean {
   const write = config.CHANNEL_META_ADS_WRITE_APP_ID;
   return Boolean(write) && (write === config.CHANNEL_META_ADS_APP_ID || write === config.CHANNEL_META_APP_ID || write === config.CHANNEL_INSTAGRAM_APP_ID);
+}
+
+export function googleWriteAppShared(
+  config: Partial<Pick<Config, 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CALENDAR_GOOGLE_CLIENT_ID'>>,
+): boolean {
+  const write = config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID;
+  return Boolean(write) && (write === config.CHANNEL_GOOGLE_ADS_CLIENT_ID || write === config.CHANNEL_GOOGLE_CLIENT_ID || write === config.CALENDAR_GOOGLE_CLIENT_ID);
+}
+
+export function tiktokWriteAppShared(
+  config: Partial<Pick<Config, 'CHANNEL_TIKTOK_ADS_WRITE_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_CLIENT_KEY'>>,
+): boolean {
+  const write = config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID;
+  return Boolean(write) && (write === config.CHANNEL_TIKTOK_ADS_APP_ID || write === config.CHANNEL_TIKTOK_CLIENT_KEY);
+}
+
+// Per-provider map of write providers whose OAuth app is shared with a read/Pages app (ADR-0043 point 4):
+// switching running ads off closes clean reading connections only for providers marked true here.
+export function adsWriteAppsShared(
+  config: Pick<Config, 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_APP_ID'> &
+    Partial<
+      Pick<
+        Config,
+        | 'CHANNEL_INSTAGRAM_APP_ID'
+        | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID'
+        | 'CHANNEL_GOOGLE_ADS_CLIENT_ID'
+        | 'CHANNEL_GOOGLE_CLIENT_ID'
+        | 'CALENDAR_GOOGLE_CLIENT_ID'
+        | 'CHANNEL_TIKTOK_ADS_WRITE_APP_ID'
+        | 'CHANNEL_TIKTOK_ADS_APP_ID'
+        | 'CHANNEL_TIKTOK_CLIENT_KEY'
+      >
+    >,
+): Readonly<Record<string, boolean>> {
+  return {
+    metawrite_ads: metaWriteAppShared(config),
+    ...(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID ? { googlewrite_ads: googleWriteAppShared(config) } : {}),
+    ...(config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID ? { tiktokwrite_ads: tiktokWriteAppShared(config) } : {}),
+  };
 }
 
 // The Meta app Instagram connects and publishes through (#2212): its own pair when set, else the Pages app's, so a deployment with one app
@@ -874,10 +913,29 @@ export function adPlatformsOf(
   });
 }
 
+type GoogleWriteConfig = Partial<Pick<Config, 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN'>>;
+const googleWriteCredentials = (config: GoogleWriteConfig) =>
+  config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID && config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET && config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN
+    ? {
+        clientId: config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID,
+        clientSecret: config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET,
+        developerToken: config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN,
+      }
+    : undefined;
+
+type TikTokWriteConfig = Partial<Pick<Config, 'CHANNEL_TIKTOK_ADS_WRITE_APP_ID' | 'CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET'>>;
+
+const tiktokWriteCredentials = (config: TikTokWriteConfig) =>
+  config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID && config.CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET
+    ? { appId: config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, appSecret: config.CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET }
+    : undefined;
+
 // The one call of an ad platform's writer that removes the app's permissions at the platform, by the provider id of the connection whose token is held (#2296,
 // W2-1, ADR-0043 point 4): the narrowed view the revoke sweep is given, never the writer. A write token is proved with the secret of the write app and a read
 // token that holds a spend permission with the secret of the read ads app, each the app that issued it.
-export function adRevokersOf(config: Pick<Config, 'ADS_SANDBOX' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'>): Readonly<Record<string, AdRevoker>> {
+export function adRevokersOf(config: Pick<Config, 'ADS_SANDBOX' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'> & GoogleWriteConfig & TikTokWriteConfig): Readonly<Record<string, AdRevoker>> {
+  const google = googleWriteCredentials(config);
+  const tiktok = tiktokWriteCredentials(config);
   return adRevokers({
     sandbox: config.ADS_SANDBOX === 'true',
     meta: {
@@ -885,65 +943,58 @@ export function adRevokersOf(config: Pick<Config, 'ADS_SANDBOX' | 'CHANNEL_META_
       ...(config.CHANNEL_META_ADS_APP_SECRET ? { readAppSecret: config.CHANNEL_META_ADS_APP_SECRET } : {}),
       ...(config.CHANNEL_META_GRAPH_VERSION ? { graphVersion: config.CHANNEL_META_GRAPH_VERSION } : {}),
     },
+    ...(google ? { google } : {}),
+    ...(tiktok ? { tiktok: { writeAppId: tiktok.appId, writeAppSecret: tiktok.appSecret } } : {}),
   });
+}
+
+type AdsLiveWriteConfig = Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'> & GoogleWriteConfig & TikTokWriteConfig;
+
+function adLiveWriteOptions(config: AdsLiveWriteConfig): LaunchWritersOptions {
+  if (config.ADS_LIVE_LAUNCH !== 'true') return { sandbox: config.ADS_SANDBOX === 'true' };
+  const google = googleWriteCredentials(config);
+  const tiktok = tiktokWriteCredentials(config);
+  return {
+    sandbox: config.ADS_SANDBOX === 'true',
+    ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET
+      ? { meta: { writeAppSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_GRAPH_VERSION ? { graphVersion: config.CHANNEL_META_GRAPH_VERSION } : {}) } }
+      : {}),
+    ...(google ? { google } : {}),
+    ...(tiktok ? { tiktok } : {}),
+  };
 }
 
 // The calls of a launch of an ad platform's writer, by the provider id of the write connection (#2296, W2-3, ADR-0043 points 2 to 5): the narrowed view the launch
-// job is given, never the writer. The offline sandbox's when ADS_SANDBOX is on; Meta's only when the deployment has its write app AND ADS_LIVE_LAUNCH is on
-// (default off, refused on a public deployment): with it off a launch on a Meta account stays queued, untouched. Every object the job creates is paused.
-export function adWritersOf(config: Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'>): Readonly<Record<string, LaunchWriter>> {
-  return adLaunchWriters({
-    sandbox: config.ADS_SANDBOX === 'true',
-    ...(config.ADS_LIVE_LAUNCH === 'true' && config.CHANNEL_META_ADS_WRITE_APP_SECRET
-      ? { meta: { writeAppSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_GRAPH_VERSION ? { graphVersion: config.CHANNEL_META_GRAPH_VERSION } : {}) } }
-      : {}),
-  });
+// job is given, never the writer. The offline sandbox's when ADS_SANDBOX is on; Meta's, Google's, and TikTok's only when the deployment has their write credentials AND ADS_LIVE_LAUNCH is on
+// (default off, refused on a public deployment): with it off a launch on a live account stays queued, untouched. Every object the job creates is paused.
+export function adWritersOf(config: AdsLiveWriteConfig): Readonly<Record<string, LaunchWriter>> {
+  return adLaunchWriters(adLiveWriteOptions(config));
 }
 
 // The pause of what a stopped launch made, by the provider id of the write connection (#2296, W2-4a, ADR-0043 points 4 and 7a): the narrowed view the pause job is
-// given, never the writer. The same providers as the launch writers (the offline sandbox's when ADS_SANDBOX is on; Meta's only where ADS_LIVE_LAUNCH is on, since
+// given, never the writer. The same providers as the launch writers (the offline sandbox's when ADS_SANDBOX is on; live platforms only where ADS_LIVE_LAUNCH is on, since
 // without it nothing was ever launched there), and it can do one thing: find the objects that carry a launch's tag and set them PAUSED.
-export function adPausersOf(config: Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'>): Readonly<Record<string, AdPauser>> {
-  return adPausers({
-    sandbox: config.ADS_SANDBOX === 'true',
-    ...(config.ADS_LIVE_LAUNCH === 'true' && config.CHANNEL_META_ADS_WRITE_APP_SECRET
-      ? { meta: { writeAppSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_GRAPH_VERSION ? { graphVersion: config.CHANNEL_META_GRAPH_VERSION } : {}) } }
-      : {}),
-  });
+export function adPausersOf(config: AdsLiveWriteConfig): Readonly<Record<string, AdPauser>> {
+  return adPausers(adLiveWriteOptions(config));
 }
 
 // The activators the worker is given (W2-4b), by provider: the frozen view of `activate` and `readStatus`, apart from the writers. The same providers and the same switch
-// as the launch writers (the offline sandbox's when ADS_SANDBOX is on; Meta's only where ADS_LIVE_LAUNCH is on, which a public deployment refuses).
-export function adActivatorsOf(config: Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'>): Readonly<Record<string, AdActivator>> {
-  return adActivators({
-    sandbox: config.ADS_SANDBOX === 'true',
-    ...(config.ADS_LIVE_LAUNCH === 'true' && config.CHANNEL_META_ADS_WRITE_APP_SECRET
-      ? { meta: { writeAppSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_GRAPH_VERSION ? { graphVersion: config.CHANNEL_META_GRAPH_VERSION } : {}) } }
-      : {}),
-  });
+// as the launch writers (the offline sandbox's when ADS_SANDBOX is on; live platforms only where ADS_LIVE_LAUNCH is on, which a public deployment refuses).
+export function adActivatorsOf(config: AdsLiveWriteConfig): Readonly<Record<string, AdActivator>> {
+  return adActivators(adLiveWriteOptions(config));
 }
 
 // The managers the worker is given (#3835, W4), by provider: the frozen view that changes a live launch's objects (a status, the ad set's budget and end time) and reads them back,
-// apart from the writers, the pausers and the activators. The same providers and the same switch as the launch writers (the offline sandbox's when ADS_SANDBOX is on; Meta's only
+// apart from the writers, the pausers and the activators. The same providers and the same switch as the launch writers (the offline sandbox's when ADS_SANDBOX is on; live platforms only
 // where ADS_LIVE_LAUNCH is on, which a public deployment refuses).
-export function adManagersOf(config: Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'>): Readonly<Record<string, AdManager>> {
-  return adManagers({
-    sandbox: config.ADS_SANDBOX === 'true',
-    ...(config.ADS_LIVE_LAUNCH === 'true' && config.CHANNEL_META_ADS_WRITE_APP_SECRET
-      ? { meta: { writeAppSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_GRAPH_VERSION ? { graphVersion: config.CHANNEL_META_GRAPH_VERSION } : {}) } }
-      : {}),
-  });
+export function adManagersOf(config: AdsLiveWriteConfig): Readonly<Record<string, AdManager>> {
+  return adManagers(adLiveWriteOptions(config));
 }
 
 // The state readers the worker is given (#3301), by provider: the frozen view of `readStates` and nothing else, apart from the writers, built with the same providers and the same
-// switch as them (the offline sandbox's when ADS_SANDBOX is on; Meta's only where ADS_LIVE_LAUNCH is on, since without it nothing was ever launched there).
-export function adStateReadersOf(config: Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'>): Readonly<Record<string, AdStateReader>> {
-  return adStateReaders({
-    sandbox: config.ADS_SANDBOX === 'true',
-    ...(config.ADS_LIVE_LAUNCH === 'true' && config.CHANNEL_META_ADS_WRITE_APP_SECRET
-      ? { meta: { writeAppSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, ...(config.CHANNEL_META_GRAPH_VERSION ? { graphVersion: config.CHANNEL_META_GRAPH_VERSION } : {}) } }
-      : {}),
-  });
+// switch as them (the offline sandbox's when ADS_SANDBOX is on; live platforms only where ADS_LIVE_LAUNCH is on, since without it nothing was ever launched there).
+export function adStateReadersOf(config: AdsLiveWriteConfig): Readonly<Record<string, AdStateReader>> {
+  return adStateReaders(adLiveWriteOptions(config));
 }
 
 export function channelConnectors(config: Omit<ChannelConfig, 'CHANNEL_SANDBOX'>): Partial<Record<string, OAuthConnector>> {
@@ -980,6 +1031,17 @@ export function channelConnectors(config: Omit<ChannelConfig, 'CHANNEL_SANDBOX'>
   // (adPlatformsOf) never sees its provider.
   if (config.CHANNEL_META_ADS_WRITE_APP_ID && config.CHANNEL_META_ADS_WRITE_APP_SECRET) {
     connectors.metawrite_ads = new MetaWriteConnector({ appId: config.CHANNEL_META_ADS_WRITE_APP_ID, appSecret: config.CHANNEL_META_ADS_WRITE_APP_SECRET, graphVersion: config.CHANNEL_META_GRAPH_VERSION });
+  }
+  // Google Ads accounts, the connection that can run ads (ADR-0043, #8082): separate OAuth client and developer token.
+  const googleWrite = googleWriteCredentials(config);
+  if (googleWrite) {
+    connectors.googlewrite_ads = new GoogleWriteConnector(googleWrite);
+  }
+  // TikTok Ads accounts, the connection that can run ads (ADR-0043 amendment #8074, #8084, slice W6b): separate TikTok for Business
+  // write app credentials. Only logs in and lists accounts; adPlatformsOf never sees its provider.
+  const tiktokWrite = tiktokWriteCredentials(config);
+  if (tiktokWrite) {
+    connectors.tiktokwrite_ads = new TikTokWriteConnector(tiktokWrite);
   }
   const zalo = zaloApp(config);
   if (zalo) connectors.zalo_oa = new ZaloOaConnector(zalo);
@@ -1408,7 +1470,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // to open the connection's secret: without it the route is not registered and no raw push can be stored.
           ...(resolved.broker.id !== 'none' ? { marketplacePush: { adapters: Object.keys(marketplaceProvidersOf(config)).filter(isMarketplacePushAdapter), apps: marketplacePartnerAppsOf(config) } } : {}),
           ...(config.GITHUB_APP_WEBHOOK_SECRET ? { githubWebhook: { appWebhookSecret: config.GITHUB_APP_WEBHOOK_SECRET, appWebhookSecretPrevious: config.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS } } : {}),
-          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: metaWriteAppShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}) },
+          channels: { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: adsWriteAppsShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}) },
           ...(stream ? { stream } : {}),
           ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
