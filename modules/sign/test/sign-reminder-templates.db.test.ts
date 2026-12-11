@@ -237,8 +237,8 @@ suite('eSign Slice 46 custom reminder message templates on PostgreSQL 17 (#8019)
     // Audit log never persists free-text template body content.
     const auditRows = await adminPool!.query<{ detail: Record<string, unknown> }>(
       `SELECT detail FROM ludy_kernel.audit_event
-       WHERE org_id = $1::uuid AND action = 'sign.reminder_settings.save'
-       ORDER BY created_at DESC LIMIT 1`,
+       WHERE org_id = $1::uuid AND command = 'sign.reminder_settings.save' AND outcome = 'ok'
+       ORDER BY occurred_at DESC LIMIT 1`,
       [orgA],
     );
     expect(auditRows.rows.length).toBe(1);
