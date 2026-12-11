@@ -2229,7 +2229,7 @@ interface CeremonyInitialsSummary {
 }
 
 export function summarizeCeremonyInitials(
-  fields: readonly SignCeremonyField[],
+  fields: readonly PublicSignField[],
   answers: Readonly<Record<string, CeremonyFieldAnswer>>,
 ): CeremonyInitialsSummary {
   const initialsFields = fields.filter((f) => f.fieldType === 'initials');
@@ -2244,7 +2244,7 @@ export function summarizeCeremonyInitials(
     };
   }
 
-  const fieldsByPage = new Map<string, SignCeremonyField[]>();
+  const fieldsByPage = new Map<string, PublicSignField[]>();
   const unfilledFieldIds: string[] = [];
   let sourceAnswer: CeremonyFieldAnswer | null = null;
 
