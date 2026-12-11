@@ -75,7 +75,7 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
     const id = randomUUID();
     await adminQuery(
       `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
-       VALUES ($1::uuid, $2::uuid, 'company', $3)`,
+       VALUES ($1::uuid, $2::uuid, 'organization', $3)`,
       [org.orgId, id, name],
     );
     return id;
