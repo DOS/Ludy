@@ -83,19 +83,44 @@ export async function closeWriteConnections(ctx: CommandContext, scope: { adAcco
 //   revoke of W2-1 covers a write token and a read token whose recorded scopes hold the permission, and not these). A write connection's row stays after it is closed or its account is removed, so the evidence does
 //   not go with the account; a switch that was on is evidence enough by itself, since the owner could have consented while it was.
 // It is the caller who closes them: the kernel's disconnect.
-const SHARED_APP_WRITE_PROVIDERS = AD_WRITE_PROVIDERS.filter((provider) => provider !== 'sandboxwrite_ads');
-export async function closeSpendCapableReadConnections(ctx: CommandContext, options: { switchWasOn: boolean; sharedApp?: boolean }): Promise<number> {
+export type SharedAppOption = boolean | Readonly<Record<string, boolean>>;
+
+// Whether a write provider shares its OAuth app with its reading/Pages app, so switching running ads off must close clean
+// reading connections of that platform. Sandbox never shares a real platform app. A legacy boolean (or omitted option)
+// applies fail-safe to `metawrite_ads` only so Meta sharing its app never disconnects Google, TikTok, or X read tokens.
+export function isProviderSharedApp(sharedApp: SharedAppOption | undefined, writeProvider: string): boolean {
+  if (writeProvider === 'sandboxwrite_ads') return false;
+  if (sharedApp === false) return false;
+  if (sharedApp === undefined || sharedApp === true) return writeProvider === 'metawrite_ads';
+  return Object.hasOwn(sharedApp, writeProvider) && sharedApp[writeProvider] === true;
+}
+
+const WRITE_TO_READ_PROVIDER: ReadonlyArray<{ write: string; read: string }> = [
+  ...AD_WRITE_PROVIDERS.map((write) => ({ write, read: READ_PROVIDER_OF_WRITE[write] })),
+  ...AD_READ_PROVIDERS
+    .filter((read) => read !== 'sandbox_ads' && !Object.values(READ_PROVIDER_OF_WRITE).includes(read))
+    .map((read) => ({ write: `${read.slice(0, -4)}write_ads`, read })),
+];
+
+export async function closeSpendCapableReadConnections(ctx: CommandContext, options: { switchWasOn: boolean; sharedApp?: SharedAppOption }): Promise<number> {
   const spend = [...ADS_SPEND_SCOPES];
-  const madeWrite = await ctx.trx
-    .selectFrom('ludy_kernel.channel_connection')
-    .select('id')
-    .where('org_id', '=', ctx.orgId)
-    .where('provider', 'in', SHARED_APP_WRITE_PROVIDERS)
-    .limit(1)
-    .executeTakeFirst();
-  // With a write app of its own no reading token can hold the permission, so only the recorded scopes close (`sharedApp: false`); the
-  // caller says which, from the deployment's config, and when it says nothing the close fails safe.
-  const sharedApp = options.sharedApp !== false && (madeWrite || options.switchWasOn) ? SHARED_APP_WRITE_PROVIDERS.map((provider) => READ_PROVIDER_OF_WRITE[provider]) : [];
+  const candidateWrites = WRITE_TO_READ_PROVIDER.filter(({ write }) => isProviderSharedApp(options.sharedApp, write));
+  let sharedReadProviders: string[] = [];
+  if (candidateWrites.length > 0) {
+    if (options.switchWasOn) {
+      sharedReadProviders = candidateWrites.map(({ read }) => read);
+    } else {
+      const madeRows = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select('provider')
+        .distinct()
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', 'in', candidateWrites.map(({ write }) => write))
+        .execute();
+      const madeSet = new Set(madeRows.map((row) => row.provider));
+      sharedReadProviders = candidateWrites.filter(({ write }) => madeSet.has(write)).map(({ read }) => read);
+    }
+  }
   const open = await ctx.trx
     .selectFrom('ludy_kernel.channel_connection as c')
     .select('c.id')
@@ -103,7 +128,7 @@ export async function closeSpendCapableReadConnections(ctx: CommandContext, opti
     // Explicit ad read-provider list instead of `%\_ads`, so a Social provider ending in `_ads` is never disconnected (#2249).
     .where('c.provider', 'in', [...AD_READ_PROVIDERS])
     .where('c.status', '<>', 'revoked')
-    .where((eb) => eb.or([sql<boolean>`c.scopes && ${spend}::text[]`, ...(sharedApp.length > 0 ? [eb('c.provider', 'in', sharedApp)] : [])]))
+    .where((eb) => eb.or([sql<boolean>`c.scopes && ${spend}::text[]`, ...(sharedReadProviders.length > 0 ? [eb('c.provider', 'in', sharedReadProviders)] : [])]))
     .orderBy('c.id')
     .execute();
   for (const row of open) await ctx.run('kernel.channel.disconnect', { connectionId: row.id, reason: 'spend_scopes' });

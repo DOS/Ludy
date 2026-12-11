@@ -668,9 +668,10 @@ export interface RpcChannels {
   // The provider ids of the write connections this deployment has a launch writer for (adWritersOf: the sandbox's with ADS_SANDBOX, Meta's only with ADS_LIVE_LAUNCH,
   // #3675): ids only. The approval card says when a plan cannot launch here. Left out, none.
   adsLaunchProviders?: readonly string[];
-  // The write Meta app is the read ads app or the Pages app (metaWriteAppShared of the config): switching running ads off then closes every
-  // Meta reading connection (ADR-0043 point 4). Left out, it is taken as shared, the safe side.
-  adsWriteAppShared?: boolean;
+  // Per-provider map (or legacy boolean for Meta) of write providers whose OAuth app is shared with a read/Pages app
+  // (adsWriteAppsShared of the config): switching running ads off then closes clean reading connections only for those providers
+  // (ADR-0043 point 4). Left out, Meta is taken as shared, the safe side.
+  adsWriteAppShared?: boolean | Readonly<Record<string, boolean>>;
   // Bluesky accounts may connect with an app password (CHANNEL_BLUESKY).
   bluesky?: boolean;
   // Telegram channels may connect with a bot token (CHANNEL_TELEGRAM).

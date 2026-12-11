@@ -374,12 +374,17 @@ export const adsLaunchesUnblock = defineCommand({
 // What only stops or reduces spend: direct.
 // ---------------------------------------------------------------------------------------------------------------
 
+const zSharedApp = z.union([
+  z.boolean(),
+  z.record(z.string().regex(/^[a-z][a-z0-9]{1,30}_ads$/), z.boolean()).refine((r) => Object.keys(r).length <= 16, 'at most 16 providers'),
+]);
+
 export const adsWriteDisable = defineCommand({
   name: 'ads.write.disable',
   runsWhenOff: 'turns off the right to change ads, so spend control can still be taken back while the app is off',
-  // `sharedApp`: the deployment's write Meta app is the read ads app or the Pages app (the API says so, from its config); false means an
-  // app of its own, where no reading token can hold the permission. Left out, the close fails safe.
-  input: z.strictObject({ sharedApp: z.boolean().optional() }),
+  // `sharedApp`: per-provider map (or legacy boolean for Meta) of write providers whose OAuth app is shared with a read/Pages app.
+  // False means an app of its own, where no reading token can hold the permission. Left out, the close fails safe for Meta.
+  input: z.strictObject({ sharedApp: zSharedApp.optional() }),
   // Closes the path: every account's flag off, launches blocked, and every write connection of the org closed with its sealed token
   // dropped (W0b). The permission at the platform is then removed by the revoke sweep from a sealed copy the database made in this
   // transaction when the credential was dropped (W2-1, ludy_ads.token_hold, seven days at most); where it cannot, the screen tells
