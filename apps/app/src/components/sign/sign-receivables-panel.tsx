@@ -10,6 +10,7 @@ import type {
   SignInstallmentPortfolioBucketFilter,
   SignInstallmentPortfolioItem,
   SignInstallmentPortfolioListResult,
+  SignInstallmentPortfolioQuarter,
   SignInstallmentReminderChannel,
   SignInstallmentRowBucket,
 } from '@ludy/kernel-contract';
@@ -19,6 +20,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import {
   Table,
   TableBody,
@@ -36,11 +38,30 @@ import {
   downloadSignReceivablesCsv,
   signReceivablesCsvFilename,
 } from '../../lib/sign-receivables-csv.ts';
+import {
+  buildQuarterlyReceivablesPrintHtml,
+  buildQuarterlyReceivablesWorkbook,
+  downloadQuarterlyReceivablesWorkbook,
+  openQuarterlyReceivablesPrintWindow,
+  quarterlyReceivablesWorkbookFilename,
+  type QuarterlyReceivablesExportInput,
+} from '../../lib/sign-receivables-quarterly-export.ts';
 import { toast } from '../../lib/toast.ts';
 
 export const SIGN_RECEIVABLES_BATCH_REMIND_MAX = 20;
 
 export type ReceivablesFilterPill = 'all' | 'overdue' | 'due_soon' | 'pending' | 'paid';
+type ReceivablesQuarterFilter = 'all' | SignInstallmentPortfolioQuarter;
+
+const QUARTER_OPTIONS: readonly ReceivablesQuarterFilter[] = ['all', 'Q1', 'Q2', 'Q3', 'Q4'];
+
+function currentVnYear(): number {
+  return new Date(Date.now() + 7 * 60 * 60 * 1000).getUTCFullYear();
+}
+
+function buildYearOptions(anchorYear: number): number[] {
+  return [anchorYear + 1, anchorYear, anchorYear - 1, anchorYear - 2, anchorYear - 3];
+}
 
 export interface BatchRemindOutcomeItem {
   id: string;
@@ -100,12 +121,19 @@ export interface SignReceivablesPanelViewProps {
   errorText?: string | undefined;
   bucketFilter: ReceivablesFilterPill;
   onBucketFilterChange: (next: ReceivablesFilterPill) => void;
+  quarterFilter?: ReceivablesQuarterFilter | undefined;
+  onQuarterFilterChange?: ((next: ReceivablesQuarterFilter) => void) | undefined;
+  yearFilter?: number | undefined;
+  onYearFilterChange?: ((next: number) => void) | undefined;
+  yearOptions?: readonly number[] | undefined;
   search: string;
   onSearchChange: (next: string) => void;
   selectedIds: readonly string[];
   onToggleRow: (id: string, checked: boolean) => void;
   onToggleSelectAllVisible: (checked: boolean) => void;
   onExportCsv: () => void;
+  onExportXlsx?: (() => void) | undefined;
+  onPrintSummary?: (() => void) | undefined;
   onOpenBatchRemind: () => void;
   batchDialogOpen: boolean;
   batchChannel: SignInstallmentReminderChannel;
@@ -125,12 +153,19 @@ export function SignReceivablesPanelView({
   errorText,
   bucketFilter,
   onBucketFilterChange,
+  quarterFilter = 'all',
+  onQuarterFilterChange,
+  yearFilter,
+  onYearFilterChange,
+  yearOptions,
   search,
   onSearchChange,
   selectedIds,
   onToggleRow,
   onToggleSelectAllVisible,
   onExportCsv,
+  onExportXlsx,
+  onPrintSummary,
   onOpenBatchRemind,
   batchDialogOpen,
   batchChannel,
@@ -145,6 +180,9 @@ export function SignReceivablesPanelView({
 
   const items = data?.items ?? [];
   const summary = data?.summary;
+  const contractSummary = data?.contractSummary;
+  const resolvedYear = yearFilter ?? currentVnYear();
+  const resolvedYearOptions = yearOptions ?? buildYearOptions(resolvedYear);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const isRemindableRow = (item: SignInstallmentPortfolioItem): boolean =>
     item.status === 'pending' &&
@@ -248,22 +286,91 @@ export function SignReceivablesPanelView({
         </div>
       </div>
 
+      {contractSummary ? (
+        <div
+          data-testid="sign-receivables-contract-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-muted/30 px-3.5 py-2 text-xs text-muted-foreground"
+        >
+          <span className="font-medium text-foreground">
+            {quarterFilter === 'all'
+              ? t('periodAll')
+              : t('periodQuarterYear', { quarter: quarterFilter, year: String(resolvedYear) })}
+          </span>
+          <span className="tabular-nums">
+            {t('contractSummaryDistinct', { count: String(contractSummary.distinctContracts) })}
+          </span>
+          <span className="tabular-nums">
+            {t('contractSummarySigned', { count: String(contractSummary.signedContracts) })}
+          </span>
+          <span className="font-mono font-medium tabular-nums text-foreground">
+            {t('contractSummaryTotalValue', {
+              total: formatReceivableVnd(contractSummary.totalContractValueVnd, locale),
+            })}
+          </span>
+        </div>
+      ) : null}
+
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-        <div data-testid="sign-receivables-filters" className="flex flex-wrap items-center gap-1.5">
-          {filterPills.map((pill) => (
-            <Button
-              key={pill.key}
-              type="button"
+        <div className="flex flex-wrap items-center gap-2">
+          <div data-testid="sign-receivables-filters" className="flex flex-wrap items-center gap-1.5">
+            {filterPills.map((pill) => (
+              <Button
+                key={pill.key}
+                type="button"
+                size="sm"
+                variant={bucketFilter === pill.key ? 'secondary' : 'ghost'}
+                className="min-h-11 px-3 text-xs"
+                data-testid={`sign-receivables-filter-${pill.key}`}
+                aria-pressed={bucketFilter === pill.key}
+                onClick={() => onBucketFilterChange(pill.key)}
+              >
+                {pill.label}
+              </Button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <NativeSelect
               size="sm"
-              variant={bucketFilter === pill.key ? 'secondary' : 'ghost'}
-              className="min-h-11 px-3 text-xs"
-              data-testid={`sign-receivables-filter-${pill.key}`}
-              aria-pressed={bucketFilter === pill.key}
-              onClick={() => onBucketFilterChange(pill.key)}
+              value={quarterFilter}
+              aria-label={t('quarterLabel')}
+              data-testid="sign-receivables-quarter-select"
+              className="max-md:min-h-11 min-h-11 text-xs"
+              onChange={(event) => {
+                const val = event.target.value as ReceivablesQuarterFilter;
+                if (QUARTER_OPTIONS.includes(val)) {
+                  onQuarterFilterChange?.(val);
+                }
+              }}
             >
-              {pill.label}
-            </Button>
-          ))}
+              <NativeSelectOption value="all">{t('quarterAll')}</NativeSelectOption>
+              <NativeSelectOption value="Q1">{t('quarterQ1')}</NativeSelectOption>
+              <NativeSelectOption value="Q2">{t('quarterQ2')}</NativeSelectOption>
+              <NativeSelectOption value="Q3">{t('quarterQ3')}</NativeSelectOption>
+              <NativeSelectOption value="Q4">{t('quarterQ4')}</NativeSelectOption>
+            </NativeSelect>
+
+            <NativeSelect
+              size="sm"
+              value={String(resolvedYear)}
+              aria-label={t('yearLabel')}
+              data-testid="sign-receivables-year-select"
+              className="max-md:min-h-11 min-h-11 text-xs tabular-nums"
+              disabled={quarterFilter === 'all'}
+              onChange={(event) => {
+                const parsed = Number(event.target.value);
+                if (Number.isInteger(parsed) && parsed >= 2020 && parsed <= 2100) {
+                  onYearFilterChange?.(parsed);
+                }
+              }}
+            >
+              {resolvedYearOptions.map((yr) => (
+                <NativeSelectOption key={yr} value={String(yr)}>
+                  {String(yr)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -289,6 +396,28 @@ export function SignReceivablesPanelView({
               {t('batchRemindButton', { count: String(selectedItems.length) })}
             </Button>
           ) : null}
+
+          <Button
+            type="button"
+            variant="outline"
+            className="max-md:min-h-11 min-h-11 text-xs"
+            data-testid="sign-receivables-export-xlsx-btn"
+            disabled={isLoading || items.length === 0}
+            onClick={onExportXlsx}
+          >
+            {t('exportXlsxButton')}
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            className="max-md:min-h-11 min-h-11 text-xs"
+            data-testid="sign-receivables-print-pdf-btn"
+            disabled={isLoading || items.length === 0}
+            onClick={onPrintSummary}
+          >
+            {t('printPdfButton')}
+          </Button>
 
           <Button
             type="button"
@@ -537,6 +666,8 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
   const t = useTranslations('sign.receivables');
   const locale = useLocale();
   const [bucketFilter, setBucketFilter] = useState<ReceivablesFilterPill>('all');
+  const [quarterFilter, setQuarterFilter] = useState<ReceivablesQuarterFilter>('all');
+  const [yearFilter, setYearFilter] = useState<number>(() => currentVnYear());
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchDialogOpen, setBatchDialogOpen] = useState(false);
@@ -546,12 +677,25 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
 
   const trimmedSearch = search.trim();
   const queryBucket: SignInstallmentPortfolioBucketFilter = bucketFilter;
+  const activeQuarter: SignInstallmentPortfolioQuarter | undefined =
+    quarterFilter === 'all' ? undefined : quarterFilter;
+  const activeYear: number | undefined = activeQuarter ? yearFilter : undefined;
+  const yearOptions = useMemo(() => buildYearOptions(currentVnYear()), []);
 
   const portfolioQuery = useQuery({
-    queryKey: ['sign', 'receivables', slug ?? '', queryBucket, trimmedSearch],
+    queryKey: [
+      'sign',
+      'receivables',
+      slug ?? '',
+      queryBucket,
+      activeQuarter ?? 'all',
+      activeYear ?? null,
+      trimmedSearch,
+    ],
     queryFn: () =>
       signApi.listPortfolioInstallments({
         bucket: queryBucket,
+        ...(activeQuarter ? { quarter: activeQuarter, year: yearFilter } : {}),
         ...(trimmedSearch.length > 0 ? { search: trimmedSearch } : {}),
         limit: 100,
       }),
@@ -585,6 +729,87 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
     }
     const unpaidIds = items.filter(isRemindableItem).map((item) => item.id);
     setSelectedIds(capBatchReminderIds(unpaidIds));
+  };
+
+  const buildQuarterlyExportInput = (): QuarterlyReceivablesExportInput | null => {
+    const data = portfolioQuery.data;
+    if (!data) return null;
+    const periodLabel = activeQuarter
+      ? t('periodQuarterYear', { quarter: activeQuarter, year: String(yearFilter) })
+      : t('periodAll');
+    return {
+      locale: locale === 'en' ? 'en' : 'vi',
+      orgName: data.orgName ?? slug ?? 'Ludy',
+      todayYmd: data.todayYmd,
+      quarter: activeQuarter,
+      year: activeYear,
+      summary: data.summary,
+      contractSummary: data.contractSummary,
+      items,
+      labels: {
+        reportTitle: t('reportTitle'),
+        periodLabel,
+        sheetSummaryHeaderMetric: t('sheetSummaryMetric'),
+        sheetSummaryHeaderValue: t('sheetSummaryValue'),
+        metricPeriod: t('metricPeriod'),
+        metricOrgName: t('metricOrgName'),
+        metricReportDate: t('metricReportDate'),
+        metricDistinctContracts: t('metricDistinctContracts'),
+        metricSignedContracts: t('metricSignedContracts'),
+        metricTotalValueVnd: t('metricTotalValueVnd'),
+        metricCollectedVnd: t('metricCollectedVnd'),
+        metricPendingVnd: t('metricPendingVnd'),
+        metricOverdueVnd: t('metricOverdueVnd'),
+        metricWaivedVnd: t('metricWaivedVnd'),
+        colContract: t('csvColContract'),
+        colCounterparty: t('csvColCounterparty'),
+        colInstallment: t('csvColInstallment'),
+        colAmountVnd: t('csvColAmount'),
+        colDueDate: t('csvColDueDate'),
+        colStatus: t('csvColStatus'),
+        colPaymentCode: t('csvColPaymentCode'),
+        colPaidAt: t('csvColPaidAt'),
+        colReminderCount: t('csvColReminderCount'),
+        printSectionSummary: t('printSectionSummary'),
+        printSectionDetails: t('printSectionDetails'),
+        printEmptyDetails: t('printEmptyDetails'),
+        printSignPreparedBy: t('printSignPreparedBy'),
+        printSignChiefAccountant: t('printSignChiefAccountant'),
+        printSignDirector: t('printSignDirector'),
+        bucketLabels: {
+          overdue: t('bucketOverdue'),
+          due_soon: t('bucketDueSoon'),
+          pending: t('bucketPending'),
+          paid: t('bucketPaid'),
+          waived: t('bucketWaived'),
+        },
+      },
+    };
+  };
+
+  const handleExportXlsx = () => {
+    if (items.length === 0) return;
+    const exportInput = buildQuarterlyExportInput();
+    if (!exportInput) return;
+    const bytes = buildQuarterlyReceivablesWorkbook(exportInput);
+    const filename = quarterlyReceivablesWorkbookFilename(
+      activeQuarter,
+      activeYear,
+      portfolioQuery.data?.todayYmd,
+    );
+    downloadQuarterlyReceivablesWorkbook(filename, bytes);
+    toast(t('exportXlsxSuccess', { count: String(items.length) }), 'success');
+  };
+
+  const handlePrintSummary = () => {
+    if (items.length === 0) return;
+    const exportInput = buildQuarterlyExportInput();
+    if (!exportInput) return;
+    const html = buildQuarterlyReceivablesPrintHtml(exportInput);
+    const opened = openQuarterlyReceivablesPrintWindow(html);
+    if (!opened) {
+      toast(t('printPdfPopupBlocked'), 'error');
+    }
   };
 
   const handleExportCsv = () => {
@@ -694,6 +919,17 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
         setBucketFilter(next);
         setSelectedIds([]);
       }}
+      quarterFilter={quarterFilter}
+      onQuarterFilterChange={(next) => {
+        setQuarterFilter(next);
+        setSelectedIds([]);
+      }}
+      yearFilter={yearFilter}
+      onYearFilterChange={(next) => {
+        setYearFilter(next);
+        setSelectedIds([]);
+      }}
+      yearOptions={yearOptions}
       search={search}
       onSearchChange={(next) => {
         setSearch(next);
@@ -703,6 +939,8 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
       onToggleRow={handleToggleRow}
       onToggleSelectAllVisible={handleToggleSelectAllVisible}
       onExportCsv={handleExportCsv}
+      onExportXlsx={handleExportXlsx}
+      onPrintSummary={handlePrintSummary}
       onOpenBatchRemind={() => setBatchDialogOpen(true)}
       batchDialogOpen={batchDialogOpen}
       batchChannel={batchChannel}
