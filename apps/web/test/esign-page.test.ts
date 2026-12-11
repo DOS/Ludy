@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879):
-// enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 6 templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000):
+// enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -139,6 +139,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // conversion pulse + stuck >48h filter + 1-tap Zalo nudge (#7786), signed pricing table -> 1-click Finance draft invoice + payment memo (#7787).
       // Live Wave 4 eSign packages (#7879): zero-login public QR document verification, 1-click post-seal Ludy Projects kickoff with Vy task draft,
       // Zalo-first signer passcode PIN protection, multi-installment VietQR payment schedule & per-milestone QR, external paper-signed contract archive in Contract Vault.
+      // Live Wave 5-7 eSign packages (#8000): automated VietQR installment reminders, 1-click renewal addendum, bulk paper-signed PDF archive, post-seal QR Zalo receipt,
+      // auto-rotating 5-min counter QR, portfolio VietQR receivables & accountant CSV, counterparty contract lineage, 9 Vietnamese SME starter templates + value/VAT playbook check,
+      // zero-login customer status portal, signer progress tracking & auto-pause reminders, quote-to-installment presets, deterministic VND approval threshold rules.
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -170,6 +173,20 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'lịch thu VietQR nhiều đợt',
               'QR từng mốc',
               'lưu hợp đồng ký giấy vào Kho',
+              'nhắc thu VietQR tự động',
+              'phụ lục gia hạn 1 chạm',
+              'Lưu lô PDF ký giấy',
+              'biên nhận QR Zalo sau ký',
+              'QR quầy tự đổi mỗi 5 phút',
+              'công nợ VietQR',
+              'CSV kế toán',
+              'chuỗi hợp đồng theo đối tác',
+              '9 mẫu SME',
+              'kiểm giá trị/VAT',
+              'cổng tra cứu khách',
+              'tiến độ người ký & tự dừng nhắc',
+              'Mốc cọc từ báo giá',
+              'ngưỡng duyệt VND',
             ]
           : [
               'Folders',
@@ -200,6 +217,20 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'multi-installment',
               'per-milestone QR',
               'paper-signed contract archive',
+              'Auto VietQR installment reminders',
+              '1-click renewal addendum',
+              'Bulk paper-signed PDF archive',
+              'post-seal QR Zalo receipt',
+              'auto-rotating 5-min counter QR',
+              'VietQR receivables',
+              'accountant CSV',
+              'counterparty lineage',
+              '9 SME templates',
+              'value/VAT',
+              'zero-login customer status portal',
+              'signer progress auto-pause',
+              'Quote-to-installment presets',
+              'VND approval threshold rules',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

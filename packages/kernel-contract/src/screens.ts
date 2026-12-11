@@ -64,6 +64,8 @@ const FINANCE_SCREENS = {
   routes: [
     // The Tổng quan of the Tài chính app (#2631, #3225): the cash, the profit, what customers owe and what is owed, first in its menu and where opening the app lands.
     { path: 'accounting' },
+    // Unified Month-End Close Hub (Wave 64c): 6-pair tax risk cross-audit, Managerial P&L, filing receipts, and Ly brief.
+    { path: 'accounting/month-end', app: 'finance', find: 'monthEndHub' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
     // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".
@@ -86,6 +88,7 @@ const FINANCE_SCREENS = {
     { path: 'bank' },
     // The third and second tabs of Sổ sách: not menu items, and found with Ctrl K by their names.
     { path: 'fixed-assets', app: 'finance', find: 'fixedAssets' },
+    { path: 'budgets', app: 'finance', find: 'budgets' },
     { path: 'ledger', app: 'finance', find: 'ledger' },
     { path: 'vat' },
     // The tax portal's list: the second tab of Thuế, after the VAT return.

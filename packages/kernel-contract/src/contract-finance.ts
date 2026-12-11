@@ -289,6 +289,7 @@ import {
   zPaymentReminderSent,
   zPaymentReminderWording,
   zPaymentReminderWordingAsk,
+  zReminderStage,
 } from './payment-reminder.ts';
 import { zVatLateExplainAsk, zVatLateExplanation } from './vat-late.ts';
 import { zVatWorkingExplainAsk, zVatWorkingExplanation } from './vat-working.ts';
@@ -319,12 +320,16 @@ import {
 import {
   zFinanceMonthEndSummaryAsk,
   zFinanceMonthEndSummaryOut,
+  zManagerialPnlAsk,
+  zManagerialPnlOut,
   zTaxFilingReceiptDownloadAsk,
   zTaxFilingReceiptDownloadOut,
   zTaxFilingReceiptListAsk,
   zTaxFilingReceiptListOut,
   zTaxFilingReceiptRecordAsk,
   zTaxFilingReceiptRecordOut,
+  zTaxRiskAuditAsk,
+  zTaxRiskAuditOut,
 } from './finance-month-end.ts';
 import {
   zFinanceYearEndExplainAsk,
@@ -646,8 +651,8 @@ export const financeContractParts = {
     cancel: oc.input(zSupplierPaymentCancel).output(zSupplierPayment),
   },
   paymentReminders: {
-    list: oc.input(z.object({ legalEntityId: zId.optional() }).optional()).output(zPaymentReminderList),
-    draft: oc.input(z.object({ partyId: zId, legalEntityId: zId.optional() })).output(zPaymentReminderDraft),
+    list: oc.input(z.object({ legalEntityId: zId.optional(), stage: zReminderStage.optional() }).optional()).output(zPaymentReminderList),
+    draft: oc.input(z.object({ partyId: zId, legalEntityId: zId.optional(), stage: zReminderStage.optional() })).output(zPaymentReminderDraft),
     send: oc.input(zPaymentReminderSend).output(zPaymentReminderSent),
     // The finance coworker's wording of the lead-in and the closing (#2488, slice 2), read-only and stored nowhere: the model is told the notice level, the
     // language and the sender's name, never a fact of the books, and its text is refused when it holds a figure or a link. Any refusal leaves words null and the
@@ -1145,6 +1150,8 @@ export const financeContractParts = {
   // Wave 64b (#7930; Refs #7891): Ly's 1-page month-end executive summary (aggregate PII-free facts + deterministic fallback)
   // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
   financeMonthEnd: {
+    crossAudit: oc.input(zTaxRiskAuditAsk).output(zTaxRiskAuditOut),
+    managerialPnl: oc.input(zManagerialPnlAsk).output(zManagerialPnlOut),
     summary: oc.input(zFinanceMonthEndSummaryAsk).output(zFinanceMonthEndSummaryOut),
     taxFilingReceipts: {
       record: oc.input(zTaxFilingReceiptRecordAsk).output(zTaxFilingReceiptRecordOut),

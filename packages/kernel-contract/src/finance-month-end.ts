@@ -25,6 +25,7 @@ export const zTaxFilingReceiptContentType = z.enum(TAX_FILING_RECEIPT_CONTENT_TY
 
 export const TAX_FILING_LIFECYCLE_VALUES = ['not_filed', 'filed', 'receipt_stored'] as const;
 export const zTaxFilingLifecycleState = z.enum(TAX_FILING_LIFECYCLE_VALUES);
+export type TaxFilingLifecycleState = z.infer<typeof zTaxFilingLifecycleState>;
 
 const zTaxFilingPeriodContract = z.string().regex(/^(20[0-9]{2}|2100)(-(0[1-9]|1[0-2]|Q[1-4]))?$/);
 const zSha256HexContract = z.string().regex(/^[0-9a-fA-F]{64}$/);
@@ -140,3 +141,153 @@ export const zFinanceMonthEndSummaryOut = z.object({
   fallback: z.boolean(),
 });
 export type FinanceMonthEndSummaryOut = z.infer<typeof zFinanceMonthEndSummaryOut>;
+
+// Wave 64c: oRPC schemas for Wave 64a deterministic 6-pair cross-audit and Managerial P&L queries.
+export const TAX_RISK_PAIR_KEY_VALUES = [
+  'invoices_vat',
+  'vat_ledger',
+  'bank_cash_arap',
+  'payroll_ledger',
+  'stock_ledger',
+  'cash_threshold_unusual',
+] as const;
+export const zTaxRiskPairKey = z.enum(TAX_RISK_PAIR_KEY_VALUES);
+export type TaxRiskPairKeyContract = z.infer<typeof zTaxRiskPairKey>;
+
+export const TAX_RISK_SEVERITY_VALUES = ['high', 'medium', 'low'] as const;
+export const zTaxRiskSeverity = z.enum(TAX_RISK_SEVERITY_VALUES);
+export type TaxRiskSeverityContract = z.infer<typeof zTaxRiskSeverity>;
+
+export const TAX_RISK_BAND_VALUES = ['low_risk', 'needs_review', 'high_risk'] as const;
+export const zTaxRiskBand = z.enum(TAX_RISK_BAND_VALUES);
+export type TaxRiskBandContract = z.infer<typeof zTaxRiskBand>;
+
+export const TAX_RISK_PAIR_STATUS_VALUES = ['clean', 'finding', 'not_applicable'] as const;
+export const zTaxRiskPairStatus = z.enum(TAX_RISK_PAIR_STATUS_VALUES);
+
+export const zTaxRiskFinding = z.object({
+  pair: zTaxRiskPairKey,
+  code: z.string(),
+  severity: zTaxRiskSeverity,
+  hardBlocker: z.boolean(),
+  count: z.number().int().nonnegative(),
+  amount: z.string().nullable(),
+});
+export type TaxRiskFindingContract = z.infer<typeof zTaxRiskFinding>;
+
+export const zTaxRiskPairSummary = z.object({
+  key: zTaxRiskPairKey,
+  status: zTaxRiskPairStatus,
+  highestSeverity: zTaxRiskSeverity.nullable(),
+  findings: z.array(zTaxRiskFinding),
+});
+export type TaxRiskPairSummaryContract = z.infer<typeof zTaxRiskPairSummary>;
+
+export const zTaxRiskAuditAsk = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+});
+export type TaxRiskAuditAsk = z.infer<typeof zTaxRiskAuditAsk>;
+
+export const zTaxRiskAuditOut = z.object({
+  month: zMonth,
+  legalEntityId: zId,
+  regime: z.enum(['tt133', 'tt99']),
+  score: z.number().int().min(0).max(100),
+  riskBand: zTaxRiskBand,
+  counts: z.object({
+    high: z.number().int().nonnegative(),
+    medium: z.number().int().nonnegative(),
+    low: z.number().int().nonnegative(),
+    hardBlockers: z.number().int().nonnegative(),
+  }),
+  pairs: z.array(zTaxRiskPairSummary),
+  findings: z.array(zTaxRiskFinding),
+});
+export type TaxRiskAuditOut = z.infer<typeof zTaxRiskAuditOut>;
+
+export const MANAGERIAL_PNL_CHANNEL_VALUES = ['shopee', 'tiktok', 'lazada', 'direct', 'unattributed'] as const;
+export const zManagerialPnlChannel = z.enum(MANAGERIAL_PNL_CHANNEL_VALUES);
+export type ManagerialPnlChannelContract = z.infer<typeof zManagerialPnlChannel>;
+
+export const zManagerialPnlAsk = z.object({
+  month: zMonth,
+  legalEntityId: zId.optional(),
+  topLimit: z.number().int().min(5).max(25).optional(),
+});
+export type ManagerialPnlAsk = z.infer<typeof zManagerialPnlAsk>;
+
+export const zManagerialPnlSummary = z.object({
+  grossRevenue: z.string(),
+  revenueDeductions: z.string(),
+  netRevenue: z.string(),
+  cogs: z.string(),
+  grossProfit: z.string(),
+  grossMarginPct: z.string().nullable(),
+  sellingExpenses: z.string(),
+  adminExpenses: z.string(),
+  operatingExpenses: z.string(),
+  operatingContribution: z.string(),
+  operatingContributionLabel: z.string(),
+  operatingContributionMarginPct: z.string().nullable(),
+});
+
+export const zManagerialPnlComparison = z.object({
+  previousNetRevenue: z.string(),
+  netRevenueDelta: z.string(),
+  netRevenueChangePct: z.string().nullable(),
+  previousGrossMarginPct: z.string().nullable(),
+  grossMarginDeltaBps: z.string().nullable(),
+  previousOperatingContribution: z.string(),
+  operatingContributionDelta: z.string(),
+});
+
+export const zManagerialPnlChannelRow = z.object({
+  channel: zManagerialPnlChannel,
+  netRevenue: z.string(),
+  cogs: z.string(),
+  grossProfit: z.string(),
+  grossMarginPct: z.string().nullable(),
+  platformFees: z.string(),
+  contributionAfterFees: z.string(),
+  revenueSharePct: z.string().nullable(),
+});
+export type ManagerialPnlChannelRow = z.infer<typeof zManagerialPnlChannelRow>;
+
+export const zManagerialPnlSkuRow = z.object({
+  itemId: z.string().nullable(),
+  skuCode: z.string().nullable(),
+  itemName: z.string(),
+  kind: z.enum(['item', 'other_items', 'unattributed']),
+  netRevenue: z.string(),
+  cogs: z.string(),
+  grossProfit: z.string(),
+  grossMarginPct: z.string().nullable(),
+  revenueSharePct: z.string().nullable(),
+});
+export type ManagerialPnlSkuRow = z.infer<typeof zManagerialPnlSkuRow>;
+
+export const zManagerialPnlCustomerRow = z.object({
+  partyId: z.string().nullable(),
+  customerName: z.string(),
+  kind: z.enum(['customer', 'other_customers', 'unattributed']),
+  netRevenue: z.string(),
+  cogs: z.string(),
+  grossProfit: z.string(),
+  grossMarginPct: z.string().nullable(),
+  revenueSharePct: z.string().nullable(),
+});
+export type ManagerialPnlCustomerRow = z.infer<typeof zManagerialPnlCustomerRow>;
+
+export const zManagerialPnlOut = z.object({
+  month: zMonth,
+  legalEntityId: zId,
+  regime: z.enum(['tt133', 'tt99']),
+  stockClosePending: z.boolean(),
+  summary: zManagerialPnlSummary,
+  comparison: zManagerialPnlComparison.nullable(),
+  byChannel: z.array(zManagerialPnlChannelRow),
+  bySku: z.array(zManagerialPnlSkuRow),
+  byCustomer: z.array(zManagerialPnlCustomerRow),
+});
+export type ManagerialPnlOut = z.infer<typeof zManagerialPnlOut>;

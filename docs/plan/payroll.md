@@ -304,3 +304,26 @@ Each step is one issue, one worktree, and one PR targeting `dev`, starting with 
 | `S18-1` | [#7864](https://github.com/DOS/Ludy/issues/7864) | Schema migration, weekly roster copy (1..4 weeks), draft/publish lifecycle & Chat/Zalo OA notify | `S18-0` (#7863) |
 | `S18-2` | [#7865](https://github.com/DOS/Ludy/issues/7865) | Open shift slots & employee self-pickup bidding on `/hr/my` with 12h rest & leave guards | `S18-0` (#7863), `S18-1` (#7864) |
 | `S18-3` | [#7866](https://github.com/DOS/Ludy/issues/7866) | Ly AI `hr.shift_schedule_check` coworker & Stage 18 Playwright E2E suite | `S18-1` (#7864), `S18-2` (#7865) |
+
+## 15. Stage 19: Monthly Timesheet Freeze & Employee Sign-off
+
+### Owner decisions (2026-12-10)
+
+- **Scope (OPC & SME Fit):** Close the pre-payroll monthly attendance confirmation gap compared with Vietnamese and global SME HR suites (`MISA AMIS`, `Base.vn`, `Tanca`, `1Office`, `BambooHR`, `Gusto`) inside existing `/hr/attendance` and `/hr/my` screens without adding new top-level navigation entries.
+  - **Fit:** Every SME runs a monthly attendance cutoff before computing and posting payroll; employee sign-off before locking payroll prevents ~80% of post-payslip disputes and payroll reruns.
+  - **Smallest slice:** HR clicks once to publish a monthly timesheet review period (`hr.timesheet_period.publish`) with a default 48h confirmation deadline and optional PDPL-safe link-only Chat/Zalo OA notice; employees confirm or submit a dispute (optionally pre-filling Stage 9A attendance correction) on `/hr/my`; HR resolves disputes and locks the period (`hr.timesheet_period.lock`) before `hr.attendance.rollup_to_payroll` (soft pre-freeze warning if unlocked so existing defaults still work with zero setup).
+  - **AI part:** Timesheet aggregation, confirmation tracking, disputes, lock/reopen, and `hr.today` alerts run 100% deterministically via `decimal.js` (0 AI calls). Ly coworker `hr.timesheet_freeze_check` summarizes pre-freeze anomalies using strictly pseudonymized `E1..En` aliases (zero names, CCCD, bank accounts, or free-text notes sent to the LLM; metered under `hr`; complete deterministic fallback when AI is off; never auto-locks periods or resolves disputes).
+- **Schema & Security:**
+  - `ludy_hr.timesheet_period` & `ludy_hr.timesheet_confirmation`: `org_id`, `PRIMARY KEY (org_id, id)`, `ludy_kernel.apply_tenant_rls`, `le_scope`, `mcp_sealed_closed`, `member_vy_sealed_closed`, reuse existing `ludy_hr.is_active_linked_employee` and `ludy_hr.has_managed_department` (zero new public definers), clean cleanup in `ludy_kernel.org_purge` and PDPL employee erasure.
+  - Optional timesheet publish / dispute-resolution notices reuse Stage 15/17 `chat_delivery` (`timesheet_published`, `timesheet_dispute_resolved`) with strictly PDPL-safe deep-links (`/o/<slug>/hr/my?timesheetPeriodId=...`) and zero salary figures or employee notes.
+
+### Stage 19 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`, starting with Step 0 invariant pre-registration before any migration or runtime change:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S19-0` | [#8004](https://github.com/DOS/Ludy/issues/8004) | Step 0 invariant pre-registration (`rls-matrix`) | none |
+| `S19-1` | [#8005](https://github.com/DOS/Ludy/issues/8005) | Migration, period publish/lock/reopen lifecycle, soft rollup warning & PDPL Chat/Zalo OA notify | `S19-0` (#8004) |
+| `S19-2` | [#8006](https://github.com/DOS/Ludy/issues/8006) | Employee self-service confirm/dispute commands & `/hr/attendance` + `/hr/my` UI | `S19-0` (#8004), `S19-1` (#8005) |
+| `S19-3` | [#8007](https://github.com/DOS/Ludy/issues/8007) | Ly AI `hr.timesheet_freeze_check` coworker & Stage 19 Playwright E2E + 375px WCAG 2.2 AA | `S19-1` (#8005), `S19-2` (#8006) |
