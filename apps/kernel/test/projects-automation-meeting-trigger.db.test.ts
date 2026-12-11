@@ -327,4 +327,128 @@ suite('a rule that starts from published minutes (#7090, step 2a)', () => {
     expect(await listsFor(meetingId)).toBeGreaterThanOrEqual(1);
     await exec('admin', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
   });
+
+  it('recovers a failed meeting-rule run after the rule is edited without burning the once-per-event key (#7597)', async () => {
+    const col = await exec<{ column: { id: string } }>('owner', 'projects.column.create', {
+      projectId,
+      name: `Cột tạm ${randomUUID().slice(0, 6)}`,
+      taskStatus: 'todo',
+    });
+    const title = `Việc khôi phục ${randomUUID().slice(0, 6)}`;
+    const rule = (
+      await createRule('owner', {
+        actions: [{ type: 'create_task', title, columnId: col.column.id }],
+      })
+    ).rule;
+    // Remove the column after the rule is saved so the first dispatch fails with COLUMN_NOT_FOUND.
+    await sqlAdmin('DELETE FROM ludy_projects.project_column WHERE org_id = $1 AND id = $2', [orgId, col.column.id]);
+    const meetingId = await seedMeeting('owner');
+
+    const first = await publish(meetingId);
+    expect(first.applied).toBe(0);
+    expect(await tasksTitled(title)).toHaveLength(0);
+    const failedRuns = await sqlAdmin<{ status: string; error_code: string | null }>(
+      'SELECT status, error_code FROM ludy_projects.project_automation_run WHERE org_id = $1 AND rule_id = $2',
+      [orgId, rule.id],
+    );
+    expect(failedRuns).toHaveLength(1);
+    expect(failedRuns[0]).toMatchObject({ status: 'failed', error_code: 'COLUMN_NOT_FOUND' });
+
+    // Re-publishing before the rule is fixed does not loop-retry or create duplicate runs.
+    const stillBroken = await publish(meetingId);
+    expect(stillBroken.applied).toBe(0);
+    expect(await runsOf(rule.id)).toHaveLength(1);
+
+    // Fix the rule by removing the deleted columnId: bumps rule.updated_at above run.updated_at.
+    await exec('owner', 'projects.automation.rule.update', {
+      projectId,
+      ruleId: rule.id,
+      actions: [{ type: 'create_task', title }],
+    });
+    const recovered = await publish(meetingId);
+    expect(recovered.applied).toBe(1);
+    expect(await tasksTitled(title)).toHaveLength(1);
+    const afterRecovery = await sqlAdmin<{ status: string; error_code: string | null; task_id: string | null }>(
+      'SELECT status, error_code, task_id FROM ludy_projects.project_automation_run WHERE org_id = $1 AND rule_id = $2',
+      [orgId, rule.id],
+    );
+    expect(afterRecovery).toHaveLength(1);
+    expect(afterRecovery[0]?.status).toBe('applied');
+    expect(afterRecovery[0]?.error_code).toBeNull();
+    expect(afterRecovery[0]?.task_id).toBeTruthy();
+
+    // Once applied, subsequent publishes stay permanently deduped.
+    const again = await publish(meetingId);
+    expect(again.applied).toBe(0);
+    expect(await tasksTitled(title)).toHaveLength(1);
+    await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
+  });
+
+  it('leaks zero meeting text into audit_event, outbox, notification or webhook payloads (#7597 item 7b)', async () => {
+    const titleCanary = `CANARY_MEETING_TITLE_${randomUUID().slice(0, 8)}`;
+    const summaryCanary = `CANARY_MEETING_SUMMARY_${randomUUID().slice(0, 8)}`;
+    const meetingId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, $4, 'vi', now(), now() + interval '30 minutes', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365)`,
+      [orgId, meetingId, users.owner, titleCanary],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage) VALUES ($1, $2, $3, '[]'::jsonb, 'manual', 'published')`,
+      [orgId, meetingId, summaryCanary],
+    );
+
+    const taskTitle = `Việc canary ${randomUUID().slice(0, 6)}`;
+    const webhookUrl = 'https://hooks.example.com/meeting-canary-7597';
+    const rule = (
+      await createRule('owner', {
+        actions: [
+          { type: 'create_task', title: taskTitle, priority: 'medium' },
+          { type: 'notify_member', target: 'project_owner' },
+          { type: 'emit_webhook', url: webhookUrl },
+        ],
+      })
+    ).rule;
+
+    const dispatched = await publish(meetingId);
+    expect(dispatched.applied).toBe(1);
+
+    const audits = await sqlAdmin<{ command: string; detail: unknown }>(
+      `SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('projects.automation.dispatch', 'projects.automation.queue_webhook')`,
+      [orgId],
+    );
+    expect(audits.length).toBeGreaterThanOrEqual(2);
+
+    const outboxWebhooks = await sqlAdmin<{ type: string; payload: Record<string, unknown> }>(
+      `SELECT type, payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'projects.automation.webhook_requested' AND payload->>'ruleId' = $2`,
+      [orgId, rule.id],
+    );
+    expect(outboxWebhooks).toHaveLength(1);
+    expect(Object.keys(outboxWebhooks[0]?.payload ?? {}).sort()).toEqual([
+      'projectId',
+      'ruleId',
+      'runId',
+      'taskId',
+      'triggerEvent',
+      'triggeredAt',
+      'url',
+    ]);
+
+    const notifications = await sqlAdmin<{ kind: string; detail: unknown }>(
+      `SELECT kind, detail FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'projects.automation_alert' AND detail->>'ruleId' = $2`,
+      [orgId, rule.id],
+    );
+    expect(notifications).toHaveLength(1);
+
+    const allOutbox = await sqlAdmin<{ type: string; payload: unknown }>('SELECT type, payload FROM ludy_kernel.outbox_event WHERE org_id = $1', [orgId]);
+    const runs = await runsOf(rule.id);
+    const tasks = await sqlAdmin<{ title: string; description: string | null }>('SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND title = $2', [orgId, taskTitle]);
+
+    const combined = JSON.stringify({ audits, allOutbox, notifications, runs, tasks });
+    expect(combined).not.toContain(titleCanary);
+    expect(combined).not.toContain(summaryCanary);
+    expect(combined).not.toContain(MEETING_TITLE);
+
+    await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
+  });
 });

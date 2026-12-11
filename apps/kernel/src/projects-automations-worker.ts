@@ -86,6 +86,7 @@ async function runSingleDispatch(
     triageItemId?: string;
     meetingId?: string;
     actionItemId?: string;
+    dueOn?: string;
     ruleIds?: string[];
     triggerEventId: string;
     triggerEvent: ProjectAutomationTriggerEvent;
@@ -169,6 +170,7 @@ async function dispatchMeetingRules(
       projectId,
       ...(job.meetingId ? { meetingId: job.meetingId } : {}),
       ...(overdue && job.actionItemId ? { actionItemId: job.actionItemId } : {}),
+      ...(overdue && job.dueOn ? { dueOn: job.dueOn } : {}),
       ruleIds,
       triggerEventId,
       triggerEvent: job.triggerEvent,

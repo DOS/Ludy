@@ -292,23 +292,62 @@ suite('the overdue sweep of meeting action items (#7090, step 2b-sweep)', () => 
     for (const [meetingId, whenParsed] of [[first, '2027-05-09'], [first, '2027-05-08'], [second, '2027-05-09']] as const) await seedItem(meetingId, { whenParsed });
     // An org with no enabled rule of the overdue trigger is not listed at all (#7240): nothing is looked up, nothing dispatched.
     expect(await sweep()).toMatchObject({ checked: 0, ruleLookups: 0, applied: 0, failures: 0 });
-    // A rule whose owner cannot read these meetings (a member who is neither the recorder nor a reader of an attendees-only meeting) lists the org, but matches nothing:
-    // one lookup per meeting (two, not three), nothing dispatched.
+    // A rule whose owner cannot read these meetings (a member who is neither the recorder nor a reader of an attendees-only meeting) matches nothing in the anti-join (#7597):
+    // zero items checked, zero rule lookups, nothing dispatched.
     const blind = (await createRule('admin', { actions: [{ type: 'create_task', title: `Việc không đọc được ${randomUUID().slice(0, 6)}` }] })).rule;
     const none = await sweep();
-    expect(none).toMatchObject({ checked: 3, ruleLookups: 2, applied: 0, failures: 0 });
+    expect(none).toMatchObject({ checked: 0, ruleLookups: 0, applied: 0, failures: 0 });
     expect(await tasksTitled(title)).toHaveLength(0);
-    // A rule: the same two lookups, and one task for each of the three items.
+    // A rule: two rule lookups (once per meeting), and one task for each of the three items.
     const rule = (await createRule('owner', { actions: [{ type: 'create_task', title }] })).rule;
     const withRule = await sweep();
     expect(withRule).toMatchObject({ checked: 3, ruleLookups: 2, applied: 3, failures: 0 });
     expect(await tasksTitled(title)).toHaveLength(3);
-    // Another pass: the same lookups, the same events, no new task.
-    expect(await sweep()).toMatchObject({ checked: 3, ruleLookups: 2 });
+    // Another pass skips every already-fired item (#7597): zero checked, zero lookups, zero extra dispatch audit rows.
+    const auditsBefore = (
+      await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'projects.automation.dispatch'`, [orgId])
+    )[0]?.n;
+    expect(await sweep()).toMatchObject({ checked: 0, ruleLookups: 0, applied: 0, failures: 0 });
+    const auditsAfter = (
+      await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'projects.automation.dispatch'`, [orgId])
+    )[0]?.n;
+    expect(auditsAfter).toBe(auditsBefore);
     expect(await tasksTitled(title)).toHaveLength(3);
     expect((await runsOf(rule.id)).filter((r) => r.status === 'applied')).toHaveLength(3);
     await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
     await exec('admin', 'projects.automation.rule.update', { projectId, ruleId: blind.id, enabled: false });
+  });
+
+  it('recovers a failed overdue rule once the rule is fixed, without re-failing on every sweep while broken (#7597)', async () => {
+    await sqlAdmin('DELETE FROM ludy_meetings.action_item WHERE org_id = $1', [orgId]);
+    const col = await exec<{ column: { id: string } }>('owner', 'projects.column.create', {
+      projectId,
+      name: `Cột quá hạn ${randomUUID().slice(0, 6)}`,
+      taskStatus: 'todo',
+    });
+    const title = `Nhắc khôi phục ${randomUUID().slice(0, 6)}`;
+    const rule = (await createRule('owner', { actions: [{ type: 'create_task', title, columnId: col.column.id }] })).rule;
+    await sqlAdmin('DELETE FROM ludy_projects.project_column WHERE org_id = $1 AND id = $2', [orgId, col.column.id]);
+    const meetingId = await seedMeeting('owner');
+    await seedItem(meetingId, { whenParsed: '2027-05-09' });
+
+    const first = await sweep();
+    expect(first).toMatchObject({ checked: 1, applied: 0, failures: 0 });
+    expect(await tasksTitled(title)).toHaveLength(0);
+    expect((await runsOf(rule.id))[0]?.status).toBe('failed');
+
+    // While the rule is unedited, the anti-join skips the already-failed item.
+    expect(await sweep()).toMatchObject({ checked: 0, ruleLookups: 0, applied: 0 });
+
+    // Once the rule is fixed, the next sweep re-admits the item and applies it in-place.
+    await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, actions: [{ type: 'create_task', title }] });
+    expect(await sweep()).toMatchObject({ checked: 1, applied: 1, failures: 0 });
+    expect(await tasksTitled(title)).toHaveLength(1);
+    const runs = await runsOf(rule.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.status).toBe('applied');
+    expect(await sweep()).toMatchObject({ checked: 0, ruleLookups: 0, applied: 0 });
+    await exec('owner', 'projects.automation.rule.update', { projectId, ruleId: rule.id, enabled: false });
   });
 
   it('gives a date in Asia/Ho_Chi_Minh as today', () => {
