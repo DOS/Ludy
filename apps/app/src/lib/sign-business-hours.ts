@@ -5,7 +5,6 @@
 // Pure client-side helper: zero server auto-dispatch claims, zero AI calls.
 import type { StorageLike } from './storage-migrate.ts';
 
-export const VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
 export const VN_ICT_OFFSET_MINUTES = 7 * 60;
 export const VN_ICT_OFFSET_MS = VN_ICT_OFFSET_MINUTES * 60 * 1000;
 
@@ -709,11 +708,13 @@ export function downloadSignSendPlanIcs(ics: SignSendPlanIcsFile): boolean {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+    setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+    }, 1000);
     return true;
   } catch {
-    return false;
-  } finally {
     URL.revokeObjectURL(objectUrl);
+    return false;
   }
 }
 
