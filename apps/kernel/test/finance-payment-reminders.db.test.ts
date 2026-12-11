@@ -478,6 +478,7 @@ suite('customer payment reminders (#2488)', () => {
     await admin(async (c) => {
       await c.query('SET session_replication_role = replica');
       await c.query(`UPDATE ludy_kernel.mail_message SET created_at = now() - interval '4 days' WHERE org_id = $1 AND source_id = $2`, [o.orgId, p]);
+      await c.query(`UPDATE ludy_finance.payment_reminder_log SET created_at = now() - interval '4 days' WHERE org_id = $1 AND party_id = $2`, [o.orgId, p]);
     });
     const third = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d));
     expect(third.status).toBe('queued');

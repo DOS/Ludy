@@ -13,9 +13,13 @@ import { Decimal, money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 
 export const PAYMENT_TERMS_DAYS = 30;
+// Default pre-due heads-up window (3 days before due date; Wave 63b, #7985).
+export const DEFAULT_PRE_DUE_DAYS = 3;
 // A customer's notice level by the days its oldest overdue invoice is late: first from the first day, second from the 15th, final from the 30th.
 export const NOTICE_LEVEL_FROM_DAYS = { 1: 1, 2: 15, 3: 30 } as const;
 export type NoticeLevel = 1 | 2 | 3;
+export type ReminderStage = 'pre_due_3d' | 'due' | 'overdue';
+export type ReminderChannel = 'email' | 'zalo_oa';
 export type ReminderLang = 'vi' | 'en';
 // Two reminders of one notice level within this many days ask for a confirmation before the second goes out.
 export const REMINDER_REPEAT_DAYS = 3;
@@ -138,6 +142,40 @@ export function overdueOf(receivable: Receivable): OpenInvoice[] {
   return receivable.open.filter((i) => i.daysOverdue >= 1);
 }
 
+// Invoices due today (daysOverdue === 0).
+export function dueTodayOf(receivable: Receivable): OpenInvoice[] {
+  return receivable.open.filter((i) => i.daysOverdue === 0);
+}
+
+// Invoices due within the next `preDueDays` days (-preDueDays <= daysOverdue <= -1).
+export function preDueOf(receivable: Receivable, preDueDays: number = DEFAULT_PRE_DUE_DAYS): OpenInvoice[] {
+  const window = Math.max(1, Math.min(14, Math.trunc(preDueDays)));
+  return receivable.open.filter((i) => i.daysOverdue >= -window && i.daysOverdue <= -1);
+}
+
+// 3-stage precedence: overdue > due > pre_due_3d. Overdue debt is never masked by newer pre-due invoices.
+export function stageOf(
+  receivable: Receivable,
+  options?: { preDueDays?: number; enablePreDue?: boolean; enableDueDay?: boolean },
+): ReminderStage | null {
+  if (overdueOf(receivable).length > 0) return 'overdue';
+  if ((options?.enableDueDay ?? true) && dueTodayOf(receivable).length > 0) return 'due';
+  if ((options?.enablePreDue ?? true) && preDueOf(receivable, options?.preDueDays ?? DEFAULT_PRE_DUE_DAYS).length > 0) {
+    return 'pre_due_3d';
+  }
+  return null;
+}
+
+export function invoicesForStage(
+  receivable: Receivable,
+  stage: ReminderStage,
+  preDueDays: number = DEFAULT_PRE_DUE_DAYS,
+): OpenInvoice[] {
+  if (stage === 'overdue') return overdueOf(receivable);
+  if (stage === 'due') return dueTodayOf(receivable);
+  return preDueOf(receivable, preDueDays);
+}
+
 export function totalOf(invoices: readonly { amountDue: string }[]): string {
   return invoices.reduce((sum, i) => sum.plus(i.amountDue), new Decimal(0)).toFixed();
 }
@@ -191,10 +229,50 @@ export interface ReminderWords {
   closing: string;
 }
 
-export function templateWords(input: { level: NoticeLevel; lang: ReminderLang; customer: string; org: string }): ReminderWords {
-  const { level, lang, customer, org } = input;
+export function templateWords(input: {
+  level?: NoticeLevel | null;
+  stage?: ReminderStage;
+  lang: ReminderLang;
+  customer: string;
+  org: string;
+}): ReminderWords {
+  const { lang, customer, org } = input;
+  const stage: ReminderStage = input.stage ?? 'overdue';
+  const level: NoticeLevel = input.level ?? 1;
   // A legal entity's name can be long: the subject is cut to the most a send accepts.
   const cut = (subject: string) => subject.slice(0, 200);
+  if (stage === 'pre_due_3d') {
+    if (lang === 'en') {
+      return {
+        subject: cut(`Friendly heads-up: upcoming invoice due soon from ${org}`),
+        greeting: `Dear ${customer},`,
+        lead: `Thank you for your business with ${org}. This is a friendly heads-up that the invoices below will be due for payment soon. If you have already scheduled or completed payment, please disregard this message.`,
+        closing: 'If anything above looks unclear, please reply to this message and we will check it with you. Thank you for your partnership.',
+      };
+    }
+    return {
+      subject: cut(`Nhắc nhẹ hóa đơn sắp đến hạn thanh toán, ${org}`),
+      greeting: `Kính gửi Quý khách ${customer},`,
+      lead: `Cảm ơn Quý khách đã đồng hành cùng ${org}. Xin gửi lời nhắc nhẹ rằng các hóa đơn dưới đây sẽ sớm đến hạn thanh toán. Nếu Quý khách đã lên lịch hoặc hoàn tất thanh toán, xin vui lòng bỏ qua thông báo này.`,
+      closing: 'Nếu cần đối chiếu thêm thông tin, Quý khách vui lòng phản hồi để chúng tôi hỗ trợ ngay. Trân trọng cảm ơn Quý khách.',
+    };
+  }
+  if (stage === 'due') {
+    if (lang === 'en') {
+      return {
+        subject: cut(`Payment due today: invoice reminder from ${org}`),
+        greeting: `Dear ${customer},`,
+        lead: `Thank you for your business with ${org}. Our records show that the invoices below are due for payment today. If you have already sent payment, please disregard this message.`,
+        closing: 'If anything above looks wrong, please reply to this message and we will check it with you. Thank you for your prompt attention.',
+      };
+    }
+    return {
+      subject: cut(`Nhắc thanh toán hóa đơn đến hạn hôm nay, ${org}`),
+      greeting: `Kính gửi Quý khách ${customer},`,
+      lead: `Cảm ơn Quý khách đã đồng hành cùng ${org}. Theo ghi nhận của chúng tôi, các hóa đơn dưới đây đến hạn thanh toán trong hôm nay. Nếu Quý khách đã chuyển khoản, xin vui lòng bỏ qua thông báo này.`,
+      closing: 'Nếu có điểm nào chưa khớp, Quý khách vui lòng phản hồi để chúng tôi cùng kiểm tra. Trân trọng cảm ơn Quý khách.',
+    };
+  }
   if (lang === 'en') {
     const lead = {
       1: `Thank you for your business. Our records show that the invoices below have reached their due date. If you have already paid them, please disregard this message.`,

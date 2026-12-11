@@ -268,7 +268,7 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
   it('opens Bán hàng on the sales invoices and Sổ sách on the journal, and marks them current for every tab and screen under them', () => {
     const menu = (path: string) => currentMenuItem(`/o/acme/${path}`);
     for (const path of ['sales-invoices', 'sales-invoices/0190-abc', 'customers', 'customers/0190-abc', 'payment-reminders']) expect(menu(path), path).toBe('/o/$slug/sales-invoices');
-    for (const path of ['journal', 'journal/opening-balances', 'ledger', 'fixed-assets']) expect(menu(path), path).toBe('/o/$slug/journal');
+    for (const path of ['journal', 'journal/opening-balances', 'ledger', 'fixed-assets', 'budgets']) expect(menu(path), path).toBe('/o/$slug/journal');
     // Phiếu thu chi is the third tab of Chứng từ (F3, #4793): the item stays current on it, and it keeps its address and its app.
     for (const path of ['inbox', 'documents', 'vouchers']) expect(menu(path), path).toBe('/o/$slug/inbox');
     expect(TAB_GROUPS.find((g) => g.menu === 'inbox')?.tabs.map((tab) => tab.path)).toEqual(['inbox', 'documents', 'vouchers']);
@@ -276,7 +276,7 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
     expect(menu('vendors')).toBe('/o/$slug/vendors');
     expect(menu('bank')).toBe('/o/$slug/bank');
     expect(menu('bank/matched')).toBe('/o/$slug/bank');
-    for (const [group, tabs] of [['sales-invoices', ['sales-invoices', 'customers', 'payment-reminders']], ['journal', ['journal', 'ledger', 'fixed-assets']]] as const) {
+    for (const [group, tabs] of [['sales-invoices', ['sales-invoices', 'customers', 'payment-reminders']], ['journal', ['journal', 'ledger', 'fixed-assets', 'budgets']]] as const) {
       expect(TAB_GROUPS.find((g) => g.menu === group)?.tabs.map((tab) => tab.path)).toEqual(tabs);
       for (const tab of tabs) expect(tabGroupOfPath(`/o/acme/${tab}`)?.menu, tab).toBe(group);
     }

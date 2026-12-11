@@ -432,6 +432,9 @@ export function planDetectedTagsForTemplateRoles(input: {
 export const INITIAL_ALL_POSITIONS = ['bottom-right', 'bottom-left'] as const;
 export type InitialAllPosition = (typeof INITIAL_ALL_POSITIONS)[number];
 
+export const INITIAL_PAGE_SCOPES = ['preceding', 'all', 'middle'] as const;
+export type InitialPageScope = (typeof INITIAL_PAGE_SCOPES)[number];
+
 export interface PlannedInitialPlacement extends NormalizedBox {
   signerId: string;
   fieldType: 'initials';
@@ -440,42 +443,117 @@ export interface PlannedInitialPlacement extends NormalizedBox {
   required: boolean;
 }
 
-// Deterministically places aligned initials boxes on preceding pages 1..pageCount-1 (#3817),
-// skipping any page that already has an initials field for this signer/role so clicking twice never duplicates.
+interface InitialExistingFieldInput {
+  signerId: string;
+  fieldType: string;
+  pageNumber: number;
+  xNorm?: number | undefined;
+  yNorm?: number | undefined;
+  wNorm?: number | undefined;
+  hNorm?: number | undefined;
+}
+
+function resolveInitialTargetPages(pageCount: number, scope: InitialPageScope): number[] {
+  const total = Math.max(0, Math.floor(pageCount));
+  if (scope === 'all') {
+    return Array.from({ length: total }, (_, idx) => idx + 1);
+  }
+  if (scope === 'middle') {
+    if (total < 3) return [];
+    return Array.from({ length: total - 2 }, (_, idx) => idx + 2);
+  }
+  if (total < 2) return [];
+  return Array.from({ length: total - 1 }, (_, idx) => idx + 1);
+}
+
+function fieldDefaultSize(fieldType: string): { readonly wNorm: number; readonly hNorm: number } {
+  if (Object.prototype.hasOwnProperty.call(DEFAULT_FIELD_SIZE, fieldType)) {
+    return DEFAULT_FIELD_SIZE[fieldType as SignFieldType];
+  }
+  return DEFAULT_FIELD_SIZE.initials;
+}
+
+function findNonOverlappingInitialBox(input: {
+  position: InitialAllPosition;
+  occupiedBoxes: readonly NormalizedBox[];
+  syntheticFooterCount: number;
+}): NormalizedBox {
+  const { wNorm, hNorm } = DEFAULT_FIELD_SIZE.initials;
+  const marginX = 0.05;
+  const marginY = 0.035;
+  const gapX = 0.015;
+  const gapY = 0.015;
+  const baseY = roundNorm(1 - marginY - hNorm);
+  const stepX = roundNorm(wNorm + gapX);
+  const stepY = roundNorm(hNorm + gapY);
+
+  const occupied: NormalizedBox[] = [...input.occupiedBoxes];
+  for (let i = 0; i < input.syntheticFooterCount; i += 1) {
+    const slot = i % 4;
+    const synthX =
+      input.position === 'bottom-right'
+        ? 1 - marginX - wNorm - slot * stepX
+        : marginX + slot * stepX;
+    occupied.push(clampFieldBox({ xNorm: synthX, yNorm: baseY, wNorm, hNorm }));
+  }
+
+  const colXs: number[] = [];
+  if (input.position === 'bottom-right') {
+    for (let x = roundNorm(1 - marginX - wNorm); x >= marginX - 1e-6; x = roundNorm(x - stepX)) {
+      colXs.push(x);
+    }
+    if (colXs.length === 0 || colXs[colXs.length - 1]! > marginX + 1e-6) {
+      colXs.push(marginX);
+    }
+  } else {
+    const maxX = roundNorm(1 - marginX - wNorm);
+    for (let x = marginX; x <= maxX + 1e-6; x = roundNorm(x + stepX)) {
+      colXs.push(x);
+    }
+    if (colXs.length === 0 || colXs[colXs.length - 1]! < maxX - 1e-6) {
+      colXs.push(maxX);
+    }
+  }
+
+  for (let y = baseY; y >= marginY - 1e-6; y = roundNorm(y - stepY)) {
+    for (const x of colXs) {
+      const candidate = clampFieldBox({ xNorm: x, yNorm: y, wNorm, hNorm });
+      if (!occupied.some((box) => boxesOverlap(box, candidate))) {
+        return candidate;
+      }
+    }
+  }
+
+  const fallbackX = input.position === 'bottom-right' ? roundNorm(1 - marginX - wNorm) : marginX;
+  return clampFieldBox({ xNorm: fallbackX, yNorm: baseY, wNorm, hNorm });
+}
+
+// Deterministically places aligned initials boxes on target pages (#3817, #8001),
+// skipping any page that already has an initials field for this signer/role and avoiding
+// bounding-box collisions against all existing field types in the target margin.
 export function planInitialAllPrecedingPages(input: {
   signerId: string;
   pageCount: number;
-  existingFields: readonly {
-    signerId: string;
-    fieldType: string;
-    pageNumber: number;
-    xNorm?: number;
-    yNorm?: number;
-  }[];
-  position?: InitialAllPosition;
-  label?: string | null;
+  existingFields: readonly InitialExistingFieldInput[];
+  position?: InitialAllPosition | undefined;
+  scope?: InitialPageScope | undefined;
+  label?: string | null | undefined;
 }): {
   targetPages: number;
   added: PlannedInitialPlacement[];
   skippedPages: number[];
 } {
-  const precedingCount = Math.max(0, Math.floor(input.pageCount) - 1);
-  if (!input.signerId || precedingCount === 0) {
+  const scope: InitialPageScope = input.scope ?? 'preceding';
+  const pages = resolveInitialTargetPages(input.pageCount, scope);
+  if (!input.signerId || pages.length === 0) {
     return { targetPages: 0, added: [], skippedPages: [] };
   }
 
   const position: InitialAllPosition = input.position ?? 'bottom-right';
-  const wNorm = DEFAULT_FIELD_SIZE.initials.wNorm;
-  const hNorm = DEFAULT_FIELD_SIZE.initials.hNorm;
-  const marginX = 0.05;
-  const marginY = 0.035;
-  const baseY = roundNorm(1 - marginY - hNorm);
-  const gapX = 0.015;
-
   const added: PlannedInitialPlacement[] = [];
   const skippedPages: number[] = [];
 
-  for (let page = 1; page <= precedingCount; page += 1) {
+  for (const page of pages) {
     const alreadyHasSignerInitials = input.existingFields.some(
       (f) => f.pageNumber === page && f.signerId === input.signerId && f.fieldType === 'initials',
     );
@@ -484,25 +562,29 @@ export function planInitialAllPrecedingPages(input: {
       continue;
     }
 
-    const otherInitialsInFooterBand = input.existingFields.filter(
-      (f) =>
-        f.pageNumber === page &&
-        f.signerId !== input.signerId &&
-        f.fieldType === 'initials' &&
-        (f.yNorm === undefined || Math.abs(f.yNorm - baseY) <= 0.08),
-    ).length;
+    const occupiedBoxes: NormalizedBox[] = [];
+    let syntheticFooterCount = 0;
+    for (const f of input.existingFields) {
+      if (f.pageNumber !== page) continue;
+      if (f.xNorm !== undefined && f.yNorm !== undefined) {
+        const defaults = fieldDefaultSize(f.fieldType);
+        occupiedBoxes.push(
+          clampFieldBox({
+            xNorm: f.xNorm,
+            yNorm: f.yNorm,
+            wNorm: f.wNorm ?? defaults.wNorm,
+            hNorm: f.hNorm ?? defaults.hNorm,
+          }),
+        );
+      } else if (f.fieldType === 'initials' && f.signerId !== input.signerId) {
+        syntheticFooterCount += 1;
+      }
+    }
 
-    const slot = otherInitialsInFooterBand % 4;
-    const rawX =
-      position === 'bottom-right'
-        ? 1 - marginX - wNorm - slot * (wNorm + gapX)
-        : marginX + slot * (wNorm + gapX);
-
-    const box = clampFieldBox({
-      xNorm: rawX,
-      yNorm: baseY,
-      wNorm,
-      hNorm,
+    const box = findNonOverlappingInitialBox({
+      position,
+      occupiedBoxes,
+      syntheticFooterCount,
     });
 
     added.push({
@@ -516,9 +598,114 @@ export function planInitialAllPrecedingPages(input: {
   }
 
   return {
-    targetPages: precedingCount,
+    targetPages: pages.length,
     added,
     skippedPages,
+  };
+}
+
+// Places non-overlapping initials across all active non-CC/non-approver signers in one click (#8001).
+export function planInitialsForAllSigners(input: {
+  signers: readonly { id: string; signerRole: string }[];
+  pageCount: number;
+  existingFields: readonly InitialExistingFieldInput[];
+  position?: InitialAllPosition | undefined;
+  scope?: InitialPageScope | undefined;
+  label?: string | null | undefined;
+}): {
+  signerCount: number;
+  targetPages: number;
+  added: PlannedInitialPlacement[];
+  skippedCount: number;
+} {
+  const scope: InitialPageScope = input.scope ?? 'preceding';
+  const targetPages = resolveInitialTargetPages(input.pageCount, scope).length;
+  const eligibleSigners = input.signers.filter((s) => s.signerRole === 'signer' && Boolean(s.id));
+  if (eligibleSigners.length === 0 || targetPages === 0) {
+    return { signerCount: eligibleSigners.length, targetPages, added: [], skippedCount: 0 };
+  }
+
+  const workingFields: InitialExistingFieldInput[] = [...input.existingFields];
+  const added: PlannedInitialPlacement[] = [];
+  let skippedCount = 0;
+
+  for (const signer of eligibleSigners) {
+    const plan = planInitialAllPrecedingPages({
+      signerId: signer.id,
+      pageCount: input.pageCount,
+      existingFields: workingFields,
+      position: input.position,
+      scope,
+      label: input.label,
+    });
+    skippedCount += plan.skippedPages.length;
+    for (const item of plan.added) {
+      added.push(item);
+      workingFields.push(item);
+    }
+  }
+
+  return {
+    signerCount: eligibleSigners.length,
+    targetPages,
+    added,
+    skippedCount,
+  };
+}
+
+export function clearPlacedInitials<
+  T extends { fieldType: string; signerId: string; documentId?: string | null | undefined },
+>(
+  fields: readonly T[],
+  options?: {
+    signerId?: string | null | undefined;
+    documentId?: string | null | undefined;
+    fallbackDocumentId?: string | null | undefined;
+  },
+): { remaining: T[]; removedCount: number } {
+  const remaining: T[] = [];
+  let removedCount = 0;
+  const filterByDoc = options !== undefined && options.documentId !== undefined;
+  const filterSignerId = options?.signerId ?? null;
+
+  for (const field of fields) {
+    const docMatches =
+      !filterByDoc || (field.documentId ?? options.fallbackDocumentId ?? null) === options.documentId;
+    const signerMatches = !filterSignerId || field.signerId === filterSignerId;
+    if (field.fieldType === 'initials' && docMatches && signerMatches) {
+      removedCount += 1;
+      continue;
+    }
+    remaining.push(field);
+  }
+
+  return { remaining, removedCount };
+}
+
+export function countInitialedPages(input: {
+  fields: readonly { fieldType: string; signerId?: string | undefined; pageNumber: number }[];
+  pageCount: number;
+  scope?: InitialPageScope | undefined;
+  signerId?: string | null | undefined;
+}): { coveredPages: number; targetPages: number; initialsFieldCount: number } {
+  const pages = resolveInitialTargetPages(input.pageCount, input.scope ?? 'preceding');
+  const targetPageSet = new Set<number>(pages);
+  const coveredSet = new Set<number>();
+  let initialsFieldCount = 0;
+
+  for (const field of input.fields) {
+    if (field.fieldType !== 'initials') continue;
+    if (input.signerId && field.signerId !== input.signerId) continue;
+    initialsFieldCount += 1;
+    if (targetPageSet.has(field.pageNumber)) {
+      coveredSet.add(field.pageNumber);
+    }
+  }
+
+  return {
+    coveredPages: coveredSet.size,
+    targetPages: pages.length,
+    initialsFieldCount,
   };
 }
 

@@ -102,16 +102,16 @@ suite('payment reminder settings (#2488)', () => {
 
   it('defaults to 30 days and no weekly item, with no row made by reading', async () => {
     const o = await org();
-    expect(await query<Setting>(o, 'finance.collection_setting.get', {}, o.viewer)).toEqual({ termsDays: 30, weeklyItem: false });
+    expect(await query<Setting>(o, 'finance.collection_setting.get', {}, o.viewer)).toMatchObject({ termsDays: 30, weeklyItem: false });
     const rows = await admin(async (c) => (await c.query('SELECT 1 FROM ludy_finance.collection_setting WHERE org_id = $1', [o.orgId])).rowCount);
     expect(rows).toBe(0);
   });
 
   it('is set by an owner or an admin, read by everyone, and refused to a member and a viewer', async () => {
     const o = await org();
-    expect(await execute<Setting>(o, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: true })).toEqual({ termsDays: 45, weeklyItem: true });
-    expect(await execute<Setting>(o, 'finance.collection_setting.set', { termsDays: 15, weeklyItem: true }, o.admin)).toEqual({ termsDays: 15, weeklyItem: true });
-    for (const user of [o.owner, o.admin, o.member, o.viewer]) expect(await query<Setting>(o, 'finance.collection_setting.get', {}, user)).toEqual({ termsDays: 15, weeklyItem: true });
+    expect(await execute<Setting>(o, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: true })).toMatchObject({ termsDays: 45, weeklyItem: true });
+    expect(await execute<Setting>(o, 'finance.collection_setting.set', { termsDays: 15, weeklyItem: true }, o.admin)).toMatchObject({ termsDays: 15, weeklyItem: true });
+    for (const user of [o.owner, o.admin, o.member, o.viewer]) expect(await query<Setting>(o, 'finance.collection_setting.get', {}, user)).toMatchObject({ termsDays: 15, weeklyItem: true });
     await expect(execute(o, 'finance.collection_setting.set', { termsDays: 10, weeklyItem: false }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(execute(o, 'finance.collection_setting.set', { termsDays: 10, weeklyItem: false }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     // One row, whoever wrote it.
@@ -284,7 +284,7 @@ suite('payment reminder settings (#2488)', () => {
     await execute(o, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: false });
     await execute(o, 'finance.customer_collection.set', { partyId: p, termsDays: 42, pausedUntil: null });
 
-    expect(await query<Setting>(o, 'finance.collection_setting.get', {}, scoped)).toEqual({ termsDays: 45, weeklyItem: false });
+    expect(await query<Setting>(o, 'finance.collection_setting.get', {}, scoped)).toMatchObject({ termsDays: 45, weeklyItem: false });
     expect(await query<Customer>(o, 'finance.customer_collection.get', { partyId: p }, scoped)).toMatchObject({ partyId: p, termsDays: 42 });
     const listed = await query<CustomerCollectionList>(o, 'finance.customer_collection.list', {}, scoped);
     expect(listed.customers.some((c) => c.partyId === p)).toBe(true);
@@ -321,7 +321,7 @@ suite('payment reminder settings (#2488)', () => {
     await expect(query(b, 'finance.customer_collection.get', { partyId: p })).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND' });
     await expect(execute(b, 'finance.customer_collection.set', { partyId: p, termsDays: 9, pausedUntil: null })).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND' });
     await execute(a, 'finance.collection_setting.set', { termsDays: 90, weeklyItem: true });
-    expect(await query<Setting>(b, 'finance.collection_setting.get', {})).toEqual({ termsDays: 30, weeklyItem: false });
+    expect(await query<Setting>(b, 'finance.collection_setting.get', {})).toMatchObject({ termsDays: 30, weeklyItem: false });
   });
 
   it('goes with the party that is removed (the purge of an org lists both tables: org-purge-coverage.test.ts)', async () => {

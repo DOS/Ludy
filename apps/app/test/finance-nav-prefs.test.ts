@@ -142,11 +142,12 @@ describe('Finance active sub-item helpers', () => {
     expect(activeFinanceStockItem('/o/acme/journal')).toBeNull();
   });
 
-  it('matches Books sub-routes (journal, ledger, fixed-assets)', () => {
+  it('matches Books sub-routes (journal, ledger, fixed-assets, budgets)', () => {
     expect(activeFinanceBooksItem('/o/acme/journal')).toBe('journal');
     expect(activeFinanceBooksItem('/o/acme/journal/opening-balances')).toBe('journal');
     expect(activeFinanceBooksItem('/o/acme/ledger')).toBe('ledger');
     expect(activeFinanceBooksItem('/o/acme/fixed-assets')).toBe('fixedAssets');
+    expect(activeFinanceBooksItem('/o/acme/budgets')).toBe('budgets');
     expect(activeFinanceBooksItem('/o/acme/stock')).toBeNull();
   });
 });

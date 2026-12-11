@@ -61,6 +61,7 @@ import { useLegalEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { isDraftSignEnvelopeStale } from '../quote-sign-handoff.tsx';
 import { ErrorText } from '../ui.tsx';
+import { AcceptanceLiquidationDialog } from './acceptance-liquidation-dialog.tsx';
 import {
   PostSealProjectKickoffDialog,
   type PostSealProjectKickoffCreated,
@@ -555,6 +556,7 @@ function PricingInvoiceDraftDialog({
 
 export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }: PostSealBridgeCardProps) {
   const t = useTranslations('sign.postSealBridge');
+  const tProtocol = useTranslations('sign.acceptanceProtocol');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const navigate = useNavigate();
@@ -574,6 +576,7 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
   const [aiDraft, setAiDraft] = useState<SignPostSealDraftResult | null>(null);
   const [pricingDialogOpen, setPricingDialogOpen] = useState(false);
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [protocolDialogOpen, setProtocolDialogOpen] = useState(false);
   const [createdProject, setCreatedProject] = useState<PostSealProjectKickoffCreated | null>(null);
   const [syncDealAmount, setSyncDealAmount] = useState(true);
   const [acceptedOrder, setAcceptedOrder] = useState<{ id: string; number: string | null } | null>(null);
@@ -1112,6 +1115,37 @@ export function PostSealBridgeCard({ slug, envelope, deposit, fields, canEdit }:
               vyPending={vyDraftMutation.isPending}
               onRequestVyDraft={() => vyDraftMutation.mutate()}
               onProjectCreated={(created) => setCreatedProject(created)}
+            />
+          </div>
+        ) : null}
+
+        {canEdit ? (
+          <div
+            className={`space-y-2${hasFinance || canShowProjectKickoff ? ' border-t border-border pt-2.5' : ''}`}
+            data-testid="post-seal-acceptance-protocol-section"
+          >
+            <p className="font-medium text-foreground">{tProtocol('sectionTitle')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setProtocolDialogOpen(true)}
+                data-testid="post-seal-acceptance-protocol-btn"
+              >
+                {tProtocol('openButton')}
+              </Button>
+            </div>
+            <AcceptanceLiquidationDialog
+              open={protocolDialogOpen}
+              onOpenChange={setProtocolDialogOpen}
+              slug={slug}
+              envelope={envelope}
+              parentContractValueVnd={contractAmount}
+              buyerName={buyerName}
+              buyerTaxCode={buyerTaxCode}
+              canEdit={canEdit}
             />
           </div>
         ) : null}

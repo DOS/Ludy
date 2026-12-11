@@ -90,6 +90,7 @@ const FINANCE_SCREENS = {
     { path: 'bank' },
     // The third and second tabs of Sổ sách: not menu items, and found with Ctrl K by their names.
     { path: 'fixed-assets', app: 'finance', find: 'fixedAssets' },
+    { path: 'budgets', app: 'finance', find: 'budgets' },
     { path: 'ledger', app: 'finance', find: 'ledger' },
     { path: 'vat' },
     // The tax portal's list: the second tab of Thuế, after the VAT return.

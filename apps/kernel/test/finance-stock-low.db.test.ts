@@ -374,7 +374,7 @@ suite('the finance coworker on stock: low items, the lines and the reorder facts
       const b = await org();
       await execute(a, 'finance.collection_setting.set', { termsDays: 45, weeklyItem: true });
       await execute(a, 'finance.stock_setting.set', { leadDays: 7 });
-      expect(await query<{ termsDays: number; weeklyItem: boolean }>(a, 'finance.collection_setting.get', {})).toEqual({ termsDays: 45, weeklyItem: true });
+      expect(await query<{ termsDays: number; weeklyItem: boolean }>(a, 'finance.collection_setting.get', {})).toMatchObject({ termsDays: 45, weeklyItem: true });
       expect(await query<{ leadDays: number; expiryWarnDays: number }>(b, 'finance.stock_setting.get', {})).toEqual({ leadDays: 14, expiryWarnDays: 30 });
       // Updating collection_setting preserves stock_lead_days, and updating stock_setting preserves terms_days and weekly_item.
       await execute(a, 'finance.collection_setting.set', { termsDays: 60, weeklyItem: false });
