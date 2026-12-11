@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { isCurrentPdfTargetRendered, PdfCanvasViewer } from '../src/components/sign/pdf-canvas-viewer.tsx';
 import {
   computeFitToWidthScale,
   computeLazyPageWindow,
@@ -17,6 +16,36 @@ import {
   PageDimensionCache,
   releaseCanvasMemory,
 } from '../src/lib/sign-pdf-lazy.ts';
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => ({
+            queryKey: options?.input === undefined ? path : [...path, options.input],
+            queryFn: () => Promise.reject(new Error('not fetched')),
+          });
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    queryClient: new QC(),
+    client: {},
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    apiFetch: vi.fn(),
+    fetchFile: vi.fn(),
+    uploadFiles: vi.fn(),
+  };
+});
+
+const { isCurrentPdfTargetRendered, PdfCanvasViewer } = await import('../src/components/sign/pdf-canvas-viewer.tsx');
 
 afterEach(() => {
   vi.unstubAllGlobals();
