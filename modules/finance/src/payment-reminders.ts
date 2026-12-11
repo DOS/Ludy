@@ -993,7 +993,7 @@ export const paymentReminderZaloSettle = defineCommand({
     if (!updated) {
       throw new DomainError('REMINDER_LOG_NOT_FOUND', 404, 'Không tìm thấy nhật ký nhắc thu nợ này');
     }
-    ctx.audit({ log_id: logId, status: input.status, has_external_id: externalMessageId !== null });
+    ctx.audit({ log_id: logId, status: input.status });
     return { logId: updated.id, status: input.status, externalMessageId: updated.external_message_id };
   },
 });
