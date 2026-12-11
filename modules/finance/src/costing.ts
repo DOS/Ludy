@@ -459,29 +459,43 @@ async function readChannelCostingRows(
       GROUP BY 1
       LIMIT ${COSTING_PROFITABILITY_LIMIT_MAX}`.execute(ctx.trx);
     for (const r of cogsRows) {
-      if (r.channel) cogsByChannel.set(r.channel, r.cogs);
+      if (!r.channel) continue;
+      const ch = r.channel === 'direct' ? 'direct' : normalizeMarketplaceChannel(r.channel);
+      if (ch === null) continue;
+      const prev = cogsByChannel.get(ch);
+      cogsByChannel.set(ch, prev ? canonical(money(prev).plus(money(r.cogs))) : canonical(money(r.cogs)));
+    }
+  }
+
+  const revByChannel = new Map<string, { revenue: string; ledgerCogs: string }>();
+  for (const r of revRows) {
+    const ch = r.channel === 'direct' ? 'direct' : normalizeMarketplaceChannel(r.channel);
+    if (ch === null) continue;
+    const prev = revByChannel.get(ch);
+    if (prev) {
+      prev.revenue = canonical(money(prev.revenue).plus(money(r.net_revenue)));
+      prev.ledgerCogs = canonical(money(prev.ledgerCogs).plus(money(r.ledger_cogs)));
+    } else {
+      revByChannel.set(ch, {
+        revenue: canonical(money(r.net_revenue)),
+        ledgerCogs: canonical(money(r.ledger_cogs)),
+      });
     }
   }
 
   const out: CostingRawRow[] = [];
-  const seen = new Set<string>();
-  for (const r of revRows) {
-    const ch = r.channel === 'direct' ? 'direct' : normalizeMarketplaceChannel(r.channel);
-    if (ch === null) continue;
-    seen.add(r.channel);
-    const cogs = stockPeriodId !== null ? (cogsByChannel.get(r.channel) ?? '0') : r.ledger_cogs;
+  for (const [ch, entry] of revByChannel.entries()) {
+    const cogs = stockPeriodId !== null ? (cogsByChannel.get(ch) ?? '0') : entry.ledgerCogs;
     out.push({
       key: ch,
       code: ch,
       label: ch,
-      revenue: r.net_revenue,
+      revenue: entry.revenue,
       cogs,
     });
   }
-  for (const [rawChannel, cogs] of cogsByChannel.entries()) {
-    if (seen.has(rawChannel)) continue;
-    const ch = rawChannel === 'direct' ? 'direct' : normalizeMarketplaceChannel(rawChannel);
-    if (ch === null) continue;
+  for (const [ch, cogs] of cogsByChannel.entries()) {
+    if (revByChannel.has(ch)) continue;
     out.push({
       key: ch,
       code: ch,

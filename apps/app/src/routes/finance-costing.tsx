@@ -4,7 +4,7 @@
 // badges, 1-click formula-safe CSV export, and optional Ly Finance Drawer handoff.
 // Works 100% deterministically with AI off.
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { CostingMarginStatusOut, CostingProfitabilityRowOut } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -74,8 +74,7 @@ export function FinanceCostingPage() {
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
 
-  const todayQuery = useQuery(orpc.financeToday.get.queryOptions());
-  const today = todayQuery.data?.today ?? new Date().toISOString().slice(0, 10);
+  const today = useMemo(() => new Date(), []);
   const months = useMemo(() => closeMonths(today), [today]);
 
   const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
@@ -87,20 +86,26 @@ export function FinanceCostingPage() {
   const queryInput = useMemo(
     () => ({
       month,
-      ...(entity.entityId ? { legalEntityId: entity.entityId } : {}),
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
     }),
-    [month, entity.entityId],
+    [month, entity.legalEntityId],
   );
 
-  const costingQuery = useQuery(orpc.financeCosting.profitability.queryOptions({ input: queryInput }));
+  const costingQuery = useQuery({
+    ...orpc.financeCosting.profitability.queryOptions({ input: queryInput }),
+    enabled: entity.ready,
+  });
   const report = costingQuery.data;
 
-  const channelDisplayName = (key: string): string => {
-    if (key === 'direct' || key === 'shopee' || key === 'tiktok' || key === 'lazada') {
-      return t(`channels.${key}`);
-    }
-    return key;
-  };
+  const channelDisplayName = useCallback(
+    (key: string): string => {
+      if (key === 'direct' || key === 'shopee' || key === 'tiktok' || key === 'lazada') {
+        return t(`channels.${key}`);
+      }
+      return key;
+    },
+    [t],
+  );
 
   const tabRows = useMemo<readonly CostingProfitabilityRowOut[]>(() => {
     if (!report) return [];
@@ -118,7 +123,7 @@ export function FinanceCostingPage() {
       const haystack = normalizeSearch(`${row.code ?? ''} ${displayLabel}`);
       return haystack.includes(q);
     });
-  }, [tabRows, statusFilter, search, activeTab]);
+  }, [tabRows, statusFilter, search, activeTab, channelDisplayName]);
 
   const lossCounts = useMemo(() => {
     if (!report) return { sku: 0, customer: 0, channel: 0 };
