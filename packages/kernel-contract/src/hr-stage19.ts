@@ -153,3 +153,44 @@ export const zHrTimesheetConfirmationResolveDisputeResult = z.object({
   skippedNoOptInCount: z.number().int().min(0),
 });
 export type HrTimesheetConfirmationResolveDisputeResult = z.infer<typeof zHrTimesheetConfirmationResolveDisputeResult>;
+
+export const zHrSelfTimesheetItem = z.object({
+  period: zHrTimesheetPeriodView,
+  confirmation: zHrTimesheetConfirmationView,
+});
+export type HrSelfTimesheetItem = z.infer<typeof zHrSelfTimesheetItem>;
+
+export const zHrSelfTimesheetList = z.strictObject({
+  limit: z.number().int().min(1).max(50).default(12),
+  month: zHrMonth.optional(),
+});
+export type HrSelfTimesheetList = z.input<typeof zHrSelfTimesheetList>;
+
+export const zHrSelfTimesheetListResult = z.object({
+  employeeId: zId.nullable(),
+  items: z.array(zHrSelfTimesheetItem),
+});
+export type HrSelfTimesheetListResult = z.infer<typeof zHrSelfTimesheetListResult>;
+
+export const zHrSelfTimesheetGet = z
+  .strictObject({
+    periodId: zId.optional(),
+    confirmationId: zId.optional(),
+    month: zHrMonth.optional(),
+  })
+  .refine((v) => Boolean(v.periodId || v.confirmationId || v.month), {
+    message: 'periodId, confirmationId, or month is required',
+  });
+export type HrSelfTimesheetGet = z.input<typeof zHrSelfTimesheetGet>;
+
+export const zHrSelfTimesheetConfirm = z.strictObject({
+  confirmationId: zId,
+});
+export type HrSelfTimesheetConfirm = z.input<typeof zHrSelfTimesheetConfirm>;
+
+export const zHrSelfTimesheetDispute = z.strictObject({
+  confirmationId: zId,
+  reason: z.string().trim().min(1).max(HR_TIMESHEET_NOTE_MAX),
+  correctionId: zId.optional(),
+});
+export type HrSelfTimesheetDispute = z.input<typeof zHrSelfTimesheetDispute>;

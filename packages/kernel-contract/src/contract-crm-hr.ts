@@ -765,6 +765,24 @@ import {
   zHrShiftScheduleAiResult,
 } from './hr-stage18.ts';
 import {
+  zHrSelfTimesheetConfirm,
+  zHrSelfTimesheetDispute,
+  zHrSelfTimesheetGet,
+  zHrSelfTimesheetItem,
+  zHrSelfTimesheetList,
+  zHrSelfTimesheetListResult,
+  zHrTimesheetConfirmationResolveDispute,
+  zHrTimesheetConfirmationResolveDisputeResult,
+  zHrTimesheetPeriodGet,
+  zHrTimesheetPeriodGetResult,
+  zHrTimesheetPeriodLock,
+  zHrTimesheetPeriodLockResult,
+  zHrTimesheetPeriodPublish,
+  zHrTimesheetPeriodPublishResult,
+  zHrTimesheetPeriodReopen,
+  zHrTimesheetPeriodReopenResult,
+} from './hr-stage19.ts';
+import {
   zHrPayslipDisputeResolve,
   zHrPayslipPublish,
   zHrPayslipPublishResult,
@@ -1211,6 +1229,19 @@ export const hrContract = {
       save: oc.input(zHrSelfChatLinkSave).output(zHrSelfChatLinkState),
       revoke: oc.input(zHrSelfChatLinkRevoke).output(zHrSelfChatLinkState),
     },
+    timesheet: {
+      list: oc.input(zHrSelfTimesheetList).output(zHrSelfTimesheetListResult),
+      get: oc.input(zHrSelfTimesheetGet).output(zHrSelfTimesheetItem),
+      confirm: oc.input(zHrSelfTimesheetConfirm).output(zHrSelfTimesheetItem),
+      dispute: oc.input(zHrSelfTimesheetDispute).output(zHrSelfTimesheetItem),
+    },
+  },
+  timesheetPeriod: {
+    get: oc.input(zHrTimesheetPeriodGet).output(zHrTimesheetPeriodGetResult),
+    publish: oc.input(zHrTimesheetPeriodPublish).output(zHrTimesheetPeriodPublishResult),
+    lock: oc.input(zHrTimesheetPeriodLock).output(zHrTimesheetPeriodLockResult),
+    reopen: oc.input(zHrTimesheetPeriodReopen).output(zHrTimesheetPeriodReopenResult),
+    resolveDispute: oc.input(zHrTimesheetConfirmationResolveDispute).output(zHrTimesheetConfirmationResolveDisputeResult),
   },
   shifts: {
     templates: {
