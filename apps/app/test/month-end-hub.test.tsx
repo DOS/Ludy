@@ -376,7 +376,7 @@ describe('MonthEndHubView rendering', () => {
     const html = await renderHub({
       locale: 'en',
       initialTab: 'cross_audit',
-      aiMeter: { aiOn: true, state: 'ok', resetAt: null },
+      aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
       summary: SAMPLE_LY_AI,
     });
 
@@ -411,7 +411,7 @@ describe('MonthEndHubView rendering', () => {
     const viHtml = await renderHub({
       locale: 'vi',
       initialTab: 'cross_audit',
-      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
       summary: null,
     });
 
@@ -426,7 +426,7 @@ describe('MonthEndHubView rendering', () => {
     const html = await renderHub({
       locale: 'vi',
       initialTab: 'managerial_pnl',
-      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
     });
 
     expect(html).toContain('data-testid="month-end-managerial-pnl-panel"');
@@ -441,7 +441,7 @@ describe('MonthEndHubView rendering', () => {
       locale: 'vi',
       initialTab: 'receipts',
       role: 'owner',
-      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
     });
 
     expect(ownerHtml).toContain('data-testid="receipt-upload-form"');
@@ -454,7 +454,7 @@ describe('MonthEndHubView rendering', () => {
       locale: 'vi',
       initialTab: 'receipts',
       role: 'viewer',
-      aiMeter: { aiOn: false, state: 'ok', resetAt: null },
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
     });
 
     expect(viewerHtml).not.toContain('data-testid="receipt-upload-form"');

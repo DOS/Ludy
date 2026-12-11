@@ -132,7 +132,7 @@ describe('the month-close checklist card', () => {
     // The open ones in the fixed order (depreciation comes before the lock), the done one last.
     expect(rowKeys(en)).toEqual(['depreciation', 'lock', 'proposals']);
     expect(en).toContain('The depreciation and prepaid cost allocation of this month are not posted');
-    expect(hrefs(en)).toEqual(['/o/demo/fixed-assets', '/o/demo/ledger']);
+    expect(hrefs(en)).toEqual(['/o/demo/accounting/month-end', '/o/demo/fixed-assets', '/o/demo/ledger']);
     expect(en).toContain('Open Fixed assets');
     // A yes or no item, like the stock close: no number in its status cell.
     expect(en).not.toContain('data-testid="month-close-count-depreciation"');
@@ -140,10 +140,10 @@ describe('the month-close checklist card', () => {
     const vi = await render(withAssets, NONE('off'), 'vi');
     expect(vi).toContain('Chưa ghi khấu hao tài sản cố định và phân bổ chi phí trả trước của tháng này');
     expect(vi).toContain('Mở Tài sản cố định');
-    // Done: the done text, and no link.
+    // Done: the done text, and no item link (only the Month-End Close Hub header link).
     const done = await render({ ...CHECKLIST, items: [item('depreciation', 0)] }, NONE('off'), 'en');
     expect(done).toContain('The depreciation and prepaid cost allocation of this month are posted');
-    expect(done).not.toContain('<a ');
+    expect(hrefs(done)).toEqual(['/o/demo/accounting/month-end']);
   });
 
   it('shows the same checklist in Vietnamese with full diacritics', async () => {
@@ -159,6 +159,7 @@ describe('the month-close checklist card', () => {
   it('links each open item to the screen where a person does it, and a done item to nothing', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'en');
     expect(hrefs(html)).toEqual([
+      '/o/demo/accounting/month-end',
       '/o/demo/inbox?status=pending',
       '/o/demo/portal-invoices?period=2026-10',
       '/o/demo/bank?month=2026-10',
@@ -169,13 +170,13 @@ describe('the month-close checklist card', () => {
     expect(await render({ ...CHECKLIST, items: [item('vat', 1, '2026-Q4')] }, NONE('off'), 'en')).toContain('href="/o/demo/vat?period=2026-Q4"');
     // Only the sales list has invoices without a voucher: the link opens the sales tab.
     const sale = await render({ ...CHECKLIST, items: [{ key: 'invoices', count: 2, period: '2026-10', direction: 'sale' }] }, NONE('off'), 'en');
-    expect(hrefs(sale)).toEqual(['/o/demo/portal-invoices?period=2026-10&direction=sale']);
+    expect(hrefs(sale)).toEqual(['/o/demo/accounting/month-end', '/o/demo/portal-invoices?period=2026-10&direction=sale']);
   });
 
   it('makes every link, the status cell, the month picker and the retry 44 px high', async () => {
     const html = await render(CHECKLIST, NONE('off'), 'en');
     const links = [...html.matchAll(/<a [^>]*class="([^"]*)"/g)].map((m) => m[1] as string);
-    expect(links).toHaveLength(6);
+    expect(links).toHaveLength(7);
     for (const cls of links) expect(cls).toContain('min-h-11');
     // The select is the wrapper's child: the wrapper carries the rule that makes it 44 px.
     expect(html).toMatch(/class="[^"]*\[&amp;_select\]:min-h-11[^"]*"[^>]*data-slot="native-select-wrapper"/);
@@ -245,7 +246,7 @@ describe('the month-close checklist card', () => {
     const done: MonthClose = { ...CHECKLIST, items: CHECKLIST.items.map((i) => ({ ...i, count: 0 })) };
     const html = await render(done, NONE('quiet'), 'en');
     expect(html).toContain('Every item for this month is done.');
-    expect(html).not.toContain('<a ');
+    expect(hrefs(html)).toEqual(['/o/demo/accounting/month-end']);
     const loading = await render(null, null, 'en');
     expect(loading).toContain('aria-busy="true"');
     expect(rowKeys(loading)).toEqual([]);
