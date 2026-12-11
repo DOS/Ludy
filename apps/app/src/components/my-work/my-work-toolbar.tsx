@@ -20,8 +20,13 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import type { MyWorkCalendarMode, MyWorkProjectOption, UpcomingHorizon } from '../../lib/my-work.ts';
+import {
+  DEFAULT_MY_WORK_DISPLAY_PREFS,
+  type MyWorkDisplayPrefs,
+} from '../../lib/my-work-display-prefs.ts';
 import type { MyWorkLayoutMode } from '../../lib/my-work-prefs.ts';
 import { MyWorkVyPlannerTrigger } from '../my-work-vy-planner.tsx';
+import { MyWorkDisplayPopover } from './my-work-display-popover.tsx';
 
 export type MyWorkTab = TodoListView | 'upcoming' | 'calendar';
 
@@ -43,6 +48,9 @@ export interface MyWorkToolbarProps {
   onLayoutModeChange: (next: MyWorkLayoutMode) => void;
   splitCalendarOpen: boolean;
   onToggleSplitCalendar: () => void;
+  displayPrefs?: MyWorkDisplayPrefs | undefined;
+  onDisplayPrefsChange?: ((next: MyWorkDisplayPrefs) => void) | undefined;
+  onResetDisplayPrefs?: (() => void) | undefined;
   vyOpen: boolean;
   onToggleVy: () => void;
   vyTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
@@ -91,6 +99,9 @@ export function MyWorkToolbar({
   onLayoutModeChange,
   splitCalendarOpen,
   onToggleSplitCalendar,
+  displayPrefs = DEFAULT_MY_WORK_DISPLAY_PREFS,
+  onDisplayPrefsChange,
+  onResetDisplayPrefs,
   vyOpen,
   onToggleVy,
   vyTriggerRef,
@@ -199,6 +210,17 @@ export function MyWorkToolbar({
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <MyWorkDisplayPopover
+            prefs={displayPrefs}
+            onPrefsChange={onDisplayPrefsChange ?? (() => {})}
+            onReset={onResetDisplayPrefs ?? (() => {})}
+            layoutMode={layoutMode}
+            onLayoutModeChange={onLayoutModeChange}
+            splitCalendarOpen={splitCalendarOpen}
+            onSplitCalendarChange={(open) => {
+              if (open !== splitCalendarOpen) onToggleSplitCalendar();
+            }}
+          />
           <MyWorkVyPlannerTrigger
             slug={slug}
             open={vyOpen}
