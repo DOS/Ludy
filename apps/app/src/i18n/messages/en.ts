@@ -34829,6 +34829,15 @@ export const en = {
       missingReasonAttachment: 'Please upload the required file',
       missingReasonPricing: 'Please select a pricing option',
     },
+    ceremonyDraft: {
+      badge: 'Saved on this device',
+      title: 'Unfinished draft found',
+      summary: '{count} fields saved at {time}. Restore to continue or discard the draft.',
+      restoreButton: 'Restore draft',
+      discardButton: 'Discard draft',
+      restoredToast: 'Restored {count} fields from your draft.',
+      discardedToast: 'Draft removed from this device.',
+    },
     verify: {
       title: 'Offline PDF integrity verifier',
       subtitle: 'Integrity is checked directly in your browser. Your PDF never leaves your device.',

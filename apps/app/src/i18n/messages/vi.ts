@@ -34833,6 +34833,15 @@ export const vi = {
       missingReasonAttachment: 'Vui lòng tải lên tệp đính kèm',
       missingReasonPricing: 'Vui lòng chọn gói dịch vụ',
     },
+    ceremonyDraft: {
+      badge: 'Bản nháp trên thiết bị',
+      title: 'Tìm thấy bản điền dở chưa gửi',
+      summary: 'Đã lưu {count} ô lúc {time}. Chọn khôi phục để tiếp tục hoặc xóa bản nháp.',
+      restoreButton: 'Khôi phục bản điền dở',
+      discardButton: 'Xóa bản nháp',
+      restoredToast: 'Đã khôi phục {count} ô từ bản nháp.',
+      discardedToast: 'Đã xóa bản nháp trên thiết bị này.',
+    },
     verify: {
       title: 'Xác minh tệp PDF ngoại tuyến',
       subtitle: 'Kiểm tra toàn vẹn trực tiếp trên trình duyệt. Tệp PDF của bạn không bao giờ rời thiết bị.',
