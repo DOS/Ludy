@@ -34830,6 +34830,17 @@ export const en = {
       missingReasonChoice: 'Please select an option',
       missingReasonAttachment: 'Please upload the required file',
       missingReasonPricing: 'Please select a pricing option',
+      preSignSummary: {
+        heading: '3-line summary before signing',
+        verifiedBadge: 'Verified summary',
+        collapseButton: 'Collapse',
+        expandButton: 'Show summary',
+        line1Label: 'Document',
+        line2Label: 'Key details',
+        line3Label: 'Next step',
+        jumpNextButton: 'Jump to next field',
+        openTermsButton: 'View full terms',
+      },
     },
     ceremonyDraft: {
       badge: 'Saved on this device',

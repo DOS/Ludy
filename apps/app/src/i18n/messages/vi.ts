@@ -34834,6 +34834,17 @@ export const vi = {
       missingReasonChoice: 'Vui lòng chọn một phương án',
       missingReasonAttachment: 'Vui lòng tải lên tệp đính kèm',
       missingReasonPricing: 'Vui lòng chọn gói dịch vụ',
+      preSignSummary: {
+        heading: 'Tóm tắt 3 dòng trước khi ký',
+        verifiedBadge: 'Tóm tắt đã duyệt',
+        collapseButton: 'Thu gọn',
+        expandButton: 'Xem tóm tắt',
+        line1Label: 'Hồ sơ',
+        line2Label: 'Nội dung chính',
+        line3Label: 'Bước tiếp theo',
+        jumpNextButton: 'Đi tới ô tiếp theo',
+        openTermsButton: 'Xem đầy đủ điều khoản',
+      },
     },
     ceremonyDraft: {
       badge: 'Bản nháp trên thiết bị',
