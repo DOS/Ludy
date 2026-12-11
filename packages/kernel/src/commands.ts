@@ -60,6 +60,7 @@ import { fileHoldCommands } from './evidence-holds.ts';
 import { extractionCommands, legalEntityMoveRefused, readAgainIn, refuseWhileReextracting } from './extraction.ts';
 import { ingestFileRow, zIngestFile } from './files.ts';
 import { createOrgCommand, myOrgs, orgCreateCommand, type OrgCreateLimits, type OrgSummary } from './identity.ts';
+import { syncExternalOrgCommand, syncExternalOrgSystemCommand } from './external-org-sync.ts';
 import { acceptInvite, createInvite, inviteCreateCommand, revokeInvite, type InviteLimits } from './invites.ts';
 import { mailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { auditLogCommands } from './audit-log.ts';
@@ -1405,6 +1406,8 @@ const otherKernelCommands = [
   ...subjectKeyCommands,
   ...hrMinutesAttachCommands,
   ...coworkerChatCommands,
+  syncExternalOrgCommand,
+  syncExternalOrgSystemCommand,
 ];
 
 // The kernel's commands; options.orgCreateLimits sets the org creation limits (default DEFAULT_ORG_CREATE_LIMITS),
