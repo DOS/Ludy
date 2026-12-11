@@ -169,7 +169,7 @@ export interface ShellNavProps {
   // Live conversation counts for the nested Engage secondary sidebar tree.
   sidebarEngage?: SidebarEngageData | undefined;
   notesEnabled?: boolean | undefined;
-  orgs: readonly { orgId: string; slug: string; name: string; externallySynced?: boolean }[];
+  orgs: readonly { orgId: string; slug: string; name: string; externallySynced?: boolean | undefined }[];
   email: string | undefined;
   onOpenPalette: () => void;
   paletteKeys: string;

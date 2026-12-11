@@ -20,7 +20,7 @@ export interface ClientRow {
 export type Landing = { to: 'clients' } | { to: 'overview'; slug: string } | { to: 'onboarding' };
 
 export function landingFor(
-  orgs: ReadonlyArray<{ orgId?: string; slug: string }>,
+  orgs: ReadonlyArray<{ orgId?: string | undefined; slug: string }>,
   activeOrgId?: string | null,
 ): Landing {
   const [first] = orgs;
