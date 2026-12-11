@@ -59,7 +59,7 @@ export const timesheetFreezeAiSource = defineQuery({
   input: zHrTimesheetFreezeAiAsk,
   access: STAFF_ROLES,
   sensitive: true,
-  auditDetail: (input) => ({ scope: 'hr.timesheet_freeze_ai', month: input.month }),
+  auditDetail: () => ({ scope: 'hr.timesheet_freeze_ai' }),
   handler: async (ctx, input): Promise<HrTimesheetFreezeAiSource> => {
     const parsed = zHrTimesheetFreezeAiAsk.parse(input);
     if (parsed.legalEntityId !== undefined) {

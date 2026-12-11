@@ -282,7 +282,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
       await page.getByTestId('hr-my-tab-attendance').click();
       const ownerCard = page.getByTestId('hr-my-timesheet-card');
       await expect(ownerCard).toBeVisible();
-      await expect(ownerCard.getByTestId('hr-my-timesheet-status')).toContainText('Chờ xác nhận');
+      await expect(ownerCard.getByTestId('hr-my-timesheet-status')).toContainText('Chờ bạn xác nhận');
       await ownerCard.getByTestId('hr-my-timesheet-confirm').click();
       await expect(ownerCard.getByTestId('hr-my-timesheet-status')).toContainText('Đã xác nhận');
 
@@ -291,7 +291,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
       const memberCard = memberPage.getByTestId('hr-my-timesheet-card');
       await expect(memberCard).toBeVisible();
       await expect(memberCard).toHaveAttribute('data-deeplink-matched', 'true');
-      await expect(memberCard.getByTestId('hr-my-timesheet-status')).toContainText('Chờ xác nhận');
+      await expect(memberCard.getByTestId('hr-my-timesheet-status')).toContainText('Chờ bạn xác nhận');
 
       // Create an attendance correction via UI prefill CTA and link it to the dispute
       await memberCard.getByTestId('hr-my-timesheet-dispute-open').click();
@@ -311,6 +311,7 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
         .getByTestId('hr-my-timesheet-dispute-reason')
         .fill('Thiếu 2 giờ OT ngày kiểm kê');
       const corrSelect = memberCard.getByTestId('hr-my-timesheet-dispute-correction');
+      await expect(corrSelect.locator('option').nth(1)).toBeAttached();
       const firstCorrValue = await corrSelect.locator('option').nth(1).getAttribute('value');
       expect(firstCorrValue).toBeTruthy();
       correctionRequestId = firstCorrValue!;
@@ -355,7 +356,17 @@ test('Stage 19 Timesheet Freeze & Sign-off: publish, confirm/dispute, L1 resolve
       await memberCard.getByTestId('hr-my-timesheet-confirm').click();
       await expect(memberCard.getByTestId('hr-my-timesheet-status')).toContainText('Đã xác nhận');
 
-      // Clear pending attendance correction before clean period lock
+      // Clear pending attendance correction via L1 -> final approval before clean period lock
+      const l1Token = await requireAccessToken(l1Page);
+      const approveL1 = await postRpc(
+        l1Page.request,
+        'hr/attendance/corrections/approveL1',
+        l1Token,
+        slug,
+        { requestId: correctionRequestId, note: 'Quản lý cấp 1 đã duyệt đơn' },
+      );
+      expect(approveL1.status, `approveL1 failed: ${approveL1.text}`).toBe(200);
+
       const approveFinal = await postRpc(
         page.request,
         'hr/attendance/corrections/approveFinal',
