@@ -53,6 +53,17 @@ describe('the activation view', () => {
     expect(Object.keys(adActivators({ sandbox: true }))).toEqual(['sandboxwrite_ads']);
     expect(Object.keys(adActivators({}))).toEqual([]);
     expect(Object.keys(adActivators({ meta: { writeAppSecret: 'secret' } }))).toEqual(['metawrite_ads']);
+    expect(
+      Object.keys(
+        adActivators({
+          google: {
+            clientId: '123456789012-abcdef0123456789.apps.googleusercontent.com',
+            clientSecret: 'secret-1',
+            developerToken: 'dev-token-123',
+          },
+        }),
+      ),
+    ).toEqual(['googlewrite_ads']);
     expect(Object.isFrozen(adActivators({ sandbox: true }))).toBe(true);
   });
 });
