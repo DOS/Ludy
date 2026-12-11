@@ -90,7 +90,7 @@ BEGIN
       WHERE m.org_id = c.org_id AND m.user_id = c.connected_by AND m.role = 'owner' AND u.disabled_at IS NULL
     )
   ORDER BY c.org_id, c.id
-  LIMIT LEAST(GREATEST(p_limit, 1), 500);
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 500), 1), 500);
 END $$;
 REVOKE ALL ON FUNCTION ludy_ads.write_orphans(uuid, uuid, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_ads.write_orphans(uuid, uuid, integer) TO ludy_worker;

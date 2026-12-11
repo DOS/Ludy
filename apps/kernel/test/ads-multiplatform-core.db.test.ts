@@ -498,4 +498,128 @@ suite('multi-platform ads write core & SQL guards (#8081 Step 0b)', () => {
     );
     expect(events).toContainEqual({ type: 'ads.pause.queued', launch_id: launchId });
   });
+
+  it('blocks revoke via token_pause_shared and ads.pause.pending when another org or sibling account has an un-wound-down non-Meta launch with a revoked <x>write_ads twin', async () => {
+    const sharedHash = 'c'.repeat(64);
+    const orgA = await makeOrg();
+    const orgB = await makeOrg();
+    const startOn = todayIn(ZONE, new Date());
+    const endOn = addDays(startOn, 3);
+
+    async function seedRevokedWriteWithHash(orgId: string, owner: string, ext: string) {
+      const writeConn = await seedConnection(orgId, owner, 'googlewrite_ads', ext);
+      const account = await seedAdAccount(orgId, owner, 'google_ads', ext, { writeConnectionId: writeConn.id, writeEnabled: true });
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+          await c.query(`UPDATE ludy_ads.ad_account SET write_granted_by_hash = $3 WHERE org_id = $1 AND id = $2`, [orgId, account.adAccountId, sharedHash]);
+          await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK');
+          throw err;
+        }
+      });
+      await rows(`UPDATE ludy_kernel.channel_connection SET status = 'revoked', status_reason = 'disconnected' WHERE org_id = $1 AND id = $2`, [orgId, writeConn.id]);
+      await rows(`DELETE FROM ludy_kernel.credential WHERE org_id = $1 AND connection_id = $2`, [orgId, writeConn.id]);
+      // Clear write_connection_id so matching must go through the `<x>_ads` -> `<x>write_ads` twin branch.
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+          await c.query(`UPDATE ludy_ads.ad_account SET write_connection_id = NULL, write_granted_by_hash = NULL WHERE org_id = $1 AND id = $2`, [orgId, account.adAccountId]);
+          await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK');
+          throw err;
+        }
+      });
+      const revokes = await rows<{ id: string }>(`SELECT id FROM ludy_ads.ad_token_revoke WHERE org_id = $1 AND connection_id = $2`, [orgId, writeConn.id]);
+      const revokeId = revokes[0]?.id;
+      if (!revokeId) throw new Error('expected pending ad_token_revoke');
+      return { account, revokeId };
+    }
+
+    async function seedStartedLaunch(orgId: string, owner: string, account: { adAccountId: string; legalEntityId: string }, name: string) {
+      const draftId = randomUUID();
+      const launchId = randomUUID();
+      const proposalId = randomUUID();
+      const targeting = { locations: [{ country: 'VN' }], ageMin: 22, ageMax: 45, gender: 'all' as const, interests: [] as string[] };
+      const variants = [{ headline: name, primaryText: 'Shop now.', callToAction: 'learn_more' as const }];
+      const plan = completePlan({
+        name,
+        objective: 'traffic',
+        dailyBudget: '100000',
+        startOn,
+        endOn,
+        targeting,
+        linkUrl: 'https://example.com/shared-pause',
+        pageConnectionId: null,
+        sourcePostId: null,
+        mediaFileId: null,
+        variants,
+      });
+      expect(plan).not.toBeNull();
+      const hash = planHash(plan as NonNullable<typeof plan>, account.adAccountId, 'VND');
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+          await c.query(
+            `INSERT INTO ludy_ads.ad_campaign_draft
+              (org_id, id, ad_account_id, legal_entity_id, name, objective, status, revision, daily_budget, start_on, end_on, targeting, link_url, page_connection_id, variants, max_spend, proposal_id, approved_at, created_by)
+             VALUES ($1, $2, $3, $4, $5, 'traffic', 'approved', 1, 100000, $6, $7, $8::jsonb, 'https://example.com/shared-pause', NULL, $9::jsonb, 400000, $10, now(), $11)`,
+            [orgId, draftId, account.adAccountId, account.legalEntityId, name, startOn, endOn, JSON.stringify(targeting), JSON.stringify(variants), proposalId, owner],
+          );
+          await c.query(
+            `INSERT INTO ludy_ads.ad_launch
+              (org_id, id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, state, attempt, currency, daily_budget, start_on, end_on, amount, commit_until, created_by, started_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'launching', 1, 'VND', 100000, $8, $9, 400000, $9, $10, now())`,
+            [orgId, launchId, account.adAccountId, account.legalEntityId, draftId, proposalId, hash, startOn, endOn, owner],
+          );
+          await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+          await c.query('ALTER TABLE ludy_ads.ad_campaign_draft ENABLE ALWAYS TRIGGER campaign_draft_guard');
+          await c.query('COMMIT');
+        } catch (err) {
+          await c.query('ROLLBACK');
+          throw err;
+        }
+      });
+      return launchId;
+    }
+
+    const revA = await seedRevokedWriteWithHash(orgA.orgId, orgA.owner, '111-222-3331');
+    const revB = await seedRevokedWriteWithHash(orgB.orgId, orgB.owner, '111-222-3332');
+    const launchB = await seedStartedLaunch(orgB.orgId, orgB.owner, revB.account, 'Google Cross-Org Pause');
+
+    // Cross-org: token_pause_shared and ads.pause.pending both report blocked via orgB's googlewrite_ads twin.
+    const crossOrgBlocked = await workerDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.enter_system_context(${orgA.orgId}::uuid)`.execute(trx);
+      return (await sql<{ blocked: boolean }>`SELECT ludy_ads.token_pause_shared(${orgA.orgId}::uuid, ${revA.revokeId}::uuid) AS blocked`.execute(trx)).rows[0]?.blocked;
+    });
+    expect(crossOrgBlocked).toBe(true);
+    const pendingCrossOrg = await worker.query<{ launches: string[]; blocked: boolean }>('ads.pause.pending', { revokeId: revA.revokeId }, { actor: SYSTEM, orgId: orgA.orgId });
+    expect(pendingCrossOrg).toMatchObject({ launches: [], blocked: true });
+
+    // Once orgB's launch is wound down, cross-org is unblocked; adding a same-org sibling google_ads account with a started launch blocks via ads.pause.pending.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+        await c.query(`UPDATE ludy_ads.ad_launch SET state = 'stopped', finished_at = now(), wound_down_at = now() WHERE org_id = $1 AND id = $2`, [orgB.orgId, launchB]);
+        await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    const revA2 = await seedRevokedWriteWithHash(orgA.orgId, orgA.owner, '111-222-3333');
+    await seedStartedLaunch(orgA.orgId, orgA.owner, revA2.account, 'Google Same-Org Sibling Pause');
+    const pendingSameOrg = await worker.query<{ launches: string[]; blocked: boolean }>('ads.pause.pending', { revokeId: revA.revokeId }, { actor: SYSTEM, orgId: orgA.orgId });
+    expect(pendingSameOrg).toMatchObject({ launches: [], blocked: true });
+  });
 });
