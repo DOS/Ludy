@@ -2219,6 +2219,71 @@ export interface SignCeremonyReadyViewProps {
   setOverlayFieldRef?: (fieldId: string, el: HTMLButtonElement | null) => void;
 }
 
+export interface CeremonyInitialsSummary {
+  totalFields: number;
+  totalPages: number;
+  donePages: number;
+  remainingPages: number;
+  unfilledFieldIds: string[];
+  sourceAnswer: CeremonyFieldAnswer | null;
+}
+
+export function summarizeCeremonyInitials(
+  fields: readonly SignCeremonyField[],
+  answers: Readonly<Record<string, CeremonyFieldAnswer>>,
+): CeremonyInitialsSummary {
+  const initialsFields = fields.filter((f) => f.fieldType === 'initials');
+  if (initialsFields.length === 0) {
+    return {
+      totalFields: 0,
+      totalPages: 0,
+      donePages: 0,
+      remainingPages: 0,
+      unfilledFieldIds: [],
+      sourceAnswer: null,
+    };
+  }
+
+  const fieldsByPage = new Map<string, SignCeremonyField[]>();
+  const unfilledFieldIds: string[] = [];
+  let sourceAnswer: CeremonyFieldAnswer | null = null;
+
+  for (const field of initialsFields) {
+    const key = `${field.documentId ?? 'doc-1'}:${field.pageNumber}`;
+    const list = fieldsByPage.get(key);
+    if (list) list.push(field);
+    else fieldsByPage.set(key, [field]);
+
+    const answer = answers[field.id];
+    if (isFieldFilled(field, answer)) {
+      if (!sourceAnswer && answer?.signaturePngDataUrl) {
+        sourceAnswer = answer;
+      }
+    } else {
+      unfilledFieldIds.push(field.id);
+    }
+  }
+
+  let donePages = 0;
+  let remainingPages = 0;
+  for (const pageFields of fieldsByPage.values()) {
+    if (pageFields.every((f) => isFieldFilled(f, answers[f.id]))) {
+      donePages += 1;
+    } else {
+      remainingPages += 1;
+    }
+  }
+
+  return {
+    totalFields: initialsFields.length,
+    totalPages: fieldsByPage.size,
+    donePages,
+    remainingPages,
+    unfilledFieldIds,
+    sourceAnswer,
+  };
+}
+
 export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
   const { viewState, answers } = props;
   const submitCtaBrand = getBrandedCtaAttributes(viewState.branding);
@@ -2415,6 +2480,27 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
     ],
   );
 
+  const initialsSummary = useMemo(
+    () => summarizeCeremonyInitials(visibleFields, answers),
+    [visibleFields, answers],
+  );
+
+  const handleApplyRemainingInitials = () => {
+    const source = initialsSummary.sourceAnswer;
+    if (!source?.signaturePngDataUrl || initialsSummary.unfilledFieldIds.length === 0) return;
+    for (const fieldId of initialsSummary.unfilledFieldIds) {
+      props.onUpdateAnswer(fieldId, (prev) =>
+        withPreservedCeremonyFieldValues(prev, {
+          signaturePngDataUrl: source.signaturePngDataUrl,
+          ...(source.signatureKind ? { signatureKind: source.signatureKind } : {}),
+          ...(source.signatureTypedText ? { signatureTypedText: source.signatureTypedText } : {}),
+        }),
+      );
+    }
+    advanceActiveFieldAfter(initialsSummary.unfilledFieldIds);
+    toast(t('applyRemainingInitialsToast', { count: String(initialsSummary.unfilledFieldIds.length) }));
+  };
+
   const handleApplySavedKit = () => {
     if (savedKitPlan.length === 0) return;
     for (const item of savedKitPlan) {
@@ -2578,6 +2664,38 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
               {t('guidedReviewAndFinish')}
             </Button>
           )}
+        </div>
+      ) : null}
+
+      {!isApproverCeremony && initialsSummary.totalFields >= 2 ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 shadow-sm sm:px-4"
+          data-testid="ceremony-initials-bar"
+        >
+          <Badge
+            variant={initialsSummary.donePages >= initialsSummary.totalPages ? 'success' : 'secondary'}
+            className="text-xs tabular-nums"
+            data-testid="ceremony-initials-counter"
+          >
+            {t('initialsCounter', {
+              done: String(initialsSummary.donePages),
+              total: String(initialsSummary.totalPages),
+            })}
+          </Badge>
+          {initialsSummary.sourceAnswer?.signaturePngDataUrl && initialsSummary.unfilledFieldIds.length > 0 ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="min-h-11 shrink-0 text-xs"
+              onClick={handleApplyRemainingInitials}
+              data-testid="ceremony-apply-remaining-initials-btn"
+            >
+              {t('applyRemainingInitialsButton', {
+                count: String(Math.max(1, initialsSummary.remainingPages)),
+              })}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 
