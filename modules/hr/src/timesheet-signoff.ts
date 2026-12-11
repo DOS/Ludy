@@ -89,8 +89,67 @@ function summarizeCounts(rows: ReadonlyArray<{ status: HrTimesheetConfirmationSt
   return counts;
 }
 
+function periodAdvisoryKey(orgId: string, legalEntityId: string, month: string): string {
+  return `${orgId}:hr_timesheet_period:${legalEntityId}:${month}`;
+}
+
 async function lockPeriodKey(trx: CommandContext['trx'], key: string): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+async function lockPeriodKeyShared(trx: CommandContext['trx'], key: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
+}
+
+// Acquire the canonical exclusive advisory key before FOR UPDATE so lock/reopen/publish serialize
+// cleanly against shared confirmation transactions without lock-order cycles.
+async function selectPeriodForUpdateById(trx: CommandContext['trx'], orgId: string, periodId: string) {
+  const periodRef = await trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['legal_entity_id', 'month'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', periodId)
+    .executeTakeFirst();
+  if (!periodRef) return undefined;
+
+  await lockPeriodKey(trx, periodAdvisoryKey(orgId, periodRef.legal_entity_id, periodRef.month));
+
+  return trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .selectAll()
+    .where('org_id', '=', orgId)
+    .where('id', '=', periodId)
+    .forUpdate()
+    .executeTakeFirst();
+}
+
+// Non-admin employees and L1 managers must NOT run SELECT ... FOR SHARE on timesheet_period because
+// PostgreSQL applies timesheet_period_update (admin/owner-only) to FOR SHARE. A shared advisory lock
+// serializes with exclusive lockPeriodKey without triggering FOR UPDATE RLS or blocking peers.
+async function readPeriodWithSharedLock(
+  trx: CommandContext['trx'],
+  orgId: string,
+  legalEntityId: string,
+  periodId: string,
+) {
+  const periodRef = await trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['id', 'legal_entity_id', 'month'])
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('id', '=', periodId)
+    .executeTakeFirst();
+  if (!periodRef) return undefined;
+
+  await lockPeriodKeyShared(trx, periodAdvisoryKey(orgId, periodRef.legal_entity_id, periodRef.month));
+
+  return trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .selectAll()
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('id', '=', periodId)
+    .executeTakeFirst();
 }
 
 function toPeriodView(row: {
@@ -553,7 +612,7 @@ export const timesheetPeriodPublish = defineCommand({
     const callerUserId = userOf(ctx.actor);
     const legalEntityId = await resolveEntity(ctx, parsed.legalEntityId);
 
-    await lockPeriodKey(ctx.trx, `${ctx.orgId}:hr_timesheet_period:${legalEntityId}:${parsed.month}`);
+    await lockPeriodKey(ctx.trx, periodAdvisoryKey(ctx.orgId, legalEntityId, parsed.month));
 
     const existingPeriod = await ctx.trx
       .selectFrom('ludy_hr.timesheet_period')
@@ -812,13 +871,7 @@ export const timesheetPeriodLock = defineCommand({
     const parsed = zHrTimesheetPeriodLock.parse(input);
     const callerUserId = userOf(ctx.actor);
 
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parsed.periodId)
-      .forUpdate()
-      .executeTakeFirst();
+    const period = await selectPeriodForUpdateById(ctx.trx, ctx.orgId, parsed.periodId);
     if (!period) throw periodNotFound();
 
     if (period.status !== 'published') {
@@ -935,13 +988,7 @@ export const timesheetPeriodReopen = defineCommand({
     const parsed = zHrTimesheetPeriodReopen.parse(input);
     const callerUserId = userOf(ctx.actor);
 
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parsed.periodId)
-      .forUpdate()
-      .executeTakeFirst();
+    const period = await selectPeriodForUpdateById(ctx.trx, ctx.orgId, parsed.periodId);
     if (!period) throw periodNotFound();
 
     if (period.status !== 'locked') {
@@ -1050,22 +1097,15 @@ export const timesheetConfirmationResolveDispute = defineCommand({
     const parsed = zHrTimesheetConfirmationResolveDispute.parse(input);
     const callerUserId = userOf(ctx.actor);
 
-    const existing = await ctx.trx
+    const ref = await ctx.trx
       .selectFrom('ludy_hr.timesheet_confirmation')
-      .selectAll()
+      .select(['period_id', 'legal_entity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parsed.confirmationId)
-      .forUpdate()
       .executeTakeFirst();
-    if (!existing) throw confirmationNotFound();
+    if (!ref) throw confirmationNotFound();
 
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .select(['id', 'legal_entity_id', 'month', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', existing.period_id)
-      .forShare()
-      .executeTakeFirst();
+    const period = await readPeriodWithSharedLock(ctx.trx, ctx.orgId, ref.legal_entity_id, ref.period_id);
     if (!period) throw periodNotFound();
 
     if (period.status !== 'published') {
@@ -1075,6 +1115,15 @@ export const timesheetConfirmationResolveDispute = defineCommand({
         'Chỉ có thể xử lý phản hồi khi kỳ chấm công đang mở (trạng thái đã phát hành)',
       );
     }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.timesheet_confirmation')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.confirmationId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing || existing.period_id !== period.id) throw confirmationNotFound();
 
     const authorityRole = await assertL1Authority(
       ctx.trx,
@@ -1462,8 +1511,9 @@ async function loadPublishedConfirmationForSelfAction(
     throw new DomainError('HR_TIMESHEET_EMPLOYEE_INACTIVE', 409, inactiveMessage);
   }
 
-  // Resolve period_id non-locking first, then lock period FOR SHARE before confirmation FOR UPDATE
-  // to match timesheetPeriodPublish lock order and prevent reverse-order 40P01 deadlocks.
+  // Resolve period_id non-locking first, then take shared period advisory lock before confirmation FOR UPDATE
+  // so employees/L1 managers never trigger admin-only timesheet_period_update RLS via FOR SHARE while still
+  // matching publish/lock/reopen lock order and preventing 40P01 deadlocks.
   const ref = await ctx.trx
     .selectFrom('ludy_hr.timesheet_confirmation')
     .select(['period_id', 'employee_id', 'legal_entity_id'])
@@ -1474,14 +1524,7 @@ async function loadPublishedConfirmationForSelfAction(
     throw confirmationNotFound();
   }
 
-  const period = await ctx.trx
-    .selectFrom('ludy_hr.timesheet_period')
-    .selectAll()
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', ref.legal_entity_id)
-    .where('id', '=', ref.period_id)
-    .forShare()
-    .executeTakeFirst();
+  const period = await readPeriodWithSharedLock(ctx.trx, ctx.orgId, ref.legal_entity_id, ref.period_id);
   if (!period) throw periodNotFound();
 
   if (period.status !== 'published') {
