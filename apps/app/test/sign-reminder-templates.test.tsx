@@ -230,7 +230,6 @@ describe('eSign Slice 46 custom reminder message templates (#8019)', () => {
         signers={[
           {
             id: '01900000-0000-7000-8000-000000004602',
-            roleKey: 'tenant',
             routingOrder: 1,
             signerRole: 'signer',
             roleLabel: 'Bên thuê',
