@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared contract for MISA-style Risk Control hub summary (Wave 70a, Issue #8125).
 import { z } from 'zod';
-import { zId, zMonth } from './schemas.ts';
+import { zMonth } from './journal-voucher.ts';
+import { zId } from './schemas.ts';
 
 export const RISK_CONTROL_DEFAULT_STALE_DAYS = 7;
 export const RISK_CONTROL_MAX_STALE_DAYS = 90;
