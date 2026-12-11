@@ -37,6 +37,7 @@ import {
 } from './schemas.ts';
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
+import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -1456,5 +1457,9 @@ export const financeContractParts = {
   // Accounting Workbench live pending queue counts (Wave 69a, #8102): read-only, scoped by org and legal entity.
   financeWorkbench: {
     summary: oc.input(zFinanceWorkbenchSummaryInput.optional()).output(zFinanceWorkbenchSummary),
+  },
+  // Reversed & Voided Voucher Recovery Hub (Wave 70c, #8127): read-only, scoped by org and legal entity.
+  financeRecovery: {
+    voidedList: oc.input(zFinanceRecoveryVoidedListInput.optional()).output(zFinanceRecoveryVoidedListResult),
   },
 };
