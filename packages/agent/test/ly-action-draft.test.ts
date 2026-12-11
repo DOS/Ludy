@@ -146,7 +146,7 @@ describe('Wave 68a Tier 2 Ly Action Draft AI decoder & guards', () => {
 
   it('returns aiStatus=budget_exceeded on AiBudgetExhaustedError', async () => {
     const coworker = new LyActionDraftCoworker(STUB_CONFIG, async () => {
-      throw new AiBudgetExhaustedError('Monthly AI budget exhausted');
+      throw new AiBudgetExhaustedError('org', null);
     });
     const res = await coworker.draft({
       prompt: 'Giúp mình chuẩn bị bản nháp chi phí điện',
