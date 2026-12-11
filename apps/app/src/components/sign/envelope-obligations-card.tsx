@@ -3,7 +3,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -22,13 +22,17 @@ import {
   type SignObligationProposalContract,
 } from '../../lib/sign-api.ts';
 import { extractPdfPagesText } from '../../lib/sign-pdf.ts';
+import { browserTimeZone } from '../../lib/my-work.ts';
+import { buildSingleMilestoneTaskInput } from '../../lib/sign-obligation-tasks.ts';
 import { toast } from '../../lib/toast.ts';
 import { ErrorText } from '../ui.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
+import { SignObligationRowTaskButton } from './sign-obligation-task-button.tsx';
 
 export interface EnvelopeObligationsCardProps {
   slug?: string | undefined;
   envelopeId: string;
+  envelopeTitle?: string | undefined;
   sourceFileId: string | null;
   pdfBytes: Uint8Array | null;
   onJumpToPage: (pageNumber: number) => void;
@@ -96,9 +100,19 @@ export function resolveProposalLoadIntoForm(
   };
 }
 
+function computeRenewalNoticeDay(expiryDay: string, noticeDays: number | null): string {
+  if (noticeDays === null || noticeDays <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(expiryDay)) {
+    return expiryDay;
+  }
+  const ms = Date.parse(`${expiryDay}T00:00:00.000Z`);
+  if (Number.isNaN(ms)) return expiryDay;
+  return new Date(ms - noticeDays * 86_400_000).toISOString().slice(0, 10);
+}
+
 export function EnvelopeObligationsCard({
   slug = '',
   envelopeId,
+  envelopeTitle,
   sourceFileId,
   pdfBytes,
   onJumpToPage,
@@ -106,6 +120,10 @@ export function EnvelopeObligationsCard({
 }: EnvelopeObligationsCardProps) {
   const t = useTranslations('sign.obligations');
   const tFollowup = useTranslations('sign.followup');
+  const tObligationTasks = useTranslations('sign.obligationTasks');
+  const locale = useLocale();
+  const activeLocale: 'vi' | 'en' = locale === 'en' ? 'en' : 'vi';
+  const timeZone = browserTimeZone();
   const f = useFormat();
 
   const [counterpartyName, setCounterpartyName] = useState('');
@@ -413,6 +431,30 @@ export function EnvelopeObligationsCard({
           </Alert>
         ) : null}
 
+        {canEdit && record !== null && record.expiryDate && !record.supersededAt && !record.supersededByEnvelopeId ? (
+          <SignObligationRowTaskButton
+            slug={slug}
+            taskInput={buildSingleMilestoneTaskInput({
+              envelopeId,
+              envelopeTitle: envelopeTitle?.trim() || record.counterpartyName?.trim() || t('cardTitle'),
+              counterpartyName: record.counterpartyName,
+              milestone: {
+                id: 'renewal-deadline',
+                title: activeLocale === 'en' ? 'Contract renewal deadline' : 'Hạn gia hạn hợp đồng',
+                dueDate: computeRenewalNoticeDay(record.expiryDate, record.renewalNoticeDays),
+                pageNumber: null,
+                quoteExcerpt: null,
+              },
+              slug,
+              timeZone,
+              locale: activeLocale,
+            })}
+            label={tObligationTasks('renewalButton')}
+            className="w-full"
+            testId="sign-obligation-renewal-task-btn"
+          />
+        ) : null}
+
         {canEdit && onOpenFollowup ? (
           <Button
             type="button"
@@ -704,6 +746,27 @@ export function EnvelopeObligationsCard({
                               >
                                 {t('jumpToPage', { page: String(row.pageNumber) })}
                               </Button>
+                            ) : null}
+                            {canToggleDirectly && row.status === 'pending' && row.title.trim().length > 0 && record !== null ? (
+                              <SignObligationRowTaskButton
+                                slug={slug}
+                                taskInput={buildSingleMilestoneTaskInput({
+                                  envelopeId,
+                                  envelopeTitle: envelopeTitle?.trim() || record.counterpartyName?.trim() || t('cardTitle'),
+                                  counterpartyName: record.counterpartyName,
+                                  milestone: {
+                                    id: row.serverId!,
+                                    title: row.title,
+                                    dueDate: row.dueDate.trim() || null,
+                                    pageNumber: row.pageNumber,
+                                    quoteExcerpt: row.quoteExcerpt,
+                                  },
+                                  slug,
+                                  timeZone,
+                                  locale: activeLocale,
+                                })}
+                                testId={`sign-obl-task-btn-${row.serverId}`}
+                              />
                             ) : null}
                             {canToggleDirectly ? (
                               <Button
