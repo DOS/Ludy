@@ -369,10 +369,10 @@ describe('PostSealBridgeCard & AcceptanceLiquidationDialog SSR (#8002)', () => {
     expect(Object.keys(viNs).sort()).toEqual(Object.keys(enNs).sort());
     expect(Object.keys(viNs.modes).sort()).toEqual(Object.keys(enNs.modes).sort());
 
-    const allStrings = [
-      ...Object.values(viNs).filter((v): v is string => typeof v === 'string'),
+    const allStrings: string[] = [
+      ...(Object.values(viNs) as unknown[]).filter((v): v is string => typeof v === 'string'),
       ...Object.values(viNs.modes),
-      ...Object.values(enNs).filter((v): v is string => typeof v === 'string'),
+      ...(Object.values(enNs) as unknown[]).filter((v): v is string => typeof v === 'string'),
       ...Object.values(enNs.modes),
     ];
     for (const s of allStrings) {
