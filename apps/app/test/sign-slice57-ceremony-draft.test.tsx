@@ -270,17 +270,21 @@ describe('eSign Slice 57: TTL expiry, LRU eviction, byte caps & sanitization (#8
         consentChecked: true,
         attachment: {
           fileId: '01900000-0000-7000-8000-000000000001',
-          fileName: 'id-card.pdf',
-          mimeType: 'application/pdf',
+          filename: 'id-card.pdf',
+          contentType: 'application/pdf',
           sizeBytes: 2048,
+          sha256: 'a'.repeat(64),
+          uploadedAt: '2026-12-11T00:00:00Z',
         },
       } as unknown as CeremonyFieldAnswer,
       f_attach: {
         attachment: {
           fileId: '01900000-0000-7000-8000-000000000002',
-          fileName: 'license.png',
-          mimeType: 'image/png',
+          filename: 'license.png',
+          contentType: 'image/png',
           sizeBytes: 4096,
+          sha256: 'b'.repeat(64),
+          uploadedAt: '2026-12-11T00:00:00Z',
         },
       },
     };
@@ -323,9 +327,11 @@ describe('eSign Slice 57: filterRestorableDraftAnswers (#8118)', () => {
       f_attach: {
         attachment: {
           fileId: '01900000-0000-7000-8000-000000000099',
-          fileName: 'uploaded.pdf',
-          mimeType: 'application/pdf',
+          filename: 'uploaded.pdf',
+          contentType: 'application/pdf',
           sizeBytes: 1024,
+          sha256: 'c'.repeat(64),
+          uploadedAt: '2026-12-11T00:00:00Z',
         },
       },
     };
