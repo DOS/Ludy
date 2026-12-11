@@ -2219,7 +2219,7 @@ export interface SignCeremonyReadyViewProps {
   setOverlayFieldRef?: (fieldId: string, el: HTMLButtonElement | null) => void;
 }
 
-export interface CeremonyInitialsSummary {
+interface CeremonyInitialsSummary {
   totalFields: number;
   totalPages: number;
   donePages: number;
@@ -2487,13 +2487,16 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
 
   const handleApplyRemainingInitials = () => {
     const source = initialsSummary.sourceAnswer;
-    if (!source?.signaturePngDataUrl || initialsSummary.unfilledFieldIds.length === 0) return;
+    const signaturePngDataUrl = source?.signaturePngDataUrl;
+    if (!source || !signaturePngDataUrl || initialsSummary.unfilledFieldIds.length === 0) return;
+    const signatureKind = source.signatureKind;
+    const signatureTypedText = source.signatureTypedText;
     for (const fieldId of initialsSummary.unfilledFieldIds) {
       props.onUpdateAnswer(fieldId, (prev) =>
         withPreservedCeremonyFieldValues(prev, {
-          signaturePngDataUrl: source.signaturePngDataUrl,
-          ...(source.signatureKind ? { signatureKind: source.signatureKind } : {}),
-          ...(source.signatureTypedText ? { signatureTypedText: source.signatureTypedText } : {}),
+          signaturePngDataUrl,
+          ...(signatureKind ? { signatureKind } : {}),
+          ...(signatureTypedText ? { signatureTypedText } : {}),
         }),
       );
     }

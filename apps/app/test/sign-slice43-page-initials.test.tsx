@@ -109,21 +109,26 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
-vi.mock('../src/lib/sign-api.ts', () => ({
-  signApi: {
-    getEnvelope: vi.fn(),
-    getAiAnalysis: vi.fn(),
-    listEvents: vi.fn(),
-    verifyEnvelope: vi.fn(),
-    getCaSettings: vi.fn(),
-    listCaRequests: vi.fn(),
-    getKyc: vi.fn(),
-    listSignerDirectory: vi.fn(),
-    getReminderSettings: vi.fn(),
-  },
-  downloadSignPdfBytes: vi.fn(),
-  loadCeremonyWorkspaceProfiles: vi.fn(),
-}));
+vi.mock('../src/lib/sign-api.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/sign-api.ts')>();
+  return {
+    ...actual,
+    signApi: {
+      ...actual.signApi,
+      getEnvelope: vi.fn(),
+      getAiAnalysis: vi.fn(),
+      listEvents: vi.fn(),
+      verifyEnvelope: vi.fn(),
+      getCaSettings: vi.fn(),
+      listCaRequests: vi.fn(),
+      getKyc: vi.fn(),
+      listSignerDirectory: vi.fn(),
+      getReminderSettings: vi.fn(),
+    },
+    downloadSignPdfBytes: vi.fn(),
+    loadCeremonyWorkspaceProfiles: vi.fn(),
+  };
+});
 
 const { SignEnvelopeDetailPage } = await import('../src/routes/sign-envelope-detail.tsx');
 const { SignCeremonyReadyView, summarizeCeremonyInitials } = await import('../src/routes/sign-ceremony.tsx');
@@ -151,24 +156,24 @@ function renderLocale(locale: 'vi' | 'en', node: ReactNode, qc?: QueryClient): s
 
 function makeSigner(overrides: Partial<SignSignerRecord> & { id: string; name: string }): SignSignerRecord {
   return {
-    envelopeId: routerState.id,
+    routingOrder: 1,
+    signerRole: 'signer',
+    roleLabel: 'Ben ky',
     email: `${overrides.id}@example.com`,
     phone: null,
-    roleLabel: 'Ben ky',
-    roleKey: null,
-    signerRole: 'signer',
-    routingOrder: 1,
     deliveryMode: 'link',
     requireEmailOtp: false,
     status: 'pending',
+    tokenLastRemindedAt: null,
     viewedAt: null,
     signedAt: null,
     declinedAt: null,
     declineReason: null,
-    lastRemindedAt: null,
-    reminderCount: 0,
-    delegatedFromSignerId: null,
-    delegatedFromName: null,
+    otpVerifiedAt: null,
+    signatureKind: null,
+    consentAcceptedAt: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
     ...overrides,
   };
 }
