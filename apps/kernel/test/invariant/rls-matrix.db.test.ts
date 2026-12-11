@@ -192,6 +192,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.coworker_agent_end',
   // #7659 (step 0): retry state of the org provisioning sweep, MACHINERY. Lands before its table.
   'ludy_kernel.coworker_provision_retry',
+  // #8035 (ADR-0068 Step 0, Refs #8026): immutable external OIDC organization binding per org (apply_tenant_rls). Lands before its table.
+  'ludy_kernel.org_external_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (ludy_my_notes, step 0): the trigger-kept metadata projection of a member's own notes (no body), read by a member grant. Lands before its table.
@@ -5997,6 +5999,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         external_agent_id: 'ext-agent-1',
         external_grant_id: 'ext-grant-1',
         updated_by: o.owner,
+      },
+    }),
+  },
+  // #8035 (ADR-0068 Step 0, Refs #8026): immutable external OIDC organization binding per org
+  // (PRIMARY KEY (org_id, id), UNIQUE (external_issuer, external_org_id), apply_tenant_rls). Lands before its table (PENDING_TABLES).
+  'ludy_kernel.org_external_link': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        external_issuer: 'https://idp.example.test',
+        external_org_id: `ext-org-${tag()}`,
+        external_slug: `ext-slug-${tag()}`,
+        status: 'active',
+        last_synced_at: '2026-12-11T00:00:00Z',
       },
     }),
   },
