@@ -115,7 +115,7 @@ suite('finance.risk_control.summary (#8125)', () => {
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
-         VALUES ($1, $2, 'vendor', $3, $4)`,
+         VALUES ($1, $2, 'organization', $3, $4)`,
         [orgId, id, name, taxCode],
       );
     });
@@ -154,13 +154,36 @@ suite('finance.risk_control.summary (#8125)', () => {
           params.legalEntityId,
         ],
       );
+      const entryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (
+           org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+         ) VALUES ($1, $2, $3, 'Risk control purchase test', 'finance.purchase_document', $4, $5)`,
+        [params.orgId, entryId, params.invoiceDate, docId, params.legalEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (
+           org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+         ) VALUES
+           ($1, $2, 1, '6422', $3, '0', NULL, $4),
+           ($1, $2, 2, '331', '0', $3, $5, $4)`,
+        [params.orgId, entryId, total, params.legalEntityId, params.partyId],
+      );
       if (params.voided) {
         const reversalId = randomUUID();
         await c.query(
           `INSERT INTO ludy_finance.journal_entry (
-             org_id, id, entry_date, description, source_type, source_id, legal_entity_id
-           ) VALUES ($1, $2, $3, 'Void test', 'finance.journal_voucher', $4, $5)`,
-          [params.orgId, reversalId, params.invoiceDate, randomUUID(), params.legalEntityId],
+             org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id
+           ) VALUES ($1, $2, $3, 'Void test', 'finance.journal_voucher', $4, $5, $6)`,
+          [params.orgId, reversalId, params.invoiceDate, randomUUID(), params.legalEntityId, entryId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES
+             ($1, $2, 1, '6422', '0', $3, NULL, $4),
+             ($1, $2, 2, '331', $3, '0', $5, $4)`,
+          [params.orgId, reversalId, total, params.legalEntityId, params.partyId],
         );
         await c.query(
           `INSERT INTO ludy_finance.purchase_document_void (
