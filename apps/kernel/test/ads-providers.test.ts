@@ -73,6 +73,20 @@ describe('whether the write Meta app is shared', () => {
     expect(metaWriteAppShared(config(undefined, '1', '1'))).toBe(false);
     expect(adsWriteAppsShared(config('1', '1', undefined))).toEqual({ metawrite_ads: true });
     expect(adsWriteAppsShared(config('1', '2', '3'))).toEqual({ metawrite_ads: false });
+    expect(
+      adsWriteAppsShared({
+        ...config('1', '2', '3'),
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: '123456-same.apps.googleusercontent.com',
+        CHANNEL_GOOGLE_ADS_CLIENT_ID: '123456-same.apps.googleusercontent.com',
+      }),
+    ).toEqual({ metawrite_ads: false, googlewrite_ads: true });
+    expect(
+      adsWriteAppsShared({
+        ...config('1', '2', '3'),
+        CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID: '123456-write.apps.googleusercontent.com',
+        CHANNEL_GOOGLE_ADS_CLIENT_ID: '123456-read.apps.googleusercontent.com',
+      }),
+    ).toEqual({ metawrite_ads: false, googlewrite_ads: false });
   });
 });
 

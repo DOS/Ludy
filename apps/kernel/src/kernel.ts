@@ -629,12 +629,23 @@ export function metaWriteAppShared(config: Pick<Config, 'CHANNEL_META_ADS_WRITE_
   return Boolean(write) && (write === config.CHANNEL_META_ADS_APP_ID || write === config.CHANNEL_META_APP_ID || write === config.CHANNEL_INSTAGRAM_APP_ID);
 }
 
+export function googleWriteAppShared(
+  config: Partial<Pick<Config, 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CALENDAR_GOOGLE_CLIENT_ID'>>,
+): boolean {
+  const write = config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID;
+  return Boolean(write) && (write === config.CHANNEL_GOOGLE_ADS_CLIENT_ID || write === config.CHANNEL_GOOGLE_CLIENT_ID || write === config.CALENDAR_GOOGLE_CLIENT_ID);
+}
+
 // Per-provider map of write providers whose OAuth app is shared with a read/Pages app (ADR-0043 point 4):
 // switching running ads off closes clean reading connections only for providers marked true here.
 export function adsWriteAppsShared(
-  config: Pick<Config, 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_APP_ID'> & Partial<Pick<Config, 'CHANNEL_INSTAGRAM_APP_ID'>>,
+  config: Pick<Config, 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_APP_ID'> &
+    Partial<Pick<Config, 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CALENDAR_GOOGLE_CLIENT_ID'>>,
 ): Readonly<Record<string, boolean>> {
-  return { metawrite_ads: metaWriteAppShared(config) };
+  return {
+    metawrite_ads: metaWriteAppShared(config),
+    ...(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID ? { googlewrite_ads: googleWriteAppShared(config) } : {}),
+  };
 }
 
 // The Meta app Instagram connects and publishes through (#2212): its own pair when set, else the Pages app's, so a deployment with one app
