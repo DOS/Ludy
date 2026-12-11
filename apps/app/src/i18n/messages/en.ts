@@ -31525,6 +31525,7 @@ export const en = {
           sync_stage6b: 'Sync approved salary advances and retro/offset adjustments into a draft pay run',
           sync_stage8c: 'Sync active recurring allowances and approved KPI bonuses/commissions into a draft pay run',
           thirteenth_month_preview: 'Preview prorated 13th-month salary for a draft pay run',
+          variance: 'Compare month-over-month payroll variance against a baseline run',
         },
         allowance: {
           create: 'Add a monthly recurring allowance split into PIT-exempt and taxable portions',

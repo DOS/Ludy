@@ -31529,6 +31529,7 @@ export const vi = {
           sync_stage6b: 'Đồng bộ tạm ứng lương và truy lĩnh/bù trừ đã duyệt vào bảng lương đang soạn',
           sync_stage8c: 'Đồng bộ phụ cấp định kỳ và thưởng KPI/hoa hồng đã duyệt vào bảng lương đang soạn',
           thirteenth_month_preview: 'Xem trước tính lương tháng 13 theo tỷ lệ cho bảng lương đang soạn',
+          variance: 'Đối chiếu biến động bảng lương theo tháng với kỳ đối chiếu',
         },
         allowance: {
           create: 'Thêm khoản phụ cấp định kỳ hàng tháng tách phần miễn thuế và chịu thuế TNCN',

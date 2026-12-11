@@ -561,7 +561,7 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
       const lBase = i * 7;
       const amount = String((i + 1) * 100000);
       linePlaceholders.push(
-        `($${lBase + 1}, $${lBase + 2}, $${lBase + 3}, $${lBase + 4}, 'pay', 'calculated', $${lBase + 5}, $${lBase + 6}, $${lBase + 7})`,
+        `($${lBase + 1}, $${lBase + 2}, $${lBase + 3}, $${lBase + 4}, 'pay', 'calculated', $${lBase + 5}, '0', '0', '0', $${lBase + 6}, '0', $${lBase + 7}, $${lBase + 7})`,
       );
       lineValues.push(orgId, bulkEntity.id, bulkRunId, empId, amount, amount, amount);
     }
@@ -572,7 +572,7 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
       empValues,
     );
     await adminRows(
-      `INSERT INTO ludy_hr.payroll_line (org_id, legal_entity_id, run_id, employee_id, kind, status, gross, net, employer_cost)
+      `INSERT INTO ludy_hr.payroll_line (org_id, legal_entity_id, run_id, employee_id, kind, status, gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
        VALUES ${linePlaceholders.join(', ')}`,
       lineValues,
     );

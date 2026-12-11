@@ -23,6 +23,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const HEADING_ID = 'hr-variance-heading';
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
 const PHONE_TARGET = 'min-h-11';
 const PHONE_SELECT = '[&_select]:min-h-11';
@@ -95,6 +96,7 @@ export function HrPayrollVariancePanel({
 }) {
   const t = useTranslations('hrPayroll.variance');
   const tStatus = useTranslations('hrPayroll.status');
+  const tCommon = useTranslations('common');
   const f = useFormat();
 
   const [trackedRunId, setTrackedRunId] = useState(runId);
@@ -102,6 +104,7 @@ export function HrPayrollVariancePanel({
   const [departmentId, setDepartmentId] = useState('');
   const [reason, setReason] = useState<HrPayrollVarianceReason | ''>('');
   const [onlyOver20Pct, setOnlyOver20Pct] = useState(false);
+  const [lastLoadedData, setLastLoadedData] = useState<HrPayrollVarianceView | undefined>(undefined);
 
   if (trackedRunId !== runId) {
     setTrackedRunId(runId);
@@ -109,6 +112,7 @@ export function HrPayrollVariancePanel({
     setDepartmentId('');
     setReason('');
     setOnlyOver20Pct(false);
+    setLastLoadedData(undefined);
   }
 
   const queryInput = {
@@ -125,46 +129,41 @@ export function HrPayrollVariancePanel({
     ...ONCE,
   });
 
-  const data = dataOverride ?? varianceQuery.data;
+  if (dataOverride === undefined && errorOverride === undefined && varianceQuery.data && varianceQuery.data !== lastLoadedData) {
+    setLastLoadedData(varianceQuery.data);
+  }
+
+  const data = dataOverride ?? varianceQuery.data ?? (errorOverride === undefined ? lastLoadedData : undefined);
   const queryError = errorOverride ?? varianceQuery.error;
+  const isPending = dataOverride === undefined && errorOverride === undefined && varianceQuery.isPending;
 
-  if (dataOverride === undefined && errorOverride === undefined && varianceQuery.isPending) {
-    return (
-      <Card padding="md" className="mb-6 block" aria-label={t('title')} data-testid="hr-variance-panel">
-        <TableSkeleton columns={6} rows={4} />
-      </Card>
-    );
-  }
-
-  if (queryError) {
-    return (
-      <Card padding="md" className="mb-6 block" aria-label={t('title')} data-testid="hr-variance-panel">
-        <ErrorText>{errorMessage(queryError)}</ErrorText>
-      </Card>
-    );
-  }
-
-  if (!data) return null;
+  if (!isPending && !queryError && !data) return null;
 
   const hasActiveFilters = departmentId !== '' || reason !== '' || onlyOver20Pct;
-  const selectedBaselineId = baselineRunId !== '' ? baselineRunId : (data.baselineRun?.id ?? '');
-  const departmentOptions = data.departments.filter((d) => d.departmentId !== null);
+  const selectedBaselineId = baselineRunId !== '' ? baselineRunId : (data?.baselineRun?.id ?? '');
+  const departmentOptions = data ? data.departments.filter((d) => d.departmentId !== null) : [];
 
   const formatMetricDelta = (deltaAmount: string, deltaPercent: string | null): string => {
-    if (data.baselineRun === null) return t('noBaselineShort');
+    if (!data || data.baselineRun === null) return t('noBaselineShort');
     const signedAmt = formatSignedMoney(f.money, deltaAmount);
     const signedPct = formatSignedPercent(deltaPercent);
     return signedPct !== null ? `${signedAmt} (${signedPct})` : signedAmt;
   };
 
   return (
-    <Card padding="md" className="mb-6 block min-w-0 space-y-4" aria-label={t('title')} data-testid="hr-variance-panel">
+    <Card
+      padding="md"
+      role="region"
+      aria-labelledby={HEADING_ID}
+      className="mb-6 block min-w-0 space-y-4"
+      data-testid="hr-variance-panel"
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold text-foreground">{t('title')}</h3>
-            <Badge variant="outline">{data.run.month}</Badge>
-            {data.baselineRun && (
+            <h3 id={HEADING_ID} className="text-base font-semibold text-foreground">{t('title')}</h3>
+            {data && <Badge variant="outline">{data.run.month}</Badge>}
+            {data?.baselineRun && (
               <Badge variant="secondary" data-testid="hr-variance-baseline-badge">
                 {data.baselineRun.month} ({tStatus(data.baselineRun.status)})
               </Badge>
@@ -174,7 +173,8 @@ export function HrPayrollVariancePanel({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-end gap-3" data-testid="hr-variance-filters">
+      {data && (
+        <div className="flex flex-wrap items-end gap-3" data-testid="hr-variance-filters">
         <div className="space-y-1">
           <Label htmlFor="hr-variance-baseline-select" className="text-xs text-muted-foreground">
             {t('baselineLabel')}
@@ -267,9 +267,28 @@ export function HrPayrollVariancePanel({
             {t('clearFilters')}
           </Button>
         )}
-      </div>
+        </div>
+      )}
 
-      <StatStrip columns={4} data-testid="hr-variance-kpi-strip">
+      {queryError ? (
+        <div className="space-y-2" role="alert" data-testid="hr-variance-error">
+          <ErrorText>{errorMessage(queryError)}</ErrorText>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={PHONE_TARGET}
+            onClick={() => void varianceQuery.refetch()}
+            data-testid="hr-variance-retry"
+          >
+            {tCommon('retry')}
+          </Button>
+        </div>
+      ) : isPending || !data ? (
+        <TableSkeleton columns={6} rows={4} />
+      ) : (
+        <>
+          <StatStrip columns={4} data-testid="hr-variance-kpi-strip">
         <StatCard
           density="compact"
           label={t('kpi.net')}
@@ -365,7 +384,12 @@ export function HrPayrollVariancePanel({
               <Empty title={t('emptyFilteredTitle')} hint={t('emptyFilteredHint')} compact />
             </div>
           ) : (
-            <Table stickyFirstCol className="[&_td]:whitespace-normal" data-testid="hr-variance-table">
+            <Table
+              stickyFirstCol
+              container={{ tabIndex: 0, 'aria-label': t('title') }}
+              className="[&_td]:whitespace-normal"
+              data-testid="hr-variance-table"
+            >
               <TableHeader className="bg-muted [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--color-border)] [&_tr]:border-b-0">
                 <TableRow>
                   <TableHead scope="col">{t('colEmployee')}</TableHead>
@@ -442,6 +466,8 @@ export function HrPayrollVariancePanel({
               </TableBody>
             </Table>
           )}
+        </>
+      )}
         </>
       )}
     </Card>

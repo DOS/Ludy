@@ -275,6 +275,9 @@ describe('HrPayrollVariancePanel UI (#8137)', () => {
       <HrPayrollVariancePanel runId={RUN_ID} errorOverride={new Error('Boom variance')} />,
     );
     expect(errHtml).toContain('Boom variance');
+    expect(errHtml).toContain('hr-variance-retry');
+    expect(errHtml).toContain('role="region"');
+    expect(errHtml).toContain('aria-labelledby="hr-variance-heading"');
   });
 
   it('updates baselineRunId, departmentId, reason, and >20% filter state on user interaction', () => {
