@@ -38,13 +38,14 @@ suite('org provisioning sweep (#7278)', () => {
   const ownerOf: Record<string, string> = {};
   const calls: Calls = { provision: [], setEntitlement: [] };
   let failFor: Record<string, ExternalAgentHttpError> = {};
+  let grantFor: Record<string, string | null> = {};
 
   const port: AgentProvisioningPort = {
     async provisionOrgDefault(input) {
       calls.provision.push(input.orgId);
       const failure = failFor[input.orgId];
       if (failure) throw failure;
-      return { externalAgentId: `agent-${input.orgId.slice(0, 8)}`, externalGrantId: null, status: 'active' };
+      return { externalAgentId: `agent-${input.orgId.slice(0, 8)}`, externalGrantId: grantFor[input.orgId] ?? null, status: 'active' };
     },
     async setEntitlement(input) {
       calls.setEntitlement.push({ orgId: input.orgId, status: input.status });
@@ -134,6 +135,7 @@ suite('org provisioning sweep (#7278)', () => {
     calls.provision = [];
     calls.setEntitlement = [];
     failFor = {};
+    grantFor = {};
     await sqlAdmin(`DELETE FROM ludy_kernel.org_coworker_entitlement WHERE org_id = ANY($1::uuid[])`, [orgs]);
     // Only these orgs are young and active in a given test: the other orgs are put out of the window.
     for (const org of orgs) await age(org, 30);
@@ -316,5 +318,58 @@ suite('org provisioning sweep (#7278)', () => {
     expect(await row(a)).toMatchObject({ status: 'disabled', external_agent_id: 'agent-orphan' });
     expect(await pass()).toMatchObject({ removed: 1 });
     expect(await row(a)).toEqual({ status: 'disabled', external_agent_id: null, external_grant_id: null });
+  });
+
+  it('records external_grant_id from the gateway for a new org, preserves an owner-set grant, and backfills a missing grant only for the same agent (#7289)', async () => {
+    const [fresh, preset, backfill, ownerOwned] = orgs as [string, string, string, string];
+    const system = { type: 'system' as const, component: 'kernel.coworker_provision' };
+
+    // New org: sweep records both external_agent_id and external_grant_id so Vy is chat-ready with zero manual setup.
+    await age(fresh, 0);
+    grantFor[fresh] = `grant-${fresh.slice(0, 8)}`;
+
+    // Existing active row with admin-set grant id and no agent id: sweep fills agent id and preserves the admin's grant id.
+    await setRow(preset, 'active', null, 'grant-admin');
+    grantFor[preset] = 'grant-from-gateway';
+
+    const result = await pass();
+    expect(result).toMatchObject({ provisioned: 2, removed: 0, failed: 0, stopped: false });
+    expect(await row(fresh)).toEqual({
+      status: 'active',
+      external_agent_id: `agent-${fresh.slice(0, 8)}`,
+      external_grant_id: `grant-${fresh.slice(0, 8)}`,
+    });
+    expect(await row(preset)).toEqual({
+      status: 'active',
+      external_agent_id: `agent-${preset.slice(0, 8)}`,
+      external_grant_id: 'grant-admin',
+    });
+
+    // Existing active row with matching agent id and missing grant id: record backfills grant id, but never overwrites an existing grant id or mismatched agent id.
+    await setRow(backfill, 'active', 'agent-bf', null);
+    const filled = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { outcome: 'provisioned', externalAgentId: 'agent-bf', externalGrantId: 'grant-bf' },
+      { actor: system, orgId: backfill },
+    );
+    expect(filled.recorded).toBe(true);
+    expect(await row(backfill)).toEqual({ status: 'active', external_agent_id: 'agent-bf', external_grant_id: 'grant-bf' });
+
+    const secondFill = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { outcome: 'provisioned', externalAgentId: 'agent-bf', externalGrantId: 'grant-other' },
+      { actor: system, orgId: backfill },
+    );
+    expect(secondFill.recorded).toBe(false);
+    expect(await row(backfill)).toEqual({ status: 'active', external_agent_id: 'agent-bf', external_grant_id: 'grant-bf' });
+
+    await setRow(ownerOwned, 'active', 'agent-owner', null);
+    const mismatch = await workerRuntime.execute<{ recorded: boolean }>(
+      'kernel.coworker.provision.record',
+      { outcome: 'provisioned', externalAgentId: 'agent-late', externalGrantId: 'grant-late' },
+      { actor: system, orgId: ownerOwned },
+    );
+    expect(mismatch.recorded).toBe(false);
+    expect(await row(ownerOwned)).toEqual({ status: 'active', external_agent_id: 'agent-owner', external_grant_id: null });
   });
 });
