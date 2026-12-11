@@ -111,6 +111,9 @@ export interface LudyFinanceSchema {
   'ludy_finance.household_threshold': FinanceHouseholdThresholdTable;
   'ludy_finance.household_trade_rate': FinanceHouseholdTradeRateTable;
   'ludy_finance.input_vat_check': FinanceInputVatCheckTable;
+  'ludy_finance.intake_batch': FinanceIntakeBatchTable;
+  'ludy_finance.intake_classification_rule': FinanceIntakeClassificationRuleTable;
+  'ludy_finance.intake_item': FinanceIntakeItemTable;
   'ludy_finance.journal_entry': FinanceJournalEntryTable;
   'ludy_finance.journal_line': FinanceJournalLineTable;
   'ludy_finance.journal_voucher': FinanceJournalVoucherTable;
@@ -2081,6 +2084,63 @@ export interface FinanceInputVatCheckTable {
   marked_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
+}
+
+/** ludy_finance.intake_batch */
+export interface FinanceIntakeBatchTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  label: string | null;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.intake_classification_rule */
+export interface FinanceIntakeClassificationRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  match_kind: ColumnType<string, string, NotGranted>;
+  match_text: ColumnType<string, string, NotGranted>;
+  target_kind: string;
+  direction: string | null;
+  confirmed_by: string;
+  confirmed_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  source_item_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.intake_item */
+export interface FinanceIntakeItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  batch_id: ColumnType<string, string, NotGranted>;
+  file_id: ColumnType<string, string, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  target_kind: Generated<string>;
+  direction: string | null;
+  confidence_tier: Generated<string>;
+  classifier_tier: Generated<string>;
+  reason: string | null;
+  warnings: ColumnType<unknown, string | undefined, string>;
+  extracted_preview: ColumnType<unknown, string | null | undefined, string | null>;
+  matched_rule_id: string | null;
+  routed_command: string | null;
+  routed_entity_id: string | null;
+  created_by: ColumnType<string, string, NotGranted>;
+  reclassified_by: string | null;
+  reclassified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.journal_entry */

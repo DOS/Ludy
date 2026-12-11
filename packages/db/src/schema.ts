@@ -983,6 +983,54 @@ export type CategorizationRuleTable = Refine<
   'legal_entity_id'
 >;
 
+// Universal multi-file intake batches, Tier 1.5 classification rules, and per-file intake items (Wave 66a, #7989).
+export const INTAKE_BATCH_STATUSES = ['open', 'completed', 'archived'] as const;
+export type IntakeBatchStatus = (typeof INTAKE_BATCH_STATUSES)[number];
+export type IntakeBatchTable = Refine<
+  G.FinanceIntakeBatchTable,
+  {
+    status: ColumnType<IntakeBatchStatus, IntakeBatchStatus | undefined, IntakeBatchStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
+export const INTAKE_RULE_MATCH_KINDS = ['tax_code', 'filename_keyword', 'header_keyword'] as const;
+export type IntakeRuleMatchKind = (typeof INTAKE_RULE_MATCH_KINDS)[number];
+export const INTAKE_RULE_TARGET_KINDS = ['purchase_invoice', 'sale_invoice', 'bank_statement', 'cash_voucher', 'portal_list', 'supporting_doc'] as const;
+export type IntakeRuleTargetKind = (typeof INTAKE_RULE_TARGET_KINDS)[number];
+export type IntakeClassificationRuleTable = Refine<
+  G.FinanceIntakeClassificationRuleTable,
+  {
+    match_kind: ColumnType<IntakeRuleMatchKind, IntakeRuleMatchKind, never>;
+    target_kind: IntakeRuleTargetKind;
+    direction: DocumentDirection | null;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
+export const INTAKE_ITEM_STATUSES = ['pending', 'classified', 'approved', 'routed', 'rejected', 'failed'] as const;
+export type IntakeItemStatus = (typeof INTAKE_ITEM_STATUSES)[number];
+export const INTAKE_ITEM_TARGET_KINDS = ['purchase_invoice', 'sale_invoice', 'bank_statement', 'cash_voucher', 'portal_list', 'supporting_doc', 'unknown'] as const;
+export type IntakeItemTargetKind = (typeof INTAKE_ITEM_TARGET_KINDS)[number];
+export const INTAKE_CONFIDENCE_TIERS = ['high', 'medium', 'low'] as const;
+export type IntakeConfidenceTier = (typeof INTAKE_CONFIDENCE_TIERS)[number];
+export const INTAKE_CLASSIFIER_TIERS = ['tier1_deterministic', 'tier1_5_memory', 'tier2_ai', 'manual'] as const;
+export type IntakeClassifierTier = (typeof INTAKE_CLASSIFIER_TIERS)[number];
+export type IntakeItemTable = Refine<
+  G.FinanceIntakeItemTable,
+  {
+    status: ColumnType<IntakeItemStatus, IntakeItemStatus | undefined, IntakeItemStatus>;
+    target_kind: ColumnType<IntakeItemTargetKind, IntakeItemTargetKind | undefined, IntakeItemTargetKind>;
+    direction: DocumentDirection | null;
+    confidence_tier: ColumnType<IntakeConfidenceTier, IntakeConfidenceTier | undefined, IntakeConfidenceTier>;
+    classifier_tier: ColumnType<IntakeClassifierTier, IntakeClassifierTier | undefined, IntakeClassifierTier>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
 // The charts of accounts Ludy knows (#1403): a regime and its version. Read only for tenant roles.
 export const BOOKS_REGIMES = ['tt133', 'tt99'] as const;
 export type BooksRegime = (typeof BOOKS_REGIMES)[number];
@@ -3563,6 +3611,9 @@ type Refined = Tables<{
   'ludy_finance.stock_count': StockCountTable;
   'ludy_finance.stock_count_line': StockCountLineTable;
   'ludy_finance.categorization_rule': CategorizationRuleTable;
+  'ludy_finance.intake_batch': IntakeBatchTable;
+  'ludy_finance.intake_classification_rule': IntakeClassificationRuleTable;
+  'ludy_finance.intake_item': IntakeItemTable;
   'ludy_finance.chart': ChartTable;
   'ludy_finance.legal_entity_books': LegalEntityBooksTable;
   'ludy_finance.input_vat_check': InputVatCheckTable;

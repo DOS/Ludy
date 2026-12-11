@@ -39,6 +39,7 @@ export * from './finance-fx-rates.ts';
 export * from './finance-cash-forecast.ts';
 export * from './finance-ask-books.ts';
 export * from './finance-overview.ts';
+export * from './finance-intake.ts';
 export * from './finance-home-money.ts';
 export * from './finance-expense-variance.ts';
 export * from './finance-expense-budgets.ts';
