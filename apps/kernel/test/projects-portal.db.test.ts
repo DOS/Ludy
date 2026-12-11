@@ -399,14 +399,37 @@ suite('Projects Client Portals Slice 1 (#5893, ADR-0062)', () => {
     // Zero internal data leakage check.
     const serializedPublic = JSON.stringify(populated);
     expect(serializedPublic).not.toContain(hiddenTaskId);
-    expect(serializedPublic).not.toContain('VIỆC NỘI BỘ BÍ MẬT');
-    expect(serializedPublic).not.toContain('BÌNH LUẬN NỘI BỘ BÍ MẬT');
-    expect(serializedPublic).not.toContain('GIỜ CÔNG NỘI BỘ BÍ MẬT');
-    expect(serializedPublic).not.toContain('750000');
-    expect(serializedPublic).not.toContain('5000000');
-    expect(serializedPublic).not.toContain('GHI CHÚ NỘI BỘ BÍ MẬT');
-    expect(serializedPublic).not.toContain('1800');
-    expect(serializedPublic).not.toContain('member@portal.test');
+    // Strip RFC-4122 UUIDs before substring assertions so random hex characters (e.g. "1800") never trigger false positives (#7651).
+    const serializedWithoutUuids = serializedPublic.replace(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+      '<uuid>',
+    );
+    expect(serializedWithoutUuids).not.toContain('VIỆC NỘI BỘ BÍ MẬT');
+    expect(serializedWithoutUuids).not.toContain('BÌNH LUẬN NỘI BỘ BÍ MẬT');
+    expect(serializedWithoutUuids).not.toContain('GIỜ CÔNG NỘI BỘ BÍ MẬT');
+    expect(serializedWithoutUuids).not.toContain('750000');
+    expect(serializedWithoutUuids).not.toContain('5000000');
+    expect(serializedWithoutUuids).not.toContain('GHI CHÚ NỘI BỘ BÍ MẬT');
+    expect(serializedWithoutUuids).not.toContain('1800');
+    expect(serializedWithoutUuids).not.toContain('member@portal.test');
+    const forbiddenInternalKeys = [
+      'minutes',
+      'weeklyMinutes',
+      'timeSpent',
+      'hourlyRate',
+      'rate',
+      'budget',
+      'capacity',
+      'comments',
+      'notes',
+      'description',
+    ];
+    for (const key of forbiddenInternalKeys) {
+      expect(populated).not.toHaveProperty(key);
+      for (const task of populated.tasks) {
+        expect(task).not.toHaveProperty(key);
+      }
+    }
 
     // Toggle showDueDate off -> due dates become null.
     await exec('member', 'projects.portal.link.update', {

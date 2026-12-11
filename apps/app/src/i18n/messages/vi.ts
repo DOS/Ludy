@@ -22974,6 +22974,7 @@ export const vi = {
         descriptionLabel: 'Mô tả (không bắt buộc)',
         descriptionPlaceholder: 'Ghi chú ngắn về mục đích quy tắc',
         triggerLabel: 'Khi sự kiện xảy ra (Trigger)',
+        meetingMinutesPublishedHelp: 'Chỉ kích hoạt với cuộc họp hiển thị toàn công ty khi bản nháp kết quả được công bố; họp riêng người tham dự không kích hoạt.',
         meetingOverdueHelp: 'Việc từ biên bản họp được tính là quá hạn trong tối đa 14 ngày sau ngày đến hạn, và mỗi việc chỉ kích hoạt quy tắc này một lần.',
         conditionFieldLabel: 'Điều kiện lọc (không bắt buộc)',
         conditionNone: 'Không lọc thêm điều kiện',

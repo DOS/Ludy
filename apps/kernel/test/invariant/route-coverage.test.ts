@@ -166,6 +166,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/internal/external-org/webhook':
+    'optional signed external OIDC org sync webhook port (#8035 Step 0 / ADR-0068 Step 2, Refs #8026): returns 404 when EXTERNAL_ORG_SYNC_MODE=off or no ExternalOrgWebhookVerifier is injected (default self-host); when enabled, verifies provider signature, timestamp replay window, and event-ID idempotency key with per-IP rate limit and body cap before dispatching to Runtime.execute(kernel.org.sync_external)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

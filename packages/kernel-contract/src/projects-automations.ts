@@ -660,8 +660,9 @@ export const zProjectAutomationDispatchInput = z
     // A meeting event (#7090): the meeting by id and the rules the worker found whose owner may read it (it asks the database, as the owner, before it dispatches). Both only for a meeting trigger.
     meetingId: zId.optional(),
     ruleIds: z.array(zId).min(1).max(PROJECT_AUTOMATION_MEETING_RULES_MAX).optional(),
-    // The action item an overdue meeting event is about (#7090): its id only. Required for meeting.action_item_overdue and refused for every other trigger.
+    // The action item an overdue meeting event is about (#7090): its id and due date (YYYY-MM-DD, #7597) only. Required/allowed only for meeting.action_item_overdue.
     actionItemId: zId.optional(),
+    dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     triggerEventId: zId,
     triggerEvent: zProjectAutomationTriggerEvent,
     depth: z.number().int().min(0).max(PROJECT_AUTOMATION_RECURSION_DEPTH_MAX).default(0),
@@ -684,8 +685,8 @@ export const zProjectAutomationDispatchInput = z
     }
     if (input.triggerEvent === 'meeting.action_item_overdue') {
       if (!input.actionItemId) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'The overdue meeting trigger needs actionItemId' });
-    } else if (input.actionItemId) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'actionItemId is only for the overdue meeting trigger' });
+    } else if (input.actionItemId || input.dueOn) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'actionItemId and dueOn are only for the overdue meeting trigger' });
     }
   });
 export type ProjectAutomationDispatchInput = z.input<typeof zProjectAutomationDispatchInput>;

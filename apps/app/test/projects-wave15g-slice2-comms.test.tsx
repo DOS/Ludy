@@ -96,6 +96,9 @@ const {
   ProjectCommsWorkspace,
   ProjectTaskLinkedThreadsSection,
   buildProjectCommsHref,
+  clearCommsReplyDraft,
+  getCommsReplyDraft,
+  setCommsReplyDraft,
   splitCommsMentions,
 } = await import('../src/components/projects/project-comms-workspace.tsx');
 
@@ -290,5 +293,25 @@ describe('Wave 15G Slice 2: Project Comms helpers & UI', () => {
       ),
     );
     expect(linkedHtml).toContain('Chốt tiến độ bàn giao tuần này');
+  });
+
+  it('preserves per-thread reply drafts across thread switches and clears only the submitted thread (#7769)', () => {
+    const threadA = '00000000-0000-4000-8000-000000000101';
+    const threadB = '00000000-0000-4000-8000-000000000102';
+    let drafts = setCommsReplyDraft({}, threadA, () => ({ body: 'Draft A', mentions: [USER_ID] }));
+    drafts = setCommsReplyDraft(drafts, threadB, () => ({ body: 'Draft B', mentions: [] }));
+
+    expect(getCommsReplyDraft(drafts, threadA)).toEqual({ body: 'Draft A', mentions: [USER_ID] });
+    expect(getCommsReplyDraft(drafts, threadB)).toEqual({ body: 'Draft B', mentions: [] });
+    expect(getCommsReplyDraft(drafts, null)).toEqual({ body: '', mentions: [] });
+
+    // Clearing thread A after send leaves thread B's draft intact
+    const afterSendA = clearCommsReplyDraft(drafts, threadA);
+    expect(getCommsReplyDraft(afterSendA, threadA)).toEqual({ body: '', mentions: [] });
+    expect(getCommsReplyDraft(afterSendA, threadB)).toEqual({ body: 'Draft B', mentions: [] });
+
+    // Emptying a draft removes the key cleanly
+    const emptiedB = setCommsReplyDraft(afterSendA, threadB, () => ({ body: '', mentions: [] }));
+    expect(emptiedB).toEqual({});
   });
 });

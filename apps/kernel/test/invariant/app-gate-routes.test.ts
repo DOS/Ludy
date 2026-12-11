@@ -135,6 +135,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/-/u/:token': { app: 'email', gate: 'sql', why: '#543 Email E6 (one-click unsubscribe and preference page gated via publicPageAllowed + ludy_email.public_page_org + unsubscribe_* -> generic page)' },
   // #545 (Email E8): campaign click-count and safe-redirect endpoint gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404.
   '/-/c/:token': { app: 'email', gate: 'sql', why: '#545 Email E8 (campaign click count and safe redirect gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404)' },
+  // #8035 (ADR-0068 Step 0, Refs #8026): optional signed external OIDC org sync webhook; Step 2 moves this route from 'pending' to app: 'kernel', gate: 'kernel'.
+  '/api/internal/external-org/webhook': { app: 'auth', gate: 'pending', why: '#8035 (ADR-0068 Step 0 pre-registration for optional signed external org sync webhook; Step 2 moves to app kernel / gate kernel)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
