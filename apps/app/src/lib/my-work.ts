@@ -71,6 +71,48 @@ export function filterMyWork(
   return { todos: [], tasks: tasks.filter((t) => t.project?.id === projectFilter) };
 }
 
+export interface MyWorkSearchTarget {
+  title: string;
+  tags?: readonly string[];
+  listName?: string | null;
+  projectName?: string | null;
+}
+
+function normalizeMyWorkSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+/**
+ * Matches a personal to-do or team task against an instant search query across title,
+ * #tags, list name, and project name (case- and Vietnamese-diacritic-insensitive).
+ */
+export function matchesMyWorkSearchQuery(target: MyWorkSearchTarget, rawQuery: string): boolean {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return true;
+  const tokens = normalizeMyWorkSearchText(trimmed).split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = normalizeMyWorkSearchText(
+    [
+      target.title,
+      ...(target.tags ?? []).map((tag) => `#${tag} ${tag}`),
+      target.listName ?? '',
+      target.projectName ?? '',
+    ].join(' '),
+  );
+  return tokens.every((token) => haystack.includes(token));
+}
+
+/** Returns the upcoming Saturday (`YYYY-MM-DD`) strictly after `today` for Overdue "This weekend" reschedule. */
+export function thisWeekendFrom(today: string): string {
+  const wd = weekdayOf(today); // 1=Mon .. 7=Sun
+  const delta = wd < 6 ? 6 - wd : 6 - wd + 7;
+  return addTodoLocalDays(today, delta);
+}
+
 /** The open to-dos and tasks in the groups of My work, in group order and, within a group, in the list's own order. */
 export function groupTodos(todos: readonly TodoSummary[], tasks: readonly MyWorkTask[] = []): TodoGroup[] {
   return TODO_DUE_GROUPS.map((id) => ({ id, items: todos.filter((t) => (t.group ?? 'none') === id), tasks: tasks.filter((t) => t.group === id) })).filter(
@@ -123,9 +165,9 @@ export function moveTarget(group: readonly TodoSummary[], id: string, direction:
   return neighbor ? { place: direction === 'up' ? 'before' : 'after', anchorId: neighbor.id } : null;
 }
 
-// The shortcuts of the screen (DESIGN.md §5.2): N a new to-do, J and K the next and previous one, X done, E edit.
-export type MyWorkAction = 'new' | 'next' | 'previous' | 'done' | 'edit';
-const KEYS: Readonly<Record<string, MyWorkAction>> = { n: 'new', j: 'next', k: 'previous', x: 'done', e: 'edit' };
+// The shortcuts of the screen (DESIGN.md §5.2): N a new to-do, J and K the next and previous one, X done, E edit, / search.
+export type MyWorkAction = 'new' | 'next' | 'previous' | 'done' | 'edit' | 'search';
+const KEYS: Readonly<Record<string, MyWorkAction>> = { n: 'new', j: 'next', k: 'previous', x: 'done', e: 'edit', '/': 'search' };
 
 interface KeyLike {
   key: string;
@@ -265,6 +307,21 @@ export function formatDayBucketShort(day: string, _locale: Locale): string {
   const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(day);
   if (!m) return day;
   return `${m[2]}/${m[1]}`;
+}
+
+/** Month and year label for the 7-day week strip containing `anchorDay` (e.g. `Tháng 12 2026` / `December 2026`). */
+export function formatWeekStripMonth(anchorDay: string, locale: Locale): string {
+  const days = weekDaysStartingMonday(anchorDay);
+  const midDay = days[3] ?? anchorDay;
+  if (locale === 'vi') {
+    const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(midDay);
+    if (m) return `Tháng ${Number(m[2])} ${m[1]}`;
+  }
+  return new Intl.DateTimeFormat(FORMAT_LOCALE[locale], {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(utcMiddayOfDay(midDay));
 }
 
 /** Splits `ids` into batches capped at `max` (`TODO_RESCHEDULE_BATCH_MAX`) for bulk reschedule calls. */

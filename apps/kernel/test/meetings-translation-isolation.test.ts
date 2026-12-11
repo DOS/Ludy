@@ -326,6 +326,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_finance_intake.sql',
       // #8036 (ADR-0068 Step 1, Refs #8026): org_purge restates the full table list adding ludy_kernel.org_external_link before ludy_kernel.member_invite.
       'ludy_kernel_org_external_link.sql',
+      // #8005 (Stage 19 S19-1): org_purge restates the full table list adding ludy_hr.timesheet_confirmation and ludy_hr.timesheet_period before ludy_hr.payroll_employee.
+      'ludy_hr_stage19_timesheet_signoff.sql',
       // #7990 (Wave 66c): org_purge restates the full table list adding ludy_finance.export_template.
       'ludy_kernel_org_purge_export_template.sql',
     ]);

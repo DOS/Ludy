@@ -235,6 +235,8 @@ export interface LudyHrSchema {
   'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
+  'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
 }
 
@@ -4497,6 +4499,61 @@ export interface HrShiftTemplateTable {
   grace_early_minutes: Generated<number>;
   crosses_midnight: Generated<boolean>;
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.timesheet_confirmation */
+export interface HrTimesheetConfirmationTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  period_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: string | null;
+  standard_days: Generated<string>;
+  worked_days: Generated<string>;
+  worked_hours: Generated<string>;
+  paid_leave_days: Generated<string>;
+  unpaid_days: Generated<string>;
+  ot_weekday_hours: Generated<string>;
+  ot_weekend_hours: Generated<string>;
+  ot_holiday_hours: Generated<string>;
+  night_hours: Generated<string>;
+  late_count: Generated<number>;
+  early_leave_count: Generated<number>;
+  missing_checkout_count: Generated<number>;
+  status: Generated<string>;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  confirmed_by: string | null;
+  disputed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dispute_reason: string | null;
+  correction_id: string | null;
+  resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  resolved_by: string | null;
+  resolution_note: string | null;
+  snapshot_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.timesheet_period */
+export interface HrTimesheetPeriodTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  month: ColumnType<string, string, NotGranted>;
+  status: Generated<string>;
+  deadline_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_by: string | null;
+  locked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  locked_by: string | null;
+  lock_note: string | null;
+  reopened_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reopened_by: string | null;
+  reopen_reason: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

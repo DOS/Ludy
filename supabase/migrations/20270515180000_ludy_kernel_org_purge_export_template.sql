@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Wave 66c (#7990, Refs #7895, shared-core):
--- Restate ludy_kernel.org_purge verbatim from 20270515160000_ludy_kernel_org_external_link.sql
+-- Restate ludy_kernel.org_purge verbatim from 20270515180000_ludy_hr_stage19_timesheet_signoff.sql
 -- adding ludy_finance.export_template to v_kernel_first.
 SET LOCAL lock_timeout = '2s';
 
@@ -216,6 +216,12 @@ BEGIN
   DELETE FROM ludy_hr.comp_off_entry coe WHERE coe.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.comp_off_entry', v_n);
+  DELETE FROM ludy_hr.timesheet_confirmation tc WHERE tc.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.timesheet_confirmation', v_n);
+  DELETE FROM ludy_hr.timesheet_period tp WHERE tp.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.timesheet_period', v_n);
   DELETE FROM ludy_hr.attendance_correction_request acr WHERE acr.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.attendance_correction_request', v_n);
@@ -492,7 +498,6 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module restated org_purge EXECUTE matrix: revoke from non-owner roles (#7864).
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
