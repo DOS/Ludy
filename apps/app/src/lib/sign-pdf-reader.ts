@@ -260,7 +260,7 @@ export function searchReaderPages(
 
 /**
  * Splits a paragraph into plain and highlighted segments for safe React `<mark>` rendering
- * with zero HTML injection or `dangerouslySetInnerHTML`.
+ * with zero raw HTML injection (renders React elements only).
  */
 export function splitHighlightSegments(text: string, query: string): HighlightSegment[] {
   if (text.length === 0) return [];
