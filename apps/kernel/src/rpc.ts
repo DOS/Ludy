@@ -6087,6 +6087,16 @@ export function createRpcHandler(
       ),
     },
     financeMonthEnd: {
+      crossAudit: os.financeMonthEnd.crossAudit.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', input, { actor, orgId }),
+        ),
+      ),
+      managerialPnl: os.financeMonthEnd.managerialPnl.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', input, { actor, orgId }),
+        ),
+      ),
       summary: os.financeMonthEnd.summary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, month, legalEntityId } = input;
