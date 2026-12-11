@@ -29804,6 +29804,9 @@ export const vi = {
         rule_list: 'Xem danh sách quy tắc phân loại chứng từ đã học',
         rule_delete: 'Xóa một quy tắc phân loại chứng từ đã học',
       },
+      invoice: {
+        adjustment_match: 'Đối chiếu hóa đơn gốc trên sổ cho hóa đơn điều chỉnh, thay thế hoặc chiết khấu thương mại',
+      },
       receivable: {
         review: 'Xem công nợ phải thu quá hạn của một công ty theo từng hóa đơn, chia nhóm để rà soát nợ khó đòi cuối năm',
         export: 'Xuất công nợ phải thu quá hạn của một công ty theo từng hóa đơn ra Excel, kèm lưu ý chỉ để tham khảo',

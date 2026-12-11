@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure, read-only ND123/TT78 Vietnam e-invoice XML preview parser for the Documents wide PeekSheet (#7941)
 // and ND123 Purchase Discount & Return Adjustment detector (Wave 68d, Refs #8068).
-// Uses browser DOMParser ('application/xml') and reads textContent only (never innerHTML).
+// Uses browser DOMParser ('application/xml') and reads textContent only (no raw HTML injection).
 import { money } from '@ludy/l10n-vn';
 
 export interface EInvoiceXmlParty {

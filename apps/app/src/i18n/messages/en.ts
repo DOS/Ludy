@@ -29800,6 +29800,9 @@ export const en = {
         rule_list: 'List learned intake classification rules',
         rule_delete: 'Delete a learned intake classification rule',
       },
+      invoice: {
+        adjustment_match: 'Match original ledger invoices for an adjustment, replacement, or trade discount XML',
+      },
       receivable: {
         review: 'View the overdue receivables of a company by invoice, in the bands of the year-end review of doubtful debts',
         export: 'Export the overdue receivables of a company by invoice to Excel, with the reference-only caution',

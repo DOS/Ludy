@@ -132,35 +132,107 @@ suite('finance.invoice.adjustment_match (Wave 68d, Refs #8068)', () => {
         [orgA, partyB, SELLER_TAX_B],
       );
 
+      const seedPostedPurchaseDoc = async (args: {
+        docId: string;
+        legalEntityId: string;
+        partyId: string;
+        series: string;
+        number: string;
+        date: string;
+        subtotal: string;
+        vat: string;
+        total: string;
+      }) => {
+        const entryId = randomUUID();
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document
+            (org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, $4, 'purchase', $5, $6, $7, 'VND', $8, $9, $10)`,
+          [
+            orgA,
+            args.docId,
+            args.legalEntityId,
+            args.partyId,
+            args.series,
+            args.number,
+            args.date,
+            args.subtotal,
+            args.vat,
+            args.total,
+          ],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+            (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3, 'seed purchase', 'finance.purchase_document', $4, $5)`,
+          [orgA, entryId, args.date, args.docId, args.legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+            (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES
+            ($1, $2, 1, '156', $3, '0', NULL, $6),
+            ($1, $2, 2, '1331', $4, '0', NULL, $6),
+            ($1, $2, 3, '331', '0', $5, $7, $6)`,
+          [orgA, entryId, args.subtotal, args.vat, args.total, args.legalEntityId, args.partyId],
+        );
+        await c.query('COMMIT');
+      };
+
       // Unique posted document in entityA1 (series C25TAA, number 0000123).
       docA1 = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document
-          (org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, $4, 'purchase', 'C25TAA', '0000123', '2025-10-10', 'VND', '1000000', '100000', '1100000')`,
-        [orgA, docA1, entityA1, partyA],
-      );
+      await seedPostedPurchaseDoc({
+        docId: docA1,
+        legalEntityId: entityA1,
+        partyId: partyA,
+        series: 'C25TAA',
+        number: '0000123',
+        date: '2025-10-10',
+        subtotal: '1000000',
+        vat: '100000',
+        total: '1100000',
+      });
 
       // Two documents in entityA1 sharing invoice_number 0000555 across different series (ambiguous unless series given).
       docA1Dup1 = randomUUID();
       docA1Dup2 = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document
-          (org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
-         VALUES
-          ($1, $2, $3, $4, 'purchase', '1C25TAA', '0000555', '2025-10-11', 'VND', '500000', '50000', '550000'),
-          ($1, $5, $3, $6, 'purchase', '1C25TBB', '0000555', '2025-10-12', 'VND', '700000', '70000', '770000')`,
-        [orgA, docA1Dup1, entityA1, partyA, docA1Dup2, partyB],
-      );
+      await seedPostedPurchaseDoc({
+        docId: docA1Dup1,
+        legalEntityId: entityA1,
+        partyId: partyA,
+        series: '1C25TAA',
+        number: '0000555',
+        date: '2025-10-11',
+        subtotal: '500000',
+        vat: '50000',
+        total: '550000',
+      });
+      await seedPostedPurchaseDoc({
+        docId: docA1Dup2,
+        legalEntityId: entityA1,
+        partyId: partyB,
+        series: '1C25TBB',
+        number: '0000555',
+        date: '2025-10-12',
+        subtotal: '700000',
+        vat: '70000',
+        total: '770000',
+      });
 
       // Document strictly in entityA2 (must not leak into entityA1 queries).
       docA2 = randomUUID();
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document
-          (org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, $4, 'purchase', '1C25TCC', '0000888', '2025-10-15', 'VND', '2000000', '200000', '2200000')`,
-        [orgA, docA2, entityA2, partyA],
-      );
+      await seedPostedPurchaseDoc({
+        docId: docA2,
+        legalEntityId: entityA2,
+        partyId: partyA,
+        series: '1C25TCC',
+        number: '0000888',
+        date: '2025-10-15',
+        subtotal: '2000000',
+        vat: '200000',
+        total: '2200000',
+      });
     });
   }, 60_000);
 
@@ -175,6 +247,12 @@ suite('finance.invoice.adjustment_match (Wave 68d, Refs #8068)', () => {
   });
 
   it('matches original posted document by normalized number, template-prefixed series, and sellerTaxCode without creating journal entries', async () => {
+    const beforeCount = await admin((c) =>
+      c.query<{ count: string }>('SELECT count(*)::text AS count FROM ludy_finance.journal_entry WHERE org_id = $1', [
+        orgA,
+      ]),
+    );
+
     const res = await rt.query<MatchResult>(
       'finance.invoice.adjustment_match',
       {
@@ -202,13 +280,13 @@ suite('finance.invoice.adjustment_match (Wave 68d, Refs #8068)', () => {
     });
     expect(res.recommendedActionVi).toContain('trả lại hàng mua');
 
-    // Critical safety invariant: zero journal entries created by this read-only query.
-    const entries = await admin((c) =>
+    // Critical safety invariant: zero new journal entries created by this read-only query.
+    const afterCount = await admin((c) =>
       c.query<{ count: string }>('SELECT count(*)::text AS count FROM ludy_finance.journal_entry WHERE org_id = $1', [
         orgA,
       ]),
     );
-    expect(entries.rows[0]?.count).toBe('0');
+    expect(afterCount.rows[0]?.count).toBe(beforeCount.rows[0]?.count);
   });
 
   it('returns ambiguous when multiple documents share the invoice number and narrows to matched with series', async () => {
