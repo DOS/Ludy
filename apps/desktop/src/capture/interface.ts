@@ -64,3 +64,26 @@ export class ProcessLoopbackUnsupportedError extends Error {
     this.messages = options?.messages;
   }
 }
+
+export const AUDIO_CAPTURE_PERMISSION_DENIED = 'AUDIO_CAPTURE_PERMISSION_DENIED';
+
+export interface AudioCapturePermissionDeniedOptions {
+  messages?: { vi: string; en: string };
+  canOpenSettings?: boolean;
+}
+
+export class AudioCapturePermissionDeniedError extends Error {
+  readonly code = AUDIO_CAPTURE_PERMISSION_DENIED;
+  readonly canOpenSettings: boolean;
+  readonly messages: { vi: string; en: string } | undefined;
+
+  constructor(options?: AudioCapturePermissionDeniedOptions) {
+    super(
+      options?.messages?.vi ??
+        'Chưa được cấp quyền ghi âm thanh hệ thống trên macOS. Mở Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Chỉ ghi âm thanh hệ thống (System Audio Recording Only), bật Ludy Desktop rồi thử lại.',
+    );
+    this.name = 'AudioCapturePermissionDeniedError';
+    this.canOpenSettings = options?.canOpenSettings ?? true;
+    this.messages = options?.messages;
+  }
+}

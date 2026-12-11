@@ -18,6 +18,7 @@ import {
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
+  ExportTemplateSuggestCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -202,6 +203,7 @@ export interface CoworkerEvalRuntime {
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
   lyActionDraft: LyActionDraftCoworker;
+  exportTemplateSuggest: ExportTemplateSuggestCoworker;
   askBooks: AskBooksCoworker;
   lyOpsDecider?: LyOpsStepDecider | undefined;
   payroll: PayrollCoworker;
@@ -392,6 +394,7 @@ export function createCoworkerEvalRuntime(
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
     lyActionDraft: overrides.lyActionDraft ?? new LyActionDraftCoworker(config),
+    exportTemplateSuggest: overrides.exportTemplateSuggest ?? new ExportTemplateSuggestCoworker(config),
     askBooks: overrides.askBooks ?? new AskBooksCoworker(config),
     ...(overrides.lyOpsDecider ? { lyOpsDecider: overrides.lyOpsDecider } : {}),
     payroll: overrides.payroll ?? new PayrollCoworker(config),
@@ -914,6 +917,26 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           (out as { draft?: { intent?: unknown } | null }).draft !== null &&
           typeof (out as { draft?: { intent?: unknown } | null }).draft?.intent === 'string',
         'ly_action_draft',
+      ),
+    ),
+    cleanCase('finance.export_template_suggest.clean', 'finance.export_template_suggest', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.exportTemplateSuggest.suggest({
+              voucherKind: 'purchase',
+              prompt: 'Ngày chứng từ, Số hóa đơn, Thành tiền',
+              allowedFieldKeys: ['entryDate', 'invoice.number', 'line.amount'],
+              language: 'vi',
+            }),
+          ),
+        (out: unknown) =>
+          typeof out === 'object' &&
+          out !== null &&
+          (out as { aiStatus?: unknown }).aiStatus === 'ok' &&
+          Array.isArray((out as { columns?: unknown }).columns) &&
+          (out as { columns: unknown[] }).columns.length > 0,
+        'export_template_suggest',
       ),
     ),
   );

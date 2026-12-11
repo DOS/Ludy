@@ -15,6 +15,7 @@ import {
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
+  ExportTemplateSuggestCoworker,
   OpeningInvoiceDraftCoworker,
   QuarterSummaryCoworker,
   SchedulingReader,
@@ -1090,6 +1091,18 @@ function createStubRuntime() {
         summaryVi: 'Chuẩn bị bản nháp phiếu chi tiền mặt để bạn kiểm tra.',
         summaryEn: 'Prepared a cash payment voucher draft for your review.',
         confidence: 'medium',
+      }),
+      usage: zeroUsage,
+    })),
+    exportTemplateSuggest: new ExportTemplateSuggestCoworker(STUB_CONFIG, async () => ({
+      text: JSON.stringify({
+        sheetName: 'Mua_Hang',
+        dateFormat: 'DD/MM/YYYY',
+        columns: [
+          { header: 'Ngày chứng từ', fieldKey: 'entryDate' },
+          { header: 'Số hóa đơn', fieldKey: 'invoice.number' },
+          { header: 'Thành tiền', fieldKey: 'line.amount' },
+        ],
       }),
       usage: zeroUsage,
     })),

@@ -87,6 +87,8 @@ export const AI_FEATURES = {
   'finance.ly_ops_turn': 'finance',
   // The finance coworker's Tier 2 fallback natural-language action draft parser (#8065, Wave 68a): runs only when Tier 1 deterministic parser returns null; strict closed-enum Zod + PiiShield + injection guards; zero writes.
   'finance.ly_action_draft': 'finance',
+  // The finance coworker's Tier 2 fallback custom Excel export template builder (#8066, Wave 68b): runs only when Tier 1 deterministic mapper matched <2 columns or left unmatched tokens; closed-catalog Zod + injection guards; zero writes.
+  'finance.export_template_suggest': 'finance',
   // The finance coworker's sentence naming the late sales invoices of a VAT working and their original periods (#3540): written from invoice numbers and periods only, dropped when it names one that is not in the lists.
   'finance.vat_late_explain': 'finance',
   // The finance coworker's plain-words note beside the VAT return worksheet 01/GTGT (#5422): told closed facts only (flags and enums derived by code, no amount, count, date or name); refused on any figure, date, link, verdict, advice, promise, urgency or claim the facts do not hold.

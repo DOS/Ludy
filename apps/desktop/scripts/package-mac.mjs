@@ -3,9 +3,9 @@
 // optionally signs with Developer ID Application + Hardened Runtime + minimal entitlements + Apple timestamp,
 // notarizes and staples both the .app (inside .zip for Squirrel.Mac) and .dmg, verifies Gatekeeper acceptance,
 // and emits release-manifest.json and SHA256SUMS.txt. Runs on macOS only.
-//   node scripts/package-mac.mjs [--version X.Y.Z] [--arch arm64|x64|all] [--sign]
+//   node scripts/package-mac.mjs [--version X.Y.Z] [--arch arm64|x64|all] [--skip-native] [--sign]
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -20,6 +20,7 @@ import {
 } from '../src/codesign.ts';
 import { build, resolveDefaultLudyApiUrlArg, resolveDefaultLudyUrlArg } from './build.mjs';
 import { isMainEntry } from './build-native.mjs';
+import { buildNativeMac, macNativeOutputPath, verifyMachOBinary } from './build-native-mac.mjs';
 import { buildDesktopFusesAfterExtract, verifyDesktopFuses } from './fuses.mjs';
 import {
   APPLE_HELPER_BUNDLE_ID,
@@ -40,6 +41,7 @@ export function parseMacPackageArgs(argv = process.argv.slice(2)) {
   let version;
   let archArg;
   let sign = false;
+  let skipNative = false;
   let defaultLudyUrl;
   let hasDefaultLudyUrl = false;
   let defaultLudyApiUrl;
@@ -48,6 +50,8 @@ export function parseMacPackageArgs(argv = process.argv.slice(2)) {
     const arg = argv[i];
     if (arg === '--sign') {
       sign = true;
+    } else if (arg === '--skip-native') {
+      skipNative = true;
     } else if (arg === '--version') {
       if (version !== undefined) throw new Error('--version specified multiple times');
       const next = argv[++i];
@@ -87,6 +91,7 @@ export function parseMacPackageArgs(argv = process.argv.slice(2)) {
     version,
     arches,
     sign,
+    ...(skipNative ? { skipNative: true } : {}),
     ...(hasDefaultLudyUrl ? { defaultLudyUrl } : {}),
     ...(hasDefaultLudyApiUrl ? { defaultLudyApiUrl } : {}),
   };
@@ -165,7 +170,7 @@ async function verifySignedDmg(dmgPath, expectedTeamId) {
 }
 
 if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
-  const { version, arches, sign, defaultLudyUrl, defaultLudyApiUrl } = parseMacPackageArgs();
+  const { version, arches, sign, skipNative, defaultLudyUrl, defaultLudyApiUrl } = parseMacPackageArgs();
   if (process.platform !== 'darwin') {
     console.error('package-mac.mjs builds macOS .dmg and .zip artifacts and runs on macOS only.');
     process.exit(1);
@@ -173,11 +178,17 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
 
   // Fail closed immediately when --sign is requested without complete Apple credentials.
   const signing = resolveMacSigningConfig({ sign });
-  const built = await build({
-    version,
-    ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}),
-    ...(defaultLudyApiUrl !== undefined ? { defaultLudyApiUrl } : {}),
-  });
+  const helperByArch = {};
+  if (skipNative) {
+    for (const arch of arches) {
+      const prebuilt = macNativeOutputPath(arch);
+      verifyMachOBinary(prebuilt, arch);
+      helperByArch[arch] = prebuilt;
+    }
+  } else {
+    const builtNative = await buildNativeMac({ arches, requireDarwin: true });
+    Object.assign(helperByArch, builtNative.outputs);
+  }
   const req = createRequire(import.meta.url);
   const electronVersion = req('electron/package.json').version;
 
@@ -198,6 +209,12 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
       : undefined;
 
     for (const arch of arches) {
+      const built = await build({
+        version,
+        ...(defaultLudyUrl !== undefined ? { defaultLudyUrl } : {}),
+        ...(defaultLudyApiUrl !== undefined ? { defaultLudyApiUrl } : {}),
+        macNativeHelper: helperByArch[arch],
+      });
       const [appDirectory] = await packager({
         dir: built.stage,
         out: join(packedRoot, arch),
@@ -206,7 +223,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
         platform: 'darwin',
         arch,
         electronVersion,
-        asar: true,
+        asar: { unpackDir: 'bin' },
         afterExtract: buildDesktopFusesAfterExtract(),
         overwrite: true,
         appBundleId: APPLE_BUNDLE_ID,
@@ -225,6 +242,11 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
         throw new Error(`Expected packed macOS app at ${appPath}`);
       }
       await verifyDesktopFuses(appPath);
+      const packedHelperPath = join(appPath, 'Contents', 'Resources', 'app.asar.unpacked', 'bin', 'ludy-coreaudio-tap');
+      verifyMachOBinary(packedHelperPath, arch);
+      if ((statSync(packedHelperPath).mode & 0o111) === 0) {
+        throw new Error(`Expected executable bit on packed macOS helper at ${packedHelperPath}`);
+      }
 
       const archDir = join(macOutRoot, `darwin-${arch}`);
       mkdirSync(archDir, { recursive: true });
@@ -238,6 +260,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
           expectedArch: arch,
           requireGatekeeper: false,
         });
+        runCommand('codesign', ['--verify', '--strict', '--verbose=2', packedHelperPath]);
 
         const tempAppZip = join(archDir, `.notarize-${arch}.zip`);
         try {

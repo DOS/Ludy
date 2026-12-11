@@ -54,6 +54,8 @@ import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
 import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
 import { MyWorkVyPlannerPanel } from '../components/my-work-vy-planner.tsx';
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
+import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
+import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
 import { OverdueReschedulePopover } from '../components/my-work/overdue-reschedule-popover.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { refreshNotes } from '../components/notes-panel.tsx';
@@ -84,16 +86,15 @@ import {
   mergeMyWorkCalendarItems,
   moveTarget,
   myWorkProjects,
-  myWorkShortcut,
   stepSelection,
   thisWeekendFrom,
   todoRecurrencePreset,
-  type MyWorkAction,
   type MyWorkCalendarItem,
   type MyWorkCalendarMode,
   type TodoRecurrencePreset,
   type UpcomingHorizon,
 } from '../lib/my-work.ts';
+import { matchMyWorkKeyboardShortcut, type MyWorkKeyboardAction } from '../lib/my-work-keyboard.ts';
 import {
   MY_WORK_NAV_SELECT_EVENT,
   buildMyWorkHref,
@@ -538,19 +539,29 @@ function TaskRow({
   chart,
   projectsActive,
   properties = DEFAULT_MY_WORK_DISPLAY_PREFS.properties,
+  selected = false,
 }: {
   task: MyWorkTask;
   slug: string;
   chart: Chart | undefined;
   projectsActive: boolean;
   properties?: MyWorkDisplayProperties | undefined;
+  selected?: boolean | undefined;
 }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
   const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
   return (
-    <li data-testid="my-work-task" className="flex flex-wrap items-center gap-3 px-4 py-2">
+    <li
+      data-todo-id={task.id}
+      data-testid="my-work-task"
+      aria-current={selected ? 'true' : undefined}
+      className={cn(
+        'flex flex-wrap items-center gap-3 px-4 py-2',
+        selected && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
+      )}
+    >
       <Badge variant="secondary">{t('teamTask')}</Badge>
       <Link to="/o/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
         {taskTitleText(task)}
@@ -623,6 +634,7 @@ function TaskTableRow({
   properties = DEFAULT_MY_WORK_DISPLAY_PREFS.properties,
   showListCol = properties.list,
   tableGridClass,
+  selected = false,
 }: {
   task: MyWorkTask;
   slug: string;
@@ -631,6 +643,7 @@ function TaskTableRow({
   properties?: MyWorkDisplayProperties | undefined;
   showListCol?: boolean | undefined;
   tableGridClass: string;
+  selected?: boolean | undefined;
 }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
@@ -639,8 +652,14 @@ function TaskTableRow({
   return (
     <div
       role="row"
+      data-todo-id={task.id}
       data-testid="my-work-task"
-      className={cn(tableGridClass, 'border-b border-border/60 last:border-b-0 hover:bg-muted/30')}
+      aria-current={selected ? 'true' : undefined}
+      className={cn(
+        tableGridClass,
+        'border-b border-border/60 last:border-b-0 hover:bg-muted/30',
+        selected && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
+      )}
     >
       <div role="cell" className="min-w-0 px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -1153,12 +1172,19 @@ export function MyWorkPage() {
   const [listDialog, setListDialog] = useState<{ mode: 'create'; list: null } | { mode: 'edit'; list: TodoListSummary } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [feedDialogOpen, setFeedDialogOpen] = useState(false);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const shortcutsOpenRef = useRef(false);
+  useEffect(() => {
+    shortcutsOpenRef.current = shortcutsOpen;
+  }, [shortcutsOpen]);
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const writer = role !== undefined && role !== 'viewer';
   const [draggedTodoId, setDraggedTodoId] = useState<string | null>(null);
   const draggedTodoIdRef = useRef<string | null>(null);
   const [dropDay, setDropDay] = useState<string | null>(null);
+  const [reorderDropTarget, setReorderDropTarget] = useState<{ todoId: string; place: 'before' | 'after' } | null>(null);
   const [reschedulePrompt, setReschedulePrompt] = useState<ReschedulePromptState | null>(null);
   const [timeblockPrompt, setTimeblockPrompt] = useState<TimeblockPromptState | null>(null);
   const [calendarMode, setCalendarMode] = useState<MyWorkCalendarMode>('day');
@@ -1462,10 +1488,16 @@ export function MyWorkPage() {
     }
     return counts;
   }, [todos, tagFilter]);
-  // The order J and K walk: as the screen shows the rows.
+  // The order J and K walk: as the screen shows the rows, skipping collapsed groups.
   const order = useMemo(() => {
     if (view === 'open') {
-      return activeList ? visibleSectionGroups.flatMap((s) => s.items.map((i) => i.id)) : visibleGroups.flatMap((g) => g.items.map((i) => i.id));
+      return activeList
+        ? visibleSectionGroups.flatMap((s) => s.items.map((i) => i.id))
+        : visibleGroups.flatMap((g) =>
+            collapsedGroups[g.id] === true
+              ? []
+              : [...g.items.map((i) => i.id), ...g.tasks.map((task) => task.id)],
+          );
     }
     if (view === 'upcoming' && upcoming) return [...upcoming.overdueTodos, ...upcoming.days.flatMap((d) => d.todos)].map((i) => i.id);
     if (view === 'calendar') {
@@ -1474,8 +1506,8 @@ export function MyWorkPage() {
       );
       return [...new Set([...scheduledIds, ...unscheduledTodos.map((i) => i.id)])];
     }
-    return todos.map((i) => i.id);
-  }, [view, activeList, visibleSectionGroups, visibleGroups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, todos]);
+    return filtered.todos.map((i) => i.id);
+  }, [view, activeList, visibleSectionGroups, visibleGroups, collapsedGroups, upcoming, calendarRange.days, calendarItemsByDay, unscheduledTodos, filtered.todos]);
   const visibleSelected = selected && order.includes(selected) ? selected : null;
 
   const act = useMutation({
@@ -1606,6 +1638,7 @@ export function MyWorkPage() {
   const quickUpdate = useMutation({
     mutationFn: async (v: {
       todoId: string;
+      priority?: TodoPriority;
       dueOn?: string | null;
       deadlineDate?: string | null;
       listId?: string | null;
@@ -1620,7 +1653,7 @@ export function MyWorkPage() {
         title: full.title,
         details: full.details,
         checklist: full.checklist,
-        priority: full.priority,
+        priority: v.priority !== undefined ? v.priority : full.priority,
         tags: full.tags,
         listId: nextListId,
         sectionId: nextListId !== full.listId ? null : full.sectionId,
@@ -1632,10 +1665,17 @@ export function MyWorkPage() {
     },
     onSuccess: () => {
       setInlineDeadlineId(null);
-      setInlineDueId(null);
     },
     onSettled: refresh,
   });
+
+  const handleInlineDueChange = (todoId: string, nextDueOn: string | null) => {
+    if (nextDueOn !== null) {
+      reschedule.mutate({ todoIds: [todoId], dueOn: nextDueOn });
+      return;
+    }
+    quickUpdate.mutate({ todoId, dueOn: null });
+  };
 
   useEffect(() => {
     const applySelection = (sel: MyWorkNavSelection | null) => {
@@ -1697,30 +1737,61 @@ export function MyWorkPage() {
     };
   }, [slug, today]);
 
-  const shortcuts = useRef<Partial<Record<MyWorkAction, () => void>>>({});
+  const shortcuts = useRef<Partial<Record<MyWorkKeyboardAction, () => void>>>({});
   // The handlers of this render, set after it commits; the key listener reads them through the ref.
   useEffect(() => {
+    const selectedTodo = visibleSelected ? filtered.todos.find((x) => x.id === visibleSelected) : undefined;
+    const selectedTask = !selectedTodo && visibleSelected ? filtered.tasks.find((x) => x.id === visibleSelected) : undefined;
+    const setFocusedPriority = (priority: TodoPriority) => {
+      if (!writer || !selectedTodo || selectedTodo.status !== 'open' || selectedTodo.priority === priority) return;
+      quickUpdate.mutate({ todoId: selectedTodo.id, priority });
+    };
     shortcuts.current = {
-      new: () => quickAdd.current?.focus(),
+      quickAdd: () => quickAdd.current?.focus(),
       search: () => searchInputRef.current?.focus(),
       next: () => setSelected(stepSelection(order, visibleSelected, 1)),
       previous: () => setSelected(stepSelection(order, visibleSelected, -1)),
-      ...(visibleSelected && needsWork
+      toggleDisplay: () => setDisplayOpen((open) => !open),
+      toggleLayout: () => setLayoutMode(layoutMode === 'table' ? 'list' : 'table'),
+      toggleSplitCalendar: () => setSplitCalendarOpen(!splitCalendarOpen),
+      toggleShortcuts: () => setShortcutsOpen((open) => !open),
+      ...(selectedTodo && (needsWork || view === 'done') && (selectedTodo.status === 'open' || selectedTodo.status === 'done')
         ? {
-            done: () => {
-              const target = filtered.todos.find((x) => x.id === visibleSelected);
+            toggleComplete: () => {
+              if (selectedTodo.status === 'done') {
+                act.mutate({ what: 'reopen', todoId: selectedTodo.id });
+                return;
+              }
               act.mutate({
                 what: 'complete',
-                todoId: visibleSelected,
-                title: target?.title ?? '',
-                dueOn: target?.dueOn ?? null,
-                timeZone: target?.timeZone ?? viewerTz,
-                recurrence: target?.recurrence ?? null,
+                todoId: selectedTodo.id,
+                title: selectedTodo.title,
+                dueOn: selectedTodo.dueOn,
+                timeZone: selectedTodo.timeZone,
+                recurrence: selectedTodo.recurrence,
               });
             },
           }
         : {}),
-      ...(visibleSelected && needsWork ? { edit: () => setEditing(visibleSelected) } : {}),
+      ...(selectedTodo && view !== 'trash'
+        ? {
+            open: () => setEditing(selectedTodo.id),
+          }
+        : selectedTask
+          ? {
+              open: () => {
+                void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: selectedTask.id } });
+              },
+            }
+          : {}),
+      ...(selectedTodo && writer && selectedTodo.status === 'open'
+        ? {
+            priority1: () => setFocusedPriority(1),
+            priority2: () => setFocusedPriority(2),
+            priority3: () => setFocusedPriority(3),
+            priority4: () => setFocusedPriority(4),
+          }
+        : {}),
     };
   });
   useEffect(() => {
@@ -1732,7 +1803,9 @@ export function MyWorkPage() {
       return;
     }
     const onKey = (event: KeyboardEvent) => {
-      const action = myWorkShortcut(event);
+      const action = matchMyWorkKeyboardShortcut(event, {
+        shortcutsDialogOpen: shortcutsOpenRef.current,
+      });
       const handler = action ? shortcuts.current[action] : undefined;
       if (!handler) return;
       event.preventDefault();
@@ -1770,7 +1843,18 @@ export function MyWorkPage() {
     const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'up') : null;
     const down = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'down') : null;
     const todoList = todo.listId ? listById.get(todo.listId) : undefined;
-    const canDrag = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !reschedule.isPending;
+    const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !reschedule.isPending;
+    const canDragReorder =
+      view === 'open'
+      && displayPrefs.sortBy === 'manual'
+      && displayPrefs.groupBy === 'due'
+      && writer
+      && todo.status === 'open'
+      && editing !== todo.id
+      && !act.isPending;
+    const canDrag = canDragUpcoming || canDragReorder;
+    const isDropBefore = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'before';
+    const isDropAfter = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'after';
     return (
       <li
         key={todo.id}
@@ -1789,12 +1873,50 @@ export function MyWorkPage() {
               }
             : undefined
         }
+        onDragOver={
+          canDragReorder
+            ? (e) => {
+                const draggedId = draggedTodoIdRef.current || draggedTodoId;
+                if (!draggedId || draggedId === todo.id || !group.some((item) => item.id === draggedId)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = e.currentTarget.getBoundingClientRect();
+                const place: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                setReorderDropTarget((cur) => (cur?.todoId === todo.id && cur.place === place ? cur : { todoId: todo.id, place }));
+              }
+            : undefined
+        }
+        onDragLeave={
+          canDragReorder
+            ? (e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setReorderDropTarget((cur) => (cur?.todoId === todo.id ? null : cur));
+                }
+              }
+            : undefined
+        }
+        onDrop={
+          canDragReorder
+            ? (e) => {
+                const draggedId = e.dataTransfer.getData(TODO_DRAG_MIME) || draggedTodoIdRef.current || draggedTodoId;
+                setReorderDropTarget(null);
+                setDraggedTodoId(null);
+                draggedTodoIdRef.current = null;
+                if (!draggedId || draggedId === todo.id || !group.some((item) => item.id === draggedId)) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const place: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                act.mutate({ what: 'reorder', todoId: draggedId, place, anchorId: todo.id });
+              }
+            : undefined
+        }
         onDragEnd={
           canDrag
             ? () => {
                 draggedTodoIdRef.current = null;
                 setDraggedTodoId(null);
                 setDropDay(null);
+                setReorderDropTarget(null);
               }
             : undefined
         }
@@ -1802,6 +1924,8 @@ export function MyWorkPage() {
           'flex flex-wrap items-center gap-2 px-4 py-2 sm:gap-3',
           visibleSelected === todo.id && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
           draggedTodoId === todo.id && 'opacity-60',
+          isDropBefore && 'border-t-2 border-t-primary',
+          isDropAfter && 'border-b-2 border-b-primary',
         )}
       >
         {(needsWork || view === 'done') && (todo.status === 'open' || todo.status === 'done') ? (
@@ -1833,7 +1957,16 @@ export function MyWorkPage() {
         >
           {todo.title}
         </button>
-        {displayProps.priority && <PriorityBadge priority={todo.priority} />}
+        {displayProps.priority && (
+          <MyWorkInlinePriorityPopover
+            todoId={todo.id}
+            todoTitle={todo.title}
+            priority={todo.priority}
+            editable={writer && todo.status === 'open' && view !== 'trash'}
+            pending={quickUpdate.isPending}
+            onSelectPriority={(priority) => quickUpdate.mutate({ todoId: todo.id, priority })}
+          />
+        )}
         {displayProps.tags &&
           todo.tags.map((tag) => (
             <Button
@@ -1884,6 +2017,24 @@ export function MyWorkPage() {
         )}
         <TodoRecurrenceBadge recurrence={todo.recurrence} />
         <DueChip todo={todo} showDue={displayProps.due} showTimeblock={displayProps.timeblock} />
+        {displayProps.due && writer && todo.status === 'open' && (
+          <MyWorkInlineDuePopover
+            todoTitle={todo.title}
+            dueOn={todo.dueOn}
+            today={today}
+            tomorrow={tomorrow}
+            thisWeekend={thisWeekend}
+            nextMonday={nextMon}
+            locale={locale}
+            open={inlineDueId === todo.id}
+            onOpenChange={(open) => {
+              if (open) setInlineDeadlineId(null);
+              setInlineDueId(open ? todo.id : null);
+            }}
+            pending={reschedule.isPending || quickUpdate.isPending}
+            onSelectDueOn={(nextDueOn) => handleInlineDueChange(todo.id, nextDueOn)}
+          />
+        )}
         {displayProps.deadline && <DeadlineChip deadlineDate={todo.deadlineDate} today={today} />}
         {needsWork && todo.status === 'open' && writer && (
           <div className="flex flex-wrap items-center gap-1">
@@ -2040,7 +2191,18 @@ export function MyWorkPage() {
     const up = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'up') : null;
     const down = view === 'open' && displayPrefs.sortBy === 'manual' ? moveTarget(group, todo.id, 'down') : null;
     const todoList = todo.listId ? listById.get(todo.listId) : undefined;
-    const canDrag = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !reschedule.isPending;
+    const canDragUpcoming = view === 'upcoming' && todo.status === 'open' && editing !== todo.id && !reschedule.isPending;
+    const canDragReorder =
+      view === 'open'
+      && displayPrefs.sortBy === 'manual'
+      && displayPrefs.groupBy === 'due'
+      && writer
+      && todo.status === 'open'
+      && editing !== todo.id
+      && !act.isPending;
+    const canDrag = canDragUpcoming || canDragReorder;
+    const isDropBefore = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'before';
+    const isDropAfter = reorderDropTarget?.todoId === todo.id && reorderDropTarget.place === 'after';
     const isEditingDue = inlineDueId === todo.id;
     const isEditingDeadline = inlineDeadlineId === todo.id;
     return [
@@ -2062,12 +2224,50 @@ export function MyWorkPage() {
               }
             : undefined
         }
+        onDragOver={
+          canDragReorder
+            ? (e) => {
+                const draggedId = draggedTodoIdRef.current || draggedTodoId;
+                if (!draggedId || draggedId === todo.id || !group.some((item) => item.id === draggedId)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = e.currentTarget.getBoundingClientRect();
+                const place: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                setReorderDropTarget((cur) => (cur?.todoId === todo.id && cur.place === place ? cur : { todoId: todo.id, place }));
+              }
+            : undefined
+        }
+        onDragLeave={
+          canDragReorder
+            ? (e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setReorderDropTarget((cur) => (cur?.todoId === todo.id ? null : cur));
+                }
+              }
+            : undefined
+        }
+        onDrop={
+          canDragReorder
+            ? (e) => {
+                const draggedId = e.dataTransfer.getData(TODO_DRAG_MIME) || draggedTodoIdRef.current || draggedTodoId;
+                setReorderDropTarget(null);
+                setDraggedTodoId(null);
+                draggedTodoIdRef.current = null;
+                if (!draggedId || draggedId === todo.id || !group.some((item) => item.id === draggedId)) return;
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const place: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                act.mutate({ what: 'reorder', todoId: draggedId, place, anchorId: todo.id });
+              }
+            : undefined
+        }
         onDragEnd={
           canDrag
             ? () => {
                 draggedTodoIdRef.current = null;
                 setDraggedTodoId(null);
                 setDropDay(null);
+                setReorderDropTarget(null);
               }
             : undefined
         }
@@ -2076,6 +2276,8 @@ export function MyWorkPage() {
           'border-b border-border/60 last:border-b-0 hover:bg-muted/25',
           visibleSelected === todo.id && 'bg-primary/5 ring-1 ring-primary/40 ring-inset',
           draggedTodoId === todo.id && 'opacity-60',
+          isDropBefore && 'border-t-2 border-t-primary',
+          isDropAfter && 'border-b-2 border-b-primary',
         )}
       >
         <div role="cell" className="min-w-0 overflow-hidden px-3 py-1.5">
@@ -2117,7 +2319,16 @@ export function MyWorkPage() {
             >
               {todo.title}
             </button>
-            {displayProps.priority && <PriorityBadge priority={todo.priority} />}
+            {displayProps.priority && (
+              <MyWorkInlinePriorityPopover
+                todoId={todo.id}
+                todoTitle={todo.title}
+                priority={todo.priority}
+                editable={writer && todo.status === 'open' && view !== 'trash'}
+                pending={quickUpdate.isPending}
+                onSelectPriority={(priority) => quickUpdate.mutate({ todoId: todo.id, priority })}
+              />
+            )}
             {displayProps.tags &&
               todo.tags.map((tag) => (
                 <Button
@@ -2257,50 +2468,22 @@ export function MyWorkPage() {
                 <span className="text-xs text-subtle-foreground">{t('table.noDate')}</span>
               )}
               {writer && todo.status === 'open' && (
-                <Popover
+                <MyWorkInlineDuePopover
+                  todoTitle={todo.title}
+                  dueOn={todo.dueOn}
+                  today={today}
+                  tomorrow={tomorrow}
+                  thisWeekend={thisWeekend}
+                  nextMonday={nextMon}
+                  locale={locale}
                   open={isEditingDue}
                   onOpenChange={(open) => {
                     if (open) setInlineDeadlineId(null);
                     setInlineDueId(open ? todo.id : null);
                   }}
-                >
-                  <PopoverTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t('dueOnFor', { title: todo.title })}
-                        data-testid="todo-inline-due-trigger"
-                        className="text-muted-foreground opacity-70 hover:opacity-100 max-md:min-h-11 max-md:min-w-11"
-                      />
-                    }
-                  >
-                    <ProjectIcon name="calendar" className="size-3.5" />
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-2" align="end">
-                    <div className="flex items-center gap-1">
-                      <DateInput
-                        value={todo.dueOn ?? ''}
-                        onChange={(next) => {
-                          quickUpdate.mutate({ todoId: todo.id, dueOn: next || null });
-                        }}
-                        aria-label={t('dueOnFor', { title: todo.title })}
-                        className="w-36"
-                      />
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={common('close')}
-                        onClick={() => setInlineDueId(null)}
-                        className="max-md:min-h-11 max-md:min-w-11"
-                      >
-                        <ProjectIcon name="remove" className="size-3" />
-                      </Button>
-                    </div>
-                  </PopoverContent>
-                </Popover>
+                  pending={reschedule.isPending || quickUpdate.isPending}
+                  onSelectDueOn={(nextDueOn) => handleInlineDueChange(todo.id, nextDueOn)}
+                />
               )}
             </div>
           </div>
@@ -2467,6 +2650,7 @@ export function MyWorkPage() {
               chart={chart.data}
               projectsActive={projectsActive}
               properties={displayProps}
+              selected={visibleSelected === task.id}
             />
           ))}
         </ul>
@@ -2504,6 +2688,7 @@ export function MyWorkPage() {
                 properties={displayProps}
                 showListCol={showListCol}
                 tableGridClass={tableGridClass}
+                selected={visibleSelected === task.id}
               />
             ))}
           </div>
@@ -2669,6 +2854,9 @@ export function MyWorkPage() {
         displayPrefs={displayPrefs}
         onDisplayPrefsChange={updateDisplayPrefs}
         onResetDisplayPrefs={resetDisplayPrefs}
+        displayOpen={displayOpen}
+        onDisplayOpenChange={setDisplayOpen}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         vyOpen={vyOpen}
         onToggleVy={() => setVyOpen((v) => !v)}
         vyTriggerRef={vyTriggerRef}
@@ -3469,6 +3657,7 @@ export function MyWorkPage() {
           />
         )}
       </div>
+      <MyWorkShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <TodoDetailModal
         todoId={editing}
         lists={personalLists}

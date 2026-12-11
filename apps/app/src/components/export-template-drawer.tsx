@@ -3,7 +3,7 @@
 // and org-scoped custom export templates (Wave 66c, Refs #7990, #7895).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   CANONICAL_VOUCHER_FIELD_KEYS,
   EXPORT_TEMPLATE_DATE_FORMATS,
@@ -14,6 +14,7 @@ import {
   type ExportTemplateColumn,
   type ExportTemplateDateFormat,
   type ExportTemplatePreset,
+  type ExportTemplateSuggestResult,
   type ExportTemplateVoucherKind,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -22,6 +23,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
@@ -97,11 +99,24 @@ export function ExportTemplateDrawer({
   to,
 }: ExportTemplateDrawerProps) {
   const t = useTranslations('exportTemplates');
+  const locale = useLocale();
   const [draft, setDraft] = useState<DraftTemplate | null>(null);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestPrompt, setSuggestPrompt] = useState('');
+  const [suggestMeta, setSuggestMeta] = useState<
+    (Pick<ExportTemplateSuggestResult, 'source' | 'aiStatus' | 'unmatchedTokens'> & { count: number }) | null
+  >(null);
   const nameId = useId();
   const kindId = useId();
   const sheetId = useId();
   const dateFmtId = useId();
+  const suggestPromptId = useId();
+
+  const resetSuggestState = () => {
+    setSuggestOpen(false);
+    setSuggestPrompt('');
+    setSuggestMeta(null);
+  };
 
   const list = useQuery({
     ...orpc.exportTemplates.list.queryOptions({
@@ -118,6 +133,7 @@ export function ExportTemplateDrawer({
   const create = useMutation(
     orpc.exportTemplates.create.mutationOptions({
       onSuccess: async () => {
+        resetSuggestState();
         setDraft(null);
         await invalidate();
       },
@@ -127,6 +143,7 @@ export function ExportTemplateDrawer({
   const update = useMutation(
     orpc.exportTemplates.update.mutationOptions({
       onSuccess: async () => {
+        resetSuggestState();
         setDraft(null);
         await invalidate();
       },
@@ -138,6 +155,40 @@ export function ExportTemplateDrawer({
       onSuccess: invalidate,
     }),
   );
+
+  const suggest = useMutation(
+    orpc.exportTemplates.suggest.mutationOptions({
+      onSuccess: (data) => {
+        setSuggestMeta({
+          source: data.source,
+          aiStatus: data.aiStatus,
+          unmatchedTokens: data.unmatchedTokens,
+          count: data.columns.length,
+        });
+        if (data.columns.length > 0) {
+          setDraft((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  sheetName: data.sheetName,
+                  dateFormat: data.dateFormat,
+                  columns: data.columns.map((col) => ({ ...col })),
+                }
+              : prev,
+          );
+        }
+      },
+    }),
+  );
+
+  const runSuggest = () => {
+    if (!draft || !suggestPrompt.trim()) return;
+    suggest.mutate({
+      voucherKind: draft.voucherKind,
+      prompt: suggestPrompt.trim(),
+      language: locale === 'en' ? 'en' : 'vi',
+    });
+  };
 
   const downloadFile = useMutation({
     mutationFn: async (target: { preset?: ExportTemplatePreset; template?: ExportTemplate }) => {
@@ -169,6 +220,7 @@ export function ExportTemplateDrawer({
   });
 
   const startClone = (preset: ExportTemplatePreset) => {
+    resetSuggestState();
     setDraft({
       id: null,
       name: `${preset.name} (Custom)`,
@@ -180,6 +232,7 @@ export function ExportTemplateDrawer({
   };
 
   const startEdit = (template: ExportTemplate) => {
+    resetSuggestState();
     setDraft({
       id: template.id,
       name: template.name,
@@ -277,6 +330,71 @@ export function ExportTemplateDrawer({
             <ErrorText>{errorMessage(list.error)}</ErrorText>
           ) : draft ? (
             <form className="space-y-4" onSubmit={submitDraft} noValidate>
+              <div className="rounded-md border p-3">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="min-h-11 w-full justify-between px-2 text-left text-sm font-medium"
+                  aria-expanded={suggestOpen}
+                  onClick={() => setSuggestOpen((prev) => !prev)}
+                >
+                  <span>{t('suggestToggle')}</span>
+                  <span aria-hidden="true" className="text-xs text-muted-foreground">
+                    {suggestOpen ? '-' : '+'}
+                  </span>
+                </Button>
+                {suggestOpen && (
+                  <div className="mt-3 space-y-3 border-t pt-3">
+                    <p className="text-xs text-muted-foreground">{t('suggestHint')}</p>
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor={suggestPromptId} className="text-xs font-normal text-muted-foreground">
+                        {t('suggestPromptLabel')}
+                      </Label>
+                      <Textarea
+                        id={suggestPromptId}
+                        rows={3}
+                        maxLength={4000}
+                        placeholder={t('suggestPlaceholder')}
+                        value={suggestPrompt}
+                        onChange={(e) => setSuggestPrompt(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-11"
+                        loading={suggest.isPending}
+                        disabled={suggest.isPending || !suggestPrompt.trim()}
+                        onClick={runSuggest}
+                      >
+                        {t('suggestAction')}
+                      </Button>
+                      {suggestMeta && (
+                        <Badge variant={suggestMeta.source === 'ai' ? 'secondary' : 'outline'}>
+                          {suggestMeta.source === 'ai' ? t('suggestSourceAi') : t('suggestSourceDeterministic')}
+                        </Badge>
+                      )}
+                    </div>
+                    {suggest.error && <ErrorText>{errorMessage(suggest.error)}</ErrorText>}
+                    {suggestMeta && (
+                      <div className="space-y-1 text-xs text-muted-foreground">
+                        <p>
+                          {suggestMeta.count > 0
+                            ? t('suggestApplied', { count: String(suggestMeta.count) })
+                            : t('suggestNoMatch')}
+                        </p>
+                        {suggestMeta.aiStatus === 'budget_exceeded' && <p>{t('suggestBudgetExceeded')}</p>}
+                        {suggestMeta.unmatchedTokens.length > 0 && (
+                          <p>{t('suggestUnmatched', { tokens: suggestMeta.unmatchedTokens.join(', ') })}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1">
                   <Label htmlFor={nameId} className="text-xs font-normal text-muted-foreground">
@@ -440,7 +558,14 @@ export function ExportTemplateDrawer({
                 >
                   {t('saveTemplate')}
                 </Button>
-                <Button type="button" variant="ghost" onClick={() => setDraft(null)}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    resetSuggestState();
+                    setDraft(null);
+                  }}
+                >
                   {t('cancelEdit')}
                 </Button>
               </div>
@@ -482,7 +607,15 @@ export function ExportTemplateDrawer({
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-medium text-muted-foreground">{t('customHeading')}</p>
                   {canManage && (
-                    <Button type="button" size="sm" variant="outline" onClick={() => setDraft(emptyDraft(voucherKind))}>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        resetSuggestState();
+                        setDraft(emptyDraft(voucherKind));
+                      }}
+                    >
                       {t('newTemplate')}
                     </Button>
                   )}

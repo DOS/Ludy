@@ -8,6 +8,7 @@ export interface PillViewPayload {
   warning: string | null;
   eventTitle?: string | null;
   eventDetached?: boolean;
+  macAudioSettingsAvailable?: boolean;
 }
 
 export const PILL_STOP_LABEL = 'Dừng ghi';
@@ -32,6 +33,7 @@ export function bootPillUi(): void {
       pillInit(): Promise<PillViewPayload | null>;
       pillStop(): Promise<void>;
       pillDetachEvent(): Promise<{ ok: boolean }>;
+      openMacAudioSettings?: () => Promise<void>;
       onPillUpdate(cb: (state: PillViewPayload) => void): () => void;
     };
   }).ludyDesktopBridge;
@@ -40,6 +42,7 @@ export function bootPillUi(): void {
   const titleEl = document.getElementById('pill-title')!;
   const clockEl = document.getElementById('pill-clock')!;
   const warningEl = document.getElementById('pill-warning')!;
+  const macSettingsBtn = document.getElementById('pill-mac-settings') as HTMLButtonElement | null;
   const stopBtn = document.getElementById('pill-stop') as HTMLButtonElement;
   const eventRow = document.getElementById('pill-event')!;
   const eventTitleEl = document.getElementById('pill-event-title')!;
@@ -58,6 +61,13 @@ export function bootPillUi(): void {
       warningEl.classList.remove('hidden');
     } else {
       warningEl.classList.add('hidden');
+    }
+    if (macSettingsBtn) {
+      if (state.warning && state.macAudioSettingsAvailable) {
+        macSettingsBtn.classList.remove('hidden');
+      } else {
+        macSettingsBtn.classList.add('hidden');
+      }
     }
     if (state.eventTitle) {
       eventRow.classList.remove('hidden');
@@ -119,6 +129,10 @@ export function bootPillUi(): void {
           detachStatus.textContent = PILL_DETACH_FAILED_TEXT;
         }
       });
+  });
+
+  macSettingsBtn?.addEventListener('click', () => {
+    void bridge.openMacAudioSettings?.();
   });
 
   bridge.onPillUpdate(render);

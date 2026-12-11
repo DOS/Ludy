@@ -6,6 +6,7 @@ export const MAC_RELEASE_MANIFEST_FILENAME: string;
 export const MAC_CHECKSUMS_FILENAME: string;
 export const MAC_DARWIN_ENTITLEMENTS_PATH: string;
 export const MAC_HELPER_ENTITLEMENTS_PATH: string;
+export const MAC_NATIVE_ENTITLEMENTS_PATH: string;
 
 export type MacNotaryConfig =
   | { notaryMode: 'api-key'; apiKeyFile: string; apiKeyId: string; apiIssuerId: string }
