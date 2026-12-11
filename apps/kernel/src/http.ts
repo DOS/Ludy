@@ -8,6 +8,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import type pg from 'pg';
 import type { ExtractClient } from '@ludy/extract-contract';
+import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
   brandSlug,
@@ -66,6 +67,8 @@ import {
   type StockCard,
   type StockReportRow,
   type UploadPurpose,
+  VOUCHER_TYPES,
+  type VoucherType,
   zEmailPreviewTicketInput,
   zMeetingTranscriptImport,
 } from '@ludy/kernel-contract';
@@ -122,6 +125,12 @@ import {
   buildS2dWorkbook,
   buildS2eWorkbook,
   buildMisaWorkbook,
+  buildCustomExportWorkbook,
+  buildPresetExportWorkbook,
+  isBuiltinExportPresetId,
+  resolveCashField,
+  resolvePurchaseField,
+  resolveSalesField,
   buildSupplierPaymentBankFileWorkbook,
   buildVat01Xml,
   buildVatWorkbook,
@@ -452,6 +461,15 @@ import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-d
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
 import { createRpcHandler, resolveMembership, resolveOrg, type BookingReader, type RpcChannels, type SocialDrafter } from './rpc.ts';
+import {
+  EXTERNAL_ORG_WEBHOOK_MAX_BYTES,
+  EXTERNAL_ORG_WEBHOOK_PATH,
+  EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS,
+  EXTERNAL_ORG_WEBHOOKS_PER_MINUTE,
+  ExternalOrgWebhookReplayCache,
+  acceptExternalOrgWebhook,
+  type ExternalOrgWebhookVerifier,
+} from './external-org-webhook.ts';
 import type { ConversationReader } from './conversations-ai.ts';
 import type { TaxCodeLookup } from './tax-lookup.ts';
 import type { PortalSync } from './portal-sync.ts';
@@ -513,6 +531,8 @@ export interface HttpDeps {
   mediaExtractor?: MediaAudioExtractor;
   authenticate: Authenticate;
   pool: pg.Pool;
+  // Optional Kysely handle built by kernel.ts (ludy_app); required when EXTERNAL_ORG_SYNC_MODE=jwt.
+  db?: Db;
   aiEnabled: boolean;
   // Outbound mail for invites (issue #129). Unset: off, and the inviter passes the one-time link on.
   mailer?: MailProvider;
@@ -555,6 +575,19 @@ export interface HttpDeps {
   zoomWebhookLimit?: RateLimiter;
   // The notices that route has answered lately (replay guard); unset: its own, one per process.
   zoomReplays?: ZoomReplayCache;
+  // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
+  // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
+  externalOrgWebhook?: {
+    verifier: ExternalOrgWebhookVerifier;
+    // System runtime connected as ludy_worker (required for kernel.org.sync_external_system).
+    workerRuntime: Runtime;
+    // Optional Db connected as ludy_app for lookupExternalOrg (defaults to createDb(deps.pool)).
+    db?: Db;
+    limit?: RateLimiter;
+    replays?: ExternalOrgWebhookReplayCache;
+    replayWindowMs?: number;
+    now?: () => number;
+  };
   // Telegram's webhook for the conversation core (#3132): the keys the per-connection secret is derived from. Unset: the route does not exist.
   telegramWebhook?: TelegramWebhookConfig;
   // Refused requests per minute per client address for that route.
@@ -1254,7 +1287,27 @@ export function createHttpApp(deps: HttpDeps) {
   const app = new Hono<{ Variables: { user: AuthUser } }>();
   // One drafts budget (#386) for the API: a person's own drafts and the MCP draft tool of an AI app take their turns from the same counters and the same one-at-a-time rule.
   const drafts = new DraftBudget({ replicas: config.LUDY_API_REPLICAS });
-  const rpc = createRpcHandler(runtime, deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined, deps.channels, deps.socialWriter, deps.taxLookup, drafts, undefined, deps.portalSync, deps.bookingReader, deps.aiMeter, deps.aiEnabled, deps.conversationReader, deps.summaryModel ?? null, deps.aiPrice, deps.signAi ?? null, store, undefined, drafts.replicas);
+  const rpc = createRpcHandler(
+    runtime,
+    deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
+    deps.channels,
+    deps.socialWriter,
+    deps.taxLookup,
+    drafts,
+    undefined,
+    deps.portalSync,
+    deps.bookingReader,
+    deps.aiMeter,
+    deps.aiEnabled,
+    deps.conversationReader,
+    deps.summaryModel ?? null,
+    deps.aiPrice,
+    deps.signAi ?? null,
+    store,
+    undefined,
+    drafts.replicas,
+    config.EXTERNAL_ORG_SYNC_MODE === 'jwt' && deps.db ? { mode: 'jwt', db: deps.db } : undefined,
+  );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
 
@@ -2024,6 +2077,58 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
   }
+
+  // Vendor-neutral optional signed webhook port for external OIDC organization lifecycle events (ADR-0068 Step 2, #8037).
+  // Mounted unconditionally so route-coverage invariants verify it; returns 404 whenever EXTERNAL_ORG_SYNC_MODE=off or
+  // no ExternalOrgWebhookVerifier is injected (default standalone self-host).
+  const externalOrgWebhook = deps.externalOrgWebhook;
+  const externalOrgWebhookWindowMs = externalOrgWebhook?.replayWindowMs ?? EXTERNAL_ORG_WEBHOOK_REPLAY_WINDOW_MS;
+  const externalOrgWebhookLimit = externalOrgWebhook?.limit ?? new RateLimiter({ perMinute: EXTERNAL_ORG_WEBHOOKS_PER_MINUTE });
+  const externalOrgWebhookReplays = externalOrgWebhook?.replays ?? new ExternalOrgWebhookReplayCache({ ttlMs: externalOrgWebhookWindowMs * 2 });
+  const externalOrgWebhookDb = externalOrgWebhook?.db ?? deps.db;
+  app.post(
+    EXTERNAL_ORG_WEBHOOK_PATH,
+    async (c, next) => {
+      if (config.EXTERNAL_ORG_SYNC_MODE === 'off' || !externalOrgWebhook) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      const decision = externalOrgWebhookLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        c.header('connection', 'close');
+        return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      await next();
+    },
+    bodyLimit({ maxSize: EXTERNAL_ORG_WEBHOOK_MAX_BYTES }),
+    async (c) => {
+      if (config.EXTERNAL_ORG_SYNC_MODE === 'off' || !externalOrgWebhook || !externalOrgWebhookDb) {
+        return c.json({ code: 'NOT_FOUND' }, 404);
+      }
+      try {
+        const headers: Record<string, string | undefined> = {};
+        c.req.raw.headers.forEach((value, key) => {
+          headers[key.toLowerCase()] = value;
+        });
+        const rawBody = new Uint8Array(await c.req.arrayBuffer());
+        const outcome = await acceptExternalOrgWebhook(
+          {
+            verifier: externalOrgWebhook.verifier,
+            workerRuntime: externalOrgWebhook.workerRuntime,
+            db: externalOrgWebhookDb,
+            replays: externalOrgWebhookReplays,
+            replayWindowMs: externalOrgWebhookWindowMs,
+            ...(externalOrgWebhook.now ? { now: externalOrgWebhook.now } : {}),
+          },
+          { headers, rawBody },
+        );
+        return c.json(outcome.body, outcome.status);
+      } catch (error) {
+        return problem(c, error);
+      }
+    },
+  );
 
   // Telegram's webhook of customers' private-chat messages (#3132): the secret derived from the hook in the path is checked first of all, before the
   // body is read or the database asked, so an unauthenticated request costs one HMAC; the body is then capped before it is read, and a verified
@@ -7333,6 +7438,123 @@ export function createHttpApp(deps: HttpDeps) {
         }
       });
     }
+
+    // Custom Excel export templates & built-in presets (MISA SME, Fast Accounting, Bravo; Wave 66c, #7990).
+    app.get('/api/export/custom.xlsx', async (c) => {
+      try {
+        const user = c.get('user');
+        const orgSlug = readOrgHeader(c);
+        const orgId = await resolveOrg(runtime, user, orgSlug);
+        const actor = actorOf(user);
+        const templateId = c.req.query('templateId')?.trim() || '';
+        const presetParam = c.req.query('preset')?.trim() || '';
+        const voucherKindParam = c.req.query('voucherKind')?.trim() || '';
+        const cashTypeParam = c.req.query('cashType')?.trim() || undefined;
+        const requestedEntity = entityQuery(c);
+        const baseRange = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT };
+
+        let voucherKind: 'purchase' | 'sale' | 'cash';
+        let fileTag: string;
+        let effectiveEntity: { legalEntityId?: string } = requestedEntity;
+        let customTemplate: { sheetName: string; dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD'; columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }> } | null = null;
+        let presetId: 'misa_sme' | 'fast_accounting' | 'bravo' | null = null;
+
+        if (templateId) {
+          const loaded = await runtime.query<{
+            id: string;
+            legalEntityId: string;
+            name: string;
+            voucherKind: 'purchase' | 'sale' | 'cash';
+            sheetName: string;
+            dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD';
+            columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }>;
+          }>('finance.export_template.get', { id: templateId }, { actor, orgId });
+          // Ensure a template belonging to Entity A can never export Entity B's vouchers.
+          if (requestedEntity.legalEntityId && loaded.legalEntityId !== requestedEntity.legalEntityId) {
+            throw new DomainError('EXPORT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu xuất Excel này');
+          }
+          effectiveEntity = { legalEntityId: loaded.legalEntityId };
+          voucherKind = loaded.voucherKind;
+          customTemplate = loaded;
+          fileTag = `template-${voucherKind}`;
+        } else if (isBuiltinExportPresetId(presetParam) && (voucherKindParam === 'purchase' || voucherKindParam === 'sale' || voucherKindParam === 'cash')) {
+          presetId = presetParam;
+          voucherKind = voucherKindParam;
+          fileTag = `${presetParam}-${voucherKind}`;
+        } else {
+          throw new DomainError('EXPORT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu xuất Excel này');
+        }
+        const range = { ...baseRange, ...effectiveEntity };
+
+        let bytes: Uint8Array;
+        let entryCount = 0;
+        if (voucherKind === 'purchase') {
+          const vouchers = await runtime.query<PurchaseVoucher[]>('finance.vouchers.purchases', range, { actor, orgId });
+          if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
+            throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+          }
+          const rows = vouchers.flatMap(servicePurchaseRows);
+          entryCount = vouchers.length;
+          bytes = presetId
+            ? await buildPresetExportWorkbook(presetId, 'purchase', rows, config.BRAND_NAME)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolvePurchaseField, config.BRAND_NAME);
+        } else if (voucherKind === 'sale') {
+          const vouchers = await runtime.query<SalesVoucher[]>('finance.vouchers.sales', range, { actor, orgId });
+          if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
+            throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+          }
+          const rows = vouchers.flatMap(salesRows);
+          entryCount = vouchers.length;
+          bytes = presetId
+            ? await buildPresetExportWorkbook(presetId, 'sale', rows, config.BRAND_NAME)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveSalesField, config.BRAND_NAME);
+        } else {
+          let cashTypes: readonly VoucherType[];
+          if (cashTypeParam) {
+            if (!(VOUCHER_TYPES as readonly string[]).includes(cashTypeParam)) {
+              throw new DomainError('VALIDATION', 400, 'Loại phiếu thu chi không hợp lệ');
+            }
+            cashTypes = [cashTypeParam as VoucherType];
+          } else {
+            cashTypes = VOUCHER_TYPES;
+          }
+          const vouchers: CashVoucher[] = [];
+          for (const type of cashTypes) {
+            const remaining = JOURNAL_EXPORT_LIMIT - vouchers.length;
+            const batch = await runtime.query<CashVoucher[]>(
+              'finance.vouchers.cash',
+              { ...range, type, limit: remaining },
+              { actor, orgId },
+            );
+            vouchers.push(...batch);
+            if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
+              throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
+            }
+          }
+          vouchers.sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code) || a.sourceId.localeCompare(b.sourceId));
+          const rows = vouchers.flatMap(cashRows);
+          entryCount = vouchers.length;
+          bytes = presetId
+            ? await buildPresetExportWorkbook(presetId, 'cash', rows, config.BRAND_NAME)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveCashField, config.BRAND_NAME);
+        }
+
+        await runtime.execute(
+          'finance.journal.export',
+          { from: range.from, to: range.to, ...effectiveEntity, entries: entryCount, format: 'custom_template' },
+          { actor, orgId },
+        );
+        return new Response(body(bytes), {
+          headers: {
+            'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), fileTag, ORG_SLUG], 'xlsx'),
+            'cache-control': 'private, no-store',
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
 
     // VAT working of one month or quarter (issue #316), ?period=2026-09 or ?period=2026-Q3. The query checks the
     // period (422 otherwise) and the roles, so the file name below only ever holds a valid period.

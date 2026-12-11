@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
@@ -71,11 +72,13 @@ import {
   clientOverviews,
   createOrg,
   isHouseholdTaxLookupResult,
+  listUserExternalOrgs,
   myOrgs,
   offTaxLookupProvider,
   previewInvite,
   revokeOwnSessionsWithoutOrg,
   sessionOrgs,
+  syncUserExternalOrgs,
   upstreamAuth,
   type AcceptedInvite,
   type BulkApproveResult,
@@ -373,6 +376,8 @@ import { explainMarketplaceLine, marketplaceLineAi } from './finance-marketplace
 import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-supplier-payable-line-ai.ts';
 import { misaCheck } from './misa-check.ts';
 import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-amis-blocker-notes-ai.ts';
+import { runIntegrationProbe } from './integration-probe.ts';
+import type { AmisClient } from '@ludy/misa-amis';
 import { explainMisaCheckLine, misaCheckLineAi } from './finance-misa-check-line-ai.ts';
 import { misaAmisPreview } from './misa-amis-preview.ts';
 import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-candidates-line-ai.ts';
@@ -649,6 +654,9 @@ export interface RpcChannels {
   misaAmis?: boolean;
   // Whether it holds the ClientID for MISA ASP too (#4111, S2 of #4103): each product is on only with its own.
   misaAsp?: boolean;
+  // Stateless 8-second probe clients for Test-Before-Save (Wave 66c, #7990).
+  misaAmisProbeClient?: AmisClient | undefined;
+  misaAspProbeClient?: AmisClient | undefined;
   // The push of vouchers to MISA AMIS is switched on too (MISA_AMIS_PUSH=on, after the sandbox check, #3902). Off: the confirm route answers 404 and the screen draws no button.
   misaAmisPush?: boolean;
   // The push to MISA ASP is switched on too (MISA_ASP_PUSH=on, #4113): its own switch, so AMIS's push and ASP's are on or off apart.
@@ -860,6 +868,8 @@ export function createRpcHandler(
   extract?: ExtractClient,
   // API replica count (LUDY_API_REPLICAS, #6044) used to scale in-process DraftBudget per-minute caps.
   apiReplicas: number = drafts.replicas,
+  // Optional external OIDC/JWT organization JIT sync on me.get (ADR-0068 Step 2, #8037). Unset or mode 'off': zero extra queries.
+  externalOrgSync?: { mode: 'off' | 'jwt'; db: Db },
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -1931,12 +1941,51 @@ export function createRpcHandler(
   const router = os.router({
     me: {
       get: os.me.get.handler(({ context }) =>
-        guard(async () => ({
-          userId: context.user.userId,
-          email: context.user.email,
-          displayName: context.user.name,
-          orgs: await runtime.forUser(actorOf(context.user), (db) => sessionOrgs(db, context.user.userId, context.user.sessionId ?? null)),
-        })),
+        guard(async () => {
+          const actor = actorOf(context.user);
+          if (externalOrgSync?.mode !== 'jwt' || context.user.extension) {
+            return {
+              userId: context.user.userId,
+              email: context.user.email,
+              displayName: context.user.name,
+              orgs: await runtime.forUser(actor, (db) => sessionOrgs(db, context.user.userId, context.user.sessionId ?? null)),
+            };
+          }
+
+          let activeOrgId: string | null = null;
+          if (context.user.issuer && context.user.externalOrgs !== undefined) {
+            const synced = await syncUserExternalOrgs(runtime, externalOrgSync.db, {
+              actor,
+              externalIssuer: context.user.issuer,
+              claims: context.user.externalOrgs,
+              activeExternalOrgId: context.user.activeExternalOrgId ?? null,
+            });
+            activeOrgId = synced.activeOrgId;
+          }
+
+          const { orgs, linked } = await runtime.forUser(actor, async (db) => {
+            const visibleOrgs = await sessionOrgs(db, context.user.userId, context.user.sessionId ?? null);
+            const externalLinks = context.user.issuer ? await listUserExternalOrgs(db, context.user.userId, context.user.issuer) : [];
+            return { orgs: visibleOrgs, linked: externalLinks };
+          });
+
+          const linkedOrgIds = new Set(linked.map((entry) => entry.orgId));
+          if (activeOrgId === null && context.user.activeExternalOrgId) {
+            activeOrgId =
+              linked.find((entry) => entry.externalOrgId === context.user.activeExternalOrgId && entry.linkStatus === 'active')?.orgId ?? null;
+          }
+          if (activeOrgId !== null && !orgs.some((org) => org.orgId === activeOrgId)) {
+            activeOrgId = null;
+          }
+
+          return {
+            userId: context.user.userId,
+            email: context.user.email,
+            displayName: context.user.name,
+            orgs: orgs.map((org) => ({ ...org, externallySynced: linkedOrgIds.has(org.orgId) })),
+            activeOrgId,
+          };
+        }),
       ),
       // The multi-client home screen (issue #318): each org's figures are read in that org's own context.
       clients: os.me.clients.handler(({ context, signal }) =>
@@ -7753,6 +7802,49 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.bank_account_number.clear', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+    },
+    exportTemplates: {
+      list: os.exportTemplates.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.export_template.list', input ?? {}, { actor, orgId })),
+      ),
+      create: os.exportTemplates.create.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.create', input, { actor, orgId });
+        }),
+      ),
+      update: os.exportTemplates.update.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới sửa được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.update', input, { actor, orgId });
+        }),
+      ),
+      delete: os.exportTemplates.delete.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được mẫu xuất Excel');
+          return runtime.execute('finance.export_template.delete', input, { actor, orgId });
+        }),
+      ),
+    },
+    integrationProbes: {
+      test: os.integrationProbes.test.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối');
+          return runIntegrationProbe(
+            {
+              runtime,
+              einvoiceProviders: channels?.einvoiceProviders,
+              bankFeedSandbox: channels?.bankFeedSandbox,
+              bankFeedHosted: channels?.bankFeedHosted,
+              misaAmisProbeClient: channels?.misaAmisProbeClient,
+              misaAspProbeClient: channels?.misaAspProbeClient,
+            },
+            actor,
+            orgId,
+            input,
+          );
         }),
       ),
     },

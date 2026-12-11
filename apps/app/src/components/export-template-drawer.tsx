@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Slide-over drawer for built-in Excel export presets (MISA SME, Fast Accounting, Bravo)
+// and org-scoped custom export templates (Wave 66c, Refs #7990, #7895).
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useId, useState, type FormEvent } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  CANONICAL_VOUCHER_FIELD_KEYS,
+  EXPORT_TEMPLATE_DATE_FORMATS,
+  EXPORT_TEMPLATE_MAX_COLUMNS,
+  EXPORT_TEMPLATE_VOUCHER_KINDS,
+  type CanonicalVoucherFieldKey,
+  type ExportTemplate,
+  type ExportTemplateColumn,
+  type ExportTemplateDateFormat,
+  type ExportTemplatePreset,
+  type ExportTemplateVoucherKind,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { ErrorText, RowsSkeleton } from './ui.tsx';
+import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { exportQuery } from '../lib/legal-entity-choice.ts';
+
+export interface ExportTemplateDrawerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  voucherKind: ExportTemplateVoucherKind;
+  canManage: boolean;
+  legalEntityId?: string | undefined;
+  from?: string | undefined;
+  to?: string | undefined;
+}
+
+interface DraftTemplate {
+  id: string | null;
+  name: string;
+  voucherKind: ExportTemplateVoucherKind;
+  sheetName: string;
+  dateFormat: ExportTemplateDateFormat;
+  columns: ExportTemplateColumn[];
+}
+
+const FIELD_LABEL_KEY = {
+  entryDate: 'entryDate',
+  voucherNo: 'voucherNo',
+  description: 'description',
+  'invoice.series': 'invoice_series',
+  'invoice.number': 'invoice_number',
+  'invoice.date': 'invoice_date',
+  'party.name': 'party_name',
+  'party.taxCode': 'party_taxCode',
+  'party.address': 'party_address',
+  personName: 'personName',
+  'line.lineNo': 'line_lineNo',
+  'line.description': 'line_description',
+  'line.unit': 'line_unit',
+  'line.quantity': 'line_quantity',
+  'line.unitPrice': 'line_unitPrice',
+  'line.amount': 'line_amount',
+  'line.debitAccount': 'line_debitAccount',
+  'line.creditAccount': 'line_creditAccount',
+  'vat.code': 'vat_code',
+  'vat.otherRate': 'vat_otherRate',
+  vatAmount: 'vatAmount',
+  vatAccount: 'vatAccount',
+  static: 'static',
+} as const satisfies Record<CanonicalVoucherFieldKey, string>;
+
+function emptyDraft(voucherKind: ExportTemplateVoucherKind): DraftTemplate {
+  return {
+    id: null,
+    name: '',
+    voucherKind,
+    sheetName: voucherKind === 'purchase' ? 'Mua_Hang' : voucherKind === 'sale' ? 'Ban_Hang' : 'Thu_Chi',
+    dateFormat: 'DD/MM/YYYY',
+    columns: [
+      { header: 'Ngày hạch toán', fieldKey: 'entryDate' },
+      { header: 'Số chứng từ', fieldKey: 'voucherNo' },
+      { header: 'Diễn giải', fieldKey: 'description' },
+      { header: 'Thành tiền', fieldKey: 'line.amount' },
+    ],
+  };
+}
+
+export function ExportTemplateDrawer({
+  open,
+  onOpenChange,
+  voucherKind,
+  canManage,
+  legalEntityId,
+  from,
+  to,
+}: ExportTemplateDrawerProps) {
+  const t = useTranslations('exportTemplates');
+  const [draft, setDraft] = useState<DraftTemplate | null>(null);
+  const nameId = useId();
+  const kindId = useId();
+  const sheetId = useId();
+  const dateFmtId = useId();
+
+  const list = useQuery({
+    ...orpc.exportTemplates.list.queryOptions({
+      input: {
+        voucherKind,
+        ...(legalEntityId ? { legalEntityId } : {}),
+      },
+    }),
+    enabled: open,
+  });
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: orpc.exportTemplates.list.key() });
+
+  const create = useMutation(
+    orpc.exportTemplates.create.mutationOptions({
+      onSuccess: async () => {
+        setDraft(null);
+        await invalidate();
+      },
+    }),
+  );
+
+  const update = useMutation(
+    orpc.exportTemplates.update.mutationOptions({
+      onSuccess: async () => {
+        setDraft(null);
+        await invalidate();
+      },
+    }),
+  );
+
+  const remove = useMutation(
+    orpc.exportTemplates.delete.mutationOptions({
+      onSuccess: invalidate,
+    }),
+  );
+
+  const downloadFile = useMutation({
+    mutationFn: async (target: { preset?: ExportTemplatePreset; template?: ExportTemplate }) => {
+      const baseParams = exportQuery(
+        { ...(from ? { from } : {}), ...(to ? { to } : {}) },
+        legalEntityId,
+      );
+      const query = new URLSearchParams(baseParams);
+      let filename = `${getCurrentOrg() ?? 'org'}-export.xlsx`;
+      if (target.template) {
+        query.set('templateId', target.template.id);
+        filename = `${getCurrentOrg() ?? 'org'}-${target.template.sheetName}.xlsx`;
+      } else if (target.preset) {
+        query.set('preset', target.preset.id);
+        query.set('voucherKind', target.preset.voucherKind);
+        filename = `${getCurrentOrg() ?? 'org'}-${target.preset.id}-${target.preset.voucherKind}.xlsx`;
+      }
+      const response = await apiFetch(`/api/export/custom.xlsx?${query.toString()}`);
+      if (!response.ok) {
+        throw new Error(`Export failed (${response.status})`);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+  });
+
+  const startClone = (preset: ExportTemplatePreset) => {
+    setDraft({
+      id: null,
+      name: `${preset.name} (Custom)`,
+      voucherKind: preset.voucherKind,
+      sheetName: preset.sheetName.slice(0, 31),
+      dateFormat: preset.dateFormat,
+      columns: preset.columns.map((c) => ({ ...c })),
+    });
+  };
+
+  const startEdit = (template: ExportTemplate) => {
+    setDraft({
+      id: template.id,
+      name: template.name,
+      voucherKind: template.voucherKind,
+      sheetName: template.sheetName,
+      dateFormat: template.dateFormat,
+      columns: template.columns.map((c) => ({ ...c })),
+    });
+  };
+
+  const updateColumn = (index: number, patch: Partial<ExportTemplateColumn>) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const next = prev.columns.map((col, i) => (i === index ? { ...col, ...patch } : col));
+      return { ...prev, columns: next };
+    });
+  };
+
+  const moveColumn = (index: number, delta: -1 | 1) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const target = index + delta;
+      if (target < 0 || target >= prev.columns.length) return prev;
+      const next = [...prev.columns];
+      const item = next[index];
+      const swap = next[target];
+      if (!item || !swap) return prev;
+      next[index] = swap;
+      next[target] = item;
+      return { ...prev, columns: next };
+    });
+  };
+
+  const removeColumn = (index: number) => {
+    setDraft((prev) => {
+      if (!prev || prev.columns.length <= 1) return prev;
+      return { ...prev, columns: prev.columns.filter((_, i) => i !== index) };
+    });
+  };
+
+  const addColumn = () => {
+    setDraft((prev) => {
+      if (!prev || prev.columns.length >= EXPORT_TEMPLATE_MAX_COLUMNS) return prev;
+      return {
+        ...prev,
+        columns: [...prev.columns, { header: '', fieldKey: 'description' }],
+      };
+    });
+  };
+
+  const submitDraft = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!draft) return;
+    const cleanedColumns = draft.columns.map((col) => ({
+      header: col.header.trim(),
+      fieldKey: col.fieldKey,
+      ...(col.fieldKey === 'static' && col.staticValue !== undefined ? { staticValue: col.staticValue } : {}),
+    }));
+    if (draft.id) {
+      update.mutate({
+        id: draft.id,
+        name: draft.name.trim(),
+        voucherKind: draft.voucherKind,
+        sheetName: draft.sheetName.trim(),
+        dateFormat: draft.dateFormat,
+        columns: cleanedColumns,
+      });
+    } else {
+      create.mutate({
+        legalEntityId: legalEntityId ?? null,
+        name: draft.name.trim(),
+        voucherKind: draft.voucherKind,
+        sheetName: draft.sheetName.trim(),
+        dateFormat: draft.dateFormat,
+        columns: cleanedColumns,
+      });
+    }
+  };
+
+  const saving = create.isPending || update.isPending;
+  const saveError = create.error ?? update.error;
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent closeLabel={t('close')} className="sm:max-w-2xl">
+        <SheetHeader>
+          <SheetTitle>{t('title')}</SheetTitle>
+          <SheetDescription>{t('subtitle')}</SheetDescription>
+        </SheetHeader>
+        <SheetBody className="space-y-6">
+          {downloadFile.error && <ErrorText>{errorMessage(downloadFile.error)}</ErrorText>}
+          {list.isLoading ? (
+            <RowsSkeleton />
+          ) : list.error ? (
+            <ErrorText>{errorMessage(list.error)}</ErrorText>
+          ) : draft ? (
+            <form className="space-y-4" onSubmit={submitDraft} noValidate>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor={nameId} className="text-xs font-normal text-muted-foreground">
+                    {t('nameLabel')}
+                  </Label>
+                  <Input
+                    id={nameId}
+                    className="min-h-11"
+                    maxLength={120}
+                    value={draft.name}
+                    onChange={(e) => setDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor={kindId} className="text-xs font-normal text-muted-foreground">
+                    {t('voucherKindLabel')}
+                  </Label>
+                  <NativeSelect
+                    id={kindId}
+                    className="min-h-11"
+                    value={draft.voucherKind}
+                    onChange={(e) =>
+                      setDraft((prev) =>
+                        prev ? { ...prev, voucherKind: e.target.value as ExportTemplateVoucherKind } : prev,
+                      )
+                    }
+                  >
+                    {EXPORT_TEMPLATE_VOUCHER_KINDS.map((kind) => (
+                      <NativeSelectOption key={kind} value={kind}>
+                        {t(`voucherKinds.${kind}`)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor={sheetId} className="text-xs font-normal text-muted-foreground">
+                    {t('sheetNameLabel')}
+                  </Label>
+                  <Input
+                    id={sheetId}
+                    className="min-h-11"
+                    maxLength={31}
+                    value={draft.sheetName}
+                    onChange={(e) => setDraft((prev) => (prev ? { ...prev, sheetName: e.target.value } : prev))}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor={dateFmtId} className="text-xs font-normal text-muted-foreground">
+                    {t('dateFormatLabel')}
+                  </Label>
+                  <NativeSelect
+                    id={dateFmtId}
+                    className="min-h-11"
+                    value={draft.dateFormat}
+                    onChange={(e) =>
+                      setDraft((prev) =>
+                        prev ? { ...prev, dateFormat: e.target.value as ExportTemplateDateFormat } : prev,
+                      )
+                    }
+                  >
+                    {EXPORT_TEMPLATE_DATE_FORMATS.map((fmt) => (
+                      <NativeSelectOption key={fmt} value={fmt}>
+                        {fmt}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('columnsHeading', { count: String(draft.columns.length) })}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={draft.columns.length >= EXPORT_TEMPLATE_MAX_COLUMNS}
+                    onClick={addColumn}
+                  >
+                    {t('addColumn')}
+                  </Button>
+                </div>
+                <ul className="space-y-2">
+                  {draft.columns.map((col, index) => (
+                    <li key={index} className="flex flex-wrap items-center gap-2 rounded-md border p-2">
+                      <Input
+                        aria-label={t('columnHeaderPlaceholder')}
+                        placeholder={t('columnHeaderPlaceholder')}
+                        className="min-w-36 flex-1"
+                        maxLength={120}
+                        value={col.header}
+                        onChange={(e) => updateColumn(index, { header: e.target.value })}
+                      />
+                      <NativeSelect
+                        aria-label={t('columnsHeading', { count: String(draft.columns.length) })}
+                        className="min-w-44"
+                        value={col.fieldKey}
+                        onChange={(e) =>
+                          updateColumn(index, { fieldKey: e.target.value as CanonicalVoucherFieldKey })
+                        }
+                      >
+                        {CANONICAL_VOUCHER_FIELD_KEYS.map((key) => (
+                          <NativeSelectOption key={key} value={key}>
+                            {t(`fields.${FIELD_LABEL_KEY[key]}`)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      {col.fieldKey === 'static' && (
+                        <Input
+                          aria-label={t('staticValuePlaceholder')}
+                          placeholder={t('staticValuePlaceholder')}
+                          className="min-w-28"
+                          maxLength={120}
+                          value={col.staticValue ?? ''}
+                          onChange={(e) => updateColumn(index, { staticValue: e.target.value })}
+                        />
+                      )}
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={index === 0}
+                          onClick={() => moveColumn(index, -1)}
+                        >
+                          {t('moveUp')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={index === draft.columns.length - 1}
+                          onClick={() => moveColumn(index, 1)}
+                        >
+                          {t('moveDown')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={draft.columns.length <= 1}
+                          onClick={() => removeColumn(index)}
+                        >
+                          {t('removeColumn')}
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {saveError && <ErrorText>{errorMessage(saveError)}</ErrorText>}
+
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  loading={saving}
+                  disabled={saving || !draft.name.trim() || !draft.sheetName.trim() || draft.columns.some((c) => !c.header.trim())}
+                >
+                  {t('saveTemplate')}
+                </Button>
+                <Button type="button" variant="ghost" onClick={() => setDraft(null)}>
+                  {t('cancelEdit')}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <section className="space-y-2">
+                <p className="text-xs font-medium text-muted-foreground">{t('presetsHeading')}</p>
+                <ul className="divide-y rounded-md border">
+                  {(list.data?.presets ?? []).map((preset) => (
+                    <li key={`${preset.id}:${preset.voucherKind}`} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{preset.name}</span>
+                        <Badge variant="outline">{t(`voucherKinds.${preset.voucherKind}`)}</Badge>
+                        <span className="text-xs text-muted-foreground">{preset.dateFormat}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          loading={downloadFile.isPending}
+                          onClick={() => downloadFile.mutate({ preset })}
+                        >
+                          {t('exportNow')}
+                        </Button>
+                        {canManage && (
+                          <Button type="button" size="sm" variant="ghost" onClick={() => startClone(preset)}>
+                            {t('clonePreset')}
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+
+              <section className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-medium text-muted-foreground">{t('customHeading')}</p>
+                  {canManage && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => setDraft(emptyDraft(voucherKind))}>
+                      {t('newTemplate')}
+                    </Button>
+                  )}
+                </div>
+                {remove.error && <ErrorText>{errorMessage(remove.error)}</ErrorText>}
+                {(list.data?.templates ?? []).length === 0 ? (
+                  <p className="text-sm text-subtle-foreground">{t('emptyCustom')}</p>
+                ) : (
+                  <ul className="divide-y rounded-md border">
+                    {(list.data?.templates ?? []).map((template) => (
+                      <li key={template.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{template.name}</span>
+                          <Badge variant="secondary">{t(`voucherKinds.${template.voucherKind}`)}</Badge>
+                          <span className="text-xs text-muted-foreground">{template.dateFormat}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            loading={downloadFile.isPending}
+                            onClick={() => downloadFile.mutate({ template })}
+                          >
+                            {t('exportNow')}
+                          </Button>
+                          {canManage && (
+                            <>
+                              <Button type="button" size="sm" variant="ghost" onClick={() => startEdit(template)}>
+                                {t('editTemplate')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                loading={remove.isPending}
+                                onClick={() => remove.mutate({ id: template.id })}
+                              >
+                                {t('deleteTemplate')}
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+        </SheetBody>
+      </SheetContent>
+    </Sheet>
+  );
+}

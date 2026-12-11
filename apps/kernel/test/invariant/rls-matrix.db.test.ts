@@ -161,8 +161,7 @@ const PENDING_TABLES = new Set<string>([
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
-  // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export templates (Fast, Bravo, and user profiles). Lands before its table.
-  'ludy_finance.export_template',
+  // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
   // #7981 / #7985 (Wave 63b; Refs #7890): ludy_finance.payment_reminder_log graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.

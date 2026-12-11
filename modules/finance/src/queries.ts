@@ -412,6 +412,7 @@ export const EXPORT_FORMATS = [
   'misa_sme_cash_payments',
   'misa_sme_bank_credits',
   'misa_sme_bank_debits',
+  'custom_template',
 ] as const;
 export const journalExport = defineCommand({
   name: 'finance.journal.export',

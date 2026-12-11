@@ -4,7 +4,7 @@
 // commands confirm the token live with Supabase Auth when the session check does not read Auth (jwt).
 import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import type { Db } from '@ludy/db';
-import { resolveIdentity } from '@ludy/kernel';
+import { EXTERNAL_ORG_MAX_CLAIMS, resolveIdentity, zExternalOrgClaim, type ExternalOrgClaim } from '@ludy/kernel';
 import { DomainError, toDomainError, type Aal, type UserActor } from '@ludy/kernel-runtime';
 import type { Config } from './config.ts';
 import { createAccountEmailAccess, createEmailAccess } from './auth-access.ts';
@@ -33,6 +33,10 @@ export interface AuthUser {
   // Absent on extension tokens and unverified callers.
   issuer?: string;
   subject?: string;
+  // Verified external OIDC organization claims parsed only when EXTERNAL_ORG_SYNC_MODE=jwt (ADR-0068, #8037).
+  // Strictly absent when EXTERNAL_ORG_SYNC_MODE=off and on extension tokens.
+  externalOrgs?: readonly ExternalOrgClaim[];
+  activeExternalOrgId?: string | null;
 }
 
 export interface VerifiedToken {
@@ -45,6 +49,9 @@ export interface VerifiedToken {
   mfaAt: number | null;
   // The token's `exp` (unix seconds); verified and required.
   expiresAt: number;
+  // Parsed only when EXTERNAL_ORG_SYNC_MODE=jwt (ADR-0068, #8037).
+  externalOrgs?: readonly ExternalOrgClaim[];
+  activeExternalOrgId?: string | null;
 }
 
 interface SupabaseClaims extends JWTPayload {
@@ -55,6 +62,8 @@ interface SupabaseClaims extends JWTPayload {
   is_anonymous?: unknown;
   amr?: unknown;
   user_metadata?: { full_name?: unknown; name?: unknown; email_verified?: unknown };
+  organizations?: unknown;
+  active_org_id?: unknown;
 }
 
 // `amr` methods that prove a second factor: TOTP, phone (SMS or voice) and WebAuthn, in the spellings Supabase
@@ -147,6 +156,33 @@ export function bearerIssuedToOAuthClient(authorization: string | null | undefin
   return issuedToOAuthClient(claims, acceptedClientId);
 }
 
+// Parses the verified JWT `organizations` claim (ADR-0068 section 2): bounded to EXTERNAL_ORG_MAX_CLAIMS (50),
+// deduplicated by external org id, ignoring malformed entries so bad claims never crash sign-in.
+// Returns undefined when the claim is absent or not an array (an explicit empty array [] is preserved so revoked
+// memberships for that issuer can be reconciled).
+function parseExternalOrgClaims(raw: unknown): readonly ExternalOrgClaim[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const claims: ExternalOrgClaim[] = [];
+  for (const entry of raw) {
+    if (claims.length >= EXTERNAL_ORG_MAX_CLAIMS) break;
+    const parsed = zExternalOrgClaim.safeParse(entry);
+    if (!parsed.success) continue;
+    if (seen.has(parsed.data.id)) continue;
+    seen.add(parsed.data.id);
+    claims.push(parsed.data);
+  }
+  return claims;
+}
+
+function parseActiveExternalOrgId(raw: unknown): string | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 128) return undefined;
+  return trimmed;
+}
+
 // Signature, algorithm family, issuer, audience and expiry, then the claims Ludy relies on. Every failure is 401:
 // OAUTH_CLIENT_TOKEN_REFUSED for a token issued to an OAuth client other than the deployment's own, UNAUTHENTICATED otherwise.
 export function createTokenVerifier(config: Config, keys: { jwks?: JWTVerifyGetKey } = {}) {
@@ -155,6 +191,7 @@ export function createTokenVerifier(config: Config, keys: { jwks?: JWTVerifyGetK
   const secret = config.AUTH_JWT_SECRET ? new TextEncoder().encode(config.AUTH_JWT_SECRET) : null;
   // The one OAuth client whose tokens are accepted (AUTH_OAUTH_CLIENT_ID, issue #4704); null: none.
   const oauthClientId = config.AUTH_OAUTH_CLIENT_ID ?? null;
+  const externalOrgSyncJwt = config.EXTERNAL_ORG_SYNC_MODE === 'jwt';
   const options = {
     issuer: config.AUTH_ISSUER,
     audience: config.AUTH_AUDIENCE,
@@ -185,6 +222,8 @@ export function createTokenVerifier(config: Config, keys: { jwks?: JWTVerifyGetK
     emailAccess(email, claims.user_metadata?.email_verified);
     const meta = claims.user_metadata;
     const name = typeof meta?.full_name === 'string' ? meta.full_name : typeof meta?.name === 'string' ? meta.name : null;
+    const externalOrgs = externalOrgSyncJwt ? parseExternalOrgClaims(claims.organizations) : undefined;
+    const activeExternalOrgId = externalOrgSyncJwt ? parseActiveExternalOrgId(claims.active_org_id) : undefined;
     return {
       issuer: iss,
       subject: sub,
@@ -195,6 +234,8 @@ export function createTokenVerifier(config: Config, keys: { jwks?: JWTVerifyGetK
       sessionId: sessionId.toLowerCase(),
       mfaAt: mfaTimestamp(claims.amr),
       expiresAt: claims.exp,
+      ...(externalOrgs !== undefined ? { externalOrgs } : {}),
+      ...(activeExternalOrgId !== undefined ? { activeExternalOrgId } : {}),
     };
   };
 }
@@ -244,6 +285,8 @@ export function createAuthenticator(
       mfaAt: verified.mfaAt,
       tokenExp: verified.expiresAt,
       ...(confirmLive ? { confirmLive } : {}),
+      ...(verified.externalOrgs !== undefined ? { externalOrgs: verified.externalOrgs } : {}),
+      ...(verified.activeExternalOrgId !== undefined ? { activeExternalOrgId: verified.activeExternalOrgId } : {}),
     };
     const issuer = verified.issuer;
     const key = `${issuer}|${verified.subject}`;
