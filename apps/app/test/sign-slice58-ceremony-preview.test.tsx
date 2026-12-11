@@ -186,7 +186,7 @@ describe('eSign Slice 58: buildCeremonyDraftPreviewModel & PNG allowlist (#8119)
         pageNumber: 1,
         yNorm: 0.3,
         label: 'Tổng thanh toán',
-        formula: { expr: 'qty * price', format: 'vnd', decimals: 0 },
+        formula: { expression: 'qty * price', currency: 'VND', decimals: 0 },
       }),
       makeField({
         id: 'f-attach',
@@ -289,6 +289,53 @@ describe('eSign Slice 58: buildCeremonyDraftPreviewModel & PNG allowlist (#8119)
     const pricingField = model.documents[1]!.pages[0]!.fields[0]!;
     expect(pricingField.pricingPackageName).toBe('Gói Doanh Nghiệp');
     expect(pricingField.pricingGrandTotalVnd).toBe('11.000.000 VND');
+  });
+
+  it('does not flag optional empty fields as missing required', () => {
+    const model = buildCeremonyDraftPreviewModel({
+      viewState: {
+        orgName: 'Công ty TNHH Sao Mai',
+        title: 'Hợp đồng dịch vụ 2026',
+        signerName: 'Nguyễn Văn B',
+        roleLabel: 'Bên B',
+      },
+      packetDocuments: [{ id: 'doc-1', docIndex: 1, title: 'Hợp đồng chính', pageCount: 1 }],
+      visibleFields: [
+        makeField({
+          id: 'f-optional-note',
+          documentId: 'doc-1',
+          fieldType: 'text',
+          pageNumber: 1,
+          yNorm: 0.2,
+          label: 'Ghi chú thêm',
+          required: false,
+        }),
+        makeField({
+          id: 'f-optional-formula-err',
+          documentId: 'doc-1',
+          fieldType: 'formula',
+          pageNumber: 1,
+          yNorm: 0.4,
+          label: 'Phụ phí tùy chọn',
+          required: false,
+          formula: { expression: 'a / b', decimals: 0, currency: 'VND' },
+        }),
+      ],
+      answers: {},
+      logicEval: {
+        visibleByFieldId: {},
+        hiddenFieldIds: [],
+        computedFormulas: {},
+        formulaErrors: { 'f-optional-formula-err': 'DIVISION_BY_ZERO' },
+        computedPricingTables: {},
+        pricingTableErrors: {},
+      },
+      locale: 'vi',
+    });
+
+    expect(model.requiredCount).toBe(0);
+    expect(model.missingRequiredCount).toBe(0);
+    expect(model.documents[0]!.pages[0]!.fields.every((f) => !f.isMissingRequired)).toBe(true);
   });
 });
 

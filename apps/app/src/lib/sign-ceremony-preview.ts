@@ -167,14 +167,16 @@ function formatNumberOrFormula(
   field: PublicSignField,
   locale: 'vi' | 'en',
 ): string {
-  const format = field.formula?.format;
-  if (format === 'vnd') {
+  const currency = field.formula?.currency;
+  if (currency === 'VND') {
     return formatVndAmount(raw, locale);
   }
-  const decimals =
-    typeof field.formula?.decimals === 'number' ? field.formula.decimals : 0;
+  const decimals = field.formula?.decimals;
   try {
-    return formatSignNumericValue(raw, format ?? 'number', decimals, Decimal);
+    return formatSignNumericValue(raw, {
+      ...(decimals !== undefined ? { decimals } : {}),
+      ...(currency !== undefined ? { currency } : {}),
+    });
   } catch {
     return raw;
   }
@@ -226,7 +228,7 @@ export function buildCeremonyDraftPreviewModel(
 
     const filled = isFieldFilled(field, answer, input.logicEval);
     const complete = isFieldComplete(field, answer, input.logicEval);
-    const isMissingRequired = !complete;
+    const isMissingRequired = Boolean(field.required) && !complete;
 
     if (filled) filledFields += 1;
     if (field.required) {
@@ -236,8 +238,6 @@ export function buildCeremonyDraftPreviewModel(
       } else {
         missingRequiredCount += 1;
       }
-    } else if (isMissingRequired) {
-      missingRequiredCount += 1;
     }
 
     let formattedValue: string | null = null;
@@ -848,20 +848,20 @@ export function openWatermarkedDraftPreviewForPrint(
     setTimeout(() => {
       URL.revokeObjectURL(url);
     }, 60_000);
-    return true;
+  } else {
+    const safeFilename = fallbackFilename.endsWith('.html')
+      ? fallbackFilename
+      : sanitizeDraftPreviewFilename(fallbackFilename);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = safeFilename;
+    anchor.style.display = 'none';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 10_000);
   }
-  const safeFilename = fallbackFilename.endsWith('.html')
-    ? fallbackFilename
-    : sanitizeDraftPreviewFilename(fallbackFilename);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = safeFilename;
-  anchor.style.display = 'none';
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 10_000);
   return true;
 }
