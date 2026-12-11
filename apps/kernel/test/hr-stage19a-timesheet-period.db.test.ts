@@ -33,10 +33,7 @@ import {
   Runtime,
   SUBJECT_WRAP_INFO,
   SubjectVault,
-  contentGeneration,
   parseVaultKey,
-  sha256Hex,
-  type BlobStore,
 } from '@ludy/kernel-runtime';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { HrChatSaveBudget, saveHrChatChannel } from '../src/hr-chat-save.ts';
@@ -49,24 +46,7 @@ const suite = ADMIN ? describe : describe.skip;
 
 const TG_TOKEN = ['123456789', 'AAFakeTelegramTokenForStage19aTestOnly'].join(':');
 
-class MemoryStore implements BlobStore {
-  readonly blobs = new Map<string, Uint8Array>();
-  async put(key: string, bytes: Uint8Array) {
-    this.blobs.set(key, bytes);
-    return contentGeneration(sha256Hex(bytes));
-  }
-  async get(key: string) {
-    const b = this.blobs.get(key);
-    if (!b) throw new Error(`missing blob ${key}`);
-    return b;
-  }
-  async delete(key: string) {
-    this.blobs.delete(key);
-  }
-}
-
 suite('HR Stage 19 S19-1 Timesheet Period Lifecycle & Rollup Warning (#8005)', () => {
-  const store = new MemoryStore();
   const dbName = `ludy_test_hr19a_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appUrl = '';
@@ -110,7 +90,6 @@ suite('HR Stage 19 S19-1 Timesheet Period Lifecycle & Rollup Warning (#8005)', (
     rt = new Runtime(createDb(appPool), {
       manifests: TEST_MANIFESTS,
       subjectVault,
-      blobStore: store,
       readAuditKey: randomBytes(32),
     }).register({
       commands: [...kernelCommands, ...hrCommands],

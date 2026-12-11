@@ -549,9 +549,15 @@ REVOKE ALL ON FUNCTION ludy_hr.timesheet_confirmation_guard() FROM PUBLIC, ludy_
 
 DROP TRIGGER IF EXISTS z_timesheet_confirmation_guard ON ludy_hr.timesheet_confirmation;
 CREATE TRIGGER z_timesheet_confirmation_guard
-  BEFORE INSERT OR UPDATE ON ludy_hr.timesheet_confirmation
+  BEFORE UPDATE ON ludy_hr.timesheet_confirmation
   FOR EACH ROW EXECUTE FUNCTION ludy_hr.timesheet_confirmation_guard();
 ALTER TABLE ludy_hr.timesheet_confirmation ENABLE ALWAYS TRIGGER z_timesheet_confirmation_guard;
+
+DROP TRIGGER IF EXISTS z_timesheet_confirmation_insert_guard ON ludy_hr.timesheet_confirmation;
+CREATE TRIGGER z_timesheet_confirmation_insert_guard
+  AFTER INSERT ON ludy_hr.timesheet_confirmation
+  FOR EACH ROW EXECUTE FUNCTION ludy_hr.timesheet_confirmation_guard();
+ALTER TABLE ludy_hr.timesheet_confirmation ENABLE ALWAYS TRIGGER z_timesheet_confirmation_insert_guard;
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_hr.timesheet_confirmation');
 SELECT ludy_kernel.agent_write_guard_install('ludy_hr.timesheet_confirmation');
