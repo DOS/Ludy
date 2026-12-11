@@ -226,6 +226,10 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_kernel.tenant.tax_code': { kind: 'tax_code', handling: 'keep_org', reason: "The business's own tax code" },
   'ludy_kernel.tenant.address': { kind: 'address', handling: 'keep_org', reason: "The business's registered address, printed on its returns" },
   'ludy_kernel.tenant.contact_email': { kind: 'email', handling: 'erase', reason: 'A contact person of the business' },
+  // External OIDC organization link (#8036, ADR-0068): directory binding metadata for the org itself, not a natural person.
+  'ludy_kernel.org_external_link.external_issuer': { kind: 'other', handling: 'not_personal', reason: 'OIDC issuer URL of the external identity provider managing the organization' },
+  'ludy_kernel.org_external_link.external_org_id': { kind: 'other', handling: 'not_personal', reason: 'Immutable external organization identifier from the OIDC identity provider' },
+  'ludy_kernel.org_external_link.external_slug': { kind: 'other', handling: 'not_personal', reason: 'External organization slug synced from the OIDC identity provider' },
   // Org-scoped tax-code lookup cache (#4988, TC1): caches enterprise lookups only (household businesses are never cached),
   // expires within 24h (hit) or 1h (not found), and deletes on matching erasure or org purge.
   'ludy_kernel.tax_lookup_cache.tax_code': {
@@ -881,6 +885,8 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.shift_assignment.note': { kind: 'other', handling: 'erase', reason: "Optional manager or coordinator note on a scheduled shift assignment; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_open_claim.note': { kind: 'other', handling: 'erase', reason: "An employee's free-text note on an open shift claim (#7864 Stage 18); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_open_claim.review_note': { kind: 'other', handling: 'erase', reason: "An approver's review note on an open shift claim (#7864 Stage 18); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.timesheet_confirmation.dispute_reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text monthly timesheet dispute reason (#8005 Stage 19); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.timesheet_confirmation.resolution_note': { kind: 'other', handling: 'erase', reason: "A manager or HR resolution note on a monthly timesheet dispute (#8005 Stage 19); hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_swap_request.reason': { kind: 'other', handling: 'erase', reason: "An employee's free-text reason on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.shift_swap_request.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's decision note on a shift swap request; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.payslip_email_delivery.recipient_hint': { kind: 'other', handling: 'erase', reason: "Masked recipient email hint on a link-only payslip notification delivery row; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },

@@ -711,6 +711,15 @@ export const hrManifest = defineModule({
       shift_template: columns(
         ['org_id', 'id', 'legal_entity_id', 'code', 'name', 'start_minute', 'end_minute', 'break_minutes', 'grace_late_minutes', 'grace_early_minutes', 'crosses_midnight', 'archived_at', 'created_by', 'created_at', 'updated_at'],
       ),
+      // Employee monthly timesheet sign-off confirmation & dispute snapshots (#8005 Stage 19 S19-1): dispute/resolution notes scrubbed on PDPL erase.
+      timesheet_confirmation: columns(
+        ['org_id', 'id', 'legal_entity_id', 'period_id', 'employee_id', 'department_id', 'standard_days', 'worked_days', 'worked_hours', 'paid_leave_days', 'unpaid_days', 'ot_weekday_hours', 'ot_weekend_hours', 'ot_holiday_hours', 'night_hours', 'late_count', 'early_leave_count', 'missing_checkout_count', 'status', 'confirmed_at', 'confirmed_by', 'disputed_at', 'correction_id', 'resolved_at', 'resolved_by', 'snapshot_at', 'created_at', 'updated_at'],
+        { dispute_reason: 'pii', resolution_note: 'pii' },
+      ),
+      // Monthly timesheet sign-off review period per legal entity (#8005 Stage 19 S19-1).
+      timesheet_period: columns(
+        ['org_id', 'id', 'legal_entity_id', 'month', 'status', 'deadline_at', 'published_at', 'published_by', 'locked_at', 'locked_by', 'lock_note', 'reopened_at', 'reopened_by', 'reopen_reason', 'created_by', 'created_at', 'updated_at'],
+      ),
       // Opt-in workplace GPS & WiFi geofence configuration per legal entity (#5423 Stage 8B): office/branch master config, no individual PII.
       workplace_geofence: columns(
         ['org_id', 'id', 'legal_entity_id', 'name', 'latitude', 'longitude', 'radius_meters', 'wifi_bssid', 'wifi_ssid', 'enforcement_mode', 'require_on_checkout', 'enabled', 'created_by', 'created_at', 'updated_at'],
@@ -798,6 +807,8 @@ export const hrManifest = defineModule({
     { type: 'hr.shift_open_slot', table: 'shift_open_slot', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_swap_request', table: 'shift_swap_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_template', table: 'shift_template', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.timesheet_confirmation', table: 'timesheet_confirmation', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.timesheet_period', table: 'timesheet_period', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.workplace_geofence', table: 'workplace_geofence', legalEntityScoped: true, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.

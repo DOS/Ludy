@@ -43,6 +43,7 @@ const LEFT_OUT_LIST = MAIL_SOURCES_LEFT_OUT.map((source) => `'${source}'`).join(
 // belong here.
 export const EXPORT_TABLES = {
   'kernel.tenant': { from: 'ludy_kernel.tenant', omit: ['inbound_token', 'conversation_token'] },
+  'kernel.org_external_link': { from: 'ludy_kernel.org_external_link', omit: [] },
   'kernel.tenant_member': { from: 'ludy_kernel.tenant_member', omit: [] },
   // Who held which built-in role (#1279), org-wide or for one legal entity.
   'kernel.role_assignment': { from: 'ludy_kernel.role_assignment', omit: [] },
@@ -737,6 +738,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.shift_open_slot': { from: 'ludy_hr.shift_open_slot', omit: [] },
   'hr.shift_open_claim': { from: 'ludy_hr.shift_open_claim', omit: [] },
   'hr.shift_swap_request': { from: 'ludy_hr.shift_swap_request', omit: [] },
+  'hr.timesheet_period': { from: 'ludy_hr.timesheet_period', omit: [] },
+  'hr.timesheet_confirmation': { from: 'ludy_hr.timesheet_confirmation', omit: [] },
   'hr.payslip_email_delivery': { from: 'ludy_hr.payslip_email_delivery', omit: [] },
   'hr.payslip_receipt': { from: 'ludy_hr.payslip_receipt', omit: [] },
   'hr.pit_finalization_item': { from: 'ludy_hr.pit_finalization_item', omit: [] },

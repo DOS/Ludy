@@ -309,6 +309,8 @@ import {
   HR_SHIFT_OPEN_SLOT_STATUSES,
   HR_SHIFT_PUBLISH_STATUSES,
   HR_SHIFT_SWAP_STATUSES,
+  HR_TIMESHEET_CONFIRMATION_STATUSES,
+  HR_TIMESHEET_PERIOD_STATUSES,
   HR_LINE_KINDS,
   HR_LINE_STATUSES,
   HR_RUN_STATUSES,
@@ -476,6 +478,7 @@ import {
   SIGN_FOLDER_COLORS,
   ORG_COWORKER_KEYS,
   ORG_COWORKER_ENTITLEMENT_STATUSES,
+  ORG_EXTERNAL_LINK_STATUSES,
   type Database,
 } from '../src/schema.ts';
 
@@ -563,6 +566,8 @@ const UNIONS = unions({
   'ludy_hr.shift_open_claim.status': HR_SHIFT_OPEN_CLAIM_STATUSES,
   'ludy_hr.shift_open_slot.status': HR_SHIFT_OPEN_SLOT_STATUSES,
   'ludy_hr.shift_swap_request.status': HR_SHIFT_SWAP_STATUSES,
+  'ludy_hr.timesheet_confirmation.status': HR_TIMESHEET_CONFIRMATION_STATUSES,
+  'ludy_hr.timesheet_period.status': HR_TIMESHEET_PERIOD_STATUSES,
   'ludy_hr.contract_addendum.status': HR_ADDENDUM_STATUSES,
   'ludy_hr.contractor.residency_status': HR_CONTRACTOR_RESIDENCY_STATUSES,
   'ludy_hr.contractor.status': HR_CONTRACTOR_STATUSES,
@@ -819,6 +824,7 @@ const UNIONS = unions({
   'ludy_kernel.member_coworker_thread.coworker_key': ORG_COWORKER_KEYS,
   'ludy_kernel.org_coworker_entitlement.coworker_key': ORG_COWORKER_KEYS,
   'ludy_kernel.org_coworker_entitlement.status': ORG_COWORKER_ENTITLEMENT_STATUSES,
+  'ludy_kernel.org_external_link.status': ORG_EXTERNAL_LINK_STATUSES,
   'ludy_kernel.member_vy_result.status': MEMBER_VY_RESULT_STATUSES,
   'ludy_kernel.member_vy_table.mode': MEMBER_VY_TABLE_MODES,
   'ludy_kernel.mcp_member_table.mode': MCP_MEMBER_TABLE_MODES,

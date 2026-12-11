@@ -335,6 +335,15 @@ export type OrgCoworkerEntitlementTable = Refine<
   }
 >;
 
+export const ORG_EXTERNAL_LINK_STATUSES = ['active', 'suspended'] as const;
+export type OrgExternalLinkStatus = (typeof ORG_EXTERNAL_LINK_STATUSES)[number];
+export type OrgExternalLinkTable = Refine<
+  G.KernelOrgExternalLinkTable,
+  {
+    status: Generated<OrgExternalLinkStatus>;
+  }
+>;
+
 export type MemberCoworkerThreadTable = Refine<
   G.KernelMemberCoworkerThreadTable,
   {
@@ -2448,6 +2457,26 @@ export type HrShiftSwapRequestTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_TIMESHEET_PERIOD_STATUSES = ['draft', 'published', 'locked'] as const;
+export type HrTimesheetPeriodStatus = (typeof HR_TIMESHEET_PERIOD_STATUSES)[number];
+export const HR_TIMESHEET_CONFIRMATION_STATUSES = ['pending', 'confirmed', 'disputed', 'resolved'] as const;
+export type HrTimesheetConfirmationStatus = (typeof HR_TIMESHEET_CONFIRMATION_STATUSES)[number];
+export type HrTimesheetPeriodTable = Refine<
+  G.HrTimesheetPeriodTable,
+  {
+    status: Generated<HrTimesheetPeriodStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrTimesheetConfirmationTable = Refine<
+  G.HrTimesheetConfirmationTable,
+  {
+    status: Generated<HrTimesheetConfirmationStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 
 // The meetings module (#2576, ADR-0047): recorded meetings with consent records, retention dates and reader permissions.
 export const MEETING_VISIBILITIES = ['attendees', 'org'] as const;
@@ -3384,6 +3413,8 @@ type Refined = Tables<{
   'ludy_hr.shift_open_slot': HrShiftOpenSlotTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
+  'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
   'ludy_hr.workplace_geofence': HrWorkplaceGeofenceTable;
   'ludy_meetings.action_item': MeetingsActionItemTable;
   'ludy_meetings.capture_session': MeetingsCaptureSessionTable;
@@ -3527,6 +3558,7 @@ type Refined = Tables<{
   'ludy_kernel.native_push_device': NativePushDeviceTable;
   'ludy_kernel.member_coworker_thread': MemberCoworkerThreadTable;
   'ludy_kernel.org_coworker_entitlement': OrgCoworkerEntitlementTable;
+  'ludy_kernel.org_external_link': OrgExternalLinkTable;
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;

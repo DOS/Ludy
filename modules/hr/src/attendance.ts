@@ -7,6 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   HR_ATTENDANCE_NOTE_MAX,
+  HR_DEFAULT_WORKING_DAYS,
   isCompensatoryWorkday,
   isEffectiveHoliday,
   resolveEffectiveDayKind,
@@ -47,6 +48,7 @@ import {
   type HrAttendanceQrRotateResult,
   type HrAttendanceRollupResult,
   type HrAttendanceRollupRow,
+  type HrAttendanceRollupTimesheetPeriod,
   type HrAttendanceRollupToPayroll,
   type HrAttendanceStatus,
   type HrAttendanceSummary,
@@ -60,6 +62,7 @@ import {
   type HrSelfAttendanceList,
   type HrSelfAttendanceListResult,
   type HrSelfGeofencePolicy,
+  type HrTimesheetPeriodStatus,
   type HrWorkplaceGeofenceCreate,
   type HrWorkplaceGeofenceList,
   type HrWorkplaceGeofenceListResult,
@@ -68,7 +71,7 @@ import {
   type HrWorkplaceGeofenceView,
   type OrgHolidayOverrideEntry,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { loadPendingCorrectionAnomalies } from './attendance-corrections.ts';
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
@@ -76,6 +79,7 @@ import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { evaluateAnnualOvertimeCap, readOvertimeSettings } from './overtime.ts';
+import { termsInForceForMonth } from './payroll-dates.ts';
 import {
   LINE_UPDATE_COLUMNS,
   applyBatchLineUpdates,
@@ -2261,6 +2265,367 @@ export const attendanceAnomaliesAudit = defineCommand({
   },
 });
 
+export interface MonthlyEmployeeSnapshotMetrics {
+  employeeId: string;
+  displayName: string;
+  departmentId: string | null;
+  userId: string | null;
+  standardDays: string;
+  workedDays: string;
+  workedHours: string;
+  paidLeaveDays: string;
+  unpaidDays: string;
+  otWeekdayHours: string;
+  otWeekendHours: string;
+  otHolidayHours: string;
+  nightHours: string;
+  lateCount: number;
+  earlyLeaveCount: number;
+  missingCheckoutCount: number;
+}
+
+interface EmploymentSnapshotTerm {
+  id: string;
+  employee_id: string;
+  effective_from: Date | string;
+  pay_basis: HrPayBasis;
+  scheduled_hours_per_day: string | null;
+}
+
+interface LoadedMonthlyAttendanceInputs {
+  start: string;
+  end: string;
+  logRows: Array<{
+    employee_id: string;
+    work_date: Date | string;
+    checked_in_at: Date | null;
+    checked_out_at: Date | null;
+    worked_minutes: number | null;
+    status: HrAttendanceStatus;
+  }>;
+  employmentRows: EmploymentSnapshotTerm[];
+  firstHireByEmpId: Map<string, string>;
+  termsByEmpId: Map<string, EmploymentSnapshotTerm[]>;
+  scheduledHoursByEmploymentId: Map<string, string | null>;
+  shiftMap: Map<string, ShiftTemplateWindow>;
+  holidayOverrides: OrgHolidayOverrideEntry[];
+  paidLeaveByEmp: Map<string, ReturnType<typeof money>>;
+  compOffOtByEmp: Map<string, Map<string, { day: number; night: number }>>;
+}
+
+async function loadMonthlyAttendanceInputs(
+  trx: QueryContext['trx'],
+  args: {
+    orgId: string;
+    legalEntityId: string;
+    month: string;
+    employeeIds: readonly string[];
+  },
+): Promise<LoadedMonthlyAttendanceInputs> {
+  const { start, end } = monthRange(args.month);
+  const empIds = [...new Set(args.employeeIds)];
+  if (empIds.length === 0) {
+    return {
+      start,
+      end,
+      logRows: [],
+      employmentRows: [],
+      firstHireByEmpId: new Map(),
+      termsByEmpId: new Map(),
+      scheduledHoursByEmploymentId: new Map(),
+      shiftMap: new Map(),
+      holidayOverrides: [],
+      paidLeaveByEmp: new Map(),
+      compOffOtByEmp: new Map(),
+    };
+  }
+
+  const [logRows, employmentRows, shiftMap, holidayOverrides, leaveRows, compOffOtRows] = await Promise.all([
+    trx
+      .selectFrom('ludy_hr.attendance_log')
+      .select(['employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'worked_minutes', 'status'])
+      .where('org_id', '=', args.orgId)
+      .where('legal_entity_id', '=', args.legalEntityId)
+      .where('employee_id', 'in', empIds)
+      .where('work_date', '>=', start)
+      .where('work_date', '<=', end)
+      .orderBy('work_date', 'asc')
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.payroll_employment')
+      .select(['id', 'employee_id', 'effective_from', 'pay_basis', 'scheduled_hours_per_day'])
+      .where('org_id', '=', args.orgId)
+      .where('employee_id', 'in', empIds)
+      .orderBy('effective_from', 'asc')
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute(),
+    loadShiftWindowsMap(trx, args.orgId, empIds, start, end),
+    loadHolidayOverrides(trx, args.orgId, args.legalEntityId, start, end),
+    trx
+      .selectFrom('ludy_hr.payroll_leave_entry')
+      .select(['employee_id', 'kind', 'days'])
+      .where('org_id', '=', args.orgId)
+      .where('legal_entity_id', '=', args.legalEntityId)
+      .where('employee_id', 'in', empIds)
+      .where('month', '=', args.month)
+      .where('kind', 'in', ['annual_leave', 'personal_paid', 'comp_off'])
+      .where('approved', '=', true)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.overtime_request')
+      .select(['employee_id', 'work_date', 'hours', 'is_night'])
+      .where('org_id', '=', args.orgId)
+      .where('legal_entity_id', '=', args.legalEntityId)
+      .where('employee_id', 'in', empIds)
+      .where('month', '=', args.month)
+      .where('status', '=', 'approved')
+      .where('credit_to_comp_off', '=', true)
+      .execute(),
+  ]);
+
+  const firstHireByEmpId = new Map<string, string>();
+  const termsByEmpId = new Map<string, EmploymentSnapshotTerm[]>();
+  const scheduledHoursByEmploymentId = new Map<string, string | null>();
+  for (const em of employmentRows) {
+    const typed = em as EmploymentSnapshotTerm;
+    if (!firstHireByEmpId.has(typed.employee_id)) {
+      firstHireByEmpId.set(typed.employee_id, isoDateOnly(typed.effective_from));
+    }
+    const list = termsByEmpId.get(typed.employee_id) ?? [];
+    list.push(typed);
+    termsByEmpId.set(typed.employee_id, list);
+    scheduledHoursByEmploymentId.set(typed.id, typed.scheduled_hours_per_day);
+  }
+
+  const paidLeaveByEmp = new Map<string, ReturnType<typeof money>>();
+  for (const lr of leaveRows) {
+    const prev = paidLeaveByEmp.get(lr.employee_id) ?? money('0');
+    paidLeaveByEmp.set(lr.employee_id, prev.plus(lr.days));
+  }
+
+  const compOffOtByEmp = new Map<string, Map<string, { day: number; night: number }>>();
+  for (const ot of compOffOtRows) {
+    const dateStr = isoDateOnly(ot.work_date);
+    const mins = Math.max(0, money(ot.hours).times(60).round().toNumber());
+    if (mins === 0) continue;
+    let byDate = compOffOtByEmp.get(ot.employee_id);
+    if (!byDate) {
+      byDate = new Map();
+      compOffOtByEmp.set(ot.employee_id, byDate);
+    }
+    const bucket = byDate.get(dateStr) ?? { day: 0, night: 0 };
+    if (ot.is_night) bucket.night += mins;
+    else bucket.day += mins;
+    byDate.set(dateStr, bucket);
+  }
+
+  return {
+    start,
+    end,
+    logRows,
+    employmentRows: employmentRows as EmploymentSnapshotTerm[],
+    firstHireByEmpId,
+    termsByEmpId,
+    scheduledHoursByEmploymentId,
+    shiftMap,
+    holidayOverrides,
+    paidLeaveByEmp,
+    compOffOtByEmp,
+  };
+}
+
+function fixedDecimal(value: string | number | ReturnType<typeof money>, scale = 2): string {
+  return money(value).toDecimalPlaces(scale).toFixed(scale);
+}
+
+/** Deterministic monthly snapshot computation for active non-erased employees in a legal entity. */
+export async function computeMonthlyTimesheetSnapshots(
+  trx: QueryContext['trx'],
+  args: {
+    orgId: string;
+    legalEntityId: string;
+    month: string;
+    employeeIds?: readonly string[] | undefined;
+  },
+): Promise<MonthlyEmployeeSnapshotMetrics[]> {
+  let empQ = trx
+    .selectFrom('ludy_hr.payroll_employee')
+    .select(['id', 'display_name', 'department_id', 'user_id', 'ended_on'])
+    .where('org_id', '=', args.orgId)
+    .where('legal_entity_id', '=', args.legalEntityId)
+    .where('erased_at', 'is', null)
+    .where('status', '=', 'active')
+    .orderBy('display_name', 'asc')
+    .orderBy('id', 'asc');
+  if (args.employeeIds !== undefined) {
+    if (args.employeeIds.length === 0) return [];
+    empQ = empQ.where('id', 'in', [...args.employeeIds]);
+  }
+  const [employees, payRun] = await Promise.all([
+    empQ.execute(),
+    trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'working_days'])
+      .where('org_id', '=', args.orgId)
+      .where('legal_entity_id', '=', args.legalEntityId)
+      .where('month', '=', args.month)
+      .orderBy('created_at', 'desc')
+      .limit(1)
+      .executeTakeFirst(),
+  ]);
+  if (employees.length === 0) return [];
+
+  const empIds = employees.map((e) => e.id);
+  const workingDays = payRun?.working_days ?? HR_DEFAULT_WORKING_DAYS;
+  const standardDays = fixedDecimal(workingDays, 2);
+
+  const [loaded, payLines] = await Promise.all([
+    loadMonthlyAttendanceInputs(trx, {
+      orgId: args.orgId,
+      legalEntityId: args.legalEntityId,
+      month: args.month,
+      employeeIds: empIds,
+    }),
+    payRun
+      ? trx
+          .selectFrom('ludy_hr.payroll_line')
+          .select(['employee_id', 'inputs'])
+          .where('org_id', '=', args.orgId)
+          .where('run_id', '=', payRun.id)
+          .where('kind', '=', 'pay')
+          .where('employee_id', 'in', empIds)
+          .execute()
+      : Promise.resolve([]),
+  ]);
+
+  const existingInputsByEmp = new Map<string, HrPayrollInputs>();
+  for (const line of payLines) {
+    existingInputsByEmp.set(line.employee_id, zHrPayrollInputs.parse(line.inputs ?? {}));
+  }
+
+  const empMetaById = new Map(employees.map((e) => [e.id, e]));
+  const logsByEmp = new Map<string, AttendanceRollupEntry[]>();
+  const countsByEmp = new Map<
+    string,
+    { lateCount: number; earlyLeaveCount: number; missingCheckoutCount: number; totalCompletedMinutes: number }
+  >();
+
+  for (const r of loaded.logRows) {
+    const workDate = isoDateOnly(r.work_date);
+    const emp = empMetaById.get(r.employee_id);
+    const termsAsc = loaded.termsByEmpId.get(r.employee_id) ?? [];
+    const hireDate = loaded.firstHireByEmpId.get(r.employee_id) ?? (termsAsc[0] ? isoDateOnly(termsAsc[0].effective_from) : null);
+    const endedOn = emp?.ended_on ? isoDateOnly(emp.ended_on) : null;
+    if (!isWithinEmploymentWindow(workDate, hireDate, endedOn)) continue;
+
+    const shift = loaded.shiftMap.get(`${r.employee_id}:${workDate}`) ?? null;
+    const stats = countsByEmp.get(r.employee_id) ?? {
+      lateCount: 0,
+      earlyLeaveCount: 0,
+      missingCheckoutCount: 0,
+      totalCompletedMinutes: 0,
+    };
+    if (r.status === 'missing_checkout' || r.worked_minutes === null) {
+      stats.missingCheckoutCount += 1;
+    } else {
+      stats.totalCompletedMinutes += Math.max(0, Math.min(1440, r.worked_minutes));
+      const adherence = computeShiftAdherence({
+        workDate,
+        checkedInAt: r.checked_in_at,
+        checkedOutAt: r.checked_out_at,
+        status: r.status,
+        shift,
+      });
+      if (adherence.lateMinutes > 0) stats.lateCount += 1;
+      if (adherence.earlyLeaveMinutes > 0) stats.earlyLeaveCount += 1;
+    }
+    countsByEmp.set(r.employee_id, stats);
+
+    const arr = logsByEmp.get(r.employee_id) ?? [];
+    arr.push({
+      workDate,
+      checkedInAt: r.checked_in_at,
+      checkedOutAt: r.checked_out_at,
+      workedMinutes: r.worked_minutes,
+      status: r.status,
+      shift,
+    });
+    logsByEmp.set(r.employee_id, arr);
+  }
+
+  const defaultInputs = zHrPayrollInputs.parse({});
+  const out: MonthlyEmployeeSnapshotMetrics[] = [];
+  for (const emp of employees) {
+    const termsAsc = loaded.termsByEmpId.get(emp.id) ?? [];
+    const activeTerm = termsInForceForMonth(termsAsc, args.month) ?? termsAsc[termsAsc.length - 1];
+    const payBasis: HrPayBasis = activeTerm?.pay_basis ?? 'monthly';
+    const scheduledHoursPerDay = activeTerm?.scheduled_hours_per_day ?? null;
+    const hireDate = loaded.firstHireByEmpId.get(emp.id) ?? (activeTerm ? isoDateOnly(activeTerm.effective_from) : null);
+    const endedOn = emp.ended_on ? isoDateOnly(emp.ended_on) : null;
+    const existingInputs = existingInputsByEmp.get(emp.id) ?? defaultInputs;
+    const paidLeaveDays = toMoney(loaded.paidLeaveByEmp.get(emp.id) ?? money('0'));
+    const completedLogs = (logsByEmp.get(emp.id) ?? []).filter(
+      (entry) => entry.status !== 'missing_checkout' && entry.workedMinutes !== null,
+    );
+
+    const computed = computeEmployeeAttendanceRollup({
+      month: args.month,
+      workingDays,
+      payBasis,
+      scheduledHoursPerDay,
+      existingInputs,
+      paidLeaveDays,
+      hireDate,
+      endedOn,
+      entries: completedLogs,
+      compOffOtMinutesByDate: loaded.compOffOtByEmp.get(emp.id),
+      holidayOverrides: loaded.holidayOverrides,
+    });
+
+    let otWeekdayDec = money('0');
+    let otWeekendDec = money('0');
+    let otHolidayDec = money('0');
+    for (const ot of computed.overtime) {
+      if (ot.dayKind === 'normal_day') otWeekdayDec = otWeekdayDec.plus(ot.hours);
+      else if (ot.dayKind === 'weekly_rest_day') otWeekendDec = otWeekendDec.plus(ot.hours);
+      else if (ot.dayKind === 'holiday') otHolidayDec = otHolidayDec.plus(ot.hours);
+    }
+
+    const stats = countsByEmp.get(emp.id) ?? {
+      lateCount: 0,
+      earlyLeaveCount: 0,
+      missingCheckoutCount: 0,
+      totalCompletedMinutes: 0,
+    };
+    const workedHoursStr =
+      computed.workedHours !== null
+        ? fixedDecimal(computed.workedHours, 2)
+        : fixedDecimal(money(stats.totalCompletedMinutes).div(60), 2);
+
+    out.push({
+      employeeId: emp.id,
+      displayName: emp.display_name,
+      departmentId: emp.department_id,
+      userId: emp.user_id,
+      standardDays,
+      workedDays: fixedDecimal(computed.workedDays, 2),
+      workedHours: workedHoursStr,
+      paidLeaveDays: fixedDecimal(computed.paidLeaveDays, 2),
+      unpaidDays: fixedDecimal(computed.unpaidLeaveDays, 2),
+      otWeekdayHours: fixedDecimal(otWeekdayDec, 2),
+      otWeekendHours: fixedDecimal(otWeekendDec, 2),
+      otHolidayHours: fixedDecimal(otHolidayDec, 2),
+      nightHours: fixedDecimal(computed.nightHours, 2),
+      lateCount: stats.lateCount,
+      earlyLeaveCount: stats.earlyLeaveCount,
+      missingCheckoutCount: stats.missingCheckoutCount,
+    });
+  }
+
+  return out;
+}
+
 export const attendanceRollupToPayroll = defineCommand({
   name: 'hr.attendance.rollup_to_payroll',
   input: zHrAttendanceRollupToPayroll,
@@ -2277,7 +2642,6 @@ export const attendanceRollupToPayroll = defineCommand({
     const parsed = zHrAttendanceRollupToPayroll.parse(input);
     userOf(ctx.actor);
     const { payRun, byLineId, people } = await lockDraftLines(ctx, parsed.runId);
-    const { start, end } = monthRange(payRun.month);
     const payableEmpIds = [
       ...new Set(
         [...byLineId.values()]
@@ -2286,66 +2650,40 @@ export const attendanceRollupToPayroll = defineCommand({
       ),
     ];
 
-    const logRows =
-      payableEmpIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_hr.attendance_log')
-            .select(['employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'worked_minutes', 'status'])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', payRun.legal_entity_id)
-            .where('employee_id', 'in', payableEmpIds)
-            .where('work_date', '>=', start)
-            .where('work_date', '<=', end)
-            .orderBy('work_date', 'asc')
-            .execute();
-
     const empIds = [...people.keys()];
     const nameByEmpId = new Map<string, string>();
-    const firstHireByEmpId = new Map<string, string>();
-    const scheduledHoursByEmploymentId = new Map<string, string | null>();
-    if (empIds.length > 0) {
-      const empRows = await ctx.trx
-        .selectFrom('ludy_hr.payroll_employee')
-        .select(['id', 'display_name'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', empIds)
-        .execute();
-      for (const er of empRows) nameByEmpId.set(er.id, er.display_name);
-
-      const employmentRows = await ctx.trx
-        .selectFrom('ludy_hr.payroll_employment')
-        .select(['id', 'employee_id', 'effective_from', 'scheduled_hours_per_day'])
-        .where('org_id', '=', ctx.orgId)
-        .where('employee_id', 'in', empIds)
-        .orderBy('effective_from', 'asc')
-        .execute();
-      for (const em of employmentRows) {
-        if (!firstHireByEmpId.has(em.employee_id)) {
-          firstHireByEmpId.set(em.employee_id, isoDateOnly(em.effective_from));
-        }
-        scheduledHoursByEmploymentId.set(em.id, em.scheduled_hours_per_day);
-      }
-    }
-
-    const [shiftMap, holidayOverrides] = await Promise.all([
-      loadShiftWindowsMap(ctx.trx, ctx.orgId, payableEmpIds, start, end),
-      loadHolidayOverrides(ctx.trx, ctx.orgId, payRun.legal_entity_id, start, end),
+    const [empRows, loaded] = await Promise.all([
+      empIds.length > 0
+        ? ctx.trx
+            .selectFrom('ludy_hr.payroll_employee')
+            .select(['id', 'display_name'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', empIds)
+            .execute()
+        : Promise.resolve([]),
+      loadMonthlyAttendanceInputs(ctx.trx, {
+        orgId: ctx.orgId,
+        legalEntityId: payRun.legal_entity_id,
+        month: payRun.month,
+        employeeIds: payableEmpIds,
+      }),
     ]);
+    for (const er of empRows) nameByEmpId.set(er.id, er.display_name);
+
     const logsByEmp = new Map<string, AttendanceRollupEntry[]>();
     let missingCheckoutCount = 0;
     const openNonNormalDates: string[] = [];
-    for (const r of logRows) {
+    for (const r of loaded.logRows) {
       const workDate = isoDateOnly(r.work_date);
       const person = people.get(r.employee_id);
-      const hireDate = firstHireByEmpId.get(r.employee_id) ?? person?.terms.effectiveFrom ?? null;
+      const hireDate = loaded.firstHireByEmpId.get(r.employee_id) ?? person?.terms.effectiveFrom ?? null;
       const endedOn = person?.endedOn ?? null;
       if (!isWithinEmploymentWindow(workDate, hireDate, endedOn)) {
         continue;
       }
       if (r.status === 'missing_checkout' || r.worked_minutes === null) {
         missingCheckoutCount += 1;
-        if (dayKindForDate(workDate, holidayOverrides) !== 'normal_day') {
+        if (dayKindForDate(workDate, loaded.holidayOverrides) !== 'normal_day') {
           openNonNormalDates.push(workDate);
         }
       }
@@ -2356,7 +2694,7 @@ export const attendanceRollupToPayroll = defineCommand({
         checkedOutAt: r.checked_out_at,
         workedMinutes: r.worked_minutes,
         status: r.status,
-        shift: shiftMap.get(`${r.employee_id}:${workDate}`) ?? null,
+        shift: loaded.shiftMap.get(`${r.employee_id}:${workDate}`) ?? null,
       });
       logsByEmp.set(r.employee_id, arr);
     }
@@ -2375,54 +2713,6 @@ export const attendanceRollupToPayroll = defineCommand({
         409,
         `Không thể bỏ qua ngày thiếu check-out rơi vào Chủ nhật/ngày lễ (${openNonNormalDates.join(', ')}). Vui lòng điều chỉnh trước khi tổng hợp.`,
       );
-    }
-
-    const leaveRows =
-      payableEmpIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_hr.payroll_leave_entry')
-            .select(['employee_id', 'kind', 'days'])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', payRun.legal_entity_id)
-            .where('employee_id', 'in', payableEmpIds)
-            .where('month', '=', payRun.month)
-            .where('kind', 'in', ['annual_leave', 'personal_paid', 'comp_off'])
-            .where('approved', '=', true)
-            .execute();
-    const paidLeaveByEmp = new Map<string, ReturnType<typeof money>>();
-    for (const lr of leaveRows) {
-      const prev = paidLeaveByEmp.get(lr.employee_id) ?? money('0');
-      paidLeaveByEmp.set(lr.employee_id, prev.plus(lr.days));
-    }
-
-    const compOffOtRows =
-      payableEmpIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_hr.overtime_request')
-            .select(['employee_id', 'work_date', 'hours', 'is_night'])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', payRun.legal_entity_id)
-            .where('employee_id', 'in', payableEmpIds)
-            .where('month', '=', payRun.month)
-            .where('status', '=', 'approved')
-            .where('credit_to_comp_off', '=', true)
-            .execute();
-    const compOffOtByEmp = new Map<string, Map<string, { day: number; night: number }>>();
-    for (const ot of compOffOtRows) {
-      const dateStr = isoDateOnly(ot.work_date);
-      const mins = Math.max(0, money(ot.hours).times(60).round().toNumber());
-      if (mins === 0) continue;
-      let byDate = compOffOtByEmp.get(ot.employee_id);
-      if (!byDate) {
-        byDate = new Map();
-        compOffOtByEmp.set(ot.employee_id, byDate);
-      }
-      const bucket = byDate.get(dateStr) ?? { day: 0, night: 0 };
-      if (ot.is_night) bucket.night += mins;
-      else bucket.day += mins;
-      byDate.set(dateStr, bucket);
     }
 
     const updates: {
@@ -2447,19 +2737,19 @@ export const attendanceRollupToPayroll = defineCommand({
         continue;
       }
       const { line, person, existing } = resolveDraftLineTarget(byLineId, people, lineId);
-      const paidLeaveDays = toMoney(paidLeaveByEmp.get(line.employee_id) ?? money('0'));
+      const paidLeaveDays = toMoney(loaded.paidLeaveByEmp.get(line.employee_id) ?? money('0'));
       const computed = computeEmployeeAttendanceRollup({
         month: payRun.month,
         workingDays: payRun.working_days,
         payBasis: person.terms.payBasis,
-        scheduledHoursPerDay: scheduledHoursByEmploymentId.get(person.terms.id) ?? null,
+        scheduledHoursPerDay: loaded.scheduledHoursByEmploymentId.get(person.terms.id) ?? null,
         existingInputs: existing,
         paidLeaveDays,
-        hireDate: firstHireByEmpId.get(line.employee_id) ?? person.terms.effectiveFrom,
+        hireDate: loaded.firstHireByEmpId.get(line.employee_id) ?? person.terms.effectiveFrom,
         endedOn: person.endedOn,
         entries: completedLogs,
-        compOffOtMinutesByDate: compOffOtByEmp.get(line.employee_id),
-        holidayOverrides,
+        compOffOtMinutesByDate: loaded.compOffOtByEmp.get(line.employee_id),
+        holidayOverrides: loaded.holidayOverrides,
       });
       if (person.terms.payBasis === 'hourly' && computed.workedHours === null) {
         throw new DomainError('HR_ROLLUP_HOURLY_MISSING', 422, 'Nhân viên lương theo giờ thiếu giờ công hợp lệ');
@@ -2498,6 +2788,60 @@ export const attendanceRollupToPayroll = defineCommand({
       await applyBatchLineUpdates(ctx, payRun.id, updates);
     }
 
+    const periodRow = await ctx.trx
+      .selectFrom('ludy_hr.timesheet_period')
+      .select(['id', 'status', 'deadline_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', payRun.legal_entity_id)
+      .where('month', '=', payRun.month)
+      .executeTakeFirst();
+
+    let timesheetPeriod: HrAttendanceRollupTimesheetPeriod;
+    if (!periodRow) {
+      timesheetPeriod = {
+        periodId: null,
+        status: null,
+        deadlineAt: null,
+        unconfirmedCount: 0,
+        disputedCount: 0,
+        warningMessage: `Chưa phát hành kỳ xác nhận bảng chấm công tháng ${payRun.month} cho nhân sự.`,
+      };
+    } else {
+      const confRows = await ctx.trx
+        .selectFrom('ludy_hr.timesheet_confirmation as tc')
+        .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+          j.onRef('e.org_id', '=', 'tc.org_id').onRef('e.id', '=', 'tc.employee_id'),
+        )
+        .select(['tc.status'])
+        .where('tc.org_id', '=', ctx.orgId)
+        .where('tc.period_id', '=', periodRow.id)
+        .where('e.erased_at', 'is', null)
+        .execute();
+      const unconfirmedCount = confRows.filter((r) => r.status === 'pending').length;
+      const disputedCount = confRows.filter((r) => r.status === 'disputed').length;
+      const periodStatus = periodRow.status as HrTimesheetPeriodStatus;
+      let warningMessage: string | null = null;
+      if (periodStatus === 'draft') {
+        warningMessage = `Kỳ xác nhận công tháng ${payRun.month} đang ở trạng thái nháp và chưa phát hành cho nhân sự.`;
+      } else if (periodStatus === 'published') {
+        if (disputedCount > 0 || unconfirmedCount > 0) {
+          warningMessage = `Bảng công tháng ${payRun.month} chưa khóa: còn ${disputedCount} khiếu nại và ${unconfirmedCount} nhân sự chưa xác nhận.`;
+        } else {
+          warningMessage = `Bảng công tháng ${payRun.month} đang mở xác nhận và chưa được khóa chính thức.`;
+        }
+      } else if (disputedCount > 0 || unconfirmedCount > 0) {
+        warningMessage = `Bảng công tháng ${payRun.month} đã khóa nhưng vẫn còn ${disputedCount} khiếu nại và ${unconfirmedCount} nhân sự chưa xác nhận.`;
+      }
+      timesheetPeriod = {
+        periodId: periodRow.id,
+        status: periodStatus,
+        deadlineAt: periodRow.deadline_at ? periodRow.deadline_at.toISOString() : null,
+        unconfirmedCount,
+        disputedCount,
+        warningMessage,
+      };
+    }
+
     ctx.audit({
       runId: payRun.id,
       month: payRun.month,
@@ -2513,6 +2857,7 @@ export const attendanceRollupToPayroll = defineCommand({
       skippedEmployeeCount,
       missingCheckoutCount,
       rows: rollupRows,
+      timesheetPeriod,
     };
   },
 });
