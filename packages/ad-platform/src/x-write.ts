@@ -337,7 +337,7 @@ export class XAdWriter implements AdWriter {
         const rows = Array.isArray(answer.data) ? answer.data : [];
         const keys = new Set<string>();
         for (const r of rows) {
-          if (!isRecord(r) || r.country_code !== country) continue;
+          if (!isRecord(r) || typeof r.country_code !== 'string' || r.country_code.toUpperCase() !== country.toUpperCase()) continue;
           const tv = targetingValueOf(r.targeting_value);
           if (tv) keys.add(tv);
         }
@@ -445,7 +445,7 @@ export class XAdWriter implements AdWriter {
     } catch {
       throw new AdPlatformError('bad_request', 'BAD_LINK');
     }
-    if (link.protocol !== 'https:' || link.username !== '' || link.password !== '') {
+    if (link.protocol !== 'https:' || !link.hostname || link.username !== '' || link.password !== '') {
       throw new AdPlatformError('bad_request', 'BAD_LINK');
     }
     const text = [input.primaryText.trim(), input.headline.trim(), link.toString()].filter(Boolean).join('\n');
@@ -580,7 +580,7 @@ export class XAdWriter implements AdWriter {
         const rows = Array.isArray(answer.data) ? answer.data : [];
         const keys = new Set<string>();
         for (const r of rows) {
-          if (!isRecord(r) || !same(r.name, region.name) || r.country_code !== region.country) continue;
+          if (!isRecord(r) || !same(r.name, region.name) || typeof r.country_code !== 'string' || r.country_code.toUpperCase() !== region.country.toUpperCase()) continue;
           const tv = targetingValueOf(r.targeting_value);
           if (tv) keys.add(tv);
         }

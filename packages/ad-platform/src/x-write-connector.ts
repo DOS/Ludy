@@ -83,7 +83,7 @@ export function xWriteEntityId(value: unknown): string | null {
 }
 
 // Domain-separated keyed HMAC-SHA256 of the OAuth grant's initial refresh token, shared across all X Ads accounts
-// connected in one exchange() so ADR-0043 pause-before-revoke and token_grant_shared group sibling accounts cleanly
+// connected in one exchange() so ADR-0043 pause-before-revoke and shared-grant lookup group sibling accounts cleanly
 // without storing any token or X user id.
 export function xWriteGrantHash(clientSecret: string, refreshToken: string): string {
   return createHmac('sha256', clientSecret).update(`ludy.ads.xwrite_ads.grant:${refreshToken}`).digest('hex');
@@ -159,7 +159,7 @@ export function validateXWriteApp(app: XWriteAppConfig, version: string = X_WRIT
   if (!/^\d{1,3}$/.test(version)) throw new Error('invalid X Ads API version');
 }
 
-// Safe HTTP error keeping only status, safe code, and rate-limit reset timestamp — never raw response text or tokens.
+// Safe HTTP error keeping only status, safe code, and rate-limit reset timestamp, never raw response text or tokens.
 export class XWriteHttpError extends Error {
   readonly status: number;
   readonly oauth: string | undefined;
@@ -280,7 +280,7 @@ async function listAccounts(fetchImpl: Fetch, version: string, accessToken: stri
     let json: unknown = null;
     if (rawText) {
       try {
-        json = JSON.parse(rawText) as unknown;
+        json = parseXWriteJson(rawText);
       } catch {
         json = null;
       }

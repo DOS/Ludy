@@ -309,15 +309,15 @@ describe('XAdWriter (#8085)', () => {
       {
         body: {
           data: [
-            { id: 'fi_wrong_cur', deleted: false, able_to_fund: true, entity_status: 'PAUSED', currency: 'VND' },
-            { id: 'fi_disabled', deleted: false, able_to_fund: false, currency: 'USD' },
-            { id: 'fi_deleted', deleted: false, able_to_fund: true, entity_status: 'DELETED', currency: 'USD' },
-            { id: 'fi_good', deleted: false, able_to_fund: true, currency: 'USD' },
+            { id: 'fiWrongCur', deleted: false, able_to_fund: true, entity_status: 'PAUSED', currency: 'VND' },
+            { id: 'fiDisabled', deleted: false, able_to_fund: false, currency: 'USD' },
+            { id: 'fiDeleted', deleted: false, able_to_fund: true, entity_status: 'DELETED', currency: 'USD' },
+            { id: 'fiGood', deleted: false, able_to_fund: true, currency: 'USD' },
           ],
         },
       },
       { body: { data: { id: 'camp1' } } },
-      { body: { data: [{ id: 'fi_unusable', deleted: false, able_to_fund: false, currency: 'USD' }] } },
+      { body: { data: [{ id: 'fiUnusable', deleted: false, able_to_fund: false, currency: 'USD' }] } },
     ]);
     const writer = new XAdWriter({ ...APP, fetch, now: () => NOW });
     const created = await writer.createCampaign(SECRET, ACCOUNT, { name: `Camp ${TAG}`, objective: 'traffic' });
@@ -406,7 +406,7 @@ describe('XAdWriter (#8085)', () => {
     // 1. Country-only targeting resolves ISO-2 VN -> opaque location hash
     const { fetch: countryFetch, calls: countryCalls } = recorded([
       { body: { data: [{ country_code: 'VN', targeting_value: 'loc_hash_vn' }] } },
-      { body: { data: { id: 'li_vn' } } },
+      { body: { data: { id: 'liVn' } } },
       { body: { data: [] } },
     ]);
     const countryWriter = new XAdWriter({ ...APP, fetch: countryFetch, now: () => NOW });
@@ -449,9 +449,9 @@ describe('XAdWriter (#8085)', () => {
 
     // 3. HTTP 200 with operation_errors archives the just-created untargeted line item and throws TARGETING_BATCH_FAILED
     const { fetch: failBatchFetch, calls: failBatchCalls } = recorded([
-      { body: { data: { id: 'li_orphan' } } },
+      { body: { data: { id: 'liOrphan' } } },
       { body: { data: [], operation_errors: [[{ code: 'INVALID_PARAMETER' }]] } },
-      { body: { data: { id: 'li_orphan', entity_status: 'DELETED' } } },
+      { body: { data: { id: 'liOrphan', entity_status: 'DELETED' } } },
     ]);
     const failBatchWriter = new XAdWriter({ ...APP, fetch: failBatchFetch, now: () => NOW });
     expect(
@@ -471,7 +471,7 @@ describe('XAdWriter (#8085)', () => {
       ).code,
     ).toBe('TARGETING_BATCH_FAILED');
     expect(failBatchCalls[2]?.method).toBe('PUT');
-    expect(failBatchCalls[2]?.url.pathname).toBe(`/12/accounts/${ACCOUNT_ID}/line_items/li_orphan`);
+    expect(failBatchCalls[2]?.url.pathname).toBe(`/12/accounts/${ACCOUNT_ID}/line_items/liOrphan`);
     expect(new URLSearchParams(failBatchCalls[2]?.body ?? '').get('entity_status')).toBe('DELETED');
   });
 
