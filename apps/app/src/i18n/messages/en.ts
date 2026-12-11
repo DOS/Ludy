@@ -38338,7 +38338,7 @@ export const en = {
     printCircularNote: 'Issued under Circular 78/2014/TT-BTC and Circular 96/2015/TT-BTC',
     printFormCode: 'Form: 01/TNDN',
     printIssuedBy: 'Schedule of purchased goods and services without invoice',
-    printHeading: 'SCHEDULE OF PURCHASED GOODS AND SERVICES WITHOUT INVOICE',
+    printHeading: 'Schedule of purchased goods and services without invoice',
     printPeriod: 'From {from} to {to}',
     printPreparer: 'Prepared by',
     printSignHint: '(Signature and full name)',

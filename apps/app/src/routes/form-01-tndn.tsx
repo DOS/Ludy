@@ -154,7 +154,7 @@ export function Form01TndnPage() {
           </div>
         </div>
         <div className="mt-4 text-center">
-          <h1 className="text-base font-bold uppercase">{t('printHeading')}</h1>
+          <h1 className="text-base font-bold">{t('printHeading')}</h1>
           <p className="text-xs">
             {t('printPeriod', { from: range.from, to: range.to })}
           </p>

@@ -99,7 +99,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     category: 'tax_invoices',
     titleVi: '01/TNDN: Bảng kê thu mua hàng hóa, dịch vụ không có hóa đơn',
     titleEn: '01/TNDN: Schedule of purchases without invoice',
-    descriptionVi: 'Bảng kê mẫu 01/TNDN theo Thông tư 78/96 tổng hợp chứng từ mua vào không hóa đơn, thuế GTGT 0% và xuất CSV.',
+    descriptionVi: 'Bảng kê mẫu 01/TNDN theo Thông tư 78/96 liệt kê chứng từ mua vào không hóa đơn, thuế GTGT 0% và xuất CSV.',
     descriptionEn: 'Circular 78/96 Form 01/TNDN schedule for zero-VAT purchases without invoices with safe CSV export.',
     to: '/o/$slug/accounting/form-01-tndn',
     exportVoucherKind: 'purchase',

@@ -38342,7 +38342,7 @@ export const vi = {
     printCircularNote: 'Ban hành kèm theo Thông tư số 78/2014/TT-BTC và Thông tư số 96/2015/TT-BTC',
     printFormCode: 'Mẫu số: 01/TNDN',
     printIssuedBy: 'Bảng kê thu mua hàng hóa, dịch vụ mua vào không có hóa đơn',
-    printHeading: 'BẢNG KÊ THU MUA HÀNG HÓA, DỊCH VỤ MUA VÀO KHÔNG CÓ HÓA ĐƠN',
+    printHeading: 'Bảng kê thu mua hàng hóa, dịch vụ mua vào không có hóa đơn',
     printPeriod: 'Từ ngày {from} đến ngày {to}',
     printPreparer: 'Người lập bảng kê',
     printSignHint: '(Ký, ghi rõ họ tên)',
