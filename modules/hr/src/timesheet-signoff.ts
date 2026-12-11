@@ -1449,6 +1449,64 @@ export const selfTimesheetGet = defineQuery({
   },
 });
 
+async function loadPublishedConfirmationForSelfAction(
+  ctx: CommandContext,
+  confirmationId: string,
+  inactiveMessage: string,
+  notPublishedMessage: string,
+) {
+  const callerUserId = userOf(ctx.actor);
+  const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
+  if (!emp) throw selfNotLinked();
+  if (emp.status !== 'active') {
+    throw new DomainError('HR_TIMESHEET_EMPLOYEE_INACTIVE', 409, inactiveMessage);
+  }
+
+  // Resolve period_id non-locking first, then lock period FOR SHARE before confirmation FOR UPDATE
+  // to match timesheetPeriodPublish lock order and prevent reverse-order 40P01 deadlocks.
+  const ref = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation')
+    .select(['period_id', 'employee_id', 'legal_entity_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', confirmationId)
+    .executeTakeFirst();
+  if (!ref || ref.employee_id !== emp.id || ref.legal_entity_id !== emp.legal_entity_id) {
+    throw confirmationNotFound();
+  }
+
+  const period = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', ref.legal_entity_id)
+    .where('id', '=', ref.period_id)
+    .forShare()
+    .executeTakeFirst();
+  if (!period) throw periodNotFound();
+
+  if (period.status !== 'published') {
+    throw new DomainError('HR_TIMESHEET_PERIOD_NOT_PUBLISHED', 409, notPublishedMessage);
+  }
+
+  const existing = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', confirmationId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    !existing ||
+    existing.employee_id !== emp.id ||
+    existing.legal_entity_id !== emp.legal_entity_id ||
+    existing.period_id !== period.id
+  ) {
+    throw confirmationNotFound();
+  }
+
+  return { callerUserId, emp, period, existing };
+}
+
 export const selfTimesheetConfirm = defineCommand({
   name: 'hr.self.timesheet.confirm',
   input: zHrSelfTimesheetConfirm,
@@ -1466,45 +1524,12 @@ export const selfTimesheetConfirm = defineCommand({
   ],
   handler: async (ctx, input: HrSelfTimesheetConfirm): Promise<HrSelfTimesheetItem> => {
     const parsed = zHrSelfTimesheetConfirm.parse(input);
-    const callerUserId = userOf(ctx.actor);
-    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
-    if (!emp) throw selfNotLinked();
-    if (emp.status !== 'active') {
-      throw new DomainError(
-        'HR_TIMESHEET_EMPLOYEE_INACTIVE',
-        409,
-        'Chỉ nhân viên đang làm việc mới có thể xác nhận bảng công',
-      );
-    }
-
-    const existing = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_confirmation')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parsed.confirmationId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!existing || existing.employee_id !== emp.id || existing.legal_entity_id !== emp.legal_entity_id) {
-      throw confirmationNotFound();
-    }
-
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', existing.legal_entity_id)
-      .where('id', '=', existing.period_id)
-      .forShare()
-      .executeTakeFirst();
-    if (!period) throw periodNotFound();
-
-    if (period.status !== 'published') {
-      throw new DomainError(
-        'HR_TIMESHEET_PERIOD_NOT_PUBLISHED',
-        409,
-        'Chỉ có thể xác nhận bảng công khi kỳ công đang mở xác nhận',
-      );
-    }
+    const { callerUserId, emp, period, existing } = await loadPublishedConfirmationForSelfAction(
+      ctx,
+      parsed.confirmationId,
+      'Chỉ nhân viên đang làm việc mới có thể xác nhận bảng công',
+      'Chỉ có thể xác nhận bảng công khi kỳ công đang mở xác nhận',
+    );
 
     if (existing.status === 'confirmed') {
       const deptName = await resolveDepartmentName(ctx.trx, ctx.orgId, existing.department_id);
@@ -1577,45 +1602,12 @@ export const selfTimesheetDispute = defineCommand({
   ],
   handler: async (ctx, input: HrSelfTimesheetDispute): Promise<HrSelfTimesheetItem> => {
     const parsed = zHrSelfTimesheetDispute.parse(input);
-    const callerUserId = userOf(ctx.actor);
-    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
-    if (!emp) throw selfNotLinked();
-    if (emp.status !== 'active') {
-      throw new DomainError(
-        'HR_TIMESHEET_EMPLOYEE_INACTIVE',
-        409,
-        'Chỉ nhân viên đang làm việc mới có thể gửi phản hồi bảng công',
-      );
-    }
-
-    const existing = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_confirmation')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', parsed.confirmationId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!existing || existing.employee_id !== emp.id || existing.legal_entity_id !== emp.legal_entity_id) {
-      throw confirmationNotFound();
-    }
-
-    const period = await ctx.trx
-      .selectFrom('ludy_hr.timesheet_period')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', existing.legal_entity_id)
-      .where('id', '=', existing.period_id)
-      .forShare()
-      .executeTakeFirst();
-    if (!period) throw periodNotFound();
-
-    if (period.status !== 'published') {
-      throw new DomainError(
-        'HR_TIMESHEET_PERIOD_NOT_PUBLISHED',
-        409,
-        'Chỉ có thể gửi phản hồi sai lệch khi kỳ công đang mở xác nhận',
-      );
-    }
+    const { emp, period, existing } = await loadPublishedConfirmationForSelfAction(
+      ctx,
+      parsed.confirmationId,
+      'Chỉ nhân viên đang làm việc mới có thể gửi phản hồi bảng công',
+      'Chỉ có thể gửi phản hồi sai lệch khi kỳ công đang mở xác nhận',
+    );
 
     if (existing.status === 'confirmed') {
       throw new DomainError(

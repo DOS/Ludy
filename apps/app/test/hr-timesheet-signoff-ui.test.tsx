@@ -6,7 +6,11 @@ import type {
   HrSelfTimesheetListResult,
   HrTimesheetPeriodGetResult,
 } from '@ludy/kernel-contract';
-import { HrSelfTimesheetCard } from '../src/components/hr-self-timesheet-card.tsx';
+import {
+  HrSelfTimesheetCard,
+  readDeepLinkedTimesheetPeriodId,
+  reconcileSelfTimesheetSelection,
+} from '../src/components/hr-self-timesheet-card.tsx';
 import { HrTimesheetFreezePanel } from '../src/components/hr-timesheet-freeze-panel.tsx';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -408,5 +412,48 @@ describe('HR Stage 19 S19-2 Timesheet Sign-off & Dispute UI (#8006)', () => {
     expect(lockedSelfVi).not.toContain('data-testid="hr-my-timesheet-confirm"');
     expect(lockedSelfVi).not.toContain('data-testid="hr-my-timesheet-dispute-open"');
     expect(lockedSelfVi).toContain('Kỳ bảng công tháng này đã được khóa để phục vụ tính lương.');
+
+    // Deep-link UUID validation rejects malformed query params and allows manual switch without snapping back.
+    const origWindow = globalThis.window;
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { location: { search: '?timesheetPeriodId=not-a-uuid' } },
+      });
+      expect(readDeepLinkedTimesheetPeriodId()).toBeNull();
+
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { location: { search: `?timesheetPeriodId=${PERIOD_PUBLISHED_ID}` } },
+      });
+      expect(readDeepLinkedTimesheetPeriodId()).toBe(PERIOD_PUBLISHED_ID);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: origWindow,
+      });
+    }
+
+    const initialStep = reconcileSelfTimesheetSelection({
+      items: listData.items,
+      deepLinkedPeriodId: PERIOD_PUBLISHED_ID,
+      deepLinkedApplied: null,
+      currentSelectedPeriodId: '',
+    });
+    expect(initialStep).toEqual({
+      nextSelectedPeriodId: PERIOD_PUBLISHED_ID,
+      nextDeepLinkedApplied: PERIOD_PUBLISHED_ID,
+    });
+
+    const manualSwitchStep = reconcileSelfTimesheetSelection({
+      items: listData.items,
+      deepLinkedPeriodId: PERIOD_PUBLISHED_ID,
+      deepLinkedApplied: initialStep.nextDeepLinkedApplied,
+      currentSelectedPeriodId: PERIOD_LOCKED_ID,
+    });
+    expect(manualSwitchStep).toEqual({
+      nextSelectedPeriodId: PERIOD_LOCKED_ID,
+      nextDeepLinkedApplied: PERIOD_PUBLISHED_ID,
+    });
   });
 });

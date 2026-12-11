@@ -2,7 +2,7 @@
 // HR Stage 19 S19-2 (#8006): Manager & owner/admin monthly timesheet sign-off panel
 // inside /hr/attendance (publish snapshot, resolve disputes, lock/force-lock, reopen).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_TIMESHEET_CONFIRMATION_STATUSES,
@@ -100,6 +100,17 @@ export function HrTimesheetFreezePanel({
   const [resolutionNote, setResolutionNote] = useState('');
   const [requireReconfirm, setRequireReconfirm] = useState(false);
   const [notifyEmployee, setNotifyEmployee] = useState(true);
+
+  useEffect(() => {
+    setPublishResult(null);
+    setForceLockOpen(false);
+    setLockNote('');
+    setReopenOpen(false);
+    setReopenReason('');
+    setResolvingRow(null);
+    setResolutionNote('');
+    setRequireReconfirm(false);
+  }, [month, legalEntityId]);
 
   const periodQueryInput = {
     ...(legalEntityId ? { legalEntityId } : {}),

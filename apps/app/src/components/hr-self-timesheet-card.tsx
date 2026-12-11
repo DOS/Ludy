@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // HR Stage 19 S19-2 (#8006): Employee self-service monthly timesheet sign-off & dispute card on /hr/my.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   HR_TIMESHEET_NOTE_MAX,
@@ -24,11 +24,35 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_INPUT_TARGET = 'max-md:min-h-11';
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function readDeepLinkedTimesheetPeriodId(): string | null {
   if (typeof window === 'undefined') return null;
-  const val = new URLSearchParams(window.location.search).get('timesheetPeriodId');
-  return val && val.trim().length > 0 ? val.trim() : null;
+  const val = new URLSearchParams(window.location.search).get('timesheetPeriodId')?.trim();
+  return val && UUID_RE.test(val) ? val : null;
+}
+
+export function reconcileSelfTimesheetSelection(args: {
+  items: readonly HrSelfTimesheetItem[];
+  deepLinkedPeriodId: string | null;
+  deepLinkedApplied: string | null;
+  currentSelectedPeriodId: string;
+}): { nextSelectedPeriodId: string; nextDeepLinkedApplied: string | null } {
+  const { items, deepLinkedPeriodId, deepLinkedApplied, currentSelectedPeriodId } = args;
+  if (items.length === 0) {
+    return { nextSelectedPeriodId: currentSelectedPeriodId, nextDeepLinkedApplied: deepLinkedApplied };
+  }
+  if (
+    deepLinkedPeriodId &&
+    deepLinkedApplied !== deepLinkedPeriodId &&
+    items.some((i) => i.period.id === deepLinkedPeriodId)
+  ) {
+    return { nextSelectedPeriodId: deepLinkedPeriodId, nextDeepLinkedApplied: deepLinkedPeriodId };
+  }
+  if (!currentSelectedPeriodId || !items.some((i) => i.period.id === currentSelectedPeriodId)) {
+    return { nextSelectedPeriodId: items[0]!.period.id, nextDeepLinkedApplied: deepLinkedApplied };
+  }
+  return { nextSelectedPeriodId: currentSelectedPeriodId, nextDeepLinkedApplied: deepLinkedApplied };
 }
 
 export function selfTimesheetStatusVariant(
@@ -53,9 +77,12 @@ export function HrSelfTimesheetCard({
   const tc = useTranslations('hrMy.attendance.corrections');
   const f = useFormat();
 
-  const deepLinkedPeriodId =
+  const rawInitialPeriodId =
     initialPeriodId !== undefined ? initialPeriodId : readDeepLinkedTimesheetPeriodId();
+  const deepLinkedPeriodId =
+    rawInitialPeriodId && UUID_RE.test(rawInitialPeriodId.trim()) ? rawInitialPeriodId.trim() : null;
 
+  const deepLinkedAppliedRef = useRef<string | null>(null);
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>(deepLinkedPeriodId ?? '');
   const [disputing, setDisputing] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
@@ -94,19 +121,20 @@ export function HrSelfTimesheetCard({
       : listedItems;
 
   useEffect(() => {
-    if (items.length === 0) return;
-    if (deepLinkedPeriodId && items.some((i) => i.period.id === deepLinkedPeriodId)) {
-      setSelectedPeriodId(deepLinkedPeriodId);
-      return;
-    }
-    if (!selectedPeriodId || !items.some((i) => i.period.id === selectedPeriodId)) {
-      setSelectedPeriodId(items[0]!.period.id);
+    const { nextSelectedPeriodId, nextDeepLinkedApplied } = reconcileSelfTimesheetSelection({
+      items,
+      deepLinkedPeriodId,
+      deepLinkedApplied: deepLinkedAppliedRef.current,
+      currentSelectedPeriodId: selectedPeriodId,
+    });
+    deepLinkedAppliedRef.current = nextDeepLinkedApplied;
+    if (nextSelectedPeriodId !== selectedPeriodId) {
+      setSelectedPeriodId(nextSelectedPeriodId);
     }
   }, [deepLinkedPeriodId, items, selectedPeriodId]);
 
   const selected =
     items.find((i) => i.period.id === selectedPeriodId) ??
-    (deepLinkedPeriodId ? items.find((i) => i.period.id === deepLinkedPeriodId) : undefined) ??
     items[0] ??
     null;
 
@@ -140,6 +168,7 @@ export function HrSelfTimesheetCard({
   const handleDisputeSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selected || !disputeReason.trim() || disputeMut.isPending) return;
+    confirmMut.reset();
     disputeMut.mutate({
       confirmationId: selected.confirmation.id,
       reason: disputeReason.trim(),
@@ -182,8 +211,12 @@ export function HrSelfTimesheetCard({
               id="hr-my-timesheet-period-select"
               value={selected.period.id}
               onChange={(e) => {
+                confirmMut.reset();
+                disputeMut.reset();
                 setSelectedPeriodId(e.target.value);
                 setDisputing(false);
+                setDisputeReason('');
+                setSelectedCorrectionId('');
               }}
               className={PHONE_SELECT_TARGET}
               data-testid="hr-my-timesheet-period-select"
@@ -350,7 +383,10 @@ export function HrSelfTimesheetCard({
                   className={PHONE_TARGET}
                   loading={confirmMut.isPending}
                   disabled={confirmMut.isPending || disputeMut.isPending}
-                  onClick={() => confirmMut.mutate(selected.confirmation.id)}
+                  onClick={() => {
+                    disputeMut.reset();
+                    confirmMut.mutate(selected.confirmation.id);
+                  }}
                   data-testid="hr-my-timesheet-confirm"
                 >
                   {t('confirmBtn')}
@@ -360,7 +396,11 @@ export function HrSelfTimesheetCard({
                     type="button"
                     variant="outline"
                     className={PHONE_TARGET}
-                    onClick={() => setDisputing(true)}
+                    onClick={() => {
+                      confirmMut.reset();
+                      disputeMut.reset();
+                      setDisputing(true);
+                    }}
                     data-testid="hr-my-timesheet-dispute-open"
                   >
                     {t('disputeOpenBtn')}
@@ -390,7 +430,7 @@ export function HrSelfTimesheetCard({
                   </div>
 
                   <div className="flex flex-wrap items-end gap-3">
-                    <div className="min-w-60 flex-1 space-y-1">
+                    <div className="min-w-0 flex-1 space-y-1 sm:min-w-60">
                       <Label htmlFor={`hr-my-timesheet-correction-${selected.confirmation.id}`}>
                         {t('correctionLinkLabel')}
                       </Label>
