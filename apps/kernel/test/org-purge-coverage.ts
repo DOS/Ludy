@@ -24,6 +24,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_kernel.number_allocation': 'gapless voucher numbering (#1401), append-only, kept with the ledger',
   'ludy_kernel.number_void': 'gapless voucher numbering (#1401), append-only, kept with the ledger',
   'ludy_kernel.number_series_policy': 'gapless voucher numbering (#1401), kept with the ledger',
+  'ludy_kernel.coworker_agent_end': 'the gateway agent ids the worker still has to end after the purge (#7291); an id and retry state, no personal data; an entry leaves when the gateway confirms the agent is gone',
   'ludy_finance.journal_entry': 'ledger (Accounting Law 88/2015, Art. 41)',
   'ludy_finance.journal_line': 'ledger (Accounting Law 88/2015, Art. 41)',
   'ludy_finance.purchase_document': 'ledger (Accounting Law 88/2015, Art. 41)',
