@@ -226,6 +226,10 @@ const SIGN_READS: readonly string[] = [];
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
+  // The campaign pack's label and queue slot reads for Uy (#8177, step 0; graduate in step 1): the org's labels (id, name, colour, period, post count) and the open queue slots of one channel, for a company grant
+  // holding `ludy.social.draft`, refused to `ludy.read`-only and member-bound grants.
+  'social.mcp.labels:ludy.read',
+  'social.mcp.queue_slots:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
