@@ -344,7 +344,9 @@ describe('StockMarketplaceWritebackSection (#7362)', () => {
     expect(html).toContain('stock-writeback-ambiguous-guidance');
     expect(html).toContain('stock-writeback-item-status-ambiguous');
     expect(html).toContain('stock-writeback-item-status-failed');
-    expect(html).toContain('PROVIDER_TIMEOUT');
-    expect(html).toContain('SKU_NOT_FOUND');
+    expect(html).toContain(viMessages.stock.marketplaceWriteback.errorCodes.TIMEOUT);
+    expect(html).toContain(viMessages.stock.marketplaceWriteback.errorCodes.SKU_NOT_FOUND);
+    expect(html).not.toContain('PROVIDER_TIMEOUT');
+    expect(html).not.toContain('SKU_NOT_FOUND');
   });
 });

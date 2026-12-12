@@ -8,12 +8,12 @@ import { useTranslations } from 'use-intl';
 import type { PartyBalanceConfirmationAccount } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
-import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { balanceSide } from '../lib/ledger.ts';
+import { DateInput } from './date-input.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 
@@ -117,21 +117,21 @@ export function PartyBalanceConfirmationDialog({
           <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-muted/30 p-3 print:hidden">
             <label className="text-xs">
               <span className="text-subtle-foreground">{t('fromDate')}</span>
-              <Input
-                type="date"
-                className="mt-1 min-h-11 w-40"
+              <DateInput
+                className="mt-1 w-40"
+                inputClassName="min-h-11"
                 value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
+                onChange={setFromDate}
                 aria-label={t('fromDate')}
               />
             </label>
             <label className="text-xs">
               <span className="text-subtle-foreground">{t('asOfDate')}</span>
-              <Input
-                type="date"
-                className="mt-1 min-h-11 w-40"
+              <DateInput
+                className="mt-1 w-40"
+                inputClassName="min-h-11"
                 value={asOfDate}
-                onChange={(e) => setAsOfDate(e.target.value)}
+                onChange={setAsOfDate}
                 aria-label={t('asOfDate')}
               />
             </label>

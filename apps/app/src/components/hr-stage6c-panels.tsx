@@ -7,6 +7,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  HR_SME_ADDENDUM_TEMPLATES,
   SIGN_BY_SOURCE_MAX,
   vietnamToday,
   type HrAddendumCheckResult,
@@ -17,6 +18,7 @@ import {
   type HrEmployee,
   type HrOnboardingSubmissionView,
   type HrSelfAssetView,
+  type HrSmeAddendumTemplateKey,
   type HrTimelineEvent,
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
@@ -95,6 +97,7 @@ export function HrAddendumPanel({
   const latestEmployment = employee.employments[employee.employments.length - 1] ?? null;
   const [prevEmpId, setPrevEmpId] = useState(employee.id);
   const [employmentId, setEmploymentId] = useState(latestEmployment?.id ?? '');
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState<HrSmeAddendumTemplateKey | ''>('');
   const [addendumNumber, setAddendumNumber] = useState('PL-01');
   const [effectiveOn, setEffectiveOn] = useState(vietnamToday());
   const [previousPayRate, setPreviousPayRate] = useState(latestEmployment?.baseWage ?? '');
@@ -110,6 +113,7 @@ export function HrAddendumPanel({
     setPrevEmpId(employee.id);
     const latest = employee.employments[employee.employments.length - 1] ?? null;
     setEmploymentId(latest?.id ?? '');
+    setSelectedTemplateKey('');
     setAddendumNumber('PL-01');
     setEffectiveOn(vietnamToday());
     setPreviousPayRate(latest?.baseWage ?? '');
@@ -262,6 +266,23 @@ export function HrAddendumPanel({
     createAddendum.mutate(issueImmediately);
   };
 
+  const selectedTemplate = selectedTemplateKey
+    ? (HR_SME_ADDENDUM_TEMPLATES.find((tpl) => tpl.templateKey === selectedTemplateKey) ?? null)
+    : null;
+
+  const applySmeTemplate = (rawKey: string) => {
+    const key = rawKey as HrSmeAddendumTemplateKey | '';
+    setSelectedTemplateKey(key);
+    if (!key) return;
+    const tpl = HR_SME_ADDENDUM_TEMPLATES.find((item) => item.templateKey === key);
+    if (!tpl) return;
+    const content = locale === 'en' ? tpl.en : tpl.vi;
+    const nextSeq = String(addendums.length + 1).padStart(2, '0');
+    setAddendumNumber(`${content.defaultAddendumPrefix}-${nextSeq}`);
+    setChangeSummary(content.changeSummary);
+    setCheckResult(null);
+  };
+
   return (
     <Card className="mt-4 block space-y-4 p-4" data-testid="hr-addendum-panel">
       <div>
@@ -271,6 +292,33 @@ export function HrAddendumPanel({
 
       {active && employee.employments.length > 0 && (
         <form className="space-y-3 border-t pt-3" onSubmit={(ev) => handleCreate(ev, false)}>
+          <div className="space-y-1">
+            <Label htmlFor={`hr-add-tpl-${employee.id}`}>{t('templateLabel')}</Label>
+            <NativeSelect
+              id={`hr-add-tpl-${employee.id}`}
+              className="min-h-11 [&_select]:min-h-11"
+              value={selectedTemplateKey}
+              onChange={(ev) => applySmeTemplate(ev.target.value)}
+              data-testid="hr-addendum-template-select"
+            >
+              <NativeSelectOption value="">{t('templatePlaceholder')}</NativeSelectOption>
+              {HR_SME_ADDENDUM_TEMPLATES.map((tpl) => (
+                <NativeSelectOption key={tpl.templateKey} value={tpl.templateKey}>
+                  {locale === 'en' ? tpl.en.title : tpl.vi.title}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {selectedTemplate && (selectedTemplate.affectsPayRate || selectedTemplate.affectsTitle) && (
+              <div className="flex flex-wrap gap-1.5 pt-1" data-testid="hr-addendum-template-hints">
+                {selectedTemplate.affectsPayRate && (
+                  <Badge variant="secondary">{t('templateAffectsPay')}</Badge>
+                )}
+                {selectedTemplate.affectsTitle && (
+                  <Badge variant="secondary">{t('templateAffectsTitle')}</Badge>
+                )}
+              </div>
+            )}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor={`hr-add-emp-${employee.id}`}>{t('baseContractLabel')}</Label>

@@ -118,6 +118,14 @@ import {
   zHrCandidateHirePreviewResult,
 } from './hr-stage22-handover.ts';
 import {
+  zHrContractLifecycleQueueQuery,
+  zHrContractLifecycleQueueView,
+  zHrContractLifecycleRemindersResult,
+  zHrContractLifecycleRemindersSend,
+  zHrSmeAddendumTemplatesAsk,
+  zHrSmeAddendumTemplatesResult,
+} from './hr-stage23.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -1156,6 +1164,9 @@ export const hrContract = {
     renewalPreview: oc.input(zHrContractRenewalPreviewAsk).output(zHrContractRenewalPreviewResult),
     renewalCheck: oc.input(zHrContractRenewalCheckAsk).output(zHrContractRenewalCheckResult),
     renew: oc.input(zHrContractRenew).output(zHrWritten),
+    addendumTemplates: oc.input(zHrSmeAddendumTemplatesAsk).output(zHrSmeAddendumTemplatesResult),
+    lifecycleQueue: oc.input(zHrContractLifecycleQueueQuery).output(zHrContractLifecycleQueueView),
+    sendLifecycleReminders: oc.input(zHrContractLifecycleRemindersSend).output(zHrContractLifecycleRemindersResult),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
