@@ -3039,6 +3039,8 @@ export function createRpcHandler(
         departmentCostExport: os.hr.payroll.departmentCostExport.handler(hrCommand('hr.payroll.department_cost.export')),
         // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs.
         vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
+        // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run.
+        bankFileSummary: os.hr.payroll.bankFileSummary.handler(hrQuery('hr.payroll.bank_file.summary')),
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
