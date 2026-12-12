@@ -1030,6 +1030,9 @@ export async function executeComposedBundleAction(input: {
       buildComposerTemplateRoles({ partyALabel, partyBLabel }),
       'parallel',
     );
+    if (!checkContext()) {
+      return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+    }
     await input.api.setTemplateFields(
       created.templateId,
       buildBundleTemplateFields(
@@ -1090,6 +1093,9 @@ export async function executeComposedBundleAction(input: {
     deliveryMode: 'link',
     requireEmailOtp: false,
   });
+  if (!checkContext()) {
+    return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+  }
   const partyBSigner = await input.api.addSigner({
     envelopeId: createdEnvelope.envelopeId,
     routingOrder: 2,
@@ -1100,6 +1106,9 @@ export async function executeComposedBundleAction(input: {
     requireEmailOtp: false,
   });
 
+  if (!checkContext()) {
+    return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+  }
   await input.api.setFields(
     createdEnvelope.envelopeId,
     buildBundleDraftEnvelopeFields(

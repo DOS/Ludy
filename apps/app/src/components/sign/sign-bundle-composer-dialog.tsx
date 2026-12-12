@@ -313,7 +313,9 @@ export function SignBundleComposerDialog({
       return;
     }
 
-    const pinnedOrg = resolvedOrgScope ?? getCurrentOrg();
+    const liveOrgAtStart = getCurrentOrg();
+    const hadLiveOrg = liveOrgAtStart !== null;
+    const pinnedOrg = resolvedOrgScope ?? liveOrgAtStart;
     busyRef.current = true;
     setSubmittingMode(mode);
     setFormError(null);
@@ -346,6 +348,9 @@ export function SignBundleComposerDialog({
         isContextActive: () => {
           if (pinnedOrg === null) return true;
           const liveOrg = getCurrentOrg();
+          if (hadLiveOrg) {
+            return liveOrg === pinnedOrg;
+          }
           return liveOrg === null || liveOrg === pinnedOrg;
         },
         api: {
@@ -457,12 +462,12 @@ export function SignBundleComposerDialog({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-semibold">{title}</span>
-                      <Badge variant="outline" className="shrink-0 text-[11px]">
+                      <Badge variant="outline" className="shrink-0 text-xs">
                         {t('docCountBadge', { count: String(preset.documents.length) })}
                       </Badge>
                     </div>
-                    <p className="mt-0.5 text-[11px] font-medium text-muted-foreground">{vertical}</p>
-                    <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">{desc}</p>
+                    <p className="mt-0.5 text-xs font-medium text-muted-foreground">{vertical}</p>
+                    <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{desc}</p>
                   </button>
                 );
               })}
@@ -601,7 +606,7 @@ export function SignBundleComposerDialog({
                 {t('addDocButton')}
               </Button>
             </div>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {t('minDocsHint', { min: String(SIGN_PACKET_MIN_DOCS), max: String(SIGN_PACKET_MAX_DOCS) })}
             </p>
           </div>
@@ -628,7 +633,7 @@ export function SignBundleComposerDialog({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor={`${idPrefix}-party-a`} className="text-xs font-medium text-foreground">
-                  {t('partyALabel')}
+                  {partyALabel.trim() || t('partyALabel')}
                 </Label>
                 <Input
                   id={`${idPrefix}-party-a`}
@@ -643,7 +648,7 @@ export function SignBundleComposerDialog({
 
               <div className="space-y-1">
                 <Label htmlFor={`${idPrefix}-party-b`} className="text-xs font-medium text-foreground">
-                  {t('partyBLabel')}
+                  {partyBLabel.trim() || t('partyBLabel')}
                 </Label>
                 <Input
                   id={`${idPrefix}-party-b`}
@@ -719,7 +724,7 @@ export function SignBundleComposerDialog({
             {recommendations.length > 0 ? (
               <div className="space-y-1.5">
                 {docs.length >= SIGN_PACKET_MAX_DOCS ? (
-                  <p className="text-[11px] text-muted-foreground" data-testid="bundle-composer-max-replace-hint">
+                  <p className="text-xs text-muted-foreground" data-testid="bundle-composer-max-replace-hint">
                     {t('maxDocsReplaceHint', { max: String(SIGN_PACKET_MAX_DOCS) })}
                   </p>
                 ) : null}
@@ -732,7 +737,7 @@ export function SignBundleComposerDialog({
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="font-medium text-foreground">{isVi ? rec.labelVi : rec.labelEn}</p>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           {isVi ? rec.rationaleVi : rec.rationaleEn}
                         </p>
                       </div>
@@ -840,7 +845,7 @@ export function SignBundleComposerDialog({
                   {t('savePresetButton')}
                 </Button>
               </div>
-              <p className="text-[11px] text-muted-foreground">{t('savePresetNoPiiNote')}</p>
+              <p className="text-xs text-muted-foreground">{t('savePresetNoPiiNote')}</p>
             </div>
           ) : null}
 
@@ -850,7 +855,7 @@ export function SignBundleComposerDialog({
             </div>
           ) : null}
 
-          <p className="text-[11px] text-muted-foreground" data-testid="bundle-composer-draft-only-note">
+          <p className="text-xs text-muted-foreground" data-testid="bundle-composer-draft-only-note">
             {t('draftOnlyNotice')}
           </p>
         </div>
