@@ -36,7 +36,7 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 
 const TEST_AI_CONFIG: AiConfig = {
-  baseUrl: 'http://127.0.0.1:9/v1',
+  baseURL: 'http://127.0.0.1:9/v1',
   apiKey: 'test-key',
   model: 'test-model',
 };

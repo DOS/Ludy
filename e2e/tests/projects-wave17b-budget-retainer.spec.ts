@@ -97,7 +97,11 @@ test('Wave 17B end-to-end: retainer budget, billable burn, rollover card, @Vy ri
   const timeForm = page.getByTestId('project-time-entry-form');
   await expect(timeForm).toBeVisible();
   await timeForm.getByLabel('Thời lượng (phút, 1 đến 14.400)').fill('540');
+  const billableCheckbox = timeForm.getByRole('checkbox', { name: 'Giờ tính phí cho khách hàng' });
+  await billableCheckbox.check();
+  await expect(billableCheckbox).toBeChecked();
   await timeForm.getByLabel('Đơn giá giờ (VND/giờ)').fill('1000000');
+  await expect(timeForm.getByTestId('project-time-preview-amount')).toContainText('9.000.000');
   await timeForm.getByRole('button', { name: 'Lưu lượt giờ' }).click();
   await expect(timeForm).toBeHidden();
 
@@ -108,7 +112,7 @@ test('Wave 17B end-to-end: retainer budget, billable burn, rollover card, @Vy ri
   const nonBillableForm = page.getByTestId('project-time-entry-form');
   await expect(nonBillableForm).toBeVisible();
   await nonBillableForm.getByLabel('Thời lượng (phút, 1 đến 14.400)').fill('360');
-  await nonBillableForm.getByRole('checkbox', { name: 'Giờ tính phí cho khách hàng' }).uncheck();
+  await expect(nonBillableForm.getByRole('checkbox', { name: 'Giờ tính phí cho khách hàng' })).not.toBeChecked();
   await nonBillableForm.getByRole('button', { name: 'Lưu lượt giờ' }).click();
   await expect(nonBillableForm).toBeHidden();
 
