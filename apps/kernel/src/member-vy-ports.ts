@@ -585,8 +585,8 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
       const segments = transcript.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
       // The people of the meeting, by display name, as the recorder reads them: the summary may suggest which of them a speaker is (#3502). Only the summary asks; the notes run does not.
       const attendees = kind === 'summary' ? (await deps.runtime.query<{ names: string[] }>('meetings.summary.attendees', { meetingId }, as)).names : [];
-      // The organization's glossary (#4043): recorder-only read for summary runs (notes enhance does not take a glossary).
-      const glossary = kind === 'summary' ? (await deps.runtime.query<{ terms: string[] }>('meetings.glossary.for_meeting', { meetingId }, as)).terms : [];
+      // The organization's glossary (#4043, #8321): recorder-only read for summary and notes-enhance runs (own note lines stay verbatim; only Vy's added lines use glossary spelling).
+      const glossary = (await deps.runtime.query<{ terms: string[] }>('meetings.glossary.for_meeting', { meetingId }, as)).terms;
       // 3. The one call, outside any transaction, in the scope of this run.
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, ports);
@@ -596,7 +596,7 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
           withAiScope({ orgId, memberRunId: runId, meter }, async () => ({
             body: (
               kind === 'notes'
-                ? await enhanceNotes({ segments, language: meeting.language, template, notes }, bound, { signal })
+                ? await enhanceNotes({ segments, language: meeting.language, template, notes, glossary }, bound, { signal })
                 : await summarizeMeeting({ segments, language: meeting.language, template, attendees, glossary }, bound, { signal })
             ).body,
           })),

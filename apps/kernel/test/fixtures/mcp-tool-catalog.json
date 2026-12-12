@@ -733,6 +733,21 @@
       "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
     },
     {
+      "name": "ludy_review_link",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "7ee512f62fbd0d16bf966cc468bbfb9afd9344257ca949c83767ee0d2253921e"
+    },
+    {
       "name": "ludy_sales_order",
       "module": "crm",
       "writeScope": null,
@@ -2732,6 +2747,21 @@
       "required": [],
       "inputSchemaSha256": "941c00cda13b87d184a5a97ef952355abf1a30677bfcd680bfc27173f279a947",
       "outputSchemaSha256": "8a89cd445b358a606782524b379d2cd3a70f730081130b83308cf6cb6b575ce9"
+    },
+    {
+      "name": "ludy_review_link",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "7ee512f62fbd0d16bf966cc468bbfb9afd9344257ca949c83767ee0d2253921e"
     },
     {
       "name": "ludy_sales_order",

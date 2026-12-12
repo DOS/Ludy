@@ -12,6 +12,7 @@ import {
   runMeetingSummary,
   runMeetingTitle,
   runMeetingTranslation,
+  runNotesEnhance,
   runTranscriptTranslation,
 } from '../src/member-vy-ports.ts';
 
@@ -33,6 +34,9 @@ function makeHarness(opts: { isRecorder: boolean; terms: string[]; answer: strin
       queries.push({ name, userId: as.actor.userId });
       if (name === 'meetings.summary.status' || name === 'meetings.chapters.status' || name === 'meetings.title.status') {
         return { enabled: true, reason: null };
+      }
+      if (name === 'meetings.notes.get') {
+        return { body: 'Ghi chú riêng về crove và misa amis\nGửi lại thứ sáu' };
       }
       if (name === 'meetings.translation.status') {
         return { meetingId: MEETING_ID, stage: 'published', enabled: true, reason: null, from: 'vi', to: 'en', targets: ['en'], estimate: null, bytes: 120 };
@@ -174,6 +178,25 @@ describe('member-vy-ports glossary wiring (#4043, step 3b)', () => {
     expect(title.queries.map((q) => q.name)).toContain('meetings.glossary.for_meeting');
     expect(title.prompts[0]?.system).toContain(GLOSSARY_LINE);
     expect(title.prompts[0]?.user).toContain('GLOSSARY:\n["Crove","MISA AMIS"]');
+
+    const enhanced = makeHarness({
+      isRecorder: true,
+      terms,
+      answer: JSON.stringify({
+        sections: [{ key: 'all', lines: [{ note: 1 }, { text: 'Cần đẩy dữ liệu sang misa amis và CROVE.', seconds: 5 }, { note: 2 }] }],
+      }),
+    });
+    const enhRes = await runNotesEnhance(enhanced.deps, ORG_ID, RECORDER, MEETING_ID);
+    expect(enhRes.state).toBe('ready');
+    expect(enhanced.queries.map((q) => q.name)).toContain('meetings.glossary.for_meeting');
+    expect(enhanced.prompts[0]?.system).toContain(GLOSSARY_LINE);
+    expect(enhanced.prompts[0]?.system).not.toContain('MISA AMIS');
+    expect(enhanced.prompts[0]?.user).toContain('GLOSSARY:\n["Crove","MISA AMIS"]');
+    expect(JSON.parse(enhanced.stored[0] ?? '{}').enhanced.sections[0].lines).toEqual([
+      { own: true, text: 'Ghi chú riêng về crove và misa amis', seconds: null },
+      { own: false, text: 'Cần đẩy dữ liệu sang MISA AMIS và Crove.', seconds: 5 },
+      { own: true, text: 'Gửi lại thứ sáu', seconds: null },
+    ]);
   });
 
   it('passes glossary ONLY to the recorder on summary and transcript translations, and omits it for non-recorders', async () => {
@@ -238,6 +261,7 @@ describe('member-vy-ports glossary wiring (#4043, step 3b)', () => {
 
     const off = makeHarness({ isRecorder: true, terms: ['Crove'], answer: '{}' });
     await expect(runMeetingSummary({ ...off.deps, model: null }, ORG_ID, RECORDER, MEETING_ID)).rejects.toMatchObject({ code: 'SUMMARY_OFF' });
+    await expect(runNotesEnhance({ ...off.deps, model: null }, ORG_ID, RECORDER, MEETING_ID)).rejects.toMatchObject({ code: 'SUMMARY_OFF' });
     await expect(runMeetingTranslation({ ...off.deps, model: null }, ORG_ID, RECORDER, MEETING_ID, 'published')).rejects.toMatchObject({ code: 'TRANSLATE_OFF' });
     expect(off.queries).toEqual([]);
     expect(off.prompts).toEqual([]);

@@ -101,6 +101,8 @@ export interface ConnectedAccount {
   // A keyed hash of the platform user who granted the connection, for a platform whose data deletion request names the user
   // (Meta's, for Ads: @ludy/ad-platform platformUserHash). Never the platform's id of the person.
   grantedByHash?: string;
+  // Public Google Maps Place ID returned by Google Business Profile location metadata (#8180), used to build the review link.
+  placeId?: string;
 }
 
 // The offline sandbox (Social plan §3.5): no network, so the whole flow runs on a laptop and in tests. Its token is

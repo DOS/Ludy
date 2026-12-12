@@ -4915,6 +4915,7 @@ export interface KernelChannelConnectionTable {
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncertain_cursor: string | null;
   hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
+  place_id: string | null;
 }
 
 /** ludy_kernel.contact_point */

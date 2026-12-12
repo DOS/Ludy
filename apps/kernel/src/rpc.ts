@@ -4168,6 +4168,11 @@ export function createRpcHandler(
           }),
         ),
       },
+      reviewAsks: {
+        list: os.crm.reviewAsks.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.review_asks.list', input, { actor, orgId })),
+        ),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
@@ -5336,6 +5341,7 @@ export function createRpcHandler(
               expiresAt: account.expiresAt?.toISOString() ?? null,
               credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
               ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
+              ...(account.placeId ? { placeId: account.placeId } : {}),
             };
             try {
               const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, { actor, orgId });

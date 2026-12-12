@@ -19,6 +19,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { ROADMAP_SHIPPED_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { recordReviewAskSentIfNeeded } from './review-ask-activity.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -126,6 +127,30 @@ export async function unsubscribedEmailPartyIds(
      AND sub.contact_point_id = cp.id
      AND sub.status = 'unsubscribed'`.execute(ctx.trx);
   return new Set(rows.map((r) => r.canonical_party_id));
+}
+
+// SQL predicate excluding canonical parties with an unsubscribed Email subscription (checked only when the Email module
+// is installed, #6831/#8180). Lives in the kernel so modules never name `ludy_email.*` directly (ADR-0031, plan §5.4).
+export function notUnsubscribedEmailSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) return sql``;
+  return sql`
+        AND NOT EXISTS (
+          SELECT 1
+          FROM party_members pm
+          JOIN ludy_kernel.contact_point cp
+            ON cp.org_id = ${ctx.orgId}::uuid
+           AND cp.party_id = pm.member_party_id
+           AND cp.kind = 'email'
+           AND cp.erased_at IS NULL
+          JOIN ludy_email.subscription sub
+            ON sub.org_id = cp.org_id
+           AND sub.contact_point_id = cp.id
+           AND sub.status = 'unsubscribed'
+          WHERE pm.canonical_party_id = ${canonicalPartyCol}
+        )`;
 }
 
 export interface MailToSend {
@@ -586,7 +611,7 @@ const REPLY_FROM: Readonly<Record<'sent' | 'failed' | 'unknown', readonly SendSt
 async function settleConversationReply(ctx: CommandContext, mailId: string, state: 'sent' | 'failed' | 'unknown', code: string | null): Promise<void> {
   const mail = await ctx.trx.selectFrom('ludy_kernel.mail_message').select(['source', 'source_id', 'message_id_header']).where('org_id', '=', ctx.orgId).where('id', '=', mailId).executeTakeFirst();
   if (mail?.source !== 'kernel.conversation.reply' || !mail.source_id) return;
-  await ctx.trx
+  const updated = await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
     .set({ send_state: state, send_error_code: state === 'sent' ? null : (code ?? (state === 'failed' ? 'SEND_FAILED' : 'OUTCOME_UNKNOWN')) })
     .where('org_id', '=', ctx.orgId)
@@ -595,7 +620,11 @@ async function settleConversationReply(ctx: CommandContext, mailId: string, stat
     // Only the mail the message now carries settles it: a late event of an earlier mail (a retry made a new one) must not undo the current one.
     .where('external_message_id', '=', mail.message_id_header)
     .where('send_state', 'in', [...REPLY_FROM[state]])
+    .returning('id')
     .execute();
+  if (state === 'sent' && updated.length > 0) {
+    await recordReviewAskSentIfNeeded(ctx, mail.source_id);
+  }
 }
 
 // A mail that cannot be sent leaves the queue as 'failed' with the reason, so no later pass picks it up again.
