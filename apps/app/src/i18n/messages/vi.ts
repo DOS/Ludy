@@ -554,6 +554,10 @@ export const vi = {
         dueOverdue: 'Một bài đã đến giờ đăng mà vẫn chưa được duyệt',
         dueOverdueTitled: '“{title}” đã đến giờ đăng mà vẫn chưa được duyệt',
         dueMore: '{count, plural, other {# bài khác}} lên lịch trong 24 giờ tới, hoặc đã quá giờ, mà vẫn chưa được duyệt',
+        pack_tet: '{days, plural, =0 {Hôm nay là Tết} other {Còn # ngày đến Tết}}: chuẩn bị bộ bài',
+        pack_women_day: '{days, plural, =0 {Hôm nay là 8/3} other {Còn # ngày đến 8/3}}: chuẩn bị bộ bài',
+        pack_vietnam_women_day: '{days, plural, =0 {Hôm nay là 20/10} other {Còn # ngày đến 20/10}}: chuẩn bị bộ bài',
+        pack_black_friday: '{days, plural, =0 {Hôm nay là Black Friday} other {Còn # ngày đến Black Friday}}: chuẩn bị bộ bài',
       },
       wake: {
         unanswered: '{count, plural, other {#{plus} hội thoại}} đã chờ quá {hours, plural, other {# giờ}} mà chưa được trả lời',

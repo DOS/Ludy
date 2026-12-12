@@ -552,6 +552,10 @@ export const en = {
         dueOverdue: 'A post meant to go out is still waiting for approval',
         dueOverdueTitled: '“{title}” was meant to go out and is still waiting for approval',
         dueMore: '{count, plural, one {# more post is} other {# more posts are}} scheduled for the next 24 hours, or overdue, and still waiting for approval',
+        pack_tet: '{days, plural, =0 {Today is Tết} one {# day to Tết} other {# days to Tết}}: get the pack ready',
+        pack_women_day: '{days, plural, =0 {Today is 8/3} one {# day to 8/3} other {# days to 8/3}}: get the pack ready',
+        pack_vietnam_women_day: '{days, plural, =0 {Today is 20/10} one {# day to 20/10} other {# days to 20/10}}: get the pack ready',
+        pack_black_friday: '{days, plural, =0 {Today is Black Friday} one {# day to Black Friday} other {# days to Black Friday}}: get the pack ready',
       },
       wake: {
         unanswered: '{count, plural, one {#{plus} conversation has} other {#{plus} conversations have}} waited over {hours, plural, one {# hour} other {# hours}} without an answer',

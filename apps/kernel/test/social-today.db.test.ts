@@ -18,7 +18,8 @@ import { TEST_MANIFESTS } from './manifests.ts';
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
-const NOW = '2026-11-10T05:00:00.000Z';
+// A day outside the three weeks before any occasion of the campaign pack (#8177), so the Home line of the pack stays out of the lists below.
+const NOW = '2026-10-28T05:00:00.000Z';
 const hoursFromNow = (h: number) => new Date(Date.parse(NOW) + h * 3_600_000);
 
 suite('social.today: what needs the member in Social (#2387)', () => {
@@ -271,4 +272,28 @@ suite('social.today: what needs the member in Social (#2387)', () => {
     // Not a member of that org: the runtime refuses before the query runs.
     await expect(today(other, o.owner)).rejects.toBeTruthy();
   });
+
+  it('adds the occasion pack line three weeks before a pack occasion, to a person who can set it up and has a channel, until a post carries the pack label (#8177)', async () => {
+    const inWindow = '2026-11-10T05:00:00.000Z';
+    const at = (o: Org, user: string) => rt.query<TodayItem[]>('social.today', { now: inWindow }, { actor: asUser(user), orgId: o.orgId });
+    const pack = { kind: 'deadline', app: 'social', id: 'pack:black_friday:2027-11-26' };
+    const o = await org();
+    // No channel yet: an org that posts nowhere is not told to prepare posts.
+    expect(await at(o, o.owner)).toEqual([]);
+    await connection(o.orgId, o.owner);
+    // Black Friday 2026 is the 27th: 17 days after the 10th.
+    const line = { ...pack, id: 'pack:black_friday:2026-11-27', title: { key: 'social.pack_black_friday', params: { days: 17 } }, dueAt: '2026-11-27T00:00:00+07:00', href: '/social?tab=calendar' };
+    expect(await at(o, o.owner)).toEqual([line]);
+    expect(await at(o, o.free)).toEqual([line]);
+    expect(await at(o, o.viewer)).toEqual([]);
+    // Outside the three weeks nothing shows; the day of the occasion it says today.
+    expect(await rt.query<TodayItem[]>('social.today', { now: '2026-11-05T05:00:00.000Z' }, { actor: asUser(o.owner), orgId: o.orgId })).toEqual([]);
+    expect((await rt.query<TodayItem[]>('social.today', { now: '2026-11-27T05:00:00.000Z' }, { actor: asUser(o.owner), orgId: o.orgId }))[0]).toMatchObject({ title: { params: { days: 0 } } });
+    // Setting the pack up (a label on posts) takes the line away.
+    await exec(o, o.free, 'social.occasion.pack_create', { occasion: 'black_friday', on: '2026-11-27' });
+    expect(ofKind(await at(o, o.owner), 'deadline').filter((i) => i.id.startsWith('pack:'))).toEqual([]);
+    const other = await org();
+    expect(await at(other, other.owner)).toEqual([]);
+  });
 });
+
