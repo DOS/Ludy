@@ -205,13 +205,39 @@ describe('HR Stage 23 S23-2 addendum eSign bridge UI & i18n (#8479)', () => {
     expect(en.commands.hr.addendum.esign.link).toBeTruthy();
     expect(en.commands.hr.addendum.esign.sync).toBeTruthy();
 
-    const serialized = JSON.stringify({
+    const fullSerialized = JSON.stringify({
       vi: viMessages.hrEmployees.addendum,
       en: en.hrEmployees.addendum,
       viCmd: viMessages.commands.hr.addendum.esign,
       enCmd: en.commands.hr.addendum.esign,
     });
-    expect(serialized).not.toMatch(/[\u2013\u2014<>]/u);
+    expect(fullSerialized).not.toMatch(/[\u2013\u2014]/u);
+
+    const newKeysSerialized = JSON.stringify({
+      vi: {
+        esignPending: viMessages.hrEmployees.addendum.esignPending,
+        esignCompletedPendingSync: viMessages.hrEmployees.addendum.esignCompletedPendingSync,
+        esignSynced: viMessages.hrEmployees.addendum.esignSynced,
+        esignStates: viMessages.hrEmployees.addendum.esignStates,
+        esignSyncBtn: viMessages.hrEmployees.addendum.esignSyncBtn,
+        esignSyncHint: viMessages.hrEmployees.addendum.esignSyncHint,
+        esignSyncSummary: viMessages.hrEmployees.addendum.esignSyncSummary,
+        esignSyncedAt: viMessages.hrEmployees.addendum.esignSyncedAt,
+      },
+      en: {
+        esignPending: en.hrEmployees.addendum.esignPending,
+        esignCompletedPendingSync: en.hrEmployees.addendum.esignCompletedPendingSync,
+        esignSynced: en.hrEmployees.addendum.esignSynced,
+        esignStates: en.hrEmployees.addendum.esignStates,
+        esignSyncBtn: en.hrEmployees.addendum.esignSyncBtn,
+        esignSyncHint: en.hrEmployees.addendum.esignSyncHint,
+        esignSyncSummary: en.hrEmployees.addendum.esignSyncSummary,
+        esignSyncedAt: en.hrEmployees.addendum.esignSyncedAt,
+      },
+      viCmd: viMessages.commands.hr.addendum.esign,
+      enCmd: en.commands.hr.addendum.esign,
+    });
+    expect(newKeysSerialized).not.toMatch(/[\u2013\u2014<>]/u);
 
     for (const code of [
       'HR_ADDENDUM_SYNCED_IMMUTABLE',

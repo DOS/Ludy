@@ -2,6 +2,7 @@
 // Stage 23 (S23-2, #8479): 1-click salary addendum eSign bridge & auto-sync into payroll_employment.
 import {
   tableWrite,
+  vietnamToday,
   zHrAddendumEsignLink,
   zHrAddendumEsignSync,
   type HrAddendumEsignStatus,
@@ -246,6 +247,7 @@ async function applyCompletedAddendum(
     .selectFrom('ludy_hr.payroll_employment')
     .select([
       'id',
+      'legal_entity_id',
       'effective_from',
       'contract_type',
       'contract_form',
@@ -268,7 +270,7 @@ async function applyCompletedAddendum(
     .orderBy('id', 'desc')
     .execute();
 
-  if (empRows.some((r) => iso(r.effective_from) === effectiveOn)) {
+  if (empRows.some((r) => r.legal_entity_id === addendum.legal_entity_id && iso(r.effective_from) === effectiveOn)) {
     throw new DomainError(
       'HR_ADDENDUM_SYNC_CONFLICT',
       409,
@@ -277,9 +279,11 @@ async function applyCompletedAddendum(
   }
 
   const base =
-    empRows.find((r) => iso(r.effective_from) < effectiveOn) ??
-    (addendum.employment_id ? empRows.find((r) => r.id === addendum.employment_id) : undefined) ??
-    empRows[0];
+    empRows.find((r) => r.legal_entity_id === addendum.legal_entity_id && iso(r.effective_from) < effectiveOn) ??
+    (addendum.employment_id
+      ? empRows.find((r) => r.id === addendum.employment_id && r.legal_entity_id === addendum.legal_entity_id)
+      : undefined) ??
+    empRows.find((r) => r.legal_entity_id === addendum.legal_entity_id);
   if (!base) {
     throw new DomainError(
       'HR_EMPLOYMENT_NOT_FOUND',
@@ -350,13 +354,22 @@ async function applyCompletedAddendum(
 
   if (addendum.new_title !== null) {
     const trimmedTitle = addendum.new_title.trim().slice(0, 160).trim();
-    if (trimmedTitle.length > 0) {
-      await ctx.trx
-        .updateTable('ludy_hr.payroll_employee')
-        .set({ job_title: trimmedTitle, updated_at: ctx.now })
+    const todayVn = vietnamToday();
+    if (trimmedTitle.length > 0 && effectiveOn <= todayVn) {
+      const currentEmp = await ctx.trx
+        .selectFrom('ludy_hr.payroll_employee')
+        .select('job_title')
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', addendum.employee_id)
-        .execute();
+        .executeTakeFirst();
+      if (currentEmp && trimmedTitle !== currentEmp.job_title) {
+        await ctx.trx
+          .updateTable('ludy_hr.payroll_employee')
+          .set({ job_title: trimmedTitle, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', addendum.employee_id)
+          .execute();
+      }
     }
   }
 

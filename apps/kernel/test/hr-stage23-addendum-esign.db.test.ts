@@ -584,6 +584,40 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       baseWage: '20500000.50',
     });
 
+    // 5c. Future-dated addendum (effective_on > todayVn) creates future payroll_employment row without overwriting current job_title early.
+    const futureAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empId,
+      employmentId: baseEmploymentId,
+      addendumNumber: 'PL-FUTURE-2027-06',
+      effectiveOn: '2027-06-01',
+      changeSummary: 'Thỏa thuận bổ nhiệm tương lai từ 01/06/2027.',
+      previousTitle: 'Phó phòng Nhân sự',
+      newTitle: 'Giám đốc Nhân sự Tương lai',
+      issueImmediately: true,
+    });
+    const { fileId: futureFile, envelopeId: futureEnv } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      futureAdd.addendumId,
+      'hr_contract',
+      futureAdd.addendumId,
+    );
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId: futureAdd.addendumId,
+      signEnvelopeId: futureEnv,
+    });
+    await setEnvelopeStatus(o.orgId, futureEnv, 'completed', futureFile);
+    const futureSync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+      addendumId: futureAdd.addendumId,
+    });
+    expect(futureSync.syncedCount).toBe(1);
+    const empAfterFuture = await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: empId }, asMfa(o.owner));
+    expect(empAfterFuture.jobTitle).toBe('Phó phòng Nhân sự');
+    expect(empAfterFuture.employments[0]).toMatchObject({
+      effectiveFrom: '2027-06-01',
+      baseWage: '20500000.50',
+    });
+
     // Linking an envelope already linked to another addendum is rejected with 409 HR_ADDENDUM_ESIGN_ALREADY_LINKED.
     const unlinkedAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
       employeeId: empId,
@@ -820,7 +854,15 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
         tryRun: async () => {
           throw new Error('not used');
         },
-      }) as Parameters<typeof addendumEsignSync.handler>[0];
+        numbering: {
+          allocate: async () => {
+            throw new Error('unexpected allocate');
+          },
+          void: async () => {
+            throw new Error('unexpected void');
+          },
+        },
+      }) satisfies Parameters<typeof addendumEsignSync.handler>[0];
 
     await adminDb.transaction().execute(async (trx) => {
       await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
