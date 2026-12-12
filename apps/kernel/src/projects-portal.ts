@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
   PROJECT_PORTAL_TOKEN_PATTERN,
+  PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  zProjectPortalDeliverableDownloadInput,
   zProjectPortalFeedbackSubmitInput,
   zProjectPortalFeedbackSubmitResult,
   zProjectPortalOtpRequestInput,
@@ -18,7 +20,14 @@ import {
   type ProjectPortalOtpVerifyResult,
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
-import { sha256Hex, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import {
+  BlobNotFoundError,
+  readVerified,
+  sha256Hex,
+  type BlobStore,
+  type CredentialBroker,
+  type Runtime,
+} from '@ludy/kernel-runtime';
 import { publicPageAllowed } from './public-page-gate.ts';
 import type { RateLimitDecision } from './rate-limit.ts';
 
@@ -28,6 +37,7 @@ export const PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE = 3;
 export const PORTAL_PUBLIC_OTP_VERIFIES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE = 5;
 export const PORTAL_PUBLIC_FEEDBACK_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE = 30;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
 export const PORTAL_SESSION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -427,4 +437,89 @@ export async function portalFeedbackSubmit(
   }
   const parsed = zProjectPortalFeedbackSubmitResult.parse({ feedback: res.feedback });
   return { status: 'ok', result: parsed };
+}
+
+type SqlDeliverableDownloadRow =
+  | {
+      status: 'ok';
+      storageKey: string;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+      sha256: string;
+    }
+  | SqlErrorPayload
+  | null;
+
+export async function portalDeliverableDownload(
+  runtime: Runtime,
+  store: BlobStore,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'validation_error'; message: string }
+  | {
+      status: 'ok';
+      bytes: Uint8Array;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+    }
+> {
+  const input = zProjectPortalDeliverableDownloadInput.safeParse(body);
+  if (!input.success) {
+    return { status: 'validation_error', message: input.error.issues[0]?.message ?? 'Yêu cầu tải tệp không hợp lệ' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token))) {
+    return { status: 'not_found' };
+  }
+
+  const tokenHash = sha256Hex(input.data.token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlDeliverableDownloadRow }>`
+      SELECT ludy_projects.portal_deliverable_download(
+        ${tokenHash},
+        ${input.data.attachmentId}::uuid,
+        ${verified?.emailHash ?? null}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể tải tệp bàn giao';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    return { status: 'validation_error', message: msg };
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      store,
+      { key: res.storageKey, generation: null, sha256: res.sha256 },
+      PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      return { status: 'not_found' };
+    }
+    throw error;
+  }
+
+  return {
+    status: 'ok',
+    bytes,
+    filename: res.filename,
+    contentType: res.contentType,
+    sizeBytes: bytes.byteLength,
+  };
 }
