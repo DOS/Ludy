@@ -890,11 +890,11 @@ export interface CrmBookingTable {
   party_unverified: Generated<boolean>;
   party_verified_by: string | null;
   party_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  due_back_snoozed_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
   no_show_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   no_show_by: string | null;
   rebook_invited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   rebook_invited_by: string | null;
-  due_back_snoozed_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_zns_config */
