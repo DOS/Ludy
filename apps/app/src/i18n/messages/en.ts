@@ -8904,7 +8904,7 @@ export const en = {
       confirmPlain: 'Confirm the count',
       confirmPlainDialog: {
         title: 'Confirm the stock count of {date}?',
-        description: 'The stock count of {date} has no differences and will be confirmed at once. Once confirmed it cannot be edited or cancelled; if wrong, create a new count.',
+        description: 'The count of {date} has no differences and will confirm now. Once confirmed it cannot be edited or cancelled; create a new count if wrong.',
         confirm: 'Confirm count',
       },
       cancelDraft: 'Cancel the draft',
@@ -8962,7 +8962,7 @@ export const en = {
       submit: 'Record opening stock',
       submitConfirm: {
         title: 'Record opening stock?',
-        description: 'Opening stock as of {date} has {count, number} items with a total value of {total}. This is recorded once per legal entity and cannot be undone (posts no journal entry).',
+        description: 'As of {date}: {count, number} items, total {total}. Recorded once per legal entity, cannot be undone, and posts no journal entry.',
         confirm: 'Record opening stock',
       },
       cancel: 'Cancel',

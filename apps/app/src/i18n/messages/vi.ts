@@ -8905,7 +8905,7 @@ export const vi = {
       confirmPlain: 'Xác nhận kiểm kê',
       confirmPlainDialog: {
         title: 'Xác nhận lần kiểm kê ngày {date}?',
-        description: 'Lần kiểm kê ngày {date} không có chênh lệch và sẽ được chốt ngay. Sau khi xác nhận không thể sửa hoặc hủy; nếu nhầm, bạn phải tạo lần kiểm kê mới.',
+        description: 'Lần kiểm kê ngày {date} không có chênh lệch và sẽ chốt ngay. Sau khi xác nhận không sửa hay hủy được; nếu nhầm hãy tạo lần mới.',
         confirm: 'Xác nhận kiểm kê',
       },
       cancelDraft: 'Hủy bản nháp',
@@ -8963,7 +8963,7 @@ export const vi = {
       submit: 'Ghi nhận tồn đầu kỳ',
       submitConfirm: {
         title: 'Ghi nhận tồn kho đầu kỳ?',
-        description: 'Tồn kho đầu kỳ ngày {date} gồm {count, number} mặt hàng, tổng giá trị {total}. Thao tác này chỉ ghi một lần duy nhất cho mỗi pháp nhân và không thể hoàn tác (không tạo bút toán kế toán).',
+        description: 'Ngày {date}: {count, number} mặt hàng, tổng {total}. Chỉ ghi một lần cho mỗi pháp nhân, không thể hoàn tác và không tạo bút toán.',
         confirm: 'Ghi nhận tồn đầu kỳ',
       },
       cancel: 'Hủy',
