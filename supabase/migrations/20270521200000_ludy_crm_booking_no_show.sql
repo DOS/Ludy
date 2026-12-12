@@ -74,8 +74,12 @@ BEGIN
     IF OLD.ends_at > pg_catalog.now() THEN
       RAISE EXCEPTION 'BOOKING_NO_SHOW_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'booking has not ended';
     END IF;
-    IF NEW.no_show_at IS NULL OR v_expected_by IS NULL OR NEW.no_show_by IS DISTINCT FROM v_expected_by THEN
-      RAISE EXCEPTION 'BOOKING_NO_SHOW_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'no_show attribution must match actor or grantor';
+    IF NEW.no_show_at IS NULL
+       OR NEW.no_show_at < pg_catalog.now() - interval '5 minutes'
+       OR NEW.no_show_at > pg_catalog.now() + interval '5 minutes'
+       OR v_expected_by IS NULL
+       OR NEW.no_show_by IS DISTINCT FROM v_expected_by THEN
+      RAISE EXCEPTION 'BOOKING_NO_SHOW_FORBIDDEN' USING ERRCODE = '42501', DETAIL = 'no_show timestamp and attribution must match current time and actor or grantor';
     END IF;
     RETURN NEW;
   END IF;

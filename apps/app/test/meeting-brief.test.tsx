@@ -51,6 +51,8 @@ const booking = (over: Partial<BookingItem> = {}): BookingItem => ({
   meeting: { state: 'none', url: null },
   deal: { id: `${ID}40`, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'manual' },
   dealSuggestions: [],
+  noShowAt: null,
+  rebookInvitedAt: null,
   ...over,
 });
 const brief = (over: Partial<MeetingBrief> = {}): MeetingBrief => ({

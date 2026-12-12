@@ -640,10 +640,10 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       [orgId, evEnded, evFuture, evCancelled, evExpiredUndo, users.owner],
     );
     await q(
-      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, visitor_name, email, time_zone)
-       VALUES ($1, $2, $5, $6, now() - interval '2 hours', now() - interval '1 hour', 'confirmed', 'Khách 1', 'k1@example.test', 'Asia/Ho_Chi_Minh'),
-              ($1, $3, $5, $7, now() + interval '2 hours', now() + interval '3 hours', 'confirmed', 'Khách 2', 'k2@example.test', 'Asia/Ho_Chi_Minh'),
-              ($1, $4, $5, $8, now() - interval '4 hours', now() - interval '3 hours', 'cancelled', 'Khách 3', 'k3@example.test', 'Asia/Ho_Chi_Minh')`,
+      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, cancelled_at, visitor_name, email, time_zone)
+       VALUES ($1, $2, $5, $6, now() - interval '2 hours', now() - interval '1 hour', 'confirmed', NULL, 'Khách 1', 'k1@example.test', 'Asia/Ho_Chi_Minh'),
+              ($1, $3, $5, $7, now() + interval '2 hours', now() + interval '3 hours', 'confirmed', NULL, 'Khách 2', 'k2@example.test', 'Asia/Ho_Chi_Minh'),
+              ($1, $4, $5, $8, now() - interval '4 hours', now() - interval '3 hours', 'cancelled', now() - interval '5 hours', 'Khách 3', 'k3@example.test', 'Asia/Ho_Chi_Minh')`,
       [orgId, bEnded, bFuture, bCancelled, etId, evEnded, evFuture, evCancelled],
     );
     await q(

@@ -1049,7 +1049,7 @@ export const bookingRebookInvite = defineCommand({
       );
     }
     const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['slug', 'name']).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
-    const note = input.note?.trim() ? input.note.trim() : null;
+    const inviteNote = input.note?.trim() ? input.note.trim() : null;
     const mail = await createMailMessage(ctx, {
       stream: 'transactional',
       source: 'crm.booking.rebook_invite',
@@ -1071,7 +1071,7 @@ export const bookingRebookInvite = defineCommand({
         timeZone: booking.time_zone,
         locationKind: type.location_kind,
         location: type.location_value,
-        ...(note ? { note } : {}),
+        ...(inviteNote ? { note: inviteNote } : {}),
       },
       status: 'queued',
     });
@@ -1091,7 +1091,7 @@ export const bookingRebookInvite = defineCommand({
     if (booking.party_id && !booking.party_unverified) {
       await ctx.activity('kernel.party', booking.party_id, 'crm.booking.rebook_invited', `Đã gửi lời mời đặt lại lịch hẹn ${type.title}`);
     }
-    ctx.audit({ bookingId: booking.id, eventTypeId: type.id, status: booking.status, mailId: mail.id, hasNote: note !== null });
+    ctx.audit({ bookingId: booking.id, eventTypeId: type.id, status: booking.status, mailId: mail.id, hasNote: inviteNote !== null });
     return { bookingId: booking.id, mailId: mail.id, rebookInvitedAt: ctx.now.toISOString() };
   },
 });

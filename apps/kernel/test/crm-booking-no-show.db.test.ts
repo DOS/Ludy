@@ -194,16 +194,11 @@ suite('booking no-show status, Home line, rebook invite, and Dy MCP flow (#8185)
          VALUES ($1, $2, $3, $4, 'Dy', 'client.example.com', $5::text[], $6, now(), now() + interval '30 days', $3, 'company')`,
         [orgId, grantId, owner, `client-${grantId}`, SCOPES, `oauth-${grantId}`],
       );
-      const sealed = vault.seal(makeWakeSecret());
-      await rows(
-        `INSERT INTO ludy_kernel.credential (org_id, provider, ref, sealed, key_version, created_by)
-         VALUES ($1, 'mcp_wake', $2, $3, $4, $5)`,
-        [orgId, grantId, sealed.ciphertext, sealed.keyVersion, owner],
-      );
-      await rows(
-        `INSERT INTO ludy_kernel.agent_grant_wake (org_id, grant_id, webhook_url, active, next_due_at, created_by)
-         VALUES ($1, $2, 'https://wake.example.test/hook', true, now() - interval '1 minute', $3)`,
-        [orgId, grantId, owner],
+      const made = makeWakeSecret(vault, orgId, grantId);
+      await rt.execute(
+        'kernel.mcp.wake.set',
+        { grantId, url: 'https://hooks.example.com/ludy', credential: made.credential, schedule: 'off', enabled: true },
+        { actor: asUser(owner), orgId },
       );
       const actor: UserActor = {
         type: 'user',
@@ -373,7 +368,7 @@ suite('booking no-show status, Home line, rebook invite, and Dy MCP flow (#8185)
 
     // 6. Inactive event type refuses rebook invite.
     const inactiveBooking = await o.addBooking({ endsOffsetHours: -2, status: 'cancelled', email: 'inactive-et@noshow.test' });
-    await rt.execute('crm.event_type.set_active', { id: o.eventType.id, active: false }, { actor: asUser(o.owner), orgId: o.orgId });
+    await rt.execute('crm.event_type.set_active', { eventTypeId: o.eventType.id, active: false }, { actor: asUser(o.owner), orgId: o.orgId });
     await expect(
       rt.execute('crm.booking.rebook_invite', { bookingId: inactiveBooking.bookingId }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'BOOKING_EVENT_TYPE_INACTIVE', status: 409 });
@@ -430,8 +425,8 @@ suite('booking no-show status, Home line, rebook invite, and Dy MCP flow (#8185)
       send: async (req) => {
         sent.push(req.id);
       },
+      evaluate: async () => ({ items: [], complete: [] }),
       feeds: [engageWakeFeed(worker)],
-      vault,
     });
     const deliveries = await rows<{ type: string; body: { data: Record<string, string> } }>(
       `SELECT type, body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND grant_id = $2 AND type = 'engage.booking_no_show'`,
@@ -447,15 +442,15 @@ suite('booking no-show status, Home line, rebook invite, and Dy MCP flow (#8185)
     expect(JSON.stringify(deliveries[0]?.body)).not.toContain('Lê Minh Khang');
 
     // Second sweep does not duplicate the wake for the same booking.
-    await rows(`UPDATE ludy_kernel.agent_grant_wake SET next_due_at = now() - interval '1 minute' WHERE org_id = $1 AND grant_id = $2`, [o.orgId, grantId]);
+    await rows(`UPDATE ludy_kernel.agent_grant_wake SET signals_checked_at = now() - interval '6 minutes' WHERE grant_id = $1`, [grantId]);
     await runWakeSweep({
       runtime: worker,
       workerDb,
       send: async (req) => {
         sent.push(req.id);
       },
+      evaluate: async () => ({ items: [], complete: [] }),
       feeds: [engageWakeFeed(worker)],
-      vault,
     });
     const deliveriesAfter = await rows<{ id: string }>(
       `SELECT id FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND grant_id = $2 AND type = 'engage.booking_no_show'`,

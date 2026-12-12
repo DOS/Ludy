@@ -21,6 +21,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   return {
     ...(await importOriginal<object>()),
     useParams: () => ({ slug: 'acme' }),
+    useSearch: () => ({}),
     Link: ({ children, to, params, hash }: { children?: ReactNode; to: string; params?: Record<string, string>; hash?: string }) =>
       createElement('a', { href: `${to.replace(/\$(\w+)/g, (_match, name: string) => params?.[name] ?? '')}${hash ? `#${hash}` : ''}` }, children),
   };
@@ -107,6 +108,8 @@ const booking: BookingItem = {
   meeting: { state: 'none', url: null },
   deal: null,
   dealSuggestions: [],
+  noShowAt: null,
+  rebookInvitedAt: null,
 };
 
 const orgOf = (role: 'owner' | 'viewer') => ({ slug: 'acme', role, members: [{ userId: ME, email: 'me@example.test', displayName: 'Lan', role }] });

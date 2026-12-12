@@ -154,10 +154,10 @@ export async function isEmailUnsubscribed(
       AND cp.kind = 'email'
       AND cp.erased_at IS NULL
       AND (
-        pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${normalized}
+        cp.value_norm = ${normalized}
         OR (${partyId ?? null}::uuid IS NOT NULL
             AND p.id IS NOT NULL
-            AND (COALESCE(p.duplicate_of, p.id) = ${partyId ?? null}::uuid OR p.company_id = ${partyId ?? null}::uuid))
+            AND (p.id = ${partyId ?? null}::uuid OR COALESCE(p.duplicate_of, p.id) = ${partyId ?? null}::uuid OR p.company_id = ${partyId ?? null}::uuid))
       )
     LIMIT 1`.execute(ctx.trx);
   return rows.length > 0;

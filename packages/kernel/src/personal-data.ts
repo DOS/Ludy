@@ -3874,6 +3874,16 @@ export const personalDataErase = defineCommand({
            AND ev.kind = 'booking' AND ev.title IS DISTINCT FROM pg_catalog.left(et.title, 200)
         RETURNING ev.id`.execute(ctx.trx);
       add('ludy_kernel.calendar_event.title', retitled.length);
+      // Clear optional free-text note inside queued/sent rebook invite mail payloads for erased bookings (#8185).
+      const { rows: clearedRebookMails } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.mail_message
+           SET payload = NULL
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND source = 'crm.booking.rebook_invite'
+           AND source_id = ANY(${bookings.map((b) => b.id)}::uuid[])
+           AND payload IS NOT NULL
+        RETURNING id`.execute(ctx.trx);
+      add('ludy_kernel.mail_message.payload', clearedRebookMails.length);
     }
     // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking, of its own record or of one of its contact points: the words go with
     // a forgotten contact too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
