@@ -453,7 +453,7 @@ describe('SignBundleStarterGallery & SignBundleComposerDialog SSR + i18n parity'
     expect(viHtml).toContain('data-testid="bundle-composer-create-draft"');
     expect(viHtml).toContain('data-testid="bundle-composer-create-template"');
     expect(viHtml).toContain('min-h-11');
-    expect(viHtml).toContain('<label for="');
+    expect(viHtml).toMatch(/<label\b[^>]*\bfor="/);
     expect(viHtml).not.toContain('data-ai-blocked');
     expect(viHtml).not.toMatch(/[\u2013\u2014]/);
 
