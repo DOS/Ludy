@@ -17,7 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
-import { EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } from './engage-proposal-card.tsx';
+import { ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
 import { EInvoiceIssueCard } from './einvoice-issue-card.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -819,13 +819,15 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const acceptUnverified = item !== undefined && acceptUnverifiedRevision === item.revision;
   const signatureCheck = payload?.checks.find((c) => c.id === 'signature');
   // The approve buttons are enabled exactly when this holds, and the A shortcut uses the same value.
+  // A reply on a thread that has moved on: the card says so, and the approve button and the A key are off.
+  const engageMoved = pending && !!engage?.about.some((a) => a.label === 'conversationMoved');
   const approveReady =
     item !== undefined &&
     pending &&
     item.canApprove &&
     !busy &&
     // A reply on a thread that has moved on is refused by the approval: not offered (the AI writes a new one).
-    !engage?.about.some((a) => a.label === 'conversationMoved') &&
+    !engageMoved &&
     (plain ? (!issue || !!issueView.data) && (!ads || !adsView.isPending) : !dirty && !!payload && !blocked && unclassified === 0 && (failed === 0 || acceptFailed) && (!unverified || acceptUnverified) && latePostingValid);
   const submitApproval = () => {
     if (!item) return;
@@ -1035,7 +1037,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           </Button>
         )}
         {item.canApprove && engage && (
-          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval} {...(engageMoved ? { 'aria-describedby': ENGAGE_MOVED_NOTE_ID } : {})}>
             {t(engageApproveKey(item.kind))}
           </Button>
         )}
