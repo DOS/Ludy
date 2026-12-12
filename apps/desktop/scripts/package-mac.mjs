@@ -112,6 +112,30 @@ function createZipFromApp(appPath, zipPath) {
   });
 }
 
+function buildMacIcnsFromPng(pngPath, stagingParent) {
+  if (!existsSync(pngPath)) return null;
+  const workDir = mkdtempSync(join(stagingParent, 'icns-stage-'));
+  try {
+    const iconsetDir = join(workDir, 'LudyDesktop.iconset');
+    mkdirSync(iconsetDir, { recursive: true });
+    const at = '@';
+    for (const base of [16, 32, 128, 256, 512]) {
+      for (const scale of [1, 2]) {
+        const px = base * scale;
+        const suffix = scale === 2 ? `${at}2x` : '';
+        const name = `icon_${base}x${base}${suffix}.png`;
+        runCommand('sips', ['-z', String(px), String(px), pngPath, '--out', join(iconsetDir, name)]);
+      }
+    }
+    const icnsPath = join(workDir, 'LudyDesktop.icns');
+    runCommand('iconutil', ['-c', 'icns', iconsetDir, '-o', icnsPath]);
+    return { icnsPath, workDir };
+  } catch (error) {
+    rmSync(workDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 function createDmgFromApp(appPath, dmgPath, stagingParent) {
   const stageDir = mkdtempSync(join(stagingParent, 'dmg-stage-'));
   try {
@@ -199,6 +223,9 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
   await rm(macOutRoot, { recursive: true, force: true });
   await mkdir(macOutRoot, { recursive: true });
 
+  const brandIconPng = join(root, '..', 'web', 'public', 'brand', 'ludy-icon-512.png');
+  const generatedIcon = buildMacIcnsFromPng(brandIconPng, outRoot);
+
   const packageAll = async (ctx) => {
     // Strip raw credential passwords from process.env before spawning Electron Packager / codesign / hdiutil.
     delete process.env.APPLE_CERT_P12_PASSWORD;
@@ -234,6 +261,7 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
         appCopyright: 'AGPL-3.0-only',
         darwinDarkModeSupport: true,
         extendInfo: buildMacExtendInfo(),
+        ...(generatedIcon ? { icon: generatedIcon.icnsPath } : {}),
         ...(osxSign ? { osxSign } : {}),
       });
 
@@ -322,9 +350,13 @@ if (isMainEntry(process.argv[1], fileURLToPath(import.meta.url))) {
     }
   };
 
-  if (signing.enabled) {
-    await withEphemeralMacKeychain({ signing, run: packageAll });
-  } else {
-    await packageAll({ identity: null, keychainPath: null, notaryKeychainPath: null, notaryProfile: null });
+  try {
+    if (signing.enabled) {
+      await withEphemeralMacKeychain({ signing, run: packageAll });
+    } else {
+      await packageAll({ identity: null, keychainPath: null, notaryKeychainPath: null, notaryProfile: null });
+    }
+  } finally {
+    if (generatedIcon) rmSync(generatedIcon.workDir, { recursive: true, force: true });
   }
 }
