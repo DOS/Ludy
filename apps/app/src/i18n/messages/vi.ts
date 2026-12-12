@@ -19914,7 +19914,7 @@ export const vi = {
       timeZone: 'Múi giờ',
       postId: 'Bài đăng',
       variantIds: 'Các kênh',
-      variantCount: '{count} kênh',
+      variantCount: '{count, plural, other {# kênh}}',
       shipmentReused: 'Dùng báo phí đã lấy trước đó',
       at: 'Thời điểm',
       queue: 'Khung giờ trống kế tiếp của hàng đợi',
