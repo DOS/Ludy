@@ -54,8 +54,8 @@ interface McpMarketplaceOrder {
   tainted: true;
 }
 
-function normalizeStage(raw: string): MarketplaceOrderLineStage {
-  return (LINE_STAGES as readonly string[]).includes(raw) ? (raw as MarketplaceOrderLineStage) : 'unknown';
+function normalizeStage(raw: string | null | undefined): MarketplaceOrderLineStage {
+  return raw !== null && raw !== undefined && (LINE_STAGES as readonly string[]).includes(raw) ? (raw as MarketplaceOrderLineStage) : 'unknown';
 }
 
 function deriveOrderStatus(stages: readonly MarketplaceOrderLineStage[]): MarketplaceOrderStatus {
@@ -71,10 +71,9 @@ function optionalPlain(value: string | null, max: number): string | null {
   return cleaned === '' ? null : cleaned;
 }
 
-function isoDay(value: string | Date | null): string | null {
-  if (value === null) return null;
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  const text = String(value).slice(0, 10);
+function isoDay(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const text = value.slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
 }
 

@@ -196,7 +196,7 @@ export async function runMarketplaceAuthorize(deps: MarketplacePollDeps, job: Ma
           externalAccountId: shopId,
           displayName: 'TikTok Shop',
           scopes: csScopes,
-          expiresAt: result.granted.accessExpiresAt.toISOString(),
+          expiresAt: result.granted.accessExpiresAt ? result.granted.accessExpiresAt.toISOString() : null,
           credential: { keyId: chatSealed.keyId, envelope: chatSealed.envelope.toString('base64') },
         };
       }

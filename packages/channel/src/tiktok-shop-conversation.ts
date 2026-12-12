@@ -255,7 +255,8 @@ function classifyApiCode(status: number, code: string): { kind: 'token_expired' 
   if (status === 429 || code === '36009002') return { kind: 'rate_limited', code: code || 'HTTP_429' };
   if (code === '105002' || code === '101000' || status === 401) return { kind: 'token_expired', code: code || 'HTTP_401' };
   if (code === '105005' || code === '36009043' || code === '36009044' || status === 403) return { kind: 'permission', code: code || 'HTTP_403' };
-  if (status >= 500 || status < 400) return { kind: 'transient', code: code || `HTTP_${status}` };
+  if (status >= 300 && status < 400) return { kind: 'bad_request', code: code || `HTTP_${status}` };
+  if (status >= 500 || code === '500' || code === '36009001') return { kind: 'transient', code: code || `HTTP_${status}` };
   return { kind: 'bad_request', code: code || `HTTP_${status}` };
 }
 
@@ -392,7 +393,8 @@ export class TikTokShopConversations implements ConversationAdapter {
         return { kind: 'failed', retry: true, code: 'MALFORMED_RESPONSE' };
       }
       const conversations = data.conversations;
-      let reachedSince = false;
+      let datedOnPage = 0;
+      let olderOnPage = 0;
 
       for (const conv of conversations) {
         if (chatsSeen >= maxChats) break;
@@ -401,9 +403,12 @@ export class TikTokShopConversations implements ConversationAdapter {
         if (!threadId) continue;
         const latestMsgTime = isRecord(conv.latest_message) ? conv.latest_message.create_time : undefined;
         const updated = unixSecondsToIso(conv.update_time ?? conv.latest_message_time ?? latestMsgTime);
-        if (updated && updated.ms < sinceMs) {
-          reachedSince = true;
-          break;
+        if (updated) {
+          datedOnPage += 1;
+          if (updated.ms < sinceMs) {
+            olderOnPage += 1;
+            continue;
+          }
         }
         const buyer = extractMaskedBuyer(conv.participants);
         if (!buyer) continue;
@@ -433,15 +438,17 @@ export class TikTokShopConversations implements ConversationAdapter {
             return { kind: 'failed', retry: true, code: 'MALFORMED_RESPONSE' };
           }
           const messages = msgData.messages;
-          let msgReachedSince = false;
+          let msgDatedOnPage = 0;
+          let msgOlderOnPage = 0;
           for (const msg of messages) {
             if (!isRecord(msg)) continue;
             const messageId = cleanId(msg.id);
             const sent = unixSecondsToIso(msg.create_time);
             const direction = directionOfSender(msg.sender);
             if (!messageId || !sent || !direction) continue;
+            msgDatedOnPage += 1;
             if (sent.ms < sinceMs) {
-              msgReachedSince = true;
+              msgOlderOnPage += 1;
               continue;
             }
             if (oldestMs === null || sent.ms < oldestMs) oldestMs = sent.ms;
@@ -460,7 +467,8 @@ export class TikTokShopConversations implements ConversationAdapter {
           }
 
           const nextMsg = typeof msgData.next_page_token === 'string' && msgData.next_page_token.trim() !== '' ? msgData.next_page_token.trim() : null;
-          if (msgReachedSince || !nextMsg || messages.length === 0) {
+          const allMsgOlder = msgDatedOnPage > 0 && msgOlderOnPage === msgDatedOnPage;
+          if (allMsgOlder || !nextMsg || messages.length === 0) {
             chatMessagesComplete = true;
             break;
           }
@@ -470,7 +478,8 @@ export class TikTokShopConversations implements ConversationAdapter {
       }
 
       const next = typeof data.next_page_token === 'string' && data.next_page_token.trim() !== '' ? data.next_page_token.trim() : null;
-      if (reachedSince || !next || conversations.length === 0) {
+      const allOlder = datedOnPage > 0 && olderOnPage === datedOnPage;
+      if (allOlder || !next || conversations.length === 0) {
         listComplete = true;
         break;
       }
