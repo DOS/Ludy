@@ -23,6 +23,7 @@ import { ATTENTION_CHANNEL_STATUSES, socialChannelProvider } from './attention-i
 import { channelScope, connectionInScope } from './channel-access.ts';
 import { PROVIDERS } from './domain/channels.ts';
 import { PACK_LEAD_DAYS, addDays, daysBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
+import { readOffOccasions } from './occasions.ts';
 import { SOCIAL_FIGURE_MAX } from './client-overview.ts';
 import { postFilterQuery } from './post-filter.ts';
 import { reviewWaiting } from './review-inbox.ts';
@@ -130,10 +131,12 @@ export const socialToday = defineQuery({
     const next = rest[0];
     if (next) items.push({ kind: 'deadline', app: 'social', id: 'due:more', title: { key: 'social.dueMore', params: { count: rest.length } }, count: rest.length, dueAt: next.at.toISOString(), href: '/social?tab=review' });
 
-    // The occasion campaign pack (#8177): from three weeks before Tết, 8/3, 20/10 or Black Friday until a post carries the pack's label, one line for a person who can set it up (an owner, an admin or a member) and
-    // has a channel to post to (an org with no channel yet is not nagged). It is a date rule and one label lookup, no post text; the label name comes from the date rules, never from a person's typing.
+    // The occasion campaign pack (#8177, #8318): from three weeks before Tết, 8/3, 20/10 or Black Friday until a post carries the pack's label, one line for a person who can set it up (an owner, an admin or a member) and
+    // has a channel to post to (an org with no channel yet is not nagged), skipping any occasion the org switched off. It is a date rule, an off-switch read and one label lookup, no post text; the label name comes from the date rules, never from a person's typing.
     const dayNow = vietnamDayOf(from);
-    const packDue = packOccasionsBetween(dayNow, addDays(dayNow, PACK_LEAD_DAYS));
+    const packCandidates = packOccasionsBetween(dayNow, addDays(dayNow, PACK_LEAD_DAYS));
+    const packOff = packCandidates.length > 0 ? new Set(await readOffOccasions(ctx.trx, ctx.orgId)) : null;
+    const packDue = packOff ? packCandidates.filter((o) => !packOff.has(o.id)) : [];
     const hasChannel =
       packDue.length > 0 &&
       (await ctx.trx

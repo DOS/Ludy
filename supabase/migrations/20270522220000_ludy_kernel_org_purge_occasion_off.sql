@@ -1,345 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Wave 17D Slice 2 (Refs #8340): Project Comms v2 personal bookmarks (ludy_projects.project_comms_bookmark),
--- isolated message file/image attachments <= 25MB (ludy_projects.project_comms_attachment),
--- PDPL erasure definer for pending unpublished scheduled drafts (ludy_projects.personal_data_erase_comms_scheduled),
--- and cumulative ludy_kernel.org_purge restatement.
+-- Include ludy_social.occasion_off in ludy_kernel.org_purge (#8318).
 -- Idempotent; applied files stay untouched.
-
 SET LOCAL lock_timeout = '2s';
 
--- ---------------------------------------------------------------------------
--- 1. Composite target on project_comms_message for attachment FK integrity
--- ---------------------------------------------------------------------------
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1
-      FROM pg_catalog.pg_constraint con
-      JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'ludy_projects'
-       AND c.relname = 'project_comms_message'
-       AND con.conname = 'project_comms_message_org_project_thread_id_uq'
-  ) THEN
-    ALTER TABLE ludy_projects.project_comms_message
-      ADD CONSTRAINT project_comms_message_org_project_thread_id_uq
-      UNIQUE (org_id, project_id, thread_id, id);
-  END IF;
-END $$;
-
--- ---------------------------------------------------------------------------
--- 2. ludy_projects.project_comms_bookmark (author-only personal bookmarks)
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS ludy_projects.project_comms_bookmark (
-  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
-  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  user_id uuid NOT NULL REFERENCES ludy_kernel.user_account (id) ON DELETE CASCADE,
-  message_id uuid NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  PRIMARY KEY (org_id, id),
-  CONSTRAINT project_comms_bookmark_user_message_uq UNIQUE (org_id, user_id, message_id),
-  CONSTRAINT project_comms_bookmark_message_fk
-    FOREIGN KEY (org_id, message_id)
-    REFERENCES ludy_projects.project_comms_message (org_id, id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS project_comms_bookmark_user_created_idx
-  ON ludy_projects.project_comms_bookmark (org_id, user_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS project_comms_bookmark_message_idx
-  ON ludy_projects.project_comms_bookmark (org_id, message_id);
-CREATE INDEX IF NOT EXISTS project_comms_bookmark_user_id_idx
-  ON ludy_projects.project_comms_bookmark (user_id);
-
-SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_comms_bookmark');
-
--- Enforces parent message visibility (#2604 project_visibility + scheduled draft author-only visibility).
-DROP POLICY IF EXISTS project_comms_bookmark_message_access ON ludy_projects.project_comms_bookmark;
-CREATE POLICY project_comms_bookmark_message_access ON ludy_projects.project_comms_bookmark
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (
-    EXISTS (
-      SELECT 1
-        FROM ludy_projects.project_comms_message m
-       WHERE m.org_id = project_comms_bookmark.org_id
-         AND m.id = project_comms_bookmark.message_id
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1
-        FROM ludy_projects.project_comms_message m
-       WHERE m.org_id = project_comms_bookmark.org_id
-         AND m.id = project_comms_bookmark.message_id
-    )
-  );
-
--- Author-only RLS (AUTHOR_ONLY 'false'): strictly private to the owning active org member in a user context;
--- other members, owners, admins, agents, member_briefing, and system read/write 0 rows.
-DROP POLICY IF EXISTS project_comms_bookmark_select ON ludy_projects.project_comms_bookmark;
-CREATE POLICY project_comms_bookmark_select ON ludy_projects.project_comms_bookmark
-  AS RESTRICTIVE FOR SELECT TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-    AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-    AND user_id = (SELECT ludy_kernel.ctx_user_id())
-    AND EXISTS (
-      SELECT 1
-        FROM ludy_kernel.tenant_member m
-       WHERE m.org_id = project_comms_bookmark.org_id
-         AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-         AND m.role IN ('owner', 'admin', 'member', 'viewer')
-    )
-  );
-
-DROP POLICY IF EXISTS project_comms_bookmark_insert ON ludy_projects.project_comms_bookmark;
-CREATE POLICY project_comms_bookmark_insert ON ludy_projects.project_comms_bookmark
-  AS RESTRICTIVE FOR INSERT TO ludy_tenant
-  WITH CHECK (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-    AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-    AND user_id = (SELECT ludy_kernel.ctx_user_id())
-    AND EXISTS (
-      SELECT 1
-        FROM ludy_kernel.tenant_member m
-       WHERE m.org_id = project_comms_bookmark.org_id
-         AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-         AND m.role IN ('owner', 'admin', 'member', 'viewer')
-    )
-  );
-
-DROP POLICY IF EXISTS project_comms_bookmark_update ON ludy_projects.project_comms_bookmark;
-CREATE POLICY project_comms_bookmark_update ON ludy_projects.project_comms_bookmark
-  AS RESTRICTIVE FOR UPDATE TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-    AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-    AND user_id = (SELECT ludy_kernel.ctx_user_id())
-    AND EXISTS (
-      SELECT 1
-        FROM ludy_kernel.tenant_member m
-       WHERE m.org_id = project_comms_bookmark.org_id
-         AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-         AND m.role IN ('owner', 'admin', 'member', 'viewer')
-    )
-  )
-  WITH CHECK (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-    AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-    AND user_id = (SELECT ludy_kernel.ctx_user_id())
-    AND EXISTS (
-      SELECT 1
-        FROM ludy_kernel.tenant_member m
-       WHERE m.org_id = project_comms_bookmark.org_id
-         AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-         AND m.role IN ('owner', 'admin', 'member', 'viewer')
-    )
-  );
-
-DROP POLICY IF EXISTS project_comms_bookmark_delete ON ludy_projects.project_comms_bookmark;
-CREATE POLICY project_comms_bookmark_delete ON ludy_projects.project_comms_bookmark
-  AS RESTRICTIVE FOR DELETE TO ludy_tenant
-  USING (
-    (SELECT ludy_kernel.ctx_actor_type()) = 'user'
-    AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
-    AND user_id = (SELECT ludy_kernel.ctx_user_id())
-    AND EXISTS (
-      SELECT 1
-        FROM ludy_kernel.tenant_member m
-       WHERE m.org_id = project_comms_bookmark.org_id
-         AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-         AND m.role IN ('owner', 'admin', 'member', 'viewer')
-    )
-  );
-
--- ---------------------------------------------------------------------------
--- 3. ludy_projects.project_comms_attachment (isolated <= 25MB attachments)
--- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS ludy_projects.project_comms_attachment (
-  org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
-  id uuid NOT NULL DEFAULT ludy_kernel.uuid_v7(),
-  project_id uuid NOT NULL,
-  thread_id uuid NOT NULL,
-  message_id uuid NOT NULL,
-  uploaded_by uuid,
-  filename text NOT NULL CHECK (pg_catalog.btrim(filename) <> '' AND pg_catalog.char_length(filename) <= 255),
-  content_type text NOT NULL CHECK (pg_catalog.btrim(content_type) <> '' AND pg_catalog.char_length(content_type) <= 128),
-  size_bytes integer NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 26214400),
-  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-  storage_key text NOT NULL CHECK (storage_key = 'projects/' || org_id::text || '/' || id::text),
-  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  PRIMARY KEY (org_id, id),
-  CONSTRAINT project_comms_attachment_storage_key_uq UNIQUE (org_id, storage_key),
-  CONSTRAINT project_comms_attachment_project_fk
-    FOREIGN KEY (org_id, project_id) REFERENCES ludy_projects.project (org_id, id) ON DELETE CASCADE,
-  CONSTRAINT project_comms_attachment_thread_fk
-    FOREIGN KEY (org_id, project_id, thread_id) REFERENCES ludy_projects.project_comms_thread (org_id, project_id, id) ON DELETE CASCADE,
-  CONSTRAINT project_comms_attachment_message_fk
-    FOREIGN KEY (org_id, project_id, thread_id, message_id)
-    REFERENCES ludy_projects.project_comms_message (org_id, project_id, thread_id, id) ON DELETE CASCADE,
-  CONSTRAINT project_comms_attachment_uploader_fk
-    FOREIGN KEY (org_id, uploaded_by) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE SET NULL (uploaded_by)
-);
-
-CREATE INDEX IF NOT EXISTS project_comms_attachment_project_idx
-  ON ludy_projects.project_comms_attachment (org_id, project_id);
-CREATE INDEX IF NOT EXISTS project_comms_attachment_message_idx
-  ON ludy_projects.project_comms_attachment (org_id, project_id, thread_id, message_id, created_at, id);
-CREATE INDEX IF NOT EXISTS project_comms_attachment_uploader_idx
-  ON ludy_projects.project_comms_attachment (org_id, uploaded_by)
-  WHERE uploaded_by IS NOT NULL;
-
-SELECT ludy_kernel.apply_tenant_rls('ludy_projects.project_comms_attachment');
-REVOKE UPDATE ON TABLE ludy_projects.project_comms_attachment FROM ludy_tenant;
-
-DROP POLICY IF EXISTS project_visibility ON ludy_projects.project_comms_attachment;
-CREATE POLICY project_visibility ON ludy_projects.project_comms_attachment
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (
-    (SELECT ludy_projects.actor_bypasses_private_projects())
-    OR ludy_projects.project_visible(org_id, project_id)
-  )
-  WITH CHECK (ludy_projects.project_visible(org_id, project_id));
-
-DROP POLICY IF EXISTS project_comms_attachment_user_or_system_read ON ludy_projects.project_comms_attachment;
-CREATE POLICY project_comms_attachment_user_or_system_read ON ludy_projects.project_comms_attachment
-  AS RESTRICTIVE FOR SELECT TO ludy_tenant
-  USING ((SELECT ludy_kernel.ctx_actor_type()) IN ('user', 'system'));
-
--- Hides attachments on unpublished scheduled drafts from non-authors via parent message RLS.
-DROP POLICY IF EXISTS project_comms_attachment_message_access ON ludy_projects.project_comms_attachment;
-CREATE POLICY project_comms_attachment_message_access ON ludy_projects.project_comms_attachment
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (
-    EXISTS (
-      SELECT 1
-        FROM ludy_projects.project_comms_message m
-       WHERE m.org_id = project_comms_attachment.org_id
-         AND m.id = project_comms_attachment.message_id
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1
-        FROM ludy_projects.project_comms_message m
-       WHERE m.org_id = project_comms_attachment.org_id
-         AND m.id = project_comms_attachment.message_id
-    )
-  );
-
--- Reuse the existing projects BlobStore cleanup queue (projects/<org_id>/<id>) on every attachment DELETE
--- (direct delete, message/thread/channel/project cascade, or PDPL erasure).
-DROP TRIGGER IF EXISTS project_comms_attachment_enqueue_cleanup ON ludy_projects.project_comms_attachment;
-CREATE TRIGGER project_comms_attachment_enqueue_cleanup
-  AFTER DELETE ON ludy_projects.project_comms_attachment
-  FOR EACH ROW EXECUTE FUNCTION ludy_projects.task_attachment_enqueue_cleanup();
-
--- ---------------------------------------------------------------------------
--- 4. PDPL erasure definer for pending unpublished scheduled Comms drafts
--- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION ludy_projects.personal_data_erase_comms_scheduled(p_kind text, p_value text)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  v_org uuid := ludy_kernel.ctx_org_id();
-  v_att_rows integer := 0;
-  v_msg_rows integer := 0;
-  v_msg_ids text[] := ARRAY[]::text[];
-BEGIN
-  IF v_org IS NULL
-     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
-     OR (ludy_kernel.ctx_verified() ->> 'role') IS DISTINCT FROM 'owner' THEN
-    RAISE EXCEPTION 'PERSONAL_DATA_OWNER_ONLY' USING ERRCODE = '42501';
-  END IF;
-  PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
-  IF p_kind = 'digits' AND pg_catalog.length(p_value) < 10 THEN
-    RETURN pg_catalog.jsonb_build_object(
-      'messages', 0,
-      'attachments', 0,
-      'message_ids', '[]'::jsonb
-    );
-  END IF;
-
-  -- Acquire locks on matching pending scheduled parent messages in canonical id ASC order first
-  -- so concurrent attachment uploads/deletes never invert lock order.
-  PERFORM m.id
-    FROM ludy_projects.project_comms_message m
-   WHERE m.org_id = v_org
-     AND m.scheduled_for IS NOT NULL
-     AND m.published_at IS NULL
-     AND (
-       ludy_kernel.text_mentions(m.body, p_kind, p_value)
-       OR EXISTS (
-         SELECT 1
-           FROM ludy_projects.project_comms_attachment a
-          WHERE a.org_id = m.org_id
-            AND a.message_id = m.id
-            AND ludy_kernel.text_mentions(a.filename, p_kind, p_value)
-       )
-     )
-   ORDER BY m.id ASC
-   FOR UPDATE;
-
-  -- Delete matching attachments attached to pending unpublished scheduled drafts first
-  -- (AFTER DELETE trigger queues each deleted blob key into task_attachment_blob_cleanup).
-  DELETE FROM ludy_projects.project_comms_attachment a
-   WHERE a.org_id = v_org
-     AND EXISTS (
-       SELECT 1
-         FROM ludy_projects.project_comms_message m
-        WHERE m.org_id = a.org_id
-          AND m.id = a.message_id
-          AND m.scheduled_for IS NOT NULL
-          AND m.published_at IS NULL
-     )
-     AND ludy_kernel.text_mentions(a.filename, p_kind, p_value);
-  GET DIAGNOSTICS v_att_rows = ROW_COUNT;
-
-  -- Delete matching unpublished scheduled drafts across all org authors (RLS normally hides other authors' drafts);
-  -- ON DELETE CASCADE removes any remaining attachments/bookmarks and enqueues blob cleanup.
-  WITH gone AS (
-    DELETE FROM ludy_projects.project_comms_message m
-     WHERE m.org_id = v_org
-       AND m.scheduled_for IS NOT NULL
-       AND m.published_at IS NULL
-       AND ludy_kernel.text_mentions(m.body, p_kind, p_value)
-    RETURNING m.id
-  )
-  SELECT pg_catalog.count(*)::integer,
-         COALESCE(pg_catalog.array_agg(g.id::text ORDER BY g.id), ARRAY[]::text[])
-    INTO v_msg_rows, v_msg_ids
-    FROM gone g;
-
-  RETURN pg_catalog.jsonb_build_object(
-    'messages', v_msg_rows,
-    'attachments', v_att_rows,
-    'message_ids', pg_catalog.to_jsonb(v_msg_ids)
-  );
-END $$;
-
-REVOKE ALL ON FUNCTION ludy_projects.personal_data_erase_comms_scheduled(text, text) FROM PUBLIC;
-DO $$
-DECLARE
-  v_role name;
-BEGIN
-  FOR v_role IN
-    SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
-  LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_projects.personal_data_erase_comms_scheduled(text, text) FROM %I', v_role);
-  END LOOP;
-END $$;
-GRANT EXECUTE ON FUNCTION ludy_projects.personal_data_erase_comms_scheduled(text, text) TO ludy_tenant;
-
--- ---------------------------------------------------------------------------
--- 5. Cumulative ludy_kernel.org_purge(integer) restatement verbatim from
---    20270521110000_ludy_kernel_org_purge_contact_share_consent.sql adding
---    ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark
---    ahead of ludy_projects.project_comms_message and collecting Comms attachment blobs.
--- ---------------------------------------------------------------------------
--- migration-lint: cross-module #8340 org_purge restates the full cross-module table list adding ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark ahead of project_comms_message and collecting Comms attachment blob keys
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -397,7 +60,7 @@ DECLARE
     'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
-    'ludy_projects.project_comms_read', 'ludy_projects.project_comms_attachment', 'ludy_projects.project_comms_bookmark', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',
+    'ludy_projects.project_comms_read', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',
     'ludy_projects.task_attachment', 'ludy_projects.task_attachment_blob_cleanup', 'ludy_projects.project_automation_proposal', 'ludy_projects.project_automation_run', 'ludy_projects.project_automation_rule', 'ludy_projects.project_issue_template', 'ludy_projects.project_task_label', 'ludy_projects.project_label', 'ludy_projects.project_triage_item', 'ludy_projects.time_entry', 'ludy_projects.task_dependency', 'ludy_projects.project_task', 'ludy_projects.project_column', 'ludy_projects.project_cycle', 'ludy_projects.project_goal_link', 'ludy_projects.project_goal', 'ludy_projects.project_task_field_value', 'ludy_projects.project_custom_field', 'ludy_projects.project_milestone', 'ludy_projects.project_member', 'ludy_projects.member_capacity', 'ludy_projects.project_saved_view', 'ludy_projects.project',
     'ludy_kernel.activity', 'ludy_kernel.agent_wakeup', 'ludy_kernel.extraction',
     'ludy_kernel.push_subscription', 'ludy_kernel.native_push_device', 'ludy_kernel.native_push_sent', 'ludy_kernel.notification', 'ludy_kernel.notification_mute', 'ludy_kernel.inbox_item',
@@ -417,6 +80,7 @@ DECLARE
     'ludy_social.post_label', 'ludy_social.queue_slot', 'ludy_social.queue', 'ludy_social.label',
     'ludy_social.link_preview', 'ludy_social.media_tag', 'ludy_social.metric_snapshot',
     'ludy_social.notification', 'ludy_social.notification_mail_off', 'ludy_social.notification_mute',
+    'ludy_social.occasion_off',
     'ludy_social.post_comment', 'ludy_social.post_media', 'ludy_social.post_version', 'ludy_social.publish_hold', 'ludy_social.report_link',
     'ludy_social.report_schedule_run', 'ludy_social.report_schedule', 'ludy_social.review_feedback',
     'ludy_social.review_link_post', 'ludy_social.review_link', 'ludy_social.short_link_click',
@@ -707,9 +371,6 @@ BEGIN
       SELECT a.storage_key AS k FROM ludy_projects.task_attachment a
       WHERE a.org_id = v_org AND a.storage_key LIKE 'projects/' || v_org::text || '/%'
       UNION
-      SELECT ca.storage_key AS k FROM ludy_projects.project_comms_attachment ca
-      WHERE ca.org_id = v_org AND ca.storage_key LIKE 'projects/' || v_org::text || '/%'
-      UNION
       SELECT d.storage_key AS k FROM ludy_projects.task_attachment_blob_cleanup d
       WHERE d.org_id = v_org AND d.storage_key LIKE 'projects/' || v_org::text || '/%'
     ) s ORDER BY 1);
@@ -837,7 +498,6 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #8340 lock down restated ludy_kernel.org_purge privileges to ludy_worker only
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
 DO $$
 DECLARE
@@ -847,9 +507,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #8340 revoke restated ludy_kernel.org_purge from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #8340 grant restated ludy_kernel.org_purge to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
