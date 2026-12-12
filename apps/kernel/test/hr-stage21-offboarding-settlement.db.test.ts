@@ -56,7 +56,7 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-const TG_BOT_TOKEN = ['123456789', 'Stage21TestBotTokenXYZ'].join(':');
+const TG_BOT_TOKEN = ['123456789', 'AAFakeTelegramTokenForStage15TestOnly'].join(':');
 const ZALO_OA_TOKEN = ['zaloOaTestToken', 'Stage21Only', '000111222'].join('_');
 
 suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final payroll sync (#8268)', () => {
@@ -315,8 +315,12 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
     // Configure Telegram channel + opt-in staff1.
     const tgFetch: typeof fetch = async (input): Promise<Response> => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith('/getMe')) return new Response(JSON.stringify({ ok: true, result: { id: 1, is_bot: true } }), { status: 200 });
-      if (url.endsWith('/getChat')) return new Response(JSON.stringify({ ok: true, result: { id: -100777, type: 'supergroup' } }), { status: 200 });
+      if (url.endsWith('/getMe')) {
+        return new Response(JSON.stringify({ ok: true, result: { id: 1, is_bot: true, username: 'ludy_s21_bot' } }), { status: 200 });
+      }
+      if (url.endsWith('/getChat')) {
+        return new Response(JSON.stringify({ ok: true, result: { id: -100777, type: 'supergroup', title: 'HR Ops' } }), { status: 200 });
+      }
       if (url.endsWith('/getChatMember')) {
         return new Response(
           JSON.stringify({ ok: true, result: { status: 'administrator', can_post_messages: true, can_send_messages: true } }),
