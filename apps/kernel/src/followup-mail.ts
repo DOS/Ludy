@@ -156,7 +156,7 @@ ${primaryHtml}
 ${secondary && secondaryHtml ? `<hr style="border:0;border-top:1px solid #d0d7de;margin:20px 0">\n<div lang="${secondary.lang}">\n${secondaryHtml}\n</div>` : ''}
 ${paragraphs(mail.closing)}
 <p>${escapeHtml(t.signoff)}<br>${escapeHtml(mail.org)}</p>
-<p style="font-size:13px;color:#57606a">${escapeHtml(t.footer(brand))}${secondaryLabels ? `<br>${escapeHtml(secondaryLabels.footer(brand))}` : ''}</p>
+<p style="font-size:13px;color:#57606a">${escapeHtml(t.footer(brand))}${secondary && secondaryLabels ? `<br><span lang="${secondary.lang}">${escapeHtml(secondaryLabels.footer(brand))}</span>` : ''}</p>
 </body></html>`;
   return { text, html, ...(context.replyTo ? { replyTo: context.replyTo } : {}) };
 }

@@ -766,7 +766,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
       facts: {
         summary: 'Quote of 1,250,000 agreed for customer A.',
         decisions: ['Keep old pricing'],
-        items: [{ title: 'Send quote to customer', who: 'Người dự', when: '2026-11-20' }],
+        items: [{ title: 'Send quote to customer', who: 'An', when: 'thứ sáu' }],
       },
     });
     expect(biDraft.words.subject).toContain('Meeting summary');
@@ -820,7 +820,7 @@ suite('the follow-up email of a meeting (#2590)', () => {
     expect(sent).toMatchObject({ meetingId: m, queued: 1, suppressed: 0 });
     const queued = await mails(m);
     expect(queued).toHaveLength(1);
-    const rendered = renderFollowupMail(queued[0]!.merge_data, { replyTo: null, brand: 'Ludy' });
+    const rendered = renderFollowupMail(queued[0]!.payload, { replyTo: null, brand: 'Ludy' });
     expect(rendered.text).toContain('Chốt báo giá 1.250.000 cho khách A.');
     expect(rendered.text).toContain('Quote of 1,250,000 agreed for customer A.');
     expect(rendered.text).toContain('Send quote to customer');

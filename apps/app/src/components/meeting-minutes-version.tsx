@@ -165,7 +165,7 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
     if (lang !== originalLang && !targets.includes(lang)) targets.push(lang);
   }
   const activeLang: TranslationTarget | null =
-    (language !== null && targets.includes(language) ? language : null) ?? ready[0]?.to ?? published[0]?.language ?? targets[0] ?? null;
+    (language !== null && targets.includes(language) ? language : null) ?? targets[0] ?? null;
   const chosenReady = activeLang ? (ready.find((x) => x.to === activeLang) ?? null) : null;
   const chosenPublished = activeLang ? (published.find((v) => v.language === activeLang) ?? null) : null;
   const source = useQuery({

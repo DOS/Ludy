@@ -239,7 +239,8 @@ describe('the send and mail shapes', () => {
   });
 
   it('supports bilingual fixed words and optional secondary facts in send and mail schemas (#8238)', () => {
-    const words = followupBilingualFixedWords('15/11/2026');
+    const words = followupBilingualFixedWords('2026-11-15');
+    expect(words.subject).toBe('Tóm tắt cuộc họp 15/11/2026 / Meeting summary, 2026-11-15');
     expect(followupSubjectProblem(words.subject)).toBeNull();
     expect(followupWordsProblem(words.greeting, FOLLOWUP_GREETING_MAX)).toBeNull();
     expect(followupWordsProblem(words.lead, 600)).toBeNull();
