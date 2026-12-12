@@ -39,6 +39,46 @@ export const QUIET_CUSTOMER_DAYS = 60;
 export const QUIET_CUSTOMER_CHANNELS = ['email', 'telegram'] as const;
 export type QuietCustomerChannel = (typeof QUIET_CUSTOMER_CHANNELS)[number];
 
+// Google review ask rule (#8180; extends #6827): deterministic, strictly non-gated (zero sentiment/rating inputs).
+// A customer becomes due 3 days after all goods lines of a sales order are delivered, or 1 day after an attended booking ends,
+// with a 180-day cooldown recorded on the party timeline (`engage.review_ask_sent`).
+export const REVIEW_ASK_ORDER_DELAY_DAYS = 3;
+export const REVIEW_ASK_BOOKING_DELAY_DAYS = 1;
+export const REVIEW_ASK_COOLDOWN_DAYS = 180;
+export const REVIEW_ASK_SOURCES = ['order', 'booking'] as const;
+export type ReviewAskSource = (typeof REVIEW_ASK_SOURCES)[number];
+const REVIEW_ASK_CHANNELS = ['facebook_page', 'zalo_oa', 'telegram', 'email'] as const;
+export type ReviewAskChannel = (typeof REVIEW_ASK_CHANNELS)[number];
+export const REVIEW_ASK_ACTIVITY_KIND = 'engage.review_ask_sent';
+export const GOOGLE_PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
+export const GOOGLE_REVIEW_LINK_PREFIX = 'https://search.google.com/local/writereview?placeid=';
+
+export function googleReviewLinkOf(placeId: string): string {
+  if (!GOOGLE_PLACE_ID_RE.test(placeId)) throw new Error('invalid Google Place ID');
+  return `${GOOGLE_REVIEW_LINK_PREFIX}${placeId}`;
+}
+
+// True when `body` contains a complete Google review write link matching one of the org's active Place IDs (#8180).
+// Checks boundary after the Place ID so a prefix of another Place ID never matches accidentally.
+export function containsGoogleReviewLink(body: string, allowedPlaceIds: ReadonlySet<string>): boolean {
+  if (allowedPlaceIds.size === 0 || !body.includes(GOOGLE_REVIEW_LINK_PREFIX)) return false;
+  let pos = 0;
+  while (pos < body.length) {
+    const idx = body.indexOf(GOOGLE_REVIEW_LINK_PREFIX, pos);
+    if (idx === -1) return false;
+    const start = idx + GOOGLE_REVIEW_LINK_PREFIX.length;
+    let end = start;
+    while (end < body.length && /[A-Za-z0-9_-]/.test(body[end] as string)) end += 1;
+    const candidate = body.slice(start, end);
+    if (GOOGLE_PLACE_ID_RE.test(candidate) && allowedPlaceIds.has(candidate)) {
+      const next = body[end];
+      if (next === undefined || /[\s.,!?;:)\]}"'>]/.test(next)) return true;
+    }
+    pos = start;
+  }
+  return false;
+}
+
 // What the conversation read answers (kernel.wake.conversations): instants, never text. The sweep turns an instant into a day in Vietnam's calendar.
 const zInstant = z.iso.datetime({ offset: true });
 const zReadKind = z.enum(['direct', 'email', 'comment_thread']);
@@ -152,6 +192,53 @@ export const zEngageWakeCrmShipments = z.strictObject({
 });
 export type EngageWakeCrmShipments = z.infer<typeof zEngageWakeCrmShipments>;
 
+// crm.wake.review_asks (#8180): ids-only wake read for `engage.review_ask_due`.
+// Never returns customer names, review links, messages, ratings, or sentiment. Company grants alone.
+const zEngageWakeCrmReviewAskItem = z.strictObject({
+  partyId: zId,
+  conversationId: zId,
+  source: z.enum(REVIEW_ASK_SOURCES),
+  sourceId: zId,
+  on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmReviewAsks = z.strictObject({
+  items: z.array(zEngageWakeCrmReviewAskItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmReviewAsks = z.infer<typeof zEngageWakeCrmReviewAsks>;
+
+// Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
+const zReviewLinkItem = z.strictObject({
+  connectionId: zId,
+  displayName: z.string().min(1).max(120),
+  reviewUrl: z.string().startsWith(GOOGLE_REVIEW_LINK_PREFIX).max(320),
+});
+export type ReviewLinkItem = z.infer<typeof zReviewLinkItem>;
+export const zMcpReviewLinks = z.strictObject({
+  locations: z.array(zReviewLinkItem).max(50),
+  tainted: z.literal(true),
+});
+export type McpReviewLinks = z.infer<typeof zMcpReviewLinks>;
+export const zChannelReviewLinks = z.strictObject({
+  locations: z.array(zReviewLinkItem).max(50),
+});
+export type ChannelReviewLinks = z.infer<typeof zChannelReviewLinks>;
+
+// Browser-only list of review-ask candidates for the order and booking screens (works with AI off, #8180).
+const zReviewAskCandidate = z.strictObject({
+  partyId: zId,
+  conversationId: zId,
+  source: z.enum(REVIEW_ASK_SOURCES),
+  sourceId: zId,
+  on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  channel: z.enum(REVIEW_ASK_CHANNELS),
+});
+export type ReviewAskCandidate = z.infer<typeof zReviewAskCandidate>;
+export const zReviewAsksList = z.strictObject({
+  items: z.array(zReviewAskCandidate).max(ENGAGE_WAKE_ROWS_MAX),
+  reviewLinks: z.array(zReviewLinkItem).max(50),
+});
+export type ReviewAsksList = z.infer<typeof zReviewAsksList>;
+
 // kernel.wake.channels: the Social and messaging channels whose sign-in expired or broke, with the instant it did (the status last changed); the same list as the Today flag, never a channel's name or an account.
 export const ENGAGE_WAKE_CHANNEL_STATUSES = ['expired', 'error'] as const;
 export const zEngageWakeChannels = z.strictObject({
@@ -192,6 +279,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.shipment_update', scope: 'ludy.engage.write' },
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
+  { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },

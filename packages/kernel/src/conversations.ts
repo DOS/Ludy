@@ -33,7 +33,10 @@ import {
   GOOGLE_BUSINESS_POLL_OVERLAP_MS,
   GOOGLE_BUSINESS_POLL_RETRY_MINUTES,
   GOOGLE_BUSINESS_REVIEW_SCOPE,
+  GOOGLE_REVIEW_LINK_PREFIX,
   LEAD_CONTACT_DEFAULT_NAME,
+  REVIEW_ASK_ACTIVITY_KIND,
+  containsGoogleReviewLink,
   extractLeadContact,
   formatLeadBody,
   googleBusinessPollDelayMinutes,
@@ -3406,6 +3409,55 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
     }
     if (conversation.kind === 'email') await queueEmailReply(ctx, conversation, message.id, input.body);
     else await ctx.emit(REPLY_QUEUED, { conversationId: conversation.id, messageId: message.id, connectionId: conversation.channel_connection_id });
+    // Record a sent Google review ask on the canonical party timeline so the 180-day cooldown holds (#8180).
+    // Fires for both direct human sends and approved Dy proposals (reply_approved delegates to this command).
+    if (input.body.includes(GOOGLE_REVIEW_LINK_PREFIX)) {
+      const placeRows = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select('place_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'google_business')
+        .where('status', '=', 'active')
+        .where('place_id', 'is not', null)
+        .execute();
+      const allowedPlaceIds = new Set(placeRows.map((r) => r.place_id).filter((id): id is string => typeof id === 'string' && id.length > 0));
+      if (containsGoogleReviewLink(input.body, allowedPlaceIds)) {
+        let partyId = conversation.party_id;
+        if (!partyId && conversation.identity_id) {
+          const ident = await ctx.trx
+            .selectFrom('ludy_kernel.conversation_identity')
+            .select('party_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', conversation.identity_id)
+            .where('erased_at', 'is', null)
+            .executeTakeFirst();
+          partyId = ident?.party_id ?? null;
+        }
+        if (partyId) {
+          const party = await ctx.trx
+            .selectFrom('ludy_kernel.party')
+            .select(['id', 'duplicate_of', 'erased_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', partyId)
+            .executeTakeFirst();
+          if (party && party.erased_at === null) {
+            const canonicalId = party.duplicate_of ?? party.id;
+            const canonical =
+              canonicalId === party.id
+                ? party
+                : await ctx.trx
+                    .selectFrom('ludy_kernel.party')
+                    .select(['id', 'erased_at'])
+                    .where('org_id', '=', ctx.orgId)
+                    .where('id', '=', canonicalId)
+                    .executeTakeFirst();
+            if (canonical && canonical.erased_at === null) {
+              await ctx.activity('kernel.party', canonical.id, REVIEW_ASK_ACTIVITY_KIND, 'Gửi lời mời đánh giá Google');
+            }
+          }
+        }
+      }
+    }
     ctx.audit({ conversation_id: conversation.id, message_id: message.id, length: input.body.length, ...(usedDraft ? { draft_id: input.draftId } : {}) });
     return { messageId: message.id, seq };
     },

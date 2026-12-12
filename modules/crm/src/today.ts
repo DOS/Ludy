@@ -11,12 +11,13 @@
 // numbers (days, a clock time), and the screen where the item is acted on is `href`, an in-app path relative to the org's screens (MODULE_SCREENS.crm).
 // The amount is the deal's, a decimal string in VND.
 import { sql } from 'kysely';
-import { vietnamToday, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, vietnamToday, zTodayItems, type TodayItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { bookingsOfDay } from './bookings.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
+import { queryDueReviewAsks } from './review-asks.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -264,6 +265,27 @@ export const crmToday = defineQuery({
           title: { key: 'crm.uncontactedLeads', params: { count: uncontactedLeads } },
           count: uncontactedLeads,
           href: '/social/inbox?kind=lead',
+        });
+      }
+
+      // Google review asks due (#8180): deterministic, non-gated rule matching `engage.review_ask_due`, works with AI off.
+      // Scoped to org for owner/admin and own deals/bookings for member; viewers see none.
+      const dueReviewAsks = await queryDueReviewAsks(ctx, {
+        limit: ENGAGE_WAKE_ROWS_MAX,
+        offset: 0,
+        now,
+        includeMailSuppression: true,
+        ...(isManager ? {} : { viewerUserId: me }),
+      });
+      if (dueReviewAsks.length > 0) {
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: 'review-asks-due',
+          title: { key: 'crm.reviewAsksDue', params: { count: dueReviewAsks.length } },
+          count: dueReviewAsks.length,
+          severity: 'info',
+          href: dueReviewAsks.some((r) => r.source === 'order') ? '/deals' : '/bookings',
         });
       }
     }

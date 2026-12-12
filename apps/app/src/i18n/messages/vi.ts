@@ -545,6 +545,7 @@ export const vi = {
         shipmentsDeliveryFailed: '{count, plural, other {# đơn giao thất bại}}',
         shipmentsDeliveredUnmarked: '{count, plural, other {# đơn đã giao, chưa đánh dấu}}',
         uncontactedLeads: '{count, plural, other {# khách để lại thông tin chưa ai liên hệ}}',
+        reviewAsksDue: '{count, plural, other {# khách nên mời đánh giá Google}}',
       },
       social: {
         review: '{count, plural, other {# bài}} đang chờ bạn duyệt',
@@ -13865,6 +13866,8 @@ export const vi = {
       },
       invoiceOpen: 'Mở Hóa đơn bán ra',
       cancelOrder: 'Hủy đơn hàng',
+      reviewAsk: 'Mời đánh giá',
+      reviewAskDraft: 'Cảm ơn bạn đã đặt hàng. Nếu tiện, bạn chia sẻ giúp chúng tôi một đánh giá trên Google tại đây nhé: {url}',
       cancelTitle: 'Hủy đơn hàng này',
       cancelHint: 'Chỉ hủy khi chưa lập hóa đơn hay giao hàng cho đơn này. Đơn đã hủy không lập hóa đơn được.',
       cancelReason: 'Lý do',
@@ -14445,6 +14448,8 @@ export const vi = {
   bookings: {
     title: 'Lịch hẹn',
     recordMeeting: 'Ghi lại cuộc họp này',
+    reviewAsk: 'Mời đánh giá',
+    reviewAskDraft: 'Cảm ơn bạn đã đến hẹn. Nếu tiện, bạn chia sẻ giúp chúng tôi một đánh giá trên Google tại đây nhé: {url}',
     meet: { pending: 'Đang tạo Google Meet…', failed: 'Chưa tạo được Google Meet', join: 'Vào Google Meet' },
     subtitle: 'Lịch khách đặt qua trang đặt lịch: đổi giờ hoặc hủy, khách sẽ nhận thư báo.',
     upcoming: 'Sắp tới',
@@ -30696,8 +30701,12 @@ export const vi = {
       today: 'Xem việc CRM cần bạn trong hôm nay',
       wake: {
         facts: 'Xem các việc theo dõi báo giá và lịch hẹn ngày mai để gọi đồng nghiệp AI vào việc',
+        review_asks: 'Xem các đơn hàng đã giao và lịch hẹn đã hoàn tất đến hạn mời đánh giá Google',
         shipments: 'Xem trạng thái vận đơn GHN và đơn chưa tạo vận đơn sau 24 giờ để gọi đồng nghiệp AI vào việc',
         signals: 'Xem các báo giá khách đã mở và các thương vụ nguội để gọi đồng nghiệp AI vào việc',
+      },
+      review_asks: {
+        list: 'Xem danh sách đơn hàng và lịch hẹn đến hạn mời đánh giá Google',
       },
       mcp: {
         deal_create: 'Cho ứng dụng AI tạo một cơ hội bán hàng',
@@ -32371,6 +32380,7 @@ export const vi = {
         reseal: 'Mã hóa lại thông tin đăng nhập của kênh',
         telegram_business_allow: 'Cho phép hoặc ngừng nhận tin của một tài khoản Telegram Business',
         telegram_business_known: 'Kiểm tra tài khoản Telegram Business đã được ghi nhận chưa',
+        review_links: 'Xem các liên kết mời đánh giá Google Business Profile đang hoạt động của tổ chức',
         telegram_business_record: 'Ghi tài khoản Telegram Business đã nối với bot',
         telegram_chat_displaced: 'Tự tắt nhận tin Telegram vì bot được bật ở tổ chức khác',
         telegram_chat_displaced_ack: 'Hoàn tất rà soát kết nối Telegram bị thay thế bởi tổ chức khác',
@@ -32812,6 +32822,7 @@ export const vi = {
         conversations: 'Cho ứng dụng AI xem danh sách cuộc trò chuyện trong Hộp thư',
         seats: 'Cho ứng dụng AI xem các vị trí đang hoạt động trong sơ đồ tổ chức, theo mã và tên',
         saved_replies: 'Cho ứng dụng AI xem các câu trả lời mẫu của hộp thư',
+        review_links: 'Cho ứng dụng AI xem các liên kết mời đánh giá Google Business Profile đang hoạt động của tổ chức',
         my_proposals: 'Cho ứng dụng AI xem đề xuất của chính nó đã được xử lý ra sao, kèm lời người duyệt để lại',
         my_tasks: 'Cho ứng dụng AI của thành viên xem danh sách việc riêng của chính họ',
         party_timeline: 'Cho ứng dụng AI xem dòng thời gian hoạt động của một liên hệ',

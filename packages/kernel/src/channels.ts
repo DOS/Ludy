@@ -12,7 +12,22 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { AD_PROVIDERS, isAdProviderId, isAdWriteProviderId, likePattern, OTHER_MODULE_PROVIDER_PREFIXES, zId } from '@ludy/kernel-contract';
+import {
+  AD_PROVIDERS,
+  GOOGLE_PLACE_ID_RE,
+  googleReviewLinkOf,
+  isAdProviderId,
+  isAdWriteProviderId,
+  likePattern,
+  OTHER_MODULE_PROVIDER_PREFIXES,
+  plainLine,
+  zChannelReviewLinks,
+  zId,
+  zMcpReviewLinks,
+  type ChannelReviewLinks,
+  type McpReviewLinks,
+  type ReviewLinkItem,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireChannelLocks, acquireChannelLocksForStoredRow } from './advisory-lock.ts';
@@ -63,18 +78,25 @@ function channelLegalEntityId(provider: string, externalAccountId: string): stri
   return null;
 }
 
-export const zChannelConnect = z.strictObject({
-  provider: zProvider,
-  // Trimmed before the checks so surrounding whitespace never reaches `channel_connection.external_account_id` and every pod
-  // derives the same advisoryLockKey for the account (#5091); a blank value fails `min(1)` after the trim.
-  externalAccountId: z.string().trim().min(1, 'External account id must not be blank').max(200),
-  displayName: z.string().trim().min(1).max(200),
-  scopes: z.array(z.string().min(1).max(200)).max(100),
-  expiresAt: z.iso.datetime({ offset: true }).nullable(),
-  credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
-  // Keyed hash of the platform user who granted the connection (CV6 #2305, CV2 #2307: Meta's data-deletion callback).
-  grantedByHash: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
-});
+export const zChannelConnect = z
+  .strictObject({
+    provider: zProvider,
+    // Trimmed before the checks so surrounding whitespace never reaches `channel_connection.external_account_id` and every pod
+    // derives the same advisoryLockKey for the account (#5091); a blank value fails `min(1)` after the trim.
+    externalAccountId: z.string().trim().min(1, 'External account id must not be blank').max(200),
+    displayName: z.string().trim().min(1).max(200),
+    scopes: z.array(z.string().min(1).max(200)).max(100),
+    expiresAt: z.iso.datetime({ offset: true }).nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    // Keyed hash of the platform user who granted the connection (CV6 #2305, CV2 #2307: Meta's data-deletion callback).
+    grantedByHash: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
+    // Public Google Maps Place ID returned by Google Business Profile location metadata (#8180).
+    placeId: z.string().regex(GOOGLE_PLACE_ID_RE).nullable().optional(),
+  })
+  .refine((v) => v.placeId === undefined || v.placeId === null || v.provider === 'google_business', {
+    path: ['placeId'],
+    message: 'placeId is only allowed for google_business connections',
+  });
 export type ChannelConnectInput = z.infer<typeof zChannelConnect>;
 
 async function readPostLockTimestamp(trx: CommandContext['trx']): Promise<Date> {
@@ -152,6 +174,7 @@ export const channelConnect = defineCommand({
       refresh_last_error: null,
       refresh_next_at: null,
       updated_at: now,
+      ...(input.provider === 'google_business' && input.placeId !== undefined ? { place_id: input.placeId } : {}),
     };
     let id: string;
     if (existing) {
@@ -171,7 +194,13 @@ export const channelConnect = defineCommand({
     } else {
       const row = await ctx.trx
         .insertInto('ludy_kernel.channel_connection')
-        .values({ org_id: ctx.orgId, provider: input.provider, external_account_id: input.externalAccountId, ...values })
+        .values({
+          org_id: ctx.orgId,
+          provider: input.provider,
+          external_account_id: input.externalAccountId,
+          place_id: input.provider === 'google_business' ? (input.placeId ?? null) : null,
+          ...values,
+        })
         .returning('id')
         .executeTakeFirstOrThrow()
         .catch((error: unknown) => {
@@ -1457,5 +1486,66 @@ export const channelTelegramBusinessKnown = defineQuery({
   },
 });
 
+const REVIEW_LINKS_MAX = 50;
+
+// Active Google Business Profile locations with a verified Place ID for building review write links (#8180).
+// Projects only connectionId, scrubbed displayName, and `https://search.google.com/local/writereview?placeid=<id>`:
+// never external_account_id, credentials, tokens, connected_by, or inactive connections.
+export async function activeGoogleReviewLinks(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<ReviewLinkItem[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'display_name', 'place_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('provider', '=', 'google_business')
+    .where('status', '=', 'active')
+    .where('place_id', 'is not', null)
+    .orderBy('connected_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(REVIEW_LINKS_MAX)
+    .execute();
+  const out: ReviewLinkItem[] = [];
+  for (const row of rows) {
+    if (!row.place_id || !GOOGLE_PLACE_ID_RE.test(row.place_id)) continue;
+    const label = plainLine(row.display_name, 120) || 'Google Business';
+    out.push({
+      connectionId: row.id,
+      displayName: label,
+      reviewUrl: googleReviewLinkOf(row.place_id),
+    });
+  }
+  return out;
+}
+
+// Browser-only read of the org's Google review links for AI-off order/booking review-ask actions (#8180).
+const channelReviewLinks = defineQuery({
+  name: 'kernel.channel.review_links',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx): Promise<ChannelReviewLinks> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên trình duyệt mới dùng được truy vấn này');
+    }
+    const locations = await activeGoogleReviewLinks(ctx);
+    return zChannelReviewLinks.parse({ locations });
+  },
+});
+
+// Company-grant MCP read of the org's active Google Business Profile review links (`ludy_review_link`, #8180).
+// Owner/admin company grants only: refuses member-bound grants and browser sessions.
+// Returns only connectionId, plainLine displayName, reviewUrl, and tainted: true; zero tokens, external_account_id, or customer PII.
+const mcpReviewLinks = defineQuery({
+  name: 'kernel.mcp.review_links',
+  input: z.strictObject({}),
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<McpReviewLinks> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const locations = await activeGoogleReviewLinks(ctx);
+    return zMcpReviewLinks.parse({ locations, tainted: true });
+  },
+});
+
 export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow];
-export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown];
+export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, channelReviewLinks, mcpReviewLinks];
