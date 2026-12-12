@@ -129,7 +129,7 @@ const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   conversationId: ['contact', 'channel', 'customerMessage'],
-  messageId: ['contact', 'channel', 'customerMessage'],
+  messageId: ['contact', 'channel', 'customerMessage', 'targetComment'],
   // A draft has no number yet, so the quote line may be missing; its state line is always there.
   quoteId: ['quote', 'quoteStatus'],
   bookingId: ['guest', 'eventType', 'bookingTime'],
@@ -201,7 +201,8 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
     return f.value;
   };
   const mismatch = aboutLabels.has('recipientMismatch');
-  const moved = aboutLabels.has('conversationMoved');
+  // Only a proposal still waiting can be refused for it: once sent, rejected or closed the thread has moved on by design (the reply itself is the newer message).
+  const moved = status === 'pending' && aboutLabels.has('conversationMoved');
   const threadId = engage.fields.find((f) => f.key === 'conversationId' && UUID_TEXT.test(f.value))?.value;
   const shownFields = engage.fields.filter((f) => !hiddenId(f));
   // A booking's current time is shown in the reader's own clock beside the instant, like the proposed time below; a state in words.

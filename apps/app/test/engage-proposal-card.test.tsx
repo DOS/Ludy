@@ -563,6 +563,8 @@ describe('a reply on a thread that has moved on, and the comment of a private re
       expect(html).not.toContain(THREAD);
       expect(html).not.toContain('engageAbout');
     }
+    // Once decided the note is gone: a sent reply is itself the newer message.
+    for (const status of ['executed', 'rejected', 'expired']) expect(render('en', status, moved, 'kernel.conversation_reply'), status).not.toContain('engage-conversation-moved');
     // A thread that has not moved shows no such note.
     const fresh = { ...moved, about: moved.about.filter((a) => a.label !== 'conversationMoved') };
     expect(render('en', 'pending', fresh, 'kernel.conversation_reply')).not.toContain('engage-conversation-moved');
