@@ -83,24 +83,37 @@ export const financePeriodicChecklistQuery = defineQuery({
 
     const recurringAgg = await sql<{
       total_active: string;
-      generated_count: string;
+      executed_count: string;
+      blocking_count: string;
       due_amount: string | null;
     }>`
       SELECT
         pg_catalog.count(*)::text AS total_active,
-        pg_catalog.count(g.template_id)::text AS generated_count,
-        pg_catalog.sum(CASE WHEN g.template_id IS NULL THEN t.amount ELSE 0 END)::text AS due_amount
+        pg_catalog.count(*) FILTER (WHERE flags.is_executed)::text AS executed_count,
+        pg_catalog.count(*) FILTER (WHERE flags.is_blocking)::text AS blocking_count,
+        pg_catalog.sum(CASE WHEN NOT flags.is_executed THEN t.amount ELSE 0 END)::text AS due_amount
       FROM ludy_finance.recurring_expense_template t
-      LEFT JOIN ludy_finance.recurring_expense_generation g
-        ON g.org_id = t.org_id AND g.template_id = t.id AND g.period_ym = ${input.month}
+      CROSS JOIN LATERAL (
+        SELECT
+          pg_catalog.bool_or(pr.status = 'executed') IS TRUE AS is_executed,
+          pg_catalog.bool_or(pr.status IN ('pending', 'approved', 'executed')) IS TRUE AS is_blocking
+        FROM ludy_finance.recurring_expense_generation g
+        INNER JOIN ludy_kernel.proposal pr
+          ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+        WHERE g.org_id = t.org_id
+          AND g.template_id = t.id
+          AND g.period_ym = ${input.month}
+      ) flags
       WHERE t.org_id = ${ctx.orgId}::uuid
         AND t.legal_entity_id = ${legalEntityId}::uuid
         AND t.active = true`.execute(ctx.trx);
 
     const recurringRow = recurringAgg.rows[0];
     const recurringRulesTotal = Number(recurringRow?.total_active ?? 0);
-    const recurringGeneratedCount = Number(recurringRow?.generated_count ?? 0);
-    const recurringDueCount = Math.max(0, recurringRulesTotal - recurringGeneratedCount);
+    const recurringExecutedCount = Number(recurringRow?.executed_count ?? 0);
+    const recurringBlockingCount = Number(recurringRow?.blocking_count ?? 0);
+    const recurringDueCount = Math.max(0, recurringRulesTotal - recurringExecutedCount);
+    const recurringGeneratableCount = Math.max(0, recurringRulesTotal - recurringBlockingCount);
     const recurringDueEstimatedAmount = recurringDueCount > 0 ? (recurringRow?.due_amount ?? null) : null;
 
     const unmatchedBankLinesCount = await unbookedBankLines(ctx, legalEntityId, bounds);
@@ -122,7 +135,8 @@ export const financePeriodicChecklistQuery = defineQuery({
       depreciationPendingProposalId: pendingDep?.id ?? null,
       recurringRulesTotal,
       recurringDueCount,
-      recurringGeneratedCount,
+      recurringGeneratedCount: recurringExecutedCount,
+      recurringGeneratableCount,
       recurringDueEstimatedAmount,
       unmatchedBankLinesCount,
     });

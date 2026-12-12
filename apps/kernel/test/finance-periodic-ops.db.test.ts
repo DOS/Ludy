@@ -236,7 +236,8 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
     );
     expect(recDrafts.created.length).toBe(1);
 
-    // Checklist now blocks duplicate proposal creation and shows pending depreciation proposal ID
+    // Checklist now blocks duplicate proposal creation and shows pending depreciation proposal ID,
+    // while keeping recurring_expenses action_needed until the draft is actually executed/posted.
     const afterPrep = await rt.query<FinancePeriodicChecklist>(
       'finance.periodic.checklist',
       { month },
@@ -246,7 +247,12 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
     expect(afterPrep.canPrepareDepreciation).toBe(false);
     expect(afterPrep.canGenerateRecurring).toBe(false);
     expect(afterPrep.canRunBatch).toBe(false);
-    expect(afterPrep.steps[2]?.status).toBe('done');
+    expect(afterPrep.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '15000000',
+    });
 
     // Safety invariant: ZERO journal entries or cash vouchers were posted automatically
     const ledgerCounts = await admin(async (c) => {
@@ -255,5 +261,82 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       return { journalEntries: Number(je.rows[0]?.n ?? 0), cashVouchers: Number(cv.rows[0]?.n ?? 0) };
     });
     expect(ledgerCounts).toEqual({ journalEntries: 0, cashVouchers: 0 });
+
+    // Rejecting the recurring draft re-enables generation and never marks recurring_expenses done.
+    const firstProposalId = recDrafts.created[0]?.proposalId as string;
+    await rt.execute(
+      'kernel.proposal.reject',
+      { id: firstProposalId, reason: 'Cần cập nhật lại hóa đơn thuê' },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterReject = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterReject.canGenerateRecurring).toBe(true);
+    expect(afterReject.canRunBatch).toBe(true);
+    expect(afterReject.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '15000000',
+    });
+
+    // Regenerate -> simulate 'failed' -> still action_needed and regeneratable.
+    const secondDrafts = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, legalEntityId: org1.entity },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(secondDrafts.created).toHaveLength(1);
+    const failedProposalId = secondDrafts.created[0]?.proposalId as string;
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'failed' WHERE org_id = $1 AND id = $2`, [org1.orgId, failedProposalId]),
+    );
+    const afterFail = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterFail.canGenerateRecurring).toBe(true);
+    expect(afterFail.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '15000000',
+    });
+
+    // Regenerate a third time and approve -> DB status 'executed' -> recurring_expenses becomes done with count=1 (no fan-out).
+    const thirdDrafts = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, legalEntityId: org1.entity },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(thirdDrafts.created).toHaveLength(1);
+    const finalProposalId = thirdDrafts.created[0]?.proposalId as string;
+    const finalDetail = await rt.query<{ revision: number }>(
+      'kernel.inbox.get',
+      { id: finalProposalId },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: finalProposalId, revision: finalDetail.revision },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const afterExecute = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterExecute.canGenerateRecurring).toBe(false);
+    expect(afterExecute.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'done',
+      count: 1,
+      estimatedAmount: null,
+    });
   });
 });

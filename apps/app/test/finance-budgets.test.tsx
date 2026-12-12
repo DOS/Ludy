@@ -221,6 +221,37 @@ describe('finance-budgets pure helpers', () => {
     expect(eligibleTemplatesForDraftGeneration(SAMPLE_TEMPLATES).map((t) => t.id)).toEqual([
       '0190a000-0000-7000-8000-000000000101',
     ]);
+
+    const baseTemplate = SAMPLE_TEMPLATES[0] as RecurringExpenseTemplateView;
+    const mixedStatuses: readonly RecurringExpenseTemplateView[] = [
+      ...SAMPLE_TEMPLATES,
+      {
+        ...baseTemplate,
+        id: '0190a000-0000-7000-8000-000000000103',
+        label: 'Rejected draft template',
+        generationStatus: 'rejected',
+        proposalId: '0190a000-0000-7000-8000-000000000203',
+      },
+      {
+        ...baseTemplate,
+        id: '0190a000-0000-7000-8000-000000000104',
+        label: 'Approved posted template',
+        generationStatus: 'approved',
+        proposalId: '0190a000-0000-7000-8000-000000000204',
+      },
+      {
+        ...baseTemplate,
+        id: '0190a000-0000-7000-8000-000000000105',
+        label: 'Inactive rejected template',
+        active: false,
+        generationStatus: 'rejected',
+        proposalId: '0190a000-0000-7000-8000-000000000205',
+      },
+    ];
+    expect(eligibleTemplatesForDraftGeneration(mixedStatuses).map((t) => t.id)).toEqual([
+      '0190a000-0000-7000-8000-000000000101',
+      '0190a000-0000-7000-8000-000000000103',
+    ]);
   });
 });
 
@@ -332,6 +363,49 @@ describe('Budget vs Actual UI components', () => {
     expect(html).toContain('Đã tạo 1 chứng từ nháp cho tháng 2026-12.');
     expect(html).toContain('Bỏ qua 1 mẫu đã có chứng từ nháp trong tháng này.');
     expect(html).toContain('href="/o/demo/inbox"');
+  });
+
+  it('displays approved/posted status clearly and enables regeneration for rejected drafts', async () => {
+    const baseTemplate = SAMPLE_TEMPLATES[0] as RecurringExpenseTemplateView;
+    const templates: readonly RecurringExpenseTemplateView[] = [
+      {
+        ...baseTemplate,
+        id: '0190a000-0000-7000-8000-000000000111',
+        label: 'Posted rent',
+        generationStatus: 'approved',
+        proposalId: '0190a000-0000-7000-8000-000000000211',
+      },
+      {
+        ...baseTemplate,
+        id: '0190a000-0000-7000-8000-000000000112',
+        label: 'Rejected internet',
+        generationStatus: 'rejected',
+        proposalId: '0190a000-0000-7000-8000-000000000212',
+      },
+    ];
+
+    const html = await renderHtml(
+      <RecurringExpensesPanel
+        slug="demo"
+        month="2026-12"
+        templates={templates}
+        canManage={true}
+        canGenerate={true}
+        isGenerating={false}
+        lastResult={null}
+        generateError={null}
+        onAddTemplate={() => {}}
+        onEditTemplate={() => {}}
+        onToggleActive={() => {}}
+        onRemoveTemplate={() => {}}
+        onGenerateDrafts={() => {}}
+      />,
+      'vi',
+    );
+
+    expect(html).toContain('Đã duyệt ghi sổ');
+    expect(html).toContain('Đã từ chối');
+    expect(html).toContain('data-testid="recurring-generate-all"');
   });
 });
 

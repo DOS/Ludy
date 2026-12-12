@@ -42,6 +42,7 @@ import { VOUCHER_LABELS, voucherProblems, type VoucherProblem } from './domain/c
 import {
   buildRecurringVoucherDescription,
   clampDayToMonth,
+  isBlockingProposalStatus,
   mapProposalStatusToGenerationStatus,
 } from './domain/recurring-expenses.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -176,15 +177,24 @@ export const financeRecurringExpenseTemplatesListQuery = defineQuery({
         t.cash_account,
         t.day_of_month,
         t.active,
-        g.proposal_id,
-        pr.status AS proposal_status
+        latest.proposal_id,
+        latest.proposal_status
       FROM ludy_finance.recurring_expense_template t
       LEFT JOIN ludy_kernel.party p
         ON p.org_id = t.org_id AND p.id = t.party_id
-      LEFT JOIN ludy_finance.recurring_expense_generation g
-        ON g.org_id = t.org_id AND g.template_id = t.id AND g.period_ym = ${input.month}
-      LEFT JOIN ludy_kernel.proposal pr
-        ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+      LEFT JOIN LATERAL (
+        SELECT
+          g.proposal_id,
+          pr.status AS proposal_status
+        FROM ludy_finance.recurring_expense_generation g
+        LEFT JOIN ludy_kernel.proposal pr
+          ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+        WHERE g.org_id = t.org_id
+          AND g.template_id = t.id
+          AND g.period_ym = ${input.month}
+        ORDER BY g.created_at DESC, g.id DESC
+        LIMIT 1
+      ) latest ON true
       WHERE t.org_id = ${ctx.orgId}
         AND t.legal_entity_id = ${entity}
       ORDER BY t.active DESC, t.day_of_month ASC, t.id ASC
@@ -397,18 +407,29 @@ export const financeRecurringExpenseGenerateDraftsCommand = defineCommand({
       .limit(RECURRING_EXPENSE_TEMPLATES_MAX)
       .execute()) as unknown as TemplateRow[];
 
-    const existingRows = await ctx.trx
-      .selectFrom('ludy_finance.recurring_expense_generation')
-      .select(['template_id', 'proposal_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', entity)
-      .where('period_ym', '=', input.month)
-      .where('template_id', 'is not', null)
-      .execute();
+    const { rows: existingRows } = await sql<{
+      template_id: string;
+      proposal_id: string;
+      proposal_status: string | null;
+    }>`
+      SELECT
+        g.template_id,
+        g.proposal_id,
+        pr.status AS proposal_status
+      FROM ludy_finance.recurring_expense_generation g
+      LEFT JOIN ludy_kernel.proposal pr
+        ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+      WHERE g.org_id = ${ctx.orgId}
+        AND g.legal_entity_id = ${entity}
+        AND g.period_ym = ${input.month}
+        AND g.template_id IS NOT NULL
+      ORDER BY g.created_at DESC, g.id DESC`.execute(ctx.trx);
 
-    const existingByTemplate = new Map<string, string>();
+    const blockingByTemplate = new Map<string, string>();
     for (const row of existingRows) {
-      if (row.template_id) existingByTemplate.set(row.template_id, row.proposal_id);
+      if (!blockingByTemplate.has(row.template_id) && isBlockingProposalStatus(row.proposal_status)) {
+        blockingByTemplate.set(row.template_id, row.proposal_id);
+      }
     }
 
     const created: RecurringExpenseGeneratedItem[] = [];
@@ -416,7 +437,7 @@ export const financeRecurringExpenseGenerateDraftsCommand = defineCommand({
     const failed: RecurringExpenseFailedItem[] = [];
 
     for (const template of templates) {
-      const existingProposalId = existingByTemplate.get(template.id);
+      const existingProposalId = blockingByTemplate.get(template.id);
       if (existingProposalId) {
         skipped.push({ templateId: template.id, reason: 'already_generated', proposalId: existingProposalId });
         continue;
@@ -458,7 +479,7 @@ export const financeRecurringExpenseGenerateDraftsCommand = defineCommand({
           .execute();
 
         await sql`RELEASE SAVEPOINT sp_recurring_draft`.execute(ctx.trx);
-        existingByTemplate.set(template.id, proposalRes.proposalId);
+        blockingByTemplate.set(template.id, proposalRes.proposalId);
         created.push({ templateId: template.id, proposalId: proposalRes.proposalId, voucherDate });
       } catch (error: unknown) {
         await sql`ROLLBACK TO SAVEPOINT sp_recurring_draft`.execute(ctx.trx);

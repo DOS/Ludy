@@ -5,6 +5,8 @@ import {
   buildRecurringVoucherDescription,
   clampDayToMonth,
   daysInMonth,
+  isBlockingProposalStatus,
+  isCompletedProposalStatus,
   mapProposalStatusToGenerationStatus,
 } from '../src/domain/recurring-expenses.ts';
 
@@ -30,8 +32,29 @@ describe('recurring fixed-expense domain helpers', () => {
     expect(mapProposalStatusToGenerationStatus(undefined)).toBe('not_generated');
     expect(mapProposalStatusToGenerationStatus('pending')).toBe('pending_approval');
     expect(mapProposalStatusToGenerationStatus('approved')).toBe('approved');
+    expect(mapProposalStatusToGenerationStatus('executed')).toBe('approved');
     expect(mapProposalStatusToGenerationStatus('rejected')).toBe('rejected');
+    expect(mapProposalStatusToGenerationStatus('failed')).toBe('rejected');
     expect(mapProposalStatusToGenerationStatus('expired')).toBe('rejected');
+  });
+
+  it('classifies blocking and completed proposal statuses accurately for regeneration and periodic ops', () => {
+    expect(isBlockingProposalStatus(null)).toBe(false);
+    expect(isBlockingProposalStatus(undefined)).toBe(false);
+    expect(isBlockingProposalStatus('pending')).toBe(true);
+    expect(isBlockingProposalStatus('approved')).toBe(true);
+    expect(isBlockingProposalStatus('executed')).toBe(true);
+    expect(isBlockingProposalStatus('rejected')).toBe(false);
+    expect(isBlockingProposalStatus('failed')).toBe(false);
+    expect(isBlockingProposalStatus('expired')).toBe(false);
+
+    expect(isCompletedProposalStatus(null)).toBe(false);
+    expect(isCompletedProposalStatus('pending')).toBe(false);
+    expect(isCompletedProposalStatus('approved')).toBe(false);
+    expect(isCompletedProposalStatus('executed')).toBe(true);
+    expect(isCompletedProposalStatus('rejected')).toBe(false);
+    expect(isCompletedProposalStatus('failed')).toBe(false);
+    expect(isCompletedProposalStatus('expired')).toBe(false);
   });
 
   it('builds a concise voucher description capped at 300 characters', () => {
