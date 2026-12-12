@@ -3846,6 +3846,29 @@ export const vi = {
         net_jump_over_20pct: 'Net đổi > 20%',
         refused_line: 'Dòng lỗi / từ chối',
       },
+      ai: {
+        title: 'Ly tóm tắt biến động lương',
+        subtitle: 'Chỉ gửi số liệu ẩn danh D1..Dn và E1..En tới AI; tên nhân viên và phòng ban giữ cục bộ.',
+        subtitleNoBaseline: 'Chưa có kỳ đối chiếu trước đó; Ly chỉ tóm tắt tổng hợp kỳ hiện tại.',
+        runButton: 'Hỏi Ly tóm tắt biến động',
+        running: 'Đang tóm tắt...',
+        resultHeading: 'Tóm tắt biến động bảng lương',
+        nextActionsHeading: 'Gợi ý rà soát cho nhân sự & chủ doanh nghiệp',
+        status: {
+          used: 'Ly đã phân tích',
+          off: 'AI đang tắt (bản chuẩn xác)',
+          over_budget: 'Hết hạn mức AI (bản chuẩn xác)',
+          error: 'Tóm tắt chuẩn xác',
+        },
+        fallbackCta: {
+          off: 'AI đang tắt: đang hiện tóm tắt chuẩn xác. Bạn vẫn có thể rà soát biến động bên dưới hoặc bật AI ở Cộng sự AI.',
+          over_budget: 'Hết hạn mức AI tháng: đang hiện tóm tắt chuẩn xác. Hãy kiểm tra số liệu bên dưới hoặc chỉnh hạn mức ở Cộng sự AI.',
+          error: 'AI tạm thời không phản hồi: đang hiện tóm tắt chuẩn xác để bạn tiếp tục rà soát bảng lương.',
+        },
+        scopeCounts: 'Phạm vi tóm tắt: {departments} phòng ban (D1..Dn), {movers} nhân sự (E1..En).',
+        truncatedNotice: 'AI đọc tối đa {limit} nhân sự có biến động thực nhận lớn nhất trong tổng số {total} người.',
+        advisoryNote: 'Ly chỉ tóm tắt xu hướng (chỉ nhận mã D1..Dn và E1..En): nhân sự và chủ doanh nghiệp kiểm tra và phê duyệt bảng lương.',
+      },
     },
     stage7e: {
       publishTitle: 'Phát hành phiếu lương nội bộ',
@@ -20858,6 +20881,7 @@ export const vi = {
       hr_preboarding_readiness: 'Ly tóm tắt sẵn sàng tiếp nhận nhân viên theo mã ẩn danh C1..Cn (không gửi tên thật hay giấy tờ)',
       hr_shift_schedule_check: 'Ly kiểm tra lịch ca tuần theo mã ẩn danh E1..En (không gửi tên thật hay ghi chú)',
       hr_timesheet_freeze_check: 'Ly kiểm tra trước khi chốt bảng công tháng theo mã ẩn danh E1..En (không gửi tên thật hay ghi chú phản hồi)',
+      hr_payroll_variance_digest: 'Ly tóm tắt biến động lương tháng theo mã ẩn danh D1..Dn và E1..En (không gửi tên thật hay PII)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -31867,6 +31891,10 @@ export const vi = {
           sync_stage8c: 'Đồng bộ phụ cấp định kỳ và thưởng KPI/hoa hồng đã duyệt vào bảng lương đang soạn',
           thirteenth_month_preview: 'Xem trước tính lương tháng 13 theo tỷ lệ cho bảng lương đang soạn',
           variance: 'Đối chiếu biến động bảng lương theo tháng với kỳ đối chiếu',
+        },
+        variance: {
+          ai_audit: 'Ghi nhận một lần Ly tóm tắt biến động bảng lương theo tháng (chỉ số lượng và trạng thái, không có dữ liệu cá nhân)',
+          ai_source: 'Đọc số liệu biến động lương ẩn danh D1..Dn và E1..En để Ly tóm tắt',
         },
         allowance: {
           create: 'Thêm khoản phụ cấp định kỳ hàng tháng tách phần miễn thuế và chịu thuế TNCN',

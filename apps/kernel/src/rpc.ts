@@ -90,7 +90,11 @@ import {
   type IntentSource,
   type OrgSummary,
 } from '@ludy/kernel';
-import type { OriginalRemedy, PartyTaxLookupResult } from '@ludy/kernel-contract';
+import type {
+  HrPayrollVarianceAiSource,
+  OriginalRemedy,
+  PartyTaxLookupResult,
+} from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
@@ -212,6 +216,11 @@ import {
   hrTimesheetFreezeAi,
   type HrTimesheetFreezeAiPorts,
 } from './hr-timesheet-freeze-ai.ts';
+import {
+  hrPayrollVarianceAi,
+  summarizeHrPayrollVarianceWithLy,
+  type HrPayrollVarianceAiPorts,
+} from './hr-payroll-variance-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -354,7 +363,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -1235,6 +1244,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollVarianceAi = hrPayrollVarianceAi(
+    conversationReader?.hrPayrollVarianceDigest
+      ? {
+          hrPayrollVarianceDigest: conversationReader.hrPayrollVarianceDigest.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1796,6 +1813,11 @@ export function createRpcHandler(
   const hrTimesheetFreezeAiPorts = (orgId: string, actor: UserActor): HrTimesheetFreezeAiPorts => ({
     readSource: (input) => runtime.query<HrTimesheetFreezeAiSource>('hr.timesheet_period.ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.timesheet_period.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPayrollVarianceAiPorts = (orgId: string, actor: UserActor): HrPayrollVarianceAiPorts => ({
+    readSource: (input) => runtime.query<HrPayrollVarianceAiSource>('hr.payroll.variance.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.payroll.variance.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2975,6 +2997,20 @@ export function createRpcHandler(
           syncStage8c: os.hr.payroll.runs.syncStage8c.handler(hrCommand('hr.payroll.run.sync_stage8c')),
           approve: os.hr.payroll.runs.approve.handler(hrCommand('hr.payroll.run.approve')),
           variance: os.hr.payroll.runs.variance.handler(hrQuery('hr.payroll.run.variance')),
+          varianceDigest: os.hr.payroll.runs.varianceDigest.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeHrPayrollVarianceWithLy(
+                payrollVarianceAi,
+                hrPayrollVarianceAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
         recurringAllowances: {
           list: os.hr.payroll.recurringAllowances.list.handler(hrQuery('hr.payroll.allowance.list')),
@@ -6282,16 +6318,41 @@ export function createRpcHandler(
         download: os.financeMonthEnd.taxFilingReceipts.download.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const meta = await runtime.query<TaxFilingReceiptMeta>('finance.tax_filing_receipt.meta', input, { actor, orgId });
+            // Defense-in-depth (#8257): enforce kernel.file.get (can_read_sign_file + original_deleted_at) and
+            // exact file ID + SHA-256 + storage binding at the RPC edge before reading bytes.
+            const file = await runtime.query<{
+              id: string;
+              sha256: string;
+              storage_key: string;
+              generation: string | null;
+              size_bytes: string;
+              source: string;
+            }>('kernel.file.get', { id: meta.fileId }, { actor, orgId });
+            if (
+              file.id.toLowerCase() !== meta.fileId.toLowerCase() ||
+              !isAllowedReceiptFileSource(file.source) ||
+              file.sha256.toLowerCase() !== meta.sha256.toLowerCase() ||
+              file.storage_key !== meta.storageKey ||
+              file.generation !== meta.generation ||
+              Number(file.size_bytes) !== meta.sizeBytes
+            ) {
+              throw new DomainError('FORBIDDEN', 403, 'Tệp biên nhận nộp thuế không khớp với bản lưu trữ hợp lệ');
+            }
             if (!store) {
               throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
             }
-            const bytes = await readVerifiedTaxFilingReceipt(store, meta);
+            const bytes = await readVerifiedTaxFilingReceipt(store, {
+              ...meta,
+              sha256: file.sha256.toLowerCase(),
+              storageKey: file.storage_key,
+              generation: file.generation,
+            });
             return {
               receiptId: meta.receiptId,
               fileName: meta.fileName,
               contentType: meta.contentType,
               sizeBytes: meta.sizeBytes,
-              sha256: meta.sha256,
+              sha256: file.sha256.toLowerCase(),
               contentBase64: Buffer.from(bytes).toString('base64'),
             };
           }),

@@ -20,6 +20,11 @@ export const TAX_FILING_RECEIPT_CONTENT_TYPES = [
 ] as const;
 export type TaxFilingReceiptContentType = (typeof TAX_FILING_RECEIPT_CONTENT_TYPES)[number];
 
+// Only direct document uploads are allowed as tax filing receipts (excludes eSign, HR contracts, meeting media,
+// social media, portal imports, invoice-correction agreements, and inbound email attachments; #8257).
+export const TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES = ['upload'] as const;
+export type TaxFilingReceiptAllowedFileSource = (typeof TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES)[number];
+
 export const TAX_FILING_LIFECYCLE_STATES = ['not_filed', 'filed', 'receipt_stored'] as const;
 export type TaxFilingLifecycleState = (typeof TAX_FILING_LIFECYCLE_STATES)[number];
 
@@ -48,6 +53,23 @@ export function isValidIsoDate(date: string): boolean {
 
 export function isAllowedReceiptContentType(contentType: string): contentType is TaxFilingReceiptContentType {
   return (TAX_FILING_RECEIPT_CONTENT_TYPES as readonly string[]).includes(contentType);
+}
+
+export function isAllowedReceiptFileSource(source: string): source is TaxFilingReceiptAllowedFileSource {
+  return (TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES as readonly string[]).includes(source);
+}
+
+/**
+ * Checks that the stored file MIME type is allowed and matches the declared PDF/XML receipt format
+ * (treating application/xml and text/xml as XML-equivalent).
+ */
+export function isCompatibleReceiptContentType(
+  storedContentType: string,
+  declaredContentType: TaxFilingReceiptContentType,
+): boolean {
+  if (!isAllowedReceiptContentType(storedContentType)) return false;
+  if (declaredContentType === 'application/pdf') return storedContentType === 'application/pdf';
+  return storedContentType === 'application/xml' || storedContentType === 'text/xml';
 }
 
 /**
