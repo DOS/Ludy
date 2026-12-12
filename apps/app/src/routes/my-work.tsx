@@ -3573,54 +3573,6 @@ export function MyWorkPage() {
         }}
         onClearTagFilter={() => setTagFilter('')}
       />
-      {needsWork && (
-        <MyWorkSmartFiltersStrip
-          savedFilters={savedSmartFilters}
-          activeFilter={activeSmartFilter}
-          onSelectFilter={(next) => {
-            setActiveSmartFilter(next);
-            setSelected(null);
-          }}
-          writer={writer}
-          pending={smartFilterCreate.isPending || smartFilterUpdate.isPending || smartFilterDelete.isPending}
-          onOpenCreateDialog={() => {
-            smartFilterCreate.reset();
-            smartFilterUpdate.reset();
-            smartFilterDelete.reset();
-            setSmartFilterDialog({
-              mode: 'create',
-              filter: null,
-              initialCriteria: buildCriteriaFromCurrentFilters({
-                priorityFilter,
-                tagFilter,
-                listFilter: effectiveListFilter,
-                projectFilter: effectiveProjectFilter,
-                searchQuery,
-              }),
-            });
-          }}
-          onOpenEditDialog={(item) => {
-            smartFilterCreate.reset();
-            smartFilterUpdate.reset();
-            smartFilterDelete.reset();
-            setSmartFilterDialog({ mode: 'edit', filter: item });
-          }}
-          onTogglePin={(item) => {
-            smartFilterUpdate.mutate({
-              filterId: item.id,
-              revision: item.revision,
-              icon: item.icon,
-              value: {
-                name: item.name,
-                color: item.color,
-                pinned: !item.pinned,
-                criteria: item.criteria,
-              },
-            });
-          }}
-        />
-      )}
-      {view !== 'trash' && <MyWorkStreakCard summary={weeklyStreak} today={today} locale={locale} />}
       <MyWorkVyPlannerPanel
         slug={slug}
         open={vyOpen}
@@ -3649,6 +3601,54 @@ export function MyWorkPage() {
                 }
               : {})}
           />
+          {needsWork && (
+            <MyWorkSmartFiltersStrip
+              savedFilters={savedSmartFilters}
+              activeFilter={activeSmartFilter}
+              onSelectFilter={(next) => {
+                setActiveSmartFilter(next);
+                setSelected(null);
+              }}
+              writer={writer}
+              pending={smartFilterCreate.isPending || smartFilterUpdate.isPending || smartFilterDelete.isPending}
+              onOpenCreateDialog={() => {
+                smartFilterCreate.reset();
+                smartFilterUpdate.reset();
+                smartFilterDelete.reset();
+                setSmartFilterDialog({
+                  mode: 'create',
+                  filter: null,
+                  initialCriteria: buildCriteriaFromCurrentFilters({
+                    priorityFilter,
+                    tagFilter,
+                    listFilter: effectiveListFilter,
+                    projectFilter: effectiveProjectFilter,
+                    searchQuery,
+                  }),
+                });
+              }}
+              onOpenEditDialog={(item) => {
+                smartFilterCreate.reset();
+                smartFilterUpdate.reset();
+                smartFilterDelete.reset();
+                setSmartFilterDialog({ mode: 'edit', filter: item });
+              }}
+              onTogglePin={(item) => {
+                smartFilterUpdate.mutate({
+                  filterId: item.id,
+                  revision: item.revision,
+                  icon: item.icon,
+                  value: {
+                    name: item.name,
+                    color: item.color,
+                    pinned: !item.pinned,
+                    criteria: item.criteria,
+                  },
+                });
+              }}
+            />
+          )}
+          {view !== 'trash' && <MyWorkStreakCard summary={weeklyStreak} today={today} locale={locale} />}
           {needsWork && effectiveListFilter === 'all' && work.data?.noSeatHint && (
             <Alert className="border-border bg-muted/35" data-testid="my-work-no-seat-hint">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">

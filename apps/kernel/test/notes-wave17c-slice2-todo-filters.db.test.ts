@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
-import { enterContext, type Actor as DbActor } from '@ludy/db/context';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
@@ -20,7 +19,7 @@ import type {
   TodoFilterWritten,
   TodoFiltersResponse,
 } from '@ludy/kernel-contract';
-import { Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { Runtime, mintContextToken, type BlobStore } from '@ludy/kernel-runtime';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -57,11 +56,33 @@ suite('notes author-only saved smart filters on PostgreSQL (#8350)', () => {
     }
   }
 
+  type DbActor =
+    | { type: 'user'; userId: string }
+    | { type: 'system' }
+    | { type: 'agent'; agentId: string; runId: string };
+
   async function inSqlContext<T>(pool: pg.Pool, orgId: string, actor: DbActor, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await enterContext(client, { orgId, actor });
+      if (actor.type === 'user') {
+        const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
+          userId: actor.userId,
+          orgId,
+          sessionId: null,
+          aal: 'aal1',
+          mfaAt: null,
+        });
+        await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, token]);
+      } else if (actor.type === 'system') {
+        await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      } else {
+        await client.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
+          orgId,
+          actor.agentId,
+          actor.runId,
+        ]);
+      }
       const res = await fn(client);
       await client.query('COMMIT');
       return res;
@@ -313,14 +334,36 @@ suite('notes author-only saved smart filters on PostgreSQL (#8350)', () => {
       ),
     ).rejects.toMatchObject({ code: '42501' });
 
+    const installed = await app.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(orgA.owner), orgId: orgA.orgId },
+    );
+    await app.execute(
+      'kernel.task.create',
+      { title: 'Tác vụ kiểm thử cô lập', assigneePositionId: installed.positionId },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    const agentRun = await worker.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: installed.agentId },
+      { actor: SYSTEM, orgId: orgA.orgId },
+    );
+    expect(agentRun.runId).toBeTruthy();
+
     // Direct SQL isolation for other member, owner, admin, system, agent, and cross-org owner.
     const blockedActors: Array<{ label: string; orgId: string; pool: pg.Pool; actor: DbActor }> = [
       { label: 'other member', orgId: orgA.orgId, pool: appPool, actor: { type: 'user', userId: orgA.b } },
       { label: 'org owner', orgId: orgA.orgId, pool: appPool, actor: { type: 'user', userId: orgA.owner } },
       { label: 'org admin', orgId: orgA.orgId, pool: appPool, actor: { type: 'user', userId: orgA.adminUser } },
       { label: 'viewer', orgId: orgA.orgId, pool: appPool, actor: { type: 'user', userId: orgA.viewer } },
-      { label: 'system', orgId: orgA.orgId, pool: workerPool, actor: { type: 'system', component: 'probe' } },
-      { label: 'agent', orgId: orgA.orgId, pool: workerPool, actor: { type: 'agent', agentId: randomUUID() } },
+      { label: 'system', orgId: orgA.orgId, pool: workerPool, actor: { type: 'system' } },
+      {
+        label: 'agent',
+        orgId: orgA.orgId,
+        pool: workerPool,
+        actor: { type: 'agent', agentId: installed.agentId, runId: agentRun.runId as string },
+      },
       { label: 'cross-org owner', orgId: orgB.orgId, pool: appPool, actor: { type: 'user', userId: orgB.owner } },
     ];
     for (const probe of blockedActors) {

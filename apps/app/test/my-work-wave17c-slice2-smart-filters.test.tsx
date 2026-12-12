@@ -19,6 +19,22 @@ import {
   computeWeeklyStreak,
 } from '../src/lib/my-work-smart-filters.ts';
 
+vi.mock('../src/lib/api.ts', () => {
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    clientForOrg: () => node([]),
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  };
+});
+
 vi.mock('@ludy/ui/components/dialog', () => ({
   Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? <div data-mock="dialog">{children}</div> : null),
   DialogClose: ({ children }: { children?: ReactNode }) => <button type="button" data-mock="dialog-close">{children}</button>,
