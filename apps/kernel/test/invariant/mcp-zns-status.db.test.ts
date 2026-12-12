@@ -205,10 +205,10 @@ suite('who reaches crm.mcp.zns_status, and what it gives back (#8178)', () => {
       rt.query('crm.mcp.zns_status', {}, { actor: a.actor(a.owner, memberBoundOwnerGrant, ['ludy.read'], 'member'), orgId: a.orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Plain member role is refused (403).
+    // Plain member role holding a company grant is refused (401 MCP_GRANT_INVALID by company-grant standing check).
     await expect(
       rt.query('crm.mcp.zns_status', {}, { actor: a.actor(a.member, memberRoleCompanyGrant, ['ludy.read'], 'company'), orgId: a.orgId }),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
 
     // Browser sessions (owner and member) are refused (403).
     await expect(rt.query('crm.mcp.zns_status', {}, { actor: asUser(a.owner, true), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
