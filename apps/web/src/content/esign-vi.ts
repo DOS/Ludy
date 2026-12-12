@@ -240,7 +240,7 @@ export const esignVi = {
     },
     sealing: {
       title: 'Niêm phong SHA-256 & Kho Q1-Q4',
-      sub: 'Xác minh QR · Lưu lô PDF ký giấy · thư mục gắn sao',
+      sub: 'Xác minh QR · Lưu lô PDF ký giấy · Thư mục gắn sao',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
       nodes: ['Đã ký', 'Thư mục Q1-Q4', 'Biên bản A4'],
