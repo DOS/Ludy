@@ -154,11 +154,20 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
       quarterSummaryNotes: refuse,
       monthEndSummary: async () => {
         readerCalls++;
-        return { kind: 'ok' as const, summary: 'LLM summary', topActions: [] };
+        return {
+          kind: 'summary' as const,
+          summary: 'LLM summary',
+          topActions: [{ actionKey: 'lock_period' as const, reason: 'Period is clean and ready to lock.' }],
+        };
       },
       suggestExportTemplate: async () => {
         readerCalls++;
-        return { aiStatus: 'ok' as const, sheetName: 'AI', dateFormat: 'dd/MM/yyyy' as const, columns: [{ header: 'Ngày', fieldKey: 'entry_date' }] };
+        return {
+          aiStatus: 'ok' as const,
+          sheetName: 'AI',
+          dateFormat: 'DD/MM/YYYY' as const,
+          columns: [{ header: 'Ngày', fieldKey: 'entryDate' as const }],
+        };
       },
     } as unknown as ConversationReader;
     appOn = createHttpApp({ ...deps, aiEnabled: false, conversationReader: reader });
@@ -239,7 +248,7 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
         const calls = names();
         expect(response.status).toBe(200);
         expect(((await response.json()) as { json: { ai: string } }).json.ai).not.toBe('off');
-        expect(calls).toEqual(['finance.ly_ops.kill_switch.check', endpoint.report]);
+        expect(calls).toEqual(['finance.ly_ops.kill_switch.check', endpoint.report, 'finance.ly_ops.kill_switch.check']);
       });
     });
   }
@@ -275,6 +284,10 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
       expect(((await explainRes.json()) as { json: unknown }).json).toEqual({ ai: 'off', text: null });
       expect(names()).toEqual(['finance.ly_ops.kill_switch.check', 'finance.explain.access']);
 
+      const monthCloseRes = await call(appOn, ownerA, 'financeMonthClose/explain', { month: ENDED_MONTH, lang: 'vi' }, slugA);
+      expect(monthCloseRes.status).toBe(200);
+      expect(((await monthCloseRes.json()) as { json: unknown }).json).toEqual({ ai: 'off', text: null, order: [] });
+
       const summaryRes = await call(appOn, ownerA, 'financeMonthEnd/summary', { month: ENDED_MONTH, lang: 'vi' }, slugA);
       expect(summaryRes.status).toBe(200);
       const summaryJson = ((await summaryRes.json()) as { json: { ai: string; fallback: boolean } }).json;
@@ -285,7 +298,7 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
         appOn,
         ownerA,
         'exportTemplates/suggest',
-        { voucherKind: 'receipt', prompt: 'unknown custom columns xyz', language: 'en' },
+        { voucherKind: 'cash', prompt: 'unknown custom columns xyz', language: 'en' },
         slugA,
       );
       expect(suggestRes.status).toBe(200);

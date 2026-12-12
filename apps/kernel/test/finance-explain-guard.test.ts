@@ -65,7 +65,37 @@ describe('explainOrOff', () => {
     expect(t.read).toHaveBeenCalledTimes(1);
     expect(t.explain).toHaveBeenCalledTimes(1);
     expect(t.explain).toHaveBeenCalledWith({ figures: 1 });
-    expect(t.calls).toEqual([{ name: 'finance.ly_ops.kill_switch.check', input: {} }]);
+    expect(t.calls).toEqual([
+      { name: 'finance.ly_ops.kill_switch.check', input: {} },
+      { name: 'finance.ly_ops.kill_switch.check', input: {} },
+    ]);
+  });
+
+  it('re-checks kill switch after read() so engaging kill switch mid-report stops the LLM call', async () => {
+    let checkCount = 0;
+    const runtime = {
+      query: vi.fn(async (name: string) => {
+        if (name === 'finance.ly_ops.kill_switch.check') {
+          checkCount += 1;
+          return { stopped: checkCount >= 2 };
+        }
+        return { ok: true };
+      }),
+    };
+    const read = vi.fn(async () => ({ figures: 42 }));
+    const explain = vi.fn(async (): Promise<Answer> => ({ ai: 'used', text: 'should not run' }));
+    const result = await explainOrOff({
+      runtime,
+      ctx: CTX,
+      hasReader: true,
+      legalEntityId: undefined,
+      off: { ai: 'off' as const, text: null },
+      read,
+      explain,
+    });
+    expect(result).toEqual({ ai: 'off', text: null });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(explain).not.toHaveBeenCalled();
   });
 
   it('with a reader and kill switch engaged skips report read and LLM, checks entity access, and returns off', async () => {
@@ -111,7 +141,11 @@ describe('withKillSwitchOff and deterministic AI-off fallbacks (#8356)', () => {
   });
 
   it('stops LLM invocation on financeMonthEnd.summary and returns deterministic AI-off fallback when kill switch is engaged', async () => {
-    const monthEndSummary = vi.fn(async () => ({ kind: 'ok' as const, summary: 'LLM text', topActions: [] }));
+    const monthEndSummary = vi.fn(async () => ({
+      kind: 'summary' as const,
+      summary: 'LLM text',
+      topActions: [{ actionKey: 'lock_period' as const, reason: 'All clean' }],
+    }));
     const runtime = { query: vi.fn(async () => ({ stopped: true })) };
     const baseAi = monthEndSummaryAi({ monthEndSummary }, new DraftBudget());
     const effectiveAi = await withKillSwitchOff(runtime, CTX, baseAi);
@@ -131,7 +165,7 @@ describe('withKillSwitchOff and deterministic AI-off fallbacks (#8356)', () => {
       month: '2026-10',
       legalEntityId: '11111111-1111-4111-8111-111111111111',
       regime: 'tt133',
-      currency: 'VND',
+      stockClosePending: false,
       summary: {
         grossRevenue: '0',
         revenueDeductions: '0',
@@ -139,23 +173,17 @@ describe('withKillSwitchOff and deterministic AI-off fallbacks (#8356)', () => {
         cogs: '0',
         grossProfit: '0',
         grossMarginPct: null,
-        operatingExpense: '0',
-        operatingProfit: '0',
-        operatingMarginPct: null,
+        sellingExpenses: '0',
+        adminExpenses: '0',
+        operatingExpenses: '0',
+        operatingContribution: '0',
+        operatingContributionLabel: 'Lợi nhuận từ hoạt động SXKD trước thu chi tài chính',
+        operatingContributionMarginPct: null,
       },
       comparison: null,
       byChannel: [],
       bySku: [],
       byCustomer: [],
-      reconciliation: {
-        b02NetRevenue: '0',
-        b02Cogs: '0',
-        b02GrossProfit: '0',
-        channelNetRevenueSum: '0',
-        skuNetRevenueSum: '0',
-        customerNetRevenueSum: '0',
-        matchesB02: true,
-      },
     };
 
     const result = await explainMonthEndSummary(effectiveAi, 'org-1', 'user-1', audit, pnl, 'not_filed', 'vi');
@@ -168,8 +196,8 @@ describe('withKillSwitchOff and deterministic AI-off fallbacks (#8356)', () => {
     const suggestExportTemplate = vi.fn(async () => ({
       aiStatus: 'ok' as const,
       sheetName: 'AI Sheet',
-      dateFormat: 'dd/MM/yyyy' as const,
-      columns: [{ header: 'Ngày', fieldKey: 'entry_date' }],
+      dateFormat: 'DD/MM/YYYY' as const,
+      columns: [{ header: 'Ngày', fieldKey: 'entryDate' as const }],
     }));
     const runtime = { query: vi.fn(async () => ({ stopped: true })) };
     const baseAi = exportTemplateSuggestAi({ suggestExportTemplate }, new DraftBudget());
@@ -177,7 +205,7 @@ describe('withKillSwitchOff and deterministic AI-off fallbacks (#8356)', () => {
     expect(effectiveAi.reader).toBeNull();
 
     const result = await suggestExportTemplateDraft(effectiveAi, 'org-1', 'user-1', {
-      voucherKind: 'receipt',
+      voucherKind: 'cash',
       prompt: 'unknown custom columns xyz',
       language: 'en',
     });

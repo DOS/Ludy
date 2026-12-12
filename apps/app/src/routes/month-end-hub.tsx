@@ -63,7 +63,6 @@ import {
   decodeBase64ToBlob,
   filterManagerialPnlRows,
   pairTotalDiffAmount,
-  resolveMonthEndHashTab,
   resolveMonthEndHubTab,
   resolveReceiptContentType,
   shortSha256,
@@ -1206,11 +1205,11 @@ export function MonthEndHubView({
     retry: false,
   });
 
-  // Honor in-app hash navigation such as #receipts.
+  // Keep activeTab in sync with in-app navigation (e.g. #receipts deep link or browser Back).
   useEffect(() => {
-    const hashTab = resolveMonthEndHashTab(location.hash);
-    if (hashTab) setActiveTab(hashTab);
-  }, [location.hash]);
+    if (initialTab !== undefined) return;
+    setActiveTab(resolveMonthEndHubTab(location.searchStr, location.hash));
+  }, [initialTab, location.searchStr, location.hash]);
 
   // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
   useEffect(() => {

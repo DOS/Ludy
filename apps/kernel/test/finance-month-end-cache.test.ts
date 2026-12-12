@@ -83,4 +83,22 @@ describe('MonthEndReportCache', () => {
     expect(await cache.getOrCompute(k1, recomputeK1)).toBe('aug-recomputed');
     expect(recomputeK1).toHaveBeenCalledTimes(1);
   });
+
+  it('separates managerial_pnl entries by topLimit and re-checks access before returning a cached hit', async () => {
+    const cache = new MonthEndReportCache({ ttlMs: 15_000 });
+    const compute = vi.fn(async (limit: number) => ({ limit }));
+    const base = { kind: 'managerial_pnl' as const, orgId: 'org-1', userId: 'u-1', legalEntityId: 'e-1', month: '2026-10' };
+
+    expect(await cache.getOrCompute({ ...base, topLimit: 5 }, () => compute(5))).toEqual({ limit: 5 });
+    expect(await cache.getOrCompute({ ...base, topLimit: 25 }, () => compute(25))).toEqual({ limit: 25 });
+    expect(compute).toHaveBeenCalledTimes(2);
+
+    const denyAccess = vi.fn(async () => {
+      throw Object.assign(new Error('refused'), { code: 'LEGAL_ENTITY_NOT_ALLOWED' });
+    });
+    await expect(cache.getOrCompute({ ...base, topLimit: 5 }, () => compute(5), denyAccess)).rejects.toMatchObject({
+      code: 'LEGAL_ENTITY_NOT_ALLOWED',
+    });
+    expect(denyAccess).toHaveBeenCalledTimes(1);
+  });
 });

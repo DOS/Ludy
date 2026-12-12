@@ -6150,11 +6150,14 @@ export function createRpcHandler(
       misaAmisBlockerNotes: os.vouchers.misaAmisBlockerNotes.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const preview = await misaAmisPreview((name, query) => runtime.query(name, query, { actor, orgId }), ask);
+          const [preview, connections] = await Promise.all([
+            misaAmisPreview((name, query) => runtime.query(name, query, { actor, orgId }), ask),
+            ask.legalEntityId === undefined ? Promise.resolve([] as MisaAmisConnection[]) : runtime.query<MisaAmisConnection[]>('finance.misa_amis_connection.list', {}, { actor, orgId }),
+          ]);
           // The wording follows the product of the connection of the entity the ask names (MISA ASP's catalogue cannot be changed from Ludy, so the fix reads differently, #4114); an ask that names none reads as AMIS.
-          const connections = ask.legalEntityId === undefined ? [] : await runtime.query<MisaAmisConnection[]>('finance.misa_amis_connection.list', {}, { actor, orgId });
           const product = connections.find((c) => c.legalEntityId.toLowerCase() === ask.legalEntityId?.toLowerCase())?.product ?? 'amis';
-          return explainMisaAmisBlockers(financeMisaAmisBlockerNotesAi, orgId, actor.userId, preview, lang ?? 'vi', product);
+          const blockerAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMisaAmisBlockerNotesAi);
+          return explainMisaAmisBlockers(blockerAi, orgId, actor.userId, preview, lang ?? 'vi', product);
         }),
       ),
       // What MISA's import will refuse or cut in one of the seven exports (#3848): a read over the rows the file is built from, in the caller's own context. The export is unchanged and never waits for it.
@@ -6166,7 +6169,8 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
           const check = await misaCheck((name, query) => runtime.query(name, query, { actor, orgId }), ask);
-          return explainMisaCheckLine(financeMisaCheckLineAi, orgId, actor.userId, check, lang ?? 'vi');
+          const checkLineAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMisaCheckLineAi);
+          return explainMisaCheckLine(checkLineAi, orgId, actor.userId, check, lang ?? 'vi');
         }),
       ),
     },
@@ -6344,32 +6348,38 @@ export function createRpcHandler(
           monthEndReportCache.getOrCompute(
             { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: input.legalEntityId, month: input.month },
             () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', input, { actor, orgId }),
+            () => runtime.query('finance.explain.access', input.legalEntityId === undefined ? {} : { legalEntityId: input.legalEntityId }, { actor, orgId }),
           ),
         ),
       ),
       managerialPnl: os.financeMonthEnd.managerialPnl.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
           monthEndReportCache.getOrCompute(
-            { kind: 'managerial_pnl', orgId, userId: actor.userId, legalEntityId: input.legalEntityId, month: input.month },
+            { kind: 'managerial_pnl', orgId, userId: actor.userId, legalEntityId: input.legalEntityId, month: input.month, topLimit: input.topLimit },
             () => runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', input, { actor, orgId }),
+            () => runtime.query('finance.explain.access', input.legalEntityId === undefined ? {} : { legalEntityId: input.legalEntityId }, { actor, orgId }),
           ),
         ),
       ),
       summary: os.financeMonthEnd.summary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, month, legalEntityId } = input;
-          const [summaryAi, audit, pnl, receipts] = await Promise.all([
-            withKillSwitchOff(runtime, { actor, orgId }, financeMonthEndSummaryAi),
+          const verifyAccess = () =>
+            runtime.query('finance.explain.access', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
+          const [audit, pnl, receipts] = await Promise.all([
             monthEndReportCache.getOrCompute(
               { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId, month },
               () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId }, { actor, orgId }),
+              verifyAccess,
             ),
             monthEndReportCache.getOrCompute(
               { kind: 'managerial_pnl', orgId, userId: actor.userId, legalEntityId, month },
               () => runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', { month, legalEntityId }, { actor, orgId }),
+              verifyAccess,
             ),
             runtime.query<TaxFilingReceiptListResult>('finance.tax_filing_receipt.list', { period: month, legalEntityId }, { actor, orgId }),
           ]);
+          const summaryAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMonthEndSummaryAi);
           return explainMonthEndSummary(
             summaryAi,
             orgId,
@@ -6518,10 +6528,8 @@ export function createRpcHandler(
       explain: os.financeExpenseBudgets.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const [budgetAi, budgets] = await Promise.all([
-            withKillSwitchOff(runtime, { actor, orgId }, financeBudgetAlertAi),
-            runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId }),
-          ]);
+          const budgets = await runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId });
+          const budgetAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBudgetAlertAi);
           return explainBudgetAlert(budgetAi, orgId, actor.userId, budgets, lang ?? 'vi');
         }),
       ),
@@ -6777,10 +6785,8 @@ export function createRpcHandler(
       // The facts are summed here from the list read in the caller's own transaction, so what the model is told comes from the books, never from the caller; the sentence is a read and asks for nothing.
       payableLine: os.supplierPayment.payableLine.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const [payableAi, list] = await Promise.all([
-            withKillSwitchOff(runtime, { actor, orgId }, financeSupplierPayableLineAi),
-            runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId }),
-          ]);
+          const list = await runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId });
+          const payableAi = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierPayableLineAi);
           return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi');
         }),
       ),
@@ -7039,7 +7045,8 @@ export function createRpcHandler(
         correctionRate: os.einvoice.drafts.correctionRate.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const proposal = await runtime.query<EInvoiceCorrectionRate>('finance.einvoice.correction_rate', input, { actor, orgId });
-            return explainCorrectionRate(einvoiceRateCoworker, orgId, actor.userId, proposal);
+            const rateAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceRateCoworker);
+            return explainCorrectionRate(rateAi, orgId, actor.userId, proposal);
           }),
         ),
         // The coworker's proposal of the reason code (#3690): the source is read in the member's own transaction, the model is asked outside any transaction; the note typed is not stored.
@@ -7070,7 +7077,9 @@ export function createRpcHandler(
       explain: os.originals.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const facts = await runtime.query<OriginalsFacts | null>('finance.original.difference', { proposalId: input.proposalId }, { actor, orgId });
-          return facts === null ? null : explainOriginals(financeOriginalDifferenceAi, orgId, actor.userId, facts, input.lang ?? 'vi');
+          if (facts === null) return null;
+          const originalsAi = await withKillSwitchOff(runtime, { actor, orgId }, financeOriginalDifferenceAi);
+          return explainOriginals(originalsAi, orgId, actor.userId, facts, input.lang ?? 'vi');
         }),
       ),
       // What a person may do about an original that differs or is not verified (#2376 B2): read again here in the caller's own context, from the stored rows, and only a read: each step it names is a command a person presses.
@@ -7392,7 +7401,8 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, legalEntityId } = input;
           const facts = await runtime.query<MarketplaceFacts>('finance.marketplace.facts', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
-          return explainMarketplaceLine(financeMarketplaceLineAi, orgId, actor.userId, facts, lang ?? 'vi');
+          const lineAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceLineAi);
+          return explainMarketplaceLine(lineAi, orgId, actor.userId, facts, lang ?? 'vi');
         }),
       ),
       // The balance is loaded again here in the caller's own transaction, so what the model is told comes from the books, never from the caller; the notes are a read and post nothing.
@@ -7400,14 +7410,17 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, legalEntityId } = input;
           const balance = await runtime.query<MarketplaceBalance>('finance.marketplace.balance', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
-          return explainMarketplaceFees(financeMarketplaceFeeNoteAi, orgId, actor.userId, balance, MARKETPLACE_FEE_CYCLE_DAYS, lang ?? 'vi');
+          const feeNotesAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceFeeNoteAi);
+          return explainMarketplaceFees(feeNotesAi, orgId, actor.userId, balance, MARKETPLACE_FEE_CYCLE_DAYS, lang ?? 'vi');
         }),
       ),
       // The stored proposal is read again here in the caller's own context (the Inbox's visibility: another org or an entity outside the caller's scope is not found), so what the model is told comes from the books, never from the caller; the note is a read and posts nothing.
       proposalNote: os.marketplace.proposalNote.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const facts = await runtime.query<MarketplaceProposalFacts | null>('finance.marketplace.proposal_facts', { proposalId: input.proposalId }, { actor, orgId });
-          return facts === null ? null : explainMarketplaceProposal(financeMarketplaceProposalNoteAi, orgId, actor.userId, facts, input.lang ?? 'vi');
+          if (facts === null) return null;
+          const proposalAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceProposalNoteAi);
+          return explainMarketplaceProposal(proposalAi, orgId, actor.userId, facts, input.lang ?? 'vi');
         }),
       ),
       // The columns of a report no platform profile fits (#4036, slice 1c of #3850). The file is read by the worker through the extract sandbox, which the API cannot reach: a check is a request row and a job.
@@ -7674,7 +7687,8 @@ export function createRpcHandler(
               { ...(input?.legalEntityId ? { legalEntityId: input.legalEntityId } : {}), ...(input?.fiscalYear ? { fiscalYear: input.fiscalYear } : {}) },
               { actor, orgId },
             );
-            return explainStockCosting(stockCostingCoworker, orgId, actor.userId, view, input?.method, input?.lang ?? 'vi');
+            const costingAi = await withKillSwitchOff(runtime, { actor, orgId }, stockCostingCoworker);
+            return explainStockCosting(costingAi, orgId, actor.userId, view, input?.method, input?.lang ?? 'vi');
           }),
         ),
       },
@@ -7730,7 +7744,8 @@ export function createRpcHandler(
         surplusNote: os.stock.counts.surplusNote.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<StockSurplusSource>('finance.stock_count.surplus_source', { countId: input.countId }, { actor, orgId });
-            return explainSurplus(stockSurplusCoworker, orgId, actor.userId, source, input.lang ?? 'vi');
+            const surplusAi = await withKillSwitchOff(runtime, { actor, orgId }, stockSurplusCoworker);
+            return explainSurplus(surplusAi, orgId, actor.userId, source, input.lang ?? 'vi');
           }),
         ),
         preview: os.stock.counts.preview.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_count.preview', input, { actor, orgId }))),
@@ -7773,10 +7788,8 @@ export function createRpcHandler(
       explain: os.vat.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const [vatLateAi, report] = await Promise.all([
-            withKillSwitchOff(runtime, { actor, orgId }, financeVatLateAi),
-            runtime.query<VatLateSource>('finance.vat.period', ask, { actor, orgId }),
-          ]);
+          const report = await runtime.query<VatLateSource>('finance.vat.period', ask, { actor, orgId });
+          const vatLateAi = await withKillSwitchOff(runtime, { actor, orgId }, financeVatLateAi);
           return explainVatLate(vatLateAi, orgId, actor.userId, report, lang ?? 'vi');
         }),
       ),
@@ -8003,7 +8016,8 @@ export function createRpcHandler(
           const { lang, runId, kind, bankLineId } = input;
           const match = await runtime.query<BankPayrollMatch>('finance.bank.payroll_match', { bankLineId }, { actor, orgId });
           const candidate = match.candidates.find((c) => c.runId.toLowerCase() === runId.toLowerCase() && c.kind === kind) ?? null;
-          return explainPayrollMatch(financePayrollMatchAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
+          const payrollAi = await withKillSwitchOff(runtime, { actor, orgId }, financePayrollMatchAi);
+          return explainPayrollMatch(payrollAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
         }),
       ),
       signDepositExplain: os.bank.signDepositExplain.handler(({ context, input }) =>
@@ -8011,7 +8025,8 @@ export function createRpcHandler(
           const { lang, envelopeId, bankLineId } = input;
           const match = await runtime.query<BankSignDepositMatch>('finance.bank.sign_deposit_match', { bankLineId }, { actor, orgId });
           const candidate = match.candidates.find((c) => c.envelopeId.toLowerCase() === envelopeId.toLowerCase()) ?? null;
-          return explainSignDepositMatch(financeSignDepositMatchAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
+          const signDepositAi = await withKillSwitchOff(runtime, { actor, orgId }, financeSignDepositMatchAi);
+          return explainSignDepositMatch(signDepositAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
         }),
       ),
       // The line and its candidates are read again here in the caller's own transaction, so the facts the model is told come from the matcher and the books, never from the caller; the sentence is a read and picks nothing.
@@ -8019,7 +8034,8 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, bankLineId } = input;
           const read = await runtime.query<BankLineVoucher>('finance.bank.line_voucher', { bankLineId }, { actor, orgId });
-          return explainBankCandidatesLine(financeBankCandidatesLineAi, orgId, actor.userId, read, lang ?? 'vi');
+          const candidatesAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBankCandidatesLineAi);
+          return explainBankCandidatesLine(candidatesAi, orgId, actor.userId, read, lang ?? 'vi');
         }),
       ),
       // The options are read here in the caller's own transaction (code decides: the line is open, names no party, and the entity's chart has the accounts); the model, if asked, only picks one of them and the person enters the voucher as before.

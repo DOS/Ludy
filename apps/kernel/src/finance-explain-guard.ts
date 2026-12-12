@@ -49,5 +49,9 @@ export async function explainOrOff<Facts, Answer, Ctx>(args: ExplainGuardInput<F
     await args.runtime.query('finance.explain.access', args.legalEntityId === undefined ? {} : { legalEntityId: args.legalEntityId }, args.ctx);
     return args.off;
   }
-  return args.explain(await args.read());
+  const facts = await args.read();
+  if (await isFinanceAiStopped(args.runtime, args.ctx)) {
+    return args.off;
+  }
+  return args.explain(facts);
 }

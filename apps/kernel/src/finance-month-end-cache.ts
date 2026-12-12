@@ -14,6 +14,7 @@ export interface MonthEndReportCacheKey {
   userId: string;
   legalEntityId: string | undefined;
   month: string;
+  topLimit?: number | undefined;
 }
 
 export interface MonthEndReportCacheOptions {
@@ -31,6 +32,7 @@ export class MonthEndReportCache {
   private readonly now: () => number;
   private readonly entries = new Map<string, { value: unknown; expiresAt: number }>();
   private readonly inflight = new Map<string, Promise<unknown>>();
+  private generation = 0;
 
   constructor(options: MonthEndReportCacheOptions = {}) {
     this.ttlMs = options.ttlMs ?? MONTH_END_REPORT_CACHE_TTL_MS;
@@ -39,15 +41,20 @@ export class MonthEndReportCache {
   }
 
   private buildKey(key: MonthEndReportCacheKey): string {
-    return `${key.kind}\n${key.orgId}\n${key.userId}\n${key.legalEntityId ?? ''}\n${key.month}`;
+    return `${key.kind}\0${key.orgId}\0${key.userId}\0${key.legalEntityId ?? ''}\0${key.month}\0${key.topLimit ?? ''}`;
   }
 
-  async getOrCompute<T>(key: MonthEndReportCacheKey, compute: () => Promise<T>): Promise<T> {
+  async getOrCompute<T>(
+    key: MonthEndReportCacheKey,
+    compute: () => Promise<T>,
+    verifyAccess?: () => Promise<unknown>,
+  ): Promise<T> {
     const cacheKey = this.buildKey(key);
     const currentTime = this.now();
     const cached = this.entries.get(cacheKey);
     if (cached !== undefined) {
       if (cached.expiresAt > currentTime) {
+        if (verifyAccess) await verifyAccess();
         return cached.value as T;
       }
       this.entries.delete(cacheKey);
@@ -55,24 +62,30 @@ export class MonthEndReportCache {
 
     const pending = this.inflight.get(cacheKey);
     if (pending !== undefined) {
+      if (verifyAccess) await verifyAccess();
       return pending as Promise<T>;
     }
 
+    const gen = this.generation;
     const promise = (async () => {
       try {
         const value = await compute();
-        const resolvedAt = this.now();
-        this.pruneExpired(resolvedAt);
-        if (this.entries.size >= this.maxEntries && !this.entries.has(cacheKey)) {
-          const oldest = this.entries.keys().next().value;
-          if (oldest !== undefined) {
-            this.entries.delete(oldest);
+        if (this.generation === gen) {
+          const resolvedAt = this.now();
+          this.pruneExpired(resolvedAt);
+          if (this.entries.size >= this.maxEntries && !this.entries.has(cacheKey)) {
+            const oldest = this.entries.keys().next().value;
+            if (oldest !== undefined) {
+              this.entries.delete(oldest);
+            }
           }
+          this.entries.set(cacheKey, { value, expiresAt: resolvedAt + this.ttlMs });
         }
-        this.entries.set(cacheKey, { value, expiresAt: resolvedAt + this.ttlMs });
         return value;
       } finally {
-        this.inflight.delete(cacheKey);
+        if (this.inflight.get(cacheKey) === promise) {
+          this.inflight.delete(cacheKey);
+        }
       }
     })();
 
@@ -81,6 +94,7 @@ export class MonthEndReportCache {
   }
 
   clear(): void {
+    this.generation += 1;
     this.entries.clear();
     this.inflight.clear();
   }
