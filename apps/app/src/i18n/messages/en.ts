@@ -12441,6 +12441,7 @@ export const en = {
       docx: 'Download as Word (.docx)',
       docxLanguageLabel: 'Word file language',
       docxOriginal: 'Original ({lang})',
+      docxBilingual: 'Bilingual (VI / EN)',
       printHint: 'Your browser prints this page. Choose "Save as PDF" if you want a file.',
       viewLanguageLabel: 'Minutes display language',
       viewOriginal: 'Original',
