@@ -24,6 +24,7 @@ interface Candidate {
   headline: string;
   primaryText: string;
   linkUrl: string | null;
+  skip?: 'no_own_link';
   ratio: string;
   publishedAt: string;
 }
@@ -69,7 +70,7 @@ suite('social autoboost candidates on PostgreSQL (#6539)', () => {
     conn: string,
     hoursAgo: number,
     metrics: Record<string, number> | null,
-    opts: { body?: string; url?: string; story?: boolean; archived?: boolean } = {},
+    opts: { body?: string; url?: string; story?: boolean; archived?: boolean; postLink?: string; variantLink?: string; frozen?: boolean } = {},
   ): Promise<{ postId: string; variantId: string }> {
     const body = opts.body ?? `Bài ${hoursAgo} giờ trước\nPhần còn lại của bài`;
     const { postId } = await rt.execute<{ postId: string }>('social.post.create', { body, channels: [{ connectionId: conn }] }, { actor: asUser(o.owner), orgId: o.orgId });
@@ -84,6 +85,9 @@ suite('social autoboost candidates on PostgreSQL (#6539)', () => {
       if (metrics) {
         await c.query('INSERT INTO ludy_social.metric_snapshot (org_id, variant_id, capture_key, metrics, captured_at) VALUES ($1, $2, $3, $4, now())', [o.orgId, variantId, `k-${randomUUID().slice(0, 8)}`, JSON.stringify(metrics)]);
       }
+      // The post's own link (the shop's page) is the post's or its variant's, never the permalink (external_url).
+      if (opts.postLink) await c.query('UPDATE ludy_social.post SET link_url = $2 WHERE id = $1', [postId, opts.postLink]);
+      if (opts.variantLink || opts.frozen) await c.query('UPDATE ludy_social.post_variant SET link_url = $2, content_frozen = $3 WHERE id = $1', [variantId, opts.variantLink ?? null, opts.frozen === true]);
       if (opts.archived) await c.query('UPDATE ludy_social.post SET archived_at = now(), archived_by = $2 WHERE id = $1', [postId, o.owner]);
       return { postId, variantId };
     });
@@ -166,10 +170,10 @@ suite('social autoboost candidates on PostgreSQL (#6539)', () => {
   it('does not offer a post the platform says is gone, nor one with a takedown asked or planned, and leaves out a post with no link when the goal needs one', async () => {
     const o = await org();
     await history(o, o.page, 10, 10);
-    const live = await published(o, o.page, 30, { reactions: 30 }, { url: 'https://example.com/live' });
-    const gone = await published(o, o.page, 31, { reactions: 30 }, { url: 'https://example.com/gone' });
-    const asked = await published(o, o.page, 32, { reactions: 30 }, { url: 'https://example.com/asked' });
-    const planned = await published(o, o.page, 33, { reactions: 30 }, { url: 'https://example.com/planned' });
+    const live = await published(o, o.page, 30, { reactions: 30 }, { url: 'https://example.com/live', postLink: 'https://shop.example.com/live' });
+    const gone = await published(o, o.page, 31, { reactions: 30 }, { url: 'https://example.com/gone', postLink: 'https://shop.example.com/gone' });
+    const asked = await published(o, o.page, 32, { reactions: 30 }, { url: 'https://example.com/asked', postLink: 'https://shop.example.com/asked' });
+    const planned = await published(o, o.page, 33, { reactions: 30 }, { url: 'https://example.com/planned', postLink: 'https://shop.example.com/planned' });
     const noLink = await published(o, o.page, 34, { reactions: 30 });
     await admin(async (c) => {
       // The platform's answer that the post is gone is an empty capture marked so, newer than the counts.
@@ -178,7 +182,54 @@ suite('social autoboost candidates on PostgreSQL (#6539)', () => {
       await c.query(`UPDATE ludy_social.post_variant SET settings = coalesce(settings, '{}'::jsonb) || '{"removeAt": "2030-01-01T00:00:00Z"}'::jsonb WHERE id = $1`, [planned.variantId]);
     });
     expect((await ask(o, {})).map((x) => x.postId).sort()).toEqual([live.postId, noLink.postId].sort());
-    expect((await ask(o, { requireLink: true })).map((x) => x.postId)).toEqual([live.postId]);
+    // A link goal launches only the post with its own link; the post with none is reported back marked, never offered to launch.
+    const linked = await ask(o, { requireLink: true });
+    expect(linked.filter((x) => x.skip === undefined).map((x) => x.postId)).toEqual([live.postId]);
+    expect(linked.filter((x) => x.skip === 'no_own_link').map((x) => x.postId)).toEqual([noLink.postId]);
+  });
+
+  it("sends a link goal to the post's own link, never to its permalink on the platform (#8196)", async () => {
+    const o = await org();
+    await history(o, o.page, 10, 10);
+    const permalink = 'https://www.facebook.com/page/posts/';
+    // Each is far above the Page's usual and the posts before it, so every one qualifies whatever the order.
+    const postOwn = await published(o, o.page, 30, { reactions: 300 }, { url: `${permalink}1`, postLink: 'https://shop.example.com/ao-123' });
+    const variantOwn = await published(o, o.page, 31, { reactions: 250 }, { url: `${permalink}2`, postLink: 'https://shop.example.com/post-level', variantLink: 'https://shop.example.com/variant-level' });
+    const frozen = await published(o, o.page, 32, { reactions: 200 }, { url: `${permalink}3`, postLink: 'https://shop.example.com/changed-later', variantLink: 'https://shop.example.com/as-published', frozen: true });
+    const frozenBare = await published(o, o.page, 33, { reactions: 150 }, { url: `${permalink}4`, postLink: 'https://shop.example.com/changed-later', frozen: true });
+    const onlyPermalink = await published(o, o.page, 34, { reactions: 120 }, { url: `${permalink}5` });
+    const insecure = await published(o, o.page, 35, { reactions: 100 }, { url: `${permalink}6`, postLink: 'http://shop.example.com/khong-bao-mat' });
+    const pairs = (list: Candidate[]) => list.map((x) => [x.postId, x.linkUrl]).sort((l, r) => String(l[0]).localeCompare(String(r[0])));
+    const sorted = (list: Array<[string, string | null]>) => [...list].sort((l, r) => l[0].localeCompare(r[0]));
+    const traffic = await ask(o, { limit: 20, requireLink: true });
+    expect(pairs(traffic.filter((x) => x.skip === undefined))).toEqual(
+      sorted([
+        [postOwn.postId, 'https://shop.example.com/ao-123'],
+        [variantOwn.postId, 'https://shop.example.com/variant-level'],
+        [frozen.postId, 'https://shop.example.com/as-published'],
+      ]),
+    );
+    // A permalink, an http link or the post's link on a frozen variant that has none is never a destination for a link goal: those posts come back marked, unlinked, to be skipped and logged.
+    expect(pairs(traffic.filter((x) => x.skip === 'no_own_link'))).toEqual(sorted([[frozenBare.postId, null], [onlyPermalink.postId, null], [insecure.postId, null]]));
+    expect(traffic.some((x) => x.linkUrl !== null && new URL(x.linkUrl).hostname === new URL(permalink).hostname)).toBe(false);
+    // The answer never exceeds the limit: marked posts only fill the room the launchable ones leave, the newest first.
+    const tight = await ask(o, { limit: 4, requireLink: true });
+    expect(tight.length).toBe(4);
+    expect(tight.filter((x) => x.skip === 'no_own_link').map((x) => x.postId)).toEqual([frozenBare.postId]);
+    expect((await ask(o, { limit: 2, requireLink: true })).filter((x) => x.skip !== undefined)).toEqual([]);
+    // The Messages goal needs no link: nothing is marked, the post's own link still goes first, and the permalink stands in only where there is none.
+    const messages = await ask(o, { limit: 20, requireLink: false });
+    expect(messages.every((x) => x.skip === undefined)).toBe(true);
+    expect(pairs(messages)).toEqual(
+      sorted([
+        [postOwn.postId, 'https://shop.example.com/ao-123'],
+        [variantOwn.postId, 'https://shop.example.com/variant-level'],
+        [frozen.postId, 'https://shop.example.com/as-published'],
+        [frozenBare.postId, `${permalink}4`],
+        [onlyPermalink.postId, `${permalink}5`],
+        [insecure.postId, `${permalink}6`],
+      ]),
+    );
   });
 
   it('does not offer a post the caller names as dealt with, and offers at most the limit', async () => {

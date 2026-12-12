@@ -18,7 +18,7 @@ const rule = (n: number, handled: string[] = []): AdsAutoboostDueRule => ({
   withinDays: 7,
   handledPostIds: handled,
 });
-const post = (n: number) => ({ postId: `33333333-3333-4333-8333-33333333333${n}`, variantId: `44444444-4444-4444-8444-44444444444${n}`, headline: `Tiêu đề ${n}`, primaryText: `Nội dung ${n}`, linkUrl: n % 2 ? 'https://example.com/a' : null });
+const post = (n: number) => ({ postId: `33333333-3333-4333-8333-33333333333${n}`, variantId: `44444444-4444-4444-8444-44444444444${n}`, headline: `Tiêu đề ${n}`, primaryText: `Nội dung ${n}`, linkUrl: `https://example.com/${n}` as string | null });
 
 function fake(opts: {
   rules?: AdsAutoboostDueRule[] | Error;
@@ -67,10 +67,35 @@ describe('runAdsAutoboostForOrg (#6539)', () => {
     expect(f.execute).toHaveBeenNthCalledWith(
       1,
       'ads.autoboost.run_one',
-      { ruleId: rule(1).ruleId, postId: post(1).postId, creative: { headline: 'Tiêu đề 1', primaryText: 'Nội dung 1' }, linkUrl: 'https://example.com/a', aiWorded: false },
+      { ruleId: rule(1).ruleId, postId: post(1).postId, creative: { headline: 'Tiêu đề 1', primaryText: 'Nội dung 1' }, linkUrl: 'https://example.com/1', aiWorded: false },
       { actor: { type: 'system', component: 'ads' }, orgId: ORG },
     );
-    expect(f.execute).toHaveBeenNthCalledWith(2, 'ads.autoboost.run_one', expect.objectContaining({ postId: post(2).postId, linkUrl: null, aiWorded: false }), expect.anything());
+    expect(f.execute).toHaveBeenNthCalledWith(2, 'ads.autoboost.run_one', expect.objectContaining({ postId: post(2).postId, linkUrl: 'https://example.com/2', aiWorded: false }), expect.anything());
+  });
+
+  it('never launches a link goal on a post without a link of its own, counts it as skipped and says why once (#8196)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const noLink = { ...post(2), linkUrl: null, skip: 'no_own_link' as const };
+      const f = fake({ rules: [rule(1)], candidates: () => [post(1), noLink], run: () => launched(1) });
+      expect(await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG)).toMatchObject({ offered: 1, launched: 1, skipped: 1 });
+      expect(f.execute).toHaveBeenCalledTimes(1);
+      expect(f.execute).toHaveBeenCalledWith('ads.autoboost.run_one', expect.objectContaining({ postId: post(1).postId }), expect.anything());
+      expect(warn.mock.calls.flat().join(' ')).toContain('no_own_link');
+      // The same post at the next sweep is skipped again but not logged again.
+      const before = warn.mock.calls.length;
+      await runAdsAutoboostForOrg({ runtime: f.runtime }, ORG);
+      expect(warn.mock.calls.length).toBe(before);
+      // Whatever Social answered, a link goal with no link at all is not offered to the command.
+      const bare = fake({ rules: [rule(1)], candidates: () => [{ ...post(3), linkUrl: null }], run: () => launched(3) });
+      expect(await runAdsAutoboostForOrg({ runtime: bare.runtime }, ORG)).toMatchObject({ offered: 0, skipped: 1 });
+      expect(bare.execute).not.toHaveBeenCalled();
+      // The Messages goal needs no link.
+      const messages = fake({ rules: [{ ...rule(1), goal: 'messages' }], candidates: () => [{ ...post(3), linkUrl: null }], run: () => launched(3) });
+      expect(await runAdsAutoboostForOrg({ runtime: messages.runtime }, ORG)).toMatchObject({ offered: 1, launched: 1 });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('stops a rule at a refusal no other post could change, and goes on to the next rule', async () => {
