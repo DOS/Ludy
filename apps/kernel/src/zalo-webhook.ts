@@ -7,7 +7,7 @@
 // and the table deletes it the moment it is stored. A verified notice with no message in it (a follow, a delivery or a seen mark) is
 // answered 200 and not parked, so Zalo stops sending it and the queue holds messages only.
 import { sql } from 'kysely';
-import { ConversationNoticeError, parseZaloNotice, parseZaloUnfollowEvent, zaloSignatureOk } from '@ludy/channel';
+import { ConversationNoticeError, parseZaloNotice, parseZaloShareInfoEvent, parseZaloUnfollowEvent, zaloSignatureOk } from '@ludy/channel';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 
 export const ZALO_WEBHOOK_PATH = '/api/channels/zalo/webhook';
@@ -74,12 +74,19 @@ export async function acceptZaloWebhook(runtime: Runtime, config: ZaloWebhookCon
   }
   let key: string | null = null;
   if (notice.events.length === 0) {
-    // Also park signed Zalo OA unfollow notices (#8182) so the worker records keyed-hash broadcast opt-outs.
+    // Also park signed Zalo OA unfollow notices (#8182) and user_submit_info share-info notices (#8183).
     const unfollow = parseZaloUnfollowEvent(request.body);
-    if (unfollow === null) return { status: 200, parked: false };
-    if ((config.now ?? Date.now)() - Date.parse(unfollow.at) > ZALO_NOTICE_MAX_AGE_MS) return { status: 200, parked: false };
-    key = `${unfollow.accountId}:unfollow:${unfollow.userId}:${unfollow.at}`;
-    if (replays?.has(key)) return { status: 200, parked: false };
+    if (unfollow !== null) {
+      if ((config.now ?? Date.now)() - Date.parse(unfollow.at) > ZALO_NOTICE_MAX_AGE_MS) return { status: 200, parked: false };
+      key = `${unfollow.accountId}:unfollow:${unfollow.userId}:${unfollow.at}`;
+      if (replays?.has(key)) return { status: 200, parked: false };
+    } else {
+      const shareInfo = parseZaloShareInfoEvent(request.body);
+      if (shareInfo === null) return { status: 200, parked: false };
+      if ((config.now ?? Date.now)() - Date.parse(shareInfo.at) > ZALO_NOTICE_MAX_AGE_MS) return { status: 200, parked: false };
+      key = `${shareInfo.accountId}:share_info:${shareInfo.eventKey}`;
+      if (replays?.has(key)) return { status: 200, parked: false };
+    }
   } else {
     // The id of the event: the OA, the platform's message id and which way it went. A replay inside the window is answered, not parked.
     const event = notice.events[0];

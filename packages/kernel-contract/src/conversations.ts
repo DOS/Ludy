@@ -470,6 +470,8 @@ export const zConversationMessage = z.strictObject({
   hideUncertain: z.boolean().optional(),
   hideRejected: z.boolean().optional(),
   removed: z.boolean(),
+  // Fixed Zalo OA share-info card template marker (#8183) when this outbound message is a share-info card.
+  templateKind: z.enum(['zalo_share_info']).nullable().optional(),
   // The private-reply conversation started from this comment (CV4, #2308), when the reader may see it.
   privateReplyConversationId: zId.nullable().optional(),
 });
@@ -581,6 +583,71 @@ export const zConversationOther = z.strictObject({
 });
 export type ConversationOther = z.infer<typeof zConversationOther>;
 
+// Zalo OA share-info card (#8183, owner decision 2026-12-12): fixed Ludy template with owner-editable title & subtitle (never AI text),
+// sent inside the active Zalo OA 48-hour free reply window; customer submission records Decree 13 consent and fills empty fields only.
+export const ZALO_SHARE_INFO_DEFAULT_TITLE = 'Chia sẻ thông tin liên hệ';
+export const ZALO_SHARE_INFO_DEFAULT_SUBTITLE = 'Chia sẻ thông tin để shop giao hàng và chăm sóc';
+export const ZALO_SHARE_INFO_TITLE_MAX = 100;
+export const ZALO_SHARE_INFO_SUBTITLE_MAX = 300;
+export const ZALO_SHARE_INFO_FIELDS = ['name', 'phone', 'address'] as const;
+export const ZALO_SHARE_INFO_PENDING_STATUSES = ['none', 'pending', 'accepted', 'dismissed'] as const;
+
+export const zConversationRequestInfo = z.strictObject({ conversationId: zId });
+export const zConversationRequestInfoResult = z.strictObject({ messageId: zId, seq: z.number().int() });
+export type ConversationRequestInfoResult = z.infer<typeof zConversationRequestInfoResult>;
+
+export const zZaloShareInfoSetting = z.strictObject({
+  title: z.string(),
+  subtitle: z.string(),
+  isDefault: z.boolean(),
+});
+export type ZaloShareInfoSetting = z.infer<typeof zZaloShareInfoSetting>;
+
+export const zZaloShareInfoSettingSet = z.strictObject({
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(ZALO_SHARE_INFO_TITLE_MAX)
+    .refine(noNul, 'NUL character')
+    .refine((s) => !s.includes('\n') && !s.includes('\r'), 'Title must be a single line')
+    .nullable(),
+  subtitle: z.string().trim().min(1).max(ZALO_SHARE_INFO_SUBTITLE_MAX).refine(noNul, 'NUL character').nullable(),
+});
+
+export const zZaloShareInfoIngest = z.strictObject({
+  connectionId: zId,
+  userId: z.string().min(1).max(200).refine(noNul, 'NUL character'),
+  eventKey: z.string().min(1).max(300).refine(noNul, 'NUL character'),
+  sharedAt: z.iso.datetime({ offset: true }),
+  name: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').nullable(),
+  phone: z.string().trim().min(1).max(40).refine(noNul, 'NUL character').nullable(),
+  address: z.string().trim().min(1).max(500).refine(noNul, 'NUL character').nullable(),
+});
+
+export const zConversationShareConsentView = z.strictObject({
+  id: zId,
+  source: z.literal('zalo_share_info'),
+  sharedAt: z.iso.datetime({ offset: true }),
+  purposeText: z.string(),
+  sharedFields: z.array(z.enum(ZALO_SHARE_INFO_FIELDS)),
+  pendingPhone: z.string().nullable(),
+  pendingPhoneStatus: z.enum(ZALO_SHARE_INFO_PENDING_STATUSES),
+});
+export type ConversationShareConsentView = z.infer<typeof zConversationShareConsentView>;
+
+export const zConversationSharePhoneResolve = z.strictObject({
+  consentId: zId,
+  action: z.enum(['accept', 'dismiss']),
+});
+
+export const zConversationSharePhoneResolved = z.strictObject({
+  consentId: zId,
+  status: z.enum(['accepted', 'dismissed']),
+  partyId: zId.nullable(),
+});
+export type ConversationSharePhoneResolved = z.infer<typeof zConversationSharePhoneResolved>;
+
 export const zConversationDetail = z.strictObject({
   conversation: zConversationSummary,
   messages: z.array(zConversationMessage),
@@ -592,6 +659,10 @@ export const zConversationDetail = z.strictObject({
   // Whether the platform lets the channel hide a comment of this thread now: the provider's rule, and for YouTube (#3808) a grant that holds the comment
   // scope. Absent from an older answer: the screen then falls back to the provider's rule.
   hideAllowed: z.boolean().optional(),
+  // Whether the fixed Zalo OA share-info card can be sent right now (Zalo OA direct thread inside the active free reply window, #8183).
+  shareInfoAllowed: z.boolean().optional(),
+  // Latest Decree 13 Zalo OA share-info consent record (and any pending suggested phone change) for this thread (#8183).
+  shareConsent: zConversationShareConsentView.nullable().optional(),
   // Events of this channel may be missing between these two times (the platform's history could not be read back far enough to fill
   // them): shown on a thread that was active after `from`.
   gap: z.strictObject({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) }).nullable(),

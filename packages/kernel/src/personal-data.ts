@@ -147,6 +147,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Contact point address; cleared on PDPL erasure while keeping the keyed suppression hash in mail_suppression',
   },
+  // Zalo OA share-info card Decree 13 consent and pending contact suggestion (#8183): deleted whole (shared values and consent record) on erasure.
+  'ludy_kernel.contact_share_consent.pending_phone': {
+    kind: 'phone',
+    handling: 'erase',
+    reason: 'Phone number shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: 'Name shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_address': {
+    kind: 'address',
+    handling: 'erase',
+    reason: 'Address shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_phone_status': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Closed workflow state (none, pending, accepted, dismissed) for a suggested phone change; holds no phone number',
+  },
   'ludy_email.subscription.operator_note': {
     kind: 'free_text',
     handling: 'erase',
@@ -3892,6 +3913,23 @@ export const personalDataErase = defineCommand({
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
+    }
+
+    // Zalo OA share-info consent records (#8183): erasing the contact erases both pending shared values and the Decree 13 consent record.
+    const shareConsentMatch = sql<boolean>`(
+      (${prepPartyIds.length > 0} AND party_id = ANY(${prepPartyIds}::uuid[]))
+      OR ${match('phone', 'pending_phone') ?? never}
+      OR ${match('name', 'pending_name') ?? never}
+      OR ${match('address', 'pending_address') ?? never}
+    )`;
+    const { rows: erasedShareConsents } = await sql<{ pending_phone: boolean; pending_name: boolean; pending_address: boolean }>`
+      DELETE FROM ludy_kernel.contact_share_consent
+      WHERE org_id = ${ctx.orgId}::uuid AND ${shareConsentMatch}
+      RETURNING pending_phone IS NOT NULL AS pending_phone, pending_name IS NOT NULL AS pending_name, pending_address IS NOT NULL AS pending_address`.execute(ctx.trx);
+    for (const c of erasedShareConsents) {
+      add('ludy_kernel.contact_share_consent.pending_phone', Number(c.pending_phone));
+      add('ludy_kernel.contact_share_consent.pending_name', Number(c.pending_name));
+      add('ludy_kernel.contact_share_consent.pending_address', Number(c.pending_address));
     }
 
     // Recruiting candidates matched by their email or phone: their name, email, phone, CV metadata, and notes (plus scorecard/offer notes) are cleared.

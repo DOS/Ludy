@@ -7,6 +7,7 @@
 import { hasNamePlaceholder, zApprovedCall, zZaloBroadcastSend } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { conversationFollowUp, conversationHide, conversationReply, conversationReplyPrivately } from './conversations.ts';
+import { conversationRequestInfo } from './zalo-share-info.ts';
 
 // Only an approved proposal reaches the handler (the runtime's proposal state gate); the approver is a person, never an agent or a grant.
 export function requireApprover(ctx: Pick<CommandContext, 'actor' | 'proposalId'>): void {
@@ -108,10 +109,31 @@ const zaloBroadcastSendApproved = defineCommand({
   },
 });
 
+// Zalo OA share-info card proposal twin (#8183, owner decision 2026-12-12): Dy asks to send the fixed,
+// owner-configured Zalo OA `request_user_info` card in a Zalo OA thread inside its active 48h free window.
+// Never carries AI text; approval runs kernel.conversation.request_info as the approver.
+const conversationRequestInfoApproved = defineCommand({
+  name: 'kernel.conversation.request_info_approved',
+  input: zApprovedCall(conversationRequestInfo.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'kernel.conversation_request_info',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'kernel.conversation', id: input.payload.conversationId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const sent = await ctx.run<{ messageId: string; seq: number }>('kernel.conversation.request_info', input.payload);
+    ctx.audit({ approved_command: 'kernel.conversation.request_info' });
+    return sent;
+  },
+});
+
 export const conversationProposalCommands = [
   conversationReplyApproved,
   conversationReplyPrivatelyApproved,
   conversationHideApproved,
   conversationFollowUpApproved,
   zaloBroadcastSendApproved,
+  conversationRequestInfoApproved,
 ];
