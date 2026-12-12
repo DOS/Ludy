@@ -21,7 +21,8 @@ const state = vi.hoisted(() => ({
   search: {} as Record<string, unknown>,
 }));
 
-vi.mock('../src/lib/auth.ts', () => ({
+vi.mock('../src/lib/auth.ts', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   getConfig: () => ({ aiEnabled: false }),
 }));
 
@@ -74,6 +75,10 @@ vi.mock('../src/lib/api.ts', async () => {
     isStepUpRequired: () => false,
     apiFetch: () => undefined,
     getCurrentOrg: () => 'acme',
+    fetchFile: () => Promise.reject(new Error('not fetched')),
+    fetchConversationImage: () => Promise.reject(new Error('not fetched')),
+    fetchStreamTicket: () => Promise.reject(new Error('not fetched')),
+    extractMeetingTranscriptDocx: () => Promise.reject(new Error('not extracted')),
     uploadFiles: () => Promise.resolve([]),
   };
 });
