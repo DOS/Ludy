@@ -50,6 +50,7 @@ import {
   NoteSelectionVyUndoBar,
 } from '../components/note-selection-vy.tsx';
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
+import { NoteShareDialog } from '../components/note-share-dialog.tsx';
 import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
@@ -196,6 +197,7 @@ function Editor({
   const [confirmShare, setConfirmShare] = useState(false);
   const [confirmMeetingRefresh, setConfirmMeetingRefresh] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [publicShareOpen, setPublicShareOpen] = useState(false);
   const [exportingSingle, setExportingSingle] = useState(false);
   const [shareCommsState, setShareCommsState] = useState<{
     open: boolean;
@@ -1070,6 +1072,18 @@ function Editor({
                     {t('exportActions.shareComms')}
                   </Button>
                 )}
+                {mayManage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPublicShareOpen(true)}
+                    className="max-md:min-h-11"
+                    data-testid="note-public-share-btn"
+                  >
+                    {t('publicShare.triggerButton')}
+                  </Button>
+                )}
               </div>
             )}
             {createSubpage.error && <ErrorText>{errorMessage(createSubpage.error)}</ErrorText>}
@@ -1586,6 +1600,15 @@ function Editor({
             initialTitle={liveTitle}
             initialExcerpt={shareCommsState.excerpt}
             fromSelection={shareCommsState.fromSelection}
+          />
+        )}
+        {mayManage && (
+          <NoteShareDialog
+            open={publicShareOpen}
+            onOpenChange={setPublicShareOpen}
+            slug={slug}
+            noteId={note.id}
+            noteVisibility={note.visibility}
           />
         )}
       </section>

@@ -192,10 +192,7 @@ const PENDING_TABLES = new Set<string>([
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
-  // #8344 (Wave 17A Slice 2, step 0): public read-only capability share link for shared org notes (token_hash only, strictly forbidden on private notes). Lands before its migration.
-  'ludy_notes.note_share_link',
-  // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges for OTP-gated shared org note links (MACHINERY, zero login role grants). Lands before its migration.
-  'ludy_notes.note_share_otp',
+  // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;

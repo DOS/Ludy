@@ -854,6 +854,12 @@ export const KERNEL_ERROR_CODES = [
   'NOTE_PARENT_SELF',
   'NOTE_SHARED_UNDER_PRIVATE_PARENT',
   'NOTE_WIKI_ORG_ONLY',
+  // Public read-only note share links (#8344, Wave 17A Slice 2).
+  'NOTE_SHARE_ORG_ONLY',
+  'NOTE_SHARE_LINK_LIMIT',
+  'NOTE_SHARE_LINK_NOT_FOUND',
+  'NOTE_SHARE_LINK_INVALID',
+  'NOTE_SHARE_QUERY_TOKEN_FORBIDDEN',
   // AI Meeting Notes (#2576).
   'MEETING_NOT_FOUND',
   // The transcript as a file (#4817).

@@ -9,7 +9,7 @@ export type CrmPublicPageKind = 'booking_page' | 'booking_manage' | 'booking_fee
 export type MeetingsPublicPageKind = 'minutes_link';
 export type ProjectsPublicPageKind = 'portal_link';
 export type EmailPublicPageKind = 'signup_form' | 'signup_confirm' | 'unsubscribe' | 'campaign_click';
-export type NotesPublicPageKind = 'todo_feed';
+export type NotesPublicPageKind = 'todo_feed' | 'note_share_link';
 
 type PublicPageSpec =
   | { module: 'social'; kind: SocialPublicPageKind }

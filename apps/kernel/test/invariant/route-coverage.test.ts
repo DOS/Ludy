@@ -162,18 +162,18 @@ const PUBLIC: Record<string, string> = {
     'Bitbucket per-connection webhook receiver (#7030 Step 0 / #7031 Slice 1, Wave 15B): gates 32-char base64url hookKey SHA-256 lookup via definer checking org_app_on + entitlement -> opaque 404 (ADR-0053), 256 KB cap, stores transient notice verified and cleared in worker via constant-time X-Hub-Signature HMAC-SHA256',
   '/api/internal/external-org/webhook':
     'optional signed external OIDC org sync webhook port (#8037 / ADR-0068 Step 2, Refs #8026): returns 404 when EXTERNAL_ORG_SYNC_MODE=off or no ExternalOrgWebhookVerifier is injected (default self-host); when enabled, enforces per-IP rate limit, 64 KB body cap, provider signature verification, timestamp replay window, and event-ID idempotency before dispatching to Runtime.execute(kernel.org.sync_external_system)',
-};
-
-// Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
-// here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
-// not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
   '/api/notes/share/view':
     'public read-only note share link view (#8344, Wave 17A Slice 2): POST JSON body with 256-bit capability token (never in URL), stored only as SHA-256 token_hash, optional expiry, revocable, optional 6-digit email OTP session verification, per-IP rate limited, checks org_app_on + entitlement with opaque 404, no-store/no-referrer/noindex headers, shared org notes only (strictly refuses visibility = private), never exposes author emails or internal org data',
   '/api/notes/share/otp/request':
     'public note share link email OTP request (#8344, Wave 17A Slice 2): optional 6-digit email OTP challenge for OTP-gated shared org note links, zero CAPTCHA (#203), checks org_app_on + entitlement with opaque 404 when link is invalid/revoked/expired, strict per-IP and per-link rate limits, and uniform opaque response against existence or email oracles',
   '/api/notes/share/otp/verify':
     'public note share link email OTP verify (#8344, Wave 17A Slice 2): verifies 6-digit email OTP for OTP-gated shared org note links, checks org_app_on + entitlement with opaque 404, attempt-limited constant-time SHA-256 match, and mints a short-lived signed read claim',
+};
+
+// Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
+// here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
+// not exist yet; the stale-list check below skips it, and nothing else does.
+const PENDING: Record<string, string> = {
   '/api/projects/intake/view':
     'public Projects shareable intake form view (#8342, Wave 17F Slice 1): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 token_hash, optional expiry, revocable, per-IP rate limited, checks org_app_on + entitlement with opaque 404, no-store/no-referrer/noindex headers, returns allowlisted intake form metadata only and zero internal project or org data',
   '/api/projects/intake/submit':

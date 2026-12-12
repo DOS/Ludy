@@ -3482,6 +3482,11 @@ export function createRpcHandler(
         list: os.notes.attachments.list.handler(notesQuery('notes.attachment.list')),
         delete: os.notes.attachments.delete.handler(notesCommand('notes.attachment.delete')),
       },
+      shareLinks: {
+        list: os.notes.shareLinks.list.handler(notesQuery('notes.share_link.list')),
+        create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
+        revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
+      },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),
         create: os.notes.notebooks.create.handler(notesCommand('notes.notebook.create')),

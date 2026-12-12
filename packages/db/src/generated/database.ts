@@ -377,6 +377,7 @@ export interface LudyNotesSchema {
   'ludy_notes.link': NotesLinkTable;
   'ludy_notes.note': NotesNoteTable;
   'ludy_notes.note_meta': NotesNoteMetaTable;
+  'ludy_notes.note_share_link': NotesNoteShareLinkTable;
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
@@ -6573,6 +6574,21 @@ export interface NotesNoteMetaTable {
   created_at: ColumnType<Date, NotGranted, NotGranted>;
   updated_at: ColumnType<Date, NotGranted, NotGranted>;
   archived_at: ColumnType<Date | null, NotGranted, NotGranted>;
+}
+
+/** ludy_notes.note_share_link */
+export interface NotesNoteShareLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  require_otp: Generated<boolean>;
+  allowed_emails: string[] | null;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_notes.note */

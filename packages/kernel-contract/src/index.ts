@@ -102,6 +102,7 @@ export * from './projects-portal.ts';
 export * from './projects-roadmap.ts';
 export * from './projects-triage.ts';
 export * from './projects-github.ts';
+export * from './notes-share.ts';
 
 export const ORG_HEADER = 'x-ludy-org';
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
