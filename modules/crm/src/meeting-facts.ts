@@ -373,8 +373,8 @@ export const contactMeetingFactsQuery = defineQuery({
     const emailRows = await sql<{ id: string; email: string | null; company_email: string | null }>`
       SELECT
         k.id,
-        k.email,
-        co.email AS company_email
+        CASE WHEN k.email_trust IS NULL THEN k.email END AS email,
+        CASE WHEN co.email_trust IS NULL THEN co.email END AS company_email
       FROM ludy_kernel.party k
       LEFT JOIN ludy_kernel.party c0
         ON c0.org_id = k.org_id AND c0.id = k.company_id

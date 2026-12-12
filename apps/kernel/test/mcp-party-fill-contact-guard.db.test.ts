@@ -401,7 +401,7 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
     const unlinked = await seedThread({ partyId: null });
     await seedMessage(unlinked, 'Chị gửi email propose-ok@example.test và số 0900000007 nhé');
 
-    // 1. Card shows threadLinkState = 'unlinked' and fillEvidence = 'matched' for valid values, 'missing' for forged values.
+    // 1. Card shows threadLinkState = 'unlinked' and fillEvidence = 'matched' for valid values, 'missing' for forged or non-digit phone values.
     const badAbout = await aboutOf(actor, 'kernel.party.fill_contact_approved', {
       partyId: party,
       conversationId: unlinked,
@@ -414,6 +414,12 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
         { label: 'fillEvidence', value: 'missing' },
       ]),
     );
+    const nonDigitPhoneAbout = await aboutOf(actor, 'kernel.party.fill_contact_approved', {
+      partyId: party,
+      conversationId: unlinked,
+      phone: '---',
+    });
+    expect(nonDigitPhoneAbout).toContainEqual({ label: 'fillEvidence', value: 'missing' });
 
     // Approving a proposal with forged email fails closed with 422 CONTACT_NOT_IN_CONVERSATION and writes nothing.
     const forgedProp = await h.propose(actor, 'kernel.party.fill_contact_approved', {

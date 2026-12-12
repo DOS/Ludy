@@ -271,7 +271,12 @@ export const updateParty = defineCommand({
         values[field] = auditValue(PARTY, key, next[key]);
       }
     }
-    ctx.audit({ partyId: before.id, changed: changed.map((key) => auditFieldNames[key] ?? key), previous, next: values });
+    const auditChanged = [
+      ...changed.map((key) => auditFieldNames[key] ?? key),
+      ...(clearEmailTrust ? ['emailTrust'] : []),
+      ...(clearPhoneTrust ? ['phoneTrust'] : []),
+    ];
+    ctx.audit({ partyId: before.id, changed: auditChanged, previous, next: values });
     await ctx.activity('kernel.party', before.id, 'party.updated', before.name === name ? 'Sửa thông tin' : 'Đổi tên');
     return { partyId: before.id, version: updated.version };
   },
@@ -384,7 +389,7 @@ export function canonicalPhoneKey(raw: string): string | null {
   return d;
 }
 
-const EVIDENCE_EMAIL_RE = /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,24}/g;
+const EVIDENCE_EMAIL_RE = /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,24}(?![a-zA-Z0-9.-])/g;
 // Disjoint separator and digit classes guarantee linear-time matching without backtracking, bounded by digit boundaries so substrings of longer order/tracking numbers never match.
 const EVIDENCE_PHONE_RE = /(?<![0-9])\+?[0-9](?:[ .()-]{0,3}[0-9]){2,20}(?![0-9])/g;
 const EVIDENCE_MESSAGE_LIMIT = 200;
@@ -417,10 +422,10 @@ export async function conversationShowsContact(
   const targetPhoneKey = wanted.phone !== undefined ? canonicalPhoneKey(wanted.phone) : null;
   const targetPhoneDigits = wanted.phone !== undefined ? wanted.phone.replace(/[^0-9]/g, '') : null;
 
-  let emailMatched = targetEmail === null;
-  let phoneMatched = targetPhoneKey === null;
+  let emailMatched = wanted.email === undefined;
+  let phoneMatched = wanted.phone === undefined;
 
-  if (!emailMatched && targetEmail !== null && conv.kind === 'email' && !conv.sender_unverified && conv.erased_at === null && conv.provider === 'email' && (conv.external_user_id ?? '').trim().toLowerCase() === targetEmail) {
+  if (!emailMatched && targetEmail !== null && targetEmail !== '' && conv.kind === 'email' && !conv.sender_unverified && conv.erased_at === null && conv.provider === 'email' && (conv.external_user_id ?? '').trim().toLowerCase() === targetEmail) {
     emailMatched = true;
   }
   if (
@@ -456,7 +461,7 @@ export async function conversationShowsContact(
       if (conv.kind === 'comment_thread' && (conv.identity_id === null || msg.author_identity_id !== conv.identity_id)) continue;
       if (conv.identity_id !== null && msg.author_identity_id !== null && msg.author_identity_id !== conv.identity_id) continue;
 
-      if (!emailMatched && targetEmail !== null) {
+      if (!emailMatched && targetEmail !== null && targetEmail !== '') {
         for (const match of msg.body.matchAll(EVIDENCE_EMAIL_RE)) {
           if (match[0].toLowerCase() === targetEmail) {
             emailMatched = true;
