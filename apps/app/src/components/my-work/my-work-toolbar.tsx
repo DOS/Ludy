@@ -54,6 +54,9 @@ export interface MyWorkToolbarProps {
   displayOpen?: boolean | undefined;
   onDisplayOpenChange?: ((open: boolean) => void) | undefined;
   onOpenShortcuts?: (() => void) | undefined;
+  focusActive?: boolean | undefined;
+  focusCountdown?: string | undefined;
+  onStartFocus?: (() => void) | undefined;
   vyOpen: boolean;
   onToggleVy: () => void;
   vyTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
@@ -108,6 +111,9 @@ export function MyWorkToolbar({
   displayOpen,
   onDisplayOpenChange,
   onOpenShortcuts,
+  focusActive = false,
+  focusCountdown,
+  onStartFocus,
   vyOpen,
   onToggleVy,
   vyTriggerRef,
@@ -216,6 +222,23 @@ export function MyWorkToolbar({
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {onStartFocus && (
+            <Button
+              type="button"
+              size="xs"
+              variant={focusActive ? 'secondary' : 'outline'}
+              aria-haspopup={focusActive ? 'dialog' : undefined}
+              data-testid="my-work-toolbar-focus-btn"
+              onClick={onStartFocus}
+              className="gap-1.5 tabular-nums max-md:min-h-11"
+            >
+              <ProjectIcon name="clock" className="size-3.5" />
+              <span>{t('focus.toolbarButton')}</span>
+              {focusActive && focusCountdown && (
+                <span className="font-mono font-medium">{focusCountdown}</span>
+              )}
+            </Button>
+          )}
           <MyWorkDisplayPopover
             prefs={displayPrefs}
             onPrefsChange={onDisplayPrefsChange ?? (() => {})}
