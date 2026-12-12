@@ -32,6 +32,7 @@ const KIND_KEYS = [
   'crm_booking_move',
   'crm_booking_cancel',
   'crm_booking_zns_remind',
+  'crm_order_zns_notify',
   'crm_order_shipment_create',
   'crm_sales_order_deliver',
   'crm_sales_order_cancel',
@@ -46,7 +47,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -89,6 +90,9 @@ const ABOUT_KEYS = [
   'shipmentAddress',
   'shipmentCod',
   'shipmentWeight',
+  'noticeType',
+  'znsConsent',
+  'znsCost',
   'campaignTopic',
   'campaignAi',
   'citationState',
@@ -123,6 +127,14 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
     if (a.label === 'changeKind' && isChangeKind(a.value)) return t(`engageAboutValue.change_${a.value}`);
     // An archived or paused seat: its state in words, so the approver sees the task cannot be given to it.
     if (a.label === 'assigneeState' && (a.value === 'archived' || a.value === 'paused')) return t(`engageAboutValue.seat_${a.value}`);
+    if (a.label === 'noticeType' && (a.value === 'order_confirmed' || a.value === 'order_shipped' || a.value === 'order_delivered')) {
+      return t(`engageAboutValue.zns_${a.value}`);
+    }
+    if (a.label === 'znsConsent') {
+      if (a.value.startsWith('proven:')) return t('engageAboutValue.zns_consent_proven', { phone: a.value.slice('proven:'.length) });
+      if (a.value === 'unproven') return t('engageAboutValue.zns_consent_unproven');
+      if (a.value === 'invalid_phone') return t('engageAboutValue.zns_consent_invalid_phone');
+    }
     return a.value;
   };
   return (

@@ -31,6 +31,7 @@ const ENGAGE: Record<string, string> = {
   ludy_ads_attribution: 'ads.mcp.attribution',
   ludy_bookings_list: 'crm.mcp.bookings',
   ludy_booking_slots: 'crm.mcp.booking_slots',
+  ludy_zns_status: 'crm.mcp.zns_status',
   ludy_projects_roadmap_ideas: 'projects.mcp.roadmap_ideas',
   ludy_projects_roadmap_demand_summary: 'projects.mcp.roadmap_demand_summary',
   ludy_projects_triage_summary: 'projects.mcp.triage_summary',
@@ -73,6 +74,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(module('ludy_sales_order')).toBe('crm');
     expect(module('ludy_bookings_list')).toBe('crm');
     expect(module('ludy_booking_slots')).toBe('crm');
+    expect(module('ludy_zns_status')).toBe('crm');
     expect(module('ludy_ads_spend')).toBe('ads');
     expect(module('ludy_social_metrics_totals')).toBe('social');
     // The inbox belongs to the kernel, which is never switched off.
@@ -133,6 +135,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_deal', {})).toBe(1);
     expect(rows('ludy_bookings_list', { bookings: some(2), truncated: false })).toBe(2);
     expect(rows('ludy_booking_slots', { eventTypes: some(3), truncated: false })).toBe(3);
+    expect(rows('ludy_zns_status', {})).toBe(1);
     expect(rows('ludy_conversations_list', { conversations: some(5), more: false, next: null })).toBe(5);
     expect(rows('ludy_conversation', { messages: some(30) })).toBe(31);
     expect(rows('ludy_social_metrics_summary', { rows: some(6), truncated: false })).toBe(6);
