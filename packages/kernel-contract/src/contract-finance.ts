@@ -510,6 +510,9 @@ import {
   zBankFeedMap,
   zBankImportPreview,
   zBankImportResult,
+  zBankLinkVoucherInput,
+  zBankLinkVoucherResult,
+  zBankLinkableVouchers,
   zBankLineVoucher,
   zBankLines,
   zBankMatchGroups,
@@ -529,6 +532,8 @@ import {
   zBankSignDepositMatches,
   zBankSignDepositMatchesInput,
   zBankStatementImport,
+  zBankUnlinkVoucherInput,
+  zBankUnlinkVoucherResult,
   zStatementLines,
 } from './bank-statement.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
@@ -1434,6 +1439,12 @@ export const financeContractParts = {
     matched: oc.input(z.object({ bankAccount: zAccountCode.optional(), period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zBankMatched),
     // The open lines per bank account, for the Inbox (stage 2b). Every member.
     openLines: oc.input(zLegalEntityChoice.optional()).output(zBankOpenLines),
+    // Already-posted unlinked bank vouchers matching an open bank line (#8168). Owners, admins and members.
+    linkableVouchers: oc.input(z.object({ bankLineId: zId })).output(zBankLinkableVouchers),
+    // Link an open bank statement line to an already-posted bank voucher (#8168). R1; owners, admins and members.
+    linkVoucher: oc.input(zBankLinkVoucherInput).output(zBankLinkVoucherResult),
+    // Soft-unlink a bank statement line from its linked voucher (#8168). R1; owners, admins and members.
+    unlinkVoucher: oc.input(zBankUnlinkVoucherInput).output(zBankUnlinkVoucherResult),
   },
   // Bank feeds (ADR-0039, #2044): a connection's accounts mapped to the org's bank accounts. Every member lists the
   // mappings of the entities they read; owners and admins connect, map and unmap. Read-only feeds: nothing here moves

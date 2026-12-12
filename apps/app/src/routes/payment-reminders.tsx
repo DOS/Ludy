@@ -64,6 +64,7 @@ import {
   mapSendStatusToOutcomeState,
   oneLine,
   REMINDER_WEEK_DAYS,
+  reminderInvalidFields,
   resolveCustomerStage,
   resolveDisplayTransferTag,
   resolveDraftStage,
@@ -163,9 +164,14 @@ export function DraftCard({
   const sent = outcome?.state === 'sent' || outcome?.state === 'suppressed';
   const aiTextError = outcome?.state === 'error' && errorCode(outcome.error) === 'REMINDER_AI_TEXT_INVALID' ? outcome.error : null;
   const aiTextInvalid = aiTextError !== null;
+  const explicitInvalid = aiTextError ? reminderInvalidFields(aiTextError) : null;
   const hasAiFlag = words.aiLead === true || words.aiClosing === true;
-  const leadInvalid = aiTextInvalid && (words.aiLead === true || !hasAiFlag);
-  const closingInvalid = aiTextInvalid && (words.aiClosing === true || !hasAiFlag);
+  const subjectInvalid = explicitInvalid ? explicitInvalid.has('subject') && channel === 'email' : false;
+  const greetingInvalid = explicitInvalid ? explicitInvalid.has('greeting') : false;
+  const leadInvalid = explicitInvalid ? explicitInvalid.has('lead') : aiTextInvalid && (words.aiLead === true || !hasAiFlag);
+  const closingInvalid = explicitInvalid ? explicitInvalid.has('closing') : aiTextInvalid && (words.aiClosing === true || !hasAiFlag);
+  const subjectRef = useRef<HTMLInputElement>(null);
+  const greetingRef = useRef<HTMLInputElement>(null);
   const leadRef = useRef<HTMLTextAreaElement>(null);
   const closingRef = useRef<HTMLTextAreaElement>(null);
   const lastFocusedErrorRef = useRef<unknown>(null);
@@ -201,9 +207,11 @@ export function DraftCard({
     }
     if (disabled || lastFocusedErrorRef.current === aiTextError) return;
     lastFocusedErrorRef.current = aiTextError;
-    if (leadInvalid) leadRef.current?.focus();
+    if (subjectInvalid) subjectRef.current?.focus();
+    else if (greetingInvalid) greetingRef.current?.focus();
+    else if (leadInvalid) leadRef.current?.focus();
     else if (closingInvalid) closingRef.current?.focus();
-  }, [aiTextError, disabled, leadInvalid, closingInvalid]);
+  }, [aiTextError, disabled, subjectInvalid, greetingInvalid, leadInvalid, closingInvalid]);
 
   return (
     <Card className="block p-4" aria-label={t('draftOf', { name: draft.name })} data-testid="reminder-draft">
@@ -339,12 +347,28 @@ export function DraftCard({
         {channel === 'email' && (
           <div className="space-y-1">
             <Label htmlFor={`${id}-subject`}>{t('subject')}</Label>
-            <Input id={`${id}-subject`} value={words.subject} maxLength={PAYMENT_REMINDER_SUBJECT_MAX} onChange={(e) => onEdit({ subject: e.target.value })} />
+            <Input
+              ref={subjectRef}
+              id={`${id}-subject`}
+              value={words.subject}
+              maxLength={PAYMENT_REMINDER_SUBJECT_MAX}
+              aria-invalid={subjectInvalid || undefined}
+              aria-describedby={subjectInvalid ? `${id}-error` : undefined}
+              onChange={(e) => onEdit({ subject: e.target.value })}
+            />
           </div>
         )}
         <div className="space-y-1">
           <Label htmlFor={`${id}-greeting`}>{t('greeting')}</Label>
-          <Input id={`${id}-greeting`} value={words.greeting} maxLength={PAYMENT_REMINDER_TEXT_MAX} onChange={(e) => onEdit({ greeting: e.target.value })} />
+          <Input
+            ref={greetingRef}
+            id={`${id}-greeting`}
+            value={words.greeting}
+            maxLength={PAYMENT_REMINDER_TEXT_MAX}
+            aria-invalid={greetingInvalid || undefined}
+            aria-describedby={greetingInvalid ? `${id}-error` : undefined}
+            onChange={(e) => onEdit({ greeting: e.target.value })}
+          />
         </div>
         <div className="space-y-1">
           <Label htmlFor={`${id}-lead`}>{t('lead')}</Label>

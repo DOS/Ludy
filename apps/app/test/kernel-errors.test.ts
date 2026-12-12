@@ -192,6 +192,8 @@ const NOT_SHOWN: Record<string, string> = {
   SIGNUP_CHECK_FAILED: 'public email signup',
   SIGNUP_FORM_VERSION_CHANGED: 'public email signup',
   PREFS_VERSION_CHANGED: 'public email unsubscribe',
+  // Unauthenticated public bio image concurrency saturation (#8199): answered directly on /b/:slug/img/:file with 503 + Retry-After, never shown in the SPA.
+  BUSY: 'public bio image',
 };
 
 function sources(dir: string): string[] {

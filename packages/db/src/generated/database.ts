@@ -78,6 +78,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
   'ludy_finance.bank_feed_listed_account': FinanceBankFeedListedAccountTable;
   'ludy_finance.bank_line': FinanceBankLineTable;
+  'ludy_finance.bank_line_voucher_link': FinanceBankLineVoucherLinkTable;
   'ludy_finance.bank_party_rule': FinanceBankPartyRuleTable;
   'ludy_finance.cash_forecast_item': FinanceCashForecastItemTable;
   'ludy_finance.cash_voucher': FinanceCashVoucherTable;
@@ -1200,9 +1201,9 @@ export interface CrmSalesOrderShipmentTable {
   cod_amount_vnd: Generated<string>;
   weight_grams: number;
   service_type_id: Generated<number>;
-  recipient_name: string;
-  recipient_phone: string;
-  recipient_address: string;
+  recipient_name: string | null;
+  recipient_phone: string | null;
+  recipient_address: string | null;
   to_district_id: number;
   to_ward_code: string;
   tracking_code: string | null;
@@ -1219,6 +1220,8 @@ export interface CrmSalesOrderShipmentTable {
   last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   next_poll_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
   poll_backoff_count: Generated<number>;
+  quoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pii_redacted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.sales_order */
@@ -1590,6 +1593,19 @@ export interface FinanceBankLineTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   counterparty_account: ColumnType<string | null, string | null, NotGranted>;
+}
+
+/** ludy_finance.bank_line_voucher_link */
+export interface FinanceBankLineVoucherLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  bank_line_id: ColumnType<string, string, NotGranted>;
+  voucher_id: ColumnType<string, string, NotGranted>;
+  linked_by: ColumnType<string | null, string | null, NotGranted>;
+  linked_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  unlinked_by: string | null;
+  unlinked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_finance.bank_party_rule */
@@ -8409,6 +8425,7 @@ export interface SocialPostMediaTable {
   position: number;
   alt_text: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  thumb_file_id: string | null;
 }
 
 /** ludy_social.post */

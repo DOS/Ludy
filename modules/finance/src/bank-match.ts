@@ -75,6 +75,7 @@ import { payrollPaymentMention } from './domain/bank-payroll.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
+import { findLinkableVouchersForLine } from './bank-voucher-link.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -220,6 +221,29 @@ export async function bankLineStates(ctx: QueryContext, ids: readonly string[]):
     if (v.counter_bank_line_id) {
       for (const id of byLower.get(v.counter_bank_line_id.toLowerCase()) ?? []) states.set(id, state);
     }
+  }
+  // Active links in bank_line_voucher_link (#8168) also settle lines when their voucher's entry is not reversed.
+  const linked = await ctx.trx
+    .selectFrom('ludy_finance.bank_line_voucher_link as bl')
+    .innerJoin('ludy_finance.cash_voucher as v', (join) => join.onRef('v.org_id', '=', 'bl.org_id').onRef('v.id', '=', 'bl.voucher_id'))
+    .innerJoin('ludy_finance.journal_entry as e', (join) =>
+      join.onRef('e.org_id', '=', 'v.org_id').onRef('e.source_id', '=', 'v.id').on('e.source_type', '=', VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
+    )
+    .leftJoin('ludy_finance.journal_entry as r', (join) => join.onRef('r.org_id', '=', 'e.org_id').onRef('r.reverses_entry_id', '=', 'e.id'))
+    .select(['bl.id as link_id', 'bl.bank_line_id', 'v.id as voucher_id', 'v.voucher_type', 'v.number'])
+    .where('bl.org_id', '=', ctx.orgId)
+    .where('bl.bank_line_id', 'in', lowerIds)
+    .where('bl.unlinked_at', 'is', null)
+    .where('r.id', 'is', null)
+    .execute();
+  for (const row of linked) {
+    const state: BankLineState = {
+      status: 'matched',
+      voucherId: row.voucher_id,
+      code: voucherCode(row.voucher_type as VoucherType, row.number),
+      linkId: row.link_id,
+    };
+    for (const id of byLower.get(row.bank_line_id.toLowerCase()) ?? []) states.set(id, state);
   }
   // A platform's payout (#2516) settles a line too: the general voucher that names it, shown as matched with its own code (NVK).
   for (const v of await payoutVouchersOfLines(ctx, lowerIds)) {
@@ -725,10 +749,12 @@ export const bankLineVoucher = defineQuery({
         ? (await internalTransferMatchesForLines(ctx, [line])).get(line.id.toLowerCase())
         : undefined;
     const hasInternalTransfer = internalTransfer !== undefined && (internalTransfer.pairs.length > 0 || internalTransfer.cashTransfer !== null);
+    const existingVouchers = state.status === 'open' ? await findLinkableVouchersForLine(ctx, line) : [];
     return {
       ...made,
       ...(foreignInvoices.length > 0 ? { foreignInvoices } : {}),
       ...(hasInternalTransfer ? { internalTransfer } : {}),
+      ...(existingVouchers.length > 0 ? { existingVouchers } : {}),
     };
   },
 });

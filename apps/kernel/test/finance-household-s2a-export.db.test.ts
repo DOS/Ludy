@@ -16,6 +16,7 @@ import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -127,6 +128,7 @@ suite('the S2a-HKD book download (#2517 slice 2a)', () => {
       await a.query('BEGIN');
       const entry = (await a.query<{ id: string }>("INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, DATE '2026-09-12', 'Bán hàng', 'finance.journal_voucher', $2, $3) RETURNING id", [orgId, randomUUID(), percentage])).rows[0]?.id;
       await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '111', 500000, 0), ($1, $2, 2, '511', 0, 500000)", [orgId, entry]);
+      await syncPeriodBalanceDelta(a, orgId, entry);
       await a.query('COMMIT');
     });
   }, 120_000);

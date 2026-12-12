@@ -16,6 +16,7 @@ import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -132,6 +133,7 @@ suite('the S2d-HKD book download (#2517 slice 2d)', () => {
       await a.query("INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt) VALUES ($1, $2, $3, DATE '2026-09-12', 10, 'document_line', $4, 1, 1)", [orgId, percentage, item, document]);
       const entry = (await a.query<{ id: string }>("INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, DATE '2026-09-12', 'Mua hàng', 'finance.purchase_document', $2, $3) RETURNING id", [orgId, document, percentage])).rows[0]?.id;
       await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '156', 1000000, 0), ($1, $2, 2, '331', 0, 1000000)", [orgId, entry]);
+      await syncPeriodBalanceDelta(a, orgId, entry);
       await a.query('COMMIT');
       await a.query("INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type) VALUES ($1, $2, $3, DATE '2026-09-13', -4, 'manual')", [orgId, percentage, item]);
     });

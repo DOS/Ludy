@@ -155,6 +155,8 @@ describe('CustomerTermsSection (#2544)', () => {
 
 const PARTY_ID = '0195a1b2-c3d4-7000-8000-000000000001';
 const CARD_ID = `reminder-${PARTY_ID}`;
+const SUBJECT_ID = `${CARD_ID}-subject`;
+const GREETING_ID = `${CARD_ID}-greeting`;
 const LEAD_ID = `${CARD_ID}-lead`;
 const CLOSING_ID = `${CARD_ID}-closing`;
 const ERROR_ID = `${CARD_ID}-error`;
@@ -237,14 +239,20 @@ function renderDraft(overrides: Partial<DraftCardProps> = {}, locale: 'vi' | 'en
   }
 }
 
+function inputTag(html: string, id: string): string {
+  const match = html.match(new RegExp(`<input\\b[^>]*\\bid="${id}"[^>]*>`));
+  if (!match) throw new Error(`Input #${id} not found`);
+  return match[0];
+}
+
 function textareaTag(html: string, id: string): string {
   const match = html.match(new RegExp(`<textarea\\b[^>]*\\bid="${id}"[^>]*>`));
   if (!match) throw new Error(`Textarea #${id} not found`);
   return match[0];
 }
 
-function aiTextInvalidError(message = 'Invalid AI wording'): Error & { code: string } {
-  return Object.assign(new Error(message), { code: 'REMINDER_AI_TEXT_INVALID' });
+function aiTextInvalidError(message = 'Invalid AI wording', fields?: string[]): Error & { code: string; data?: { fields: string[] } } {
+  return Object.assign(new Error(message), { code: 'REMINDER_AI_TEXT_INVALID', ...(fields ? { data: { fields } } : {}) });
 }
 
 describe('DraftCard transfer note and QR (#6709)', () => {
@@ -323,6 +331,37 @@ describe('DraftCard (#2491)', () => {
     expect(closingOnlyLead).not.toContain('aria-describedby="');
     expect(closingOnlyClosing).toContain('aria-invalid="true"');
     expect(closingOnlyClosing).toContain(`aria-describedby="${ERROR_ID}"`);
+  });
+
+  it('marks only the exact server-reported invalid fields when REMINDER_AI_TEXT_INVALID carries data.fields (#8256)', () => {
+    const leadHtml = renderDraft({
+      edit: { aiLead: false, aiClosing: true },
+      outcome: { state: 'error', error: aiTextInvalidError('Lead invalid', ['lead']), repeat: false },
+    });
+    expect(textareaTag(leadHtml, LEAD_ID)).toContain('aria-invalid="true"');
+    expect(textareaTag(leadHtml, LEAD_ID)).toContain(`aria-describedby="${ERROR_ID}"`);
+    expect(textareaTag(leadHtml, CLOSING_ID)).not.toContain('aria-invalid="');
+    expect(inputTag(leadHtml, SUBJECT_ID)).not.toContain('aria-invalid="');
+    expect(inputTag(leadHtml, GREETING_ID)).not.toContain('aria-invalid="');
+
+    const subjectHtml = renderDraft({
+      edit: { aiLead: false, aiClosing: false },
+      outcome: { state: 'error', error: aiTextInvalidError('Subject invalid', ['subject']), repeat: false },
+    });
+    expect(inputTag(subjectHtml, SUBJECT_ID)).toContain('aria-invalid="true"');
+    expect(inputTag(subjectHtml, SUBJECT_ID)).toContain(`aria-describedby="${ERROR_ID}"`);
+    expect(inputTag(subjectHtml, GREETING_ID)).not.toContain('aria-invalid="');
+    expect(textareaTag(subjectHtml, LEAD_ID)).not.toContain('aria-invalid="');
+    expect(textareaTag(subjectHtml, CLOSING_ID)).not.toContain('aria-invalid="');
+
+    const greetingHtml = renderDraft({
+      edit: { aiLead: false, aiClosing: false },
+      outcome: { state: 'error', error: aiTextInvalidError('Greeting invalid', ['greeting']), repeat: false },
+    });
+    expect(inputTag(greetingHtml, GREETING_ID)).toContain('aria-invalid="true"');
+    expect(inputTag(greetingHtml, GREETING_ID)).toContain(`aria-describedby="${ERROR_ID}"`);
+    expect(inputTag(greetingHtml, SUBJECT_ID)).not.toContain('aria-invalid="');
+    expect(textareaTag(greetingHtml, LEAD_ID)).not.toContain('aria-invalid="');
   });
 
   it('omits aria-invalid, aria-describedby, and the error id when outcome is null or another error code', () => {
@@ -412,6 +451,27 @@ describe('DraftCard focus management (#2491)', () => {
     const secondError = aiTextInvalidError('Second invalid');
     await render({ edit: { lead: 'User typed text', aiLead: false, aiClosing: true }, outcome: { state: 'error', error: secondError, repeat: false } });
     expect(activeElement()).toBe(closingEl);
+
+    // Server-reported explicit field targets exact subject / greeting / lead inputs regardless of AI flags (#8256).
+    const subjectEl = container.querySelector(`#${SUBJECT_ID}`);
+    const greetingEl = container.querySelector(`#${GREETING_ID}`);
+    expect(subjectEl).not.toBeNull();
+    expect(greetingEl).not.toBeNull();
+    await render({
+      edit: { aiLead: false, aiClosing: true },
+      outcome: { state: 'error', error: aiTextInvalidError('Subject invalid', ['subject']), repeat: false },
+    });
+    expect(activeElement()).toBe(subjectEl);
+    await render({
+      edit: { aiLead: false, aiClosing: true },
+      outcome: { state: 'error', error: aiTextInvalidError('Greeting invalid', ['greeting']), repeat: false },
+    });
+    expect(activeElement()).toBe(greetingEl);
+    await render({
+      edit: { aiLead: false, aiClosing: true },
+      outcome: { state: 'error', error: aiTextInvalidError('Manual lead invalid', ['lead']), repeat: false },
+    });
+    expect(activeElement()).toBe(leadEl);
   });
 
   it('waits until busy becomes false before focusing the invalid textarea and ignores other error codes', async () => {

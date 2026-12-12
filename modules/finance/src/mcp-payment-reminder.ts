@@ -6,6 +6,7 @@
 // Never returned: the customer's email, phone or address, `payTo` (the org's bank account numbers and holders, which `finance.payment_reminder.draft` carries), a reminder's mail log, the
 // payment terms or any other setting. The same refusals as the screen's draft: nothing overdue, a paused customer. The figures are the whole org's or nothing (wholeOrgEntity).
 import { z } from 'zod';
+import { isSafeReminderDisplayName } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import { zId } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
@@ -67,7 +68,7 @@ export const mcpPaymentReminder = defineQuery({
       invoices: oldest.slice(0, MCP_REMINDER_INVOICES_MAX).map((i) => ({ series: oneLine(i.series, 20), number: oneLine(i.number, 40), date: i.date, dueDate: i.dueDate, daysOverdue: i.daysOverdue, amountDue: i.amountDue })),
       invoiceCount: customer.overdue.length,
       total: totalOf(customer.overdue),
-      words: templateWords({ level, lang, customer: name, org: await orgName(ctx, entity) }),
+      words: templateWords({ level, lang, customer: isSafeReminderDisplayName(name) ? name : '', org: await orgName(ctx, entity) }),
     };
   },
 });

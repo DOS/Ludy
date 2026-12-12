@@ -6,6 +6,7 @@
 // - a proposal read from a file is proposed again from the same reading, unless the file has a newer proposal or is
 //   being read again; the approval checks the invoice again when it posts it.
 // An agent's proposal is not asked for again here: its causal chain belongs to the agent's run.
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
@@ -175,6 +176,44 @@ export const resubmitProposal = defineCommand({
     const authors = parseAuthors(old.authors);
     if (authors === null) throw new DomainError('NOT_RESUBMITTABLE', 422, 'Đề xuất này không gửi lại được; hãy lập một đề xuất mới');
 
+    // Recurring fixed-expense voucher drafts (#8255): share the per-(org, entity, period_ym) advisory lock and
+    // duplicate guard with finance.recurring_expense.generate_drafts so resubmitting an expired draft and
+    // regenerating from the recurring expenses screen can never produce two active/posted vouchers for the same period.
+    const recurringGen =
+      old.command === 'finance.voucher.record'
+        ? await ctx.trx
+            .selectFrom('ludy_finance.recurring_expense_generation')
+            .select(['legal_entity_id', 'template_id', 'period_ym'])
+            .where('org_id', '=', ctx.orgId)
+            .where('proposal_id', '=', old.id)
+            .executeTakeFirst()
+        : undefined;
+    if (recurringGen && recurringGen.template_id !== null) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.recurring_expense_generation:${ctx.orgId}:${recurringGen.legal_entity_id}:${recurringGen.period_ym}`}, 0))`.execute(
+        ctx.trx,
+      );
+      const activeRecurring = await sql<{ proposal_id: string }>`
+        SELECT g.proposal_id
+        FROM ludy_finance.recurring_expense_generation g
+        INNER JOIN ludy_kernel.proposal pr
+          ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+        WHERE g.org_id = ${ctx.orgId}::uuid
+          AND g.legal_entity_id = ${recurringGen.legal_entity_id}::uuid
+          AND g.template_id = ${recurringGen.template_id}::uuid
+          AND g.period_ym = ${recurringGen.period_ym}
+          AND pr.status IN ('pending', 'approved', 'executed')
+        ORDER BY g.created_at DESC, g.id DESC
+        LIMIT 1`.execute(ctx.trx);
+      if (activeRecurring.rows[0]) {
+        throw new DomainError(
+          'PROPOSAL_SUPERSEDED',
+          409,
+          'Mẫu chi phí định kỳ này đã có đề xuất mới hơn cho cùng kỳ; hãy mở đề xuất đó',
+          { proposalId: activeRecurring.rows[0].proposal_id },
+        );
+      }
+    }
+
     let content: {
       kind: string;
       command: string;
@@ -252,6 +291,19 @@ export const resubmitProposal = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    if (recurringGen) {
+      await ctx.trx
+        .insertInto('ludy_finance.recurring_expense_generation')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: recurringGen.legal_entity_id,
+          template_id: recurringGen.template_id,
+          period_ym: recurringGen.period_ym,
+          proposal_id: created.id,
+          created_by: ctx.actor.userId,
+        })
+        .execute();
+    }
     ctx.audit({ proposal_id: created.id, resubmitted_from: old.id, source, proposal_command: content.command, ...(coAuthors ? { co_authors: coAuthors } : {}) });
     await ctx.activity('kernel.proposal', old.id, 'proposal.resubmitted', 'Gửi lại thành đề xuất mới');
     await ctx.activity('kernel.proposal', created.id, 'proposal.created', 'Tạo đề xuất (gửi lại)');

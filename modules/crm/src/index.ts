@@ -39,6 +39,11 @@ export {
 export {
   ORDER_SHIPMENT_QUEUED_EVENT,
   ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT,
+  SHIPMENT_NON_LIVE_STATUSES,
+  SHIPMENT_QUOTE_MAX_AGE_MINUTES,
+  SHIPMENT_QUOTE_RETENTION_HOURS,
+  mcpOrderShipmentQuote,
+  orderShipmentPiiRedact,
   type OrderShipmentTrackTarget,
   type OrderShipmentWorkerPayload,
 } from './shipping.ts';

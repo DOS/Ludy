@@ -6,6 +6,9 @@ import {
   clampDayToMonth,
   daysInMonth,
   mapProposalStatusToGenerationStatus,
+  RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES,
 } from '../src/domain/recurring-expenses.ts';
 
 describe('recurring fixed-expense domain helpers', () => {
@@ -30,8 +33,34 @@ describe('recurring fixed-expense domain helpers', () => {
     expect(mapProposalStatusToGenerationStatus(undefined)).toBe('not_generated');
     expect(mapProposalStatusToGenerationStatus('pending')).toBe('pending_approval');
     expect(mapProposalStatusToGenerationStatus('approved')).toBe('approved');
+    expect(mapProposalStatusToGenerationStatus('executed')).toBe('approved');
     expect(mapProposalStatusToGenerationStatus('rejected')).toBe('rejected');
+    expect(mapProposalStatusToGenerationStatus('failed')).toBe('rejected');
     expect(mapProposalStatusToGenerationStatus('expired')).toBe('rejected');
+  });
+
+  it('defines blocking, pending, and completed proposal status sets consistently', () => {
+    const blocking = new Set<string>(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES);
+    expect(blocking.has('pending')).toBe(true);
+    expect(blocking.has('approved')).toBe(true);
+    expect(blocking.has('executed')).toBe(true);
+    expect(blocking.has('rejected')).toBe(false);
+    expect(blocking.has('failed')).toBe(false);
+    expect(blocking.has('expired')).toBe(false);
+
+    const pending = new Set<string>(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES);
+    expect(pending.has('pending')).toBe(true);
+    expect(pending.has('approved')).toBe(true);
+    expect(pending.has('executed')).toBe(false);
+    expect(pending.has('rejected')).toBe(false);
+
+    const completed = new Set<string>(RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES);
+    expect(completed.has('executed')).toBe(true);
+    expect(completed.has('pending')).toBe(false);
+    expect(completed.has('approved')).toBe(false);
+    expect(completed.has('rejected')).toBe(false);
+    expect(completed.has('failed')).toBe(false);
+    expect(completed.has('expired')).toBe(false);
   });
 
   it('builds a concise voucher description capped at 300 characters', () => {
