@@ -688,6 +688,7 @@ export const contactProfileSuggestions = defineQuery({
       FROM ludy_crm.booking b
       WHERE b.org_id = ${ctx.orgId}::uuid
         AND b.party_id = ${party.id}::uuid
+        AND b.party_unverified = false
         AND b.status = 'confirmed'
       ORDER BY b.starts_at DESC, b.id DESC
       LIMIT 10

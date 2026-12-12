@@ -159,6 +159,12 @@ export const PERSONAL_DATA_COLUMNS = {
   // Dy's words before a booking (#6512): written from the contact's deals and quote, so they may name the contact or a deal of theirs.
   'ludy_crm.booking.prep_summary': { kind: 'other', handling: 'erase', reason: "Dy's summary before a booking, written from the contact's deals and quote, which may name them" },
   'ludy_crm.booking.prep_points': { kind: 'other', handling: 'erase', reason: "Dy's points to raise before a booking, written from the contact's deals and quote, which may name them" },
+  // Per-phone monthly Zalo ZNS ceiling (#8197): org-scoped keyed hash only, never raw phone numbers.
+  'ludy_crm.booking_zns_send.phone_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) for the per-phone monthly ZNS ceiling; never stores the raw phone number',
+  },
   // The title of the calendar event a booking holds is "<event type>: <visitor name>" (modules/crm/src/bookings.ts); the erasure puts the event type's title back when it clears the booking.
   'ludy_kernel.calendar_event.title': { kind: 'other', handling: 'erase', reason: "A booking's calendar event is titled with the event type and the visitor's name; the title goes back to the event type's alone when the booking's guest fields are cleared" },
   // Rows and filename of a contact import waiting for the member's go-ahead (#2229, #2256): the contact as read from the file.
@@ -5296,7 +5302,13 @@ export const personalDataErase = defineCommand({
 
       const commsChannelNameMatch = freeTextMatch(probe, sql.ref('pcc.name'));
       const commsChannelDescMatch = freeTextMatch(probe, sql.ref('pcc.description'));
-      const { rows: commsChannels } = await sql<{ name: boolean; description: boolean }>`
+      const { rows: commsChannels } = await sql<{
+        id: string;
+        next_name: string;
+        next_desc: string;
+        name: boolean;
+        description: boolean;
+      }>`
         WITH matched AS (
           SELECT pcc.org_id,
                  pcc.id,
@@ -5326,12 +5338,16 @@ export const personalDataErase = defineCommand({
           FROM matched m
          WHERE pcc.org_id = m.org_id
            AND pcc.id = m.id
-         RETURNING m.name_matched AS name, m.desc_matched AS description`.execute(ctx.trx);
+         RETURNING pcc.id, pcc.name AS next_name, pcc.description AS next_desc, m.name_matched AS name, m.desc_matched AS description`.execute(ctx.trx);
       add('ludy_projects.project_comms_channel.name', commsChannels.filter((c) => c.name).length);
       add('ludy_projects.project_comms_channel.description', commsChannels.filter((c) => c.description).length);
 
       const commsThreadTitleMatch = freeTextMatch(probe, sql.ref('pct.title'));
-      const { rows: commsThreads } = await sql<{ id: string }>`
+      const { rows: commsThreads } = await sql<{
+        id: string;
+        next_title: string;
+        linked_task_id: string | null;
+      }>`
         UPDATE ludy_projects.project_comms_thread pct
            SET title = COALESCE(
                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pct.title'), REDACTED_MARK)}, 200)), ''),
@@ -5340,11 +5356,15 @@ export const personalDataErase = defineCommand({
                updated_at = ${ctx.now}
          WHERE pct.org_id = ${ctx.orgId}::uuid
            AND ${commsThreadTitleMatch}
-         RETURNING pct.id`.execute(ctx.trx);
+         RETURNING pct.id, pct.title AS next_title, pct.linked_task_id`.execute(ctx.trx);
       add('ludy_projects.project_comms_thread.title', commsThreads.length);
 
       const commsMessageBodyMatch = freeTextMatch(probe, sql.ref('pcm.body'));
-      const { rows: commsMessages } = await sql<{ id: string }>`
+      const { rows: commsMessages } = await sql<{
+        id: string;
+        next_body: string;
+        linked_task_id: string | null;
+      }>`
         UPDATE ludy_projects.project_comms_message pcm
            SET body = COALESCE(
                  NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcm.body'), REDACTED_MARK)}, 10000)), ''),
@@ -5354,8 +5374,69 @@ export const personalDataErase = defineCommand({
          WHERE pcm.org_id = ${ctx.orgId}::uuid
            AND pcm.body <> ''
            AND ${commsMessageBodyMatch}
-         RETURNING pcm.id`.execute(ctx.trx);
+         RETURNING pcm.id, pcm.body AS next_body, pcm.linked_task_id`.execute(ctx.trx);
       add('ludy_projects.project_comms_message.body', commsMessages.length);
+
+      if (commsChannels.length > 0 || commsThreads.length > 0 || commsMessages.length > 0) {
+        const channelIds = commsChannels.map((c) => c.id);
+        const nextChannelNames = commsChannels.map((c) => c.next_name);
+        const nextChannelDescriptions = commsChannels.map((c) => c.next_desc);
+        const threadIds = commsThreads.map((t) => t.id);
+        const nextThreadTitles = commsThreads.map((t) => t.next_title);
+        const messageIds = commsMessages.map((m) => m.id);
+        const nextMessageBodies = commsMessages.map((m) => m.next_body);
+        await sql`
+          SELECT ludy_kernel.idempotency_scrub_personal_data_comms(
+            ${channelIds}::text[],
+            ${nextChannelNames}::text[],
+            ${nextChannelDescriptions}::text[],
+            ${threadIds}::text[],
+            ${nextThreadTitles}::text[],
+            ${messageIds}::text[],
+            ${nextMessageBodies}::text[]
+          )`.execute(ctx.trx);
+      }
+
+      const linkedTaskIds = Array.from(
+        new Set(
+          [...commsThreads, ...commsMessages]
+            .map((r) => r.linked_task_id)
+            .filter((id): id is string => id !== null),
+        ),
+      );
+      if (linkedTaskIds.length > 0) {
+        // Close the READ COMMITTED race where convert_to_task committed after the earlier ludy_kernel.task
+        // pass (#8040): re-check only tasks linked from redacted comms threads/messages without inverting lock order.
+        const { rows: followUpTasks } = await sql<{ title: boolean; description: boolean; checklist: boolean }>`
+          UPDATE ludy_kernel.task t
+             SET title = CASE WHEN ${title} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.title'), REDACTED_MARK)}, 300) ELSE t.title END,
+                 description = CASE WHEN ${description} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.description'), REDACTED_MARK)}, 10000)
+                                    ELSE t.description END,
+                 checklist = CASE WHEN ${checklist}
+                                  THEN coalesce((
+                                    SELECT pg_catalog.jsonb_agg(
+                                      pg_catalog.jsonb_build_object(
+                                        'text',
+                                        CASE WHEN ${checklistStepMatch} THEN ${checklistStepRedact} ELSE s.step ->> 'text' END,
+                                        'done',
+                                        (s.step -> 'done')
+                                      )
+                                      ORDER BY s.ord
+                                    )
+                                    FROM pg_catalog.jsonb_array_elements(t.checklist) WITH ORDINALITY AS s(step, ord)
+                                  ), '[]'::jsonb)
+                                  ELSE t.checklist END
+            FROM ludy_kernel.task o
+           WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid
+             AND t.id = ANY(${linkedTaskIds}::uuid[])
+             AND (${title} OR coalesce(${description}, false) OR ${checklist})
+           RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                     coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false) AS description,
+                     ${oldChecklist} AS checklist`.execute(ctx.trx);
+        add('ludy_kernel.task.title', followUpTasks.filter((t) => t.title).length);
+        add('ludy_kernel.task.description', followUpTasks.filter((t) => t.description).length);
+        add('ludy_kernel.task.checklist', followUpTasks.filter((t) => t.checklist).length);
+      }
 
       const ruleNameMatch = freeTextMatch(probe, sql.ref('par.name'));
       const ruleDescriptionMatch = freeTextMatch(probe, sql.ref('par.description'));

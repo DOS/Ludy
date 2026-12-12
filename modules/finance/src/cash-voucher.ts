@@ -52,6 +52,7 @@ import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
 import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { duplicateBankVoucherCheck } from './bank-voucher-link.ts';
 import {
   VOUCHER_LABELS,
   VOUCHER_SOURCE,
@@ -269,9 +270,14 @@ async function voucherChecks(
   total: string,
   legalEntityId: string,
   plainVoucher: boolean,
+  bankLineId?: string | undefined,
 ): Promise<Check[]> {
-  if (type !== 'cash_payment' && type !== 'bank_debit') return [];
   const checks: Check[] = [];
+  if (bankLineId && (type === 'bank_credit' || type === 'bank_debit')) {
+    const dupFlag = await duplicateBankVoucherCheck(ctx, { legalEntityId, type, cashAccount, date, amount: total });
+    if (dupFlag) checks.push(dupFlag);
+  }
+  if (type !== 'cash_payment' && type !== 'bank_debit') return checks;
   if (partyId !== null) {
     const flag = amountCheck(total, await paymentHistory(ctx, partyId, legalEntityId), 'payment');
     if (flag) checks.push(flag);
@@ -360,7 +366,7 @@ export async function buildVoucherProposal(
   // Asked for, not posted: the books are not locked here (the pay run's payment is asked for by a command that declares it writes nothing), and every check runs again, under the entity's lock, when it is approved.
   await checkVoucherAccounts(ctx, { cashAccount: input.cashAccount, lines: proposalLines }, { legalEntityId, date: input.date });
   const total = voucherTotal(input.lines);
-  const checks = [...(await voucherChecks(ctx, input.type, input.cashAccount, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true)), ...extraChecks];
+  const checks = [...(await voucherChecks(ctx, input.type, input.cashAccount, input.date, partyId, partyGroupId, input.lines, total, legalEntityId, options.plainVoucher === true, input.bankLineId)), ...extraChecks];
   const built: CashVoucherProposal = {
     type: input.type,
     date: input.date,

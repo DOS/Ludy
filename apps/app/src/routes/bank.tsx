@@ -40,7 +40,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { canApproveProposals } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
@@ -392,11 +392,140 @@ function LineVoucher({ slug, line, onClose }: { slug: string; line: BankLine; on
   return <VoucherFormPanel slug={slug} onClose={onClose} fromLine={made.data} />;
 }
 
-function LineState({ slug, line, canEnter, onEnter }: { slug: string; line: BankLine; canEnter: boolean; onEnter: () => void }) {
+// Link an open bank statement line to an already-posted unlinked bank voucher (#8168).
+function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => void }) {
   const t = useTranslations('bank');
   const f = useFormat();
+  const list = useQuery(orpc.bank.linkableVouchers.queryOptions({ input: { bankLineId: line.id } }));
+  const [linkingId, setLinkingId] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<unknown>(null);
+
+  async function doLink(voucherId: string) {
+    setLinkingId(voucherId);
+    setLinkError(null);
+    try {
+      await client.bank.linkVoucher({ bankLineId: line.id, voucherId });
+      await queryClient.invalidateQueries();
+      onClose();
+    } catch (err) {
+      setLinkError(err);
+    } finally {
+      setLinkingId(null);
+    }
+  }
+
+  if (list.isLoading) return <CardSkeleton className="mb-6" />;
+  if (list.isError) return <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />;
+  const vouchers = list.data?.vouchers ?? [];
+
+  return (
+    <Card className="mb-6 p-4" data-testid="bank-link-voucher-panel">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">{t('linkPanel.title')}</h2>
+          <p className="mt-0.5 text-xs text-subtle-foreground">
+            {t('linkPanel.subtitle', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
+          </p>
+        </div>
+        <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onClose}>
+          {t('linkPanel.close')}
+        </Button>
+      </div>
+      {linkError !== null && (
+        <div className="mt-2">
+          <ErrorText>{errorMessage(linkError)}</ErrorText>
+        </div>
+      )}
+      {vouchers.length === 0 ? (
+        <Alert className="mt-3">
+          <AlertDescription>{t('linkPanel.empty')}</AlertDescription>
+        </Alert>
+      ) : (
+        <ul className="mt-3 divide-y divide-border rounded-md border border-border">
+          {vouchers.map((v) => (
+            <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-medium text-foreground">{v.code}</span>
+                  <span className="text-muted-foreground tabular-nums">{f.date(v.date)}</span>
+                  <Badge variant="outline">
+                    {v.daysApart === 0 ? t('linkPanel.sameDay') : t('linkPanel.daysApart', { days: String(v.daysApart) })}
+                  </Badge>
+                </div>
+                {v.party && <p className="text-foreground">{v.party.name}</p>}
+                <p className="truncate text-muted-foreground">{v.description}</p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:min-h-11"
+                loading={linkingId === v.id}
+                disabled={linkingId !== null && linkingId !== v.id}
+                onClick={() => void doLink(v.id)}
+              >
+                {t('linkPanel.choose')}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function LineState({
+  slug,
+  line,
+  canEnter,
+  onEnter,
+  onLink,
+}: {
+  slug: string;
+  line: BankLine;
+  canEnter: boolean;
+  onEnter: () => void;
+  onLink: () => void;
+}) {
+  const t = useTranslations('bank');
+  const f = useFormat();
+  const [unlinking, setUnlinking] = useState(false);
+  const [unlinkError, setUnlinkError] = useState<unknown>(null);
+
+  async function handleUnlink(linkId: string) {
+    setUnlinking(true);
+    setUnlinkError(null);
+    try {
+      await client.bank.unlinkVoucher({ linkId });
+      await queryClient.invalidateQueries();
+    } catch (err) {
+      setUnlinkError(err);
+    } finally {
+      setUnlinking(false);
+    }
+  }
+
   if (line.state.status === 'matched') {
-    return <Badge variant="success">{line.state.code}</Badge>;
+    const linkId = line.state.linkId;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant="success">{line.state.code}</Badge>
+        {canEnter && linkId ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="pointer-coarse:min-h-11"
+            loading={unlinking}
+            aria-label={t('unlinkVoucherFor', { code: line.state.code })}
+            onClick={() => void handleUnlink(linkId)}
+          >
+            {t('unlinkVoucher')}
+          </Button>
+        ) : null}
+        {unlinkError !== null && <ErrorText>{errorMessage(unlinkError)}</ErrorText>}
+      </div>
+    );
   }
   if (line.state.status === 'proposed') {
     return (
@@ -408,15 +537,28 @@ function LineState({ slug, line, canEnter, onEnter }: { slug: string; line: Bank
   }
   if (!canEnter) return <span className="text-subtle-foreground">{t('state.open')}</span>;
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      aria-label={t('makeVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
-      onClick={onEnter}
-    >
-      {t('makeVoucher')}
-    </Button>
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="pointer-coarse:min-h-11"
+        aria-label={t('makeVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
+        onClick={onEnter}
+      >
+        {t('makeVoucher')}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="pointer-coarse:min-h-11"
+        aria-label={t('linkVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
+        onClick={onLink}
+      >
+        {t('linkVoucher')}
+      </Button>
+    </div>
   );
 }
 
@@ -583,6 +725,7 @@ export function BankPage() {
   );
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
+  const [linking, setLinking] = useState<BankLine | null>(null);
   const [enteringDeposit, setEnteringDeposit] = useState<BankLineVoucher | null>(null);
   const [enteringTransfer, setEnteringTransfer] = useState<{
     fromLine: BankLineVoucher;
@@ -660,6 +803,7 @@ export function BankPage() {
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}
           {entering && <LineVoucher key={entering.id} slug={slug} line={entering} onClose={() => setEntering(null)} />}
+          {linking && <LinkVoucherPanel key={`link:${linking.id}`} line={linking} onClose={() => setLinking(null)} />}
           {enteringDeposit && <VoucherFormPanel key={`deposit:${enteringDeposit.line.id}`} slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />}
           {enteringTransfer && (
             <VoucherFormPanel
@@ -860,7 +1004,14 @@ export function BankPage() {
                       onEnter={() => {
                         setEnteringDeposit(null);
                         setEnteringTransfer(null);
+                        setLinking(null);
                         setEntering(line);
+                      }}
+                      onLink={() => {
+                        setEntering(null);
+                        setEnteringDeposit(null);
+                        setEnteringTransfer(null);
+                        setLinking(line);
                       }}
                     />
                   </TableCell>

@@ -241,18 +241,27 @@ export function templateWords(input: {
   const level: NoticeLevel = input.level ?? 1;
   // A legal entity's name can be long: the subject is cut to the most a send accepts.
   const cut = (subject: string) => subject.slice(0, 200);
+  const trimmedCustomer = customer.trim();
+  const greeting =
+    lang === 'en'
+      ? trimmedCustomer
+        ? `Dear ${trimmedCustomer},`
+        : 'Dear Customer,'
+      : trimmedCustomer
+        ? `Kính gửi Quý khách ${trimmedCustomer},`
+        : 'Kính gửi Quý khách,';
   if (stage === 'pre_due_3d') {
     if (lang === 'en') {
       return {
         subject: cut(`Friendly heads-up: upcoming invoice due soon from ${org}`),
-        greeting: `Dear ${customer},`,
+        greeting,
         lead: `Thank you for your business with ${org}. This is a friendly heads-up that the invoices below will be due for payment soon. If you have already scheduled or completed payment, please disregard this message.`,
         closing: 'If anything above looks unclear, please reply to this message and we will check it with you. Thank you for your partnership.',
       };
     }
     return {
       subject: cut(`Nhắc nhẹ hóa đơn sắp đến hạn thanh toán, ${org}`),
-      greeting: `Kính gửi Quý khách ${customer},`,
+      greeting,
       lead: `Cảm ơn Quý khách đã đồng hành cùng ${org}. Xin gửi lời nhắc nhẹ rằng các hóa đơn dưới đây sẽ sớm đến hạn thanh toán. Nếu Quý khách đã lên lịch hoặc hoàn tất thanh toán, xin vui lòng bỏ qua thông báo này.`,
       closing: 'Nếu cần đối chiếu thêm thông tin, Quý khách vui lòng phản hồi để chúng tôi hỗ trợ ngay. Trân trọng cảm ơn Quý khách.',
     };
@@ -261,14 +270,14 @@ export function templateWords(input: {
     if (lang === 'en') {
       return {
         subject: cut(`Payment due today: invoice reminder from ${org}`),
-        greeting: `Dear ${customer},`,
+        greeting,
         lead: `Thank you for your business with ${org}. Our records show that the invoices below are due for payment today. If you have already sent payment, please disregard this message.`,
         closing: 'If anything above looks wrong, please reply to this message and we will check it with you. Thank you for your prompt attention.',
       };
     }
     return {
       subject: cut(`Nhắc thanh toán hóa đơn đến hạn hôm nay, ${org}`),
-      greeting: `Kính gửi Quý khách ${customer},`,
+      greeting,
       lead: `Cảm ơn Quý khách đã đồng hành cùng ${org}. Theo ghi nhận của chúng tôi, các hóa đơn dưới đây đến hạn thanh toán trong hôm nay. Nếu Quý khách đã chuyển khoản, xin vui lòng bỏ qua thông báo này.`,
       closing: 'Nếu có điểm nào chưa khớp, Quý khách vui lòng phản hồi để chúng tôi cùng kiểm tra. Trân trọng cảm ơn Quý khách.',
     };
@@ -281,7 +290,7 @@ export function templateWords(input: {
     }[level];
     return {
       subject: cut({ 1: `Payment reminder from ${org}`, 2: `Second reminder: overdue invoices from ${org}`, 3: `Final notice: overdue invoices from ${org}` }[level]),
-      greeting: `Dear ${customer},`,
+      greeting,
       lead,
       closing: 'If anything above looks wrong, please reply to this message and we will check it with you. Thank you for your prompt attention.',
     };
@@ -293,7 +302,7 @@ export function templateWords(input: {
   }[level];
   return {
     subject: cut({ 1: `Nhắc thanh toán hóa đơn đến hạn, ${org}`, 2: `Nhắc lần hai: hóa đơn quá hạn thanh toán, ${org}`, 3: `Thông báo cuối: hóa đơn quá hạn thanh toán, ${org}` }[level]),
-    greeting: `Kính gửi Quý khách ${customer},`,
+    greeting,
     lead,
     closing: 'Nếu có điểm nào chưa khớp, Quý khách vui lòng phản hồi thư này để chúng tôi cùng kiểm tra. Trân trọng cảm ơn Quý khách.',
   };

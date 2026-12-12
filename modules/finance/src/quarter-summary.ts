@@ -57,8 +57,7 @@ interface Basis {
 // The summed balances of every part in ONE statement: the quarter's results and balances, and those of the bases that are there (a basis that ends before the books begin is not read).
 async function summaryRows(ctx: QueryContext, entity: string, period: LedgerPeriod, previous: Basis | null, lastYear: Basis | null): Promise<Rows> {
   const balancesTo = (to: string, part: string) =>
-    balances(ctx, entity, null, to, false)
-      .where((eb) => eb.or(BALANCE_PREFIXES.map((prefix) => eb('l.account_code', 'like', `${prefix}%`))))
+    balances(ctx, entity, null, to, false, BALANCE_PREFIXES)
       .select(sql.lit(part).as('part'));
   // Revenue, income and expense accounts (classes 5 to 8) are all B02 reads; the year-end closing entries are left out.
   const resultsIn = (from: string, to: string, part: string) =>

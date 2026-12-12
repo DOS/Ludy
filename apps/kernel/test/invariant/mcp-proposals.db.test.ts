@@ -124,7 +124,10 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.sales_order.cancel_approved': 'ludy.engage.write',
     };
     // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
-    const ENGAGE_TWINS_PENDING: Record<string, string> = {};
+    const ENGAGE_TWINS_PENDING: Record<string, string> = {
+      // Step 1 of 2 for #8178: the twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap (R2: it runs only from an approved proposal, as the approver).
+      'crm.order.zns_notify_approved': 'ludy.engage.write',
+    };
     const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
