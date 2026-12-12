@@ -938,6 +938,9 @@ export function VatPage() {
     kind: filing === 'quarter' ? t('filingQuarterly') : t('filingMonthly'),
     kindOne: filing === 'quarter' ? t('kindQuarter') : t('kindMonth'),
   });
+  // The same bucket's VAT (#8166): the XML is refused while any output invoice carries it.
+  const otherVatInvoices = data ? otherRateVatInvoices(data) : [];
+  const otherVatBlocked = otherVatInvoices.length > 0;
   const xmlButton = (
     <Button
       loading={exportXml.isPending}
@@ -952,9 +955,6 @@ export function VatPage() {
   const rateRows = data ? data.input.totals.byRate.map((input, i) => ({ input, output: data.output.totals.byRate[i] })) : [];
   // Sales at a rate Ludy cannot place count in the totals but in no form indicator (issue #358).
   const otherSales = data?.output.totals.byRate.find((r) => r.rate === 'other')?.taxable ?? '0';
-  // The same bucket's VAT (#8166): the XML is refused while any output invoice carries it.
-  const otherVatInvoices = data ? otherRateVatInvoices(data) : [];
-  const otherVatBlocked = otherVatInvoices.length > 0;
 
   return (
     <PageCanvas>
