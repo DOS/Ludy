@@ -346,6 +346,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_contact_share_consent.sql',
       // #8318 (per-org occasion pack wake switch): org_purge restates the full table list adding ludy_social.occasion_off.
       'ludy_kernel_org_purge_occasion_off.sql',
+      // #8344 (Wave 17A Slice 2 public note share links): org_purge restates the full table list with ludy_notes.note_share_otp and ludy_notes.note_share_link added ahead of ludy_notes.note.
+      'ludy_notes_share_links.sql',
     ]);
   });
 });
