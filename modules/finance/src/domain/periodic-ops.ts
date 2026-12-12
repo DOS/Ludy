@@ -18,9 +18,19 @@ export interface PeriodicAssetInput {
   broughtForwardMonths?: number | undefined;
 }
 
+export interface PeriodicAssetTotals {
+  fixedAssetCount: number;
+  fixedAssetUnpostedCount: number;
+  fixedAssetEstimatedAmount: Money | null;
+  prepaidCount: number;
+  prepaidUnpostedCount: number;
+  prepaidEstimatedAmount: Money | null;
+}
+
 export interface BuildPeriodicChecklistInput {
   month: string;
-  fixedAssets: readonly PeriodicAssetInput[];
+  fixedAssets?: readonly PeriodicAssetInput[] | undefined;
+  assetTotals?: PeriodicAssetTotals | undefined;
   postedAssetIds?: ReadonlySet<string> | undefined;
   depreciationPosted: boolean;
   depreciationPendingProposalId: string | null;
@@ -43,39 +53,59 @@ export interface BuildPeriodicChecklistResult {
 }
 
 export function buildPeriodicChecklist(input: BuildPeriodicChecklistInput): BuildPeriodicChecklistResult {
-  const monthStart = firstOfMonth(input.month);
-  let fixedAssetTotal: ReturnType<typeof money> = money('0');
+  let fixedAssetTotal: ReturnType<typeof money> | null = null;
   let fixedAssetCount = 0;
   let fixedAssetUnpostedCount = 0;
 
-  let prepaidTotal: ReturnType<typeof money> = money('0');
+  let prepaidTotal: ReturnType<typeof money> | null = null;
   let prepaidCount = 0;
   let prepaidUnpostedCount = 0;
 
-  for (const asset of input.fixedAssets) {
-    const amount = monthAmount(
-      {
-        cost: asset.cost,
-        startMonth: firstOfMonth(asset.startMonth),
-        months: asset.months,
-        endedMonth: asset.endedMonth === null ? null : firstOfMonth(asset.endedMonth),
-        ...(asset.broughtForwardAmount !== undefined ? { broughtForwardAmount: asset.broughtForwardAmount } : {}),
-        ...(asset.broughtForwardMonths !== undefined ? { broughtForwardMonths: asset.broughtForwardMonths } : {}),
-      },
-      monthStart,
-    );
-    const dec = money(amount);
-    if (dec.isZero()) continue;
+  if (input.assetTotals !== undefined) {
+    fixedAssetCount = Math.max(0, input.assetTotals.fixedAssetCount);
+    fixedAssetUnpostedCount = input.depreciationPosted
+      ? 0
+      : Math.min(fixedAssetCount, Math.max(0, input.assetTotals.fixedAssetUnpostedCount));
+    fixedAssetTotal =
+      fixedAssetCount > 0 && input.assetTotals.fixedAssetEstimatedAmount !== null
+        ? money(input.assetTotals.fixedAssetEstimatedAmount)
+        : null;
 
-    const alreadyPosted = input.depreciationPosted || (input.postedAssetIds?.has(asset.id) ?? false);
-    if (asset.kind === 'fixed_asset') {
-      fixedAssetTotal = fixedAssetTotal.plus(dec);
-      fixedAssetCount += 1;
-      if (!alreadyPosted) fixedAssetUnpostedCount += 1;
-    } else {
-      prepaidTotal = prepaidTotal.plus(dec);
-      prepaidCount += 1;
-      if (!alreadyPosted) prepaidUnpostedCount += 1;
+    prepaidCount = Math.max(0, input.assetTotals.prepaidCount);
+    prepaidUnpostedCount = input.depreciationPosted
+      ? 0
+      : Math.min(prepaidCount, Math.max(0, input.assetTotals.prepaidUnpostedCount));
+    prepaidTotal =
+      prepaidCount > 0 && input.assetTotals.prepaidEstimatedAmount !== null
+        ? money(input.assetTotals.prepaidEstimatedAmount)
+        : null;
+  } else {
+    const monthStart = firstOfMonth(input.month);
+    for (const asset of input.fixedAssets ?? []) {
+      const amount = monthAmount(
+        {
+          cost: asset.cost,
+          startMonth: firstOfMonth(asset.startMonth),
+          months: asset.months,
+          endedMonth: asset.endedMonth === null ? null : firstOfMonth(asset.endedMonth),
+          ...(asset.broughtForwardAmount !== undefined ? { broughtForwardAmount: asset.broughtForwardAmount } : {}),
+          ...(asset.broughtForwardMonths !== undefined ? { broughtForwardMonths: asset.broughtForwardMonths } : {}),
+        },
+        monthStart,
+      );
+      const dec = money(amount);
+      if (dec.isZero()) continue;
+
+      const alreadyPosted = input.depreciationPosted || (input.postedAssetIds?.has(asset.id) ?? false);
+      if (asset.kind === 'fixed_asset') {
+        fixedAssetTotal = (fixedAssetTotal ?? money('0')).plus(dec);
+        fixedAssetCount += 1;
+        if (!alreadyPosted) fixedAssetUnpostedCount += 1;
+      } else {
+        prepaidTotal = (prepaidTotal ?? money('0')).plus(dec);
+        prepaidCount += 1;
+        if (!alreadyPosted) prepaidUnpostedCount += 1;
+      }
     }
   }
 
@@ -103,13 +133,13 @@ export function buildPeriodicChecklist(input: BuildPeriodicChecklistInput): Buil
       key: 'depreciation_fixed_assets',
       status: fixedStatus,
       count: fixedStatus === 'action_needed' ? fixedAssetUnpostedCount : fixedAssetCount,
-      estimatedAmount: fixedAssetCount > 0 ? canonical(fixedAssetTotal) : null,
+      estimatedAmount: fixedAssetCount > 0 && fixedAssetTotal !== null ? canonical(fixedAssetTotal) : null,
     },
     {
       key: 'allocation_prepaid_tools',
       status: prepaidStatus,
       count: prepaidStatus === 'action_needed' ? prepaidUnpostedCount : prepaidCount,
-      estimatedAmount: prepaidCount > 0 ? canonical(prepaidTotal) : null,
+      estimatedAmount: prepaidCount > 0 && prepaidTotal !== null ? canonical(prepaidTotal) : null,
     },
     {
       key: 'recurring_expenses',

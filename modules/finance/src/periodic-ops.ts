@@ -24,7 +24,6 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { unbookedBankLines } from './month-close.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
-const ASSETS_LIMIT = 500;
 
 export const financePeriodicChecklistQuery = defineQuery({
   name: 'finance.periodic.checklist',
@@ -34,45 +33,81 @@ export const financePeriodicChecklistQuery = defineQuery({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const bounds = monthBounds(input.month);
 
-    const assets = await ctx.trx
-      .selectFrom('ludy_finance.fixed_asset')
-      .select([
-        'id',
-        'kind',
-        'cost',
-        'months',
-        'brought_forward_amount',
-        'brought_forward_months',
-        sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'),
-        sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month'),
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('start_month', '<=', bounds.from)
-      .where((eb) => eb.or([eb('ended_month', 'is', null), eb('ended_month', '>=', bounds.from)]))
-      .orderBy('id')
-      .limit(ASSETS_LIMIT)
-      .execute();
+    // Exact server-side SQL aggregation over all active fixed assets and prepaid costs for the entity
+    // (no row cap / truncation, #8258). Matches monthAmount in modules/finance/src/domain/depreciation.ts:
+    // regular months take floor((cost - brought_forward_amount) / remaining_months), and the final month
+    // takes the exact remainder so the schedule sums to cost.
+    const assetAgg = await sql<{
+      fixed_asset_count: string;
+      fixed_asset_unposted_count: string;
+      fixed_asset_total: string | null;
+      prepaid_count: string;
+      prepaid_unposted_count: string;
+      prepaid_total: string | null;
+    }>`
+      WITH posted_assets AS (
+        SELECT DISTINCT dl.asset_id
+        FROM ludy_finance.depreciation_line dl
+        WHERE dl.org_id = ${ctx.orgId}::uuid
+          AND dl.legal_entity_id = ${legalEntityId}::uuid
+          AND dl.month = ${bounds.from}::date
+          AND ${liveDepreciationLine('dl')}
+      ),
+      active_assets AS (
+        SELECT
+          f.kind,
+          CASE
+            WHEN month_calc.month_index >= f.brought_forward_months
+              AND month_calc.month_index < f.months
+              AND f.months > f.brought_forward_months
+            THEN
+              CASE
+                WHEN month_calc.month_index < f.months - 1
+                THEN pg_catalog.div(
+                  f.cost - f.brought_forward_amount,
+                  NULLIF(f.months - f.brought_forward_months, 0)::numeric
+                )
+                ELSE (f.cost - f.brought_forward_amount)
+                  - pg_catalog.div(
+                    f.cost - f.brought_forward_amount,
+                    NULLIF(f.months - f.brought_forward_months, 0)::numeric
+                  )
+                  * (f.months - f.brought_forward_months - 1)
+              END
+            ELSE 0::numeric
+          END AS month_amount,
+          (pa.asset_id IS NOT NULL) AS is_posted
+        FROM ludy_finance.fixed_asset f
+        CROSS JOIN LATERAL (
+          SELECT
+            ((EXTRACT(YEAR FROM ${bounds.from}::date)::integer - EXTRACT(YEAR FROM f.start_month)::integer) * 12
+             + (EXTRACT(MONTH FROM ${bounds.from}::date)::integer - EXTRACT(MONTH FROM f.start_month)::integer)) AS month_index
+        ) month_calc
+        LEFT JOIN posted_assets pa ON pa.asset_id = f.id
+        WHERE f.org_id = ${ctx.orgId}::uuid
+          AND f.legal_entity_id = ${legalEntityId}::uuid
+          AND f.start_month <= ${bounds.from}::date
+          AND (f.ended_month IS NULL OR f.ended_month >= ${bounds.from}::date)
+      )
+      SELECT
+        pg_catalog.count(*) FILTER (WHERE kind = 'fixed_asset')::text AS fixed_asset_count,
+        pg_catalog.count(*) FILTER (WHERE kind = 'fixed_asset' AND NOT is_posted)::text AS fixed_asset_unposted_count,
+        pg_catalog.sum(month_amount) FILTER (WHERE kind = 'fixed_asset')::text AS fixed_asset_total,
+        pg_catalog.count(*) FILTER (WHERE kind <> 'fixed_asset')::text AS prepaid_count,
+        pg_catalog.count(*) FILTER (WHERE kind <> 'fixed_asset' AND NOT is_posted)::text AS prepaid_unposted_count,
+        pg_catalog.sum(month_amount) FILTER (WHERE kind <> 'fixed_asset')::text AS prepaid_total
+      FROM active_assets
+      WHERE month_amount > 0`.execute(ctx.trx);
 
-    const liveLines =
-      assets.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_finance.depreciation_line')
-            .select(['asset_id'])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', legalEntityId)
-            .where('month', '=', bounds.from)
-            .where(
-              'asset_id',
-              'in',
-              assets.map((a) => a.id),
-            )
-            .where(liveDepreciationLine('depreciation_line'))
-            .limit(ASSETS_LIMIT)
-            .execute();
-
-    const postedAssetIds = new Set(liveLines.map((l) => l.asset_id));
+    const assetRow = assetAgg.rows[0];
+    const assetTotals = {
+      fixedAssetCount: Number(assetRow?.fixed_asset_count ?? 0),
+      fixedAssetUnpostedCount: Number(assetRow?.fixed_asset_unposted_count ?? 0),
+      fixedAssetEstimatedAmount: assetRow?.fixed_asset_total ?? null,
+      prepaidCount: Number(assetRow?.prepaid_count ?? 0),
+      prepaidUnpostedCount: Number(assetRow?.prepaid_unposted_count ?? 0),
+      prepaidEstimatedAmount: assetRow?.prepaid_total ?? null,
+    };
 
     const pendingDep = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
@@ -140,17 +175,7 @@ export const financePeriodicChecklistQuery = defineQuery({
 
     const summary = buildPeriodicChecklist({
       month: input.month,
-      fixedAssets: assets.map((a) => ({
-        id: a.id,
-        kind: a.kind === 'prepaid_cost' ? 'prepaid_cost' : 'fixed_asset',
-        cost: a.cost,
-        startMonth: a.start_month,
-        months: a.months,
-        endedMonth: a.ended_month,
-        broughtForwardAmount: a.brought_forward_amount,
-        broughtForwardMonths: a.brought_forward_months,
-      })),
-      postedAssetIds,
+      assetTotals,
       depreciationPosted: false,
       depreciationPendingProposalId: pendingDep?.id ?? null,
       recurringRulesTotal,
