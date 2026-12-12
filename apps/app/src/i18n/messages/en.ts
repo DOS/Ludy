@@ -34128,6 +34128,7 @@ export const en = {
         change_requests: 'Let an AI app read what a person asked to change on its Engage post drafts',
         media_library: 'Let an AI app read metadata of the Engage media library',
         brand_context: 'Let an AI app read the Engage brand voice, banned words, content ideas, occasions and best posting slots',
+        occasions: 'Let an AI app read the upcoming big selling occasions (Tết, 8/3, 20/10, Black Friday) in Engage',
       },
       media: {
         archive: 'Archive a library file',

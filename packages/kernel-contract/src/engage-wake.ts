@@ -159,6 +159,11 @@ export const zEngageWakeChannels = z.strictObject({
 });
 export type EngageWakeChannels = z.infer<typeof zEngageWakeChannels>;
 
+// The occasions of the campaign pack (#8177): the wake `social.occasion_ahead` carries one of these words and the day of the occasion, nothing else. The rules that date them (the lunar calendar included) are in
+// modules/social/src/domain/occasions.ts, which takes this list as its own.
+export const SOCIAL_PACK_OCCASIONS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
+export type SocialPackOccasion = (typeof SOCIAL_PACK_OCCASIONS)[number];
+
 // kernel.wake.leads (#8175 PR 2): newly arrived open Meta Lead Ads threads (`kind = 'lead'`) in the last 24 hours,
 // returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone.
 export const zEngageWakeLeads = z.strictObject({
@@ -190,6 +195,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },
+  { type: 'social.occasion_ahead', scope: 'ludy.social.draft' },
   { type: 'ads.pace_over', scope: 'ludy.ads.draft' },
   { type: 'ads.daily_cap_over', scope: 'ludy.ads.draft' },
   { type: 'ads.monthly_cap_over', scope: 'ludy.ads.draft' },

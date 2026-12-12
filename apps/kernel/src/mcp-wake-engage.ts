@@ -19,10 +19,12 @@
 //   engage.channel_broken           a Social or messaging channel whose sign-in expired or broke (kernel.wake.channels)  window: the day the status changed
 //   social.post_failed              a post a channel failed to publish, in the last week (social.wake.facts)           window: the day it failed
 //   social.queue_low                a queue that ran low and told the team (social.wake.facts)                         window: the day of the dip
+//   social.occasion_ahead           an occasion of the campaign pack (Tết, 8/3, 20/10, Black Friday) is three weeks away (pure date rules, no read)   window: the occasion's day
 //   ads.pace_over                   a monthly cap on course to be passed (from ads.mcp.flags, as the Ads screen)       window: the month
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
 import { money, toMoney } from '@ludy/l10n-vn';
+import { packOccasionsDue } from '@ludy/mod-social';
 import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_PAGES_MAX,
@@ -47,6 +49,7 @@ import {
   type EngageWakeLeads,
   type EngageWakeShipmentStatus,
   type EngageWakeSocial,
+  type SocialPackOccasion,
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { McpWakeLinePlan } from '@ludy/kernel';
@@ -172,6 +175,20 @@ export function socialItems(read: EngageWakeSocial): LineWakeItem[] {
   return out;
 }
 
+// A deterministic id per occasion of the campaign pack (#8177), so the item's seen-key fits `^social_occasion_ahead(:<uuid>){1,3}:<yyyy-mm-dd>$` and an occasion wakes a grant once per year: the key's day is the occasion's own day.
+export const OCCASION_KEY_IDS: Readonly<Record<SocialPackOccasion, string>> = Object.freeze({
+  tet: '00000000-0000-4000-8000-0000000000a1',
+  women_day: '00000000-0000-4000-8000-0000000000a2',
+  vietnam_women_day: '00000000-0000-4000-8000-0000000000a3',
+  black_friday: '00000000-0000-4000-8000-0000000000a4',
+});
+
+// The occasion campaign pack (#8177): the occasions whose wake is open on `now`'s day in Vietnam (three weeks ahead, and a week more for a late sweep), from the pure date rules of the Social module (the lunar calendar
+// included, no date typed by hand). Every grant is offered the same answer, and the "seen" rule sends each occasion once: the carried data is the occasion word and its day.
+export function occasionItems(now: Date): LineWakeItem[] {
+  return packOccasionsDue(vietnamDayOf(now)).map((o) => ({ type: 'social.occasion_ahead', key: wakeKey('social.occasion_ahead', OCCASION_KEY_IDS[o.id], o.date), data: { occasion: o.id, on: o.date } }));
+}
+
 // A channel whose sign-in expired or broke (kernel.wake.channels), once for the day its status changed.
 export function channelItems(read: EngageWakeChannels): LineWakeItem[] {
   return read.channels.map((c) => {
@@ -260,9 +277,10 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
   return pages.length === 0 ? null : merge(pages);
 }
 
-export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
+// `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
+export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -424,6 +442,8 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
           (p) => p.postsFailed.length >= ENGAGE_WAKE_ROWS_MAX || p.queuesLow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (facts) out.push(...socialItems(facts));
+        // The campaign pack's occasions: a date rule with no read, so a Social app that is off (inboxOn) or a grant without the draft scope hears nothing.
+        out.push(...occasionItems(now()));
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
       if (engage && !plan.appsOff.includes('email')) {
