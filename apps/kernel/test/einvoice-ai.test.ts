@@ -108,6 +108,11 @@ describe('suggestEInvoiceDraft', () => {
     const fresh = setup();
     expect((await suggestEInvoiceDraft(fresh.ai, ORG, USER, { ...SOURCE, formBuyerRates: [] }, INPUT)).lines[0]).toMatchObject({ vatRate: '10%', vatFrom: 'earlier' });
     // A customer whose usual rate the invoice date does not allow falls to the org's; the form names none (null): the model's customer, as before.
+    // Exact 8% expiry boundary (#8282): 2026-12-31 keeps the customer's 8%, while 2027-01-01 falls back cleanly to an allowed rate (10%).
+    const lastReducedDay = setup();
+    expect((await suggestEInvoiceDraft(lastReducedDay.ai, ORG, USER, { ...SOURCE, formBuyerRates: [{ vatRate: '8%', n: 3 }] }, { ...INPUT, date: '2026-12-31' })).lines[0]).toMatchObject({ vatRate: '8%', vatFrom: 'earlier' });
+    const firstExpiredDay = setup();
+    expect((await suggestEInvoiceDraft(firstExpiredDay.ai, ORG, USER, { ...SOURCE, formBuyerRates: [{ vatRate: '8%', n: 3 }] }, { ...INPUT, date: '2027-01-01' })).lines[0]).toMatchObject({ vatRate: '10%', vatFrom: 'earlier' });
     const dated = setup();
     expect((await suggestEInvoiceDraft(dated.ai, ORG, USER, { ...SOURCE, formBuyerRates: [{ vatRate: '8%', n: 3 }] }, { ...INPUT, date: '2027-01-05' })).lines[0]).toMatchObject({ vatRate: '10%', vatFrom: 'earlier' });
     const none = setup();

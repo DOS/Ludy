@@ -149,6 +149,22 @@ export function ContactSuggestions({ conversationId, lastSeq, enabled = true }: 
   );
 }
 
+// A link an AI app made (#8188): it is shown as such, and a person confirms it to make it theirs. Until then a message of this thread is not accepted as the customer's own
+// agreement to a quote.
+function ConfirmAppLink({ conversationId, partyId }: { conversationId: string; partyId: string }) {
+  const t = useTranslations('conversations.contact');
+  const confirm = useMutation({ mutationFn: () => client.conversations.linkContact({ conversationId, partyId }), onSuccess: refresh });
+  return (
+    <div className="space-y-2 rounded-md border border-border p-2" data-testid="contact-linked-by-app">
+      <p className="text-xs text-muted-foreground">{t('linkedByApp')}</p>
+      <Button type="button" size="sm" className={TOUCH_BUTTON} variant="outline" loading={confirm.isPending} onClick={() => confirm.mutate()}>
+        {t('confirmLink')}
+      </Button>
+      {confirm.error && <ErrorText>{errorMessage(confirm.error)}</ErrorText>}
+    </div>
+  );
+}
+
 function LinkContact({ conversationId, defaultName, hasParty, paused = false, masked = false }: { conversationId: string; defaultName: string; hasParty: boolean; paused?: boolean; masked?: boolean }) {
   const t = useTranslations('conversations.contact');
   const [text, setText] = useState('');
@@ -381,6 +397,7 @@ export function ContactPanel({
           </TabsList>
           <TabsContent value="info" keepMounted className="space-y-4 pt-2">
             {showPrivatePanel && canWriteThread && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
+            {canWriteThread && !hidePanelContent && !effectiveError && c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && <ConfirmAppLink conversationId={conversationId} partyId={c.contact.partyId} />}
             {canWriteThread && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
             {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && (

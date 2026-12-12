@@ -20,6 +20,8 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import { crmQueries } from '@ludy/mod-crm';
 import { financeQueries } from '@ludy/mod-finance';
+import { meetingsQueries } from '@ludy/mod-meetings';
+import { notesQueries } from '@ludy/mod-notes';
 import { projectsQueries } from '@ludy/mod-projects';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { BlobNotFoundError, Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
@@ -134,7 +136,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
   }
 
   // The whole consent: authorize, the page's details call, the approve call, the resumed authorization, the code.
-  async function consent(owner: string, orgOf: string = orgId, decision: 'approve' | 'deny' = 'approve', kind?: 'company' | 'member', opts: { scope?: string; draft?: boolean; writes?: string[] } = {}) {
+  async function consent(owner: string, orgOf: string = orgId, decision: 'approve' | 'deny' = 'approve', kind?: 'company' | 'member', opts: { scope?: string; draft?: boolean; writes?: string[]; memberRead?: boolean } = {}) {
     const reg = await register();
     expect(reg.status, JSON.stringify(reg.body)).toBe(201);
     const clientId = String(reg.body.client_id);
@@ -144,7 +146,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     const uid = new URL(started.location, base).pathname.split('/').pop() as string;
     const headers = { ...(await asBrowser(owner, null)), cookie: started.cookie };
     const detailsResponse = await fetch(`${base}/oauth/interaction/${uid}/details`, { headers });
-    const approved = await fetch(`${base}/oauth/interaction/${uid}/consent`, { method: 'POST', headers, body: JSON.stringify(decision === 'approve' ? { decision, orgId: orgOf, ...(kind ? { kind } : {}), ...(opts.draft !== undefined ? { draft: opts.draft } : {}), ...(opts.writes !== undefined ? { writes: opts.writes } : {}) } : { decision }) });
+    const approved = await fetch(`${base}/oauth/interaction/${uid}/consent`, { method: 'POST', headers, body: JSON.stringify(decision === 'approve' ? { decision, orgId: orgOf, ...(kind ? { kind } : {}), ...(opts.draft !== undefined ? { draft: opts.draft } : {}), ...(opts.writes !== undefined ? { writes: opts.writes } : {}), ...(opts.memberRead !== undefined ? { memberRead: opts.memberRead } : {}) } : { decision }) });
     const answer = (await approved.json()) as { redirectTo?: string; message?: string; code?: string };
     return { clientId, verifier, redirect: reg.redirect, uid, started, details: { status: detailsResponse.status, body: (await detailsResponse.json()) as Record<string, unknown> }, consentStatus: approved.status, redirectTo: answer.redirectTo ?? '', cookie: started.cookie + '; ' + cookiesOf(approved) };
   }
@@ -230,7 +232,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     const config = loadConfig(bootEnv);
     const runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register({
       commands: [...kernelCommands, ...socialCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...crmQueries, ...projectsQueries, ...socialQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...crmQueries, ...meetingsQueries, ...notesQueries, ...projectsQueries, ...socialQueries],
     });
     sharedDb = db;
     sharedRuntime = runtime;
@@ -255,7 +257,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
 
   it('publishes its metadata: the resource, the issuer, S256 only, registration, revocation', async () => {
     const protectedResource = (await (await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).json()) as Record<string, unknown>;
-    expect(protectedResource).toMatchObject({ resource, authorization_servers: [base], scopes_supported: ['ludy.read', 'ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] });
+    expect(protectedResource).toMatchObject({ resource, authorization_servers: [base], scopes_supported: ['ludy.read', 'ludy.member.read', 'ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] });
     for (const path of ['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration']) {
       const meta = (await (await fetch(`${base}${path}`)).json()) as Record<string, any>;
       expect(meta.issuer).toBe(base);
@@ -534,7 +536,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
       const initialized = await post({ 'mcp-protocol-version': version }, { jsonrpc: '2.0', method: 'notifications/initialized' });
       expect(initialized.status).toBe(202);
       const list = (await (await post({ 'mcp-protocol-version': version }, { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json()) as any;
-      expect(list.result.tools.map((t: any) => t.name)).toEqual(['ludy_about', 'ludy_booking_slots', 'ludy_bookings_list', 'ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_finance_cash_forecast', 'ludy_finance_month_close', 'ludy_finance_open_balances', 'ludy_finance_overview', 'ludy_invoices_list', 'ludy_marketing_month_summary', 'ludy_order_shipments', 'ludy_parties_list', 'ludy_payment_reminder_draft', 'ludy_projects_roadmap_demand_summary', 'ludy_projects_roadmap_ideas', 'ludy_projects_triage_summary', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list', 'ludy_signals', 'ludy_social_channels_list', 'ludy_social_metrics_summary', 'ludy_social_metrics_totals', 'ludy_social_posts_list', 'ludy_social_review_queue', 'ludy_zns_status']);
+      expect(list.result.tools.map((t: any) => t.name)).toEqual(['ludy_about', 'ludy_booking_slots', 'ludy_bookings_list', 'ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_finance_cash_forecast', 'ludy_finance_month_close', 'ludy_finance_open_balances', 'ludy_finance_overview', 'ludy_invoices_list', 'ludy_marketing_month_summary', 'ludy_meeting_minutes', 'ludy_meetings_decisions', 'ludy_meetings_list', 'ludy_meetings_open_actions', 'ludy_meetings_search', 'ludy_meetings_series_open_items', 'ludy_order_shipments', 'ludy_parties_list', 'ludy_payment_reminder_draft', 'ludy_projects_roadmap_demand_summary', 'ludy_projects_roadmap_ideas', 'ludy_projects_triage_summary', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list', 'ludy_signals', 'ludy_social_channels_list', 'ludy_social_metrics_summary', 'ludy_social_metrics_totals', 'ludy_social_posts_list', 'ludy_social_review_queue', 'ludy_zns_status']);
       for (const tool of list.result.tools) expect(tool.annotations, tool.name).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
       const called = (await (await post({ 'mcp-protocol-version': version }, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ludy_about', arguments: {} } })).json()) as any;
       expect(called.result.structuredContent.clientName).toBe('Test MCP client');
@@ -576,7 +578,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     // The owner's contacts screen shows these four, so the app gets them (owner decision 2026-11-11), with who put the row in; no other column comes with them.
     const row = result?.structuredContent.parties.find((p: any) => p.name === 'Khach Hang E2E');
     expect(row).toMatchObject({ email: 'e2e@customer.test', phone: '0988 e2e phone', address: '1 Duong E2E', taxCode: '0300000999', sourceTrust: 'external' });
-    expect(Object.keys(row).sort()).toEqual(['address', 'companyName', 'createdOn', 'email', 'id', 'kind', 'name', 'phone', 'sourceTrust', 'taxCode']);
+    expect(Object.keys(row).sort()).toEqual(['address', 'companyName', 'createdOn', 'email', 'id', 'kind', 'name', 'phone', 'sourceTrust', 'taxCode', 'znsNoticeConsent']);
     const invoices = await mcpModern(c.access, 'tools/call', { name: 'ludy_invoices_list', arguments: {} }, 'ludy_invoices_list');
     expect(invoices.body?.result?.structuredContent).toMatchObject({ invoices: [], total: 0, truncated: false });
     // Arguments outside the schema are refused with the field's name, never its value, and before any query runs (no audit row for a call that did not run).
@@ -740,7 +742,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(client.getServerVersion()?.name).toBe('ludy');
     expect(client.getServerCapabilities()?.tools).toBeDefined();
     const listed = await client.listTools();
-    expect(listed.tools.map((t) => t.name)).toEqual(['ludy_about', 'ludy_booking_slots', 'ludy_bookings_list', 'ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_finance_cash_forecast', 'ludy_finance_month_close', 'ludy_finance_open_balances', 'ludy_finance_overview', 'ludy_invoices_list', 'ludy_marketing_month_summary', 'ludy_order_shipments', 'ludy_parties_list', 'ludy_payment_reminder_draft', 'ludy_projects_roadmap_demand_summary', 'ludy_projects_roadmap_ideas', 'ludy_projects_triage_summary', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list', 'ludy_signals', 'ludy_social_channels_list', 'ludy_social_metrics_summary', 'ludy_social_metrics_totals', 'ludy_social_posts_list', 'ludy_social_review_queue', 'ludy_zns_status']);
+    expect(listed.tools.map((t) => t.name)).toEqual(['ludy_about', 'ludy_booking_slots', 'ludy_bookings_list', 'ludy_conversation', 'ludy_conversations_list', 'ludy_deal', 'ludy_deals_list', 'ludy_finance_cash_forecast', 'ludy_finance_month_close', 'ludy_finance_open_balances', 'ludy_finance_overview', 'ludy_invoices_list', 'ludy_marketing_month_summary', 'ludy_meeting_minutes', 'ludy_meetings_decisions', 'ludy_meetings_list', 'ludy_meetings_open_actions', 'ludy_meetings_search', 'ludy_meetings_series_open_items', 'ludy_order_shipments', 'ludy_parties_list', 'ludy_payment_reminder_draft', 'ludy_projects_roadmap_demand_summary', 'ludy_projects_roadmap_ideas', 'ludy_projects_triage_summary', 'ludy_quote', 'ludy_quotes_list', 'ludy_sales_order', 'ludy_sales_orders_list', 'ludy_signals', 'ludy_social_channels_list', 'ludy_social_metrics_summary', 'ludy_social_metrics_totals', 'ludy_social_posts_list', 'ludy_social_review_queue', 'ludy_zns_status']);
     expect(listed.tools[0]?.annotations).toMatchObject({ readOnlyHint: true });
     const called = await client.callTool({ name: 'ludy_about', arguments: {} });
     expect(called.isError).toBeFalsy();
@@ -1138,5 +1140,49 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(answers.filter((a) => /^Too many drafts just now; try again in \d+ seconds$/.test(a)).length).toBe(8 - made);
     const after = Number((await admin((client) => client.query(`SELECT count(*) AS n FROM ludy_social.post WHERE org_id = $1`, [orgId]))).rows[0].n);
     expect(after - before).toBe(made);
+  });
+
+  // The member private read scope (#7647, owner decision 2026-12-09): offered only when asked, ticked only on a member grant, never on a company grant.
+  const MEMBER_READ = 'ludy.member.read';
+  const PRIVATE_TOOLS = ['ludy_my_tasks', 'ludy_my_meetings', 'ludy_my_notes'];
+
+  it('keeps the private scope off on a member grant unless ticked, and lists the three private tools only once ticked (#7647)', async () => {
+    for (const memberRead of [false, undefined]) {
+      const unticked = await consent('owner', orgId, 'approve', 'member', { scope: `ludy.read ${MEMBER_READ}`, ...(memberRead !== undefined ? { memberRead } : {}) });
+      expect(unticked.details.body).toMatchObject({ scopes: ['ludy.read', MEMBER_READ] });
+      const access = await tokenOf(unticked);
+      expect(claimsOf(access).scope).toBe('ludy.read');
+      expect((await admin((client) => client.query(`SELECT scopes, kind FROM ludy_kernel.agent_grant WHERE client_id = $1`, [unticked.clientId]))).rows[0]).toEqual({ scopes: ['ludy.read'], kind: 'member' });
+      const names = await toolNames(access);
+      for (const name of PRIVATE_TOOLS) expect(names, name).not.toContain(name);
+      expect((await mcpModern(access, 'tools/call', { name: 'ludy_my_tasks', arguments: {} }, 'ludy_my_tasks')).body?.error?.message).toBe('Unknown tool');
+    }
+    const ticked = await consent('owner', orgId, 'approve', 'member', { scope: `ludy.read ${MEMBER_READ}`, memberRead: true });
+    expect(ticked.details.body).toMatchObject({ scopes: ['ludy.read', MEMBER_READ] });
+    const access = await tokenOf(ticked);
+    expect(claimsOf(access).scope.split(' ').sort()).toEqual([MEMBER_READ, 'ludy.read']);
+    expect((await admin((client) => client.query(`SELECT scopes, kind FROM ludy_kernel.agent_grant WHERE client_id = $1`, [ticked.clientId]))).rows[0]).toEqual({ scopes: [MEMBER_READ, 'ludy.read'], kind: 'member' });
+    const listed = ((await mcpModern(access, 'tools/list')).body?.result?.tools ?? []) as Array<{ name: string; annotations: Record<string, boolean> }>;
+    for (const name of PRIVATE_TOOLS) {
+      const tool = listed.find((t) => t.name === name);
+      expect(tool, name).toBeDefined();
+      expect(tool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    }
+    const tasks = await mcpModern(access, 'tools/call', { name: 'ludy_my_tasks', arguments: {} }, 'ludy_my_tasks');
+    expect(tasks.status).toBe(200);
+    expect(tasks.body?.result?.structuredContent).toEqual({ tasks: [], truncated: false, tainted: true });
+  });
+
+  it('refuses the private scope on a company grant, when the client did not ask for it, or without ludy.read (#7647)', async () => {
+    const asCompany = await consent('owner', orgId, 'approve', 'company', { scope: `ludy.read ${MEMBER_READ}`, memberRead: true });
+    expect(asCompany.consentStatus).toBe(422);
+    const notAsked = await consent('owner', orgId, 'approve', 'member', { scope: 'ludy.read', memberRead: true });
+    expect(notAsked.consentStatus).toBe(422);
+    const noRead = await consent('owner', orgId, 'approve', 'member', { scope: MEMBER_READ, memberRead: true });
+    expect(noRead.details.body).toMatchObject({ scopes: ['ludy.read'] });
+    expect(noRead.consentStatus).toBe(422);
+    for (const c of [asCompany, notAsked, noRead]) {
+      expect((await admin((client) => client.query(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE client_id = $1`, [c.clientId]))).rows[0].n).toBe(0);
+    }
   });
 });

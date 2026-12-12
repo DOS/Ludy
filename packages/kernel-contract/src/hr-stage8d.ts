@@ -85,6 +85,26 @@ export const zHrOffboardingAssetSummary = z.object({
 });
 export type HrOffboardingAssetSummary = z.infer<typeof zHrOffboardingAssetSummary>;
 
+export const zHrOffboardingDraftPayrollSummary = z.object({
+  payrollId: zId,
+  month: z.string(),
+  lineId: zId.nullable(),
+  status: z.string(),
+});
+export type HrOffboardingDraftPayrollSummary = z.infer<typeof zHrOffboardingDraftPayrollSummary>;
+
+export const zHrOffboardingPreExitReadiness = z.object({
+  unreturnedAssetsCount: z.number().int().nonnegative(),
+  pendingLeaveRequestsCount: z.number().int().nonnegative(),
+  pendingAttendanceCorrectionsCount: z.number().int().nonnegative(),
+  unconfirmedTimesheetsCount: z.number().int().nonnegative(),
+  openSalaryAdvancesCount: z.number().int().nonnegative(),
+  openSalaryAdvanceAmount: z.string(),
+  blockingItemsCount: z.number().int().nonnegative(),
+  draftPayroll: zHrOffboardingDraftPayrollSummary.nullable(),
+});
+export type HrOffboardingPreExitReadiness = z.infer<typeof zHrOffboardingPreExitReadiness>;
+
 export const zHrOffboardingChecklistView = z.object({
   employeeId: zId,
   legalEntityId: zId,
@@ -101,6 +121,7 @@ export const zHrOffboardingChecklistView = z.object({
   pendingTasksCount: z.number().int().nonnegative(),
   completedOrWaivedCount: z.number().int().nonnegative(),
   settlement: zHrOffboardingSettlementPreview,
+  preExitReadiness: zHrOffboardingPreExitReadiness,
   readyToCompleteTermination: z.boolean(),
 });
 export type HrOffboardingChecklistView = z.infer<typeof zHrOffboardingChecklistView>;
@@ -201,6 +222,42 @@ export const zHrOffboardingPdfResult = z.object({
   employeeName: z.string(),
 });
 export type HrOffboardingPdfResult = z.infer<typeof zHrOffboardingPdfResult>;
+
+export const zHrOffboardingClearanceRemind = z.strictObject({
+  employeeId: zId,
+  targets: z.enum(['both', 'employee', 'hr']).default('both'),
+});
+export type HrOffboardingClearanceRemind = z.input<typeof zHrOffboardingClearanceRemind>;
+
+export const zHrOffboardingClearanceRemindResult = z.object({
+  employeeId: zId,
+  blockingItemsCount: z.number().int().nonnegative(),
+  queuedCount: z.number().int().nonnegative(),
+  deduplicatedCount: z.number().int().nonnegative(),
+  skippedNoOptInCount: z.number().int().nonnegative(),
+});
+export type HrOffboardingClearanceRemindResult = z.infer<typeof zHrOffboardingClearanceRemindResult>;
+
+export const zHrOffboardingSyncSettlement = z.strictObject({
+  employeeId: zId,
+  payrollRunId: zId.optional(),
+  endedOn: zDate.optional(),
+  terminationReason: z.enum(HR_SEVERANCE_TERMINATION_REASONS).optional(),
+  includeUnusedLeave: z.boolean().default(true),
+  includeSeverance: z.boolean().default(true),
+});
+export type HrOffboardingSyncSettlement = z.input<typeof zHrOffboardingSyncSettlement>;
+
+export const zHrOffboardingSyncSettlementResult = z.object({
+  employeeId: zId,
+  payrollRunId: zId,
+  month: z.string(),
+  lineId: zId,
+  syncedUnusedLeaveAmount: z.string(),
+  syncedSeveranceAmount: z.string(),
+  syncedTotalAmount: z.string(),
+});
+export type HrOffboardingSyncSettlementResult = z.infer<typeof zHrOffboardingSyncSettlementResult>;
 
 // ============================================================================
 // 2. Manager-Employee 1:1 OKR Check-in Notes + Ly Action Summary

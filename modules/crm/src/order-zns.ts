@@ -559,7 +559,14 @@ async function isOrderDeliveredForZns(
             WHERE d.org_id = l.org_id
               AND d.order_id = l.order_id
               AND d.line_no = l.line_no
-              AND d.reversed_at IS NULL
+              AND d.kind = 'delivery'
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ludy_crm.sales_order_delivery rev
+                WHERE rev.org_id = d.org_id
+                  AND rev.reverses_id = d.id
+                  AND rev.kind = 'reversal'
+              )
           )
       )::int AS delivered
     FROM ludy_crm.sales_order_line l
@@ -940,7 +947,7 @@ export const orderZnsAutoQueue = defineCommand({
 });
 
 // Owner/admin helper to record the once-per-month owner notification when a manual or approved send is refused at the cap.
-// Re-reads real cap & spend from DB under the org cap lock (zero client-trusted figures) so it runs safely on ludy_app.
+// Re-reads real cap & spend from DB under the org cap lock (zero client-trusted figures) so it runs safely in an owner or admin user context.
 export const znsCapReachedNotify = defineCommand({
   name: 'crm.zns.cap_reached_notify',
   input: z.strictObject({}),

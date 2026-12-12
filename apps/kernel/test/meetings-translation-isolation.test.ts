@@ -328,8 +328,6 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_external_link.sql',
       // #8005 (Stage 19 S19-1): org_purge restates the full table list adding ludy_hr.timesheet_confirmation and ludy_hr.timesheet_period before ludy_hr.payroll_employee.
       'ludy_hr_stage19_timesheet_signoff.sql',
-      // #8178 (Zalo ZNS order notices): org_purge restates the full table list adding ludy_crm.party_zns_consent and ludy_crm.order_zns_template before ludy_crm.booking_zns_config.
-      'ludy_kernel_org_purge_order_zns.sql',
       // #7990 (Wave 66c): org_purge restates the full table list adding ludy_finance.export_template.
       'ludy_kernel_org_purge_export_template.sql',
       // #7291 (hand-off queue of gateway agents): org_purge restates the full table list, adding one statement that moves a held gateway agent id to ludy_kernel.coworker_agent_end before the rows go.
@@ -338,6 +336,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_coworker_provision_retry.sql',
       // #7656 (member notes metadata): org_purge restates the full table list with ludy_notes.note_meta added before ludy_notes.note.
       'ludy_notes_note_meta.sql',
+      // #8178 (Zalo ZNS order notices): org_purge restates the full table list adding ludy_crm.party_zns_consent and ludy_crm.order_zns_template before ludy_crm.booking_zns_config.
+      'ludy_kernel_org_purge_order_zns.sql',
     ]);
   });
 });

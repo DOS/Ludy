@@ -35,6 +35,12 @@ const TARGET_KINDS: readonly IntakeRuleTargetKindContract[] = [
   'supporting_doc',
 ];
 
+function isForbiddenError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: unknown; code?: unknown };
+  return e.status === 403 || e.code === 'FORBIDDEN';
+}
+
 function confidenceBadgeVariant(tier: IntakeItemContract['confidenceTier']): 'success' | 'secondary' | 'outline' {
   if (tier === 'high') return 'success';
   if (tier === 'medium') return 'secondary';
@@ -45,6 +51,8 @@ export function IntakePage() {
   const t = useTranslations('financeIntake');
   const chosenEntity = useChosenEntity();
   const legalEntityId = chosenEntity.legalEntityId ?? undefined;
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const canManageRules = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   const ai = useAiAvailability('finance');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -112,15 +120,18 @@ export function IntakePage() {
         }
 
         for (const file of files) {
+          let duplicateUpload = false;
           try {
             const ingested = await uploadDocument(file, legalEntityId);
+            duplicateUpload = ingested.duplicate;
             await client.financeIntake.itemAdd({
               batchId,
               fileId: ingested.fileId,
             });
             uploaded += 1;
           } catch (err) {
-            failed.push(`${file.name}: ${errorMessage(err)}`);
+            const msg = duplicateUpload && isForbiddenError(err) ? t('uploadDuplicate') : errorMessage(err);
+            failed.push(`${file.name}: ${msg}`);
           }
         }
         if (uploaded > 0) {
@@ -350,38 +361,43 @@ export function IntakePage() {
                                   </NativeSelectOption>
                                 ))}
                               </NativeSelect>
-                              <label className="flex items-center gap-2 text-xs text-foreground">
-                                <Checkbox
-                                  checked={teachRule}
-                                  onCheckedChange={(checked) => setTeachRule(checked === true)}
-                                />
-                                <span>{t('teachRuleLabel')}</span>
-                              </label>
-                              {teachRule ? (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <NativeSelect
-                                    aria-label={t('colMatchKind')}
-                                    value={teachMatchKind}
-                                    onChange={(e) => setTeachMatchKind(e.target.value as IntakeRuleMatchKindContract)}
-                                    className="min-h-11 w-40"
-                                  >
-                                    <NativeSelectOption value="filename_keyword">
-                                      {t('matchKinds.filename_keyword')}
-                                    </NativeSelectOption>
-                                    <NativeSelectOption value="header_keyword">
-                                      {t('matchKinds.header_keyword')}
-                                    </NativeSelectOption>
-                                    <NativeSelectOption value="tax_code">
-                                      {t('matchKinds.tax_code')}
-                                    </NativeSelectOption>
-                                  </NativeSelect>
-                                  <Input
-                                    value={teachMatchText}
-                                    onChange={(e) => setTeachMatchText(e.target.value)}
-                                    placeholder={t('teachMatchPlaceholder')}
-                                    className="min-h-11 w-44"
-                                  />
-                                </div>
+                              {canManageRules ? (
+                                <>
+                                  <label className="flex min-h-11 items-center gap-2 text-xs text-foreground">
+                                    <Checkbox
+                                      checked={teachRule}
+                                      onCheckedChange={(checked) => setTeachRule(checked === true)}
+                                    />
+                                    <span>{t('teachRuleLabel')}</span>
+                                  </label>
+                                  {teachRule ? (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <NativeSelect
+                                        aria-label={t('colMatchKind')}
+                                        value={teachMatchKind}
+                                        onChange={(e) => setTeachMatchKind(e.target.value as IntakeRuleMatchKindContract)}
+                                        className="min-h-11 w-40"
+                                      >
+                                        <NativeSelectOption value="filename_keyword">
+                                          {t('matchKinds.filename_keyword')}
+                                        </NativeSelectOption>
+                                        <NativeSelectOption value="header_keyword">
+                                          {t('matchKinds.header_keyword')}
+                                        </NativeSelectOption>
+                                        <NativeSelectOption value="tax_code">
+                                          {t('matchKinds.tax_code')}
+                                        </NativeSelectOption>
+                                      </NativeSelect>
+                                      <Input
+                                        aria-label={t('teachMatchPlaceholder')}
+                                        value={teachMatchText}
+                                        onChange={(e) => setTeachMatchText(e.target.value)}
+                                        placeholder={t('teachMatchPlaceholder')}
+                                        className="min-h-11 w-44"
+                                      />
+                                    </div>
+                                  ) : null}
+                                </>
                               ) : null}
                               <div className="flex gap-2">
                                 <Button
@@ -393,7 +409,7 @@ export function IntakePage() {
                                     reclassifyMutation.mutate({
                                       itemId: item.id,
                                       targetKind: editTargetKind,
-                                      ...(teachRule && teachMatchText.trim()
+                                      ...(canManageRules && teachRule && teachMatchText.trim()
                                         ? { teachRule: { matchKind: teachMatchKind, matchText: teachMatchText.trim() } }
                                         : {}),
                                     })
@@ -486,7 +502,7 @@ export function IntakePage() {
                     <TableHead>{t('colMatchKind')}</TableHead>
                     <TableHead>{t('colMatchText')}</TableHead>
                     <TableHead>{t('colTargetKind')}</TableHead>
-                    <TableHead className="text-right">{t('colActions')}</TableHead>
+                    {canManageRules ? <TableHead className="text-right">{t('colActions')}</TableHead> : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -497,18 +513,20 @@ export function IntakePage() {
                         <CodeText>{rule.matchText}</CodeText>
                       </TableCell>
                       <TableCell>{t(`targetKinds.${rule.targetKind}`)}</TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-11"
-                          disabled={deleteRuleMutation.isPending}
-                          onClick={() => deleteRuleMutation.mutate(rule.id)}
-                        >
-                          {t('deleteRuleBtn')}
-                        </Button>
-                      </TableCell>
+                      {canManageRules ? (
+                        <TableCell className="text-right">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11"
+                            disabled={deleteRuleMutation.isPending}
+                            onClick={() => deleteRuleMutation.mutate(rule.id)}
+                          >
+                            {t('deleteRuleBtn')}
+                          </Button>
+                        </TableCell>
+                      ) : null}
                     </TableRow>
                   ))}
                 </TableBody>

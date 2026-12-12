@@ -447,9 +447,9 @@ suite('Zalo ZNS order notices within the shared monthly cap (#8178)', () => {
     ).rejects.toMatchObject({ code: 'BOOKING_ZNS_PHONE_CAP_REACHED', status: 409 });
 
     // 7. Phone change invalidates manual consent (hash mismatch!).
-    await admin((c) => c.query(`UPDATE ludy_kernel.party SET phone = '0910000001' WHERE org_id = $1 AND id = $2`, [a.orgId, validOrder.partyId]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.party SET phone = '0910000003' WHERE org_id = $1 AND id = $2`, [a.orgId, validOrder.partyId]));
     const afterPhoneChange = await app.query<OrderZnsPanelView>('crm.order.zns_panel', { orderId: validOrder.orderId }, { actor: asUser(a.owner), orgId: a.orgId });
-    expect(afterPhoneChange.consent).toEqual({ proven: false, validPhone: true, phoneLast3: '001' });
+    expect(afterPhoneChange.consent).toEqual({ proven: false, validPhone: true, phoneLast3: '003' });
     expect(afterPhoneChange.blockedReason).toBe('no_consent');
 
     // 8. Zero full phone number, customer name, or template preview in audit_event or outbox_event!

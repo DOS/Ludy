@@ -8,7 +8,7 @@
 //   - the invoice's VAT table is fitted the same way to the converted subtotal of its rows and to the converted VAT.
 // Exchange differences on payment (515, 635) are not booked here.
 import { isInflow, type OpenForeignInvoice, type VoucherFxSettlement, type VoucherType } from '@ludy/kernel-contract';
-import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import { Decimal, allocateResidual, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { AMOUNT_LIMIT, AMOUNT_SCALE, CURRENCY_MINOR_UNITS, FX_RATE_LIMIT, FX_RATE_SCALE, MoneyError, canonical, parseDecimal, roundToCurrency } from './money.ts';
 
 export const BOOK_CURRENCY = 'VND';
@@ -48,17 +48,15 @@ export function toDong(amount: Money, rate: DecimalValue): DecimalValue {
 
 // Each value converted, then the difference against target added to the value of the largest magnitude.
 export function fitted(values: readonly Money[], rate: DecimalValue, target: DecimalValue): Money[] {
-  const converted = values.map((v) => toDong(v, rate));
-  if (converted.length === 0) return [];
-  const diff = converted.reduce((acc, v) => acc.minus(v), target);
-  if (!diff.isZero()) {
-    let largest = 0;
-    converted.forEach((v, i) => {
-      if (v.abs().greaterThan(converted[largest]!.abs())) largest = i;
-    });
-    converted[largest] = converted[largest]!.plus(diff);
-  }
-  return converted.map(canonical);
+  if (values.length === 0) return [];
+  const { amounts } = allocateResidual(
+    values.map((v) => {
+      const estimate = toDong(v, rate);
+      return { estimate, weight: estimate };
+    }),
+    target,
+  );
+  return amounts.map(canonical);
 }
 
 // A unit price in VND, kept to 4 decimals like other amounts.
