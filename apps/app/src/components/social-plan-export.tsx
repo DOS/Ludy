@@ -2,7 +2,7 @@
 // with) on the channels and labels picked, as a CSV file the server builds and audits, or as a print layout opened in
 // a new tab for PDF. Members and above; the server checks it again.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -34,17 +34,6 @@ export function PlanExportPanel({
   onClose: () => void;
   returnTo?: () => HTMLElement | null;
 }) {
-  const back = useRef(returnTo);
-  useEffect(() => {
-    back.current = returnTo;
-  });
-  useEffect(() => {
-    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => {
-      const to = back.current ? back.current() : trigger;
-      if (to?.isConnected) to.focus();
-    };
-  }, []);
   const t = useTranslations('social.planExport');
   const channels = useQuery(orpc.channels.list.queryOptions({ input: {} }));
   const labels = useQuery(orpc.social.labels.list.queryOptions({ input: {} }));
@@ -77,7 +66,12 @@ export function PlanExportPanel({
         if (!open) onClose();
       }}
     >
-      <DialogContent closeLabel={t('close')} className="sm:max-w-lg" data-testid="plan-export-dialog">
+      <DialogContent
+        closeLabel={t('close')}
+        finalFocus={() => returnTo?.() ?? true}
+        className="sm:max-w-lg"
+        data-testid="plan-export-dialog"
+      >
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogDescription>{t('hint')}</DialogDescription>

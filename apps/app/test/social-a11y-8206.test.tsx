@@ -42,6 +42,7 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: client.current,
     errorMessage: (e: unknown) => String(e),
     fetchFile: () => Promise.reject(new Error('not fetched')),
+    fetchStreamTicket: () => Promise.reject(new Error('not fetched')),
     fetchConversationImage: () => Promise.reject(new Error('not fetched')),
     uploadFiles: () => Promise.reject(new Error('not uploaded')),
     isStepUpRequired: () => false,
@@ -166,7 +167,7 @@ describe('Social notifications focus ring (#8206)', () => {
       ],
     });
     const html = render(<SocialNotificationsPage />);
-    const rowButtons = html.match(/<button[^>]*focus-visible:ring-3[^>]*>/g) ?? [];
+    const rowButtons = html.match(/<button[^>]*data-testid="social-notification-row"[^>]*>/g) ?? [];
     expect(rowButtons).toHaveLength(2);
     for (const tag of rowButtons) {
       expect(tag).toContain('focus-visible:ring-3');

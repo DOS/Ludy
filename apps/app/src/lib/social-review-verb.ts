@@ -4,14 +4,16 @@
 
 export interface ReviewVerbVariant {
   status: string;
-  effectiveAt?: string | null;
-  error?: { code?: string | null; action?: string | null } | null;
-  review?: {
-    required: number;
-    approvedBy: readonly string[];
-    client: boolean;
-    clientVerdict: 'approved' | 'changes_requested' | null;
-  };
+  effectiveAt?: string | null | undefined;
+  error?: { code?: string | null | undefined; action?: string | null | undefined } | null | undefined;
+  review?:
+    | {
+        required: number;
+        approvedBy: readonly string[];
+        client: boolean;
+        clientVerdict: 'approved' | 'changes_requested' | null;
+      }
+    | undefined;
 }
 
 export type ApproveVerb = 'ready' | 'schedule' | 'client' | 'step' | 'mixed';

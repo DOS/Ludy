@@ -4,7 +4,7 @@
 // and each file is listed with its problems.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -36,17 +36,6 @@ export function DraftsFromMediaPanel({
   onCreated: () => void;
   returnTo?: () => HTMLElement | null;
 }) {
-  const back = useRef(returnTo);
-  useEffect(() => {
-    back.current = returnTo;
-  });
-  useEffect(() => {
-    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return () => {
-      const to = back.current ? back.current() : trigger;
-      if (to?.isConnected) to.focus();
-    };
-  }, []);
   const t = useTranslations('social.bulkDrafts');
   const ts = useTranslations('social');
   const f = useFormat();
@@ -94,7 +83,12 @@ export function DraftsFromMediaPanel({
         if (!open) onClose();
       }}
     >
-      <DialogContent closeLabel={t('close')} className="sm:max-w-lg" data-testid="bulk-drafts-dialog">
+      <DialogContent
+        closeLabel={t('close')}
+        finalFocus={() => returnTo?.() ?? true}
+        className="sm:max-w-lg"
+        data-testid="bulk-drafts-dialog"
+      >
         <DialogHeader>
           <DialogTitle>{t('title', { count: files.length })}</DialogTitle>
           <DialogDescription>{t('hint')}</DialogDescription>

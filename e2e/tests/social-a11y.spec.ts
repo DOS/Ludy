@@ -7,7 +7,7 @@
 // 4. Review approve buttons name the concrete effect ("Duyệt để lên lịch", "Duyệt bước này").
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { exec } from '../lib/db.ts';
+import { exec, sql } from '../lib/db.ts';
 import { openApp } from '../lib/app-nav.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 import { connectSandboxChannel, openChannelSettings } from '../lib/social-channels.ts';
@@ -113,6 +113,12 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   await expect(page.getByText('Lên lịch 1 kênh đã duyệt')).toBeVisible();
   await page.getByRole('button', { name: 'Lên lịch', exact: true }).click();
   await expect(page.getByText('Đã lên lịch', { exact: true })).toBeVisible();
+  const scheduledPostId = new URL(page.url()).pathname.split('/').pop() ?? '';
+  const scheduledRow = sql<{ day: string }>(
+    `SELECT to_char(scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS day FROM ludy_social.post_variant WHERE post_id = :'post' LIMIT 1`,
+    { post: scheduledPostId },
+  )[0];
+  const targetDay = scheduledRow?.day ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(Date.now() + 3_600_000));
 
   // Switch channel to 2 approvals and verify first step button says "Duyệt bước này".
   await page.goto(`/o/${slug}/social/channels`);
@@ -127,7 +133,6 @@ test('verifies notification focus ring, modal dialogs, phone calendar chip targe
   await expect(page.getByRole('button', { name: 'Duyệt bước này', exact: true })).toBeVisible();
 
   // 5. Calendar chips measure >= 44 px on a phone viewport (max-md / coarse pointer).
-  const targetDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(Date.now() + 3_600_000));
   const targetDayDisplay = targetDay.split('-').reverse().join('/');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/o/${slug}/social?tab=calendar&view=week&date=${targetDay}`);
