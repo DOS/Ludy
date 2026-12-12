@@ -381,6 +381,7 @@ export const EXPORT_TABLES = {
   'kernel.member_vy_private_count': { from: 'ludy_kernel.member_vy_private_counts()', omit: [] },
   'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
   'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
+  'projects.project_intake_form': { from: 'ludy_projects.project_intake_form', omit: ['token_hash'] },
   'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
   'projects.portal_feedback': { from: 'ludy_projects.portal_feedback', omit: ['submitter_email_hash'] },
   'projects.portal_update': { from: 'ludy_projects.portal_update', omit: [] },

@@ -4,7 +4,7 @@
 // published status updates (zero raw HTML), opt-in tainted client feedback, and noindex meta.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_PORTAL_FEEDBACK_AUTHOR_MAX,
   PROJECT_PORTAL_FEEDBACK_BODY_MAX,
@@ -12,6 +12,7 @@ import {
   normalizeSafeHttpUrl,
   vietnamToday,
   type ProjectPortalFeedbackVerdict,
+  type ProjectPortalPublicDeliverable,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
   type ProjectPortalPublicView,
@@ -22,13 +23,18 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { formatCustomFieldMoneyDisplay } from '../components/project-custom-fields-dialog.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { useFormat } from '../i18n/provider.tsx';
+import { triggerBlobDownload } from '../lib/attachments.ts';
+import { formatFileSize } from '../lib/format.ts';
 import { addNoindexMeta } from '../lib/minutes-link.ts';
 import { publicErrorMessage } from '../lib/public-errors.ts';
 import {
+  downloadProjectPortalDeliverable,
   groupPortalTasksByStatus,
   loadProjectPortalView,
   portalTokenOfHash,
@@ -37,6 +43,7 @@ import {
   subscribeToPortalHash,
   verifyProjectPortalOtp,
 } from '../lib/project-portal.ts';
+import { PublicIntakeFormCard } from './public-intake.tsx';
 
 export type PublicPortalState =
   | { kind: 'loading' }
@@ -73,15 +80,26 @@ export function PublicPortalView({
 }) {
   const t = useTranslations('projects.portal.public');
   const tStatus = useTranslations('tasks.status');
+  const locale = useLocale() as Locale;
   const f = useFormat();
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
   const view = state.kind === 'ok' ? state.view : null;
   const openView = view && !view.requiresEmailOtp ? view : null;
   const grouped = openView ? groupPortalTasksByStatus(openView.tasks) : [];
   const doneCount = openView ? openView.tasks.filter((item) => item.status === 'done').length : 0;
+  const deliverables = openView?.deliverables ?? [];
+  const embeddedIntakeForm = openView?.intakeForm ?? null;
+  const esignAcceptance =
+    openView?.esignAcceptance && openView.esignAcceptance.url.startsWith('/-/sign/')
+      ? openView.esignAcceptance
+      : null;
   const taskTitleById = new Map<string, string>(
     openView ? openView.tasks.map((item) => [item.id, item.title]) : [],
   );
+
+  const [portalTab, setPortalTab] = useState<'overview' | 'request'>('overview');
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const [otpStep, setOtpStep] = useState<'email' | 'code'>('email');
   const [otpEmail, setOtpEmail] = useState('');
@@ -106,7 +124,35 @@ export function PublicPortalView({
     setOtpError(null);
     setFeedbackError(null);
     setFeedbackSuccess(false);
+    setPortalTab('overview');
+    setDownloadingId(null);
+    setDownloadError(null);
   }, [token]);
+
+  const handleDeliverableDownload = async (item: ProjectPortalPublicDeliverable) => {
+    if (!token.trim()) return;
+    setDownloadingId(item.id);
+    setDownloadError(null);
+    try {
+      const res = await downloadProjectPortalDeliverable(token, item.id);
+      if (res.kind === 'ok') {
+        triggerBlobDownload(res.blob, item.filename);
+      } else if (res.kind === 'otpRequired') {
+        setDownloadError(t('feedbackReverifyNeeded'));
+        onRetry?.();
+      } else if (res.kind === 'rateLimited') {
+        setDownloadError(t('rateLimited'));
+      } else if (res.kind === 'invalidLink') {
+        setDownloadError(t('deliverableUnavailable'));
+      } else {
+        setDownloadError(publicErrorMessage(res.code ? { code: res.code } : null, t('error')));
+      }
+    } catch (err) {
+      setDownloadError(publicErrorMessage(err, t('error')));
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   const handleOtpRequest = async (e: FormEvent) => {
     e.preventDefault();
@@ -369,7 +415,130 @@ export function PublicPortalView({
               </Badge>
               <span>{t('readOnlyHint')}</span>
             </div>
+            {embeddedIntakeForm && (
+              <nav
+                aria-label={t('portalTabsLabel')}
+                className="flex flex-wrap items-center gap-2 border-t border-border pt-3"
+                data-testid="client-portal-tabs"
+              >
+                <Button
+                  type="button"
+                  aria-pressed={portalTab === 'overview'}
+                  variant={portalTab === 'overview' ? 'default' : 'outline'}
+                  size="sm"
+                  className="min-h-11"
+                  data-testid="client-portal-tab-overview"
+                  onClick={() => setPortalTab('overview')}
+                >
+                  {t('tabOverview')}
+                </Button>
+                <Button
+                  type="button"
+                  aria-pressed={portalTab === 'request'}
+                  variant={portalTab === 'request' ? 'default' : 'outline'}
+                  size="sm"
+                  className="min-h-11"
+                  data-testid="client-portal-tab-request"
+                  onClick={() => setPortalTab('request')}
+                >
+                  {t('tabSubmitRequest')}
+                </Button>
+              </nav>
+            )}
           </header>
+
+          {embeddedIntakeForm && portalTab === 'request' ? (
+            <section aria-label={t('tabSubmitRequest')} data-testid="client-portal-intake-section">
+              <PublicIntakeFormCard
+                token={token}
+                title={embeddedIntakeForm.title}
+                description={embeddedIntakeForm.description}
+                allowedFields={embeddedIntakeForm.allowedFields}
+                onInvalidLink={onRetry}
+                testIdPrefix="portal-intake"
+              />
+            </section>
+          ) : (
+            <>
+              {esignAcceptance && doneCount > 0 && (
+                <section
+                  aria-label={t('esignAcceptanceSection')}
+                  data-testid="client-portal-esign-section"
+                >
+                  <Card>
+                    <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <h2 className="text-sm font-semibold text-foreground">{t('esignAcceptanceHeading')}</h2>
+                        <p className="break-words text-xs text-muted-foreground">{esignAcceptance.title}</p>
+                      </div>
+                      <Button asChild size="sm" variant="default" className="min-h-11">
+                        <a
+                          href={esignAcceptance.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid="client-portal-esign-link"
+                        >
+                          {esignAcceptance.kind === 'verify'
+                            ? t('esignVerifyButton')
+                            : t('esignSignButton')}
+                        </a>
+                      </Button>
+                    </CardContent>
+                  </Card>
+                </section>
+              )}
+
+              {deliverables.length > 0 && (
+                <section
+                  className="space-y-3"
+                  aria-label={t('deliverablesFilesSection')}
+                  data-testid="client-portal-deliverables-section"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-semibold text-muted-foreground">
+                      {t('deliverablesFilesSection')}
+                    </h2>
+                    <Badge variant="outline">{deliverables.length}</Badge>
+                  </div>
+                  {downloadError && <ErrorText>{downloadError}</ErrorText>}
+                  <ul
+                    className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card"
+                    data-testid="client-portal-deliverables-list"
+                  >
+                    {deliverables.map((file) => (
+                      <li
+                        key={file.id}
+                        data-testid={`portal-deliverable-row-${file.id}`}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <ProjectIcon name="file" className="size-4 shrink-0 text-muted-foreground" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium text-foreground">{file.filename}</p>
+                            <p className="truncate text-xs text-muted-foreground tabular-nums">
+                              {file.taskTitle} · {formatFileSize(file.sizeBytes, locale)}
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11"
+                          loading={downloadingId === file.id}
+                          disabled={downloadingId === file.id}
+                          aria-label={`${t('deliverableDownloadBtn')}: ${file.filename}`}
+                          data-testid={`portal-deliverable-download-${file.id}`}
+                          onClick={() => void handleDeliverableDownload(file)}
+                        >
+                          <ProjectIcon name="download" />
+                          <span>{t('deliverableDownloadBtn')}</span>
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
 
           {openView.updates.length > 0 && (
             <section className="space-y-3" aria-label={t('updatesSection')} data-testid="client-portal-updates-section">
@@ -647,6 +816,8 @@ export function PublicPortalView({
                 </div>
               )}
             </section>
+          )}
+            </>
           )}
         </article>
       )}

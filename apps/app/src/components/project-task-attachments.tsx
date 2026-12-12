@@ -8,6 +8,7 @@ import {
 } from '@ludy/kernel-contract';
 import { useCallback, useId, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import type { Locale } from '../i18n/locale.ts';
@@ -45,10 +46,12 @@ export function ProjectTaskAttachmentsPanel({
   loading = false,
   uploadingName = null,
   downloadingId = null,
+  togglingPortalId = null,
   deleting = false,
   error = null,
   onUploadFiles,
   onDownload,
+  onTogglePortalCurated,
   onDelete,
 }: {
   attachments: readonly ProjectTaskAttachment[];
@@ -57,10 +60,12 @@ export function ProjectTaskAttachmentsPanel({
   loading?: boolean;
   uploadingName?: string | null;
   downloadingId?: string | null;
+  togglingPortalId?: string | null;
   deleting?: boolean;
   error?: unknown;
   onUploadFiles: (files: readonly File[], source: 'picker' | 'paste') => void;
   onDownload: (att: ProjectTaskAttachment) => void;
+  onTogglePortalCurated?: ((att: ProjectTaskAttachment, next: boolean) => void) | undefined;
   onDelete: (attachmentId: string) => void;
 }) {
   const t = useTranslations('projects');
@@ -195,15 +200,45 @@ export function ProjectTaskAttachmentsPanel({
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <ProjectIcon name="file" className="size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-foreground" data-testid="project-attachment-filename">
-                      {att.filename}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate text-sm font-medium text-foreground" data-testid="project-attachment-filename">
+                        {att.filename}
+                      </p>
+                      {att.portalCurated && (
+                        <Badge
+                          variant="secondary"
+                          className="h-5 px-1.5 text-xs"
+                          data-testid={`project-attachment-portal-badge-${att.id}`}
+                        >
+                          {t('softwareMeta.attachments.portalSharedBadge')}
+                        </Badge>
+                      )}
+                    </div>
                     <p className="text-xs text-muted-foreground tabular-nums">
                       {formatFileSize(att.sizeBytes, locale)} · {att.contentType}
                     </p>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
+                  {canWrite && onTogglePortalCurated && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={att.portalCurated ? 'secondary' : 'outline'}
+                      aria-pressed={Boolean(att.portalCurated)}
+                      aria-label={`${t('softwareMeta.attachments.portalCuratedToggle')}: ${att.filename}`}
+                      disabled={togglingPortalId === att.id}
+                      onClick={() => onTogglePortalCurated(att, !att.portalCurated)}
+                      data-testid={`project-attachment-portal-toggle-${att.id}`}
+                      className="min-h-11 md:min-h-8"
+                    >
+                      <span>
+                        {att.portalCurated
+                          ? t('softwareMeta.attachments.portalCuratedOn')
+                          : t('softwareMeta.attachments.portalCuratedOff')}
+                      </span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="sm"
@@ -277,6 +312,7 @@ export function ProjectTaskAttachmentsSection({
   const t = useTranslations('projects');
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [togglingPortalId, setTogglingPortalId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
 
   const listQuery = useQuery({
@@ -300,6 +336,26 @@ export function ProjectTaskAttachmentsSection({
         invalidate();
       },
       onError: (err) => setActionError(err),
+    }),
+  );
+
+  const togglePortalMutation = useMutation(
+    orpc.projects.task.attachmentsSetPortalCurated.mutationOptions({
+      onSuccess: (res) => {
+        setActionError(null);
+        setTogglingPortalId(null);
+        toast(
+          res.attachment.portalCurated
+            ? t('softwareMeta.attachments.portalCuratedEnabledToast')
+            : t('softwareMeta.attachments.portalCuratedDisabledToast'),
+          'success',
+        );
+        invalidate();
+      },
+      onError: (err) => {
+        setTogglingPortalId(null);
+        setActionError(err);
+      },
     }),
   );
 
@@ -358,10 +414,21 @@ export function ProjectTaskAttachmentsSection({
       loading={listQuery.isPending}
       uploadingName={uploadingName}
       downloadingId={downloadingId}
+      togglingPortalId={togglingPortalId}
       deleting={deleteMutation.isPending}
-      error={actionError ?? listQuery.error ?? deleteMutation.error}
+      error={actionError ?? listQuery.error ?? deleteMutation.error ?? togglePortalMutation.error}
       onUploadFiles={(files, source) => void handleUploadFiles(files, source)}
       onDownload={(att) => void handleDownload(att)}
+      onTogglePortalCurated={(att, next) => {
+        setActionError(null);
+        setTogglingPortalId(att.id);
+        togglePortalMutation.mutate({
+          projectId,
+          attachmentId: att.id,
+          portalCurated: next,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      }}
       onDelete={(attachmentId) => {
         setActionError(null);
         deleteMutation.mutate({

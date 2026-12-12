@@ -28,6 +28,7 @@ import {
   MAX_UPLOAD_BYTES,
   ORG_HEADER,
   PORTAL_SESSION_HEADER,
+  PROJECT_INTAKE_PAGE_PREFIX,
   PROJECT_PORTAL_PAGE_PREFIX,
   ROADMAP_VOTER_HEADER,
   SIGN_DEPOSIT_PROOF_MAX_BYTES,
@@ -338,6 +339,7 @@ import {
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
 import {
+  PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_FEEDBACK_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
   PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE,
@@ -347,12 +349,20 @@ import {
   derivePortalSessionKey,
   formatClearPortalSessionCookie,
   formatPortalSessionSetCookie,
+  portalDeliverableDownload,
   portalFeedbackSubmit,
   portalOtpRequest,
   portalOtpVerify,
   portalView,
   verifyPortalSessionForBody,
 } from './projects-portal.ts';
+import {
+  PROJECT_INTAKE_FORM_SUBMITS_PER_MINUTE,
+  PROJECT_INTAKE_SUBMITS_PER_MINUTE,
+  PROJECT_INTAKE_VIEWS_PER_MINUTE,
+  projectIntakeSubmit,
+  projectIntakeView,
+} from './projects-intake-link.ts';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
   SIGN_ATTACHMENT_UPLOADS_MAX,
@@ -499,8 +509,9 @@ import type { PortalSync } from './portal-sync.ts';
 import { hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
 import { sniffConversationImage } from './conversation-media.ts';
+import { formatAttachmentContentDisposition } from './attachment-helpers.ts';
 import { handleNoteAttachmentDownload, handleNoteAttachmentUpload } from './note-attachments.ts';
-import { handleProjectTaskAttachmentDownload, handleProjectTaskAttachmentUpload } from './project-attachments.ts';
+import { PROJECT_ATTACHMENT_CSP, handleProjectTaskAttachmentDownload, handleProjectTaskAttachmentUpload } from './project-attachments.ts';
 import { handleEnexImportUpload, handleTodoistImportUpload } from './note-imports.ts';
 import { directTransferOrigin } from './storage.ts';
 import {
@@ -751,6 +762,11 @@ export interface HttpDeps {
     otpVerify: RateLimiter;
     emailOtpVerify: RateLimiter;
     feedback: RateLimiter;
+    deliverableDownload: RateLimiter;
+    deliverableSlots: ConcurrencyLimiter;
+    intakeViews: RateLimiter;
+    intakeSubmits: RateLimiter;
+    intakeFormSubmits: RateLimiter;
   }>;
   // Per-client, per-opening, and CV upload concurrency limiters for HR Stage 7F public careers routes (#5383).
   careersLimits?: Partial<{
@@ -3785,6 +3801,16 @@ export function createHttpApp(deps: HttpDeps) {
     const portalOtpVerifyEmailLimit =
       deps.portalLimits?.emailOtpVerify ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_OTP_EMAIL_VERIFIES_PER_MINUTE });
     const portalFeedbackLimit = deps.portalLimits?.feedback ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_FEEDBACK_PER_MINUTE });
+    const portalDeliverableLimit =
+      deps.portalLimits?.deliverableDownload ?? new RateLimiter({ perMinute: PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE });
+    const portalDeliverableSlots =
+      deps.portalLimits?.deliverableSlots ?? new ConcurrencyLimiter({ total: 8, perKey: 2 });
+    const intakeViewLimit =
+      deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
+    const intakeSubmitLimit =
+      deps.portalLimits?.intakeSubmits ?? new RateLimiter({ perMinute: PROJECT_INTAKE_SUBMITS_PER_MINUTE });
+    const intakeFormSubmitLimit =
+      deps.portalLimits?.intakeFormSubmits ?? new RateLimiter({ perMinute: PROJECT_INTAKE_FORM_SUBMITS_PER_MINUTE });
 
     const setPortalSecurityHeaders = (c: Context) => {
       setRoadmapSecurityHeaders(c);
@@ -3928,6 +3954,93 @@ export function createHttpApp(deps: HttpDeps) {
         if (res.status === 'forbidden') return c.json({ code: 'PORTAL_FEEDBACK_DISABLED', message: res.message }, 403);
         if (res.status === 'task_not_found') return c.json({ code: 'PORTAL_TASK_NOT_FOUND', message: res.message }, 404);
         if (res.status === 'feedback_limit') return c.json({ code: 'PORTAL_FEEDBACK_LIMIT', message: res.message }, 429);
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return c.json(res.result, 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/portal/deliverable/download', portalEdgeGuard(portalDeliverableLimit), portalBodyLimit(2048), async (c) => {
+      const slotKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+      const release = portalDeliverableSlots.tryAcquire(slotKey);
+      if (!release) {
+        c.header('retry-after', '5');
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Hệ thống đang xử lý quá nhiều lượt tải cùng lúc, vui lòng thử lại sau',
+            retryAfterSeconds: 5,
+          },
+          429,
+        );
+      }
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await portalDeliverableDownload(
+          runtime,
+          store,
+          rawBody,
+          c.req.header('cookie'),
+          portalSessionKey,
+          c.req.header(PORTAL_SESSION_HEADER),
+        );
+        if (res.status === 'not_found') return portalOpaqueInvalid(c);
+        if (res.status === 'otp_required') {
+          c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+          return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+        }
+        if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+        return new Response(new Uint8Array(res.bytes), {
+          status: 200,
+          headers: {
+            'content-type': res.contentType,
+            'content-length': String(res.bytes.byteLength),
+            'content-disposition': formatAttachmentContentDisposition(res.filename, 'attachment'),
+            'content-security-policy': PROJECT_ATTACHMENT_CSP,
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+            'x-robots-tag': 'noindex, nofollow',
+          },
+        });
+      } catch (error) {
+        return problem(c, error);
+      } finally {
+        release();
+      }
+    });
+
+    const intakeOpaqueInvalid = (c: Context) =>
+      c.json(
+        {
+          code: 'INTAKE_FORM_INVALID',
+          message: 'Liên kết biểu mẫu không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
+        },
+        404,
+      );
+
+    app.post('/api/projects/intake/view', portalEdgeGuard(intakeViewLimit), portalBodyLimit(2048), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const view = await projectIntakeView(runtime, rawBody);
+        return view ? c.json(view) : intakeOpaqueInvalid(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/projects/intake/submit', portalEdgeGuard(intakeSubmitLimit), portalBodyLimit(16384), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await projectIntakeSubmit(
+          runtime,
+          rawBody,
+          clientIp(c, config.TRUSTED_PROXY_HOPS),
+          (bucket) => intakeFormSubmitLimit.take(bucket),
+        );
+        if (res.status === 'not_found') return intakeOpaqueInvalid(c);
+        if (res.status === 'rate_limited') return roadmapRateLimited(c, res.retryAfterSeconds);
         if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
         return c.json(res.result, 201);
       } catch (error) {
@@ -8581,8 +8694,11 @@ export function createHttpApp(deps: HttpDeps) {
       const isPortalPage =
         c.req.path === PROJECT_PORTAL_PAGE_PREFIX ||
         c.req.path.startsWith(`${PROJECT_PORTAL_PAGE_PREFIX}/`);
+      const isPublicIntakePage =
+        c.req.path === PROJECT_INTAKE_PAGE_PREFIX ||
+        c.req.path.startsWith(`${PROJECT_INTAKE_PAGE_PREFIX}/`);
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
-      let pageCsp = isSignPage || isCareersPage || isPortalPage ? signCsp : csp;
+      let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage ? signCsp : csp;
       if (roadmapRoute) {
         const frameAncestors =
           c.req.query('embed') === '1'
@@ -8591,12 +8707,12 @@ export function createHttpApp(deps: HttpDeps) {
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage) {
+      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage || isInterviewBookingPage) {
+      if (isPortalPage || isPublicIntakePage || isInterviewBookingPage) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

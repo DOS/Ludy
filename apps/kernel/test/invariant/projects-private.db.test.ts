@@ -577,6 +577,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_custom_field',
           'project_cycle',
           'project_goal_link',
+          'project_intake_form',
           'project_issue_template',
           'project_label',
           'project_member',

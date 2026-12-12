@@ -7,7 +7,7 @@ import type { Runtime } from '@ludy/kernel-runtime';
 export type SocialPublicPageKind = 'review_link' | 'report_link' | 'short_link' | 'bio' | 'calendar_feed';
 export type CrmPublicPageKind = 'booking_page' | 'booking_manage' | 'booking_feed' | 'quote_link';
 export type MeetingsPublicPageKind = 'minutes_link';
-export type ProjectsPublicPageKind = 'portal_link';
+export type ProjectsPublicPageKind = 'portal_link' | 'project_intake_form';
 export type EmailPublicPageKind = 'signup_form' | 'signup_confirm' | 'unsubscribe' | 'campaign_click';
 export type NotesPublicPageKind = 'todo_feed';
 

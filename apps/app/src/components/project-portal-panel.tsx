@@ -44,6 +44,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
+import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
@@ -97,6 +98,7 @@ export function ProjectPortalPanelView({
 
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(initialCreateOpen);
+  const [intakeDialogOpen, setIntakeDialogOpen] = useState(false);
   const [newLabel, setNewLabel] = useState('');
   const [newExpiryDays, setNewExpiryDays] = useState(String(PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT));
   const [newShowDueDate, setNewShowDueDate] = useState(true);
@@ -460,22 +462,40 @@ export function ProjectPortalPanelView({
           <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
           <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
         </div>
-        {canWrite && (
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
+            variant="outline"
             className="min-h-11 shrink-0"
-            data-testid="portal-create-link-btn"
-            onClick={() => {
-              createLink.reset();
-              setCreateEmailError(null);
-              setCreateOpen(true);
-            }}
+            data-testid="portal-manage-intake-btn"
+            onClick={() => setIntakeDialogOpen(true)}
           >
-            <ProjectIcon name="plus" className="mr-1.5 size-4" />
-            {t('createBtn')}
+            {t('manageIntakeBtn')}
           </Button>
-        )}
+          {canWrite && (
+            <Button
+              type="button"
+              className="min-h-11 shrink-0"
+              data-testid="portal-create-link-btn"
+              onClick={() => {
+                createLink.reset();
+                setCreateEmailError(null);
+                setCreateOpen(true);
+              }}
+            >
+              <ProjectIcon name="plus" className="mr-1.5 size-4" />
+              {t('createBtn')}
+            </Button>
+          )}
+        </div>
       </div>
+
+      <ProjectIntakeFormsDialog
+        open={intakeDialogOpen}
+        onOpenChange={setIntakeDialogOpen}
+        projectId={projectId}
+        canWrite={canWrite}
+      />
 
       {Boolean(error) && <ErrorText>{errorMessage(error)}</ErrorText>}
       {Boolean(mutationError) && <ErrorText>{errorMessage(mutationError)}</ErrorText>}

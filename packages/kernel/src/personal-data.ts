@@ -1170,6 +1170,16 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Optional client email allowlist on a project client portal link; erased on matching email (and revokes the link if empty)',
   },
+  'ludy_projects.project_intake_form.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Shareable project intake form title, which may name a person or carry an email or number; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_intake_form.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional shareable project intake form description; mentions are replaced with a redaction marker',
+  },
   'ludy_projects.portal_task.client_title': {
     kind: 'free_text',
     handling: 'erase',
@@ -3220,6 +3230,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_issue_template.body_template',
   'ludy_projects.task_attachment.filename',
   'ludy_projects.portal_link.label',
+  'ludy_projects.project_intake_form.title',
+  'ludy_projects.project_intake_form.description',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
   'ludy_projects.portal_feedback.author_name',
@@ -4973,6 +4985,30 @@ export const personalDataErase = defineCommand({
            AND ${portalLinkLabelMatch}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_projects.portal_link.label', portalLinks.filter((r) => r.label).length);
+
+      const intakeTitleMatch = freeTextMatch(probe, sql.ref('pif.title'));
+      const intakeDescMatch = freeTextMatch(probe, sql.ref('pif.description'));
+      const { rows: intakeForms } = await sql<{ title: boolean; description: boolean }>`
+        UPDATE ludy_projects.project_intake_form pif
+           SET title = CASE
+                         WHEN ${intakeTitleMatch} THEN COALESCE(
+                           NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pif.title'), REDACTED_MARK)}, 120)), ''),
+                           ${REDACTED_MARK}
+                         )
+                         ELSE pif.title
+                       END,
+               description = CASE
+                               WHEN pif.description IS NOT NULL AND ${intakeDescMatch} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pif.description'), REDACTED_MARK)}, 2000)
+                               ELSE pif.description
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_intake_form o
+         WHERE o.org_id = pif.org_id AND o.id = pif.id AND pif.org_id = ${ctx.orgId}::uuid
+           AND (${intakeTitleMatch} OR (pif.description IS NOT NULL AND COALESCE(${intakeDescMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.description IS NOT NULL AND COALESCE(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description`.execute(ctx.trx);
+      add('ludy_projects.project_intake_form.title', intakeForms.filter((r) => r.title).length);
+      add('ludy_projects.project_intake_form.description', intakeForms.filter((r) => r.description).length);
 
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));

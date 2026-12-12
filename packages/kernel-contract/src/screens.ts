@@ -259,6 +259,8 @@ export const PROJECTS_SCREENS = {
     { path: '/-/roadmap/$orgSlug/$boardSlug', public: true },
     { path: '/-/portal', public: true },
     { path: '/-/portal/$token', public: true },
+    { path: '/-/intake', public: true },
+    { path: '/-/intake/$token', public: true },
   ],
   nav: [{ app: 'teamwork', group: 'work', path: 'projects', label: 'projects' }],
 } as const satisfies ModuleScreens;
