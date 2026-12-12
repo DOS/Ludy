@@ -371,16 +371,22 @@ suite('the quote acceptance twin (#6820)', () => {
     // Make both look like rows from before the column existed, then run the migration's backfill statement itself, twice.
     // The tie check (a customer always has a mark) did not exist either: drop it for the old-row state and add it back at the end.
     await h.q('ALTER TABLE ludy_kernel.conversation DROP CONSTRAINT conversation_party_linked_by_tie_ck');
-    await h.q('ALTER TABLE ludy_kernel.conversation DISABLE TRIGGER party_linked_by_stamp');
-    await h.q('UPDATE ludy_kernel.conversation SET party_linked_by = NULL WHERE org_id = $1 AND id = ANY($2::uuid[])', [h.orgId, [byPerson.conversation, byApp.conversation]]);
-    await h.q('ALTER TABLE ludy_kernel.conversation ENABLE ALWAYS TRIGGER party_linked_by_stamp');
-    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270517070000_ludy_kernel_conversation_party_linked_by_backfill.sql', import.meta.url)), 'utf8');
-    const backfill = file.slice(file.indexOf('WITH grant_links'));
-    await h.q(backfill);
-    await h.q(backfill);
-    expect((await linkedBy(byPerson.conversation))?.party_linked_by).toBe('person');
-    expect((await linkedBy(byApp.conversation))?.party_linked_by).toBe('grant');
-    await h.q('ALTER TABLE ludy_kernel.conversation ADD CONSTRAINT conversation_party_linked_by_tie_ck CHECK ((party_id IS NULL) = (party_linked_by IS NULL))');
+    try {
+      await h.q('ALTER TABLE ludy_kernel.conversation DISABLE TRIGGER party_linked_by_stamp');
+      await h.q('UPDATE ludy_kernel.conversation SET party_linked_by = NULL WHERE org_id = $1 AND id = ANY($2::uuid[])', [h.orgId, [byPerson.conversation, byApp.conversation]]);
+      await h.q('ALTER TABLE ludy_kernel.conversation ENABLE ALWAYS TRIGGER party_linked_by_stamp');
+      const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270517070000_ludy_kernel_conversation_party_linked_by_backfill.sql', import.meta.url)), 'utf8');
+      const backfill = file.slice(file.indexOf('WITH grant_links'));
+      await h.q(backfill);
+      await h.q(backfill);
+      expect((await linkedBy(byPerson.conversation))?.party_linked_by).toBe('person');
+      expect((await linkedBy(byApp.conversation))?.party_linked_by).toBe('grant');
+    } finally {
+      // Whatever happened above, leave the table as the migrations made it: stamp trigger on, every customer marked, tie check back.
+      await h.q('ALTER TABLE ludy_kernel.conversation ENABLE ALWAYS TRIGGER party_linked_by_stamp');
+      await h.q("UPDATE ludy_kernel.conversation SET party_linked_by = 'grant' WHERE party_id IS NOT NULL AND party_linked_by IS NULL");
+      await h.q('ALTER TABLE ludy_kernel.conversation ADD CONSTRAINT conversation_party_linked_by_tie_ck CHECK ((party_id IS NULL) = (party_linked_by IS NULL))');
+    }
   });
 
   it('with AI off the manual acceptance works as before: a person records it on the same command with no citation', async () => {
