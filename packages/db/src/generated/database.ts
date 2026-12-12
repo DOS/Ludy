@@ -78,6 +78,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.bank_feed_account': FinanceBankFeedAccountTable;
   'ludy_finance.bank_feed_listed_account': FinanceBankFeedListedAccountTable;
   'ludy_finance.bank_line': FinanceBankLineTable;
+  'ludy_finance.bank_line_voucher_link': FinanceBankLineVoucherLinkTable;
   'ludy_finance.bank_party_rule': FinanceBankPartyRuleTable;
   'ludy_finance.cash_forecast_item': FinanceCashForecastItemTable;
   'ludy_finance.cash_voucher': FinanceCashVoucherTable;
@@ -1576,6 +1577,19 @@ export interface FinanceBankLineTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
   counterparty_account: ColumnType<string | null, string | null, NotGranted>;
+}
+
+/** ludy_finance.bank_line_voucher_link */
+export interface FinanceBankLineVoucherLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  bank_line_id: ColumnType<string, string, NotGranted>;
+  voucher_id: ColumnType<string, string, NotGranted>;
+  linked_by: ColumnType<string | null, string | null, NotGranted>;
+  linked_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  unlinked_by: string | null;
+  unlinked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_finance.bank_party_rule */

@@ -160,8 +160,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #8168 (Step 0): links an open bank line to an already-posted bank voucher (column-level UPDATE on unlinked_at/unlinked_by, no DELETE). Lands before its table.
-  'ludy_finance.bank_line_voucher_link',
+  // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.

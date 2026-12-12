@@ -1121,6 +1121,8 @@ export type PortalInvoiceRowTable = Refine<
 
 // Finance tables refined only for their legal entity (#1280).
 export type BankLineTable = Refine<G.FinanceBankLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+// Links between open bank statement lines and already-posted bank vouchers (#8168); one-way soft-unlink.
+export type BankLineVoucherLinkTable = Refine<G.FinanceBankLineVoucherLinkTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // The disposal voucher proposal of a fixed asset's end (#6715): append-only, the latest row of an asset is the live link; the entity is the asset's, filled by the database.
 export type FixedAssetEndProposalTable = Refine<G.FinanceFixedAssetEndProposalTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type DepreciationLineTable = Refine<G.FinanceDepreciationLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -3659,6 +3661,7 @@ type Refined = Tables<{
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
   'ludy_finance.bank_line': BankLineTable;
+  'ludy_finance.bank_line_voucher_link': BankLineVoucherLinkTable;
   'ludy_finance.depreciation_line': DepreciationLineTable;
   'ludy_finance.purchase_line': PurchaseLineTable;
   'ludy_finance.purchase_tax_rate': PurchaseTaxRateTable;

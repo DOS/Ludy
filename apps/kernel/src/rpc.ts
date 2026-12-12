@@ -7825,6 +7825,15 @@ export function createRpcHandler(
       openLines: os.bank.openLines.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.open_lines', input ?? {}, { actor, orgId })),
       ),
+      linkableVouchers: os.bank.linkableVouchers.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.linkable_vouchers', input, { actor, orgId })),
+      ),
+      linkVoucher: os.bank.linkVoucher.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.bank.link_voucher', input, { actor, orgId })),
+      ),
+      unlinkVoucher: os.bank.unlinkVoucher.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.bank.unlink_voucher', input, { actor, orgId })),
+      ),
     },
     // Bank feeds (ADR-0039, #2044). The sandbox's secret is made and sealed here; the worker opens it and lists the
     // accounts the login reaches (part 2b), so the API never uses a credential. The commands check the role again.

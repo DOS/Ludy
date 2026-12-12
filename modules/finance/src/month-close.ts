@@ -115,6 +115,23 @@ export async function unbookedBankLines(ctx: QueryContext, entity: string, b: Mo
         ),
       ),
     )
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('ludy_finance.bank_line_voucher_link as bl')
+            .innerJoin('ludy_finance.journal_entry as e', (join) =>
+              join.onRef('e.org_id', '=', 'bl.org_id').onRef('e.source_id', '=', 'bl.voucher_id').on('e.source_type', '=', VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
+            )
+            .select('bl.id')
+            .whereRef('bl.org_id', '=', 'l.org_id')
+            .whereRef('bl.bank_line_id', '=', 'l.id')
+            .where('bl.unlinked_at', 'is', null)
+            .where(({ not, exists, selectFrom }) =>
+              not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
+            ),
+        ),
+      ),
+    )
     .where((eb) => eb.not(unreversedPayoutForLine('l')))
     .where(({ not, exists, selectFrom }) =>
       not(

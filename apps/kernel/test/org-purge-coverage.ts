@@ -37,6 +37,7 @@ export const KEPT: Readonly<Record<string, string>> = {
   'ludy_finance.portal_invoice_row': "the tax portal's record of the period's purchases (#465)",
   'ludy_finance.cash_voucher': 'the rest of the books',
   'ludy_finance.bank_line': 'the rest of the books',
+  'ludy_finance.bank_line_voucher_link': 'the rest of the books (#8168): links between bank statement lines and already-posted bank vouchers, kept with the books',
   'ludy_finance.journal_voucher': 'the rest of the books',
   'ludy_finance.fixed_asset': 'the rest of the books',
   'ludy_finance.fixed_asset_end_proposal': 'the rest of the books (#6715): the disposal voucher proposal of a fixed asset\'s end, kept with the asset',
