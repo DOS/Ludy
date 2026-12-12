@@ -253,14 +253,52 @@ function grantActor(grant: WakeGrant, plan: McpWakeLinePlan): UserActor {
   return { type: 'user', userId: grant.userId, aal: 'aal1', mcp: { grantId: grant.grantId, clientId: 'wake-up', clientName: 'Wake-up', scopes: plan.scopes } };
 }
 
-// A read that is not available (the module is off, the grant may not read it) gives nothing; a fault is worth a line and the other reads still run.
+// A read that is not available (the module is off, the grant may not read it) gives nothing; any other fault is logged and counted, by the read's name and the error's code and never a value (#8201, C6),
+// and the other reads still run. A read that answers but no longer fits the wake contract is logged and counted the same way (`parse`): without that, a refused 422 after a contract change, or a changed
+// shape, would end the feed for the line with no sign and the coworker would simply stop being woken. The count is per process and per read and kind, for the log and the tests.
+const readFaults = new Map<string, number>();
+const faultLoggedAt = new Map<string, number>();
+// One log line per read, kind and code each ten minutes (the sweep runs every minute for every grant; the count still counts every one).
+const FAULT_LOG_EVERY_MS = 600_000;
+
+export function noteWakeReadFault(name: string, kind: 'refused' | 'parse', code: string, grant: WakeGrant, now: number = Date.now()): void {
+  const key = `${name}|${kind}|${code}`;
+  readFaults.set(key, (readFaults.get(key) ?? 0) + 1);
+  const last = faultLoggedAt.get(key);
+  if (last !== undefined && now - last < FAULT_LOG_EVERY_MS) return;
+  faultLoggedAt.set(key, now);
+  console.warn(`[mcp-wake-engage] ${name} for ${grant.grantId.slice(0, 8)}: ${kind === 'parse' ? 'answer does not fit the wake contract' : 'read failed'} (${code})`);
+}
+
+// What the reads failed with since the process started: `<read>|<refused|parse>|<code>` and how many times.
+export function wakeReadFaultCounts(): Record<string, number> {
+  return Object.fromEntries(readFaults);
+}
+
+// The tests start from none.
+export function resetWakeReadFaults(): void {
+  readFaults.clear();
+  faultLoggedAt.clear();
+}
+
+// An error that says nothing is wrong: the app is off for the org (MODULE_OFF), or the grant does not hold the wake type's scope (MCP_WAKE_SCOPE), which is how a coworker without the line's scope is left out.
+const expectedRefusal = (error: unknown): boolean => error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MCP_WAKE_SCOPE');
+
 async function readOrNull<T>(runtime: Runtime, name: string, input: unknown, grant: WakeGrant, plan: McpWakeLinePlan): Promise<T | null> {
   try {
     return await runtime.query<T>(name, input, { actor: grantActor(grant, plan), orgId: grant.orgId });
   } catch (error) {
-    if (!(error instanceof DomainError) || error.status >= 500 || error.status === 403) console.warn(`[mcp-wake-engage] ${name} for ${grant.grantId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+    if (!expectedRefusal(error)) noteWakeReadFault(name, 'refused', error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error', grant);
     return null;
   }
+}
+
+// An answer held to its contract: the data, or null with a log line and a count when it does not fit (the shape's issue paths are not logged: they could name a field of a person's data, so only the read's name).
+function parsedOrNote<T>(name: string, grant: WakeGrant, schema: { safeParse: (raw: unknown) => { success: true; data: T } | { success: false } }, raw: unknown): T | null {
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  noteWakeReadFault(name, 'parse', 'CONTRACT', grant);
+  return null;
 }
 
 // A read gives one page of at most ENGAGE_WAKE_ROWS_MAX rows of each list, so the next page is asked for while any list came back full (at most ENGAGE_WAKE_PAGES_MAX pages), and the pages are put together: no
@@ -297,10 +335,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           { unansweredHours: plan.unansweredHours, replyWindowHours: plan.replyWindowHours },
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeConversations.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('kernel.wake.conversations', grant, zEngageWakeConversations, raw),
           (pages) => ({ newInbound: pages.flatMap((p) => p.newInbound), unanswered: pages.flatMap((p) => p.unanswered), replyWindow: pages.flatMap((p) => p.replyWindow), comments: pages.flatMap((p) => p.comments), reviews: pages.flatMap((p) => p.reviews) }),
           (p) => [p.newInbound, p.unanswered, p.replyWindow, p.comments, p.reviews].some((list) => list.length >= ENGAGE_WAKE_ROWS_MAX),
         );
@@ -317,10 +352,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeCrm.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('crm.wake.facts', grant, zEngageWakeCrm, raw),
           (pages) => ({
             quoteSteps: pages.flatMap((p) => p.quoteSteps),
             bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow),
@@ -368,10 +400,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeCrmSignals.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('crm.wake.signals', grant, zEngageWakeCrmSignals, raw),
           (pages) => ({ quotesViewed: pages.flatMap((p) => p.quotesViewed), dealsStale: pages.flatMap((p) => p.dealsStale) }),
           (p) => p.quotesViewed.length >= ENGAGE_WAKE_ROWS_MAX || p.dealsStale.length >= ENGAGE_WAKE_ROWS_MAX,
         );
@@ -383,10 +412,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeCrmShipments.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('crm.wake.shipments', grant, zEngageWakeCrmShipments, raw),
           (pages) => ({
             shipmentUpdates: pages.flatMap((p) => p.shipmentUpdates),
             ordersUnshipped: pages.flatMap((p) => p.ordersUnshipped),
@@ -403,10 +429,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeChannels.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('kernel.wake.channels', grant, zEngageWakeChannels, raw),
           (pages) => ({ channels: pages.flatMap((p) => p.channels) }),
           (p) => p.channels.length >= ENGAGE_WAKE_ROWS_MAX,
         );
@@ -418,10 +441,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeLeads.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('kernel.wake.leads', grant, zEngageWakeLeads, raw),
           (pages) => ({ leads: pages.flatMap((p) => p.leads) }),
           (p) => p.leads.length >= ENGAGE_WAKE_ROWS_MAX,
         );
@@ -434,10 +454,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeSocial.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('social.wake.facts', grant, zEngageWakeSocial, raw),
           (pages) => ({ postsFailed: pages.flatMap((p) => p.postsFailed), queuesLow: pages.flatMap((p) => p.queuesLow) }),
           (p) => p.postsFailed.length >= ENGAGE_WAKE_ROWS_MAX || p.queuesLow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
@@ -448,14 +465,13 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
       if (engage && !plan.appsOff.includes('email')) {
         const raw = await readOrNull<unknown>(runtime, 'email.mcp.campaigns', { status: 'sent', limit: 50 }, grant, plan);
-        const parsed = raw === null ? null : zEngageWakeEmail.safeParse(raw);
-        if (parsed?.success) out.push(...emailItems(parsed.data, grant.orgId, new Date()));
-        // A read that answered but no longer fits the contract would stop these wakes without a sign: say so (the shape only, never the data).
-        else if (parsed) console.warn(`[mcp-wake-engage] email.mcp.campaigns for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
+        // A read that answered but no longer fits the contract would stop these wakes without a sign: it is logged and counted (the read's name only, never the data).
+        const parsed = raw === null ? null : parsedOrNote('email.mcp.campaigns', grant, zEngageWakeEmail, raw);
+        if (parsed) out.push(...emailItems(parsed, grant.orgId, new Date()));
       }
       if (ads) {
         const raw = await readOrNull<{ flags?: unknown }>(runtime, 'ads.mcp.flags', {}, grant, plan);
-        const flags = Array.isArray(raw?.flags) ? raw.flags.map((f) => zAdsFlag.safeParse(f)).flatMap((p) => (p.success ? [p.data] : [])) : [];
+        const flags = Array.isArray(raw?.flags) ? raw.flags.flatMap((f) => parsedOrNote('ads.mcp.flags', grant, zAdsFlag, f) ?? []) : [];
         out.push(...adsItems(flags, grant.orgId));
       }
       return out;
