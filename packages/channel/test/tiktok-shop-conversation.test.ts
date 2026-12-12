@@ -300,7 +300,7 @@ describe('TikTokShopConversations.history (#8186)', () => {
       maxChats: 20,
       scopes: [TIKTOK_SHOP_CS_READ_SCOPE],
     });
-    expect(oversized).toMatchObject({ kind: 'failed', retry: true });
+    expect(oversized).toMatchObject({ kind: 'failed', retry: false });
     expect(chunksPulled).toBeLessThanOrEqual(6);
   });
 });

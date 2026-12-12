@@ -31,24 +31,22 @@ export const zMcpMarketplaceOrderInput = z.strictObject({
     .describe('The platform order number linked to an inbox thread (marketplaceOrderNo, 1 to 64 characters).'),
 });
 
-interface McpMarketplaceOrderLine {
-  lineKey: string;
-  sku: string | null;
-  itemName: string | null;
-  quantity: string;
-  unitPrice: string | null;
-  amount: string | null;
-  stage: MarketplaceOrderLineStage;
-  shippedAt: string | null;
-  deliveredAt: string | null;
-}
-
-interface McpMarketplaceOrder {
+export interface McpMarketplaceOrder {
   platform: MarketplaceOrderPlatform;
   orderNo: string;
   orderedAt: string | null;
   status: MarketplaceOrderStatus;
-  lines: McpMarketplaceOrderLine[];
+  lines: Array<{
+    lineKey: string;
+    sku: string | null;
+    itemName: string | null;
+    quantity: string;
+    unitPrice: string | null;
+    amount: string | null;
+    stage: MarketplaceOrderLineStage;
+    shippedAt: string | null;
+    deliveredAt: string | null;
+  }>;
   lineCount: number;
   truncated: boolean;
   tainted: true;
@@ -119,7 +117,7 @@ export const mcpMarketplaceOrder = defineQuery({
       .groupBy('l.stage')
       .execute();
     const lineCount = stageCounts.reduce((sum, entry) => sum + Number(entry.n), 0);
-    const lines: McpMarketplaceOrderLine[] = rows.map((row) => ({
+    const lines: McpMarketplaceOrder['lines'] = rows.map((row) => ({
       lineKey: plainLine(row.line_key, 120),
       sku: optionalPlain(row.sku, 100),
       itemName: optionalPlain(row.item_name, 200),

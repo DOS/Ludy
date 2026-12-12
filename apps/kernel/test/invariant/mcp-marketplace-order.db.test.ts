@@ -14,7 +14,7 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, type McpMarketplaceOrder } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
@@ -28,27 +28,6 @@ const LINE_KEYS = ['amount', 'deliveredAt', 'itemName', 'lineKey', 'quantity', '
 const CANARY_HASH = 'a'.repeat(64);
 const CANARY_BUYER_NAME = 'Canary Buyer Name 8186';
 const CANARY_BUYER_ADDRESS = '123 Duong Canary Quan 1';
-
-interface OrderResult {
-  platform: string;
-  orderNo: string;
-  orderedAt: string | null;
-  status: string;
-  lines: Array<{
-    lineKey: string;
-    sku: string | null;
-    itemName: string | null;
-    quantity: string;
-    unitPrice: string | null;
-    amount: string | null;
-    stage: string;
-    shippedAt: string | null;
-    deliveredAt: string | null;
-  }>;
-  lineCount: number;
-  truncated: boolean;
-  tainted: boolean;
-}
 
 suite('who reaches finance.mcp.marketplace_order, and what it gives back (#8186)', () => {
   const dbName = `ludy_test_mcp_mkt_order_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -178,7 +157,7 @@ suite('who reaches finance.mcp.marketplace_order, and what it gives back (#8186)
     const ownerMemberGrant = await a.grant(a.owner, ['ludy.read'], 'member');
     const plainMemberGrant = await a.grant(a.member, ['ludy.read'], 'company');
 
-    const res = await rt.query<OrderResult>(
+    const res = await rt.query<McpMarketplaceOrder>(
       'finance.mcp.marketplace_order',
       { platform: 'tiktok_shop', orderNo: orderANo },
       { actor: a.actor(a.owner, ownerGrant, ['ludy.read'], 'company'), orgId: a.orgId },
@@ -227,7 +206,7 @@ suite('who reaches finance.mcp.marketplace_order, and what it gives back (#8186)
     expect(json).not.toContain('Secret Org B Item');
 
     // Admin company grant reads the same order.
-    const adminRes = await rt.query<OrderResult>(
+    const adminRes = await rt.query<McpMarketplaceOrder>(
       'finance.mcp.marketplace_order',
       { orderNo: orderANo },
       { actor: a.actor(a.admin, adminGrant, ['ludy.read'], 'company'), orgId: a.orgId },
@@ -273,7 +252,7 @@ suite('who reaches finance.mcp.marketplace_order, and what it gives back (#8186)
       );
     }
     const ownerGrant = await a.grant(a.owner, ['ludy.read'], 'company');
-    const res = await rt.query<OrderResult>(
+    const res = await rt.query<McpMarketplaceOrder>(
       'finance.mcp.marketplace_order',
       { platform: 'tiktok_shop', orderNo },
       { actor: a.actor(a.owner, ownerGrant, ['ludy.read'], 'company'), orgId: a.orgId },
