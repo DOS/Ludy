@@ -123,16 +123,160 @@ export function asEntries(rows: BalanceRow[], date: string, legalEntityId: strin
   }));
 }
 
+export type BalancesQueryBuilder = SelectQueryBuilder<Database & { l: BalanceRow }, 'l', BalanceRow>;
+
+type BalanceBranch = SelectQueryBuilder<Database, never, BalanceRow>;
+
+function monthBounds(isoDate: string): { monthStart: string; isMonthEnd: boolean } {
+  const year = Number(isoDate.slice(0, 4));
+  const month = Number(isoDate.slice(5, 7));
+  const day = Number(isoDate.slice(8, 10));
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    monthStart: `${isoDate.slice(0, 7)}-01`,
+    isMonthEnd: day === lastDay,
+  };
+}
+
+function partitionAccountPrefixes(prefixes?: readonly string[]): {
+  nonParty: { include: string[] | null; excludeParty: boolean };
+  party: string[];
+} {
+  if (!prefixes) {
+    return { nonParty: { include: null, excludeParty: true }, party: ['131', '331'] };
+  }
+  const nonPartyInclude: string[] = [];
+  let excludeParty = false;
+  const partySet = new Set<string>();
+  for (const p of prefixes) {
+    if (p.startsWith('131') || p.startsWith('331')) {
+      partySet.add(p);
+    } else if ('131'.startsWith(p) || '331'.startsWith(p)) {
+      nonPartyInclude.push(p);
+      excludeParty = true;
+      if ('131'.startsWith(p)) partySet.add('131');
+      if ('331'.startsWith(p)) partySet.add('331');
+    } else {
+      nonPartyInclude.push(p);
+    }
+  }
+  return { nonParty: { include: nonPartyInclude, excludeParty }, party: [...partySet] };
+}
+
 // The debits and credits of the legal entity's entries in [from, to] (from null: since the first entry), per account,
 // party and reversal. A line of a party marked as a duplicate (#887) counts under the party kept, as the trial balance and the aging read it (#6878), so a customer's invoices on the duplicate and receipts on the kept party
 // net out instead of showing as a receivable and an advance side by side. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
+// When `from === null && !withoutClosing` (as-of balance reads), non-131/331 accounts read completed months from `period_balance_delta` (plus the partial current month from `journal_line` when `to` is mid-month),
+// while 131/331 accounts read `journal_line` by party, all inside one UNION ALL subquery so READ COMMITTED snapshot consistency (#365) is preserved.
 export function balances(
   ctx: QueryContext,
   legalEntityId: string,
   from: string | null,
   to: string,
   withoutClosing: boolean,
-): SelectQueryBuilder<Database & { l: Database['ludy_finance.journal_line']; j: Database['ludy_finance.journal_entry']; dp: Database['ludy_kernel.party'] }, 'l' | 'j' | 'dp', BalanceRow> {
+  accountPrefixes?: readonly string[],
+): BalancesQueryBuilder {
+  if (from === null && !withoutClosing) {
+    const { monthStart, isMonthEnd } = monthBounds(to);
+    const { nonParty, party } = partitionAccountPrefixes(accountPrefixes);
+    const branches: BalanceBranch[] = [];
+
+    if (nonParty.include === null || nonParty.include.length > 0) {
+      let deltaQuery = ctx.trx
+        .selectFrom('ludy_finance.period_balance_delta as d')
+        .select('d.account_code')
+        .select((eb) => [
+          sql<string | null>`NULL::uuid`.as('party_id'),
+          sql<boolean>`false`.as('reversal'),
+          eb.fn.sum<string | null>('d.debit').as('debit'),
+          eb.fn.sum<string | null>('d.credit').as('credit'),
+        ])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('d.period_month', isMonthEnd ? '<=' : '<', monthStart);
+
+      if (nonParty.include !== null) {
+        const prefixes = nonParty.include;
+        deltaQuery = deltaQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('d.account_code', 'like', `${prefix}%`))));
+      }
+      if (nonParty.excludeParty) {
+        deltaQuery = deltaQuery
+          .where(sql<boolean>`d.account_code NOT LIKE '131%'`)
+          .where(sql<boolean>`d.account_code NOT LIKE '331%'`);
+      }
+      branches.push(deltaQuery.groupBy('d.account_code') as unknown as BalanceBranch);
+
+      if (!isMonthEnd) {
+        let partialQuery = ctx.trx
+          .selectFrom('ludy_finance.journal_entry as j')
+          .innerJoin('ludy_finance.journal_line as jl', (join) => join.onRef('jl.org_id', '=', 'j.org_id').onRef('jl.entry_id', '=', 'j.id'))
+          .select('jl.account_code')
+          .select((eb) => [
+            sql<string | null>`NULL::uuid`.as('party_id'),
+            sql<boolean>`false`.as('reversal'),
+            eb.fn.sum<string | null>('jl.debit').as('debit'),
+            eb.fn.sum<string | null>('jl.credit').as('credit'),
+          ])
+          .where('j.org_id', '=', ctx.orgId)
+          .where('j.legal_entity_id', '=', legalEntityId)
+          .where('j.entry_date', '>=', monthStart)
+          .where('j.entry_date', '<=', to)
+          .where('jl.org_id', '=', ctx.orgId)
+          .where('jl.legal_entity_id', '=', legalEntityId);
+
+        if (nonParty.include !== null) {
+          const prefixes = nonParty.include;
+          partialQuery = partialQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('jl.account_code', 'like', `${prefix}%`))));
+        }
+        if (nonParty.excludeParty) {
+          partialQuery = partialQuery
+            .where(sql<boolean>`jl.account_code NOT LIKE '131%'`)
+            .where(sql<boolean>`jl.account_code NOT LIKE '331%'`);
+        }
+        branches.push(partialQuery.groupBy('jl.account_code') as unknown as BalanceBranch);
+      }
+    }
+
+    if (party.length > 0) {
+      const kept = sql<string | null>`COALESCE(dp.duplicate_of, jl.party_id)`;
+      const partyQuery = ctx.trx
+        .selectFrom('ludy_finance.journal_line as jl')
+        .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'jl.org_id').onRef('j.id', '=', 'jl.entry_id'))
+        .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'jl.org_id').onRef('dp.id', '=', 'jl.party_id'))
+        .select('jl.account_code')
+        .select(kept.as('party_id'))
+        .select((eb) => [
+          sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
+          eb.fn.sum<string | null>('jl.debit').as('debit'),
+          eb.fn.sum<string | null>('jl.credit').as('credit'),
+        ])
+        .where('jl.org_id', '=', ctx.orgId)
+        .where('jl.legal_entity_id', '=', legalEntityId)
+        .where((eb) => eb.or(party.map((prefix) => eb('jl.account_code', 'like', `${prefix}%`))))
+        .where('j.org_id', '=', ctx.orgId)
+        .where('j.legal_entity_id', '=', legalEntityId)
+        .where('j.entry_date', '<=', to)
+        .groupBy(['jl.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`]);
+      branches.push(partyQuery as unknown as BalanceBranch);
+    }
+
+    if (branches.length === 0) {
+      return ctx.trx
+        .selectFrom(
+          sql<BalanceRow>`(SELECT NULL::text AS account_code, NULL::uuid AS party_id, false AS reversal, '0'::numeric AS debit, '0'::numeric AS credit WHERE false)`.as('l'),
+        )
+        .select(['l.account_code', 'l.party_id', 'l.reversal', 'l.debit', 'l.credit']) as unknown as BalancesQueryBuilder;
+    }
+
+    let combined = branches[0]!;
+    for (let i = 1; i < branches.length; i++) {
+      combined = combined.unionAll(branches[i]!);
+    }
+    return ctx.trx
+      .selectFrom(combined.as('l'))
+      .select(['l.account_code', 'l.party_id', 'l.reversal', 'l.debit', 'l.credit']) as unknown as BalancesQueryBuilder;
+  }
+
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
   let query = ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
@@ -147,8 +291,13 @@ export function balances(
     ])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
+    .where('j.org_id', '=', ctx.orgId)
+    .where('j.legal_entity_id', '=', legalEntityId)
     .where('j.entry_date', '<=', to);
   if (from !== null) query = query.where('j.entry_date', '>=', from);
+  if (accountPrefixes && accountPrefixes.length > 0) {
+    query = query.where((eb) => eb.or(accountPrefixes.map((prefix) => eb('l.account_code', 'like', `${prefix}%`))));
+  }
   if (withoutClosing) {
     query = query.where(({ not, exists, selectFrom }) =>
       not(
@@ -162,7 +311,7 @@ export function balances(
       ),
     );
   }
-  return query.groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`]);
+  return query.groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`]) as unknown as BalancesQueryBuilder;
 }
 
 type Part = 'b01' | 'b02' | 'start' | 'last_year' | 'previous';
