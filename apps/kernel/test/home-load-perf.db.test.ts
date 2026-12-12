@@ -31,6 +31,7 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
 
   const calls: string[] = [];
+  const sqlLog: string[] = [];
 
   const probeToday = (name: string, app: TodayItem['app'], id: string) =>
     defineQuery({
@@ -42,6 +43,16 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
         return [{ kind: 'proposal', app, id, title: { key: `probe.${id}` }, href: `/${app}` }];
       },
     });
+
+  const openDealsProbe = defineQuery({
+    name: 'crm.signals.open_deals',
+    input: z.object({}),
+    access: [...ALL],
+    handler: async () => {
+      calls.push('crm.signals.open_deals');
+      return [];
+    },
+  });
 
   const socialOverviewProbe = defineQuery({
     name: 'social.overview.figures',
@@ -97,6 +108,15 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
     app.username = 'ludy_app';
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
+    pool.on('connect', (client) => {
+      const originalQuery = client.query.bind(client) as (...args: unknown[]) => unknown;
+      (client as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => {
+        const first = args[0];
+        const text = typeof first === 'string' ? first : (first as { text?: string } | null)?.text;
+        if (typeof text === 'string') sqlLog.push(text);
+        return originalQuery(...args);
+      };
+    });
     db = createDb(pool);
     rt = new Runtime(db, {
       manifests: TEST_MANIFESTS,
@@ -113,6 +133,7 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
         probeToday('projects.today', 'projects', 'prj-1'),
         probeToday('social.today', 'social', 'soc-1'),
         probeToday('ads.today', 'ads', 'ads-1'),
+        openDealsProbe,
         socialOverviewProbe,
       ],
     });
@@ -130,11 +151,13 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
   it('skips disabled-app and unauthorized-role sub-reads in kernel.today with zero handler invocations', async () => {
     const o = await makeOrg();
 
-    // Owner with all enabled apps: all 5 probes run.
+    // Owner with all enabled apps: all 5 probes run, and crm.signals.open_deals is deduplicated to 1 call across
+    // receivable_with_open_deal and conversation_unanswered.
     calls.length = 0;
     const ownerList = await rt.query<TodayList>('kernel.today', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(ownerList.items.map((i) => i.id).sort()).toEqual(['ads-1', 'crm-1', 'fin-1', 'prj-1', 'soc-1']);
-    expect(calls.sort()).toEqual(['ads.today', 'crm.today', 'finance.today', 'projects.today', 'social.today']);
+    expect(calls.filter((c) => c === 'crm.signals.open_deals')).toHaveLength(1);
+    expect(calls.filter((c) => c !== 'crm.signals.open_deals').sort()).toEqual(['ads.today', 'crm.today', 'finance.today', 'projects.today', 'social.today']);
 
     // Member: ads.today is manager-only and must not be invoked.
     calls.length = 0;
@@ -146,7 +169,7 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
     calls.length = 0;
     const viewerList = await rt.query<TodayList>('kernel.today', {}, { actor: asUser(o.viewer), orgId: o.orgId });
     expect(viewerList.items.map((i) => i.id).sort()).toEqual(['crm-1', 'fin-1']);
-    expect(calls.sort()).toEqual(['crm.today', 'finance.today']);
+    expect(calls.filter((c) => c !== 'crm.signals.open_deals').sort()).toEqual(['crm.today', 'finance.today']);
 
     // Turn off social and finance in this org: neither probe runs.
     await rt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
@@ -163,7 +186,8 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
     const orgA = await makeOrg();
     const orgB = await makeOrg();
 
-    // Seed pending proposals in orgA (one social, one crm) and one in orgB.
+    // Seed pending proposals in orgA (one social, one crm), one decided bank-statement file in orgA, and one proposal in orgB.
+    const stmtFileId = randomUUID();
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
@@ -173,23 +197,61 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
            ($4, $5, 'social.post', 'social.post.publish', 'pending', 'Org B post', '{}'::jsonb)`,
         [orgA.orgId, randomUUID(), randomUUID(), orgB.orgId, randomUUID()],
       );
+      const sha = 'a'.repeat(64);
+      await c.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'statement.csv', 'text/csv', 128, 'upload', $6)`,
+        [orgA.orgId, stmtFileId, sha, `org/${orgA.orgId}/${sha}`, `content:${sha}`, orgA.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.extraction (org_id, id, file_id, version, method, status, result)
+         VALUES ($1, $2, $3, 1, 'unsupported', 'done', $4::jsonb)`,
+        [
+          orgA.orgId,
+          randomUUID(),
+          stmtFileId,
+          JSON.stringify({
+            kind: 'bank_statement',
+            summary: {
+              state: 'imported',
+              bankAccount: 'VCB',
+              filename: 'statement.csv',
+              lines: 10,
+              newLines: 10,
+              duplicateLines: 0,
+            },
+          }),
+        ],
+      );
     });
 
-    // OrgA with social enabled: contribution runs, both pending proposals counted.
+    // OrgA with social enabled: contribution runs, both pending proposals counted, tenant+pending+activity is 1 SQL query,
+    // and statement hydration metadata queries (audit_event, member_profiles, inbound_message) are never issued.
     calls.length = 0;
+    sqlLog.length = 0;
     const before = await rt.query<OrgOverview>('kernel.org.overview', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
     expect(before.pendingProposals).toBe(2);
     expect(before.failedFiles).toBe(0);
     expect(before.modules).toEqual({ social: { waitingApproval: 2 } });
     expect(calls).toEqual(['social.overview.figures']);
+    const overviewTenantQueries = sqlLog.filter((q) => q.includes('vat_filing_period'));
+    expect(overviewTenantQueries).toHaveLength(1);
+    expect(overviewTenantQueries[0]).toContain('ludy_kernel.proposal');
+    expect(overviewTenantQueries[0]).toContain('ludy_kernel.activity');
+    expect(sqlLog.some((q) => q.includes('ludy_kernel.audit_event'))).toBe(false);
+    expect(sqlLog.some((q) => q.includes('ludy_kernel.member_profiles'))).toBe(false);
+    expect(sqlLog.some((q) => q.includes('ludy_kernel.inbound_message'))).toBe(false);
 
     // Turn off social in OrgA: social.overview.figures is NOT called, social pending proposal is excluded.
     await rt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() });
     calls.length = 0;
+    sqlLog.length = 0;
     const afterOff = await rt.query<OrgOverview>('kernel.org.overview', {}, { actor: asUser(orgA.owner), orgId: orgA.orgId });
     expect(afterOff.pendingProposals).toBe(1);
     expect(afterOff.modules).toEqual({});
     expect(calls).toEqual([]);
+    // Disabled social contribution is skipped before Runtime.lookup, so tenant.apps_off is read only once (in the combined summary query).
+    expect(sqlLog.filter((q) => q.includes('ludy_kernel.tenant') && q.includes('apps_off'))).toHaveLength(1);
 
     // OrgB is unaffected by OrgA's apps_off and never sees OrgA's proposals.
     calls.length = 0;

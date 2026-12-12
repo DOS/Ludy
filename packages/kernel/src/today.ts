@@ -99,12 +99,6 @@ async function filterEligibleReads(
   return roleEligible.filter((name) => requiredModulesOf(name).every((m) => enabled.get(m) !== false));
 }
 
-type ReadOutcome =
-  | { kind: 'ok'; value: unknown }
-  | { kind: 'skip' }
-  | { kind: 'failed' }
-  | { kind: 'fatal'; error: unknown };
-
 // coworkers: how the answer's coworker names are read (the org's agents by default); a unit test of the merge passes a stub.
 export function todayQuery(
   options: {
@@ -122,51 +116,33 @@ export function todayQuery(
     handler: async (ctx): Promise<TodayList> => {
       const eligibleReads = await filterEligibleReads(ctx, reads, options.offApps);
 
-      // Run eligible read-only sub-reads and coworkerNames concurrently in the same transaction, settling all promises
-      // before rethrowing any fatal DB error so no in-flight query touches ctx.trx during rollback.
-      const readPromises = eligibleReads.map(async (name): Promise<ReadOutcome> => {
+      // Run eligible sub-reads sequentially on ctx.trx (Kysely's SingleConnectionProvider serializes one connection
+      // anyway, and sequential execution fails fast on the root-cause DB error without cascading 25P02 masking).
+      const seen = new Set<string>();
+      const items: TodayItem[] = [];
+      let dropped = 0;
+      let failed = 0;
+      for (const name of eligibleReads) {
         let answer;
         try {
           answer = await ctx.query<unknown>(name, {});
         } catch (error) {
           // Thrown before any SQL, so the transaction is still usable: the read is simply not registered yet.
-          if (error instanceof DomainError && error.code === 'QUERY_NOT_FOUND') return { kind: 'skip' };
+          if (error instanceof DomainError && error.code === 'QUERY_NOT_FOUND') continue;
           // A line that refuses (a role its read does not list, say) costs its own items, not the whole list. Anything
           // else, such as a database error, may have left the transaction unusable and fails the answer.
-          if (error instanceof DomainError) return { kind: 'failed' };
-          return { kind: 'fatal', error };
+          if (error instanceof DomainError) {
+            failed += 1;
+            continue;
+          }
+          throw error;
         }
-        if (answer.status !== 'ok') return { kind: 'skip' };
-        return { kind: 'ok', value: answer.value };
-      });
-
-      const coworkersPromise = coworkers(ctx).then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
-
-      const [outcomes, coworkersOutcome] = await Promise.all([Promise.all(readPromises), coworkersPromise]);
-
-      for (const outcome of outcomes) {
-        if (outcome.kind === 'fatal') throw outcome.error;
-      }
-      if (!coworkersOutcome.ok) throw coworkersOutcome.error;
-
-      const seen = new Set<string>();
-      const items: TodayItem[] = [];
-      let dropped = 0;
-      let failed = 0;
-      for (const outcome of outcomes) {
-        if (outcome.kind === 'skip' || outcome.kind === 'fatal') continue;
-        if (outcome.kind === 'failed') {
-          failed += 1;
-          continue;
-        }
-        if (!Array.isArray(outcome.value)) {
+        if (answer.status !== 'ok') continue;
+        if (!Array.isArray(answer.value)) {
           dropped += 1;
           continue;
         }
-        for (const raw of outcome.value) {
+        for (const raw of answer.value) {
           const item = zTodayItem.safeParse(raw);
           if (!item.success) {
             dropped += 1;
@@ -182,7 +158,7 @@ export function todayQuery(
       // At most TODAY_ITEMS_MAX items: the list is sorted most urgent first, so the cut ones are the least urgent.
       const sorted = sortTodayItems(items);
       // The coworkers' names now, so Home says which one raised each item (todayCoworkerKey) and who wrote the brief (#3265).
-      return { items: sorted.slice(0, TODAY_ITEMS_MAX), coworkers: coworkersOutcome.value, dropped, truncated: Math.max(0, sorted.length - TODAY_ITEMS_MAX), failed };
+      return { items: sorted.slice(0, TODAY_ITEMS_MAX), coworkers: await coworkers(ctx), dropped, truncated: Math.max(0, sorted.length - TODAY_ITEMS_MAX), failed };
     },
   });
 }

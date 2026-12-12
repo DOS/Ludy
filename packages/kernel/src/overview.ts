@@ -66,15 +66,6 @@ export interface ClientOverviews {
   total: number;
 }
 
-type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
-
-function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
-  return promise.then(
-    (value) => ({ ok: true as const, value }),
-    (error: unknown) => ({ ok: false as const, error }),
-  );
-}
-
 export function orgOverviewQuery(options: { now?: () => Date; contributions?: readonly OverviewContribution[] } = {}) {
   const now = options.now ?? (() => new Date());
   const contributions = options.contributions ?? [];
@@ -109,40 +100,23 @@ export function orgOverviewQuery(options: { now?: () => Date; contributions?: re
       const period = summary.vat_filing_period;
       const today = vietnamToday(now());
       const offSet = new Set(summary.apps_off ?? []);
-      const eligibleContributions = contributions.filter(
-        (c) => !offSet.has(c.module) && (typeof ctx.installed !== 'function' || ctx.installed(c.module)),
-      );
 
-      const [failedFilesOutcome, taxDuesOutcome, contributionOutcomes] = await Promise.all([
-        settle(countRecentFailedFiles(ctx, RECENT_FILES)),
-        settle(taxDuesOf(ctx, period, today)),
-        Promise.all(
-          eligibleContributions.map((c) =>
-            settle(ctx.query<unknown>(c.query, {}).then((answer) => ({ module: c.module, answer }))),
-          ),
-        ),
-      ]);
-
-      if (!failedFilesOutcome.ok) throw failedFilesOutcome.error;
-      for (const outcome of contributionOutcomes) {
-        if (!outcome.ok) throw outcome.error;
-      }
-      if (!taxDuesOutcome.ok) throw taxDuesOutcome.error;
-
+      // Run remaining reads sequentially on ctx.trx so any DB error fails fast with its original code (no 25P02 masking).
+      const failedFiles = await countRecentFailedFiles(ctx, RECENT_FILES);
       const modules: Record<string, unknown> = {};
-      for (const outcome of contributionOutcomes) {
-        if (outcome.ok && outcome.value.answer.status === 'ok') {
-          modules[outcome.value.module] = outcome.value.answer.value;
-        }
+      for (const c of contributions) {
+        if (offSet.has(c.module) || (typeof ctx.installed === 'function' && !ctx.installed(c.module))) continue;
+        const answer = await ctx.query<unknown>(c.query, {});
+        if (answer.status === 'ok') modules[c.module] = answer.value;
       }
 
       return {
         pendingProposals: Number(summary.pending_n),
-        failedFiles: failedFilesOutcome.value,
+        failedFiles,
         lastActivityAt: summary.last_at ? new Date(summary.last_at).toISOString() : null,
         vatFilingPeriod: period,
         vatDeadline: period ? nextVatDeadline(period, today) : null,
-        taxDues: taxDuesOutcome.value,
+        taxDues: await taxDuesOf(ctx, period, today),
         modules,
       };
     },
