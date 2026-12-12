@@ -60,6 +60,8 @@ const REACHABLE = [
   // (refused to `ludy.read`-only and member-bound grants at both the query handler and the MCP endpoint). Pinned in test/invariant/mcp-social-media-brand.db.test.ts.
   'social.mcp.media_library:ludy.read',
   'social.mcp.brand_context:ludy.read',
+  // The campaign pack's occasion read (#8177, graduated from SOCIAL_READS in step 1): the pack's occasions as an id, a day, days away and a label name from the date rules, for a company grant holding `ludy.social.draft`; no tenant row. Pinned in test/invariant/mcp-social-occasions.db.test.ts.
+  'social.mcp.occasions:ludy.read',
   // The two Meetings reads of a company grant (#3731, owner decision 2026-11-18, Meetings PO design review): the published results of meetings whose visibility is 'org', nothing else. Their privacy pins
   // are in test/invariant/mcp-meetings-company.db.test.ts and the projection test of the read.
   'meetings.mcp.list:ludy.read',
@@ -217,11 +219,10 @@ const SIGN_READS: readonly string[] = [];
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
 // `social.mcp.media_library` and `social.mcp.brand_context` (#6819): graduated into REACHABLE in step 1; pinned in test/invariant/mcp-social-media-brand.db.test.ts.
 // `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
-// (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduated into REACHABLE in step 1 (#8177).
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
-  'social.mcp.occasions:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.

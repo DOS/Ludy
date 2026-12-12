@@ -34230,6 +34230,7 @@ export const vi = {
         change_requests: 'Cho ứng dụng AI đọc điều người duyệt yêu cầu sửa trên bản nháp bài đăng Engage của nó',
         media_library: 'Cho ứng dụng AI đọc thông tin tệp trong thư viện ảnh và video của Engage',
         brand_context: 'Cho ứng dụng AI đọc giọng điệu thương hiệu, từ cấm, ý tưởng, dịp đăng và khung giờ tốt của Engage',
+        occasions: 'Cho ứng dụng AI đọc các dịp bán hàng lớn sắp tới (Tết, 8/3, 20/10, Black Friday) của Engage',
       },
       media: {
         archive: 'Lưu trữ tệp trong thư viện',

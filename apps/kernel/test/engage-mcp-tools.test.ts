@@ -187,4 +187,29 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(brandTool?.argsSchema.safeParse({}).data).toMatchObject({ daysAhead: 30, timeZone: 'Asia/Ho_Chi_Minh' });
     expect(brandTool?.rows({ brandVoices: [{}], bannedWords: [{}, {}], ideas: [{}], occasions: [{}], bestSlots: [] })).toBe(5);
   });
+
+  it('gates ludy_social_occasions to company grants with ludy.social.draft, read only, with a bounded window (#8177)', () => {
+    const draftGrant: UserActor = {
+      type: 'user',
+      userId: 'u1',
+      aal: 'aal1',
+      mcp: { grantId: 'g4', clientId: 'c', clientName: 'Test', scopes: ['ludy.read', 'ludy.social.draft'], kind: 'company' },
+    };
+    const name = 'ludy_social_occasions';
+    expect(visibleTools(listed(company), company).map((t) => t.name)).not.toContain(name);
+    expect(visibleTools(listed(member), member).map((t) => t.name)).not.toContain(name);
+    expect(visibleTools(listed(draftGrant), draftGrant).map((t) => t.name)).toContain(name);
+    const tool = listed(draftGrant).find((t) => t.name === name);
+    expect(tool?.module).toBe('social');
+    expect(tool?.writeScope).toBe('ludy.social.draft');
+    expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(tool?.description).toMatch(/Read only/);
+    expect(tool?.argsSchema.safeParse({ smuggled: 1 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ daysAhead: 91 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ daysAhead: 0 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({}).data).toMatchObject({ daysAhead: 90 });
+    // An empty list still counts as one row of the grant's read allowance.
+    expect(tool?.rows({ today: '2027-01-16', occasions: [] })).toBe(1);
+    expect(tool?.rows({ today: '2027-01-16', occasions: [{}, {}] })).toBe(2);
+  });
 });
