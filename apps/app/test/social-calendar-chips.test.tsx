@@ -42,6 +42,9 @@ vi.mock('@ludy/ui/components/dialog', () => ({
       {children}
     </div>
   ),
+  DialogDescription: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <p {...rest}>{children}</p>,
+  DialogFooter: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  DialogHeader: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
   DialogTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => (
     <h3 id="day-dialog-title" {...rest}>
       {children}

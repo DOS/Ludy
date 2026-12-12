@@ -40,7 +40,7 @@ test('composes, reviews and schedules a post on the sandbox channel', async ({ p
 
   await expect(page).toHaveURL(/\/social\/[0-9a-f-]{36}$/);
   await expect(page.getByText('Chờ duyệt', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await page.getByRole('button', { name: 'Duyệt để lên lịch', exact: true }).click();
   await expect(page.getByText('Lên lịch 1 kênh đã duyệt')).toBeVisible();
   await page.getByRole('button', { name: 'Khung giờ trống kế tiếp' }).click();
   await page.getByRole('button', { name: 'Lên lịch', exact: true }).click();
@@ -110,7 +110,7 @@ test('keeps unsaved edits when another tab approves the post', async ({ page, co
   await page.getByLabel('Nội dung chung').fill('Bản gốc, đang sửa dở');
   const other = await context.newPage();
   await other.goto(url);
-  await other.getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await other.getByRole('button', { name: 'Duyệt để lên lịch', exact: true }).click();
   await expect(other.getByText('Đã duyệt').first()).toBeVisible();
 
   // The status reaches this tab without wiping what is being typed.

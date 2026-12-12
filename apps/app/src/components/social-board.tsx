@@ -22,6 +22,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { providerName, variantStatusKey, variantTone } from '../lib/social.ts';
 import { isOverdue } from '../lib/social-assign.ts';
+import { approveVerbFor } from '../lib/social-review-verb.ts';
 import {
   adjacentColumn,
   BOARD_COLUMNS,
@@ -178,11 +179,14 @@ function Card({
       )}
       {moves.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {moves.map((m) => (
-            <Button key={m.move} size="sm" variant="outline" disabled={busy} aria-label={t('board.moveOf', { action: t(`board.move.${m.move}`), text })} onClick={() => onMove(m.to, false)}>
-              {t(`board.move.${m.move}`)}
-            </Button>
-          ))}
+          {moves.map((m) => {
+            const actionLabel = m.move === 'approve' ? t(`approveVerb.${approveVerbFor(post.variants, { archived: post.archivedAt !== null })}`) : t(`board.move.${m.move}`);
+            return (
+              <Button key={m.move} size="sm" variant="outline" disabled={busy} aria-label={t('board.moveOf', { action: actionLabel, text })} onClick={() => onMove(m.to, false)}>
+                {actionLabel}
+              </Button>
+            );
+          })}
         </div>
       )}
     </div>
