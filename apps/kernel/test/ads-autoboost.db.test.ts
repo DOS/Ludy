@@ -522,6 +522,53 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(await runOne(o, ruleId, b)).toMatchObject({ outcome: 'launched' });
   });
 
+  it('releases nothing unless this very transaction approved the rule again, by the caller, and then only that rule’s inert rows (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    // One live queued launch (never released) and one refused row (the inert one).
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    await rows(
+      "INSERT INTO ludy_ads.ad_autoboost_post (org_id, rule_id, ad_account_id, post_id, outcome, refusal, amount) VALUES ($1, $2, $3, $4, 'refused', 'link_needed', 1)",
+      [o.orgId, ruleId, o.accountId, randomUUID()],
+    );
+    const key = process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '';
+    type Who = 'nobody' | 'system' | string;
+    // Calls the definer in a transaction that is rolled back; `freshBy` makes that transaction the one that approved the rule (the rule's own guard is off for the test only, as its stamp is the Runtime's).
+    const release = (who: Who, over: { freshBy?: string; rule?: string } = {}) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          if (over.freshBy) {
+            await c.query('ALTER TABLE ludy_ads.ad_autoboost_rule DISABLE TRIGGER autoboost_rule_guard');
+            await c.query('UPDATE ludy_ads.ad_autoboost_rule SET approved_by = $3, approved_at = pg_catalog.clock_timestamp() WHERE org_id = $1 AND id = $2', [o.orgId, ruleId, over.freshBy]);
+          }
+          if (who === 'system') await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+          else if (who !== 'nobody') {
+            const token = mintContextToken(key, { userId: who, orgId: o.orgId, sessionId: null, aal: 'aal1', mfaAt: null });
+            await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, token]);
+          }
+          const { rows: got } = await c.query<{ n: number }>('SELECT ludy_ads.autoboost_release_posts($1::uuid) AS n', [over.rule ?? ruleId]);
+          const { rows: left } = await c.query<{ outcome: string }>('SELECT outcome FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 ORDER BY outcome', [o.orgId]);
+          return { n: got[0]?.n, left: left.map((r) => r.outcome) };
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    const untouched = { n: 0, left: ['launched', 'refused'] };
+    // No sealed context, a system actor, or an approval from an earlier transaction (the one that enabled the rule): nothing.
+    expect(await release('nobody')).toEqual(untouched);
+    expect(await release('system', { freshBy: o.admin })).toEqual(untouched);
+    expect(await release(o.admin)).toEqual(untouched);
+    // This transaction approved it, but another person is the caller: nothing.
+    expect(await release(o.owner, { freshBy: o.admin })).toEqual(untouched);
+    // This transaction approved it, by the caller, but for another rule's id: nothing.
+    expect(await release(o.admin, { freshBy: o.admin, rule: randomUUID() })).toEqual(untouched);
+    // The right person in the approving transaction: the refused row goes and the live launch's row stays.
+    expect(await release(o.admin, { freshBy: o.admin })).toEqual({ n: 1, left: ['launched'] });
+    // The tenant and app logins cannot reach it unless the Runtime's tenant role runs it: the app login has no EXECUTE.
+    expect(await rows("SELECT has_function_privilege('ludy_app', 'ludy_ads.autoboost_release_posts(uuid)', 'EXECUTE') AS ok")).toEqual([{ ok: false }]);
+  });
+
   it('stops at the kill switch, at blocked launches and at an expired approval, and an approval is renewed by approving the same rule again', async () => {
     const o = await org();
     const ruleId = await enable(o);
