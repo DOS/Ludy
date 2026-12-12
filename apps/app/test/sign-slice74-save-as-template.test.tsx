@@ -236,6 +236,23 @@ describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
     expect(html).toContain(en.sign.saveAsTemplate.submitLabel);
   });
 
+  it('uses ICU plurals for counts, so one reads in the singular', () => {
+    const one = render(<SaveAsTemplateDialog {...baseProps} signerCount={1} fieldCount={1} />, 'en');
+    expect(one).toContain('1 signer role<');
+    expect(one).toContain('1 signing or fill-in field<');
+    const many = render(<SaveAsTemplateDialog {...baseProps} />, 'en');
+    expect(many).toContain('2 signer roles');
+    expect(many).toContain('5 signing and fill-in fields');
+    expect(render(<SaveAsTemplateDialog {...baseProps} signerCount={1} />)).toContain('1 vai trò ký');
+    for (const key of ['rolesCount', 'fieldsCount', 'checkMissingLegend', 'applyButton', 'appliedNotice'] as const) {
+      for (const text of [viCatalog.sign.saveAsTemplate[key], en.sign.saveAsTemplate[key]]) {
+        expect(text).toContain('{count, plural,');
+        expect(text).toContain('other {');
+      }
+      expect(en.sign.saveAsTemplate[key]).toContain('one {');
+    }
+  });
+
   it('keeps vi and en sign.saveAsTemplate keys, ICU parameters and copy hygiene in parity', () => {
     const viSection = viCatalog.sign.saveAsTemplate;
     const enSection = en.sign.saveAsTemplate;

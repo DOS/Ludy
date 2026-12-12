@@ -387,10 +387,10 @@ export function SaveAsTemplateDialog({
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4" noValidate>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="secondary" data-testid="sign-save-as-template-role-count">
-                {t('rolesCount', { count: String(signerCount) })}
+                {t('rolesCount', { count: signerCount })}
               </Badge>
               <Badge variant="outline" data-testid="sign-save-as-template-field-count">
-                {t('fieldsCount', { count: String(fieldCount) })}
+                {t('fieldsCount', { count: fieldCount })}
               </Badge>
             </div>
             <p className="text-sm text-muted-foreground">{t('keepsHint')}</p>
@@ -514,7 +514,7 @@ export function SaveAsTemplateDialog({
               {check.phase === 'ready' && check.missing.length > 0 ? (
                 <fieldset className="space-y-1.5" data-testid="sign-save-as-template-missing">
                   <legend className="text-sm text-foreground">
-                    {t('checkMissingLegend', { count: String(check.missing.length) })}
+                    {t('checkMissingLegend', { count: check.missing.length })}
                   </legend>
                   <ul className="space-y-1">
                     {check.missing.map((field) => {
@@ -553,7 +553,7 @@ export function SaveAsTemplateDialog({
                     onClick={() => void applySelected()}
                     data-testid="sign-save-as-template-apply-btn"
                   >
-                    {t('applyButton', { count: String(selectedKeys.size) })}
+                    {t('applyButton', { count: selectedKeys.size })}
                   </Button>
                   <p className="text-xs text-muted-foreground">{t('applyHint')}</p>
                 </fieldset>
@@ -564,7 +564,7 @@ export function SaveAsTemplateDialog({
               ) : null}
               {/* Always mounted so screen readers announce the text when it appears. */}
               <p className="text-sm text-foreground empty:hidden" role="status" data-testid="sign-save-as-template-applied">
-                {appliedCount !== null ? t('appliedNotice', { count: String(appliedCount) }) : ''}
+                {appliedCount !== null ? t('appliedNotice', { count: appliedCount }) : ''}
               </p>
             </section>
 
