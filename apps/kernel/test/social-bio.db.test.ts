@@ -9,9 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { socialCommands, socialQueries, type BioPage } from '@ludy/mod-social';
-import { bioGo, bioView, renderBioPage } from '../src/bio-page.ts';
+import { bioGo, bioImage, bioView, renderBioPage } from '../src/bio-page.ts';
+import { loadConfig } from '../src/config.ts';
+import { createHttpApp } from '../src/http.ts';
+import { ConcurrencySemaphore } from '../src/public-edge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -93,13 +96,17 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
     await root.end();
   });
 
-  async function socialFile(orgId: string, owner: string, type = 'image/jpeg') {
+  async function socialFile(orgId: string, owner: string, type = 'image/jpeg', sizeBytes = 1000, bytes?: Uint8Array) {
     const id = randomUUID();
-    const sha = createHash('sha256').update(id).digest('hex');
+    const sha = bytes ? createHash('sha256').update(bytes).digest('hex') : createHash('sha256').update(id).digest('hex');
+    const finalSize = bytes ? bytes.byteLength : sizeBytes;
     await admin((c) =>
-      c.query("INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by) VALUES ($1, $2, $3, $4, $5, 'anh.jpg', $6, 1000, 'social', $7)", [orgId, id, sha, `org/${orgId}/${sha}`, `content:${sha}`, type, owner]),
+      c.query(
+        "INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by) VALUES ($1, $2, $3, $4, $5, 'anh.jpg', $6, $7, 'social', $8)",
+        [orgId, id, sha, `org/${orgId}/${sha}`, `content:${sha}`, type, finalSize, owner],
+      ),
     );
-    return id;
+    return { id, key: `org/${orgId}/${sha}`, sha };
   }
   const save = (o: Org, user: string, input: Record<string, unknown>) => exec<{ pageId: string; slug: string }>(o, user, 'social.bio.save', input);
   const page = (o: Org, user: string) => rt.query<BioPage | null>('social.bio.get', {}, { actor: asUser(user), orgId: o.orgId });
@@ -108,7 +115,7 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
 
   it('saves one page per org, shows it only when published, and nothing of it but what it shows', async () => {
     const o = await org();
-    const avatar = await socialFile(o.orgId, o.owner);
+    const avatar = (await socialFile(o.orgId, o.owner)).id;
     const input = { slug: 'tiem-banh', title: 'Tiệm Bánh <B>', about: 'Bánh mỗi ngày', avatarFileId: avatar, buttons: [{ label: 'Đặt bánh', url: 'https://tiembanh.example/dat' }, { label: 'Zalo', url: 'https://zalo.me/0900000000' }], showPosts: true, published: false };
     await expect(save(o, o.member, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await save(o, o.admin, input);
@@ -133,9 +140,9 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
   it('follows buttons and shown posts, counting people only, and hands out only the files it shows', async () => {
     const o = await org();
     const conn = await connection(o.orgId, o.owner);
-    const avatar = await socialFile(o.orgId, o.owner);
-    const other = await socialFile(o.orgId, o.owner);
-    const image = await socialFile(o.orgId, o.owner);
+    const avatar = (await socialFile(o.orgId, o.owner)).id;
+    const other = (await socialFile(o.orgId, o.owner)).id;
+    const image = (await socialFile(o.orgId, o.owner)).id;
     const { postId } = await exec<{ postId: string }>(o, o.owner, 'social.post.create', { body: 'Bánh mới', linkUrl: 'https://tiembanh.example/moi', media: [{ fileId: image }], channels: [{ connectionId: conn }] });
     await admin((c) => c.query("UPDATE ludy_social.post_variant SET status = 'published', published_at = now(), external_url = 'https://social.example/p/1' WHERE post_id = $1", [postId]));
     await save(o, o.owner, { slug: 'bio-tiem', title: 'Tiệm', avatarFileId: avatar, buttons: [{ label: 'Website', url: 'https://tiembanh.example/' }], showPosts: true, published: true });
@@ -169,10 +176,10 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
   it('answers as an unknown page while Social is off for the org, and as before once it is on (ADR-0053, C2)', async () => {
     const o = await org();
     const conn = await connection(o.orgId, o.owner);
-    const image = await socialFile(o.orgId, o.owner);
+    const image = (await socialFile(o.orgId, o.owner)).id;
     const { postId } = await exec<{ postId: string }>(o, o.owner, 'social.post.create', { body: 'Bánh mới', linkUrl: 'https://tiembanh.example/moi', media: [{ fileId: image }], channels: [{ connectionId: conn }] });
     await admin((c) => c.query("UPDATE ludy_social.post_variant SET status = 'published', published_at = now(), external_url = 'https://social.example/p/1' WHERE post_id = $1", [postId]));
-    const avatar = await socialFile(o.orgId, o.owner);
+    const avatar = (await socialFile(o.orgId, o.owner)).id;
     await save(o, o.owner, { slug: 'bio-tat', title: 'Tiệm', avatarFileId: avatar, buttons: [{ label: 'Website', url: 'https://tiembanh.example/' }], showPosts: true, published: true });
     const setApp = (enabled: boolean) => rt.execute('kernel.org.set_app', { module: 'social', enabled }, { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() });
     expect(await bioView(rt, 'bio-tat')).not.toBeNull();
@@ -186,5 +193,116 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
     expect(await bioGo(rt, 'bio-tat', 'button:0', 'Mozilla/5.0')).toBe('https://tiembanh.example/');
     expect((await fileOf('bio-tat', avatar)).length).toBe(1);
     expect((await page(o, o.viewer))?.clicks).toEqual({ 'button:0': 1 });
+  });
+
+  it('serves stored grid thumbnails (?size=thumb), bounds concurrent image reads with a semaphore, and renders WCAG 1.4.11 field borders (#8199)', async () => {
+    const o = await org();
+    const conn = await connection(o.orgId, o.owner);
+    const origBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 10]);
+    const original = await socialFile(o.orgId, o.owner, 'image/jpeg', origBytes.byteLength, origBytes);
+    const thumb = await socialFile(o.orgId, o.owner, 'image/jpeg', thumbBytes.byteLength, thumbBytes);
+    const oversizedThumb = await socialFile(o.orgId, o.owner, 'image/jpeg', 600 * 1024);
+
+    // Rejects thumbnails over 512 KiB.
+    await expect(
+      exec(o, o.owner, 'social.post.create', {
+        body: 'Ảnh quá lớn',
+        media: [{ fileId: original.id, thumbFileId: oversizedThumb.id }],
+        channels: [{ connectionId: conn }],
+      }),
+    ).rejects.toMatchObject({ code: 'THUMBNAIL_TOO_LARGE', status: 422 });
+
+    const { postId } = await exec<{ postId: string }>(o, o.owner, 'social.post.create', {
+      body: 'Bánh mới có thumbnail',
+      linkUrl: 'https://tiembanh.example/thumb',
+      media: [{ fileId: original.id, thumbFileId: thumb.id }],
+      channels: [{ connectionId: conn }],
+    });
+    await admin((c) => c.query("UPDATE ludy_social.post_variant SET status = 'published', published_at = now(), external_url = 'https://social.example/p/thumb' WHERE post_id = $1", [postId]));
+    await save(o, o.owner, { slug: 'bio-thumb', title: 'Tiệm Ảnh', buttons: [], showPosts: true, published: true, inquiryEnabled: true });
+
+    // Rendered bio page uses ?size=thumb in the post grid and WCAG 1.4.11 --field-border token.
+    const view = await bioView(rt, 'bio-thumb');
+    const html = renderBioPage('bio-thumb', view!);
+    expect(html).toContain(`/b/bio-thumb/img/${original.id}?size=thumb`);
+    expect(html).toContain('--field-border: #71717a');
+    expect(html).toContain('border: 1px solid var(--field-border)');
+
+    // Stored thumbnail is returned for size='thumb'; original is returned for size='full'.
+    const blobs = new Map<string, Uint8Array>([
+      [original.key, origBytes],
+      [thumb.key, thumbBytes],
+    ]);
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const blockers: Array<() => void> = [];
+    let holdReads = false;
+    const store = {
+      async get(key: string) {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        try {
+          if (holdReads) {
+            await new Promise<void>((resolve) => {
+              blockers.push(resolve);
+            });
+          }
+          const b = blobs.get(key);
+          if (!b) throw new Error(`missing ${key}`);
+          return b;
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    } as unknown as BlobStore;
+
+    const thumbRes = await bioImage(rt, store, 'bio-thumb', original.id, { size: 'thumb' });
+    expect(thumbRes?.variant).toBe('thumb');
+    expect(Buffer.from(thumbRes!.bytes)).toEqual(Buffer.from(thumbBytes));
+
+    const fullRes = await bioImage(rt, store, 'bio-thumb', original.id, { size: 'full' });
+    expect(fullRes?.variant).toBe('full');
+    expect(Buffer.from(fullRes!.bytes)).toEqual(Buffer.from(origBytes));
+
+    // HTTP route enforces bounded concurrent reads via ConcurrencySemaphore (max 2 -> 3rd gets 503 + Retry-After).
+    const sem = new ConcurrencySemaphore({ maxConcurrent: 2, maxQueue: 0, retryAfterSeconds: 2 });
+    const config = loadConfig({
+      DATABASE_URL: adminUrl,
+      AUTH_JWT_SECRET: 'x'.repeat(32),
+      AUTH_ISSUER: 'ludy-auth',
+      AUTH_UPSTREAM_URL: 'http://127.0.0.1:9',
+    });
+    const app = createHttpApp({
+      config,
+      runtime: rt,
+      store,
+      authenticate: async () => {
+        throw new DomainError('UNAUTHENTICATED', 401, 'Unauthenticated');
+      },
+      pool,
+      aiEnabled: false,
+      bioImageSemaphore: sem,
+    });
+
+    holdReads = true;
+    const r1 = app.request(`/b/bio-thumb/img/${original.id}?size=thumb`);
+    const r2 = app.request(`/b/bio-thumb/img/${original.id}?size=thumb`);
+    // Wait until both reads are inside store.get().
+    while (blockers.length < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const r3 = await app.request(`/b/bio-thumb/img/${original.id}?size=thumb`);
+    expect(r3.status).toBe(503);
+    expect(r3.headers.get('retry-after')).toBe('2');
+    expect(peakInFlight).toBeLessThanOrEqual(2);
+
+    holdReads = false;
+    for (const release of blockers) release();
+    const [res1, res2] = await Promise.all([r1, r2]);
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('x-ludy-image-variant')).toBe('thumb');
+    expect(res2.status).toBe(200);
+    expect(sem.inFlight).toBe(0);
   });
 });

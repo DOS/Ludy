@@ -127,12 +127,22 @@ export async function loadPostMedia(trx: Trx, orgId: string, postId: string): Pr
   const rows = await trx
     .selectFrom('ludy_social.post_media as m')
     .innerJoin('ludy_kernel.file as f', (j) => j.onRef('f.org_id', '=', 'm.org_id').onRef('f.id', '=', 'm.file_id'))
-    .select(['m.file_id', 'm.alt_text', 'f.generation', 'f.content_type', 'f.size_bytes', 'f.duration_ms', 'f.image_width', 'f.image_height'])
+    .select(['m.file_id', 'm.alt_text', 'm.thumb_file_id', 'f.generation', 'f.content_type', 'f.size_bytes', 'f.duration_ms', 'f.image_width', 'f.image_height'])
     .where('m.org_id', '=', orgId)
     .where('m.post_id', '=', postId)
     .orderBy('m.position')
     .execute();
-  return rows.map((r) => ({ fileId: r.file_id, generation: r.generation, altText: r.alt_text, mime: r.content_type, sizeBytes: Number(r.size_bytes), durationMs: r.duration_ms === null ? null : Number(r.duration_ms), width: r.image_width ?? null, height: r.image_height ?? null }));
+  return rows.map((r) => ({
+    fileId: r.file_id,
+    generation: r.generation,
+    altText: r.alt_text,
+    mime: r.content_type,
+    sizeBytes: Number(r.size_bytes),
+    durationMs: r.duration_ms === null ? null : Number(r.duration_ms),
+    width: r.image_width ?? null,
+    height: r.image_height ?? null,
+    ...(r.thumb_file_id !== null ? { thumbFileId: r.thumb_file_id } : {}),
+  }));
 }
 export const settingsOf = (v: { settings: unknown }): Record<string, unknown> =>
   v.settings !== null && typeof v.settings === 'object' && !Array.isArray(v.settings) ? (v.settings as Record<string, unknown>) : {};

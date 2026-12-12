@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Runtime } from '@ludy/kernel-runtime';
 import { verifyCampaignClickToken, type UnsubscribeKeyRing } from './email-unsubscribe-tokens.ts';
+import { isAutomated } from './public-edge.ts';
 import { publicPageAllowed } from './public-page-gate.ts';
 
 export const EMAIL_CLICK_REDIRECTS_PER_MINUTE = 240;
@@ -48,20 +49,26 @@ export async function resolveCampaignClickRedirect(
   rawToken: string,
   keyRing: UnsubscribeKeyRing,
   nowMs?: number,
+  userAgent?: string,
 ): Promise<ResolvedCampaignClick | null> {
   const verified = verifyCampaignClickToken(rawToken, keyRing, nowMs);
   if (!verified) return null;
   const gateKey = `${verified.orgId}:${verified.linkId}`;
   if (!(await publicPageAllowed(runtime, { module: 'email', kind: 'campaign_click' }, gateKey))) return null;
+  const countClick = !isAutomated(userAgent);
   const resolved = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ target_url: string; revision: number }>`
-      SELECT target_url, revision
-        FROM ludy_email.campaign_click_resolve(
-          ${verified.orgId}::uuid,
-          ${verified.campaignId}::uuid,
-          ${verified.linkId}::uuid,
-          ${verified.urlHash}
-        )`.execute(db);
+      WITH _cfg AS MATERIALIZED (
+        SELECT pg_catalog.set_config('ludy_email.click_count_enabled', ${countClick ? '1' : '0'}, true) AS _v
+      )
+      SELECT r.target_url, r.revision
+        FROM _cfg,
+             ludy_email.campaign_click_resolve(
+               ${verified.orgId}::uuid,
+               ${verified.campaignId}::uuid,
+               ${verified.linkId}::uuid,
+               ${verified.urlHash}
+             ) AS r`.execute(db);
     return rows[0] ?? null;
   });
   if (!resolved || !isSafeHttpUrl(resolved.target_url)) return null;
