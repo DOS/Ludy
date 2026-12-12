@@ -148,3 +148,4 @@ export {
   type TaxLookupUpstreamErrorKind,
 } from './tax-lookup.ts';
 export { lockChartChanges } from './task-reroute.ts';
+export { ZALO_BROADCAST_QUEUED_EVENT, type ZaloBroadcastBeginResult } from './zalo-broadcast.ts';

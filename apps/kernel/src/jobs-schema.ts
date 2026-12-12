@@ -143,6 +143,8 @@ export const QUEUES = {
   conversationsReply: 'kernel-conversation-reply',
   // Created by the conversation drafts migration (20261119200000): Vy's draft of a reply to a customer's message, ids only in its data (#2310).
   conversationsDraft: 'kernel-conversation-draft',
+  // Created by the Zalo OA follower broadcast migration (20270517120000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
+  zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
   adsCampaignDraft: 'ads-campaign-draft',
   // Created by the token revoke migration (20261122050000): a sweep on a schedule with no data at all, that removes at the platform the permissions of a
@@ -252,6 +254,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmBookingRemind]: 'none',
   // Sends a fixed Zalo-approved ZNS booking reminder through channels.publishers.zalo_oa (#6829).
   [QUEUES.crmBookingZnsRemind]: CHANNELS,
+  // Sends an approved Zalo OA follower broadcast through channels.publishers.zalo_oa (#8182).
+  [QUEUES.zaloBroadcastSend]: CHANNELS,
   // GHN shipping fee quote, shipment creation, and tracking poll (#6823, #8176): reaches only the host-allowlisted shipping adapter (online-gateway.ghn.vn).
   [QUEUES.crmOrderShipmentQuote]: ['provider:shipping'],
   [QUEUES.crmOrderShipmentCreate]: ['provider:shipping'],

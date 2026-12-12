@@ -26,6 +26,7 @@ const KIND_KEYS = [
   'kernel_conversation_reply_privately',
   'kernel_conversation_hide',
   'kernel_conversation_follow_up',
+  'kernel_zalo_broadcast_send',
   'crm_quote_send',
   'crm_quote_accept',
   'crm_booking_create',
@@ -46,7 +47,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'broadcastId'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -95,6 +96,13 @@ const ABOUT_KEYS = [
   'recipientMismatch',
   'conversationMoved',
   'targetComment',
+  'zaloBroadcastText',
+  'zaloBroadcastImage',
+  'zaloBroadcastButton',
+  'zaloBroadcastAudience',
+  'zaloBroadcastCost',
+  'zaloBroadcastCap',
+  'zaloBroadcastCooldown',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
@@ -125,7 +133,7 @@ const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 // An amount in the about lines is "<decimal> <ISO currency>" (or a bare decimal, in dong).
 // A server-owned quote line may carry the instant it was quoted after the amount: "<decimal> VND (<instant>)"; the instant stays as written.
 const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?(?: (\(.*\)))?$/;
-const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo', 'shipmentCod'] as const;
+const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo', 'shipmentCod', 'zaloBroadcastCost', 'zaloBroadcastCap'] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
 const DONG_FIELDS = ['quotedFeeVnd', 'codAmountVnd'] as const;
 const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
@@ -143,6 +151,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   changeId: ['changeKind'],
   orderId: ['order'],
   assigneePositionId: ['assignee'],
+  broadcastId: ['zaloBroadcastText', 'zaloBroadcastCost'],
   id: ['campaign'],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
@@ -214,7 +223,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       const amount = ABOUT_AMOUNT.exec(a.value);
       if (amount) return [fmt.money(amount[1], amount[2] ?? 'VND'), amount[3]].filter(Boolean).join(' ');
     }
-    if (a.label === 'bookingTime' && ISO_INSTANT.test(a.value)) return `${fmt.dateTime(a.value)} (${a.value})`;
+    if ((a.label === 'bookingTime' || a.label === 'zaloBroadcastCooldown') && ISO_INSTANT.test(a.value)) return `${fmt.dateTime(a.value)} (${a.value})`;
     if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState' || a.label === 'campaignState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);
     // A resume sets no number or day: the part of the ad it would start again, in words.
     if (a.label === 'citationState' && isCitationState(a.value)) return t(`engageAboutValue.citation_${a.value}`);

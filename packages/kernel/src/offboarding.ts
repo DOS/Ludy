@@ -88,6 +88,10 @@ export const EXPORT_TABLES = {
   'kernel.conversation_draft': { from: 'ludy_kernel.conversation_draft', omit: [] },
   'kernel.saved_reply': { from: 'ludy_kernel.saved_reply', omit: [] },
   'kernel.conversation_note': { from: 'ludy_kernel.conversation_note', omit: [] },
+  // Zalo OA follower broadcasts (#8182): per-OA cap/cooldown settings, broadcast drafts and sent ledger, and opt-out records (omitting deployment-keyed external_user_id_hash).
+  'kernel.zalo_broadcast_config': { from: 'ludy_kernel.zalo_broadcast_config', omit: [] },
+  'kernel.zalo_broadcast': { from: 'ludy_kernel.zalo_broadcast', omit: [] },
+  'kernel.zalo_broadcast_opt_out': { from: 'ludy_kernel.zalo_broadcast_opt_out', omit: ['external_user_id_hash'] },
   // The mail sources left out below (MAIL_SOURCES_LEFT_OUT: the follow-up, weekly, summary-ready and morning meeting mails and the tracked-word alert, #4873) are treated alike in the three tables.
   // Outbound mail (#538): the mail log, its delivery events (#539) and the org's suppression list. The address hashes
   // are keyed by the deployment. Left-out meeting mails (MAIL_SOURCES_LEFT_OUT, #4533, #4967, #5018, #4873) stay out: follow-up mails hold the meeting's summary/decisions/items and recorder-typed subject, weekly mails hold the member's own counts of attendees-only meetings and decisions they read, summary-ready mails link an address to an attendees-only or deleted meeting, morning mails hold a member's private daily calendar count, and tracked-word alert mails count the words of a member's list found in a meeting. The mail log drops the payload 30 days after a mail reaches a final

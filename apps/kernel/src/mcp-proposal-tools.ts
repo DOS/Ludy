@@ -67,6 +67,14 @@ const SPECS: readonly ToolSpec[] = [
       HOW,
   },
   {
+    command: 'kernel.zalo.broadcast_send_approved',
+    tool: 'ludy_zalo_broadcast_send',
+    title: 'Propose sending a Zalo OA follower broadcast',
+    description:
+      'Proposes sending a saved Zalo OA follower broadcast draft (broadcastId from ludy_zalo_broadcast_draft_save). Refused at proposal creation, at approval, and again before delivery if broadcasts are disabled, the monthly VND cap is 0 or exceeded, the 7-day per-OA cooldown is active, or zero eligible followers remain. The approval card in Ludy reads the exact text, image, button link, live follower count, and VND cost directly from the database so an owner or admin approves the spend before Zalo is called.' +
+      HOW,
+  },
+  {
     command: 'crm.quote.send_approved',
     tool: 'ludy_quote_send',
     title: 'Propose sending a quote',

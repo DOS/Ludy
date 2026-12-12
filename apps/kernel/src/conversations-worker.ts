@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   ConversationNoticeError,
+  isZaloBroadcastStopText,
   parseFacebookNotices,
   parseInstagramNotices,
   TELEGRAM_HOOK_KEY_INFO,
@@ -22,6 +23,7 @@ import {
   parseTelegramChatNotice,
   parseThreadsNotices,
   parseZaloNotice,
+  parseZaloUnfollowEvent,
   type ConversationAdapter,
   type ConversationLeadResult,
   type ConversationNotice,
@@ -307,6 +309,28 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
     }
     // A notice that tells the connection's own state (Telegram Business, #3191) or carries Meta Lead Ads refs (#8175) counts as well as one with events.
     const nonEmpty = parsedList.filter((p) => p.events.length > 0 || p.businessState || (p.leads && p.leads.length > 0));
+    // Zalo OA unfollow notices (#8182): record keyed-hash broadcast opt-out in worker system context so unfollowed users are excluded.
+    if (notice.provider === 'zalo_oa' && nonEmpty.length === 0) {
+      const unfollow = parseZaloUnfollowEvent(notice.body);
+      if (unfollow !== null) {
+        let unfollowFailed = false;
+        const targets = await connectionsFor(deps.workerDb, 'zalo_oa', unfollow.accountId);
+        for (const target of targets) {
+          try {
+            await deps.runtime.execute(
+              'kernel.zalo.broadcast_opt_out_record',
+              { channelConnectionId: target.connectionId, externalUserId: unfollow.userId, reason: 'unfollow' },
+              { actor: SYSTEM, orgId: target.orgId },
+            );
+          } catch (error) {
+            if (isPermanent(error)) log(`zalo unfollow opt-out refused (${(error as DomainError).code})`);
+            else unfollowFailed = true;
+          }
+        }
+        if (!unfollowFailed) await finishNotice(deps.workerDb, notice.seq);
+        continue;
+      }
+    }
     // A notice with no event (Zalo's follow or seen, or a Facebook Page status/like event): nothing to store.
     if (nonEmpty.length === 0) {
       await finishNotice(deps.workerDb, notice.seq);
@@ -443,6 +467,23 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             { actor: SYSTEM, orgId: target.orgId },
           );
           out.stored += done.stored;
+          // Zalo OA explicit STOP / opt-out reply (#8182): record keyed-hash broadcast opt-out in worker system context.
+          if (notice.provider === 'zalo_oa') {
+            for (const ev of parsed.events) {
+              if (ev.direction === 'in' && ev.contact?.id && typeof ev.text === 'string' && isZaloBroadcastStopText(ev.text)) {
+                try {
+                  await deps.runtime.execute(
+                    'kernel.zalo.broadcast_opt_out_record',
+                    { channelConnectionId: target.connectionId, externalUserId: ev.contact.id, reason: 'stop_request' },
+                    { actor: SYSTEM, orgId: target.orgId },
+                  );
+                } catch (optOutError) {
+                  if (isPermanent(optOutError)) log(`zalo stop opt-out refused (${(optOutError as DomainError).code})`);
+                  else failed = true;
+                }
+              }
+            }
+          }
           for (const candidate of done.awayReplyCandidates ?? []) {
             try {
               await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });

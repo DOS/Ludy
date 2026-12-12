@@ -33,6 +33,7 @@ import { mcpMyTaskQueries } from './mcp-my-tasks.ts';
 import { mcpSeatQueries } from './mcp-seats.ts';
 import { mcpSignals } from './mcp-signals.ts';
 import { mcpWakeCommands, mcpWakeQueries } from './mcp-wake.ts';
+import { preflightZaloBroadcastSendProposal } from './zalo-broadcast.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -370,6 +371,10 @@ export const mcpPropose = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
     }
     if (Buffer.byteLength(JSON.stringify(input.payload), 'utf8') > PROPOSAL_PAYLOAD_MAX_BYTES) throw new DomainError('INVALID', 422, 'Nội dung đề xuất quá lớn');
+    if (input.command === 'kernel.zalo.broadcast_send_approved') {
+      const broadcastId = typeof input.payload.broadcastId === 'string' ? input.payload.broadcastId : '';
+      await preflightZaloBroadcastSendProposal(ctx, broadcastId, ctx.now);
+    }
     const kind = info.proposalKind;
     // The Inbox renders a proposal by its kind and a title built here from the client's self-declared name (marked as such), never from text the call supplied.
     const title = `Ứng dụng AI “${plainLine(mcp.clientName, 120)}” đề xuất: ${kind}`.slice(0, 300);

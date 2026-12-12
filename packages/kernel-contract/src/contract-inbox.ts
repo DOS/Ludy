@@ -136,6 +136,17 @@ import {
   zSavedReplyUpdate,
 } from './conversations.ts';
 import { zEngageWakeRules, zEngageWakeRulesView } from './engage-wake.ts';
+import {
+  zZaloBroadcastConfigSet,
+  zZaloBroadcastConfigView,
+  zZaloBroadcastDraftSave,
+  zZaloBroadcastDraftSaved,
+  zZaloBroadcastOptOutAdd,
+  zZaloBroadcastOverview,
+  zZaloBroadcastOverviewInput,
+  zZaloBroadcastSend,
+  zZaloBroadcastSent,
+} from './zalo-broadcast.ts';
 import { zCashVoucherRequest } from './cash-voucher.ts';
 import {
   zDepreciationRequest,
@@ -489,6 +500,12 @@ export const inboxContractParts = {
     createSavedReply: oc.input(zSavedReplyInput).output(z.object({ id: zId })),
     updateSavedReply: oc.input(zSavedReplyUpdate).output(z.object({ id: zId })),
     deleteSavedReply: oc.input(zSavedReplyId).output(z.object({ id: zId })),
+    // Zalo OA follower broadcast (#8182): live counts, monthly VND cap (default 0.00), drafts, direct send, and manual opt-out.
+    zaloBroadcastOverview: oc.input(zZaloBroadcastOverviewInput).output(zZaloBroadcastOverview),
+    zaloBroadcastConfigSet: oc.input(zZaloBroadcastConfigSet).output(zZaloBroadcastConfigView),
+    zaloBroadcastDraftSave: oc.input(zZaloBroadcastDraftSave).output(zZaloBroadcastDraftSaved),
+    zaloBroadcastSend: oc.input(zZaloBroadcastSend).output(zZaloBroadcastSent),
+    zaloBroadcastOptOutAdd: oc.input(zZaloBroadcastOptOutAdd).output(z.strictObject({ optedOut: z.literal(true) })),
   },
   // Every role (#673): parties by name or tax code, documents by series, number or party, journal entries by
   // description or amount. Vietnamese marks and case are ignored, and each word matches the start of a word.

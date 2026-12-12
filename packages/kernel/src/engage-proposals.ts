@@ -4,7 +4,7 @@
 // payload, marked tainted, and a person approves it in Ludy. The approval then runs this command as the approver, which runs the original command in the same transaction: the reply
 // window, the platform's limits, the kill switch and the app gate are the original's, judged at the approval on what stands then, and a refusal leaves the proposal pending.
 // The payload is the original's own strict input (N6 of the #3858 review): a key it does not declare is refused before a proposal is made, and the card shows exactly what will be sent.
-import { hasNamePlaceholder, zApprovedCall } from '@ludy/kernel-contract';
+import { hasNamePlaceholder, zApprovedCall, zZaloBroadcastSend } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { conversationFollowUp, conversationHide, conversationReply, conversationReplyPrivately } from './conversations.ts';
 
@@ -87,4 +87,31 @@ export const conversationFollowUpApproved = defineCommand({
   },
 });
 
-export const conversationProposalCommands = [conversationReplyApproved, conversationReplyPrivatelyApproved, conversationHideApproved, conversationFollowUpApproved];
+// Zalo OA follower broadcast send proposal twin (#8182, owner decision 2026-12-12): Uy drafts the broadcast via
+// ludy_zalo_broadcast_draft_save (R1) and asks to send via ludy_zalo_broadcast_send (R2 external, spends). An owner or
+// admin approves the server-owned approval card showing exact text, image, button link, live audience count, and VND cost;
+// approval runs kernel.zalo.broadcast_send as the approver, enforcing monthly cap and 7-day cooldown live.
+const zaloBroadcastSendApproved = defineCommand({
+  name: 'kernel.zalo.broadcast_send_approved',
+  input: zApprovedCall(zZaloBroadcastSend),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'kernel.zalo_broadcast_send',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'kernel.zalo_broadcast', id: input.payload.broadcastId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const queued = await ctx.run<Record<string, unknown>>('kernel.zalo.broadcast_send', input.payload);
+    ctx.audit({ approved_command: 'kernel.zalo.broadcast_send', broadcast_id: input.payload.broadcastId });
+    return queued;
+  },
+});
+
+export const conversationProposalCommands = [
+  conversationReplyApproved,
+  conversationReplyPrivatelyApproved,
+  conversationHideApproved,
+  conversationFollowUpApproved,
+  zaloBroadcastSendApproved,
+];

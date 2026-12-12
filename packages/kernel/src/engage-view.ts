@@ -5,6 +5,7 @@
 import { sql, type Transaction } from 'kysely';
 import { isEngageProposalKind, markHiddenText, type EngageProposalView } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
+import { money } from '@ludy/l10n-vn';
 
 const MAX_FIELDS = 40;
 const VALUE_MAX = 8000;
@@ -54,6 +55,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return conversationAbout(trx, orgId, p, command);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
+    case 'kernel.zalo.broadcast_send_approved':
+      return zaloBroadcastAbout(trx, orgId, p);
     case 'crm.booking.create_approved':
       return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
@@ -388,5 +391,89 @@ async function launchAbout(trx: Transaction<Database>, orgId: string, command: s
   push(out, 'launchState', row.state);
   if (row.budget) push(out, 'launchBudget', [row.budget, row.currency].filter(Boolean).join(' '));
   if (command === 'ads.schedule.shorten_approved') push(out, 'launchEnds', row.ends);
+  return out;
+}
+
+// Zalo OA follower broadcast approval card (#8182): reads exact text, Social library image filename, button label & https
+// link, live eligible follower count (excluding unfollows and opt-outs), VND cost estimate, monthly cap, and cooldown status
+// directly from the database (never from AI-supplied proposal text).
+async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const broadcastId = idOf(p.broadcastId);
+  if (!broadcastId) return [];
+  const { rows } = await sql<{
+    channel: string | null;
+    body: string;
+    image_filename: string | null;
+    button_label: string | null;
+    button_url: string | null;
+    recency_days: number;
+    unit_cost_vnd: string | null;
+    monthly_cap_vnd: string | null;
+    cooldown_days: number | null;
+    eligible_count: string;
+    last_sent_at: Date | null;
+  }>`
+    SELECT cc.display_name AS channel,
+           b.body AS body,
+           f.filename AS image_filename,
+           b.button_label AS button_label,
+           b.button_url AS button_url,
+           b.recency_days AS recency_days,
+           COALESCE(cfg.unit_cost_vnd, b.unit_cost_vnd)::text AS unit_cost_vnd,
+           COALESCE(cfg.monthly_cap_vnd, 0)::text AS monthly_cap_vnd,
+           COALESCE(cfg.cooldown_days, 7) AS cooldown_days,
+           (
+             SELECT pg_catalog.count(DISTINCT ci.external_user_id)::text
+             FROM ludy_kernel.conversation c
+             INNER JOIN ludy_kernel.conversation_identity ci
+               ON ci.org_id = c.org_id AND ci.id = c.identity_id
+             WHERE c.org_id = b.org_id
+               AND c.channel_connection_id = b.channel_connection_id
+               AND c.kind = 'direct'
+               AND ci.provider = 'zalo_oa'
+               AND ci.erased_at IS NULL
+               AND ci.external_user_id <> ''
+               AND COALESCE(c.last_inbound_at, c.last_message_at) >= pg_catalog.now() - pg_catalog.make_interval(days => b.recency_days)
+               AND NOT EXISTS (
+                 SELECT 1 FROM ludy_kernel.zalo_broadcast_opt_out o
+                 WHERE o.org_id = c.org_id
+                   AND o.channel_connection_id = c.channel_connection_id
+                   AND o.external_user_id_hash = ludy_kernel.mail_address_hash(
+                     'zalo_broadcast:' || c.org_id::text || ':' || c.channel_connection_id::text || ':' || ci.external_user_id
+                   )
+               )
+           ) AS eligible_count,
+           (
+             SELECT pg_catalog.max(COALESCE(b2.sent_at, b2.approved_at, b2.updated_at))
+             FROM ludy_kernel.zalo_broadcast b2
+             WHERE b2.org_id = b.org_id
+               AND b2.channel_connection_id = b.channel_connection_id
+               AND b2.id <> b.id
+               AND b2.status IN ('queued', 'sending', 'sent', 'unknown')
+           ) AS last_sent_at
+    FROM ludy_kernel.zalo_broadcast b
+    LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = b.org_id AND cc.id = b.channel_connection_id
+    LEFT JOIN ludy_kernel.zalo_broadcast_config cfg ON cfg.org_id = b.org_id AND cfg.channel_connection_id = b.channel_connection_id
+    LEFT JOIN ludy_kernel.file f ON f.org_id = b.org_id AND f.id = b.media_file_id
+    WHERE b.org_id = ${orgId}::uuid AND b.id = ${broadcastId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const count = Number(row.eligible_count ?? 0);
+  const unit = money(row.unit_cost_vnd ?? '0');
+  const cap = money(row.monthly_cap_vnd ?? '0');
+  const cost = unit.times(count);
+  const cooldownDays = row.cooldown_days ?? 7;
+  const nextAllowed = row.last_sent_at ? new Date(row.last_sent_at.getTime() + cooldownDays * 86_400_000) : null;
+  const cooldownActive = nextAllowed !== null && nextAllowed.getTime() > Date.now();
+  const out: About = [];
+  if (row.channel) push(out, 'channel', `zalo_oa: ${row.channel}`);
+  push(out, 'zaloBroadcastText', row.body, 2000);
+  if (row.image_filename) push(out, 'zaloBroadcastImage', row.image_filename, 200);
+  if (row.button_label && row.button_url) push(out, 'zaloBroadcastButton', `${row.button_label} (${row.button_url})`, 400);
+  push(out, 'zaloBroadcastAudience', `${count} (${row.recency_days}d)`);
+  push(out, 'zaloBroadcastCost', `${cost.toFixed(2)} VND`);
+  push(out, 'zaloBroadcastCap', `${cap.toFixed(2)} VND`);
+  if (cooldownActive && nextAllowed) push(out, 'zaloBroadcastCooldown', nextAllowed.toISOString());
   return out;
 }

@@ -482,6 +482,9 @@ import {
   ORG_COWORKER_KEYS,
   ORG_COWORKER_ENTITLEMENT_STATUSES,
   ORG_EXTERNAL_LINK_STATUSES,
+  ZALO_BROADCAST_OPT_OUT_REASONS,
+  ZALO_BROADCAST_ORIGINS,
+  ZALO_BROADCAST_STATUSES,
   type Database,
 } from '../src/schema.ts';
 
@@ -911,6 +914,10 @@ const UNIONS = unions({
   'ludy_kernel.tenant_member.role': MEMBER_ROLES,
   'ludy_kernel.today_mail.language': TODAY_MAIL_LANGUAGES,
   'ludy_kernel.native_push_device.platform': NATIVE_PUSH_PLATFORMS,
+  'ludy_kernel.zalo_broadcast.status': ZALO_BROADCAST_STATUSES,
+  'ludy_kernel.zalo_broadcast.origin': ZALO_BROADCAST_ORIGINS,
+  'ludy_kernel.zalo_broadcast.actor_origin': ACTOR_ORIGINS,
+  'ludy_kernel.zalo_broadcast_opt_out.reason': ZALO_BROADCAST_OPT_OUT_REASONS,
   'ludy_finance.einvoice_connection.last_test_state': EINVOICE_CONNECTION_STATES,
   'ludy_finance.einvoice_notice.field': EINVOICE_NOTICE_FIELDS,
   'ludy_finance.einvoice_notice.buyer_notice_state': EINVOICE_NOTICE_BUYER_STATES,

@@ -6026,6 +6026,11 @@ export function createRpcHandler(
       createSavedReply: os.conversations.createSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_create', input, { actor, orgId }))),
       updateSavedReply: os.conversations.updateSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_update', input, { actor, orgId }))),
       deleteSavedReply: os.conversations.deleteSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_delete', input, { actor, orgId }))),
+      zaloBroadcastOverview: os.conversations.zaloBroadcastOverview.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.zalo.broadcast_overview', input, { actor, orgId }))),
+      zaloBroadcastConfigSet: os.conversations.zaloBroadcastConfigSet.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_config_set', input, { actor, orgId }))),
+      zaloBroadcastDraftSave: os.conversations.zaloBroadcastDraftSave.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_draft_save', input, { actor, orgId }))),
+      zaloBroadcastSend: os.conversations.zaloBroadcastSend.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_send', input, { actor, orgId }))),
+      zaloBroadcastOptOutAdd: os.conversations.zaloBroadcastOptOutAdd.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_opt_out_add', input, { actor, orgId }))),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');

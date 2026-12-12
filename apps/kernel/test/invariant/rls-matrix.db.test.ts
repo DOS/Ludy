@@ -186,10 +186,7 @@ const PENDING_TABLES = new Set<string>([
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #8182 (Zalo OA follower broadcast, step 0): broadcast draft/send ledger, per-OA monthly VND cap/cooldown config, and hashed follower unfollow/opt-out ledger. Land before their tables.
-  'ludy_kernel.zalo_broadcast',
-  'ludy_kernel.zalo_broadcast_config',
-  'ludy_kernel.zalo_broadcast_opt_out',
+  // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.

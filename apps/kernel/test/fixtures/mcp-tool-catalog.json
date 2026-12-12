@@ -948,6 +948,24 @@
       "required": [],
       "inputSchemaSha256": "5e8ff3802068abc96483791b75e5171c14b6662a72688290aa2ffb14540d400f",
       "outputSchemaSha256": "da1eda2ad6c1543eaca68361798dac2c9b3231879be32c09b34b095f90473d9d"
+    },
+    {
+      "name": "ludy_zalo_audience",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "channelConnectionId",
+        "recencyDays"
+      ],
+      "required": [],
+      "inputSchemaSha256": "1ccf8c461b957ccee7a19e6985d774cf432d4041ea967618040aea7a1778bc2e",
+      "outputSchemaSha256": "6f194bc396ea8fb558cc7e58ef551083bd50415cbc5ee1913911540cbeefd2f4"
     }
   ],
   "company_all_scopes": [
@@ -3116,6 +3134,68 @@
         "postId"
       ],
       "inputSchemaSha256": "5f8a13e506d7a853105e0cf52b98bf584d35b6deabd044d8ebdd32a8af838741",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_zalo_audience",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "channelConnectionId",
+        "recencyDays"
+      ],
+      "required": [],
+      "inputSchemaSha256": "1ccf8c461b957ccee7a19e6985d774cf432d4041ea967618040aea7a1778bc2e",
+      "outputSchemaSha256": "6f194bc396ea8fb558cc7e58ef551083bd50415cbc5ee1913911540cbeefd2f4"
+    },
+    {
+      "name": "ludy_zalo_broadcast_draft_save",
+      "module": null,
+      "writeScope": "ludy.social.draft",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "body",
+        "buttonLabel",
+        "buttonUrl",
+        "channelConnectionId",
+        "mediaFileId",
+        "recencyDays"
+      ],
+      "required": [
+        "body",
+        "channelConnectionId"
+      ],
+      "inputSchemaSha256": "8cf19ab6ccae27801f0bc24f7ad0760cf48862bd1ed909d7f644c284f09fdbe0",
+      "outputSchemaSha256": "f7900e6b2cce957d73b3ff26d487f0252540fd7f00560c99bfec8cebd1879b7d"
+    },
+    {
+      "name": "ludy_zalo_broadcast_send",
+      "module": null,
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "broadcastId"
+      ],
+      "required": [
+        "broadcastId"
+      ],
+      "inputSchemaSha256": "b6a2cca3a341507bb0422836bc0da6dee5738588c3ba146662059b6b9cc1308c",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     }
   ],

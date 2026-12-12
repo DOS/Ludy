@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, ZALO_BROADCAST_QUEUED_EVENT, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
@@ -3246,6 +3246,75 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
 
   if (conversationPublishers && conversationBroker) {
+    // Zalo OA follower broadcast delivery (#8182): re-checks enabled, monthly VND cap, cooldown, and live audience under
+    // lock in kernel.zalo.broadcast_send_begin right before calling channels.publishers.zalo_oa. Never retried blindly (retryLimit: 0).
+    await boss.work<{ orgId: string; broadcastId: string }>(QUEUES.zaloBroadcastSend, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, broadcastId } = job.data;
+      const actor = { type: 'system' as const, component: 'kernel.zalo.broadcast' };
+      const begin = await deps.runtime.execute<ZaloBroadcastBeginResult>('kernel.zalo.broadcast_send_begin', { broadcastId }, { actor, orgId });
+      if (!begin.proceed) return;
+      const publisher = conversationPublishers.zalo_oa;
+      if (!publisher?.sendBroadcast) {
+        await deps.runtime.execute(
+          'kernel.zalo.broadcast_send_settle',
+          { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: 'ZALO_BROADCAST_NOT_CONFIGURED' },
+          { actor, orgId },
+        );
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: begin.channelConnectionId }, { actor, orgId });
+        secret = conversationBroker.open(
+          { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+          { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+        );
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
+        await deps.runtime.execute(
+          'kernel.zalo.broadcast_send_settle',
+          { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: code.slice(0, 64) },
+          { actor, orgId },
+        );
+        return;
+      }
+      let imageUrl: string | null = null;
+      if (begin.mediaFile !== null) {
+        const ref = { key: begin.mediaFile.storageKey, ...(begin.mediaFile.generation ? { generation: begin.mediaFile.generation } : {}) };
+        const presigned = deps.store.direct
+          ? await deps.store.direct.presignDownload(ref, { filename: `${begin.mediaFile.id}.img`, contentType: begin.mediaFile.contentType }).catch(() => null)
+          : null;
+        if (!presigned || !presigned.startsWith('https://')) {
+          await deps.runtime.execute(
+            'kernel.zalo.broadcast_send_settle',
+            { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: 'ZALO_BROADCAST_MEDIA_URL_UNAVAILABLE' },
+            { actor, orgId },
+          );
+          return;
+        }
+        imageUrl = presigned;
+      }
+      const result = await publisher.sendBroadcast({
+        secret,
+        recipientUserIds: begin.recipientUserIds,
+        body: begin.body,
+        imageUrl,
+        button: begin.buttonLabel && begin.buttonUrl ? { label: begin.buttonLabel, url: begin.buttonUrl } : null,
+      });
+      await deps.runtime.execute(
+        'kernel.zalo.broadcast_send_settle',
+        {
+          broadcastId,
+          status: result.kind,
+          externalBroadcastId: result.kind === 'sent' ? result.externalBroadcastId : null,
+          sentCount: result.sentCount,
+          failedCount: result.failedCount,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        { actor, orgId },
+      );
+    });
     await boss.work<ConversationJob | ConversationSyncJob | ConversationAttachmentJob | ConversationChatJob>(QUEUES.conversationsReply, { batchSize: 1, includeMetadata: true }, async ([job]) => {
       if (!job) return;
       // Telegram bot chats switched on or off (#3132): the webhook is set or deleted with the bot token only this worker opens; ids only in the job. The
@@ -4967,6 +5036,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   // No channel to send through here: the message fails visibly instead of waiting for a job that will never exist.
                   await failUnsendable(deps.runtime, { ...job, ...(action === 'hide' ? { hideEventId: row.event_id } : {}) });
                 }
+              }
+              if (row.type === ZALO_BROADCAST_QUEUED_EVENT) {
+                const broadcastId = String(row.payload.broadcastId ?? row.payload.broadcast_id ?? '');
+                if (!broadcastId) return null;
+                return boss.send(QUEUES.zaloBroadcastSend, { orgId: row.org_id, broadcastId }, {
+                  singletonKey: jobKey(row.org_id, QUEUES.zaloBroadcastSend, broadcastId),
+                  retryLimit: 0,
+                });
               }
               // A visitor's booking (#1318): the worker confirms or refuses it as the system.
               if (crm && row.type === 'crm.booking.requested') {
