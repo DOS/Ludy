@@ -54,7 +54,7 @@ export async function openingDepreciationFor(ctx: QueryContext, legalEntityId: s
     const open = money(byAccount.get(account) ?? '0');
     return { account, registered: canonical(reg), opening: canonical(open), difference: canonical(reg.minus(open)) };
   });
-  const differences = entry
+  const differences: OpeningDepreciationCheck['differences'] = entry
     ? accounts.filter((r) => !money(r.difference).isZero()).map((r) => ({ code: BF_214_MISMATCH, ...r }))
     : [];
 
@@ -69,7 +69,7 @@ export async function openingDepreciationFor(ctx: QueryContext, legalEntityId: s
        AND brought_forward_months > 0
        ${openingFrom !== null ? sql`AND ${scheduledFromExpr} <> ${openingFrom}` : sql``}
      ORDER BY start_month, id`.execute(ctx.trx);
-  const moved = movedRows.map((a) => ({
+  const moved: OpeningDepreciationCheck['moved'] = movedRows.map((a) => ({
     code: BF_OPENING_MOVED,
     assetId: a.id,
     name: a.name,

@@ -314,11 +314,17 @@ suite('finance.party.balance_confirmation (#6815)', () => {
     // Void the invoice with a reversal journal entry dated 2027-01-05 (after 2026-12-31).
     await admin(async (c) => {
       await c.query('BEGIN');
+      const origEntryId = (
+        await c.query<{ id: string }>(
+          "SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND source_type = 'finance.purchase_document' AND source_id = $2",
+          [o.orgId, invId],
+        )
+      ).rows[0]?.id as string;
       const revEntryId = randomUUID();
       await c.query(
-        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, '2027-01-05', 'Reversal of voided invoice', 'finance.purchase_document_void', $3, $4)`,
-        [o.orgId, revEntryId, invId, o.entity],
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1, $2, '2027-01-05', 'Reversal of voided invoice', 'finance.journal.reverse', $3, $3, $4)`,
+        [o.orgId, revEntryId, origEntryId, o.entity],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)

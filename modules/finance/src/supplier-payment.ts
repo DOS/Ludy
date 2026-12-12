@@ -47,7 +47,7 @@ const changed = () => new DomainError('SUPPLIER_PAYMENT_CHANGED', 409, 'Tài kho
 const assertVndInvoice = (currency: string): void => {
   if (currency.trim().toUpperCase() !== 'VND') {
     throw new DomainError(
-      'SUPPLIER_PAYMENT_FX_UNSUPPORTED',
+      'SUPPLIER_PAYMENT_CURRENCY',
       422,
       'Hóa đơn ngoại tệ không thanh toán qua luồng chi VND; hãy thanh toán qua chứng từ ngoại tệ để hạch toán chênh lệch tỷ giá (515/635)',
     );
@@ -340,7 +340,7 @@ export const supplierPaymentList = defineQuery({
     const rows = await query.orderBy('p.approved_at', 'desc').orderBy('p.id').limit(SUPPLIER_PAYMENT_LIST_MAX + 1).execute();
     if (rows.length > SUPPLIER_PAYMENT_LIST_MAX) {
       throw new DomainError(
-        'SUPPLIER_PAYMENT_LIST_TRUNCATED',
+        'TOO_MANY_ITEMS',
         422,
         `Có hơn ${SUPPLIER_PAYMENT_LIST_MAX} khoản chi; hãy lọc theo từng nhà cung cấp để xem đầy đủ`,
         { limit: SUPPLIER_PAYMENT_LIST_MAX },
