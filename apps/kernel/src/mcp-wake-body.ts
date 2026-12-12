@@ -113,7 +113,7 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.lead_new': { scope: ENGAGE, fields: { conversation_id: 'id', since: 'date' } },
   // Google review ask (#8180; migration 20270517230000): ids, closed source enum, and Vietnam calendar day only; zero links, names, messages, ratings, or sentiment.
   'engage.review_ask_due': { scope: ENGAGE, fields: { party_id: 'id', conversation_id: 'id', source: REVIEW_ASK_SOURCES, source_id: 'id', on: 'date' } },
-  // Customer due-back reminder per booking type (#8179; migration 20270520191000): ids and Vietnam due_on calendar day only; zero customer names, contact details, notes, or event type titles.
+  // Customer due-back reminder per booking type (#8179; migration 20270521020000): ids and Vietnam due_on calendar day only; zero customer names, contact details, notes, or event type titles.
   'engage.customer_due_back': { scope: ENGAGE, fields: { party_id: 'id', event_type_id: 'id', last_booking_id: 'id', due_on: 'date' } },
   // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
