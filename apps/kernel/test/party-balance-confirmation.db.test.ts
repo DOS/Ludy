@@ -328,7 +328,7 @@ suite('finance.party.balance_confirmation (#6815)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '511', '8000000', '0', NULL, $3), ($1, $2, 2, '131', '0', '8000000', $4, $3)`,
+         VALUES ($1, $2, 1, '131', '0', '8000000', $4, $3), ($1, $2, 2, '511', '8000000', '0', NULL, $3)`,
         [o.orgId, revEntryId, o.entity, customer],
       );
       await c.query(
