@@ -1618,7 +1618,7 @@ const zaloBroadcastOptOutRecord = defineCommand({
 
     ctx.audit({
       channel_connection_id: input.channelConnectionId,
-      reason: input.reason,
+      opt_out_reason: input.reason,
     });
     return { recorded: true };
   },
@@ -1671,7 +1671,7 @@ const zaloBroadcastOptOutAdd = defineCommand({
     ctx.audit({
       conversation_id: input.conversationId,
       channel_connection_id: row.channel_connection_id,
-      reason: 'manual',
+      opt_out_reason: 'manual',
     });
     return { optedOut: true };
   },

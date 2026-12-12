@@ -32739,6 +32739,8 @@ export const en = {
         conversation_reopen: 'Lets a connected AI app reopen a resolved inbox conversation',
         conversation_resolve: 'Lets a connected AI app mark an inbox conversation resolved',
         conversation_set_intent: 'Lets a connected AI app set or clear the intent label on an inbox conversation',
+        zalo_audience: 'Let an AI app read Zalo OA broadcast follower counts and monthly budget status',
+        zalo_broadcast_draft_save: 'Let an AI app save a Zalo OA follower broadcast draft',
         party_create: 'Lets a connected AI app add a contact',
         party_fill_contact: 'Let an AI app fill a missing contact email or phone from a conversation',
         conversation: 'Let an AI app read one inbox conversation with its messages',
@@ -32803,6 +32805,19 @@ export const en = {
       },
       stream: {
         check: 'Recheck the live update stream',
+      },
+      zalo: {
+        broadcast_overview: 'View Zalo OA follower broadcast overview, caps, and drafts',
+        broadcast_config_set: 'Update Zalo OA follower broadcast unit cost and monthly VND cap',
+        broadcast_draft_save: 'Save a Zalo OA follower broadcast draft',
+        broadcast_send: 'Send a Zalo OA follower broadcast within the monthly VND cap',
+        broadcast_send_approved: 'Propose sending a Zalo OA follower broadcast for approval',
+        broadcast_send_begin: 'Re-check Zalo OA broadcast cap and audience before delivery',
+        broadcast_send_batch_check: 'Re-check Zalo OA broadcast status and opt-outs between batches',
+        broadcast_send_stale: 'Mark a timed-out Zalo OA broadcast send as uncertain',
+        broadcast_send_settle: 'Record Zalo OA follower broadcast delivery outcome',
+        broadcast_opt_out_record: 'Record a Zalo OA follower unfollow or stop opt-out',
+        broadcast_opt_out_add: 'Opt a Zalo OA contact out of follower broadcasts',
       },
       task: {
         approve_proposal: 'Approve a proposal as an AI agent',

@@ -32743,6 +32743,8 @@ export const vi = {
         conversation_reopen: 'Cho ứng dụng AI mở lại một cuộc trò chuyện đã xong trong Hộp thư',
         conversation_resolve: 'Cho ứng dụng AI đánh dấu xong một cuộc trò chuyện trong Hộp thư',
         conversation_set_intent: 'Cho ứng dụng AI gắn hoặc xóa nhãn ý định cho một cuộc trò chuyện trong Hộp thư',
+        zalo_audience: 'Cho ứng dụng AI xem số người theo dõi Zalo OA và hạn mức tin quảng bá tháng',
+        zalo_broadcast_draft_save: 'Cho ứng dụng AI lưu bản nháp tin quảng bá Zalo OA',
         party_create: 'Cho ứng dụng AI thêm một liên hệ',
         party_fill_contact: 'Cho ứng dụng AI bổ sung email hoặc số điện thoại còn thiếu của liên hệ từ hội thoại',
         conversation: 'Cho ứng dụng AI xem một cuộc trò chuyện trong Hộp thư cùng các tin nhắn',
@@ -32807,6 +32809,19 @@ export const vi = {
       },
       stream: {
         check: 'Kiểm tra lại kết nối cập nhật trực tiếp',
+      },
+      zalo: {
+        broadcast_overview: 'Xem tổng quan tin quảng bá Zalo OA, hạn mức tháng và bản nháp',
+        broadcast_config_set: 'Cập nhật đơn giá và hạn mức tháng tin quảng bá Zalo OA',
+        broadcast_draft_save: 'Lưu bản nháp tin quảng bá Zalo OA',
+        broadcast_send: 'Gửi tin quảng bá Zalo OA trong hạn mức tháng',
+        broadcast_send_approved: 'Đề xuất duyệt gửi tin quảng bá Zalo OA',
+        broadcast_send_begin: 'Kiểm tra lại hạn mức và người nhận trước khi gửi tin quảng bá Zalo OA',
+        broadcast_send_batch_check: 'Kiểm tra lại trạng thái bật và ngừng nhận giữa các đợt gửi Zalo OA',
+        broadcast_send_stale: 'Chuyển bản tin quảng bá Zalo OA quá hạn sang trạng thái chưa rõ kết quả',
+        broadcast_send_settle: 'Ghi nhận kết quả gửi tin quảng bá Zalo OA',
+        broadcast_opt_out_record: 'Ghi nhận người theo dõi Zalo OA bỏ theo dõi hoặc yêu cầu ngừng nhận tin',
+        broadcast_opt_out_add: 'Loại liên hệ Zalo OA khỏi danh sách nhận tin quảng bá',
       },
       task: {
         approve_proposal: 'Đồng nghiệp AI duyệt đề xuất',

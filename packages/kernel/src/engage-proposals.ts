@@ -103,7 +103,7 @@ const zaloBroadcastSendApproved = defineCommand({
   handler: async (ctx, input) => {
     requireApprover(ctx);
     const queued = await ctx.run<Record<string, unknown>>('kernel.zalo.broadcast_send', input.payload);
-    ctx.audit({ approved_command: 'kernel.zalo.broadcast_send', broadcast_id: input.payload.broadcastId });
+    ctx.audit({ approved_command: 'kernel.zalo.broadcast_send' });
     return queued;
   },
 });

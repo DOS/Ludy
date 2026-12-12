@@ -207,12 +207,12 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
           <dt className="text-xs text-muted-foreground">{t('zaloBroadcast.eligibleSummary')}</dt>
           <dd className="font-medium text-foreground">
             {t('zaloBroadcast.eligibleBuckets', {
-              d30: activeAccount.countsByRecency.days30,
-              d90: activeAccount.countsByRecency.days90,
-              d180: activeAccount.countsByRecency.days180,
+              d30: String(activeAccount.countsByRecency.days30),
+              d90: String(activeAccount.countsByRecency.days90),
+              d180: String(activeAccount.countsByRecency.days180),
             })}
           </dd>
-          <p className="text-xs text-muted-foreground">{t('zaloBroadcast.optedOutCount', { count: activeAccount.optedOutCount })}</p>
+          <p className="text-xs text-muted-foreground">{t('zaloBroadcast.optedOutCount', { count: String(activeAccount.optedOutCount) })}</p>
         </div>
         <div>
           <dt className="text-xs text-muted-foreground">{t('zaloBroadcast.monthlyBudgetSummary', { month: activeAccount.monthKey })}</dt>
@@ -228,7 +228,7 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
           <dd className="font-medium text-foreground">
             {activeAccount.cooldownActive && activeAccount.nextAllowedAt
               ? t('zaloBroadcast.cooldownActiveUntil', { at: fmt.dateTime(activeAccount.nextAllowedAt) })
-              : t('zaloBroadcast.cooldownReady', { days: activeAccount.cooldownDays })}
+              : t('zaloBroadcast.cooldownReady', { days: String(activeAccount.cooldownDays) })}
           </dd>
         </div>
       </dl>
@@ -308,16 +308,16 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
             onChange={(e) => setRecencyDays(Number.parseInt(e.target.value, 10))}
           >
             {!isPresetRecency && (
-              <option value={String(recencyDays)}>{t('zaloBroadcast.recencyDaysOption', { days: recencyDays })}</option>
+              <option value={String(recencyDays)}>{t('zaloBroadcast.recencyDaysOption', { days: String(recencyDays) })}</option>
             )}
-            <option value="30">{t('zaloBroadcast.recencyDaysOption', { days: 30 })}</option>
-            <option value="90">{t('zaloBroadcast.recencyDaysOption', { days: 90 })}</option>
-            <option value="180">{t('zaloBroadcast.recencyDaysOption', { days: 180 })}</option>
+            <option value="30">{t('zaloBroadcast.recencyDaysOption', { days: '30' })}</option>
+            <option value="90">{t('zaloBroadcast.recencyDaysOption', { days: '90' })}</option>
+            <option value="180">{t('zaloBroadcast.recencyDaysOption', { days: '180' })}</option>
           </NativeSelect>
         </div>
         <p className="text-xs text-muted-foreground" data-testid="zalo-broadcast-estimate">
           {t('zaloBroadcast.estimateLine', {
-            count: liveAudienceForRecency,
+            count: String(liveAudienceForRecency),
             cost: fmt.money(previewCostVnd, 'VND'),
           })}
         </p>
@@ -423,7 +423,7 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
                   </div>
                   <span className="text-xs text-muted-foreground">
                     {t('zaloBroadcast.rowMeta', {
-                      count: item.audienceCount,
+                      count: String(item.audienceCount),
                       cost: fmt.money(item.estimatedCostVnd, 'VND'),
                     })}
                   </span>
@@ -439,7 +439,7 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
                 )}
                 {item.status === 'sent' && (
                   <p className="text-xs text-muted-foreground">
-                    {t('zaloBroadcast.rowDelivered', { sent: item.sentCount, failed: item.failedCount })}
+                    {t('zaloBroadcast.rowDelivered', { sent: String(item.sentCount), failed: String(item.failedCount) })}
                   </p>
                 )}
                 {item.errorCode && <ErrorText>{errorMessage({ code: item.errorCode })}</ErrorText>}

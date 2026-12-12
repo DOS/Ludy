@@ -186,10 +186,11 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
         [files.archivedImgA, 'banner-archived.jpg', 'image/jpeg', 'social'],
         [files.uploadDocA, 'invoice.pdf', 'application/pdf', 'upload'],
       ] as const) {
+        const digest = shaHex(id);
         await c.query(
           `INSERT INTO ludy_kernel.file (org_id, id, filename, content_type, size_bytes, sha256, storage_key, source, created_by)
            VALUES ($1, $2, $3, $4, 2048, $5, $6, $7, $8)`,
-          [orgA, id, filename, mime, shaHex(id), `org/${orgA}/${id}`, source, users.ownerA],
+          [orgA, id, filename, mime, digest, `org/${orgA}/${digest}`, source, users.ownerA],
         );
       }
       await c.query(
