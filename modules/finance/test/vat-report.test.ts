@@ -526,8 +526,9 @@ describe('loadVatReport mapping parity (#613)', () => {
     expect(plainDoc?.warnings).toContain('reduced_rate_outside_period');
 
     const appendix = reducedRateWorksheet(report.output.documents);
-    expect(appendix.lines.map((l) => l.number)).toEqual(['1']);
-    expect(appendix.outsidePeriod).toBe(2);
+    expect(appendix).not.toBeNull();
+    expect(appendix?.rows.map((r) => r.number)).toEqual(['1']);
+    expect(appendix?.outsidePeriod).toBe(2);
   });
 
   it('flags same-day split purchases without MST via partyId fallback in loadVatReport (#8358)', async () => {

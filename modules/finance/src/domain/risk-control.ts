@@ -276,6 +276,7 @@ export function findHighValueMissingTaxCode(
     doc: RiskControlPurchaseDocInput;
     thresholdRule: RiskControlThresholdRule;
     resolved: ResolvedRiskControlDocVnd;
+    totalVndText: string;
     totalVnd: ReturnType<typeof money>;
     dayKey: string | null;
   }> = [];
@@ -312,16 +313,17 @@ export function findHighValueMissingTaxCode(
       continue;
     }
 
-    const totalVnd = money(resolved.totalVnd);
+    const totalVndText = resolved.totalVnd;
+    const totalVnd = money(totalVndText);
     const normalizedParty = doc.partyId.trim().toLowerCase();
     const dayKey = normalizedParty.length > 0 ? `${normalizedParty}\0${doc.invoiceDate}` : null;
     if (dayKey !== null) {
       sameDayTotals.set(dayKey, (sameDayTotals.get(dayKey) ?? money(0)).plus(totalVnd));
     }
-    candidates.push({ doc, thresholdRule, resolved, totalVnd, dayKey });
+    candidates.push({ doc, thresholdRule, resolved, totalVndText, totalVnd, dayKey });
   }
 
-  for (const { doc, thresholdRule, resolved, totalVnd, dayKey } of candidates) {
+  for (const { doc, thresholdRule, resolved, totalVndText, totalVnd, dayKey } of candidates) {
     const threshold = money(thresholdRule.amount);
     // Aggregate same-day (partyId, invoiceDate) totals for split purchases without MST (#8358; Decree 181/2025/ND-CP Art. 26).
     const dayTotal = dayKey !== null ? (sameDayTotals.get(dayKey) ?? totalVnd) : totalVnd;
@@ -336,10 +338,10 @@ export function findHighValueMissingTaxCode(
       invoiceDate: doc.invoiceDate,
       // Keep `total` in VND so older open tabs never misdisplay foreign face values as VND;
       // new UI renders `foreignTotal` in `currency` alongside `totalVnd`.
-      total: resolved.totalVnd as string,
+      total: totalVndText,
       foreignTotal: resolved.currency === BOOK_CURRENCY ? null : resolved.total,
       currency: resolved.currency,
-      totalVnd: resolved.totalVnd,
+      totalVnd: totalVndText,
       exchangeRate: resolved.exchangeRate,
       missingExchangeRate: false,
       appliedThresholdVnd: thresholdRule.amount,
