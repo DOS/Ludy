@@ -29721,6 +29721,7 @@ export const en = {
       LINK_CARD_INVALID: 'A link card needs a title of 1 to 200 characters and a description of at most 300',
       LINK_CARD_THUMB_TYPE: 'The link card image must be a JPG or PNG',
       LINK_CARD_THUMB_TOO_LARGE: 'The link card image is too large; Bluesky takes up to 1 MB',
+      THUMBNAIL_TOO_LARGE: 'Thumbnail exceeds 512 KB',
       FILE_IS_DOCUMENT: 'This file is already an accounting document of the org; use another file for the post',
       FILE_IS_IMPORT: 'This file was uploaded as a tax portal invoice list, so it is not read as a document; if it is a ZIP of documents, zip them again into a new file and upload that',
       FILE_ORIGINAL_DELETED: 'The original of this report was deleted 90 days after you decided it, so it can no longer be downloaded or read again; download it from the marketplace again if you need it. Only the summary is kept.',

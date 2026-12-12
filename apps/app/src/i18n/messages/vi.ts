@@ -29725,6 +29725,7 @@ export const vi = {
       LINK_CARD_INVALID: 'Thẻ liên kết cần tiêu đề từ 1 đến 200 ký tự, phần mô tả tối đa 300 ký tự',
       LINK_CARD_THUMB_TYPE: 'Ảnh của thẻ liên kết phải là ảnh JPG hoặc PNG',
       LINK_CARD_THUMB_TOO_LARGE: 'Ảnh của thẻ liên kết quá lớn; Bluesky nhận ảnh tối đa 1 MB',
+      THUMBNAIL_TOO_LARGE: 'Ảnh thu nhỏ vượt quá 512 KB',
       FILE_IS_DOCUMENT: 'Tệp này đã có trong chứng từ kế toán của tổ chức, hãy dùng tệp khác cho bài đăng',
       FILE_IS_IMPORT: 'Tệp này đã được tải lên làm danh sách hóa đơn từ cổng thuế nên không được đọc như chứng từ; nếu đây là tệp ZIP chứng từ, hãy nén lại thành tệp mới rồi tải lên',
       FILE_ORIGINAL_DELETED: 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định, nên không tải hay đọc lại được; hãy tải lại tệp từ sàn nếu cần. Chỉ còn bản tóm tắt.',

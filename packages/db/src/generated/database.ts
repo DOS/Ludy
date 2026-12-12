@@ -8425,6 +8425,7 @@ export interface SocialPostMediaTable {
   position: number;
   alt_text: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  thumb_file_id: string | null;
 }
 
 /** ludy_social.post */
