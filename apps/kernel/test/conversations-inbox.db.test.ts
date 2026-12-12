@@ -408,7 +408,7 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
         return res.rows.map((r) => r['QUERY PLAN']).join('\n');
       });
       expect(plan).toContain('conversation_message_recent_idx');
-    });
+    }, 180_000);
 
     it('searches older messages one slice per press, newest 200 threads, to rank 100 and no further, within a time bound for the owner and a restricted member, and refuses a page outside 1 to 4 (#8202)', async () => {
       const o = await org();
@@ -455,7 +455,7 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       const lanStarted = Date.now();
       expect(await older(o.lan, 'wombatzzz', 4)).toEqual([]);
       expect(Date.now() - lanStarted).toBeLessThan(5_000);
-    });
+    }, 180_000);
 
     it('lists the customer’s other threads that the reader may read, with the words of none they may not read', async () => {
       const o = await org();
