@@ -25,7 +25,7 @@ const CONTEXT: RpcContext = {
   orgSlug: 'test-org',
   user: {
     userId: USER_ID,
-    email: 'owner@test.local',
+    email: 'owner@example.com',
     name: 'Test Owner',
     aal: 'aal1',
     sessionId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
