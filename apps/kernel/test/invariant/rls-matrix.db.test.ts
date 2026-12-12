@@ -160,6 +160,8 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #8168 (Step 0): links an open bank line to an already-posted bank voucher (column-level UPDATE on unlinked_at/unlinked_by, no DELETE). Lands before its table.
+  'ludy_finance.bank_line_voucher_link',
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
@@ -2784,6 +2786,34 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({
       row: { org_id: o.id, bank_account: '1121', import_id: randomUUID(), position: 1, value_date: '2026-10-01', description: 'RLS matrix', amount: '100' },
     }),
+  },
+  // #8168 (Step 0): links an open bank statement line to an already-posted bank voucher (same account, direction, amount, and date window),
+  // with one-way soft-unlink (column-level UPDATE on unlinked_at/unlinked_by, no DELETE). Entity is filled by b_legal_entity. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.bank_line_voucher_link': {
+    update: { set: 'unlinked_at = unlinked_at', blindSet: 'unlinked_at = NULL' },
+    make: (o) => {
+      const bankLine = randomUUID();
+      const voucher = randomUUID();
+      const entry = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_finance.bank_line',
+            values: { org_id: o.id, id: bankLine, bank_account: '1121', import_id: randomUUID(), position: 1, value_date: '2026-10-15', description: 'RLS matrix', amount: '-100000' },
+          },
+          {
+            table: 'ludy_finance.cash_voucher',
+            values: { org_id: o.id, id: voucher, voucher_type: 'bank_debit', voucher_date: '2026-10-15', cash_account: '1121', description: 'RLS matrix', amount: '100000' },
+          },
+        ],
+        row: { org_id: o.id, id: randomUUID(), bank_line_id: bankLine, voucher_id: voucher, linked_by: o.owner },
+        complete: [
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, entry_date: '2026-10-15', source_type: 'finance.cash_voucher', source_id: voucher } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '6422', debit: '100000', credit: '0' } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1121', debit: '0', credit: '100000' } },
+        ],
+      };
+    },
   },
   // #2402: a learned bank-line rule: the keyed hash of a statement line's words, the party it points at and the voucher whose approval
   // taught it (one voucher with its entry, as the cash_voucher case seeds it). The entity is the org's default, by its trigger.
