@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The six Meetings reads an MCP grant may run (#3731, #3804, #3837, #4016, #4030, owner decision 2026-11-18, ADR-0051): `ludy_meetings_list` (meetings.mcp.list), `ludy_meeting_minutes` (meetings.mcp.minutes), `ludy_meetings_open_actions` (meetings.mcp.open_actions), `ludy_meetings_series_open_items` (meetings.mcp.series_open_items), `ludy_meetings_decisions` (meetings.mcp.decisions) and `ludy_meetings_search` (meetings.mcp.search). All are R0 reads
-// for a COMPANY grant (an owner's or admin's); the scope is `ludy.read`. A member grant reads nothing of Meetings (the hold of 2026-11-13 on member-private tools stays): the tools are not listed for it,
-// the queries refuse it, and the database gives its sealed context no row of the module.
+// The Meetings reads an MCP grant may run (#3731, #3804, #3837, #4016, #4030, #7647, owner decisions 2026-11-18 and 2026-12-09, ADR-0051):
+// - Company-grant R0 reads (`ludy.read`, owner/admin only): `ludy_meetings_list` (meetings.mcp.list), `ludy_meeting_minutes` (meetings.mcp.minutes), `ludy_meetings_open_actions` (meetings.mcp.open_actions), `ludy_meetings_series_open_items` (meetings.mcp.series_open_items), `ludy_meetings_decisions` (meetings.mcp.decisions) and `ludy_meetings_search` (meetings.mcp.search). A member grant is refused on all six.
+// - Member-private R0 read (`ludy.member.read`, member grant only, owner/admin/member, #7647): `ludy_my_meetings` (meetings.mcp.my_meetings) reads only the sealed member's own recorded/attended meetings with published minutes, unflagged published action items, and unexpired `text_retention_date`.
 //
 // What a company grant reads is the PUBLISHED results of meetings whose visibility is 'org' (the recorder chose "cả công ty"), the same minutes every member already reads, and nothing else. The database
 // holds that line first (the three read policies of meeting, meeting_result and action_item admit the sealed company context only for an org-visible meeting with a published result whose text period has

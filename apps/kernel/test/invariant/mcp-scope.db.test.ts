@@ -5,7 +5,7 @@
 //   commands that carry `mcp` are the proposal-only Engage twins of E4 (#3863, #4181, #4148), each declared `{ scope, mode: 'proposal' }`: a call to one never runs it, it leaves a pending proposal a person approves
 //   (pinned below, and in mcp-proposals.db.test.ts);
 // - a grant reaches a query only if that query declares the scope (`mcp`), the set of queries that do is pinned here (a new one is a change to this protected
-//   file), and none of them is sensitive, open to member mode or an extension token, or holds data private to one member (member-bound grants are a later step);
+//   file), and none of them is sensitive or open to member mode or an extension token (member-private queries under `ludy.member.read` are strictly limited to the three pinned reads of #7647);
 // - the grant's standing is read in the transaction of every call, with no session check configured: a revoked or expired grant, a consenting user who is no
 //   longer an owner or admin, who was removed or disabled, an org that is stopped (its "Dung AI") or the deployment's AI switch refuses the very next call, 401;
 // - the grant tables and the authorization server's storage are reachable by no login role except through the API's definers, and the worker reaches none.

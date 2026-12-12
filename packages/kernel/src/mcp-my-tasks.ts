@@ -68,7 +68,7 @@ export const mcpMyTasks = defineQuery({
   mcp: { scope: MCP_MEMBER_READ_SCOPE_ID },
   handler: async (ctx, input: McpMyTasksInput): Promise<McpMyTasks> => {
     const userId = requireMemberPrivateGrant(ctx);
-    const states: readonly string[] = input.status === 'open' ? MCP_MY_TASKS_OPEN_STATES : [input.status];
+    const states: readonly McpMyTask['state'][] = input.status === 'open' ? MCP_MY_TASKS_OPEN_STATES : [input.status];
     // Explicitly join the member's own positions (`task_assignee_idx`: org_id, assignee_position_id, status),
     // matching the restrictive `mcp_member_own_task` RLS policy in the sealed `mcp_member` context.
     const rows = await ctx.trx
