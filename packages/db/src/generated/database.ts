@@ -41,7 +41,9 @@ export interface LudyCrmSchema {
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
@@ -889,9 +891,9 @@ export interface CrmBookingZnsConfigTable {
   id: Generated<string>;
   enabled: Generated<boolean>;
   channel_connection_id: string;
-  template_id: string;
-  template_name: string;
-  template_preview: string;
+  template_id: string | null;
+  template_name: string | null;
+  template_preview: string | null;
   unit_cost_vnd: string;
   monthly_cap_vnd: string;
   approved_by: string;
@@ -904,7 +906,7 @@ export interface CrmBookingZnsConfigTable {
 export interface CrmBookingZnsSendTable {
   org_id: string;
   id: Generated<string>;
-  booking_id: string;
+  booking_id: string | null;
   channel_connection_id: string;
   template_id: string;
   month_key: string;
@@ -918,6 +920,9 @@ export interface CrmBookingZnsSendTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   phone_hash: string | null;
+  order_id: string | null;
+  shipment_id: string | null;
+  notice_type: string | null;
 }
 
 /** ludy_crm.deal_next_step */
@@ -1039,6 +1044,23 @@ export interface CrmImportRowTable {
   company_party_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_crm.order_zns_template */
+export interface CrmOrderZnsTemplateTable {
+  org_id: string;
+  id: Generated<string>;
+  notice_type: string;
+  enabled: Generated<boolean>;
+  template_id: string;
+  template_name: string;
+  template_preview: string;
+  param_map: ColumnType<unknown, string | undefined, string>;
+  unit_cost_vnd: string;
+  approved_by: string;
+  approved_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.party_attention_seen */
 export interface CrmPartyAttentionSeenTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1049,6 +1071,21 @@ export interface CrmPartyAttentionSeenTable {
   target_id: ColumnType<string, string, NotGranted>;
   seen_event_at: ColumnType<Date, Date | string, Date | string>;
   seen_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.party_zns_consent */
+export interface CrmPartyZnsConsentTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  phone_hash: string;
+  consent_version: string;
+  consent_source: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  confirmed_by: string | null;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
 }
 
 /** ludy_crm.pipeline_stage */

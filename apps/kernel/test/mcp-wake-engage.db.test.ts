@@ -292,7 +292,8 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     const grantId = await o.wakeUp();
     const readOnly = await o.wakeUp(['ludy.read']);
     const memberBound = await o.wakeUp(['ludy.read'], 'member');
-    const feeds = [engageWakeFeed(worker), ads];
+    // A day with no occasion of the campaign pack three weeks off (the pack's own wake is pinned in mcp-wake-engage.test.ts), so the count below does not change with the day the test runs.
+    const feeds = [engageWakeFeed(worker, () => new Date('2026-11-18T05:00:00Z')), ads];
     const first = await o.sweep(feeds);
     // unanswered (+ new), reply window, comment, quote, booking, two ad flags: one event each.
     const rows1 = await o.deliveries(grantId);
@@ -355,10 +356,10 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.social.draft']));
     expect(asked).toEqual(['kernel.wake.conversations', 'social.wake.facts']);
-    // Engage's scope asks the inbox, the CRM's three reads, the channels and Email; a Social that is switched off leaves out the inbox, the channels and Social's own read (#6818, #8176).
+    // Engage's scope asks the inbox, leads, the CRM's three reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, the channels and Social's own read (#6818, #8176, #8175).
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write']));
-    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.conversations']);
+    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.conversations', 'kernel.wake.leads']);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write', 'ludy.social.draft'], ['social']));
     expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns']);

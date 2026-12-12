@@ -51,6 +51,8 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'email.domain_failing',
   // A receiving bank account number was recorded or its bank replaced (#6816): a security notice to the owners, never muted.
   'finance.bank_number_changed',
+  // The shared monthly Zalo ZNS VND spend cap was reached (#8178): told to owners once per month, never muted.
+  'crm.zns_cap_reached',
 ] as const;
 type ShownNotificationKind = KnownNotificationKind | (typeof REQUIRED_NOTIFICATION_KINDS)[number];
 
@@ -265,6 +267,8 @@ export function notificationTarget(item: {
     case 'email.guard_paused':
     case 'email.domain_failing':
       return { to: 'email' };
+    case 'crm.zns_cap_reached':
+      return { to: 'channels' };
     case 'sign.approval_requested':
     case 'sign.approval_approved':
     case 'sign.approval_changes_requested':

@@ -19,6 +19,7 @@ import { refreshQuoteQueries } from './quote-send.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
+import { OrderZnsPanel } from './order-zns-card.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
@@ -556,6 +557,7 @@ function OrderRow({
   const [cancelling, setCancelling] = useState(false);
   const [delivering, setDelivering] = useState(false);
   const [shippingOpen, setShippingOpen] = useState(false);
+  const [znsOpen, setZnsOpen] = useState(false);
   const confirmed = order.status === 'confirmed';
   const withFinance = financeInstalled();
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
@@ -584,6 +586,11 @@ function OrderRow({
         {confirmed && (
           <Button size="sm" variant="outline" onClick={() => setShippingOpen((v) => !v)} aria-expanded={shippingOpen} data-testid="order-shipping-open">
             {t('shipping.open')}
+          </Button>
+        )}
+        {confirmed && (
+          <Button size="sm" variant="outline" className="min-h-11" onClick={() => setZnsOpen((v) => !v)} aria-expanded={znsOpen} data-testid="order-zns-open">
+            {t('zns.open')}
           </Button>
         )}
         {confirmed && (
@@ -619,6 +626,7 @@ function OrderRow({
       )}
       {delivering && confirmed && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
       {shippingOpen && confirmed && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
+      {znsOpen && confirmed && <OrderZnsPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
       {cancelling && confirmed && canEdit && !cancelBlocked && <CancelPanel order={order} onDone={() => setCancelling(false)} />}
     </li>
   );

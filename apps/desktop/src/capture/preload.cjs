@@ -67,4 +67,12 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
     ipcRenderer.on('desktop:settings-state', listener);
     return () => ipcRenderer.removeListener('desktop:settings-state', listener);
   },
+
+  homeInit: () => ipcRenderer.invoke('desktop:home-init'),
+  homeAction: (id) => ipcRenderer.invoke('desktop:home-action', id),
+  onHomeState: (cb) => {
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('desktop:home-state', listener);
+    return () => ipcRenderer.removeListener('desktop:home-state', listener);
+  },
 });

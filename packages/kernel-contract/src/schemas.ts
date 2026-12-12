@@ -962,6 +962,9 @@ export const zEngageProposalAbout = z.object({
     'shipmentAddress',
     'shipmentCod',
     'shipmentWeight',
+    'noticeType',
+    'znsConsent',
+    'znsCost',
     'campaignState',
     'campaignRevision',
     'campaignAudience',
@@ -969,6 +972,8 @@ export const zEngageProposalAbout = z.object({
     'campaignAi',
     'citationState',
     'recipientMismatch',
+    'conversationMoved',
+    'targetComment',
   ]),
   value: z.string(),
 });

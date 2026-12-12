@@ -466,3 +466,132 @@ export const zMcpOrderShipment = z.strictObject({
   settledAt: z.string().nullable(),
 });
 export type McpOrderShipment = z.infer<typeof zMcpOrderShipment>;
+
+// Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829; owner decision 2026-12-12):
+// - Three fixed notice types (order_confirmed, order_shipped, order_delivered), each default OFF.
+// - Parameter map binds Zalo template keys ONLY to fixed server-owned order/shipment fields (never AI text).
+// - Shares the monthly VND cap and per-phone monthly ceiling with booking reminders.
+export const ORDER_ZNS_NOTICE_TYPES = ['order_confirmed', 'order_shipped', 'order_delivered'] as const;
+export type OrderZnsNoticeType = (typeof ORDER_ZNS_NOTICE_TYPES)[number];
+export const ORDER_ZNS_CONSENT_VERSION = '2026-12-zns-order-v1';
+export const ORDER_ZNS_PARAM_SOURCES = [
+  'order_number',
+  'customer_name',
+  'order_total',
+  'order_date',
+  'tracking_code',
+  'carrier_name',
+  'business_name',
+] as const;
+export type OrderZnsParamSource = (typeof ORDER_ZNS_PARAM_SOURCES)[number];
+
+export const zOrderZnsParamMap = z
+  .record(z.string().trim().regex(/^[A-Za-z0-9_]{1,40}$/), z.enum(ORDER_ZNS_PARAM_SOURCES))
+  .refine((m) => Object.keys(m).length >= 1 && Object.keys(m).length <= 12, 'between 1 and 12 template parameters');
+export type OrderZnsParamMap = z.infer<typeof zOrderZnsParamMap>;
+
+export const zZnsNoticeConsent = z.strictObject({
+  proven: z.boolean(),
+  validPhone: z.boolean(),
+  phoneLast3: z.string().regex(/^\d{3}$/).nullable(),
+});
+export type ZnsNoticeConsent = z.infer<typeof zZnsNoticeConsent>;
+
+export const zZnsSharedCapSet = z.strictObject({
+  channelConnectionId: zId,
+  unitCostVnd: zVndDecimal,
+  monthlyCapVnd: zVndDecimal,
+});
+
+export const zOrderZnsTemplateSet = z.strictObject({
+  noticeType: z.enum(ORDER_ZNS_NOTICE_TYPES),
+  enabled: z.boolean(),
+  templateId: z.string().trim().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  templateName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
+  templatePreview: z.string().trim().min(1).max(500).refine(noNul, 'no NUL character'),
+  paramMap: zOrderZnsParamMap,
+  unitCostVnd: zVndDecimal,
+});
+
+export const zOrderZnsTemplateDisable = z.strictObject({
+  noticeType: z.enum(ORDER_ZNS_NOTICE_TYPES),
+});
+
+export const zOrderZnsTemplateView = z.strictObject({
+  noticeType: z.enum(ORDER_ZNS_NOTICE_TYPES),
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  templateId: z.string().nullable(),
+  templateName: z.string().nullable(),
+  templatePreview: z.string().nullable(),
+  paramMap: zOrderZnsParamMap,
+  unitCostVnd: z.string().nullable(),
+  approvedAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type OrderZnsTemplateView = z.infer<typeof zOrderZnsTemplateView>;
+
+export const zOrderZnsTemplatesConfigView = z.strictObject({
+  sharedCap: zBookingZnsConfigView,
+  templates: z.array(zOrderZnsTemplateView),
+});
+export type OrderZnsTemplatesConfigView = z.infer<typeof zOrderZnsTemplatesConfigView>;
+
+export const zOrderZnsNotify = z.strictObject({
+  orderId: zId,
+  noticeType: z.enum(ORDER_ZNS_NOTICE_TYPES),
+  shipmentId: zId.optional(),
+});
+
+export const zPartyZnsConsentAction = z.strictObject({
+  partyId: zId,
+});
+
+export const zOrderZnsSendView = z.strictObject({
+  id: z.string(),
+  noticeType: z.enum(ORDER_ZNS_NOTICE_TYPES),
+  lead: z.enum(['auto', 'one_off']),
+  status: z.enum(['queued', 'sent', 'failed', 'unknown']),
+  costVnd: z.string(),
+  monthKey: z.string(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  settledAt: z.string().nullable(),
+});
+
+export const zOrderZnsPanelView = z.strictObject({
+  configured: z.boolean(),
+  channelActive: z.boolean(),
+  canSend: z.boolean(),
+  monthKey: z.string(),
+  monthlyCapVnd: z.string().nullable(),
+  spentVnd: z.string(),
+  remainingVnd: z.string(),
+  partyId: z.string(),
+  consent: zZnsNoticeConsent,
+  consentSource: z.enum(['manual', 'zalo_share_info']).nullable(),
+  blockedReason: z.enum(['no_phone', 'invalid_phone', 'no_consent', 'not_configured', 'channel_inactive', 'order_cancelled']).nullable(),
+  templates: z.array(zOrderZnsTemplateView),
+  sends: z.array(zOrderZnsSendView),
+});
+export type OrderZnsPanelView = z.infer<typeof zOrderZnsPanelView>;
+
+export const zMcpZnsStatus = z.strictObject({
+  configured: z.boolean(),
+  channelActive: z.boolean(),
+  bookingRemindersEnabled: z.boolean(),
+  enabledOrderNoticeTypes: z.array(z.enum(ORDER_ZNS_NOTICE_TYPES)),
+  monthKey: z.string(),
+  monthlyCapVnd: z.string().nullable(),
+  spentVnd: z.string(),
+  remainingVnd: z.string(),
+  sentCount: z.number().int(),
+  queuedCount: z.number().int(),
+  failedCount: z.number().int(),
+  orderNoticeCostsVnd: z.strictObject({
+    order_confirmed: z.string().nullable(),
+    order_shipped: z.string().nullable(),
+    order_delivered: z.string().nullable(),
+  }),
+});
+export type McpZnsStatus = z.infer<typeof zMcpZnsStatus>;

@@ -406,6 +406,34 @@ describe('the Email campaign send card (#6441)', () => {
     expect(enCancel).toContain('Cancel a confirmed sales order');
     expect(enCancel).toContain('Cancellation reason');
   });
+
+  it('renders server-owned order, notice type, consent state, and VND cost for crm.order_zns_notify (#8178)', () => {
+    const znsAsk: EngageProposalView = {
+      command: 'crm.order.zns_notify_approved',
+      about: [
+        { label: 'order', value: 'DH-2026-0009' },
+        { label: 'party', value: 'Khach ZNS' },
+        { label: 'noticeType', value: 'order_shipped' },
+        { label: 'znsConsent', value: 'proven:...567' },
+        { label: 'znsCost', value: '350.00 VND' },
+      ],
+      fields: [
+        { key: 'orderId', value: 'o-9', long: false },
+        { key: 'noticeType', value: 'order_shipped', long: false },
+      ],
+    };
+    const viZns = render('vi', 'pending', znsAsk, 'crm.order_zns_notify');
+    expect(viZns).toContain('Gửi một thông báo đơn hàng qua Zalo ZNS theo mẫu đã duyệt');
+    expect(viZns).toContain('DH-2026-0009');
+    expect(viZns).toContain('Đã gửi hàng');
+    expect(viZns).toContain('Đã có xác minh đồng ý trên hệ thống (...567)');
+    expect(viZns).toContain('350.00 VND');
+    const enZns = render('en', 'pending', znsAsk, 'crm.order_zns_notify');
+    expect(enZns).toContain('Send a one-off Zalo ZNS order notice from the approved template');
+    expect(enZns).toContain('Order shipped');
+    expect(enZns).toContain('Proven consent on file (...567)');
+    expect(enZns).toContain('350.00 VND');
+  });
 });
 
 describe('the plain card a member or a viewer sees instead (L4 of #4160)', () => {
@@ -484,6 +512,9 @@ describe('typed renderers on every kind of card (#8200)', () => {
   it('writes money grouped as the locale does and flags in words', () => {
     const ship = KINDS.find((k) => k.kind === 'crm.order_shipment_create')!;
     expect(render('vi', 'pending', ship.view, ship.kind)).toContain('32.832.000');
+    // The currency sign comes with it.
+    expect(render('vi', 'pending', ship.view, ship.kind)).toContain('₫');
+    expect(render('en', 'pending', ship.view, ship.kind)).toContain('₫');
     expect(render('en', 'pending', ship.view, ship.kind)).toContain('32,832,000');
     const hide = KINDS.find((k) => k.kind === 'kernel.conversation_hide')!;
     expect(render('vi', 'pending', hide.view, hide.kind)).toContain('Ẩn bình luận');
@@ -518,6 +549,9 @@ describe('typed renderers on every kind of card (#8200)', () => {
     const vi = render('vi', 'pending', flagged, base.kind);
     expect(vi).toContain('data-testid="engage-recipient-mismatch"');
     expect(vi).toContain('không phải email đã lưu của khách');
+    // A visible prefix, so the row does not rely on colour.
+    expect(vi).toContain('Cảnh báo: ');
+    expect(render('en', 'pending', flagged, base.kind)).toContain('Warning: ');
     expect(render('en', 'pending', flagged, base.kind)).toContain('not the customer');
     expect(render('en', 'pending', base.view, base.kind)).not.toContain('engage-recipient-mismatch');
     expect(vi).not.toContain('engageAbout');
@@ -538,5 +572,39 @@ describe('typed renderers on every kind of card (#8200)', () => {
     }
     expect(verbs.size).toBe(new Set(KINDS.map((k) => k.kind)).size);
     expect(engageApproveKey('crm.unheard_of')).toBe('approveEngage');
+  });
+});
+
+describe('a reply on a thread that has moved on, and the comment of a private reply (#8200)', () => {
+  const THREAD = '6f1c0000-0000-4000-8000-000000000777';
+  const moved: EngageProposalView = {
+    command: 'kernel.conversation.reply_approved',
+    about: [{ label: 'contact', value: 'Trần Thị Khách' }, { label: 'customerMessage', value: 'Còn hàng không shop?' }, { label: 'conversationMoved', value: 'yes' }],
+    fields: [{ key: 'conversationId', value: THREAD, long: false }, { key: 'body', value: 'Dạ còn ạ', long: false }, { key: 'lastSeenSeq', value: '3', long: false }],
+  };
+  it('says the thread has a newer message, links it and shows no id', () => {
+    for (const [locale, words] of [['vi', ['Có tin mới sau tin AI đã đọc', 'Mở cuộc trò chuyện', 'Cảnh báo: ']], ['en', ['A newer message came after the one the AI read', 'Open the conversation', 'Warning: ']]] as const) {
+      const html = render(locale, 'pending', moved, 'kernel.conversation_reply');
+      for (const w of words) expect(html, `${locale} ${w}`).toContain(w);
+      expect(html).toContain('data-testid="engage-conversation-moved"');
+      expect(html).not.toContain(THREAD);
+      expect(html).not.toContain('engageAbout');
+    }
+    // Once decided the note is gone: a sent reply is itself the newer message.
+    for (const status of ['executed', 'rejected', 'expired']) expect(render('en', status, moved, 'kernel.conversation_reply'), status).not.toContain('engage-conversation-moved');
+    // A thread that has not moved shows no such note.
+    const fresh = { ...moved, about: moved.about.filter((a) => a.label !== 'conversationMoved') };
+    expect(render('en', 'pending', fresh, 'kernel.conversation_reply')).not.toContain('engage-conversation-moved');
+  });
+  it('names the comment a private reply answers', () => {
+    const priv: EngageProposalView = {
+      command: 'kernel.conversation.reply_privately_approved',
+      about: [{ label: 'channel', value: 'facebook_page: Tiệm Bánh B' }, { label: 'contact', value: 'Trần Thị Khách' }, { label: 'targetComment', value: 'Ship về Đà Nẵng được không?' }],
+      fields: [{ key: 'messageId', value: THREAD, long: false }, { key: 'body', value: 'Dạ được ạ', long: false }],
+    };
+    const vi = render('vi', 'pending', priv, 'kernel.conversation_reply_privately');
+    expect(vi).toContain('Bình luận được trả lời riêng');
+    expect(vi).toContain('Ship về Đà Nẵng được không?');
+    expect(render('en', 'pending', priv, 'kernel.conversation_reply_privately')).toContain('Comment answered privately');
   });
 });

@@ -57,8 +57,10 @@ export const QUEUES = {
   crmBooking: 'crm-booking',
   // Created by the crm booking manage migration (20261031250000).
   crmBookingRemind: 'crm-booking-remind',
-  // Created by the Zalo ZNS booking reminders migration (20270508190000): sends one fixed Zalo-approved ZNS booking reminder template (#6829).
+  // Created by the Zalo ZNS booking reminders migration (20270508190000): sends one fixed Zalo-approved ZNS booking reminder or order notice template (#6829, #8178).
   crmBookingZnsRemind: 'crm-booking-zns-remind',
+  // Created by the Zalo ZNS order notices migration (20270517060000): zero-egress evaluator that runs crm.order.zns_auto_queue (R2 external) from R1 order/shipment events (#8178).
+  crmOrderZnsAuto: 'crm-order-zns-auto',
   // Created by the GHN shipping migration (20270509030000) and tracking migration (20270516040000): quotes a GHN shipping fee, creates a GHN shipment, and polls open GHN tracking status (#6823, #8176).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
@@ -250,8 +252,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.yearArchive]: 'none',
   [QUEUES.crmBooking]: 'none',
   [QUEUES.crmBookingRemind]: 'none',
-  // Sends a fixed Zalo-approved ZNS booking reminder through channels.publishers.zalo_oa (#6829).
+  // Sends a fixed Zalo-approved ZNS booking reminder or order notice through channels.publishers.zalo_oa (#6829, #8178).
   [QUEUES.crmBookingZnsRemind]: CHANNELS,
+  // Evaluates automatic order notice eligibility via crm.order.zns_auto_queue (no direct network reach; #8178).
+  [QUEUES.crmOrderZnsAuto]: 'none',
   // GHN shipping fee quote, shipment creation, and tracking poll (#6823, #8176): reaches only the host-allowlisted shipping adapter (online-gateway.ghn.vn).
   [QUEUES.crmOrderShipmentQuote]: ['provider:shipping'],
   [QUEUES.crmOrderShipmentCreate]: ['provider:shipping'],

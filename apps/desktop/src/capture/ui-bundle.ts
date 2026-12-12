@@ -6,6 +6,8 @@ export const UI_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 export const UI_BUNDLE_MIME: Readonly<Record<string, string>> = {
+  'home.html': 'text/html; charset=utf-8',
+  'home-ui.js': 'application/javascript; charset=utf-8',
   'consent.html': 'text/html; charset=utf-8',
   'consent-ui.js': 'application/javascript; charset=utf-8',
   'pill.html': 'text/html; charset=utf-8',
