@@ -29671,6 +29671,8 @@ export const en = {
       REPLY_PLACEHOLDER: 'The reply still has an unfilled customer-name placeholder, fix it before sending',
       REPLY_TOO_LONG: 'The reply is longer than this channel allows',
       REPLY_WINDOW_CLOSED: 'The platform no longer allows a reply to this conversation',
+      REVIEW_ASK_OPTED_OUT: 'This customer has opted out of review invitations',
+      REVIEW_ASK_ALREADY_SENT: 'This customer was already invited to leave a review within the last 180 days',
       YOUTUBE_QUOTA_SPENT: 'YouTube’s daily quota is spent, so the reply was not sent or the comment was not hidden. Try again after the quota resets',
       YOUTUBE_ORG_QUOTA_SPENT: 'Your organization’s daily YouTube quota share is spent, so the reply was not sent or the comment was not hidden. Try again after the quota resets',
       YOUTUBE_SCOPE_MISSING: 'This YouTube channel has not allowed reading comments. Reconnect it and allow the comment permission',

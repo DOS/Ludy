@@ -29675,6 +29675,8 @@ export const vi = {
       REPLY_PLACEHOLDER: 'Câu trả lời còn chỗ trống tên khách chưa điền, hãy sửa lại trước khi gửi',
       REPLY_TOO_LONG: 'Câu trả lời dài hơn giới hạn của kênh này',
       REPLY_WINDOW_CLOSED: 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này',
+      REVIEW_ASK_OPTED_OUT: 'Khách hàng này đã từ chối nhận tin mời đánh giá',
+      REVIEW_ASK_ALREADY_SENT: 'Khách hàng này đã được mời đánh giá trong 180 ngày gần đây',
       YOUTUBE_QUOTA_SPENT: 'Hạn mức YouTube trong ngày đã hết, chưa gửi được trả lời hay ẩn được bình luận. Làm lại được sau khi hạn mức đặt lại',
       YOUTUBE_ORG_QUOTA_SPENT: 'Tổ chức đã dùng hết hạn mức YouTube được chia trong ngày, chưa gửi được trả lời hay ẩn được bình luận. Làm lại được sau khi hạn mức đặt lại',
       YOUTUBE_SCOPE_MISSING: 'Kênh YouTube này chưa cho phép đọc bình luận. Hãy kết nối lại và cho phép quyền quản lý bình luận',

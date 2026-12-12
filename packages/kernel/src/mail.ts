@@ -129,6 +129,30 @@ export async function unsubscribedEmailPartyIds(
   return new Set(rows.map((r) => r.canonical_party_id));
 }
 
+// SQL predicate excluding canonical parties with an unsubscribed Email subscription (checked only when the Email module
+// is installed, #6831/#8180). Lives in the kernel so modules never name `ludy_email.*` directly (ADR-0031, plan §5.4).
+export function notUnsubscribedEmailSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) return sql``;
+  return sql`
+        AND NOT EXISTS (
+          SELECT 1
+          FROM party_members pm
+          JOIN ludy_kernel.contact_point cp
+            ON cp.org_id = ${ctx.orgId}::uuid
+           AND cp.party_id = pm.member_party_id
+           AND cp.kind = 'email'
+           AND cp.erased_at IS NULL
+          JOIN ludy_email.subscription sub
+            ON sub.org_id = cp.org_id
+           AND sub.contact_point_id = cp.id
+           AND sub.status = 'unsubscribed'
+          WHERE pm.canonical_party_id = ${canonicalPartyCol}
+        )`;
+}
+
 export interface MailToSend {
   stream: MailStream;
   // The command that sends it and the record it is about.

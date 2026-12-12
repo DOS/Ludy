@@ -39,7 +39,7 @@ const SCOPES = ['ludy.read', 'ludy.engage.write'];
 const PLACE_ID = 'ChIJN1t_tDeuEmsRUsoyG83fr8180';
 const REVIEW_URL = `https://search.google.com/local/writereview?placeid=${PLACE_ID}`;
 const DAY_MS = 86_400_000;
-const SYSTEM: SystemActor = { type: 'system', name: 'review-ask-test' };
+const SYSTEM: SystemActor = { type: 'system', component: 'review-ask-test' };
 
 function vnDayOffset(daysAgo: number): string {
   return new Date(Date.now() - daysAgo * DAY_MS + 7 * 3_600_000).toISOString().slice(0, 10);

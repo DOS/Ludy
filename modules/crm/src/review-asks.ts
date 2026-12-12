@@ -18,7 +18,7 @@
 //      for `crm.wake.review_asks` under `mcp_company`, `apps/kernel/src/mcp-wake-engage.ts` additionally post-filters through
 //      the SYSTEM-only `kernel.mail.suppressed_parties` read, fail-closed on error, because `mail_suppression` has `mcp_sealed_closed`).
 import { sql } from 'kysely';
-import { activeGoogleReviewLinks } from '@ludy/kernel';
+import { activeGoogleReviewLinks, notUnsubscribedEmailSql } from '@ludy/kernel';
 import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_ROWS_MAX,
@@ -197,23 +197,7 @@ export async function queryDueReviewAsks(
     : sql``;
 
   // Filter Email unsubscriptions directly in SQL before LIMIT/OFFSET so pagination stays exact without drift (#8180).
-  const emailUnsubSql = ctx.installed('email')
-    ? sql`
-        AND NOT EXISTS (
-          SELECT 1
-          FROM party_members pm
-          JOIN ludy_kernel.contact_point cp
-            ON cp.org_id = ${ctx.orgId}::uuid
-           AND cp.party_id = pm.member_party_id
-           AND cp.kind = 'email'
-           AND cp.erased_at IS NULL
-          JOIN ludy_email.subscription sub
-            ON sub.org_id = cp.org_id
-           AND sub.contact_point_id = cp.id
-           AND sub.status = 'unsubscribed'
-          WHERE pm.canonical_party_id = cd.party_id
-        )`
-    : sql``;
+  const emailUnsubSql = notUnsubscribedEmailSql(ctx, sql.raw('cd.party_id'));
 
   const writeAccessSql = opts.requireConversationWriteAccess
     ? sql`AND ludy_kernel.conversation_access(pc.kind, pc.channel_connection_id, true)`
