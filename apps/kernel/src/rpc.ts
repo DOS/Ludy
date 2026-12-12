@@ -101,7 +101,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -317,6 +317,11 @@ import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cyc
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
+import {
+  prepareProjectIntakeReplyDraft,
+  prepareProjectTriageIntakeAssist,
+  projectTriageIntakeAi,
+} from './project-triage-intake-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
 import {
   hydrateProjectAutomationProposalWithVy,
@@ -1342,6 +1347,19 @@ export function createRpcHandler(
   const projectBudgetHealthCoworker = projectBudgetHealthAi(
     conversationReader?.projectBudgetHealthBrief
       ? { projectBudgetHealthBrief: conversationReader.projectBudgetHealthBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectTriageIntakeCoworker = projectTriageIntakeAi(
+    conversationReader
+      ? {
+          ...(conversationReader.projectTriageIntakeAssist
+            ? { projectTriageIntakeAssist: conversationReader.projectTriageIntakeAssist.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectIntakeReplyDraft
+            ? { projectIntakeReplyDraft: conversationReader.projectIntakeReplyDraft.bind(conversationReader) }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -9374,6 +9392,62 @@ export function createRpcHandler(
             actor.userId,
             source,
             input.language ?? 'vi',
+          );
+        }),
+      ),
+      triageAssist: os.projects.triageAssist.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectTriageVyInputsSource>(
+            'projects.triage.vy_inputs',
+            { itemId: input.itemId },
+            { actor, orgId },
+          );
+          let conversationAutoDraft = true;
+          if (source.item.sourceType === 'kernel.conversation') {
+            const { autoDraft } = await runtime.query<ConversationAutoDraft>(
+              'kernel.conversation.auto_draft',
+              {},
+              { actor, orgId },
+            );
+            conversationAutoDraft = autoDraft;
+          }
+          return prepareProjectTriageIntakeAssist(
+            projectTriageIntakeCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+            { conversationAutoDraft },
+          );
+        }),
+      ),
+      intakeReplyDraft: os.projects.intakeReplyDraft.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectTriageVyInputsSource>(
+            'projects.triage.vy_inputs',
+            { itemId: input.itemId },
+            { actor, orgId },
+          );
+          let conversationAutoDraft = true;
+          if (source.item.sourceType === 'kernel.conversation') {
+            const { autoDraft } = await runtime.query<ConversationAutoDraft>(
+              'kernel.conversation.auto_draft',
+              {},
+              { actor, orgId },
+            );
+            conversationAutoDraft = autoDraft;
+          }
+          return prepareProjectIntakeReplyDraft(
+            projectTriageIntakeCoworker,
+            orgId,
+            actor.userId,
+            source,
+            {
+              language: input.language ?? 'vi',
+              suggestedCategory: input.suggestedCategory ?? null,
+              tone: input.tone ?? 'polite',
+              conversationAutoDraft,
+            },
           );
         }),
       ),
