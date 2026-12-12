@@ -18,11 +18,14 @@ import { describeError } from '../src/lib/errors.ts';
 import { translatorFor } from '../src/i18n/runtime.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const jdDraftMock = vi.hoisted(() => vi.fn());
 const sendRemindersMock = vi.hoisted(() => vi.fn());
 const hookDriver = vi.hoisted(() => ({
   inTargetComponent: false,
   states: [] as unknown[],
   stateCursor: 0,
+  refs: [] as Array<{ current: unknown }>,
+  refCursor: 0,
   mutations: [] as Array<{ isPending: boolean; error: unknown; variables: unknown; inFlight: Promise<void> | null }>,
   mutationCursor: 0,
 }));
@@ -47,6 +50,14 @@ vi.mock('react', async (importOriginal) => {
       };
       return [hookDriver.states[idx] as S, setState];
     }) as typeof actual.useState,
+    useRef: (<T,>(initialValue: T) => {
+      if (!hookDriver.inTargetComponent) return actual.useRef(initialValue);
+      const idx = hookDriver.refCursor++;
+      if (idx >= hookDriver.refs.length) {
+        hookDriver.refs.push({ current: initialValue });
+      }
+      return hookDriver.refs[idx] as { current: T };
+    }) as typeof actual.useRef,
   };
 });
 
@@ -143,7 +154,7 @@ vi.mock('../src/lib/api.ts', async () => {
             hire: vi.fn(),
             erase: vi.fn(),
           },
-          jdDraft: vi.fn(),
+          jdDraft: jdDraftMock,
           sendFollowUpReminders: sendRemindersMock,
         },
       },
@@ -266,9 +277,12 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     hookDriver.inTargetComponent = false;
     hookDriver.states = [];
     hookDriver.stateCursor = 0;
+    hookDriver.refs = [];
+    hookDriver.refCursor = 0;
     hookDriver.mutations = [];
     hookDriver.mutationCursor = 0;
     cache.current.clear();
+    jdDraftMock.mockReset();
     sendRemindersMock.mockReset();
     vi.unstubAllGlobals();
   });
@@ -407,6 +421,7 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     function Probe() {
       hookDriver.inTargetComponent = true;
       hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
       hookDriver.mutationCursor = 0;
       try {
         capturedTree = HrRecruitingFollowUpPanel({
@@ -470,6 +485,7 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     function Probe() {
       hookDriver.inTargetComponent = true;
       hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
       hookDriver.mutationCursor = 0;
       try {
         capturedTree = OpeningForm({
@@ -510,6 +526,151 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     expect(afterHtml).toContain('data-testid="hr-opening-sme-template-criteria"');
     expect(afterHtml).toContain('Nắm vững nghiệp vụ hạch toán và kê khai thuế GTGT/TNCN');
     expect(afterHtml).toContain('data-testid="hr-opening-ly-jd-draft"');
+  });
+
+  it('passes selected milestoneFilter to server followUpQueue query so slices beyond top-100 render', () => {
+    const overdueOnlyItem = sampleQueue().items[0]!;
+    const slicedUpcomingItem = sampleQueue().items[2]!;
+    cache.current.setQueryData(
+      ['hr', 'recruiting', 'followUpQueue', { horizonDays: 3 }],
+      sampleQueue({
+        totalPending: 105,
+        scorecardOverdueCount: 103,
+        offerReadyToHireCount: 0,
+        interviewUpcomingCount: 2,
+        items: [overdueOnlyItem],
+      }),
+    );
+    cache.current.setQueryData(
+      ['hr', 'recruiting', 'followUpQueue', { milestone: 'interview_upcoming', horizonDays: 3 }],
+      sampleQueue({
+        totalPending: 105,
+        scorecardOverdueCount: 103,
+        offerReadyToHireCount: 0,
+        interviewUpcomingCount: 2,
+        items: [slicedUpcomingItem],
+      }),
+    );
+
+    let capturedTree: ReactNode = null;
+    function Probe() {
+      hookDriver.inTargetComponent = true;
+      hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
+      hookDriver.mutationCursor = 0;
+      try {
+        capturedTree = HrRecruitingFollowUpPanel({ entities: [] });
+        return capturedTree;
+      } finally {
+        hookDriver.inTargetComponent = false;
+      }
+    }
+
+    setActiveLocale('vi');
+    const initialHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(initialHtml).toContain('Trần Quá Hạn Chấm Phiếu');
+    expect(initialHtml).not.toContain('Nguyễn Sắp Phỏng Vấn');
+
+    const upcomingFilterBtn = findByTestId(capturedTree, 'hr-recruiting-followup-filter-interview_upcoming')!;
+    (upcomingFilterBtn.props.onClick as () => void)();
+
+    const filteredHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(filteredHtml).toContain('Nguyễn Sắp Phỏng Vấn');
+    expect(filteredHtml).not.toContain('Trần Quá Hạn Chấm Phiếu');
+    const queryKeys = cache.current.getQueryCache().findAll().map((q) => q.queryKey);
+    expect(queryKeys).toContainEqual([
+      'hr',
+      'recruiting',
+      'followUpQueue',
+      { milestone: 'interview_upcoming', horizonDays: 3 },
+    ]);
+  });
+
+  it('ignores a late Ly JD draft response when an SME template is applied while the draft request is in flight', async () => {
+    let resolveDraft!: (value: unknown) => void;
+    jdDraftMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDraft = resolve;
+      }),
+    );
+
+    let capturedTree: ReactNode = null;
+    function Probe() {
+      hookDriver.inTargetComponent = true;
+      hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
+      hookDriver.mutationCursor = 0;
+      try {
+        capturedTree = OpeningForm({
+          departments: [],
+          entities: [],
+          onClose: vi.fn(),
+        });
+        return capturedTree;
+      } finally {
+        hookDriver.inTargetComponent = false;
+      }
+    }
+
+    setActiveLocale('vi');
+    renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    const titleEl = findByTestId(capturedTree, 'hr-opening-title')!;
+    (titleEl.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'Kế toán trưởng' },
+    });
+    renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    const draftBtn = findByTestId(capturedTree, 'hr-opening-ly-jd-draft')!;
+    (draftBtn.props.onClick as () => void)();
+    expect(jdDraftMock).toHaveBeenCalledTimes(1);
+
+    const selectEl = findByTestId(capturedTree, 'hr-opening-sme-template-select')!;
+    (selectEl.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'accountant' },
+    });
+
+    resolveDraft({
+      fullText: 'STALE LY DRAFT TEXT THAT MUST NOT OVERWRITE TEMPLATE',
+      ai: { used: true, reason: 'ok' },
+    });
+    await hookDriver.mutations[0]?.inFlight;
+
+    const afterHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    const accountantTpl = HR_SME_JD_TEMPLATES.find((tpl) => tpl.roleKey === 'accountant')!;
+    expect(afterHtml).toContain(accountantTpl.vi.description);
+    expect(afterHtml).not.toContain('STALE LY DRAFT TEXT THAT MUST NOT OVERWRITE TEMPLATE');
+    expect(afterHtml).not.toContain(viMessages.hrRecruiting.stage7f.jdDraftProposalBadge);
   });
 
   it('auto-opens CandidateDetailPanel when ?candidateId=<uuid> is present in window.location.search', () => {
