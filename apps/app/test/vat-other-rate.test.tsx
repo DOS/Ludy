@@ -42,7 +42,8 @@ async function render(invoices: ReturnType<typeof invoice>[], locale: 'vi' | 'en
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
   await router.load();
-  return renderToString(<RouterProvider router={router} />);
+  // React marks the text nodes of a server render with comments; the assertions read the text.
+  return renderToString(<RouterProvider router={router} />).replaceAll('<!-- -->', '');
 }
 
 describe('the output VAT of invoices with no placeable rate', () => {

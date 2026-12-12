@@ -29023,6 +29023,7 @@ export const en = {
       TAX_CODE_REQUIRED: 'This legal entity has no tax code yet. Set it in Settings, then try again.',
       PERIOD_KIND_MISMATCH: 'Your organization files VAT by a different period kind, so this XML cannot be exported. Pick a period of the filing kind, or change the VAT filing period in Settings.',
       TAXPAYER_NAME_REQUIRED: 'Your organization has no name yet. Set it in Settings, then export again.',
+      OTHER_RATE_VAT: 'Some sales invoices have no known VAT rate, so the XML file cannot be exported. Open the VAT screen to see them.',
       // Ludy Social and connected channels.
       POST_NOT_FOUND: 'This post was not found',
       POST_ARCHIVED: 'This post is archived; restore it before editing it, sending it for review or scheduling it',
