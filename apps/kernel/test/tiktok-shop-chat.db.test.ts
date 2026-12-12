@@ -193,8 +193,8 @@ suite('TikTok Shop buyer chat in Hộp thư (#8186)', () => {
       connectFields: ['appKey', 'appSecret', 'serviceId'],
       capabilities: { platforms: { tiktok_shop: { pageSize: 50, windowDays: 15, ratePerMinute: 60 } } },
       authorizePublicField: 'serviceId',
-      testConnection: async () => 'ok',
-      listOrders: async () => ({ orders: [], cursor: null, more: false }),
+      testConnection: async () => 'works',
+      listOrders: async () => ({ orders: [], nextCursor: null, more: false }),
       orderFinance: async () => null,
       listStock: async () => [],
       authorize: async () => ({

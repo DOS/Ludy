@@ -6387,8 +6387,8 @@ export const conversationPurgeExpired = defineCommand({
     const erased = rows.length > 0 ? await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`) : { threads: 0, messages: 0 };
     // Active TikTok Shop threads (#8186) can still carry older individual messages past the 90-day buyer-data ceiling;
     // purge those expired messages in bounded batches while keeping the recent portion of the thread intact.
-    const expiredTtMsgs = await sql<{ id: string }>`
-      SELECT m.id
+    const expiredTtMsgs = await sql<{ id: string; conversation_id: string }>`
+      SELECT m.id, m.conversation_id
       FROM ludy_kernel.conversation_message m
       JOIN ludy_kernel.channel_connection cc ON cc.org_id = m.org_id AND cc.id = m.channel_connection_id
       WHERE m.org_id = ${ctx.orgId}::uuid
@@ -6398,8 +6398,10 @@ export const conversationPurgeExpired = defineCommand({
       LIMIT ${input.limit}
       FOR UPDATE OF m SKIP LOCKED`.execute(ctx.trx);
     let purgedTtMessages = 0;
+    let emptiedTtThreads = 0;
     if (expiredTtMsgs.rows.length > 0) {
       const msgIds = expiredTtMsgs.rows.map((r) => r.id);
+      const affectedConvIds = [...new Set(expiredTtMsgs.rows.map((r) => r.conversation_id))];
       const { rows: goneRows } = await sql<{ n: string }>`
         WITH gone AS (
           DELETE FROM ludy_kernel.conversation_message m
@@ -6408,15 +6410,24 @@ export const conversationPurgeExpired = defineCommand({
         )
         SELECT count(*)::text AS n FROM gone`.execute(ctx.trx);
       purgedTtMessages = Number(goneRows[0]?.n ?? 0);
-      if (purgedTtMessages > 0) await eraseGoneProposals(ctx);
+      if (purgedTtMessages > 0) {
+        // If trimming expired messages left any TikTok Shop thread with zero messages remaining, delete that empty thread shell too.
+        const emptyRemoved = await deleteThreads(
+          ctx,
+          sql`c.id = ANY (${affectedConvIds}::uuid[]) AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = c.org_id AND m.conversation_id = c.id)`,
+        );
+        emptiedTtThreads = emptyRemoved.threads;
+        await eraseGoneProposals(ctx);
+      }
     }
+    const totalThreads = erased.threads + emptiedTtThreads;
     const totalMessages = erased.messages + purgedTtMessages;
     const identities = await deleteOrphanIdentities(ctx);
-    if (erased.threads > 0 || totalMessages > 0 || identities > 0) {
-      ctx.audit({ threads: erased.threads, messages: totalMessages, identities, retention_months: retention.retentionMonths });
+    if (totalThreads > 0 || totalMessages > 0 || identities > 0) {
+      ctx.audit({ threads: totalThreads, messages: totalMessages, identities, retention_months: retention.retentionMonths });
     }
     return {
-      threads: erased.threads,
+      threads: totalThreads,
       messages: totalMessages,
       identities,
       more: rows.length >= input.limit || !exhausted || expiredTtMsgs.rows.length >= input.limit,
