@@ -23,7 +23,7 @@ export const PACK_APPLY_NOTES_MAX = 10;
 export const PACK_APPLY_IDEAS_MAX = 10;
 const zDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 // One plain line of text a model wrote: no line break or control character, trimmed, never empty.
-const zLine = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{C}]+$/u, 'one plain line');
+const zLine = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{C}\u2028\u2029]+$/u, 'one plain line');
 
 export const zPackApply = z.strictObject({
   occasion: z.enum(SOCIAL_PACK_OCCASIONS),
@@ -32,7 +32,7 @@ export const zPackApply = z.strictObject({
   notes: z.array(z.strictObject({ on: zDay, title: zLine(120) })).max(PACK_APPLY_NOTES_MAX).default([]),
   ideas: z.array(z.strictObject({ title: zLine(200), note: zLine(500).optional() })).max(PACK_APPLY_IDEAS_MAX).default([]),
 }).refine((v) => packOccasionsBetween(v.on, v.on).some((o) => o.id === v.occasion && o.date === v.on), { message: 'the day is not the occasion\'s day', path: ['on'] });
-export type PackApply = z.infer<typeof zPackApply>;
+type PackApply = z.infer<typeof zPackApply>;
 
 export interface PackSkip {
   type: 'post' | 'note' | 'idea';

@@ -5,7 +5,7 @@
 // grant replaces the older one. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sweepMcpProposalNotices } from '@ludy/kernel';
+import { createOrg, sweepMcpProposalNotices, upsertIdentity } from '@ludy/kernel';
 import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -80,6 +80,23 @@ suite('the occasion pack apply proposal (#8177)', () => {
     expect(await h.executions('social.occasion.pack_apply', made.proposalId)).toBe(1);
   });
 
+  it('skips a post id of another org and never labels it', async () => {
+    const stranger = await upsertIdentity(h.db, { issuer: 'engage-proposals', subject: `owner-${randomUUID()}`, email: `owner-${randomUUID().slice(0, 8)}@engage-proposals.test`, name: 'other owner' });
+    const { orgId: otherOrg } = await createOrg(h.runtime, h.person(stranger), 'Tổ chức khác');
+    const conn = randomUUID();
+    await h.q("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh khác', $4)", [otherOrg, conn, `acct-${randomUUID()}`, stranger]);
+    const made = await h.runtime.execute<{ postId: string }>('social.post.create', { body: 'Bài của tổ chức khác', channels: [{ connectionId: conn }] }, { actor: h.person(stranger), orgId: otherOrg });
+    const own = await draft('Bài của tổ chức này');
+    const { actor } = await h.grant();
+    const proposal = await h.propose(actor, TWIN, { occasion: 'women_day', on: DAY, postIds: [made.postId, own] });
+    await h.approve(proposal.proposalId);
+    const result = (await h.proposal(proposal.proposalId)).result as { applied?: { posts: number }; skipped?: Array<{ type: string; reason: string; ref: string }> } | null;
+    expect(result?.applied?.posts).toBe(1);
+    expect(result?.skipped).toContainEqual({ type: 'post', ref: made.postId, reason: 'not_found' });
+    expect((await h.q('SELECT 1 FROM ludy_social.post_label WHERE post_id = $1', [made.postId])).rowCount).toBe(0);
+    expect(await labelledPosts()).toContain(own);
+  });
+
   it('a pack applied twice for the same occasion reuses the label and the day\'s note and does not label a post twice', async () => {
     const post = await draft('Bài cho gói thứ hai');
     const { actor } = await h.grant();
@@ -144,7 +161,7 @@ suite('the occasion pack apply proposal (#8177)', () => {
     const made = await h.propose(actor, TWIN, { occasion: 'women_day', on: DAY, postIds: [post], notes: [{ on: '2027-03-02', title: 'Nhắc đăng bài' }], ideas: [{ title: 'Ý tưởng trên thẻ' }] });
     const detail = await h.runtime.query<{ engage: { about: Array<{ label: string; value: string }> } | null }>('kernel.inbox.get', { id: made.proposalId }, { actor: owner(), orgId: h.orgId });
     const about = Object.fromEntries((detail.engage?.about ?? []).map((a) => [a.label, a.value]));
-    expect(about.packPosts).toBe('1\n• Bài hiện trên thẻ duyệt [draft]');
+    expect(about.packPosts).toBe('1\n• Bài hiện trên thẻ duyệt [nháp]');
     expect(about.packNotes).toBe('1\n• 2027-03-02: Nhắc đăng bài');
     expect(about.packIdeas).toBe('1\n• Ý tưởng trên thẻ');
   });
