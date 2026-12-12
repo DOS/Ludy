@@ -20,7 +20,7 @@ import {
   parseGoogleWriteSecret,
   resolveGoogleCountryGeoTargets,
   verifyGoogleWriteCustomer,
-  type GoogleWriteAppConfig,
+  type GoogleWriteClientConfig,
 } from './google-write-connector.ts';
 import {
   type AdCreateAd,
@@ -149,11 +149,11 @@ function validHttpsUrl(raw: unknown): string | null {
   }
 }
 
-export interface GoogleAdWriterOptions extends GoogleWriteAppConfig {
+export type GoogleAdWriterOptions = GoogleWriteClientConfig & {
   version?: string;
   fetch?: Fetch;
   now?: () => Date;
-}
+};
 
 export class GoogleAdWriter implements AdWriter {
   readonly provider = GOOGLE_WRITE_PROVIDER;
@@ -166,24 +166,27 @@ export class GoogleAdWriter implements AdWriter {
   private readonly client: GoogleWriteReadClient;
   private readonly fetch: Fetch;
   private readonly developerToken: string;
+  private readonly hubBacked: boolean;
   private readonly version: string;
   private readonly now: () => Date;
 
   constructor(options: GoogleAdWriterOptions) {
+    this.hubBacked = 'hubBacked' in options && options.hubBacked === true;
     this.version = options.version ?? GOOGLE_WRITE_API_VERSION;
-    this.developerToken = options.developerToken;
+    this.developerToken = options.developerToken ?? '';
     this.fetch = googleHostsOnly(options.fetch);
     this.client = new GoogleWriteReadClient(options, options.fetch, this.version);
     this.now = options.now ?? (() => new Date());
   }
 
-  private async mutate(accessToken: string, customerId: string, resource: string, operations: unknown[]): Promise<Array<Record<string, unknown>>> {
+  private async mutate(accessToken: string, customerId: string, resource: string, operations: unknown[], developerToken?: string): Promise<Array<Record<string, unknown>>> {
     if (!GOOGLE_CUSTOMER_ID.test(customerId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
+    const devToken = developerToken ?? this.developerToken;
     const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers/${customerId}/${resource}:mutate`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${accessToken}`,
-        'developer-token': this.developerToken,
+        ...(devToken !== '' ? { 'developer-token': devToken } : {}),
         accept: 'application/json',
         'content-type': 'application/json',
       },
@@ -196,13 +199,14 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   // Atomic multi-resource transaction (`googleAds:mutate`): all operations succeed together or roll back together.
-  private async mutateBundle(accessToken: string, customerId: string, mutateOperations: unknown[]): Promise<Array<Record<string, unknown>>> {
+  private async mutateBundle(accessToken: string, customerId: string, mutateOperations: unknown[], developerToken?: string): Promise<Array<Record<string, unknown>>> {
     if (!GOOGLE_CUSTOMER_ID.test(customerId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
+    const devToken = developerToken ?? this.developerToken;
     const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers/${customerId}/googleAds:mutate`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${accessToken}`,
-        'developer-token': this.developerToken,
+        ...(devToken !== '' ? { 'developer-token': devToken } : {}),
         accept: 'application/json',
         'content-type': 'application/json',
       },
@@ -215,12 +219,12 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   async verify(secret: string, account: { externalAccountId: string; currency?: string }): Promise<AdWriterVerification> {
-    const parsed = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     try {
-      const accessToken = await this.client.accessToken(parsed.refreshToken);
-      const checked = await verifyGoogleWriteCustomer(this.client, accessToken, account.externalAccountId, account.currency);
+      const accessToken = await this.client.resolveAccessToken(parsed);
+      const checked = await verifyGoogleWriteCustomer(this.client, accessToken, account.externalAccountId, account.currency, parsed.developerToken);
       return { canRunAds: checked.canRunAds, scopes: [...GOOGLE_WRITE_SCOPES] };
     } catch (error) {
       throw googleWriteError(error, this.now);
@@ -246,13 +250,14 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   async resolveTargeting(secret: string, query: AdTargetingQuery): Promise<AdTargetingResolution> {
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     const same = (a: unknown, b: string) => typeof a === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
     const regions: Array<{ country: string; name: string; key: string }> = [];
     const interests: Array<{ name: string; id: string }> = [];
     const unknown: string[] = [];
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       for (const region of query.regions) {
         if (!COUNTRY_CODE.test(region.country)) {
           unknown.push(`${region.name} (${region.country})`);
@@ -263,6 +268,8 @@ export class GoogleAdWriter implements AdWriter {
           accessToken,
           customerId,
           `SELECT geo_target_constant.id, geo_target_constant.name, geo_target_constant.country_code FROM geo_target_constant WHERE geo_target_constant.country_code = '${region.country}' AND geo_target_constant.name = '${escaped}' LIMIT 10`,
+          undefined,
+          parsed.developerToken,
         );
         const keys = new Set<string>();
         for (const row of rows) {
@@ -279,6 +286,8 @@ export class GoogleAdWriter implements AdWriter {
           accessToken,
           customerId,
           `SELECT user_interest.user_interest_id, user_interest.name FROM user_interest WHERE user_interest.name = '${escaped}' LIMIT 10`,
+          undefined,
+          parsed.developerToken,
         );
         const ids = new Set<string>();
         for (const row of rows) {
@@ -296,7 +305,7 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   async createCampaign(secret: string, account: AdWriterAccount, input: AdCreateCampaign): Promise<{ id: string }> {
-    const parsed = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     if (!(GOOGLE_OBJECTIVES as readonly string[]).includes(input.objective)) throw new AdPlatformError('bad_request', 'OBJECTIVE_UNSUPPORTED');
@@ -305,7 +314,7 @@ export class GoogleAdWriter implements AdWriter {
     const placeholderMicros = googleAmountToMicros('1', account.currency);
     const tempBudget = `customers/${account.externalAccountId}/campaignBudgets/-1`;
     try {
-      const accessToken = await this.client.accessToken(parsed.refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const responses = await this.mutateBundle(accessToken, account.externalAccountId, [
         {
           campaignBudgetOperation: {
@@ -335,7 +344,7 @@ export class GoogleAdWriter implements AdWriter {
             },
           },
         },
-      ]);
+      ], parsed.developerToken);
       const campaignResource = objectOf(responses[1]?.campaignResult).resourceName;
       return { id: extractResourceId(campaignResource, `customers/${account.externalAccountId}/campaigns/`) };
     } catch (error) {
@@ -344,7 +353,7 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   async createAdSet(secret: string, account: AdWriterAccount, input: AdCreateAdSet): Promise<{ id: string }> {
-    const parsed = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     if (!(GOOGLE_OBJECTIVES as readonly string[]).includes(input.objective)) throw new AdPlatformError('bad_request', 'OBJECTIVE_UNSUPPORTED');
@@ -367,17 +376,19 @@ export class GoogleAdWriter implements AdWriter {
     const campaignResourceName = `customers/${account.externalAccountId}/campaigns/${input.campaignId}`;
     const tempAdGroup = `customers/${account.externalAccountId}/adGroups/-1`;
     try {
-      const accessToken = await this.client.accessToken(parsed.refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const campaignRows = await this.client.search(
         accessToken,
         account.externalAccountId,
         `SELECT campaign.id, campaign.campaign_budget FROM campaign WHERE campaign.id = ${input.campaignId}`,
+        undefined,
+        parsed.developerToken,
       );
       const budgetResourceName = objectOf(campaignRows[0]?.campaign).campaignBudget;
       if (typeof budgetResourceName !== 'string' || !budgetResourceName.startsWith(`customers/${account.externalAccountId}/campaignBudgets/`)) {
         throw new AdPlatformError('bad_request', 'BAD_CAMPAIGN');
       }
-      const countryGeoIds = await resolveGoogleCountryGeoTargets(this.client, accessToken, account.externalAccountId, input.targeting.countries);
+      const countryGeoIds = await resolveGoogleCountryGeoTargets(this.client, accessToken, account.externalAccountId, input.targeting.countries, parsed.developerToken);
       const locationGeoIds = new Set<string>(countryGeoIds);
       for (const region of input.targeting.regions) locationGeoIds.add(region.key);
       const mutateOperations: unknown[] = [
@@ -421,7 +432,7 @@ export class GoogleAdWriter implements AdWriter {
           },
         })),
       ];
-      const responses = await this.mutateBundle(accessToken, account.externalAccountId, mutateOperations);
+      const responses = await this.mutateBundle(accessToken, account.externalAccountId, mutateOperations, parsed.developerToken);
       const adGroupResource = objectOf(responses[2]?.adGroupResult).resourceName;
       return { id: extractResourceId(adGroupResource, `customers/${account.externalAccountId}/adGroups/`) };
     } catch (error) {
@@ -430,7 +441,7 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   async createCreative(secret: string, account: AdWriterAccount, input: AdCreateCreative): Promise<{ id: string }> {
-    const parsed = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     if (input.media) throw new AdPlatformError('bad_request', 'MEDIA_UNSUPPORTED');
@@ -440,7 +451,7 @@ export class GoogleAdWriter implements AdWriter {
     const primaryText = cleanLine(input.primaryText);
     if (headline === '' || primaryText === '') throw new AdPlatformError('bad_request', 'BAD_CREATIVE');
     try {
-      const accessToken = await this.client.accessToken(parsed.refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const results = await this.mutate(accessToken, account.externalAccountId, 'assets', [
         {
           create: {
@@ -455,7 +466,7 @@ export class GoogleAdWriter implements AdWriter {
             },
           },
         },
-      ]);
+      ], parsed.developerToken);
       return { id: extractResourceId(results[0]?.resourceName, `customers/${account.externalAccountId}/assets/`) };
     } catch (error) {
       throw googleWriteError(error, this.now);
@@ -463,16 +474,18 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   async createAd(secret: string, account: AdWriterAccount, input: AdCreateAd): Promise<{ id: string }> {
-    const parsed = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     if (!NUMERIC_ID.test(input.adSetId) || !NUMERIC_ID.test(input.creativeId)) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
     try {
-      const accessToken = await this.client.accessToken(parsed.refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const assetRows = await this.client.search(
         accessToken,
         account.externalAccountId,
         `SELECT asset.id, asset.name, asset.text_asset.text FROM asset WHERE asset.id = ${input.creativeId}`,
+        undefined,
+        parsed.developerToken,
       );
       const asset = objectOf(assetRows[0]?.asset);
       const rawText = objectOf(asset.textAsset).text;
@@ -509,7 +522,7 @@ export class GoogleAdWriter implements AdWriter {
             status: 'PAUSED',
           },
         },
-      ]);
+      ], parsed.developerToken);
       return { id: extractAdCompositeId(results[0]?.resourceName, `customers/${account.externalAccountId}/adGroupAds/`) };
     } catch (error) {
       throw googleWriteError(error, this.now);
@@ -517,7 +530,7 @@ export class GoogleAdWriter implements AdWriter {
   }
 
   async findByTag(secret: string, account: AdWriterAccount, level: AdObjectLevel, tag: string): Promise<AdFoundObject[]> {
-    const parsed = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (parsed.customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     if (!TAG.test(tag)) throw new AdPlatformError('bad_request', 'BAD_TAG');
@@ -530,8 +543,8 @@ export class GoogleAdWriter implements AdWriter {
             ? `SELECT asset.id, asset.name FROM asset WHERE asset.name LIKE '%${tag}%' LIMIT 101`
             : `SELECT ad_group.id, ad_group_ad.ad.id, ad_group_ad.ad.url_custom_parameters FROM ad_group_ad WHERE ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' AND ad_group.name LIKE '%${tag}%' LIMIT 101`;
     try {
-      const accessToken = await this.client.accessToken(parsed.refreshToken);
-      const rows = await this.client.search(accessToken, account.externalAccountId, query);
+      const accessToken = await this.client.resolveAccessToken(parsed);
+      const rows = await this.client.search(accessToken, account.externalAccountId, query, undefined, parsed.developerToken);
       if (rows.length > FIND_BY_TAG_MAX) throw new AdPlatformError('unknown', 'PAGED_ANSWER');
       const found: AdFoundObject[] = [];
       for (const row of rows) {
@@ -573,7 +586,8 @@ export class GoogleAdWriter implements AdWriter {
 
   // Pauses or removes an object (`PAUSED` or `REMOVED` only). Never starts spend.
   async setStatus(secret: string, object: { level: AdObjectLevel; id: string }, status: 'paused' | 'archived'): Promise<void> {
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     const googleStatus = status === 'paused' ? 'PAUSED' : status === 'archived' ? 'REMOVED' : null;
     if (googleStatus === null) throw new AdPlatformError('bad_request', 'STATUS_REFUSED');
     let resource: string;
@@ -595,10 +609,10 @@ export class GoogleAdWriter implements AdWriter {
       throw new AdPlatformError('bad_request', 'BAD_OBJECT');
     }
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const results = await this.mutate(accessToken, customerId, resource, [
         { update: { resourceName, status: googleStatus }, updateMask: 'status' },
-      ]);
+      ], parsed.developerToken);
       if (typeof results[0]?.resourceName !== 'string' || results[0].resourceName === '') throw new AdPlatformError('unknown', 'NOT_CHANGED');
     } catch (error) {
       throw googleWriteError(error, this.now);

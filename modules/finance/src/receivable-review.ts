@@ -19,7 +19,7 @@ import { loadCustomers } from './payment-reminders.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-async function receivableReview(ctx: QueryContext, input: ReceivableReviewInput): Promise<ReceivableReview> {
+export async function receivableReview(ctx: QueryContext, input: ReceivableReviewInput): Promise<ReceivableReview> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const today = await databaseToday(ctx.trx);
   const asOf = input.asOf !== undefined && input.asOf < today ? input.asOf : today;

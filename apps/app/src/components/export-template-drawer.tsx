@@ -2,7 +2,7 @@
 // Slide-over drawer for built-in Excel export presets (MISA SME, Fast Accounting, Bravo)
 // and org-scoped custom export templates (Wave 66c, Refs #7990, #7895).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   CANONICAL_VOUCHER_FIELD_KEYS,
@@ -26,6 +26,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { createSuggestGuard } from '../lib/export-template-suggest-guard.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 
 export interface ExportTemplateDrawerProps {
@@ -112,7 +113,15 @@ export function ExportTemplateDrawer({
   const dateFmtId = useId();
   const suggestPromptId = useId();
 
+  // Draft-generation token (#8114): a suggestion answer may only touch the draft that asked.
+  const suggestGuard = useRef(createSuggestGuard()).current;
+
+  useEffect(() => {
+    if (!open) suggestGuard.invalidate();
+  }, [open, suggestGuard]);
+
   const resetSuggestState = () => {
+    suggestGuard.invalidate();
     setSuggestOpen(false);
     setSuggestPrompt('');
     setSuggestMeta(null);
@@ -156,38 +165,40 @@ export function ExportTemplateDrawer({
     }),
   );
 
-  const suggest = useMutation(
-    orpc.exportTemplates.suggest.mutationOptions({
-      onSuccess: (data) => {
-        setSuggestMeta({
-          source: data.source,
-          aiStatus: data.aiStatus,
-          unmatchedTokens: data.unmatchedTokens,
-          count: data.columns.length,
-        });
-        if (data.columns.length > 0) {
-          setDraft((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  sheetName: data.sheetName,
-                  dateFormat: data.dateFormat,
-                  columns: data.columns.map((col) => ({ ...col })),
-                }
-              : prev,
-          );
-        }
-      },
-    }),
-  );
+  const suggest = useMutation(orpc.exportTemplates.suggest.mutationOptions());
+
+  const applySuggestion = (data: ExportTemplateSuggestResult) => {
+    setSuggestMeta({
+      source: data.source,
+      aiStatus: data.aiStatus,
+      unmatchedTokens: data.unmatchedTokens,
+      count: data.columns.length,
+    });
+    if (data.columns.length > 0) {
+      setDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              sheetName: data.sheetName,
+              dateFormat: data.dateFormat,
+              columns: data.columns.map((col) => ({ ...col })),
+            }
+          : prev,
+      );
+    }
+  };
 
   const runSuggest = () => {
     if (!draft || !suggestPrompt.trim()) return;
-    suggest.mutate({
-      voucherKind: draft.voucherKind,
-      prompt: suggestPrompt.trim(),
-      language: locale === 'en' ? 'en' : 'vi',
-    });
+    const token = suggestGuard.capture();
+    suggest.mutate(
+      {
+        voucherKind: draft.voucherKind,
+        prompt: suggestPrompt.trim(),
+        language: locale === 'en' ? 'en' : 'vi',
+      },
+      { onSuccess: (data) => suggestGuard.applyIfCurrent(token, () => applySuggestion(data)) },
+    );
   };
 
   const downloadFile = useMutation({

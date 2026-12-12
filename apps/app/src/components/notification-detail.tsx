@@ -221,6 +221,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.telegram_chat_displaced');
       case 'kernel.ai_budget':
         return n.detail.level === 'stop' ? t('text.ai_budget_stop') : t('text.ai_budget_warn', { percent: n.detail.percent ?? '' });
+      case 'kernel.coworker_provision_stuck':
+        return t(n.detail.action === 'remove' ? 'text.coworker_provision_stuck_remove' : 'text.coworker_provision_stuck_provision');
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
@@ -283,6 +285,8 @@ export function useNotificationTitle() {
         return titles('kernel_channel_expired');
       case 'kernel.telegram_chat_displaced':
         return titles('kernel_telegram_chat_displaced');
+      case 'kernel.coworker_provision_stuck':
+        return titles('kernel_coworker_provision_stuck');
       case 'kernel.mcp_engage_reads':
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':

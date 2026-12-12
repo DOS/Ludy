@@ -64,16 +64,20 @@ export type ContractRouter = {
   portalList: typeof financeContractParts.portalList;
   portalSync: typeof financeContractParts.portalSync;
   missingInvoices: typeof financeContractParts.missingInvoices;
+  cashCount: typeof financeContractParts.cashCount;
   financeCashForecast: typeof financeContractParts.financeCashForecast;
   financeAskBooks: typeof financeContractParts.financeAskBooks;
   financeOverview: typeof financeContractParts.financeOverview;
   financeWorkbench: typeof financeContractParts.financeWorkbench;
   financeRiskControl: typeof financeContractParts.financeRiskControl;
+  financeRecovery: typeof financeContractParts.financeRecovery;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
   financeMonthEnd: typeof financeContractParts.financeMonthEnd;
   financePeriodic: typeof financeContractParts.financePeriodic;
+  financeCosting: typeof financeContractParts.financeCosting;
   financeYearEnd: typeof financeContractParts.financeYearEnd;
+  financeBadDebtProvision: typeof financeContractParts.financeBadDebtProvision;
   financeFxRevaluation: typeof financeContractParts.financeFxRevaluation;
   financeFxRates: typeof financeContractParts.financeFxRates;
   financeExpenseVariance: typeof financeContractParts.financeExpenseVariance;
@@ -157,16 +161,20 @@ export const contract: ContractRouter = {
   portalList: financeContractParts.portalList,
   portalSync: financeContractParts.portalSync,
   missingInvoices: financeContractParts.missingInvoices,
+  cashCount: financeContractParts.cashCount,
   financeCashForecast: financeContractParts.financeCashForecast,
   financeAskBooks: financeContractParts.financeAskBooks,
   financeOverview: financeContractParts.financeOverview,
   financeWorkbench: financeContractParts.financeWorkbench,
   financeRiskControl: financeContractParts.financeRiskControl,
+  financeRecovery: financeContractParts.financeRecovery,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
   financeMonthEnd: financeContractParts.financeMonthEnd,
   financePeriodic: financeContractParts.financePeriodic,
+  financeCosting: financeContractParts.financeCosting,
   financeYearEnd: financeContractParts.financeYearEnd,
+  financeBadDebtProvision: financeContractParts.financeBadDebtProvision,
   financeFxRevaluation: financeContractParts.financeFxRevaluation,
   financeFxRates: financeContractParts.financeFxRates,
   financeExpenseVariance: financeContractParts.financeExpenseVariance,

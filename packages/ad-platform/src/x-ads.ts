@@ -57,7 +57,7 @@ export interface XAdsSecret {
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const safeCode = (value: unknown): string | undefined => (typeof value === 'string' && SAFE_CODE.test(value) ? value : undefined);
 
-function parseSecret(secret: string): XAdsSecret {
+function parseSecret(secret: string, allowAccessTokenOnly = false): XAdsSecret {
   let parsed: unknown;
   try {
     parsed = JSON.parse(secret);
@@ -65,10 +65,11 @@ function parseSecret(secret: string): XAdsSecret {
     throw new AdPlatformError('token_expired', 'BAD_SECRET');
   }
   const obj = isRecord(parsed) ? parsed : null;
-  const refreshToken = obj?.refreshToken;
-  if (typeof refreshToken !== 'string' || !refreshToken) throw new AdPlatformError('token_expired', 'BAD_SECRET');
+  const refreshToken = typeof obj?.refreshToken === 'string' ? obj.refreshToken : '';
   const accessToken = typeof obj?.accessToken === 'string' ? obj.accessToken : '';
-  return { accessToken, refreshToken };
+  if (refreshToken) return { accessToken, refreshToken };
+  if (allowAccessTokenOnly && accessToken) return { accessToken, refreshToken: '' };
+  throw new AdPlatformError('token_expired', 'BAD_SECRET');
 }
 
 // A failure from X's OAuth or Ads servers: keeps only the HTTP status, safe code, and reset timestamp.
@@ -151,16 +152,23 @@ function parseJsonPreservingMicros(rawText: string): unknown {
   return JSON.parse(safeText) as unknown;
 }
 
+type XAdsClientConfig = XAdsAppConfig | { hubBacked: true; clientId?: string; clientSecret?: string };
+
 class XAdsClient {
   private readonly fetch: Fetch;
-  private readonly app: XAdsAppConfig;
+  private readonly app: { clientId: string; clientSecret: string };
   private readonly version: string;
 
-  constructor(app: XAdsAppConfig, fetchImpl?: Fetch, version: string = X_ADS_API_VERSION) {
-    if (!CLIENT_ID.test(app.clientId)) throw new Error('invalid X Ads client id');
-    if (!app.clientSecret) throw new Error('missing X Ads client secret');
+  constructor(app: XAdsClientConfig, fetchImpl?: Fetch, version: string = X_ADS_API_VERSION) {
+    const hubBacked = 'hubBacked' in app && app.hubBacked === true;
+    const clientId = app.clientId ?? '';
+    const clientSecret = app.clientSecret ?? '';
+    if (!hubBacked) {
+      if (!CLIENT_ID.test(clientId)) throw new Error('invalid X Ads client id');
+      if (!clientSecret) throw new Error('missing X Ads client secret');
+    }
     if (!/^\d{1,3}$/.test(version)) throw new Error('invalid X Ads API version');
-    this.app = app;
+    this.app = { clientId, clientSecret };
     this.fetch = xAdsHostsOnly(fetchImpl);
     this.version = version;
   }
@@ -171,6 +179,7 @@ class XAdsClient {
 
   // OAuth 2.0 confidential client token exchange / refresh using HTTP Basic authentication.
   async token(form: Record<string, string>): Promise<TokenAnswer> {
+    if (!this.app.clientId || !this.app.clientSecret) throw new AdPlatformError('token_expired', 'BAD_SECRET');
     const basic = Buffer.from(`${encodeURIComponent(this.app.clientId)}:${encodeURIComponent(this.app.clientSecret)}`).toString('base64');
     const response = await this.fetch('https://api.x.com/2/oauth2/token', {
       method: 'POST',
@@ -481,26 +490,28 @@ function aggregateAccountRowsFromCampaigns(externalAccountId: string, campaignRo
     }));
 }
 
-export interface XAdsPlatformOptions extends XAdsAppConfig {
+export type XAdsPlatformOptions = XAdsClientConfig & {
   fetch?: Fetch;
   now?: () => Date;
   version?: string;
-}
+};
 
 export class XAdsPlatform implements AdPlatform {
   readonly id = X_ADS_PROVIDER;
   readonly hosts = X_ADS_HOSTS;
   readonly capabilities = X_ADS_CAPABILITIES;
   private readonly client: XAdsClient;
+  private readonly hubBacked: boolean;
   private readonly now: () => Date;
 
   constructor(options: XAdsPlatformOptions) {
+    this.hubBacked = 'hubBacked' in options && options.hubBacked === true;
     this.client = new XAdsClient(options, options.fetch, options.version);
     this.now = options.now ?? (() => new Date());
   }
 
   private async tokenFor(secret: string): Promise<string> {
-    const parsed = parseSecret(secret);
+    const parsed = parseSecret(secret, this.hubBacked);
     // Use the sealed live access token directly so runAdsSync() calling accounts() then readDaily() does not burn
     // X's single-use rotating refresh token; XAdsRefresher renews and re-seals tokens ahead of expiry.
     if (parsed.accessToken) return parsed.accessToken;
@@ -508,7 +519,7 @@ export class XAdsPlatform implements AdPlatform {
   }
 
   async account(secret: string, externalAccountId: string): Promise<AdPlatformAccount> {
-    parseSecret(secret);
+    parseSecret(secret, this.hubBacked);
     if (!X_ACCOUNT_ID.test(externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     try {
       const accessToken = await this.tokenFor(secret);
@@ -522,7 +533,7 @@ export class XAdsPlatform implements AdPlatform {
   }
 
   async accounts(secret: string, externalAccountId?: string): Promise<AdPlatformAccount[]> {
-    parseSecret(secret);
+    parseSecret(secret, this.hubBacked);
     if (externalAccountId !== undefined && !X_ACCOUNT_ID.test(externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     try {
       const accessToken = await this.tokenFor(secret);
@@ -538,7 +549,7 @@ export class XAdsPlatform implements AdPlatform {
   }
 
   async readDaily(secret: string, externalAccountId: string, range: { from: string; to: string }): Promise<AdDailyRow[]> {
-    parseSecret(secret);
+    parseSecret(secret, this.hubBacked);
     if (!X_ACCOUNT_ID.test(externalAccountId) || !isValidDay(range.from) || !isValidDay(range.to) || range.from > range.to) {
       throw new AdPlatformError('bad_request', 'BAD_RANGE');
     }

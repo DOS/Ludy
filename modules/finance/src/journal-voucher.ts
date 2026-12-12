@@ -32,6 +32,7 @@ import { lockBooks } from './books.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
+import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
 import { refuseSecondFxRevaluation } from './fx-revaluation-entry.ts';
 import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
 import {
@@ -127,6 +128,8 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondVatOffset(ctx, legalEntityId, input.description);
     // The year-end revaluation of foreign-currency balances (#6934): one standing at a time, one waiting per entity and reporting date.
     await refuseSecondFxRevaluation(ctx, legalEntityId, input.description);
+    // The year-end bad-debt provision entry (#8159): one standing at a time, one waiting per entity and reporting date.
+    await refuseSecondBadDebtProvision(ctx, legalEntityId, input.description);
     // A month already locked (in that entity) is refused now, while the user is still on the form; the posting guard
     // refuses it again when the proposal is approved, with a lock made since.
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
@@ -276,6 +279,8 @@ export const recordJournalVoucher = defineCommand({
     if (payload.legalEntityId) await refuseSecondVatOffset(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // The same for the year-end revaluation entry (#6934): asked again at the approval, so one posted or proposed since the request refuses this one.
     if (payload.legalEntityId) await refuseSecondFxRevaluation(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    // The same for the year-end bad-debt provision entry (#8159).
+    if (payload.legalEntityId) await refuseSecondBadDebtProvision(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     await checkVatOffsetVoucher(ctx, payload);
     if (journalVoucherTotal(lines) !== payload.total) {
       throw new DomainError('JOURNAL_VOUCHER_INVALID', 422, 'Tổng số tiền không khớp các dòng của phiếu', { problems: ['TOTAL_MISMATCH'] });

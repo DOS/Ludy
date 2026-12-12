@@ -43,6 +43,8 @@ import { money, type Money } from '@ludy/l10n-vn';
 import {
   documentVatByRate,
   form01Indicators,
+  otherRateCause,
+  type OtherRateCause,
   previousVatPeriods,
   vatPeriodOf,
   declaringPeriods,
@@ -92,6 +94,8 @@ export interface VatInvoiceView {
   total: Money;
   rates: RateAmounts[];
   warnings: VatWarning[];
+  // Set when VAT of this invoice sits in the 'other' rate bucket, which no form indicator includes (#8166): why, so the screen and the XML refusal say how to fix it.
+  otherRate?: OtherRateCause;
   // The invoice this one corrects (#916), for a replacement or an adjustment; null for any other. basis: the date its period follows, the posting date of its entry for a purchase
   // (as every purchase is counted, #478) and the date of its own invoice for a sale.
   correction?: { kind: 'replacement' | 'adjustment'; series: string; number: string; basis: 'issue_date' | 'posting_date' } | null;
@@ -202,6 +206,8 @@ function invoiceView(
   const breakdown = documentVatByRate({ vatAmount: doc.vatAmount, subtotal: doc.subtotal, lines, invoiceRates });
   const warnings: VatWarning[] = [];
   if (breakdown.rates.some((r) => r.rate === 'other')) warnings.push('rate_unknown');
+  const otherCause = breakdown.rates.some((r) => r.rate === 'other' && !money(r.vat).isZero()) ? otherRateCause({ lines, invoiceRates }) : null;
+  const otherRateField = otherCause ? { otherRate: otherCause } : {};
   if (breakdown.allocated) warnings.push('rate_split');
   // The rate that applies is the one of the day of the sale (#3535), which is the issue date unless the invoice has a sale date of its own.
   if (breakdown.rates.some((r) => r.rate === '8') && !reducedRateApplies(doc.saleDate ?? doc.issueDate)) warnings.push('reduced_rate_outside_period');
@@ -226,6 +232,7 @@ function invoiceView(
     total: money(doc.total).toFixed(),
     rates: breakdown.rates,
     warnings,
+    ...otherRateField,
     correction:
       doc.correctionKind !== null && doc.correctedSeries !== null && doc.correctedNumber !== null
         ? {

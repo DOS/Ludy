@@ -23,6 +23,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { FrequentReportsCard } from '../components/frequent-reports-card.tsx';
 import { MonthCloseCard } from '../components/month-close-card.tsx';
 import { YearEndCard } from '../components/year-end-card.tsx';
+import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
@@ -30,6 +31,7 @@ import { QuarterSummaryCard } from './quarter-summary-card.tsx';
 import { CitEstimateCard } from './cit-estimate-card.tsx';
 import { ReceivableReviewCard } from './receivable-review-card.tsx';
 import { StaffAdvancesCard } from './staff-advances-card.tsx';
+import { CashCountCard } from '../components/cash-count-card.tsx';
 import { CardSkeleton, Empty, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
@@ -348,8 +350,12 @@ export function AccountingOverviewPage() {
               {chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The overdue receivables by invoice for the year-end review of doubtful debts (#6881); a household has no such list. */}
               {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {/* The year-end bad-debt provision worksheet and its draft entry (#8159); a household has no such list. */}
+              {chosenKind !== 'household' && <BadDebtProvisionCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The staff advances (account 141) still open per person (#6916); a household has none. */}
               {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {/* The cash count worksheet (#8158): a company starts the voucher for a gap; a household gets the record and no voucher. */}
+              <CashCountCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               </TabsContent>
             </Tabs>
           )}

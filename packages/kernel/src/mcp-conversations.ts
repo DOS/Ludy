@@ -165,7 +165,7 @@ function toConversation(row: SummaryRow): McpConversation {
     replyWindowUntil: iso(row.reply_window_until),
     intent: row.intent,
     subject: optionalLine(row.subject, 300),
-    senderUnverified: row.kind === 'email' && row.sender_unverified === true,
+    senderUnverified: row.sender_unverified === true,
     preview: plainLine(row.preview ?? '', MCP_PREVIEW_MAX),
     tainted: true,
   };
