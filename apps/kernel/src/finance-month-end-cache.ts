@@ -67,7 +67,8 @@ export class MonthEndReportCache {
     }
 
     const gen = this.generation;
-    const promise = (async () => {
+    let promise: Promise<T> | undefined;
+    promise = (async () => {
       try {
         const value = await compute();
         if (this.generation === gen) {
