@@ -164,7 +164,7 @@ export function computeAccountingHandoverSummary(
   let depositPassed = 0;
   let acceptancePassed = 0;
 
-  const currencyMap = new Map<string, { sum: Decimal; count: number }>();
+  const currencyMap = new Map<string, { sum: InstanceType<typeof Decimal>; count: number }>();
   const sourceBreakdown: SourceKindBreakdown = {
     crm: 0,
     project: 0,
