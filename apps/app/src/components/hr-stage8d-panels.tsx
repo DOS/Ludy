@@ -15,6 +15,8 @@ import {
   type HrAssetClearanceSummaryResult,
   type HrDepartmentView,
   type HrLeaveCarryoverSettleResult,
+  type HrOffboardingClearanceRemindResult,
+  type HrOffboardingSyncSettlementResult,
   type HrOffboardingTaskCategory,
   type HrOffboardingTaskStatus,
   type HrOneOnOneDraftSummaryResult,
@@ -111,6 +113,8 @@ export function HrOffboardingPanel({
   const [assetClearanceSummary, setAssetClearanceSummary] = useState<HrAssetClearanceSummaryResult | null>(null);
   const [settleMonth, setSettleMonth] = useState(() => vietnamMonth(new Date()));
   const [settledLeaveResult, setSettledLeaveResult] = useState<HrLeaveCarryoverSettleResult | null>(null);
+  const [remindResult, setRemindResult] = useState<HrOffboardingClearanceRemindResult | null>(null);
+  const [syncSettlementResult, setSyncSettlementResult] = useState<HrOffboardingSyncSettlementResult | null>(null);
 
   if (prevEmpId !== employeeId) {
     setPrevEmpId(employeeId);
@@ -128,6 +132,8 @@ export function HrOffboardingPanel({
     setAssetClearanceSummary(null);
     setSettleMonth(vietnamMonth(new Date()));
     setSettledLeaveResult(null);
+    setRemindResult(null);
+    setSyncSettlementResult(null);
   }
 
   const checklistQ = useQuery({
@@ -236,6 +242,32 @@ export function HrOffboardingPanel({
     },
   });
 
+  const clearanceRemindMut = useMutation({
+    mutationFn: () =>
+      client.hr.offboarding.clearanceRemind({
+        employeeId,
+        targets: 'both',
+      }),
+    onSuccess: (res) => {
+      setRemindResult(res);
+    },
+  });
+
+  const syncSettlementMut = useMutation({
+    mutationFn: (payrollRunId: string) =>
+      client.hr.offboarding.syncFinalSettlement({
+        employeeId,
+        payrollRunId,
+        ...(targetEndedOn ? { endedOn: targetEndedOn } : {}),
+        includeUnusedLeave: true,
+        includeSeverance: true,
+      }),
+    onSuccess: (res) => {
+      setSyncSettlementResult(res);
+      void refresh();
+    },
+  });
+
   const amountValid = newAmount.trim() === '' || HR_OFFBOARDING_AMOUNT_RE.test(newAmount.trim());
   const canAddTask = newTitle.trim().length > 0 && amountValid && !addTaskMut.isPending;
 
@@ -259,7 +291,9 @@ export function HrOffboardingPanel({
     completeTerminationMut.error ??
     pdfMut.error ??
     assetClearanceMut.error ??
-    settleOffboardingLeaveMut.error;
+    settleOffboardingLeaveMut.error ??
+    clearanceRemindMut.error ??
+    syncSettlementMut.error;
 
   return (
     <Card className="space-y-4 p-4" data-testid="hr-offboarding-panel">
@@ -350,6 +384,130 @@ export function HrOffboardingPanel({
                 )}
               </div>
             </div>
+          </div>
+
+          <div className="space-y-3 rounded-md border p-3" data-testid="hr-offboarding-pre-exit-readiness">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-foreground">{t('preExitReadinessTitle')}</div>
+              <Badge
+                variant={view.preExitReadiness.blockingItemsCount === 0 ? 'success' : 'warning'}
+                className="tabular-nums"
+                data-testid="hr-offboarding-blocking-badge"
+              >
+                {view.preExitReadiness.blockingItemsCount === 0
+                  ? t('preExitClearBadge')
+                  : t('preExitBlockingBadge', {
+                      count: f.number(view.preExitReadiness.blockingItemsCount),
+                    })}
+              </Badge>
+            </div>
+            <div className="flex flex-wrap gap-1.5" data-testid="hr-offboarding-blocker-counts">
+              <Badge
+                variant={view.preExitReadiness.unreturnedAssetsCount > 0 ? 'warning' : 'outline'}
+                className="tabular-nums"
+                data-testid="hr-offboarding-blocker-assets"
+              >
+                {t('blockerAssets', { count: f.number(view.preExitReadiness.unreturnedAssetsCount) })}
+              </Badge>
+              <Badge
+                variant={view.preExitReadiness.pendingLeaveRequestsCount > 0 ? 'warning' : 'outline'}
+                className="tabular-nums"
+                data-testid="hr-offboarding-blocker-leave"
+              >
+                {t('blockerLeave', { count: f.number(view.preExitReadiness.pendingLeaveRequestsCount) })}
+              </Badge>
+              <Badge
+                variant={view.preExitReadiness.pendingAttendanceCorrectionsCount > 0 ? 'warning' : 'outline'}
+                className="tabular-nums"
+                data-testid="hr-offboarding-blocker-corrections"
+              >
+                {t('blockerCorrections', {
+                  count: f.number(view.preExitReadiness.pendingAttendanceCorrectionsCount),
+                })}
+              </Badge>
+              <Badge
+                variant={view.preExitReadiness.unconfirmedTimesheetsCount > 0 ? 'warning' : 'outline'}
+                className="tabular-nums"
+                data-testid="hr-offboarding-blocker-timesheets"
+              >
+                {t('blockerTimesheets', {
+                  count: f.number(view.preExitReadiness.unconfirmedTimesheetsCount),
+                })}
+              </Badge>
+              <Badge
+                variant={view.preExitReadiness.openSalaryAdvancesCount > 0 ? 'warning' : 'outline'}
+                className="tabular-nums"
+                data-testid="hr-offboarding-blocker-advances"
+              >
+                {t('blockerAdvances', {
+                  count: f.number(view.preExitReadiness.openSalaryAdvancesCount),
+                  amount: f.money(view.preExitReadiness.openSalaryAdvanceAmount, 'VND'),
+                })}
+              </Badge>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11"
+                disabled={view.preExitReadiness.blockingItemsCount === 0 || clearanceRemindMut.isPending}
+                loading={clearanceRemindMut.isPending}
+                onClick={() => clearanceRemindMut.mutate()}
+                data-testid="hr-offboarding-clearance-remind-btn"
+              >
+                {t('clearanceRemindBtn')}
+              </Button>
+              {view.preExitReadiness.draftPayroll && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11"
+                  disabled={view.preExitReadiness.draftPayroll.lineId === null || syncSettlementMut.isPending}
+                  loading={syncSettlementMut.isPending}
+                  onClick={() => syncSettlementMut.mutate(view.preExitReadiness.draftPayroll!.payrollId)}
+                  data-testid="hr-offboarding-sync-settlement-btn"
+                >
+                  {t('syncSettlementBtn')}
+                </Button>
+              )}
+              {view.preExitReadiness.draftPayroll && (
+                <Badge variant="secondary" className="tabular-nums" data-testid="hr-offboarding-draft-payroll-badge">
+                  {t('draftPayrollMeta', { month: view.preExitReadiness.draftPayroll.month })}
+                </Badge>
+              )}
+            </div>
+            {remindResult && (
+              <Badge
+                variant={remindResult.queuedCount > 0 ? 'success' : 'secondary'}
+                className="tabular-nums"
+                data-testid="hr-offboarding-remind-result"
+              >
+                {t('clearanceRemindDone', {
+                  queued: f.number(remindResult.queuedCount),
+                  deduped: f.number(remindResult.deduplicatedCount),
+                  skipped: f.number(remindResult.skippedNoOptInCount),
+                })}
+              </Badge>
+            )}
+            {syncSettlementResult && (
+              <Badge variant="success" className="tabular-nums" data-testid="hr-offboarding-sync-settlement-done">
+                {t('syncSettlementDone', {
+                  month: syncSettlementResult.month,
+                  amount: f.money(syncSettlementResult.syncedTotalAmount, 'VND'),
+                })}
+              </Badge>
+            )}
+            {view.preExitReadiness.draftPayroll === null ? (
+              <p className="text-xs text-muted-foreground" data-testid="hr-offboarding-no-draft-payroll">
+                {t('noDraftPayrollHint', { month: view.settlement.asOfDate.slice(0, 7) })}
+              </p>
+            ) : view.preExitReadiness.draftPayroll.lineId === null ? (
+              <p className="text-xs text-muted-foreground" data-testid="hr-offboarding-missing-draft-line">
+                {t('missingDraftLineHint', { month: view.preExitReadiness.draftPayroll.month })}
+              </p>
+            ) : null}
           </div>
 
           {Number(view.settlement.unusedLeaveDays) > 0 && Number(view.settlement.estimatedLeavePayoutAmount) > 0 && (

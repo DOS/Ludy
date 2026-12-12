@@ -3127,6 +3127,8 @@ export function createRpcHandler(
         revokeAccess: os.hr.offboarding.revokeAccess.handler(hrCommand('hr.offboarding.revoke_access')),
         completeTermination: os.hr.offboarding.completeTermination.handler(hrCommand('hr.offboarding.complete_termination')),
         pdf: os.hr.offboarding.pdf.handler(hrQuery('hr.offboarding.pdf')),
+        clearanceRemind: os.hr.offboarding.clearanceRemind.handler(hrCommand('hr.offboarding.clearance_remind')),
+        syncFinalSettlement: os.hr.offboarding.syncFinalSettlement.handler(hrCommand('hr.offboarding.sync_final_settlement')),
       },
       oneOnOne: {
         list: os.hr.oneOnOne.list.handler(hrQuery('hr.one_on_one.list')),

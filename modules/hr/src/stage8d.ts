@@ -8,13 +8,17 @@ import { sql } from 'kysely';
 import { memberProfiles } from '@ludy/kernel';
 import {
   HR_PULSE_MIN_RESPONSES,
+  buildHrDeepLinkPath,
   tableWrite,
+  validateHrChatSummaryMeta,
   vietnamToday,
   zHrOffboardingBootstrap,
   zHrOffboardingChecklistAsk,
+  zHrOffboardingClearanceRemind,
   zHrOffboardingCompleteTermination,
   zHrOffboardingPdfAsk,
   zHrOffboardingRevokeAccess,
+  zHrOffboardingSyncSettlement,
   zHrOffboardingTaskAdd,
   zHrOffboardingTaskUpdate,
   zHrOneOnOneAiSourceAsk,
@@ -32,10 +36,13 @@ import {
   type HrOffboardingAssetSummary,
   type HrOffboardingBootstrapResult,
   type HrOffboardingChecklistView,
+  type HrOffboardingClearanceRemindResult,
   type HrOffboardingCompleteTerminationResult,
   type HrOffboardingPdfResult,
+  type HrOffboardingPreExitReadiness,
   type HrOffboardingRevokeAccessResult,
   type HrOffboardingSettlementPreview,
+  type HrOffboardingSyncSettlementResult,
   type HrOffboardingTaskCategory,
   type HrOffboardingTaskStatus,
   type HrOffboardingTaskView,
@@ -65,6 +72,7 @@ import { DomainError, defineCommand, defineQuery, type QueryContext } from '@lud
 import { defaultEmployeeCode, sanitizeNoEmDash as sanitizeBaseNoEmDash } from './contract-pdf.ts';
 import {
   MANAGERS,
+  assertLegalEntityAllowed,
   loadEmployee,
   lockEmployeeErasure,
   memberLabel,
@@ -81,6 +89,7 @@ import {
   renderOffboardingMinutesPdf,
 } from './offboarding-pdf.ts';
 import { isoDate as iso, monthEnd, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
+import { LINE_UPDATE_COLUMNS, figuresOf, parseInputs, peopleOf } from './payroll-run.ts';
 
 const OWNERS = ['owner'] as const;
 
@@ -308,8 +317,18 @@ async function buildChecklistState(
   if (emp.erased_at !== null) {
     throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên này đã được xóa theo yêu cầu');
   }
+  await assertLegalEntityAllowed(ctx, emp.legal_entity_id);
 
-  const [assetRows, taskRows, profiles, settlement] = await Promise.all([
+  const [
+    assetRows,
+    taskRows,
+    profiles,
+    settlement,
+    leavePendingRow,
+    correctionPendingRow,
+    timesheetUnconfirmedRow,
+    openAdvanceRows,
+  ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.employee_asset_handover')
       .select([
@@ -341,7 +360,57 @@ async function buildChecklistState(
       .execute(),
     emp.user_id ? memberProfiles(ctx.trx, [emp.user_id]) : Promise.resolve(new Map()),
     computeOffboardingSettlement(ctx, emp, endedOn, terminationReason),
+    ctx.trx
+      .selectFrom('ludy_hr.leave_request')
+      .select(sql<string>`count(*)`.as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id)
+      .where('status', 'in', ['pending_l1', 'pending_final'])
+      .executeTakeFirstOrThrow(),
+    ctx.trx
+      .selectFrom('ludy_hr.attendance_correction_request')
+      .select(sql<string>`count(*)`.as('n'))
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id)
+      .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
+      .executeTakeFirstOrThrow(),
+    ctx.trx
+      .selectFrom('ludy_hr.timesheet_confirmation as tc')
+      .innerJoin('ludy_hr.timesheet_period as tp', (j) =>
+        j.onRef('tp.org_id', '=', 'tc.org_id').onRef('tp.id', '=', 'tc.period_id'),
+      )
+      .select(sql<string>`count(*)`.as('n'))
+      .where('tc.org_id', '=', ctx.orgId)
+      .where('tc.employee_id', '=', emp.id)
+      .where('tp.status', '!=', 'locked')
+      .where('tc.status', 'in', ['pending', 'disputed'])
+      .executeTakeFirstOrThrow(),
+    ctx.trx
+      .selectFrom('ludy_hr.salary_advance_request')
+      .select(['id', 'amount'])
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', emp.id)
+      .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
+      .where('payroll_run_id', 'is', null)
+      .execute(),
   ]);
+
+  const targetPayrollMonth = settlement.asOfDate.slice(0, 7);
+  const draftPayrollRow = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run as pr')
+    .leftJoin('ludy_hr.payroll_line as pl', (j) =>
+      j
+        .onRef('pl.org_id', '=', 'pr.org_id')
+        .onRef('pl.run_id', '=', 'pr.id')
+        .on('pl.employee_id', '=', emp.id)
+        .on('pl.kind', '=', 'pay'),
+    )
+    .select(['pr.id as payroll_id', 'pr.month', 'pr.status', 'pl.id as line_id'])
+    .where('pr.org_id', '=', ctx.orgId)
+    .where('pr.legal_entity_id', '=', emp.legal_entity_id)
+    .where('pr.month', '=', targetPayrollMonth)
+    .where('pr.status', '=', 'draft')
+    .executeTakeFirst();
 
   const assetsById = new Map(assetRows.map((a) => [a.id, a]));
   const assets: HrOffboardingAssetSummary[] = assetRows.map((a) => ({
@@ -389,6 +458,37 @@ async function buildChecklistState(
   const completedOrWaivedCount = tasks.filter((t) => t.status === 'completed' || t.status === 'waived').length;
   const linkedProfile = emp.user_id ? profiles.get(emp.user_id) : undefined;
 
+  const pendingLeaveRequestsCount = Number(leavePendingRow.n);
+  const pendingAttendanceCorrectionsCount = Number(correctionPendingRow.n);
+  const unconfirmedTimesheetsCount = Number(timesheetUnconfirmedRow.n);
+  const openSalaryAdvancesCount = openAdvanceRows.length;
+  const openSalaryAdvanceAmount =
+    openAdvanceRows.length > 0 ? toMoney(sum(openAdvanceRows.map((a) => a.amount))) : '0';
+  const blockingItemsCount =
+    unreturnedAssetsCount +
+    pendingLeaveRequestsCount +
+    pendingAttendanceCorrectionsCount +
+    unconfirmedTimesheetsCount +
+    openSalaryAdvancesCount;
+
+  const preExitReadiness: HrOffboardingPreExitReadiness = {
+    unreturnedAssetsCount,
+    pendingLeaveRequestsCount,
+    pendingAttendanceCorrectionsCount,
+    unconfirmedTimesheetsCount,
+    openSalaryAdvancesCount,
+    openSalaryAdvanceAmount,
+    blockingItemsCount,
+    draftPayroll: draftPayrollRow
+      ? {
+          payrollId: draftPayrollRow.payroll_id,
+          month: draftPayrollRow.month,
+          lineId: draftPayrollRow.line_id ?? null,
+          status: draftPayrollRow.status,
+        }
+      : null,
+  };
+
   return {
     employeeId: emp.id,
     legalEntityId: emp.legal_entity_id,
@@ -405,6 +505,7 @@ async function buildChecklistState(
     pendingTasksCount,
     completedOrWaivedCount,
     settlement,
+    preExitReadiness,
     readyToCompleteTermination:
       tasks.length > 0 && pendingTasksCount === 0 && unreturnedAssetsCount === 0 && emp.status === 'active',
   };
@@ -1115,6 +1216,421 @@ export const offboardingPdf = defineQuery({
       sha256,
       documentTitle: offboardingPdfTitle(state.displayName, effectiveEndedOn),
       employeeName: state.displayName,
+    };
+  },
+});
+
+const OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_TAG = 'offboarding_unused_leave';
+const OFFBOARDING_SEVERANCE_ALLOWANCE_TAG = 'offboarding_severance';
+const OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_LABEL = `Thanh toán phép năm chưa nghỉ (${OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_TAG})`;
+const OFFBOARDING_SEVERANCE_ALLOWANCE_LABEL = `Trợ cấp thôi việc (${OFFBOARDING_SEVERANCE_ALLOWANCE_TAG})`;
+
+export const offboardingClearanceRemind = defineCommand({
+  name: 'hr.offboarding.clearance_remind',
+  input: zHrOffboardingClearanceRemind,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: empTarget,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'chat_delivery', [
+      'channel_id',
+      'recipient_user_id',
+      'kind',
+      'dedupe_key',
+      'deep_link_path',
+      'summary_meta',
+      'status',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<HrOffboardingClearanceRemindResult> => {
+    const actorUserId = userOf(ctx.actor);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
+    const state = await buildChecklistState(ctx, input.employeeId);
+    const blockingItemsCount = state.preExitReadiness.blockingItemsCount;
+
+    if (blockingItemsCount === 0) {
+      ctx.audit({
+        employeeId: state.employeeId,
+        targets: input.targets,
+        blockingItemsCount: 0,
+        queuedCount: 0,
+        deduplicatedCount: 0,
+        skippedNoOptInCount: 0,
+      });
+      return {
+        employeeId: state.employeeId,
+        blockingItemsCount: 0,
+        queuedCount: 0,
+        deduplicatedCount: 0,
+        skippedNoOptInCount: 0,
+      };
+    }
+
+    const todayVn = vietnamToday(ctx.now);
+    const boundedCount = Math.min(Math.max(1, blockingItemsCount), 10_000);
+    const [tenant, members, channels] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['slug'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id', 'role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('role', 'in', ['owner', 'admin', 'member'])
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.chat_channel')
+        .select(['id', 'kind', 'enabled', 'saved_by', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('enabled', '=', true)
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+    ]);
+
+    const roleByUserId = new Map(members.map((m) => [m.user_id, m.role]));
+    const standingChannels = channels.filter((c) => {
+      const saverRole = roleByUserId.get(c.saved_by);
+      return saverRole === 'owner' || saverRole === 'admin';
+    });
+    const standingPersonalIds = standingChannels
+      .filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa')
+      .map((c) => c.id);
+
+    const activeLinks =
+      standingPersonalIds.length > 0
+        ? await ctx.trx
+            .selectFrom('ludy_hr.member_chat_link')
+            .select(['user_id', 'channel_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('kind', 'in', ['telegram', 'zalo_oa'])
+            .where('revoked_at', 'is', null)
+            .where('consent_given_at', 'is not', null)
+            .where('channel_id', 'in', standingPersonalIds)
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .execute()
+        : [];
+
+    const linkByUser = new Map<string, string>();
+    for (const link of activeLinks) {
+      if (!linkByUser.has(link.user_id)) {
+        linkByUser.set(link.user_id, link.channel_id);
+      }
+    }
+
+    const deliveries: Array<{
+      org_id: string;
+      channel_id: string;
+      recipient_user_id: string | null;
+      kind: string;
+      dedupe_key: string;
+      deep_link_path: string;
+      summary_meta: string;
+      status: 'queued';
+    }> = [];
+    let skippedNoOptInCount = 0;
+
+    if (input.targets === 'both' || input.targets === 'employee') {
+      const empChannelId =
+        state.linkedUserId && roleByUserId.has(state.linkedUserId)
+          ? linkByUser.get(state.linkedUserId)
+          : undefined;
+      if (!state.linkedUserId || !empChannelId) {
+        skippedNoOptInCount += 1;
+      } else {
+        const empDeepLink = buildHrDeepLinkPath(tenant?.slug, '/hr/my');
+        if (!empDeepLink) {
+          throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+        }
+        const empMeta = validateHrChatSummaryMeta({
+          event: 'offboarding_clearance_reminder',
+          kind: 'offboarding_clearance_reminder',
+          date: todayVn,
+          count: boundedCount,
+          status: 'pending',
+          title: 'Ludy HR: Bạn có đầu mục bàn giao nghỉ việc cần hoàn tất',
+        });
+        if (!empMeta.ok) {
+          throw new DomainError(empMeta.code, 422, empMeta.message);
+        }
+        deliveries.push({
+          org_id: ctx.orgId,
+          channel_id: empChannelId,
+          recipient_user_id: state.linkedUserId,
+          kind: 'offboarding_clearance_reminder',
+          dedupe_key: `offboarding_clearance:${state.employeeId}:${todayVn}:employee`,
+          deep_link_path: empDeepLink,
+          summary_meta: JSON.stringify(empMeta.value),
+          status: 'queued',
+        });
+      }
+    }
+
+    if (input.targets === 'both' || input.targets === 'hr') {
+      const orgChannel =
+        standingChannels.find((c) => c.kind === 'slack') ??
+        standingChannels.find((c) => c.kind === 'telegram') ??
+        null;
+      let hrChannelId: string | null = orgChannel?.id ?? null;
+      let hrRecipientUserId: string | null = null;
+      if (!hrChannelId) {
+        const actorLinkChannel = linkByUser.get(actorUserId);
+        if (actorLinkChannel) {
+          hrChannelId = actorLinkChannel;
+          hrRecipientUserId = actorUserId;
+        } else {
+          for (const m of members) {
+            if (m.role !== 'owner' && m.role !== 'admin') continue;
+            const chId = linkByUser.get(m.user_id);
+            if (chId) {
+              hrChannelId = chId;
+              hrRecipientUserId = m.user_id;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!hrChannelId) {
+        skippedNoOptInCount += 1;
+      } else {
+        const hrDeepLink = buildHrDeepLinkPath(tenant?.slug, `/hr/employees?employeeId=${state.employeeId}`);
+        if (!hrDeepLink) {
+          throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+        }
+        const hrMeta = validateHrChatSummaryMeta({
+          event: 'offboarding_clearance_reminder',
+          kind: 'offboarding_clearance_reminder',
+          date: todayVn,
+          count: boundedCount,
+          status: 'pending',
+          title: 'Ludy HR: Nhân sự sắp nghỉ việc còn đầu mục bàn giao cần xử lý',
+        });
+        if (!hrMeta.ok) {
+          throw new DomainError(hrMeta.code, 422, hrMeta.message);
+        }
+        deliveries.push({
+          org_id: ctx.orgId,
+          channel_id: hrChannelId,
+          recipient_user_id: hrRecipientUserId,
+          kind: 'offboarding_clearance_reminder',
+          dedupe_key: `offboarding_clearance:${state.employeeId}:${todayVn}:hr`,
+          deep_link_path: hrDeepLink,
+          summary_meta: JSON.stringify(hrMeta.value),
+          status: 'queued',
+        });
+      }
+    }
+
+    let queuedCount = 0;
+    if (deliveries.length > 0) {
+      const inserted = await ctx.trx
+        .insertInto('ludy_hr.chat_delivery')
+        .values(deliveries)
+        .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
+        .returning(['id'])
+        .execute();
+      queuedCount = inserted.length;
+    }
+    const deduplicatedCount = deliveries.length - queuedCount;
+
+    ctx.audit({
+      employeeId: state.employeeId,
+      targets: input.targets,
+      blockingItemsCount,
+      queuedCount,
+      deduplicatedCount,
+      skippedNoOptInCount,
+    });
+
+    return {
+      employeeId: state.employeeId,
+      blockingItemsCount,
+      queuedCount,
+      deduplicatedCount,
+      skippedNoOptInCount,
+    };
+  },
+});
+
+export const offboardingSyncFinalSettlement = defineCommand({
+  name: 'hr.offboarding.sync_final_settlement',
+  input: zHrOffboardingSyncSettlement,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: empTarget,
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS])],
+  handler: async (ctx, input): Promise<HrOffboardingSyncSettlementResult> => {
+    userOf(ctx.actor);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
+    const emp = await loadEmployee(ctx, input.employeeId);
+    await assertLegalEntityAllowed(ctx, emp.legal_entity_id);
+
+    const settlement = await computeOffboardingSettlement(ctx, emp, input.endedOn, input.terminationReason);
+    const targetMonth = settlement.asOfDate.slice(0, 7);
+
+    let targetDraftId = input.payrollRunId;
+    if (targetDraftId === undefined) {
+      const foundByMonth = await ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', emp.legal_entity_id)
+        .where('month', '=', targetMonth)
+        .executeTakeFirst();
+      if (!foundByMonth) {
+        throw new DomainError(
+          'HR_OFFBOARDING_DRAFT_PAYROLL_REQUIRED',
+          409,
+          `Chưa có bảng lương nháp tháng ${targetMonth} để đồng bộ quyết toán`,
+        );
+      }
+      targetDraftId = foundByMonth.id;
+    }
+
+    const targetDraft = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', targetDraftId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!targetDraft) {
+      throw new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương này');
+    }
+    if (targetDraft.legal_entity_id !== emp.legal_entity_id) {
+      throw new DomainError(
+        'HR_RUN_LEGAL_ENTITY_MISMATCH',
+        409,
+        'Bảng lương được chọn thuộc pháp nhân khác với nhân viên này',
+      );
+    }
+    if (targetDraft.status !== 'draft') {
+      throw new DomainError(
+        'HR_RUN_NOT_DRAFT',
+        409,
+        'Bảng lương đã được duyệt, không sửa được nữa; sửa sai bằng dòng điều chỉnh ở kỳ lương sau',
+      );
+    }
+
+    const payLine = await ctx.trx
+      .selectFrom('ludy_hr.payroll_line')
+      .select(['id', 'status', 'inputs'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', targetDraft.id)
+      .where('employee_id', '=', emp.id)
+      .where('kind', '=', 'pay')
+      .forUpdate()
+      .executeTakeFirst();
+    if (!payLine) {
+      throw new DomainError(
+        'HR_OFFBOARDING_PAYROLL_LINE_MISSING',
+        409,
+        'Nhân viên chưa có dòng lương trong bảng lương nháp này. Hãy tính lại bảng lương trước khi đồng bộ quyết toán.',
+      );
+    }
+    if (payLine.status !== 'calculated') {
+      throw new DomainError(
+        'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED',
+        409,
+        'Dòng lương nháp của nhân viên chưa ở trạng thái đã tính hợp lệ để đồng bộ quyết toán',
+      );
+    }
+
+    const [person] = await peopleOf(ctx, targetDraft.legal_entity_id, targetDraft.month, emp.id);
+    if (!person) {
+      throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng của bảng lương này');
+    }
+
+    const leaveDec = input.includeUnusedLeave ? money(settlement.estimatedLeavePayoutAmount) : money('0');
+    const sevDec = input.includeSeverance ? money(settlement.severanceAmount) : money('0');
+    const syncedUnusedLeaveAmount = toMoney(leaveDec);
+    const syncedSeveranceAmount = toMoney(sevDec);
+    const syncedTotalAmount = toMoney(leaveDec.plus(sevDec));
+
+    const existingInputs = parseInputs(payLine.inputs);
+    const keptAllowances = existingInputs.allowances.filter(
+      (a) =>
+        !a.label.includes(OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_TAG) &&
+        !a.label.includes(OFFBOARDING_SEVERANCE_ALLOWANCE_TAG),
+    );
+    const settlementAllowances: typeof keptAllowances = [];
+    if (leaveDec.gt(0)) {
+      settlementAllowances.push({
+        label: OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_LABEL,
+        amount: syncedUnusedLeaveAmount,
+        type: 'other',
+        namedInContract: false,
+        code: 'other',
+      });
+    }
+    if (sevDec.gt(0)) {
+      settlementAllowances.push({
+        label: OFFBOARDING_SEVERANCE_ALLOWANCE_LABEL,
+        amount: syncedSeveranceAmount,
+        type: 'other',
+        namedInContract: false,
+        code: 'other',
+      });
+    }
+    if (keptAllowances.length + settlementAllowances.length > 20) {
+      throw new DomainError(
+        'HR_PAYROLL_ALLOWANCES_LIMIT',
+        422,
+        'Số khoản phụ cấp trên dòng lương đã đạt giới hạn 20 mục',
+      );
+    }
+
+    const nextInputs = zHrPayrollInputs.parse({
+      ...existingInputs,
+      allowances: [...keptAllowances, ...settlementAllowances],
+      allowancesFromCatalog: false,
+    });
+    const figures = figuresOf(person, nextInputs, targetDraft.month, targetDraft.working_days);
+    if (figures.status === 'refused') {
+      throw new DomainError(
+        'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
+        409,
+        figures.refusal ?? 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',
+      );
+    }
+
+    await ctx.trx
+      .updateTable('ludy_hr.payroll_line')
+      .set({
+        employment_id: person.terms.id,
+        inputs: JSON.stringify(nextInputs),
+        ...figures,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', payLine.id)
+      .execute();
+
+    ctx.audit({
+      employeeId: emp.id,
+      payrollRunId: targetDraft.id,
+      lineId: payLine.id,
+      month: targetDraft.month,
+      includeUnusedLeave: input.includeUnusedLeave,
+      includeSeverance: input.includeSeverance,
+    });
+
+    return {
+      employeeId: emp.id,
+      payrollRunId: targetDraft.id,
+      month: targetDraft.month,
+      lineId: payLine.id,
+      syncedUnusedLeaveAmount,
+      syncedSeveranceAmount,
+      syncedTotalAmount,
     };
   },
 });
@@ -2219,6 +2735,8 @@ export const hrStage8dCommands = [
   offboardingTaskUpdate,
   offboardingRevokeAccess,
   offboardingCompleteTermination,
+  offboardingClearanceRemind,
+  offboardingSyncFinalSettlement,
   oneOnOneCreate,
   oneOnOneUpdate,
   oneOnOneDraftAudit,
