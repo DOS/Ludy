@@ -350,90 +350,115 @@ export function RenewalComparisonTable({ report }: { report: RenewalComparisonRe
             </TableCell>
           </TableRow>
 
-          {/* 5. Installment schedule */}
-          <TableRow data-testid="sign-renewal-row-installments">
-            <TableCell className="whitespace-normal align-top font-medium">
-              {t('rowInstallments')}
-            </TableCell>
-            <TableCell className="whitespace-normal align-top">
-              {inst.parentCount > 0 ? (
-                <div className="space-y-0.5">
-                  <div>
-                    {t('installmentSummary', {
-                      count: String(inst.parentCount),
-                      total: formatCompareMoneyDisplay(inst.parentTotal, inst.parentCurrency),
-                    })}
-                  </div>
-                  {inst.parentFirstDueDate || inst.parentLastDueDate ? (
-                    <div className="text-xs text-muted-foreground">
-                      {formatDateSpan(inst.parentFirstDueDate, inst.parentLastDueDate, t('notSetLabel'))}
+          {/* 5. Installment schedule (omitted on confidential envelopes) */}
+          {!inst.omitted ? (
+            <TableRow data-testid="sign-renewal-row-installments">
+              <TableCell className="whitespace-normal align-top font-medium">
+                {t('rowInstallments')}
+              </TableCell>
+              <TableCell className="whitespace-normal align-top">
+                {inst.parentCount > 0 ? (
+                  <div className="space-y-0.5">
+                    <div>
+                      {inst.parentMixedCurrency || inst.parentTotal === null
+                        ? t('installmentMixedSummary', {
+                            count: String(inst.parentCount),
+                            currencies: inst.parentCurrency,
+                          })
+                        : t('installmentSummary', {
+                            count: String(inst.parentCount),
+                            total: formatCompareMoneyDisplay(inst.parentTotal, inst.parentCurrency),
+                          })}
                     </div>
+                    {inst.parentFirstDueDate || inst.parentLastDueDate ? (
+                      <div className="text-xs text-muted-foreground">
+                        {formatDateSpan(
+                          inst.parentFirstDueDate,
+                          inst.parentLastDueDate,
+                          t('notSetLabel'),
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  t('notSetLabel')
+                )}
+              </TableCell>
+              <TableCell className="whitespace-normal align-top">
+                {inst.currentCount > 0 ? (
+                  <div className="space-y-0.5">
+                    <div>
+                      {inst.currentMixedCurrency || inst.currentTotal === null
+                        ? t('installmentMixedSummary', {
+                            count: String(inst.currentCount),
+                            currencies: inst.currentCurrency,
+                          })
+                        : t('installmentSummary', {
+                            count: String(inst.currentCount),
+                            total: formatCompareMoneyDisplay(
+                              inst.currentTotal,
+                              inst.currentCurrency,
+                            ),
+                          })}
+                    </div>
+                    {inst.currentFirstDueDate || inst.currentLastDueDate ? (
+                      <div className="text-xs text-muted-foreground">
+                        {formatDateSpan(
+                          inst.currentFirstDueDate,
+                          inst.currentLastDueDate,
+                          t('notSetLabel'),
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  t('notSetLabel')
+                )}
+              </TableCell>
+              <TableCell className="whitespace-normal align-top">
+                <div className="flex flex-wrap gap-1">
+                  {inst.mixedCurrency ? (
+                    <Badge variant="destructive">{t('mixedCurrencyBadge')}</Badge>
+                  ) : inst.currencyChanged ? (
+                    <Badge variant="destructive">
+                      {t('currencyChangedBadge', {
+                        from: inst.parentCurrency,
+                        to: inst.currentCurrency,
+                      })}
+                    </Badge>
+                  ) : inst.totalDelta && inst.totalDelta !== '0' ? (
+                    <Badge variant="warning">
+                      {`${formatCompareMoneyDisplay(
+                        inst.totalDelta,
+                        inst.currentCount > 0 ? inst.currentCurrency : inst.parentCurrency,
+                        {
+                          signed: true,
+                        },
+                      )}${inst.percentChange ? ` (${inst.percentChange})` : ''}`}
+                    </Badge>
+                  ) : null}
+                  {inst.countDelta !== 0 ? (
+                    <Badge variant="outline">
+                      {t('installmentCountDelta', { delta: formatSignedInt(inst.countDelta) })}
+                    </Badge>
+                  ) : null}
+                  {inst.firstDueShiftDays !== null &&
+                  inst.lastDueShiftDays !== null &&
+                  (inst.firstDueShiftDays !== 0 || inst.lastDueShiftDays !== 0) ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t('installmentDueShift', {
+                        first: formatSignedInt(inst.firstDueShiftDays),
+                        last: formatSignedInt(inst.lastDueShiftDays),
+                      })}
+                    </span>
+                  ) : null}
+                  {!inst.changed ? (
+                    <span className="text-xs text-muted-foreground">{t('unchangedLabel')}</span>
                   ) : null}
                 </div>
-              ) : (
-                t('notSetLabel')
-              )}
-            </TableCell>
-            <TableCell className="whitespace-normal align-top">
-              {inst.currentCount > 0 ? (
-                <div className="space-y-0.5">
-                  <div>
-                    {t('installmentSummary', {
-                      count: String(inst.currentCount),
-                      total: formatCompareMoneyDisplay(inst.currentTotal, inst.currentCurrency),
-                    })}
-                  </div>
-                  {inst.currentFirstDueDate || inst.currentLastDueDate ? (
-                    <div className="text-xs text-muted-foreground">
-                      {formatDateSpan(inst.currentFirstDueDate, inst.currentLastDueDate, t('notSetLabel'))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                t('notSetLabel')
-              )}
-            </TableCell>
-            <TableCell className="whitespace-normal align-top">
-              <div className="flex flex-wrap gap-1">
-                {inst.currencyChanged ? (
-                  <Badge variant="destructive">
-                    {t('currencyChangedBadge', {
-                      from: inst.parentCurrency,
-                      to: inst.currentCurrency,
-                    })}
-                  </Badge>
-                ) : inst.totalDelta && inst.totalDelta !== '0' ? (
-                  <Badge variant="warning">
-                    {`${formatCompareMoneyDisplay(
-                      inst.totalDelta,
-                      inst.currentCount > 0 ? inst.currentCurrency : inst.parentCurrency,
-                      {
-                        signed: true,
-                      },
-                    )}${inst.percentChange ? ` (${inst.percentChange})` : ''}`}
-                  </Badge>
-                ) : null}
-                {inst.countDelta !== 0 ? (
-                  <Badge variant="outline">
-                    {t('installmentCountDelta', { delta: formatSignedInt(inst.countDelta) })}
-                  </Badge>
-                ) : null}
-                {inst.firstDueShiftDays !== null &&
-                inst.lastDueShiftDays !== null &&
-                (inst.firstDueShiftDays !== 0 || inst.lastDueShiftDays !== 0) ? (
-                  <span className="text-xs text-muted-foreground">
-                    {t('installmentDueShift', {
-                      first: formatSignedInt(inst.firstDueShiftDays),
-                      last: formatSignedInt(inst.lastDueShiftDays),
-                    })}
-                  </span>
-                ) : null}
-                {!inst.changed ? (
-                  <span className="text-xs text-muted-foreground">{t('unchangedLabel')}</span>
-                ) : null}
-              </div>
-            </TableCell>
-          </TableRow>
+              </TableCell>
+            </TableRow>
+          ) : null}
 
           {/* 6. Obligation milestones */}
           <TableRow data-testid="sign-renewal-row-milestones">
@@ -570,7 +595,7 @@ export function RenewalTermsCompareCard({
         },
         obligation: parentObligationQuery.data?.obligation ?? null,
         deposit: parentEnvelopeQuery.data?.deposit ?? null,
-        installments: parentInstallmentsQuery.data?.items ?? [],
+        installments: isConfidential ? undefined : (parentInstallmentsQuery.data?.items ?? []),
       },
       {
         envelope: {
@@ -581,11 +606,13 @@ export function RenewalTermsCompareCard({
         },
         obligation: currentObligationQuery.data?.obligation ?? null,
         deposit: currentDeposit ?? null,
-        installments: currentInstallmentsQuery.data?.items ?? [],
+        installments: isConfidential ? undefined : (currentInstallmentsQuery.data?.items ?? []),
       },
+      { omitInstallments: isConfidential },
     );
   }, [
     parentId,
+    isConfidential,
     parentEnvelopeQuery.data,
     parentObligationQuery.data,
     parentInstallmentsQuery.data,
@@ -623,6 +650,7 @@ export function RenewalTermsCompareCard({
     gapText: (days) => t('coverageGapBadge', { days: String(days) }),
     overlapText: (days) => t('coverageOverlapBadge', { days: String(days) }),
     currencyChangedText: (from, to) => t('currencyChangedBadge', { from, to }),
+    mixedCurrencyText: (currencies) => t('briefMixedCurrency', { currencies }),
     bankChangedText: t('bankChangedBadge'),
     autoRenewOn: t('autoRenewOn'),
     autoRenewOff: t('autoRenewOff'),
@@ -693,6 +721,31 @@ export function RenewalTermsCompareCard({
                   {`${formatCompareMoneyDisplay(cv.delta, cv.currentCurrency ?? cv.parentCurrency, {
                     signed: true,
                   })}${cv.percentChange ? ` (${cv.percentChange})` : ''}`}
+                </Badge>
+              ) : null}
+
+              {!cv.currencyChanged && report.deposit.currencyChanged &&
+              report.deposit.parentCurrency &&
+              report.deposit.currentCurrency ? (
+                <Badge variant="destructive">
+                  {t('currencyChangedBadge', {
+                    from: report.deposit.parentCurrency,
+                    to: report.deposit.currentCurrency,
+                  })}
+                </Badge>
+              ) : null}
+
+              {!report.installments.omitted && report.installments.mixedCurrency ? (
+                <Badge variant="destructive">{t('mixedCurrencyBadge')}</Badge>
+              ) : !cv.currencyChanged &&
+                !report.deposit.currencyChanged &&
+                !report.installments.omitted &&
+                report.installments.currencyChanged ? (
+                <Badge variant="destructive">
+                  {t('currencyChangedBadge', {
+                    from: report.installments.parentCurrency,
+                    to: report.installments.currentCurrency,
+                  })}
                 </Badge>
               ) : null}
 

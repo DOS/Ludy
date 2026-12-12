@@ -333,6 +333,65 @@ describe('eSign Slice 64: compareRenewalCommercialTerms pure engine (#8193)', ()
     expect(report.installments.changed).toBe(true);
   });
 
+  it('includes negative installment adjustments honestly in totals, detects mixed currencies without summing them, and reports all currency changes', () => {
+    // 1. Signed credit/refund installment adjustment must reflect in totalDec consistently with count
+    const creditReport = compareRenewalCommercialTerms(
+      makeSnapshot({
+        installments: [
+          { seq: 1, label: 'Đợt 1', amount: '10000000', currency: 'VND', dueDate: '2026-01-10' },
+        ],
+      }),
+      makeSnapshot({
+        installments: [
+          { seq: 1, label: 'Đợt 1', amount: '10000000', currency: 'VND', dueDate: '2027-01-10' },
+          { seq: 2, label: 'Hoàn chiết khấu', amount: '-1500000.50', currency: 'VND', dueDate: '2027-02-10' },
+        ],
+      }),
+    );
+    expect(creditReport.installments.currentCount).toBe(2);
+    expect(creditReport.installments.currentTotal).toBe('8499999.5');
+    expect(creditReport.installments.totalDelta).toBe('-1500000.5');
+
+    // 2. Mixed-currency installment schedule must never sum VND + USD together
+    const mixedReport = compareRenewalCommercialTerms(
+      makeSnapshot({
+        installments: [
+          { seq: 1, label: 'Đợt 1', amount: '10000000', currency: 'VND' },
+        ],
+      }),
+      makeSnapshot({
+        installments: [
+          { seq: 1, label: 'Đợt 1', amount: '10000000', currency: 'VND' },
+          { seq: 2, label: 'Đợt 2', amount: '500', currency: 'USD' },
+        ],
+      }),
+    );
+    expect(mixedReport.installments.currentMixedCurrency).toBe(true);
+    expect(mixedReport.installments.mixedCurrency).toBe(true);
+    expect(mixedReport.installments.currentTotal).toBeNull();
+    expect(mixedReport.installments.totalDelta).toBeNull();
+    expect(mixedReport.installments.currencyChanged).toBe(true);
+    expect(mixedReport.summary.alerts).toContain('currency_changed');
+
+    // 3. Multiple dimensions changing currency must ALL appear in the brief alerts
+    const multiCurReport = compareRenewalCommercialTerms(
+      makeSnapshot({
+        obligation: { contractValue: '10000000', currency: 'VND' },
+        deposit: { amount: '2000000', currency: 'VND' },
+        installments: [{ label: 'Đợt 1', amount: '500', currency: 'USD' }],
+      }),
+      makeSnapshot({
+        obligation: { contractValue: '400', currency: 'USD' },
+        deposit: { amount: '100', currency: 'EUR' },
+        installments: [{ label: 'Đợt 1', amount: '12000000', currency: 'VND' }],
+      }),
+    );
+    const brief = formatRenewalChangeBrief(multiCurReport, 'en');
+    expect(brief).toContain('Contract value: Currency changed (VND -> USD)');
+    expect(brief).toContain('Deposit: Currency changed (VND -> EUR)');
+    expect(brief).toContain('Installments: Currency changed (USD -> VND)');
+  });
+
   it('diffs obligation milestones into added, removed, dateChanged, and unchanged', () => {
     const report = compareRenewalCommercialTerms(
       makeSnapshot({
@@ -519,6 +578,21 @@ describe('eSign Slice 64: SSR rendering and i18n parity (#8193)', () => {
     const formulaEnHtml = renderLocale(<RenewalComparisonTable report={formulaDepositReport} />, 'en');
     expect(formulaEnHtml).toContain('+10%');
     expect(formulaEnHtml).not.toContain('Removed');
+
+    // Confidential envelopes omit installments row completely from table & brief
+    const confidentialReport = compareRenewalCommercialTerms(
+      makeSnapshot({ obligation: { contractValue: '15000000', currency: 'VND' } }),
+      makeSnapshot({ obligation: { contractValue: '18000000', currency: 'VND' } }),
+      { omitInstallments: true },
+    );
+    expect(confidentialReport.installments.omitted).toBe(true);
+    const confidentialHtml = renderLocale(
+      <RenewalComparisonTable report={confidentialReport} />,
+      'vi',
+    );
+    expect(confidentialHtml).not.toContain('data-testid="sign-renewal-row-installments"');
+    const confidentialBrief = formatRenewalChangeBrief(confidentialReport, 'vi');
+    expect(confidentialBrief).not.toContain('Lịch thanh toán');
   });
 
   it('hides RenewalTermsCompareCard for root envelopes and renders hydrated sidebar card for follow-ups', () => {

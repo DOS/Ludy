@@ -134,15 +134,19 @@ interface RenewalDepositComparison {
 }
 
 interface RenewalInstallmentComparison {
+  omitted: boolean;
   parentCount: number;
   currentCount: number;
   countDelta: number;
-  parentTotal: string;
-  currentTotal: string;
+  parentTotal: string | null;
+  currentTotal: string | null;
   totalDelta: string | null;
   percentChange: string | null;
   parentCurrency: string;
   currentCurrency: string;
+  parentMixedCurrency: boolean;
+  currentMixedCurrency: boolean;
+  mixedCurrency: boolean;
   currencyChanged: boolean;
   parentFirstDueDate: string | null;
   parentLastDueDate: string | null;
@@ -203,6 +207,7 @@ export interface RenewalChangeBriefLabels {
   gapText: (days: number) => string;
   overlapText: (days: number) => string;
   currencyChangedText: (from: string, to: string) => string;
+  mixedCurrencyText: (currencies: string) => string;
   bankChangedText: string;
   autoRenewOn: string;
   autoRenewOff: string;
@@ -614,31 +619,42 @@ function compareDeposit(
 
 function summarizeInstallments(items: readonly RenewalCompareInstallmentInput[]): {
   count: number;
-  totalDec: InstanceType<typeof Decimal>;
+  totalDec: InstanceType<typeof Decimal> | null;
   currency: string;
+  mixedCurrency: boolean;
   firstDueDate: string | null;
   lastDueDate: string | null;
 } {
-  let totalDec = new Decimal(0);
-  let currency = 'VND';
+  let runningTotal = new Decimal(0);
+  const currencies = new Set<string>();
   const validDates: string[] = [];
 
   for (const item of items) {
     const dec = parseDecimal(item.amount);
-    if (dec && !dec.isNegative()) {
-      totalDec = totalDec.plus(dec);
+    if (dec) {
+      runningTotal = runningTotal.plus(dec);
     }
-    const itemCur = normalizeCurrency(item.currency);
-    if (itemCur) currency = itemCur;
+    const itemCur = normalizeCurrency(item.currency) ?? 'VND';
+    currencies.add(itemCur);
     const due = normalizeIsoDate(item.dueDate);
     if (due) validDates.push(due);
   }
 
   validDates.sort();
+  const mixedCurrency = currencies.size > 1;
+  const currencyList = Array.from(currencies).sort();
+  const currency =
+    currencyList.length === 0
+      ? 'VND'
+      : currencyList.length === 1
+        ? currencyList[0]!
+        : currencyList.join('/');
+
   return {
     count: items.length,
-    totalDec,
+    totalDec: mixedCurrency ? null : runningTotal,
     currency,
+    mixedCurrency,
     firstDueDate: validDates[0] ?? null,
     lastDueDate: validDates.length > 0 ? validDates[validDates.length - 1]! : null,
   };
@@ -647,21 +663,55 @@ function summarizeInstallments(items: readonly RenewalCompareInstallmentInput[])
 function compareInstallments(
   parentItems: readonly RenewalCompareInstallmentInput[] | null | undefined,
   currentItems: readonly RenewalCompareInstallmentInput[] | null | undefined,
+  omitted = false,
 ): RenewalInstallmentComparison {
+  if (omitted) {
+    return {
+      omitted: true,
+      parentCount: 0,
+      currentCount: 0,
+      countDelta: 0,
+      parentTotal: '0',
+      currentTotal: '0',
+      totalDelta: null,
+      percentChange: null,
+      parentCurrency: 'VND',
+      currentCurrency: 'VND',
+      parentMixedCurrency: false,
+      currentMixedCurrency: false,
+      mixedCurrency: false,
+      currencyChanged: false,
+      parentFirstDueDate: null,
+      parentLastDueDate: null,
+      currentFirstDueDate: null,
+      currentLastDueDate: null,
+      firstDueShiftDays: null,
+      lastDueShiftDays: null,
+      changed: false,
+    };
+  }
+
   const pList = parentItems ?? [];
   const cList = currentItems ?? [];
   const parentStats = summarizeInstallments(pList);
   const currentStats = summarizeInstallments(cList);
   const hasAny = parentStats.count > 0 || currentStats.count > 0;
+  const mixedCurrency = parentStats.mixedCurrency || currentStats.mixedCurrency;
   const currencyChanged = Boolean(
-    parentStats.count > 0 &&
-      currentStats.count > 0 &&
-      parentStats.currency !== currentStats.currency,
+    mixedCurrency ||
+      (parentStats.count > 0 &&
+        currentStats.count > 0 &&
+        parentStats.currency !== currentStats.currency),
   );
 
   let totalDelta: string | null = null;
   let percentChange: string | null = null;
-  if (hasAny && !currencyChanged) {
+  if (
+    hasAny &&
+    !currencyChanged &&
+    parentStats.totalDec !== null &&
+    currentStats.totalDec !== null
+  ) {
     const deltaDec = currentStats.totalDec.minus(parentStats.totalDec);
     totalDelta = formatSignedDecimal(deltaDec);
     if (parentStats.count > 0 && currentStats.count > 0) {
@@ -678,25 +728,34 @@ function compareInstallments(
       ? diffDaysUtc(parentStats.lastDueDate, currentStats.lastDueDate)
       : null;
 
+  const totalsDiffer =
+    parentStats.totalDec === null ||
+    currentStats.totalDec === null ||
+    !parentStats.totalDec.equals(currentStats.totalDec);
+
   const changed = Boolean(
     hasAny &&
       (parentStats.count !== currentStats.count ||
         currencyChanged ||
-        !parentStats.totalDec.equals(currentStats.totalDec) ||
+        totalsDiffer ||
         parentStats.firstDueDate !== currentStats.firstDueDate ||
         parentStats.lastDueDate !== currentStats.lastDueDate),
   );
 
   return {
+    omitted: false,
     parentCount: parentStats.count,
     currentCount: currentStats.count,
     countDelta: currentStats.count - parentStats.count,
-    parentTotal: parentStats.totalDec.toFixed(),
-    currentTotal: currentStats.totalDec.toFixed(),
+    parentTotal: parentStats.totalDec ? parentStats.totalDec.toFixed() : null,
+    currentTotal: currentStats.totalDec ? currentStats.totalDec.toFixed() : null,
     totalDelta,
     percentChange,
     parentCurrency: parentStats.currency,
     currentCurrency: currentStats.currency,
+    parentMixedCurrency: parentStats.mixedCurrency,
+    currentMixedCurrency: currentStats.mixedCurrency,
+    mixedCurrency,
     currencyChanged,
     parentFirstDueDate: parentStats.firstDueDate,
     parentLastDueDate: parentStats.lastDueDate,
@@ -789,12 +848,17 @@ function compareMilestones(
 export function compareRenewalCommercialTerms(
   parent: RenewalCompareSnapshot,
   current: RenewalCompareSnapshot,
+  options?: { omitInstallments?: boolean },
 ): RenewalComparisonReport {
   const contractValue = compareContractValue(parent.obligation, current.obligation);
   const term = compareTerm(parent.obligation, current.obligation);
   const renewalRules = compareRenewalRules(parent.obligation, current.obligation);
   const deposit = compareDeposit(parent.deposit, current.deposit);
-  const installments = compareInstallments(parent.installments, current.installments);
+  const installments = compareInstallments(
+    parent.installments,
+    current.installments,
+    Boolean(options?.omitInstallments),
+  );
   const milestones = compareMilestones(parent.obligation, current.obligation);
 
   const changedSections = [
@@ -884,6 +948,7 @@ function defaultBriefLabels(locale: 'vi' | 'en'): RenewalChangeBriefLabels {
       gapText: (days) => `Coverage gap: ${days}d`,
       overlapText: (days) => `Coverage overlap: ${days}d`,
       currencyChangedText: (from, to) => `Currency changed (${from} -> ${to})`,
+      mixedCurrencyText: (currencies) => `Mixed currencies (${currencies})`,
       bankChangedText: 'Deposit bank account changed',
       autoRenewOn: 'Auto-renew on',
       autoRenewOff: 'Auto-renew off',
@@ -912,6 +977,7 @@ function defaultBriefLabels(locale: 'vi' | 'en'): RenewalChangeBriefLabels {
     gapText: (days) => `Hở hiệu lực ${days} ngày`,
     overlapText: (days) => `Chồng lấn ${days} ngày`,
     currencyChangedText: (from, to) => `Đổi loại tiền (${from} -> ${to})`,
+    mixedCurrencyText: (currencies) => `Nhiều loại tiền (${currencies})`,
     bankChangedText: 'Thay đổi tài khoản ngân hàng nhận cọc',
     autoRenewOn: 'Tự động gia hạn: Bật',
     autoRenewOff: 'Tự động gia hạn: Tắt',
@@ -1040,7 +1106,9 @@ export function formatRenewalChangeBrief(
         ? `${dep.currentDepositPercent}%`
         : '-';
     const depNotes: string[] = [];
-    if (dep.amountDelta && dep.amountDelta !== '0') {
+    if (dep.currencyChanged && dep.parentCurrency && dep.currentCurrency) {
+      depNotes.push(L.currencyChangedText(dep.parentCurrency, dep.currentCurrency));
+    } else if (dep.amountDelta && dep.amountDelta !== '0') {
       const dFmt = formatCompareMoneyDisplay(dep.amountDelta, dep.currentCurrency ?? dep.parentCurrency, {
         signed: true,
       });
@@ -1059,15 +1127,31 @@ export function formatRenewalChangeBrief(
 
   // 5. Installments
   const inst = report.installments;
-  if (inst.parentCount > 0 || inst.currentCount > 0) {
-    const oldInst = `${inst.parentCount} ${L.installmentCountUnit} (${formatCompareMoneyDisplay(inst.parentTotal, inst.parentCurrency)})`;
-    const newInst = `${inst.currentCount} ${L.installmentCountUnit} (${formatCompareMoneyDisplay(inst.currentTotal, inst.currentCurrency)})`;
+  if (!inst.omitted && (inst.parentCount > 0 || inst.currentCount > 0)) {
+    const oldInstSummary = inst.parentMixedCurrency
+      ? inst.parentCurrency
+      : formatCompareMoneyDisplay(inst.parentTotal, inst.parentCurrency);
+    const newInstSummary = inst.currentMixedCurrency
+      ? inst.currentCurrency
+      : formatCompareMoneyDisplay(inst.currentTotal, inst.currentCurrency);
+    const oldInst = `${inst.parentCount} ${L.installmentCountUnit} (${oldInstSummary})`;
+    const newInst = `${inst.currentCount} ${L.installmentCountUnit} (${newInstSummary})`;
     const deltaCurrency = inst.currentCount > 0 ? inst.currentCurrency : inst.parentCurrency;
-    const deltaPart =
-      inst.totalDelta && inst.totalDelta !== '0'
-        ? ` (${formatCompareMoneyDisplay(inst.totalDelta, deltaCurrency, { signed: true })})`
-        : '';
-    lines.push(`- ${L.installmentsLabel}: ${oldInst} -> ${newInst}${deltaPart}`);
+    let suffix = '';
+    if (inst.mixedCurrency) {
+      const mixedCurrencies = Array.from(
+        new Set([
+          ...(inst.parentMixedCurrency ? [inst.parentCurrency] : []),
+          ...(inst.currentMixedCurrency ? [inst.currentCurrency] : []),
+        ]),
+      ).join(', ');
+      suffix = ` [${L.mixedCurrencyText(mixedCurrencies)}]`;
+    } else if (inst.currencyChanged) {
+      suffix = ` [${L.currencyChangedText(inst.parentCurrency, inst.currentCurrency)}]`;
+    } else if (inst.totalDelta && inst.totalDelta !== '0') {
+      suffix = ` (${formatCompareMoneyDisplay(inst.totalDelta, deltaCurrency, { signed: true })})`;
+    }
+    lines.push(`- ${L.installmentsLabel}: ${oldInst} -> ${newInst}${suffix}`);
   }
 
   // 6. Milestones
@@ -1094,17 +1178,33 @@ export function formatRenewalChangeBrief(
     const alertTexts: string[] = [];
     for (const code of report.summary.alerts) {
       if (code === 'currency_changed') {
-        const fromCur = cv.currencyChanged
-          ? (cv.parentCurrency ?? 'VND')
-          : dep.currencyChanged
-            ? (dep.parentCurrency ?? 'VND')
-            : inst.parentCurrency;
-        const toCur = cv.currencyChanged
-          ? (cv.currentCurrency ?? 'VND')
-          : dep.currencyChanged
-            ? (dep.currentCurrency ?? 'VND')
-            : inst.currentCurrency;
-        alertTexts.push(L.currencyChangedText(fromCur, toCur));
+        const currencyAlerts: string[] = [];
+        if (cv.currencyChanged && cv.parentCurrency && cv.currentCurrency) {
+          currencyAlerts.push(
+            `${L.contractValueLabel}: ${L.currencyChangedText(cv.parentCurrency, cv.currentCurrency)}`,
+          );
+        }
+        if (dep.currencyChanged && dep.parentCurrency && dep.currentCurrency) {
+          currencyAlerts.push(
+            `${L.depositLabel}: ${L.currencyChangedText(dep.parentCurrency, dep.currentCurrency)}`,
+          );
+        }
+        if (!inst.omitted && inst.currencyChanged) {
+          if (inst.mixedCurrency) {
+            const mixedCurrencies = Array.from(
+              new Set([
+                ...(inst.parentMixedCurrency ? [inst.parentCurrency] : []),
+                ...(inst.currentMixedCurrency ? [inst.currentCurrency] : []),
+              ]),
+            ).join(', ');
+            currencyAlerts.push(`${L.installmentsLabel}: ${L.mixedCurrencyText(mixedCurrencies)}`);
+          } else {
+            currencyAlerts.push(
+              `${L.installmentsLabel}: ${L.currencyChangedText(inst.parentCurrency, inst.currentCurrency)}`,
+            );
+          }
+        }
+        alertTexts.push(...currencyAlerts);
       } else if (code === 'coverage_gap') {
         alertTexts.push(L.gapText(tm.gapDays));
       } else if (code === 'coverage_overlap') {

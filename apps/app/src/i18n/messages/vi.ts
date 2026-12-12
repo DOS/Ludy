@@ -35549,6 +35549,7 @@ export const vi = {
       noChangesBadge: 'Chưa phát hiện thay đổi',
       alertCountBadge: '{count} cảnh báo',
       currencyChangedBadge: 'Đổi loại tiền: {from} -> {to}',
+      mixedCurrencyBadge: 'Nhiều loại tiền',
       bankChangedBadge: 'Đổi tài khoản nhận cọc',
       coverageContiguousBadge: 'Nối tiếp liên tục',
       coverageGapBadge: 'Hở hiệu lực {days} ngày',
@@ -35586,6 +35587,7 @@ export const vi = {
       depositPercentValue: '{percent}% theo công thức',
       bankChangedAlert: 'Tài khoản ngân hàng nhận cọc đã thay đổi, cần kiểm tra lại trước khi ký.',
       installmentSummary: '{count} đợt ({total})',
+      installmentMixedSummary: '{count} đợt ({currencies})',
       installmentCountDelta: '{delta} đợt',
       installmentDueShift: 'Kỳ đầu {first} ngày, kỳ cuối {last} ngày',
       milestonesSummary: '+{added} thêm, -{removed} bỏ, {changed} đổi hạn',
@@ -35602,6 +35604,7 @@ export const vi = {
       briefNoticeDaysUnit: 'ngày báo trước',
       briefDaysUnit: 'ngày',
       briefInstallmentUnit: 'đợt',
+      briefMixedCurrency: 'Nhiều loại tiền ({currencies})',
       briefDateChangedLabel: 'đổi hạn',
     },
     clauseLibrary: {

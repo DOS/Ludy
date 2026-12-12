@@ -35545,6 +35545,7 @@ export const en = {
       noChangesBadge: 'No changes detected',
       alertCountBadge: '{count} alerts',
       currencyChangedBadge: 'Currency changed: {from} -> {to}',
+      mixedCurrencyBadge: 'Mixed currencies',
       bankChangedBadge: 'Deposit bank changed',
       coverageContiguousBadge: 'Contiguous term',
       coverageGapBadge: '{days}d coverage gap',
@@ -35582,6 +35583,7 @@ export const en = {
       depositPercentValue: '{percent}% formula',
       bankChangedAlert: 'Deposit bank account changed. Verify recipient account details before signing.',
       installmentSummary: '{count} installments ({total})',
+      installmentMixedSummary: '{count} installments ({currencies})',
       installmentCountDelta: '{delta} installments',
       installmentDueShift: 'First {first}d, last {last}d',
       milestonesSummary: '+{added} added, -{removed} removed, {changed} shifted',
@@ -35598,6 +35600,7 @@ export const en = {
       briefNoticeDaysUnit: 'd notice',
       briefDaysUnit: 'd',
       briefInstallmentUnit: 'installments',
+      briefMixedCurrency: 'Mixed currencies ({currencies})',
       briefDateChangedLabel: 'date changed',
     },
     clauseLibrary: {
