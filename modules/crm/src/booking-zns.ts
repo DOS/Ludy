@@ -2,24 +2,106 @@
 // Zalo ZNS booking reminders within a monthly VND cap (#6829, owner decision 2026-12-06):
 // - Owner approves one Zalo-approved booking reminder template once in Ludy and sets the monthly VND cap (step-up MFA).
 // - Automatic reminders (24h and 1h before) queue a ZNS send inside crm.booking.remind even with AI off, only when the
-//   booking carries recorded PDPL consent and a valid Vietnamese phone number, and only within the monthly cap.
+//   booking carries PROVEN PDPL consent (member confirmation or verified Zalo OA shared phone, #8197) and a valid
+//   Vietnamese phone number, within both the per-phone monthly ceiling and the organization's monthly VND cap.
 // - One-off notices run through crm.booking.zns_remind (or Dy's proposal-only twin crm.booking.zns_remind_approved,
 //   approved by an owner or admin in Ludy), always using the fixed approved template, never AI text.
 // - Every money comparison uses @ludy/l10n-vn `money()` (decimal.js) and PostgreSQL NUMERIC under an org advisory lock.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import { mailAddressHash } from '@ludy/kernel';
 import {
+  BOOKING_ZNS_CONSENT_VERSION,
+  BOOKING_ZNS_PER_PHONE_MONTHLY_MAX,
+  isProvenZnsConsentSource,
   normalizeVietnamZnsPhone,
+  zBookingConfirmZnsConsent,
   zBookingZnsConfigSet,
   zBookingZnsRemind,
   zId,
   type BookingZnsConfigView,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, hasFreshMfa, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 
 const ZNS_VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const BOOKING_ZNS_REMIND_QUEUED_EVENT = 'crm.booking.zns_remind_queued';
+
+function znsPhoneCandidates(normalizedPhone: string): [string, string, string] {
+  return [normalizedPhone, `0${normalizedPhone.slice(2)}`, `+${normalizedPhone}`];
+}
+
+// Batch-checks which normalized Vietnam ZNS phones (84xxxxxxxxx) match a live canonical party's verified phone
+// contact_point linked to a live Zalo OA conversation identity (#8183 share-info card, #8197). Single query per page.
+export async function verifiedZaloSharedPhones(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  rawPhones: readonly (string | null | undefined)[],
+): Promise<Set<string>> {
+  const normalized = [...new Set(rawPhones.map((p) => normalizeVietnamZnsPhone(p)).filter((p): p is string => p !== null))];
+  if (normalized.length === 0) return new Set();
+  const candidates = [...new Set(normalized.flatMap(znsPhoneCandidates))];
+  const { rows } = await sql<{ value_norm: string }>`
+    SELECT DISTINCT cp.value_norm
+    FROM ludy_kernel.contact_point cp
+    INNER JOIN ludy_kernel.party p
+      ON p.org_id = cp.org_id
+     AND p.id = cp.party_id
+     AND p.duplicate_of IS NULL
+     AND p.erased_at IS NULL
+    WHERE cp.org_id = ${ctx.orgId}::uuid
+      AND cp.kind = 'phone'
+      AND cp.verified_at IS NOT NULL
+      AND cp.erased_at IS NULL
+      AND cp.value_norm = ANY(${candidates}::text[])
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_kernel.conversation_identity ci
+        WHERE ci.org_id = p.org_id
+          AND ci.party_id = p.id
+          AND ci.provider = 'zalo_oa'
+          AND ci.erased_at IS NULL
+      )`.execute(ctx.trx);
+  const proven = new Set<string>();
+  for (const row of rows) {
+    const zns = normalizeVietnamZnsPhone(row.value_norm);
+    if (zns) proven.add(zns);
+  }
+  return proven;
+}
+
+export async function isBookingZnsConsentProven(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  booking: {
+    phone: string | null;
+    zns_consent_at: Date | string | null;
+    zns_consent_version: string | null;
+    zns_consent_source: string | null;
+  },
+): Promise<boolean> {
+  if (!booking.zns_consent_at || !booking.zns_consent_version) return false;
+  if (isProvenZnsConsentSource(booking.zns_consent_source)) return true;
+  if (booking.zns_consent_source !== 'page_unverified') return false;
+  const normalized = normalizeVietnamZnsPhone(booking.phone);
+  if (!normalized) return false;
+  return (await verifiedZaloSharedPhones(ctx, [normalized])).has(normalized);
+}
+
+async function znsPhoneHash(ctx: Pick<CommandContext, 'trx' | 'orgId'>, normalizedPhone: string): Promise<string> {
+  return mailAddressHash(ctx, `zns:${ctx.orgId}:${normalizedPhone}`);
+}
+
+async function monthPhoneSendCount(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKey: string, phoneHash: string): Promise<number> {
+  const { rows } = await sql<{ n: number }>`
+    SELECT COUNT(*)::int AS n
+    FROM ludy_crm.booking_zns_send
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND month_key = ${monthKey}
+      AND phone_hash = ${phoneHash}
+      AND status IN ('queued', 'sent', 'unknown')`.execute(ctx.trx);
+  return rows[0]?.n ?? 0;
+}
 
 function formatMoney2(value: ReturnType<typeof money>): string {
   return value.toDecimalPlaces(2).toFixed(2);
@@ -263,7 +345,7 @@ export const bookingZnsRemind = defineCommand({
     }
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['id', 'status', 'starts_at', 'phone', 'zns_consent_at', 'zns_consent_version'])
+      .select(['id', 'status', 'starts_at', 'phone', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId.toLowerCase())
       .forUpdate()
@@ -275,10 +357,28 @@ export const bookingZnsRemind = defineCommand({
     if (!booking.zns_consent_at || !booking.zns_consent_version) {
       throw new DomainError('BOOKING_ZNS_NO_CONSENT', 422, 'Khách chưa ghi nhận đồng ý nhận tin nhắc lịch qua Zalo ZNS (PDPL)');
     }
-    if (!normalizeVietnamZnsPhone(booking.phone)) {
+    const normalizedPhone = normalizeVietnamZnsPhone(booking.phone);
+    if (!normalizedPhone) {
       throw new DomainError('BOOKING_ZNS_INVALID_PHONE', 422, 'Lịch hẹn không có số điện thoại di động Việt Nam hợp lệ để gửi Zalo ZNS');
     }
+    if (!(await isBookingZnsConsentProven(ctx, booking))) {
+      throw new DomainError(
+        'BOOKING_ZNS_CONSENT_UNPROVEN',
+        422,
+        'Số điện thoại đặt lịch chưa được xác minh đồng ý nhận nhắc lịch qua Zalo ZNS; hãy nhắn khách xác nhận trên Zalo (ludy_conversation_reply) hoặc để nhân viên xác nhận trên lịch hẹn',
+      );
+    }
     const monthKey = znsMonthKey(ctx.now);
+    const phoneHash = await znsPhoneHash(ctx, normalizedPhone);
+    const phoneCount = await monthPhoneSendCount(ctx, monthKey, phoneHash);
+    if (phoneCount >= BOOKING_ZNS_PER_PHONE_MONTHLY_MAX) {
+      throw new DomainError(
+        'BOOKING_ZNS_PHONE_CAP_REACHED',
+        409,
+        'Số điện thoại này đã nhận đủ số tin nhắc lịch Zalo ZNS tối đa trong tháng',
+        { monthKey, limit: BOOKING_ZNS_PER_PHONE_MONTHLY_MAX },
+      );
+    }
     const usage = await monthSpentVnd(ctx, monthKey);
     const unit = money(config.unit_cost_vnd);
     const cap = money(config.monthly_cap_vnd);
@@ -304,6 +404,7 @@ export const bookingZnsRemind = defineCommand({
         cost_vnd: costVnd,
         status: 'queued',
         requested_by: requesterId,
+        phone_hash: phoneHash,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -313,15 +414,100 @@ export const bookingZnsRemind = defineCommand({
   },
 });
 
+// Member confirmation of Zalo ZNS consent on a booking (#8197): promotes unproven public-page consent (or records direct
+// customer agreement) to proven 'manual' consent and records who confirmed in audit_event.
+export const bookingConfirmZnsConsent = defineCommand({
+  name: 'crm.booking.confirm_zns_consent',
+  input: zBookingConfirmZnsConsent,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<{ bookingId: string; consentProven: true; znsConsentSource: 'manual' }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const userId = ctx.actor.userId;
+    const booking = await ctx.trx
+      .selectFrom('ludy_crm.booking')
+      .select(['id', 'event_type_id', 'status', 'calendar_event_id', 'hold_event_ids', 'phone', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.bookingId.toLowerCase())
+      .forUpdate()
+      .executeTakeFirst();
+    if (!booking || booking.status !== 'confirmed' || booking.calendar_event_id === null) {
+      throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn này');
+    }
+    if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+      const eventType = await ctx.trx
+        .selectFrom('ludy_crm.event_type')
+        .select('host_user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.event_type_id)
+        .executeTakeFirstOrThrow();
+      const eventIds = [booking.calendar_event_id, ...booking.hold_event_ids];
+      const heldEvents = await ctx.trx
+        .selectFrom('ludy_kernel.calendar_event')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', eventIds)
+        .execute();
+      if (eventType.host_user_id !== userId && !heldEvents.some((e) => e.user_id === userId)) {
+        throw new DomainError('BOOKING_HOST_FORBIDDEN', 403, 'Bạn chỉ xác nhận được lịch hẹn do chính mình chủ trì');
+      }
+    }
+    if (!normalizeVietnamZnsPhone(booking.phone)) {
+      throw new DomainError('BOOKING_ZNS_INVALID_PHONE', 422, 'Lịch hẹn không có số điện thoại di động Việt Nam hợp lệ để gửi Zalo ZNS');
+    }
+    const consentVersion = booking.zns_consent_version ?? BOOKING_ZNS_CONSENT_VERSION;
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({
+        zns_consent_at: booking.zns_consent_at ?? ctx.now,
+        zns_consent_version: consentVersion,
+        zns_consent_source: 'manual',
+        zns_consent_confirmed_by: userId,
+        zns_consent_confirmed_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+    ctx.audit({
+      bookingId: booking.id,
+      confirmedBy: userId,
+      previousSource: booking.zns_consent_source,
+      znsConsentSource: 'manual',
+      znsConsentVersion: consentVersion,
+    });
+    return { bookingId: booking.id, consentProven: true, znsConsentSource: 'manual' };
+  },
+});
+
 // Automatic ZNS reminder called from crm.booking.remind (system command, runs even when AI is off).
-// Silently skips without failing email delivery when ZNS is disabled, consent is missing, or monthly cap is reached.
+// Silently skips without failing email delivery when ZNS is disabled, consent is missing or unproven, or caps are reached.
 export async function maybeQueueAutoZnsReminder(
   ctx: CommandContext,
-  booking: { id: string; phone: string | null; zns_consent_at: Date | string | null; zns_consent_version: string | null },
+  booking: {
+    id: string;
+    phone: string | null;
+    zns_consent_at: Date | string | null;
+    zns_consent_version: string | null;
+    zns_consent_source: string | null;
+  },
   lead: '24h' | '1h',
-): Promise<'queued' | 'skipped_disabled' | 'skipped_channel_inactive' | 'skipped_no_consent' | 'skipped_invalid_phone' | 'skipped_duplicate' | 'skipped_cap'> {
+): Promise<
+  | 'queued'
+  | 'skipped_disabled'
+  | 'skipped_channel_inactive'
+  | 'skipped_no_consent'
+  | 'skipped_unproven_consent'
+  | 'skipped_invalid_phone'
+  | 'skipped_duplicate'
+  | 'skipped_phone_cap'
+  | 'skipped_cap'
+> {
   if (!booking.zns_consent_at || !booking.zns_consent_version) return 'skipped_no_consent';
-  if (!normalizeVietnamZnsPhone(booking.phone)) return 'skipped_invalid_phone';
+  const normalizedPhone = normalizeVietnamZnsPhone(booking.phone);
+  if (!normalizedPhone) return 'skipped_invalid_phone';
+  if (!(await isBookingZnsConsentProven(ctx, booking))) return 'skipped_unproven_consent';
   await lockOrgZnsCap(ctx);
   const config = await ctx.trx
     .selectFrom('ludy_crm.booking_zns_config')
@@ -346,6 +532,8 @@ export async function maybeQueueAutoZnsReminder(
     .executeTakeFirst();
   if (prior) return 'skipped_duplicate';
   const monthKey = znsMonthKey(ctx.now);
+  const phoneHash = await znsPhoneHash(ctx, normalizedPhone);
+  if ((await monthPhoneSendCount(ctx, monthKey, phoneHash)) >= BOOKING_ZNS_PER_PHONE_MONTHLY_MAX) return 'skipped_phone_cap';
   const usage = await monthSpentVnd(ctx, monthKey);
   const unit = money(config.unit_cost_vnd);
   const cap = money(config.monthly_cap_vnd);
@@ -362,6 +550,7 @@ export async function maybeQueueAutoZnsReminder(
       lead,
       cost_vnd: costVnd,
       status: 'queued',
+      phone_hash: phoneHash,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -409,6 +598,7 @@ export const bookingZnsSendRead = defineQuery({
         'b.time_zone',
         'b.zns_consent_at',
         'b.zns_consent_version',
+        'b.zns_consent_source',
         'et.title as booking_title',
         'et.location_value',
         't.name as business_name',
@@ -421,6 +611,7 @@ export const bookingZnsSendRead = defineQuery({
     if (!row.zns_consent_at || !row.zns_consent_version) return null;
     const phone = normalizeVietnamZnsPhone(row.phone);
     if (!phone) return null;
+    if (!(await isBookingZnsConsentProven(ctx, row))) return null;
     return {
       sendId: row.send_id,
       channelConnectionId: row.channel_connection_id,
@@ -466,5 +657,5 @@ export const bookingZnsSendSettle = defineCommand({
   },
 });
 
-export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingZnsSendSettle];
+export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingConfirmZnsConsent, bookingZnsSendSettle];
 export const bookingZnsQueries = [bookingZnsConfigGet, bookingZnsSendRead];

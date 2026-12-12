@@ -91,7 +91,7 @@ test("a proposal fills the form marked as the coworker's, the box is locked whil
       "Bánh A",
     );
     await expect(form.getByLabel("Số lượng").first()).toHaveValue("10");
-    await expect(form.getByLabel("Đơn giá").first()).toHaveValue("120000");
+    await expect(form.getByLabel("Đơn giá").first()).toHaveValue("120.000");
     await expect(form.getByLabel("Thuế suất").first()).toHaveValue("8%");
     await expect(page.getByTestId("invoice-line-ai")).toContainText(
       "Thuế suất lấy từ các bản nháp trước, đoạn chữ không nêu thuế suất.",

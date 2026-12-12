@@ -70,6 +70,7 @@ export const crmSegmentBehaviourParties = defineQuery({
           FROM ludy_crm.booking b
          WHERE b.org_id = ${ctx.orgId}::uuid
            AND b.party_id IS NOT NULL
+           AND b.party_unverified = false
            AND b.status IN ('pending', 'confirmed')
            AND b.cancelled_at IS NULL
            AND b.created_at >= ${cutoff}

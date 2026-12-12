@@ -56,6 +56,7 @@ test('asks to issue a draft, sees it issued by the worker with its original stor
 
   await test.step('asking to issue needs a second factor; the owner alone approves their own request', async () => {
     await page.getByTestId('invoice-issue-button').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Phát hành', exact: true }).click();
     await expect(page.getByText('Việc này cần xác thực hai lớp.')).toBeVisible();
     await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
     const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';

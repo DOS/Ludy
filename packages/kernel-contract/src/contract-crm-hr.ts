@@ -99,7 +99,12 @@ import {
   zHrDepartmentCostExportResult,
   zHrDepartmentCostResult,
 } from './hr-department-cost.ts';
-import { zHrPayrollVarianceQuery, zHrPayrollVarianceView } from './hr-stage20.ts';
+import {
+  zHrPayrollVarianceDigestAsk,
+  zHrPayrollVarianceDigestResult,
+  zHrPayrollVarianceQuery,
+  zHrPayrollVarianceView,
+} from './hr-stage20.ts';
 import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
@@ -203,6 +208,8 @@ import {
 } from './crm-deals.ts';
 import {
   zBookingCancel,
+  zBookingConfirmContact,
+  zBookingConfirmZnsConsent,
   zBookingCreate,
   zBookingDealChanged,
   zBookingDealLink,
@@ -948,6 +955,9 @@ export const crmContract = {
     setZnsConfig: oc.input(zBookingZnsConfigSet).output(z.strictObject({ id: z.string(), enabled: z.boolean() })),
     disableZnsConfig: oc.input(z.strictObject({})).output(z.strictObject({ enabled: z.literal(false) })),
     znsRemind: oc.input(zBookingZnsRemind).output(z.strictObject({ sendId: z.string(), status: z.literal('queued'), costVnd: z.string(), monthKey: z.string() })),
+    // Booking security confirmations (#8197): member confirms an unverified contact link or unproven Zalo ZNS consent.
+    confirmContact: oc.input(zBookingConfirmContact).output(z.strictObject({ bookingId: z.string(), partyId: z.string(), contactVerified: z.literal(true) })),
+    confirmZnsConsent: oc.input(zBookingConfirmZnsConsent).output(z.strictObject({ bookingId: z.string(), consentProven: z.literal(true), znsConsentSource: z.literal('manual') })),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
@@ -1518,6 +1528,7 @@ export const hrContract = {
       syncStage8c: oc.input(zHrRunSyncStage8c).output(zHrRunWritten),
       approve: oc.input(zHrRunApprove).output(zHrRunWritten),
       variance: oc.input(zHrPayrollVarianceQuery).output(zHrPayrollVarianceView),
+      varianceDigest: oc.input(zHrPayrollVarianceDigestAsk).output(zHrPayrollVarianceDigestResult),
     },
     recurringAllowances: {
       list: oc.input(zHrRecurringAllowanceList).output(z.array(zHrRecurringAllowanceView)),

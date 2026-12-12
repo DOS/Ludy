@@ -283,7 +283,7 @@ export const JOURNAL_EXPORT_LIMIT = 20_000;
 // Entries with their lines, newest first: those of one legal entity (#1280) in the date range, or the one entry `id`.
 async function loadEntries(
   ctx: QueryContext,
-  filter: { from?: string | undefined; to?: string | undefined; limit?: number | undefined; id?: string; legalEntityId?: string },
+  filter: { from?: string | undefined; to?: string | undefined; limit?: number | undefined; id?: string; legalEntityId?: string; before?: string | undefined },
 ): Promise<JournalEntryView[]> {
   let entries = ctx.trx
     .selectFrom('ludy_finance.journal_entry as j')
@@ -330,11 +330,23 @@ async function loadEntries(
     .where('j.org_id', '=', ctx.orgId)
     .orderBy('j.entry_date', 'desc')
     .orderBy('j.created_at', 'desc')
+    // The id last, so the order is total and a page boundary (the entry `before`) falls between two entries, never inside a tie (#8172).
+    .orderBy('j.id', 'desc')
     .limit(filter.limit ?? 1000);
   if (filter.id) entries = entries.where('j.id', '=', filter.id);
   if (filter.legalEntityId) entries = entries.where('j.legal_entity_id', '=', filter.legalEntityId);
   if (filter.from) entries = entries.where('j.entry_date', '>=', filter.from);
   if (filter.to) entries = entries.where('j.entry_date', '<=', filter.to);
+  // The next page (#8172): the entries after the one named, in the order above. The entry must be one of the org's (and of the entity asked for), else the cursor is refused rather than read as "no more". The
+  // cursor's own date, created_at and id are compared inside the statement: created_at has microseconds and a JavaScript Date keeps only milliseconds, so it must never make the round trip through the driver.
+  if (filter.before) {
+    let cursor = ctx.trx.selectFrom('ludy_finance.journal_entry').select('id').where('org_id', '=', ctx.orgId).where('id', '=', filter.before);
+    if (filter.legalEntityId) cursor = cursor.where('legal_entity_id', '=', filter.legalEntityId);
+    if (!(await cursor.executeTakeFirst())) throw new DomainError('JOURNAL_CURSOR_NOT_FOUND', 404, 'Không tìm thấy bút toán để đọc tiếp');
+    entries = entries.where(
+      sql<boolean>`(j.entry_date, j.created_at, j.id) < (SELECT c.entry_date, c.created_at, c.id FROM ludy_finance.journal_entry AS c WHERE c.org_id = ${ctx.orgId} AND c.id = ${filter.before})`,
+    );
+  }
   const rows = await entries.execute();
   if (rows.length === 0) return [];
   const lines = await ctx.trx
@@ -411,9 +423,28 @@ async function loadEntries(
 
 export const journalList = defineQuery({
   name: 'finance.journal.list',
-  input: zRange.extend({ limit: z.number().int().positive().max(JOURNAL_EXPORT_LIMIT).optional() }),
+  // `before`: the id of the last entry of the page shown, to read the entries after it (#8172).
+  input: zRange.extend({ limit: z.number().int().positive().max(JOURNAL_EXPORT_LIMIT).optional(), before: zId.optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<JournalEntryView[]> => loadEntries(ctx, { ...input, legalEntityId: await resolveLegalEntity(ctx, input.legalEntityId) }),
+});
+
+// How many entries the journal holds for a range (#8172), for "N of M" beside the pages of finance.journal.list. The same entity and date filters as the list, every entry counted, reversals included.
+export const journalCount = defineQuery({
+  name: 'finance.journal.count',
+  input: zRange,
+  access: ALL,
+  handler: async (ctx, input): Promise<{ total: number }> => {
+    let entries = ctx.trx
+      .selectFrom('ludy_finance.journal_entry as j')
+      .select((eb) => eb.fn.countAll<string>().as('total'))
+      .where('j.org_id', '=', ctx.orgId)
+      .where('j.legal_entity_id', '=', await resolveLegalEntity(ctx, input.legalEntityId));
+    if (input.from) entries = entries.where('j.entry_date', '>=', input.from);
+    if (input.to) entries = entries.where('j.entry_date', '<=', input.to);
+    const row = await entries.executeTakeFirstOrThrow();
+    return { total: Number(row.total) };
+  },
 });
 
 // Records one Excel export of the journal (GET /api/export/journal.xlsx) after the workbook is built. It changes

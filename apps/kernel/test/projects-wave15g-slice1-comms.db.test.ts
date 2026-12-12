@@ -490,4 +490,120 @@ suite('projects wave 15G slice 1 comms backend (#7717)', () => {
       }
     });
   });
+
+  it('scrubs cached comms idempotency responses and redacts linked convert_to_task tasks on PDPL erasure (#8040)', async () => {
+    const owner = await newPerson('comms-pdpl-owner');
+    const member = await newPerson('comms-pdpl-member');
+    const org = await createOrg(rt, asUser(owner.userId), 'Comms PDPL Scrub');
+    await inviteMember(owner.userId, org.orgId, member.email, member.userId);
+
+    const { projectId } = await exec<{ projectId: string }>(owner.userId, org.orgId, 'projects.project.create', {
+      name: 'Du an PDPL Comms',
+    });
+
+    const piiEmail = 'comms-idemp-pii@example.com';
+
+    const kChannel = randomUUID();
+    const ch = await rt.execute<ProjectCommsChannelMutateResult>(
+      'projects.comms.channel.create',
+      {
+        projectId,
+        name: `Kenh ${piiEmail}`,
+        description: `Mo ta lien he ${piiEmail}`,
+      },
+      { actor: asUser(member.userId), orgId: org.orgId, idempotencyKey: kChannel },
+    );
+
+    const kThread = randomUUID();
+    const th = await rt.execute<ProjectCommsThreadCreateResult>(
+      'projects.comms.thread.create',
+      {
+        projectId,
+        channelId: ch.channel.id,
+        title: `Chu de ${piiEmail}`,
+        body: `Noi dung dau tien ${piiEmail}`,
+      },
+      { actor: asUser(member.userId), orgId: org.orgId, idempotencyKey: kThread },
+    );
+
+    const kMsg = randomUUID();
+    const reply = await rt.execute<ProjectCommsMessageCreateResult>(
+      'projects.comms.message.create',
+      {
+        projectId,
+        threadId: th.thread.id,
+        body: `Tra loi chua ${piiEmail}`,
+      },
+      { actor: asUser(member.userId), orgId: org.orgId, idempotencyKey: kMsg },
+    );
+
+    const kReact = randomUUID();
+    await rt.execute<ProjectCommsMessageMutateResult>(
+      'projects.comms.message.react',
+      {
+        projectId,
+        threadId: th.thread.id,
+        messageId: reply.message.id,
+        emoji: '👍',
+      },
+      { actor: asUser(member.userId), orgId: org.orgId, idempotencyKey: kReact },
+    );
+
+    const kConvert = randomUUID();
+    const converted = await rt.execute<ProjectCommsMessageConvertToTaskResult>(
+      'projects.comms.message.convert_to_task',
+      {
+        projectId,
+        threadId: th.thread.id,
+        messageId: reply.message.id,
+        title: `Xu ly yeu cau ${piiEmail}`,
+      },
+      { actor: asUser(member.userId), orgId: org.orgId, idempotencyKey: kConvert },
+    );
+
+    // Ensure the linked task has PII in both title and description before erasure.
+    await withAdmin(async (c) => {
+      await c.query(
+        'UPDATE ludy_kernel.task SET description = $1 WHERE org_id = $2 AND id = $3',
+        [`Chi tiet cong viec cho ${piiEmail}`, org.orgId, converted.taskId],
+      );
+    });
+
+    const erased = await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: piiEmail },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erased.erased.find((e) => e.column === 'ludy_projects.project_comms_channel.name')?.rows).toBe(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_projects.project_comms_channel.description')?.rows).toBe(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_projects.project_comms_thread.title')?.rows).toBe(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_projects.project_comms_message.body')?.rows).toBe(2);
+    expect(erased.erased.find((e) => e.column === 'ludy_kernel.task.title')?.rows).toBeGreaterThanOrEqual(1);
+    expect(erased.erased.find((e) => e.column === 'ludy_kernel.task.description')?.rows).toBeGreaterThanOrEqual(1);
+
+    // Every cached idempotency_key.response across the 5 comms commands must contain zero PII, including thread.channelName.
+    await withAdmin(async (c) => {
+      const { rows } = await c.query<{ key: string; command: string; response: Record<string, unknown> }>(
+        'SELECT key, command, response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = ANY($2::text[])',
+        [org.orgId, [kChannel, kThread, kMsg, kReact, kConvert]],
+      );
+      expect(rows.length).toBe(5);
+      for (const row of rows) {
+        const serialized = JSON.stringify(row.response);
+        expect(serialized, `${row.command} cached response still contains PII`).not.toContain(piiEmail);
+      }
+      const byKey = new Map(rows.map((r) => [r.key, r.response as { value?: { thread?: { channelName?: string } } }]));
+      expect(byKey.get(kThread)?.value?.thread?.channelName).not.toContain(piiEmail);
+      expect(byKey.get(kMsg)?.value?.thread?.channelName).not.toContain(piiEmail);
+      expect(byKey.get(kConvert)?.value?.thread?.channelName).not.toContain(piiEmail);
+
+      // The linked task's title and description must have zero PII left.
+      const taskRow = await c.query<{ title: string; description: string | null }>(
+        'SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2',
+        [org.orgId, converted.taskId],
+      );
+      expect(taskRow.rows[0]?.title).not.toContain(piiEmail);
+      expect(taskRow.rows[0]?.description ?? '').not.toContain(piiEmail);
+    });
+  });
 });
