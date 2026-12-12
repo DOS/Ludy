@@ -282,7 +282,14 @@ export function ProjectPortfolioBriefDialog({
     });
   };
 
-  const notesOn = notesInstalled();
+  let notesOn = false;
+  if (open) {
+    try {
+      notesOn = notesInstalled();
+    } catch {
+      notesOn = false;
+    }
+  }
   const canSubmitDraft = Boolean(titleDraft.trim() && bodyDraft.trim());
   const stateKey = brief ? briefStateNoticeKey(brief.aiState) : null;
   const counts = brief?.counts;
