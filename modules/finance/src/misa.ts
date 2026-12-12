@@ -23,6 +23,7 @@ import {
   isFixedAssetAccount,
   parseVatRate,
   money,
+  sum,
   type DecimalValue,
 } from '@ludy/l10n-vn';
 import { isInflow, isStockAccount, resolveMisaGoodsCodes, type AccountParents, type MisaGoodsCode, type ResolvedMisaGoodsCodes, type VoucherType } from '@ludy/kernel-contract';
@@ -168,11 +169,12 @@ export function misaVatRate(rate: string | null): MisaVatRate {
 const NO_RATE: MisaVatRate = { code: null, otherRate: null, percent: null };
 
 /**
- * Spreads a VAT total over lines so the line amounts add up to it exactly. Each line gets its amount times its
- * rate, rounded to whole VND; the rounding difference (an invoice rounds VAT per rate, not per line) goes to the
- * largest line with a positive rate, else to the largest line whose rate is unknown, else to the largest line.
- * Uses the canonical residual tie-breaker (largest |amount|, then higher VAT rate percent, then lowest index)
- * so MISA exports and 01/GTGT VAT returns always agree on ties.
+ * Spreads a VAT total over lines so the line amounts add up to it exactly. When lines carry positive VAT rates,
+ * allocates invoice VAT per rate first using the same rate-level taxable sum and canonical residual tie-breaker
+ * as 01/GTGT (`documentVatByRate`: largest |taxable|, then higher VAT rate percent, then lowest index), and then
+ * distributes each rate's VAT across its member lines (largest |amount|, then lowest line index), so MISA exports
+ * and 01/GTGT VAT returns always agree per rate even on multi-line, multi-rate invoices. When no line carries a
+ * positive rate, falls back to unknown-rate lines, else all lines.
  */
 export function allocateVat(lines: ReadonlyArray<{ amount: string; percent: DecimalValue | null }>, total: string): string[] {
   const target = money(total);
@@ -182,14 +184,58 @@ export function allocateVat(lines: ReadonlyArray<{ amount: string; percent: Deci
   }
   // No VAT on the invoice: no line carries any, whatever rate it shows.
   if (target.isZero()) return lines.map(() => '0');
-  const hasPositiveRate = lines.some((l) => l.percent !== null && l.percent.greaterThan(0));
-  const hasUnknownRate = !hasPositiveRate && lines.some((l) => l.percent === null);
+
+  const rateGroups = new Map<string, { percent: DecimalValue; indices: number[] }>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const percent = lines[i]?.percent;
+    if (percent !== null && percent !== undefined && percent.greaterThan(0)) {
+      const key = percent.toFixed();
+      const group = rateGroups.get(key);
+      if (group) group.indices.push(i);
+      else rateGroups.set(key, { percent, indices: [i] });
+    }
+  }
+
+  if (rateGroups.size > 0) {
+    const groups = [...rateGroups.values()];
+    const { amounts: groupVats } = allocateResidual(
+      groups.map((g) => {
+        const taxable = sum(g.indices.map((i) => lines[i]!.amount));
+        return {
+          estimate: roundToCurrency(taxable.times(g.percent).dividedBy(100), 'VND'),
+          weight: taxable,
+          priority: g.percent,
+        };
+      }),
+      target,
+    );
+
+    const result = lines.map(() => money(0));
+    groups.forEach((g, gi) => {
+      const groupTarget = groupVats[gi] ?? money(0);
+      const { amounts: lineVats } = allocateResidual(
+        g.indices.map((i) => {
+          const amount = money(lines[i]!.amount);
+          return {
+            estimate: roundToCurrency(amount.times(g.percent).dividedBy(100), 'VND'),
+            weight: amount,
+          };
+        }),
+        groupTarget,
+      );
+      g.indices.forEach((lineIndex, k) => {
+        result[lineIndex] = lineVats[k] ?? money(0);
+      });
+    });
+    return result.map(canonical);
+  }
+
+  const hasUnknownRate = lines.some((l) => l.percent === null);
   const { amounts } = allocateResidual(
     lines.map((l) => ({
-      estimate: l.percent ? roundToCurrency(money(l.amount).times(l.percent).dividedBy(100), 'VND') : money(0),
+      estimate: money(0),
       weight: money(l.amount),
-      priority: l.percent,
-      eligible: hasPositiveRate ? l.percent !== null && l.percent.greaterThan(0) : hasUnknownRate ? l.percent === null : true,
+      eligible: hasUnknownRate ? l.percent === null : true,
     })),
     target,
   );

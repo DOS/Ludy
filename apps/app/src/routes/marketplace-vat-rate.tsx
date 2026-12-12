@@ -154,7 +154,7 @@ function Status({ legalEntityId }: { legalEntityId: string }) {
   const t = useTranslations('marketplaceVatRate');
   const rates = useQuery(orpc.marketplace.vatRates.list.queryOptions({ input: { legalEntityId } }));
   if (!rates.data) return null;
-  const current = rowInForce(rates.data.rows, today());
+  const current = rowInForce(rates.data.rows, vietnamToday());
   return (
     <span role="status" className="text-sm text-muted-foreground" data-testid="marketplace-vat-status">
       {rates.data.rows.length === 0 ? t('statusNone') : current ? <RowText row={current} /> : t('statusLater')}

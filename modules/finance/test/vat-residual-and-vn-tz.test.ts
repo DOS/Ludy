@@ -46,6 +46,15 @@ describe('VAT residual tie-breaking consistency (#8295)', () => {
           { amount: '-10', vatRate: '10%' },
         ],
       },
+      {
+        label: 'two lines at 5% plus one line at 10%, total 2 VND',
+        vatTotal: '2',
+        lines: [
+          { amount: '10', vatRate: '5%' },
+          { amount: '10', vatRate: '5%' },
+          { amount: '10', vatRate: '10%' },
+        ],
+      },
     ];
 
     for (const tc of cases) {
