@@ -247,7 +247,7 @@ export function VoucherRecoveryPage() {
                 <TabsTrigger
                   key={tab}
                   value={tab}
-                  className="flex-none min-h-11 px-3"
+                  className="flex-none px-3"
                   data-testid={`recovery-tab-${tab}`}
                 >
                   <span>{t(`tabs.${tab}`)}</span>
