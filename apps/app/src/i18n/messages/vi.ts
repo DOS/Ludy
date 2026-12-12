@@ -24035,7 +24035,6 @@ export const vi = {
         emptyFile: 'Không thể đính kèm tệp rỗng (0 byte).',
         fileTooLarge: 'Tệp "{name}" vượt quá giới hạn tối đa 25 MB.',
         portalSharedBadge: 'Chia sẻ cổng khách hàng',
-        portalCuratedToggle: 'Chia sẻ lên Cổng khách hàng',
         portalCuratedOn: 'Đang chia sẻ cổng',
         portalCuratedOff: 'Chia sẻ cổng khách',
         portalCuratedEnabledToast: 'Đã bật chia sẻ tệp lên Cổng khách hàng',

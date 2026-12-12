@@ -191,7 +191,11 @@ export function ProjectTaskAttachmentsPanel({
           <p className="text-xs text-muted-foreground">{t('softwareMeta.attachments.empty')}</p>
         ) : (
           <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card" data-testid="project-attachment-list">
-            {attachments.map((att) => (
+            {attachments.map((att) => {
+            const toggleLabel = att.portalCurated
+              ? t('softwareMeta.attachments.portalCuratedOn')
+              : t('softwareMeta.attachments.portalCuratedOff');
+            return (
               <li
                 key={att.id}
                 data-testid={`project-attachment-row-${att.id}`}
@@ -226,17 +230,13 @@ export function ProjectTaskAttachmentsPanel({
                       size="sm"
                       variant={att.portalCurated ? 'secondary' : 'outline'}
                       aria-pressed={Boolean(att.portalCurated)}
-                      aria-label={`${t('softwareMeta.attachments.portalCuratedToggle')}: ${att.filename}`}
+                      aria-label={`${toggleLabel}: ${att.filename}`}
                       disabled={togglingPortalId === att.id}
                       onClick={() => onTogglePortalCurated(att, !att.portalCurated)}
                       data-testid={`project-attachment-portal-toggle-${att.id}`}
                       className="min-h-11 md:min-h-8"
                     >
-                      <span>
-                        {att.portalCurated
-                          ? t('softwareMeta.attachments.portalCuratedOn')
-                          : t('softwareMeta.attachments.portalCuratedOff')}
-                      </span>
+                      <span>{toggleLabel}</span>
                     </Button>
                   )}
                   <Button
@@ -269,7 +269,8 @@ export function ProjectTaskAttachmentsPanel({
                   )}
                 </div>
               </li>
-            ))}
+            );
+          })}
           </ul>
         )}
       </section>

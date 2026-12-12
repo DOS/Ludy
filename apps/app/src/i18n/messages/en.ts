@@ -24032,7 +24032,6 @@ export const en = {
         emptyFile: 'Cannot attach an empty (0-byte) file.',
         fileTooLarge: 'File "{name}" exceeds the 25 MB attachment limit.',
         portalSharedBadge: 'Shared on portal',
-        portalCuratedToggle: 'Share on Client Portal',
         portalCuratedOn: 'Shared on portal',
         portalCuratedOff: 'Share on portal',
         portalCuratedEnabledToast: 'Enabled sharing file on Client Portal',

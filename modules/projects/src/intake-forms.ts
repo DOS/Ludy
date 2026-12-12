@@ -124,8 +124,9 @@ export const projectIntakeFormList = defineQuery({
   handler: async (ctx, input): Promise<ProjectIntakeFormListResult> => {
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
-    const canWrite = canWriteProject(ctx.role) && project.status !== 'archived';
-    const canManage = canManageProject(ctx.role, project.owner_user_id, userId);
+    const canWrite = canWriteProject(ctx.role, project.status);
+    const canManage = canManageProject(ctx.role, userId, project.owner_user_id);
+    const now = new Date();
 
     const rows = await ctx.trx
       .selectFrom('ludy_projects.project_intake_form')
@@ -158,7 +159,7 @@ export const projectIntakeFormList = defineQuery({
         const profile = profiles.get(row.created_by);
         const creatorName = profile?.displayName ?? profile?.email ?? null;
         const canManageForm = canManage || row.created_by === userId;
-        return toIntakeFormItem(row, ctx.now, canManageForm, creatorName);
+        return toIntakeFormItem(row, now, canManageForm, creatorName);
       }),
     };
   },
@@ -282,7 +283,7 @@ export const projectIntakeFormRevoke = defineCommand({
     const userId = userOf(ctx.actor);
     const existing = await loadIntakeForm(ctx.trx, ctx.orgId, input.intakeFormId, true);
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, false);
-    const canManage = canManageProject(ctx.role, project.owner_user_id, userId) || existing.created_by === userId;
+    const canManage = canManageProject(ctx.role, userId, project.owner_user_id) || existing.created_by === userId;
     if (!canManage) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người tạo hoặc quản trị viên mới có thể thu hồi biểu mẫu này');
     }
