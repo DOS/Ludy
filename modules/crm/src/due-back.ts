@@ -130,6 +130,7 @@ export async function queryDueBackCustomers(
           JOIN ludy_kernel.conversation_identity ci
             ON ci.org_id = c.org_id
            AND ci.id = c.identity_id
+           AND ci.erased_at IS NULL
            AND ci.provider = 'email'
            AND ci.external_user_id IS NOT NULL
            AND pg_catalog.btrim(ci.external_user_id) <> ''
@@ -177,7 +178,7 @@ export async function queryDueBackCustomers(
           WHERE pm.canonical_party_id = dc.party_id
             AND cc.status = 'active'
             AND c.sender_unverified = false
-            AND ludy_kernel.conversation_access(c.org_id, c.id, true)
+            AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true)
             AND (
               (c.kind = 'email' AND cc.provider = 'email')
               OR (c.kind = 'direct' AND cc.provider = 'telegram' AND cc.chat_state = 'on' AND c.external_thread_id NOT LIKE 'b:%')
