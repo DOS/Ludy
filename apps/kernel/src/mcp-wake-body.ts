@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BANK_CHANGED_READ } from '@ludy/kernel';
 import {
+  ENGAGE_WAKE_SHIPMENT_STATUSES,
   MINUTES_WAKE_TYPE,
   PROJECTS_AUTOMATION_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
@@ -103,6 +104,9 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.quote_viewed': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', viewed_on: 'date' } },
   'engage.deal_stale': { scope: ENGAGE, fields: { deal_id: 'id', next_step_id: 'id', reason: ['no_activity', 'past_close'], since: 'date' } },
   'engage.channel_broken': { scope: ENGAGE, fields: { connection_id: 'id', status: ['expired', 'error'], since: 'date' } },
+  // GHN shipment tracking (#8176; migration 20270516060000): ids, closed status word, and Vietnam calendar day only.
+  'engage.shipment_update': { scope: ENGAGE, fields: { order_id: 'id', shipment_id: 'id', status: ENGAGE_WAKE_SHIPMENT_STATUSES, on: 'date' } },
+  'engage.order_unshipped': { scope: ENGAGE, fields: { order_id: 'id', confirmed_on: 'date' } },
   // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },

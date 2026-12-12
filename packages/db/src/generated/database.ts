@@ -1205,6 +1205,12 @@ export interface CrmSalesOrderShipmentTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status_history: ColumnType<unknown, unknown | undefined, unknown>;
+  cod_collected_vnd: string | null;
+  last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  next_poll_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  poll_backoff_count: Generated<number>;
 }
 
 /** ludy_crm.sales_order */

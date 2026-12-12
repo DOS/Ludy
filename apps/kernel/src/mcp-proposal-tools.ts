@@ -124,6 +124,24 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.sales_order.deliver_approved',
+    tool: 'ludy_sales_order_deliver',
+    title: 'Propose marking a sales order goods line delivered',
+    description:
+      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.sales_order.cancel_approved',
+    tool: 'ludy_sales_order_cancel',
+    title: 'Propose cancelling a confirmed sales order',
+    description:
+      'Proposes cancelling a confirmed sales order with a reason (orderId and version from ludy_sales_order; reason: short text why the order is cancelled, e.g. after GHN returned, cancelled, or lost the shipment). Refused when a person approves if the order changed since (stale version) or already has an unreversed delivery.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'social.post.submit_approved',
     tool: 'ludy_post_submit',
     title: 'Propose sending a post to review',

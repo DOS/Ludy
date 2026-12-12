@@ -141,6 +141,9 @@ const REACHABLE = [
   // with `low_days` set). `kernel.wake.channels`: the ids of Social sign-ins that expired or broke. Each with an instant or a day, never a name, a title, a message, a quote's number, a link or a token; a company grant
   // reads its own org's rows only, and a member-bound grant and a person's own session are refused. Pinned in test/invariant/mcp-wake-engage-wave2.db.test.ts.
   'crm.wake.signals:ludy.read',
+  // GHN shipment tracking wake read (#8176, ADR-0051 decision 13), graduated from step 0 (#8210): ids, closed tracking status word, and Vietnam days only for engage.shipment_update and engage.order_unshipped.
+  // Never returns tracking codes, customer names, phone numbers, addresses, or money; company grants alone. Pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
+  'crm.wake.shipments:ludy.read',
   'social.wake.facts:ludy.read',
   'kernel.wake.channels:ludy.read',
   // The four eSign read-only projections for a company grant (#4438 / #4441, Slice 5c): non-confidential envelopes, single envelope progress with confirmed obligations,
@@ -221,8 +224,8 @@ const ADS_READS: readonly string[] = [];
 const PROPOSAL_READS: readonly string[] = [];
 
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
-// #8176 (GHN shipment tracking, step 0): `crm.wake.shipments:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.shipment_update` and `engage.order_unshipped` (ids, status enum, instants/days only; never customer names, addresses, or notes). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read', 'crm.wake.shipments:ludy.read'];
+// `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
+const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read'];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -317,13 +320,12 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.booking.zns_remind_approved': 'ludy.engage.write',
     // #6823: the twin that creates a GHN shipment from a confirmed sales order with the quoted fee shown on the approval card; it runs only from an approved proposal, as the approver.
     'crm.order.shipment_create_approved': 'ludy.engage.write',
-  };
-  // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {
-    // #8176 (GHN shipment tracking, step 0): proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel an order, run as the approver once approved.
+    // #8176: proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel an order, run as the approver once approved.
     'crm.sales_order.deliver_approved': 'ludy.engage.write',
     'crm.sales_order.cancel_approved': 'ludy.engage.write',
   };
+  // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
+  const PROPOSALS_PENDING: Record<string, string> = {};
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');

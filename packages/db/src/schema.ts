@@ -1440,7 +1440,23 @@ export type CrmBookingZnsSendTable = Refine<
   }
 >;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
-export const SALES_ORDER_SHIPMENT_STATUSES = ['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled'] as const;
+export const SALES_ORDER_SHIPMENT_STATUSES = [
+  'quoting',
+  'quoted',
+  'queued',
+  'created',
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+  'failed',
+  'unknown',
+] as const;
 export type CrmShippingCarrierConfigTable = Refine<
   G.CrmShippingCarrierConfigTable,
   {
