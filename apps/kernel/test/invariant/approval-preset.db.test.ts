@@ -314,18 +314,18 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown was given its approval policy (#8182).
     // 30: the proposal-only twin that sends a fixed Zalo OA share-info card inside the active 48h free reply window (`kernel.conversation.request_info_approved`) was given its approval policy (#8183).
     // +1 (#8311): the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`).
-    // +1 (#8177): the pack-level proposal twin of the occasion campaign pack (`social.occasion.pack_apply_approved`).
-    // +1 (#8185): the proposal-only twin that sends one rebook invite email for a no-show or cancelled booking once a person approves it (`crm.booking.rebook_invite_approved`).
+    // 31 (#8177, graduated): the pack-level proposal twin of the occasion campaign pack (`social.occasion.pack_apply_approved`).
+    // 32 (#8185, graduated): the proposal-only twin that sends one rebook invite email for a no-show or cancelled booking once a person approves it (`crm.booking.rebook_invite_approved`).
     // +1 (#8207): the proposal-only twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) once a person approves it (`crm.event_type.create_approved`).
-    // Two-step exact pin: #8183 is now graduated at 30; derive the exact bumped version from which pending twins (#8311, #8185, #8207) are registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes regardless of merge order.
+    // Two-step exact pin: #8183 (30), #8177 (31) and #8185 (32) are now graduated; derive the exact bumped version from which remaining pending twins (#8311, #8207) are registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes regardless of merge order.
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'social.occasion.pack_apply_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'crm.booking.rebook_invite_approved')).toBe(true);
     const hasPartyFillContact = registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved');
-    const hasBookingRebookInvite = registeredPolicies.some((p) => p.command === 'crm.booking.rebook_invite_approved');
     const hasEventTypeCreate = registeredPolicies.some((p) => p.command === 'crm.event_type.create_approved');
-    // 31: the pack-level proposal twin of the occasion campaign pack (#8177) was given its approval policy after the share-info twin (30); the pending twins (#8311 fill contact, #8185 rebook invite, #8207 default booking type) add one more each only once registered.
-    const expectedPolicyVersion = 31 + Number(hasPartyFillContact) + Number(hasBookingRebookInvite) + Number(hasEventTypeCreate);
+    const expectedPolicyVersion = 32 + Number(hasPartyFillContact) + Number(hasEventTypeCreate);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
