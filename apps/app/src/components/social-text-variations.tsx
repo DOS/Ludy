@@ -36,7 +36,7 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
   const id = useId();
   const keys = useRef(0);
   const [rows, setRows] = useState<Row[]>(() => post.textVariations.map((v) => ({ ...v, key: keys.current++ })));
-  const [aiStatus, setAiStatus] = useState<{ kind: 'added'; n: number } | { kind: 'same' } | null>(null);
+  const [aiStatus, setAiStatus] = useState<{ kind: 'added'; n: number } | { kind: 'same' } | { kind: 'full' } | null>(null);
   const saved = post.textVariations;
   // The saved text the next copy takes; a box showing it is marked.
   const nextText = saved[post.textVariationNext]?.text ?? null;
@@ -59,7 +59,10 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
         setAiStatus({ kind: 'same' });
         return;
       }
-      if (rows.length >= SOCIAL_TEXT_VARIATIONS_MAX) return;
+      if (rows.length >= SOCIAL_TEXT_VARIATIONS_MAX) {
+        setAiStatus({ kind: 'full' });
+        return;
+      }
       const nextNumber = rows.length + 1;
       setRows((current) => (current.length >= SOCIAL_TEXT_VARIATIONS_MAX ? current : [...current, { text, ai: true, key: keys.current++ }]));
       setAiStatus({ kind: 'added', n: nextNumber });
@@ -188,6 +191,9 @@ export function TextVariationsCard({ post, onDone }: { post: { id: string; body:
         )}
         {aiStatus?.kind === 'same' && (
           <p className="text-xs text-muted-foreground">{t('aiSame', { name: marketingName })}</p>
+        )}
+        {aiStatus?.kind === 'full' && (
+          <p className="text-xs text-muted-foreground">{t('full', { max: SOCIAL_TEXT_VARIATIONS_MAX })}</p>
         )}
       </div>
       {(save.error || ai.error) && <ErrorText>{errorMessage(save.error ?? ai.error)}</ErrorText>}
