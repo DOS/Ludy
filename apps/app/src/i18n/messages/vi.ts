@@ -20790,6 +20790,7 @@ export const vi = {
       hr_preboarding_readiness: 'Ly tóm tắt sẵn sàng tiếp nhận nhân viên theo mã ẩn danh C1..Cn (không gửi tên thật hay giấy tờ)',
       hr_shift_schedule_check: 'Ly kiểm tra lịch ca tuần theo mã ẩn danh E1..En (không gửi tên thật hay ghi chú)',
       hr_timesheet_freeze_check: 'Ly kiểm tra trước khi chốt bảng công tháng theo mã ẩn danh E1..En (không gửi tên thật hay ghi chú phản hồi)',
+      hr_payroll_variance_digest: 'Ly tóm tắt biến động lương tháng theo mã ẩn danh D1..Dn và E1..En (không gửi tên thật hay PII)',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',

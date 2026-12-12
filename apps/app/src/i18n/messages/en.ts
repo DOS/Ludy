@@ -20787,6 +20787,7 @@ export const en = {
       hr_preboarding_readiness: 'Summarizing pre-boarding invite readiness using C1..Cn aliases only (zero names or PII)',
       hr_shift_schedule_check: 'Checking weekly shift roster health using E1..En aliases only (zero names or notes)',
       hr_timesheet_freeze_check: 'Checking monthly timesheet pre-freeze readiness using E1..En aliases only (zero names or dispute notes)',
+      hr_payroll_variance_digest: 'Summarizing month-over-month payroll variance using D1..Dn and E1..En aliases only (zero names or PII)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',

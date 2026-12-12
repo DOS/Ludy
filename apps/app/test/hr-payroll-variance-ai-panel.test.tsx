@@ -338,5 +338,7 @@ describe('HrPayrollVarianceAiPanel UI (#8138)', () => {
     expect(Object.keys(viAi).sort()).toEqual(Object.keys(enAi).sort());
     expect(Object.keys(viAi.status).sort()).toEqual(Object.keys(enAi.status).sort());
     expect(Object.keys(viAi.fallbackCta).sort()).toEqual(Object.keys(enAi.fallbackCta).sort());
+    expect(viMessages.aiMeter.features.hr_payroll_variance_digest).toBeTruthy();
+    expect(en.aiMeter.features.hr_payroll_variance_digest).toBeTruthy();
   });
 });
