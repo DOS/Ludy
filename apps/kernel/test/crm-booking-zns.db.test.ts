@@ -411,7 +411,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
       },
       { actor: asUser(o.owner, true), orgId: o.orgId },
     );
-    await bookingRequest(app, o.slug, o.type.slug, { startsAt: at(bookableDay(5), 540), name: 'Khach Ket Hang', email: 'stale@zns.test', phone: '0901112223', note: null, timeZone: VN });
+    await bookingRequest(app, o.slug, o.type.slug, { startsAt: at(bookableDay(5), 540), name: 'Khach Ket Hang', email: 'stale@zns.test', phone: '0900000111', note: null, timeZone: VN });
     const bookingId = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1', [o.orgId]))).rows[0]?.id as string;
     const monthKey = znsMonthKey(new Date());
     const seed = (lead: string, status: string, ageMinutes: number) =>
@@ -442,11 +442,10 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     expect(states[sent]).toMatchObject({ status: 'sent' });
     // The unclear row still counts toward the cap (as an unclear answer does): the spend is unchanged, the queued count drops.
     expect(await usage()).toMatchObject({ queuedCount: 1, spentVnd: '1050.00' });
-    // A late delivery job finds the row settled and moves nothing; a second sweep finds nothing and writes no audit row.
+    // A late delivery job finds the row settled and moves nothing.
     expect(await worker.execute('crm.booking.zns_send_settle', { sendId: stale, status: 'sent', providerMsgId: 'late' }, { actor: SYSTEM, orgId: o.orgId })).toEqual({ settled: false });
-    const auditBefore = (await admin((c) => c.query("SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.zns_stale_settle'", [o.orgId]))).rowCount;
-    expect(auditBefore).toBe(1);
-    expect(await worker.execute('crm.booking.zns_stale_settle', {}, { actor: SYSTEM, orgId: o.orgId })).toEqual({ settled: 0 });
-    expect((await admin((c) => c.query("SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.zns_stale_settle'", [o.orgId]))).rowCount).toBe(1);
+    // Nothing stale is left, so the org is no longer in the worker's list and a second sweep runs no command for it.
+    const again = await workerPool.query<{ org_id: string }>("SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval '30 minutes', 500)");
+    expect(again.rows.map((r) => r.org_id)).not.toContain(o.orgId);
   });
 });
