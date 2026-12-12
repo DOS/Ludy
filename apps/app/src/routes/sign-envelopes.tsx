@@ -21,6 +21,7 @@ import {
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
@@ -32,6 +33,7 @@ import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialo
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import { MoveToFolderDialog } from '../components/sign/move-to-folder-dialog.tsx';
+import { PostSignArchiveOrganizerDialog } from '../components/sign/post-sign-archive-organizer-dialog.tsx';
 import { SignFoldersBar } from '../components/sign/sign-folders-bar.tsx';
 import {
   SignBatchObligationTasksDialog,
@@ -78,6 +80,18 @@ import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { buildRenewalObligationTaskInput } from '../lib/sign-obligation-tasks.ts';
+import {
+  ARCHIVE_BULK_MAX,
+  archiveLedgerCsvFilename,
+  buildArchiveLedgerCsv,
+  collectArchiveYears,
+  filterArchiveEnvelopes,
+  getCurrentVietnamYear,
+  getVietnamTodayYmd,
+  type ArchiveFilingFilter,
+  type ArchiveOriginFilter,
+  type ArchiveQuarterFilter,
+} from '../lib/sign-archive-organizer.ts';
 import {
   SIGN_UPLOAD_ACCEPT,
   SignSessionMismatchError,
@@ -2099,10 +2113,16 @@ export function SignEnvelopesPage() {
   const [pulseBriefOpen, setPulseBriefOpen] = useState<boolean>(false);
   const [pulseVyBrief, setPulseVyBrief] = useState<SignPipelinePulseBriefResult | null>(null);
   const [moveFolderTarget, setMoveFolderTarget] = useState<SignEnvelopeSummary | null>(null);
+  const [archiveOrganizerOpen, setArchiveOrganizerOpen] = useState(false);
+  const [bulkTargetFolderId, setBulkTargetFolderId] = useState<string>('');
+  const [archiveYear, setArchiveYear] = useState<'all' | number>('all');
+  const [archiveQuarter, setArchiveQuarter] = useState<ArchiveQuarterFilter>('all');
+  const [archiveFiling, setArchiveFiling] = useState<ArchiveFilingFilter>('all');
+  const [archiveOrigin, setArchiveOrigin] = useState<ArchiveOriginFilter>('all');
   const [voidTarget, setVoidTarget] = useState<SignEnvelopeSummary | null>(null);
   const [starPendingId, setStarPendingId] = useState<string | null>(null);
   const [selectedEnvelopeIds, setSelectedEnvelopeIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [bulkActionPending, setBulkActionPending] = useState<'star' | 'remind' | null>(null);
+  const [bulkActionPending, setBulkActionPending] = useState<'star' | 'remind' | 'moveFolder' | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveExternalOpen, setArchiveExternalOpen] = useState(false);
   const [bulkArchiveOpen, setBulkArchiveOpen] = useState(false);
@@ -2178,6 +2198,12 @@ export function SignEnvelopesPage() {
     setDrafterOpen(false);
     setFollowupTarget(null);
     setMoveFolderTarget(null);
+    setArchiveOrganizerOpen(false);
+    setBulkTargetFolderId('');
+    setArchiveYear('all');
+    setArchiveQuarter('all');
+    setArchiveFiling('all');
+    setArchiveOrigin('all');
     setVoidTarget(null);
     setSelectedEnvelopeIds(new Set());
     setBulkActionPending(null);
@@ -2387,6 +2413,7 @@ export function SignEnvelopesPage() {
   const isCounterpartiesTab = tab === 'counterparties';
   const isReceivablesTab = tab === 'receivables';
   const isWaitingTab = tab === 'waiting';
+  const isCompletedTab = tab === 'completed';
 
   useEffect(() => {
     syncWorkspaceFiltersToUrl({ tab, folderId: activeFolderId, starredOnly, stuckOnly, waitingView });
@@ -2708,6 +2735,17 @@ export function SignEnvelopesPage() {
 
   const items = envelopesQuery.data?.items ?? [];
   const filtered = filterEnvelopesByTab(items, tab);
+  const hasArchiveFilter =
+    archiveYear !== 'all' || archiveQuarter !== 'all' || archiveFiling !== 'all' || archiveOrigin !== 'all';
+  const archiveYears = collectArchiveYears(filtered, getCurrentVietnamYear());
+  const displayedEnvelopes = isCompletedTab
+    ? filterArchiveEnvelopes(filtered, {
+        year: archiveYear,
+        quarter: archiveQuarter,
+        filing: archiveFiling,
+        origin: archiveOrigin,
+      })
+    : filtered;
   const renewalItems: readonly SignObligationRenewalListItem[] = renewalsQuery.data?.items ?? [];
   const depositItems: readonly SignRadarDepositItem[] = renewalsQuery.data?.deposits ?? [];
   const radarSummary = renewalsQuery.data?.summary;
@@ -2720,7 +2758,7 @@ export function SignEnvelopesPage() {
   };
   const visibleEnvelopes: readonly SignEnvelopeSummary[] = isRenewalsTab
     ? renewalItems.map((entry) => entry.envelope)
-    : filtered;
+    : displayedEnvelopes;
 
   const handleQuickDropzoneDragOver = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -2769,11 +2807,96 @@ export function SignEnvelopesPage() {
     },
   ];
 
-  const selectedEnvelopes = filtered.filter((item) => selectedEnvelopeIds.has(item.id));
+  const selectedEnvelopes = displayedEnvelopes.filter((item) => selectedEnvelopeIds.has(item.id));
+  const selectedMovableEnvelopes = selectedEnvelopes.filter((item) => canActOnEnvelope(item));
+  const bulkMoveBatchCount = Math.min(selectedMovableEnvelopes.length, ARCHIVE_BULK_MAX);
   const selectedRemindableEnvelopes = selectedEnvelopes.filter(
     (item) => (item.status === 'sent' || item.status === 'in_progress') && canActOnEnvelope(item),
   );
   const allSelectedStarred = selectedEnvelopes.length > 0 && selectedEnvelopes.every((item) => Boolean(item.starred));
+
+  const resetArchiveFilters = () => {
+    setArchiveYear('all');
+    setArchiveQuarter('all');
+    setArchiveFiling('all');
+    setArchiveOrigin('all');
+  };
+
+  const handleExportArchiveCsv = () => {
+    if (displayedEnvelopes.length === 0) return;
+    const csvLocale = locale.startsWith('en') ? 'en' : 'vi';
+    const csv = buildArchiveLedgerCsv(displayedEnvelopes, folders, csvLocale);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    triggerBlobDownload(blob, archiveLedgerCsvFilename(getVietnamTodayYmd()));
+    toast(t('archiveOrganizer.exportCsvToast', { count: String(displayedEnvelopes.length) }), 'success');
+  };
+
+  const effectiveBulkTargetFolderId =
+    bulkTargetFolderId === '' ||
+    bulkTargetFolderId === '__unfiled__' ||
+    folders.some((folder) => folder.id === bulkTargetFolderId)
+      ? bulkTargetFolderId
+      : '';
+
+  const handleBulkMoveFolder = async () => {
+    if (bulkActionPending !== null || selectedMovableEnvelopes.length === 0 || effectiveBulkTargetFolderId === '') return;
+    const reqId = (bulkActionReqRef.current += 1);
+    const capturedSlug = slug;
+    const isBulkCurrent = () =>
+      mountedRef.current && bulkActionReqRef.current === reqId && activeSlugRef.current === capturedSlug;
+    setBulkActionPending('moveFolder');
+    const targetFolderId = effectiveBulkTargetFolderId === '__unfiled__' ? null : effectiveBulkTargetFolderId;
+    const batch = selectedMovableEnvelopes.slice(0, ARCHIVE_BULK_MAX);
+    let moved = 0;
+    let failed = 0;
+    const completedIds = new Set<string>();
+    let firstError: unknown = null;
+    try {
+      for (const item of batch) {
+        if (!isBulkCurrent()) return;
+        try {
+          await signApi.setEnvelopeFolder({ envelopeId: item.id, folderId: targetFolderId });
+          moved += 1;
+          completedIds.add(item.id);
+        } catch (error) {
+          failed += 1;
+          if (firstError === null) firstError = error;
+        }
+      }
+      if (!isBulkCurrent()) return;
+      if (moved > 0) {
+        await refreshFoldersAndEnvelopes();
+      }
+      if (!isBulkCurrent()) return;
+      if (completedIds.size > 0) {
+        setSelectedEnvelopeIds((prev) => {
+          const next = new Set(prev);
+          for (const id of completedIds) next.delete(id);
+          return next;
+        });
+      }
+      if (moved > 0 && failed === 0) {
+        toast(t('archiveOrganizer.bulkMoveSuccessToast', { count: String(moved) }), 'success');
+      } else if (moved > 0 && failed > 0) {
+        toast(
+          t('archiveOrganizer.bulkMovePartialToast', {
+            moved: String(moved),
+            failed: String(failed),
+          }),
+          'error',
+        );
+      } else if (failed > 0) {
+        toast(
+          firstError
+            ? errorMessage(firstError)
+            : t('archiveOrganizer.bulkMoveFailedToast', { failed: String(failed) }),
+          'error',
+        );
+      }
+    } finally {
+      if (isBulkCurrent()) setBulkActionPending(null);
+    }
+  };
 
   const toggleSelectEnvelope = (envelopeId: string) => {
     setSelectedEnvelopeIds((prev) => {
@@ -3362,6 +3485,7 @@ export function SignEnvelopesPage() {
           if (nextFolderId && tab === 'renewals') setTab('all');
         }}
         onFoldersChanged={refreshFoldersAndEnvelopes}
+        onOpenArchiveOrganizer={() => setArchiveOrganizerOpen(true)}
       />
 
       <ContractVaultBar
@@ -3519,12 +3643,15 @@ export function SignEnvelopesPage() {
               </TabsList>
             </Tabs>
           }
-          hasActiveFilters={tab !== 'all' || Boolean(activeFolderId) || starredOnly || stuckOnly}
+          hasActiveFilters={
+            tab !== 'all' || Boolean(activeFolderId) || starredOnly || stuckOnly || (isCompletedTab && hasArchiveFilter)
+          }
           onClearAll={() => {
             setTab('all');
             setActiveFolderId(null);
             setStarredOnly(false);
             setStuckOnly(false);
+            resetArchiveFilters();
           }}
           clearLabel={t('filters.clearAll')}
         />
@@ -3598,10 +3725,100 @@ export function SignEnvelopesPage() {
             <SignSignerProgressPanel slug={slug} canWriteSign={canWriteSign} />
           ) : (
           <>
+          {isCompletedTab ? (
+            <div
+              className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2"
+              data-testid="sign-archive-filter-strip"
+            >
+              <NativeSelect
+                size="sm"
+                aria-label={t('archiveOrganizer.filterYearLabel')}
+                value={archiveYear === 'all' ? 'all' : String(archiveYear)}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  if (val === 'all') {
+                    setArchiveYear('all');
+                    return;
+                  }
+                  const parsed = Number.parseInt(val, 10);
+                  setArchiveYear(Number.isFinite(parsed) ? parsed : 'all');
+                }}
+                data-testid="sign-archive-filter-year"
+              >
+                <NativeSelectOption value="all">{t('archiveOrganizer.filterYearAll')}</NativeSelectOption>
+                {archiveYears.map((year) => (
+                  <NativeSelectOption key={year} value={String(year)}>
+                    {year}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <NativeSelect
+                size="sm"
+                aria-label={t('archiveOrganizer.filterQuarterLabel')}
+                value={archiveQuarter}
+                onChange={(event) => setArchiveQuarter(event.target.value as ArchiveQuarterFilter)}
+                data-testid="sign-archive-filter-quarter"
+              >
+                <NativeSelectOption value="all">{t('archiveOrganizer.filterQuarterAll')}</NativeSelectOption>
+                <NativeSelectOption value="Q1">Q1</NativeSelectOption>
+                <NativeSelectOption value="Q2">Q2</NativeSelectOption>
+                <NativeSelectOption value="Q3">Q3</NativeSelectOption>
+                <NativeSelectOption value="Q4">Q4</NativeSelectOption>
+              </NativeSelect>
+              <NativeSelect
+                size="sm"
+                aria-label={t('archiveOrganizer.filterFilingLabel')}
+                value={archiveFiling}
+                onChange={(event) => setArchiveFiling(event.target.value as ArchiveFilingFilter)}
+                data-testid="sign-archive-filter-filing"
+              >
+                <NativeSelectOption value="all">{t('archiveOrganizer.filterFilingAll')}</NativeSelectOption>
+                <NativeSelectOption value="filed">{t('archiveOrganizer.filterFilingFiled')}</NativeSelectOption>
+                <NativeSelectOption value="unfiled">{t('archiveOrganizer.filterFilingUnfiled')}</NativeSelectOption>
+              </NativeSelect>
+              <NativeSelect
+                size="sm"
+                aria-label={t('archiveOrganizer.filterOriginLabel')}
+                value={archiveOrigin}
+                onChange={(event) => setArchiveOrigin(event.target.value as ArchiveOriginFilter)}
+                data-testid="sign-archive-filter-origin"
+              >
+                <NativeSelectOption value="all">{t('archiveOrganizer.filterOriginAll')}</NativeSelectOption>
+                <NativeSelectOption value="crm">{t('archiveOrganizer.filterOriginCrm')}</NativeSelectOption>
+                <NativeSelectOption value="paper">{t('archiveOrganizer.filterOriginPaper')}</NativeSelectOption>
+                <NativeSelectOption value="standalone">
+                  {t('archiveOrganizer.filterOriginStandalone')}
+                </NativeSelectOption>
+              </NativeSelect>
+              {hasArchiveFilter ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:min-h-11"
+                  onClick={resetArchiveFilters}
+                  data-testid="sign-archive-filter-reset-btn"
+                >
+                  {t('archiveOrganizer.clearArchiveFilters')}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="ml-auto max-md:min-h-11"
+                disabled={displayedEnvelopes.length === 0}
+                onClick={handleExportArchiveCsv}
+                data-testid="sign-archive-export-csv-btn"
+              >
+                {t('archiveOrganizer.exportCsvButton')}
+              </Button>
+            </div>
+          ) : null}
           {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
 
-          {!envelopesQuery.isLoading && !envelopesQuery.isError && filtered.length === 0 ? (
+          {!envelopesQuery.isLoading && !envelopesQuery.isError && displayedEnvelopes.length === 0 ? (
             <Empty
               title={t('emptyTitle')}
               hint={t('emptyHint')}
@@ -3634,7 +3851,7 @@ export function SignEnvelopesPage() {
             />
           ) : null}
 
-          {filtered.length > 0 ? (
+          {displayedEnvelopes.length > 0 ? (
             <div className="space-y-4" data-testid="sign-envelope-list">
               <DataTable
                 stacked
@@ -3646,7 +3863,7 @@ export function SignEnvelopesPage() {
                   t('columns.actions'),
                 ]}
               >
-                {filtered.map((item) => {
+                {displayedEnvelopes.map((item) => {
                   const isActive = item.status === 'sent' || item.status === 'in_progress';
                   const isSealed = item.status === 'completed' && item.sealStatus === 'sealed';
                   const showSealWarning =
@@ -3960,6 +4177,42 @@ export function SignEnvelopesPage() {
                     {t('bulkSelection.remindSelected', { count: String(selectedRemindableEnvelopes.length) })}
                   </Button>
                 </>
+              ) : null}
+              {selectedMovableEnvelopes.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <NativeSelect
+                    size="sm"
+                    aria-label={t('archiveOrganizer.bulkFolderSelectAria')}
+                    value={effectiveBulkTargetFolderId}
+                    disabled={bulkActionPending !== null}
+                    onChange={(event) => setBulkTargetFolderId(event.target.value)}
+                    data-testid="sign-bulk-move-folder-select"
+                  >
+                    <NativeSelectOption value="">
+                      {t('archiveOrganizer.bulkFolderPlaceholder')}
+                    </NativeSelectOption>
+                    <NativeSelectOption value="__unfiled__">
+                      {t('folders.unfiledOption')}
+                    </NativeSelectOption>
+                    {folders.map((folder) => (
+                      <NativeSelectOption key={folder.id} value={folder.id}>
+                        {folder.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    loading={bulkActionPending === 'moveFolder'}
+                    disabled={bulkActionPending !== null || effectiveBulkTargetFolderId === ''}
+                    onClick={() => void handleBulkMoveFolder()}
+                    data-testid="sign-bulk-move-folder-btn"
+                  >
+                    {t('archiveOrganizer.bulkMoveButton', { count: String(bulkMoveBatchCount) })}
+                  </Button>
+                </div>
               ) : null}
               <Button
                 type="button"
@@ -4428,6 +4681,16 @@ export function SignEnvelopesPage() {
           canAskVy={canAskVy}
           onClose={() => setMoveFolderTarget(null)}
           onMoved={refreshFoldersAndEnvelopes}
+        />
+      ) : null}
+
+      {archiveOrganizerOpen ? (
+        <PostSignArchiveOrganizerDialog
+          open={archiveOrganizerOpen}
+          onOpenChange={setArchiveOrganizerOpen}
+          envelopes={overviewEnvelopes}
+          folders={folders}
+          onChanged={refreshFoldersAndEnvelopes}
         />
       ) : null}
 
