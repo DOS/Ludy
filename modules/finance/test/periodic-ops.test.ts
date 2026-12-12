@@ -189,4 +189,28 @@ describe('buildPeriodicChecklist (Wave 69b)', () => {
     expect(res.canGenerateRecurring).toBe(false);
     expect(res.canRunBatch).toBe(false);
   });
+
+  it('keeps recurring expenses action_needed while pending approval but disables duplicate generation', () => {
+    const res = buildPeriodicChecklist({
+      month: '2026-10',
+      fixedAssets: [],
+      depreciationPosted: false,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 2,
+      recurringDueCount: 1,
+      recurringGeneratedCount: 1,
+      recurringGeneratableCount: 0,
+      recurringDueEstimatedAmount: '15000000',
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(res.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '15000000',
+    });
+    expect(res.canGenerateRecurring).toBe(false);
+    expect(res.canRunBatch).toBe(false);
+  });
 });

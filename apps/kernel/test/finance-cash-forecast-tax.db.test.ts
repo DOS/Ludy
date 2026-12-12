@@ -14,6 +14,7 @@ import type { CashForecast } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -98,6 +99,7 @@ suite('cash-flow forecast derived VAT payable and provisional CIT (#6773)', () =
          VALUES ($1, $2, 1, '112', $3, 0, $6), ($1, $2, 2, '511', 0, $4, $6), ($1, $2, 3, '33311', 0, $5, $6)`,
         [o.orgId, entryId, total, subtotal, vat, entity],
       );
+      await syncPeriodBalanceDelta(c, o.orgId, entryId);
       await c.query('COMMIT');
     });
   }

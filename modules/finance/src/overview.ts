@@ -23,8 +23,7 @@ type Rows = Record<string, BalanceRow[]>;
 
 async function overviewRows(ctx: QueryContext, entity: string, periods: ReturnType<typeof overviewPeriods>, months: ReturnType<typeof overviewMonths>): Promise<Rows> {
   const balancesTo = (to: string, part: string) =>
-    balances(ctx, entity, null, to, false)
-      .where((eb) => eb.or(BALANCE_PREFIXES.map((prefix) => eb('l.account_code', 'like', `${prefix}%`))))
+    balances(ctx, entity, null, to, false, BALANCE_PREFIXES)
       .select(sql.lit(part).as('part'));
   // Revenue, income and expense accounts (classes 5 to 8) are all B02 reads; the year-end closing entries are left out.
   const resultsIn = (from: string, to: string, part: string) =>

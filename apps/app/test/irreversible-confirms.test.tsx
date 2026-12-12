@@ -19,6 +19,7 @@ interface Asked {
 const asked = vi.hoisted(() => [] as Asked[]);
 const calls = vi.hoisted(() => [] as Array<{ path: string; variables: unknown }>);
 const data = vi.hoisted(() => ({} as Record<string, unknown>));
+const clientCalls = vi.hoisted(() => [] as Array<{ path: string; variables: unknown }>);
 
 vi.mock('../src/components/confirm-dialog.tsx', () => ({
   ConfirmDialog: (props: Asked & { children?: unknown }) => {
@@ -29,7 +30,11 @@ vi.mock('../src/components/confirm-dialog.tsx', () => ({
 vi.mock('../src/components/entity-switcher.tsx', () => ({ useChosenEntity: () => ({ legalEntityId: null, ready: true }) }));
 vi.mock('../src/lib/api.ts', () => {
   const node = (path: string[]): unknown =>
-    new Proxy(() => Promise.resolve({}), {
+    new Proxy((..._args: unknown[]) => Promise.resolve({}), {
+      apply: (_t, _this, args: unknown[]) => {
+        clientCalls.push({ path: path.join('.'), variables: args[0] });
+        return Promise.resolve({ proposalId: 'p-new' });
+      },
       get: (_t, prop: string) => {
         const here = [...path, prop];
         if (prop === 'queryOptions' || prop === 'mutationOptions' || prop === 'infiniteOptions') return (options: object = {}) => ({ ...options, __path: path.join('.'), queryKey: [path.join('.')] });
@@ -62,6 +67,7 @@ vi.mock('@tanstack/react-query', () => ({
 const { PeriodLockPanel } = await import('../src/components/period-lock.tsx');
 const { DraftDeleteAction, IssueAction } = await import('../src/routes/sales-invoices.tsx');
 const { FiledReturn, PaymentChecks } = await import('../src/routes/vat.tsx');
+const { BankMatchGroups } = await import('../src/components/bank-match-groups.tsx');
 const { catalog } = await import('../src/i18n/runtime.ts');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 
@@ -87,6 +93,7 @@ const DAY = /01[/-]12[/-]2026|2026-12-01/;
 beforeEach(() => {
   asked.length = 0;
   calls.length = 0;
+  clientCalls.length = 0;
   for (const key of Object.keys(data)) delete data[key];
 });
 
@@ -157,5 +164,31 @@ describe('actions that cannot be taken back ask first', () => {
     dialog?.onConfirm();
     expect(calls).toHaveLength(1);
     expect(calls[0]?.variables).toEqual([{ documentId: 'd1', voucherId: 'v1' }]);
+  });
+
+  it('the batch of clean bank matches names the number of lines and the total, asks only on confirm, and a double tap runs it once (one request per line, not two runs)', async () => {
+    const lineOf = (id: string, amount: string) => ({
+      group: 'clean',
+      bankAccount: '1121',
+      line: { id, date: '2026-10-01', description: 'CK', amount, balance: null, reference: null, ambiguous: false, importId: 'i1', state: 'open' },
+      voucher: { type: 'bank_credit', date: '2026-10-01', description: 'Thu tiền', counterAccount: '131', amount: amount.replace(/^-/, '') },
+      suggested: { party: { id: `party-${id}`, name: 'NCC A' }, reason: 'name' },
+      candidates: [],
+    });
+    data['bank.matchGroups'] = { clean: [lineOf('l1', '1500000'), lineOf('l2', '-2500000')], look: [], more: false };
+    await render(<BankMatchGroups slug="demo" bankAccount="1121" month="2026-10" canApprove={false} />);
+    const dialog = asked.find((a) => a.description.includes('2'));
+    expect(dialog, 'a dialog with the count').toBeDefined();
+    expect(dialog?.title).toContain('2');
+    expect(dialog?.description).toMatch(/4[.,]000[.,]000/);
+    expect(clientCalls).toEqual([]);
+    dialog?.onConfirm();
+    dialog?.onConfirm();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // One run asks once per listed line: two lines, two requests. A second run, which the double tap must not start, would make four.
+    const asks = clientCalls.filter((c) => c.path === 'inbox.request');
+    const lines = 2;
+    expect(asks).toHaveLength(lines);
+    expect(asks).not.toHaveLength(lines * 2);
   });
 });

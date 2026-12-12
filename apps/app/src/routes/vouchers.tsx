@@ -19,7 +19,7 @@ import {
   type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
-import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -37,7 +37,7 @@ import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldErrorId, fieldHintId, focusFirstInvalid, LoadError, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
@@ -184,6 +184,23 @@ export function VoucherFormPanel({
   const [counterBankLine, setCounterBankLine] = useState<{ id: string; bankAccount: string; date: string } | null>(
     () => initialCounterBankLine ?? null,
   );
+  const [linkingVoucherId, setLinkingVoucherId] = useState<string | null>(null);
+  const [linkVoucherError, setLinkVoucherError] = useState<unknown>(null);
+
+  async function linkExistingVoucher(voucherId: string) {
+    if (!fromLine) return;
+    setLinkingVoucherId(voucherId);
+    setLinkVoucherError(null);
+    try {
+      await client.bank.linkVoucher({ bankLineId: fromLine.line.id, voucherId });
+      await queryClient.invalidateQueries();
+      onClose();
+    } catch (err) {
+      setLinkVoucherError(err);
+    } finally {
+      setLinkingVoucherId(null);
+    }
+  }
   const [touched, setTouched] = useState(false);
   // One key per form: a retry of the same request returns the same proposal.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
@@ -437,6 +454,38 @@ export function VoucherFormPanel({
     >
       {fromLine && prefill && (
         <p className="text-sm text-foreground">{t('form.fromLine', { date: f.date(prefill.date), amount: f.money(fromLine.line.amount.replace(/^-/, '')) })}</p>
+      )}
+      {fromLine && fromLine.existingVouchers && fromLine.existingVouchers.length > 0 && (
+        <Alert className="border-warning/30 bg-warning/10" data-testid="voucher-existing-bank-warning">
+          <AlertTitle>{t('form.existingVoucherTitle')}</AlertTitle>
+          <AlertDescription className="space-y-2">
+            <p>{t('form.existingVoucherHint')}</p>
+            {linkVoucherError !== null && <ErrorText>{errorMessage(linkVoucherError)}</ErrorText>}
+            <ul className="space-y-1.5">
+              {fromLine.existingVouchers.map((v) => (
+                <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background/60 p-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-mono font-medium text-foreground">{v.code}</span>{' '}
+                    <span className="text-muted-foreground tabular-nums">{f.date(v.date)}</span>
+                    {v.party ? <span className="text-foreground">{` · ${v.party.name}`}</span> : null}
+                    <p className="truncate text-muted-foreground">{v.description}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="pointer-coarse:min-h-11"
+                    loading={linkingVoucherId === v.id}
+                    disabled={linkingVoucherId !== null && linkingVoucherId !== v.id}
+                    onClick={() => void linkExistingVoucher(v.id)}
+                  >
+                    {t('form.existingVoucherLink')}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
       )}
       {fromLine && counterBankLine && (
         <div role="note" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs text-foreground" data-testid="voucher-counter-bank-line">

@@ -13,6 +13,7 @@ import type { HouseholdProfileView, HouseholdS2e } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -129,6 +130,7 @@ suite('the S2e-HKD cash and bank book of a household business (#2517 slice 2e)',
         ).rows[0]?.id as string;
         let no = 1;
         for (const [account, debit, credit] of lines) await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, $4, $5, $6)', [o.orgId, id, no++, account, debit, credit]);
+        await syncPeriodBalanceDelta(a, o.orgId, id);
         await a.query('COMMIT');
         return id;
       } catch (error) {
@@ -201,6 +203,7 @@ suite('the S2e-HKD cash and bank book of a household business (#2517 slice 2e)',
       await a.query('BEGIN');
       const reversal = (await a.query<{ id: string }>("INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id) VALUES ($1, DATE '2026-09-06', 'Đảo bút toán', 'finance.journal_voucher', $2, $3, $4) RETURNING id", [o.orgId, randomUUID(), o.household, id])).rows[0]?.id;
       await a.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, 1, '111', 0, 400000), ($1, $2, 2, '511', 400000, 0)", [o.orgId, reversal]);
+      await syncPeriodBalanceDelta(a, o.orgId, reversal);
       await a.query('COMMIT');
     });
     const book = await s2e(o, '2026-09');
