@@ -184,7 +184,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
       note: null,
       timeZone: VN,
     });
-    // Public booking request WITH explicit PDPL consent records zns_consent_at + version + source='page'.
+    // Public booking request WITH explicit PDPL consent records zns_consent_at + version + unproven source='page_unverified' (#8197).
     await bookingRequest(app, o.slug, o.type.slug, {
       startsAt: slot2,
       name: 'Khach Dong Y',
@@ -198,8 +198,8 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
 
     const rows = (
       await admin((c) =>
-        c.query<{ id: string; email: string; zns_consent_at: Date | null; zns_consent_version: string | null }>(
-          'SELECT id, email, zns_consent_at, zns_consent_version FROM ludy_crm.booking WHERE org_id = $1 ORDER BY starts_at',
+        c.query<{ id: string; email: string; zns_consent_at: Date | null; zns_consent_version: string | null; zns_consent_source: string | null }>(
+          'SELECT id, email, zns_consent_at, zns_consent_version, zns_consent_source FROM ludy_crm.booking WHERE org_id = $1 ORDER BY starts_at',
           [o.orgId],
         ),
       )
@@ -207,8 +207,10 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     expect(rows).toHaveLength(2);
     const [noConsentBooking, consentBooking] = rows as [(typeof rows)[number], (typeof rows)[number]];
     expect(noConsentBooking.zns_consent_at).toBeNull();
+    expect(noConsentBooking.zns_consent_source).toBeNull();
     expect(consentBooking.zns_consent_at).not.toBeNull();
     expect(consentBooking.zns_consent_version).toBe(BOOKING_ZNS_CONSENT_VERSION);
+    expect(consentBooking.zns_consent_source).toBe('page_unverified');
 
     await worker.execute('crm.booking.confirm', { bookingId: noConsentBooking.id }, { actor: SYSTEM, orgId: o.orgId });
     await worker.execute('crm.booking.confirm', { bookingId: consentBooking.id }, { actor: SYSTEM, orgId: o.orgId });
@@ -218,14 +220,16 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
       code: 'BOOKING_ZNS_NO_CONSENT',
     });
 
-    // Automatic reminder (AI off: system actor, no AI call) queues 1 ZNS send (350 VND) for consented booking.
-    await worker.execute('crm.booking.remind', { bookingId: consentBooking.id, startsAt: slot2, lead: '24h' }, { actor: SYSTEM, orgId: o.orgId });
-    const afterFirst = await app.query<BookingZnsConfigView>('crm.booking.zns_config', {}, { actor: asUser(o.owner), orgId: o.orgId });
-    expect(afterFirst.spentVnd).toBe('350.00');
-    expect(afterFirst.remainingVnd).toBe('350.00');
-    expect(afterFirst.queuedCount).toBe(1);
+    // Unproven public-page consent (#8197): auto reminder skips without queuing, and one-off ZNS remind + Dy's proposal are refused.
+    await worker.execute('crm.booking.remind', { bookingId: consentBooking.id, startsAt: slot2, lead: '1h' }, { actor: SYSTEM, orgId: o.orgId });
+    const afterUnproven = await app.query<BookingZnsConfigView>('crm.booking.zns_config', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(afterUnproven.spentVnd).toBe('0.00');
+    expect(afterUnproven.queuedCount).toBe(0);
+    await expect(app.execute('crm.booking.zns_remind', { bookingId: consentBooking.id }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({
+      code: 'BOOKING_ZNS_CONSENT_UNPROVEN',
+    });
 
-    // Dy proposes a one-off ZNS reminder via MCP grant (ludy.engage.write); person approves -> queues 2nd send (total 700 VND).
+    // Dy's proposal for an unproven phone is also refused on approval and directs to ludy_conversation_reply.
     const grantId = randomUUID();
     await admin((c) =>
       c.query(
@@ -240,6 +244,38 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
       aal: 'aal1',
       mcp: { grantId, clientId: 'dy-client', clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
     };
+    const unprovenProposal = await app.execute<{ proposalId: string; status: string }>(
+      'crm.booking.zns_remind_approved',
+      { payload: { bookingId: consentBooking.id } },
+      { actor: dyActor, orgId: o.orgId },
+    );
+    await expect(
+      app.execute('kernel.proposal.approve', { id: unprovenProposal.proposalId, revision: 1 }, { actor: asUser(o.adminUser, true), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_ZNS_CONSENT_UNPROVEN' });
+
+    // Member confirms ZNS consent on the booking -> makes it proven ('manual') and records who confirmed in audit_event.
+    await expect(
+      app.execute('crm.booking.confirm_zns_consent', { bookingId: consentBooking.id }, { actor: asUser(o.adminUser), orgId: o.orgId }),
+    ).resolves.toEqual({ bookingId: consentBooking.id, consentProven: true, znsConsentSource: 'manual' });
+    const confirmAudit = (
+      await admin((c) =>
+        c.query<{ actor_id: string | null; detail: Record<string, unknown> }>(
+          "SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.confirm_zns_consent' AND target_id = $2",
+          [o.orgId, consentBooking.id],
+        ),
+      )
+    ).rows[0];
+    expect(confirmAudit?.actor_id).toBe(o.adminUser);
+    expect(confirmAudit?.detail).toMatchObject({ confirmedBy: o.adminUser, previousSource: 'page_unverified', znsConsentSource: 'manual' });
+
+    // Automatic reminder (AI off: system actor, no AI call) now queues 1 ZNS send (350 VND) for the proven booking.
+    await worker.execute('crm.booking.remind', { bookingId: consentBooking.id, startsAt: slot2, lead: '24h' }, { actor: SYSTEM, orgId: o.orgId });
+    const afterFirst = await app.query<BookingZnsConfigView>('crm.booking.zns_config', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(afterFirst.spentVnd).toBe('350.00');
+    expect(afterFirst.remainingVnd).toBe('350.00');
+    expect(afterFirst.queuedCount).toBe(1);
+
+    // Dy proposes a one-off ZNS reminder via MCP grant (ludy.engage.write); person approves -> queues 2nd send (total 700 VND).
     const proposed = await app.execute<{ proposalId: string; status: string }>(
       'crm.booking.zns_remind_approved',
       { payload: { bookingId: consentBooking.id } },
@@ -269,5 +305,93 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     expect(afterSkip.spentVnd).toBe('350.00');
     expect(afterSkip.remainingVnd).toBe('350.00');
     expect(afterSkip.failedCount).toBe(1);
+  });
+
+  it('proves consent via verified Zalo OA shared phone and enforces the per-phone monthly ZNS ceiling (#8197)', async () => {
+    const o = await setupOrg();
+    await app.execute(
+      'crm.booking.zns_config_set',
+      {
+        enabled: true,
+        channelConnectionId: o.connId,
+        templateId: 'zns_tmpl_002',
+        templateName: 'Nhac lich hen',
+        templatePreview: 'Xin chao {{customer_name}}, lich hen {{booking_title}} luc {{booking_time}}.',
+        unitCostVnd: '350.00',
+        monthlyCapVnd: '10000.00',
+      },
+      { actor: asUser(o.owner, true), orgId: o.orgId },
+    );
+
+    // Seed a live canonical party with a live Zalo OA conversation identity and a verified shared phone contact_point (#8183).
+    const zaloPartyId = randomUUID();
+    await admin(async (c) => {
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone) VALUES ($1, $2, 'person', 'Chị Zalo', 'zalo-follower@zns.test', '0912345678')", [o.orgId, zaloPartyId]);
+      await c.query(
+        "INSERT INTO ludy_kernel.conversation_identity (org_id, provider, account_scope, external_user_id, display_name, party_id) VALUES ($1, 'zalo_oa', $2, 'zalo_uid_001', 'Chị Zalo', $3)",
+        [o.orgId, o.connId, zaloPartyId],
+      );
+      await c.query(
+        "INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, source_trust, verified_at) VALUES ($1, $2, 'phone', '84912345678', 'system', now())",
+        [o.orgId, zaloPartyId],
+      );
+    });
+
+    const day = bookableDay(5);
+    const slot = at(day, 600);
+    await bookingRequest(app, o.slug, o.type.slug, {
+      startsAt: slot,
+      name: 'Chị Zalo',
+      email: 'fresh-zalo@zns.test',
+      phone: '0912345678',
+      note: null,
+      timeZone: VN,
+      znsConsent: true,
+      znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION,
+    });
+    const bookingId = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1', [o.orgId]))).rows[0]!.id;
+    await worker.execute('crm.booking.confirm', { bookingId }, { actor: SYSTEM, orgId: o.orgId });
+
+    // Confirm upgraded consent source to 'zalo_share_info' because the phone matches a verified Zalo OA shared phone.
+    const confirmed = (
+      await admin((c) => c.query<{ zns_consent_source: string | null }>('SELECT zns_consent_source FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, bookingId]))
+    ).rows[0];
+    expect(confirmed?.zns_consent_source).toBe('zalo_share_info');
+
+    // Auto reminder succeeds, and up to 4 sends per phone per month succeed; the 5th hits BOOKING_ZNS_PHONE_CAP_REACHED despite plenty of org VND cap left.
+    await worker.execute('crm.booking.remind', { bookingId, startsAt: slot, lead: '24h' }, { actor: SYSTEM, orgId: o.orgId });
+    for (let i = 0; i < 3; i += 1) {
+      await expect(app.execute('crm.booking.zns_remind', { bookingId }, { actor: asUser(o.owner), orgId: o.orgId })).resolves.toMatchObject({ status: 'queued' });
+    }
+    await expect(app.execute('crm.booking.zns_remind', { bookingId }, { actor: asUser(o.owner), orgId: o.orgId })).rejects.toMatchObject({
+      code: 'BOOKING_ZNS_PHONE_CAP_REACHED',
+      status: 409,
+    });
+    // Raw phone number is never stored in booking_zns_send; only a 64-hex keyed hash is stored.
+    const hashes = (await admin((c) => c.query<{ phone_hash: string | null }>('SELECT phone_hash FROM ludy_crm.booking_zns_send WHERE org_id = $1', [o.orgId]))).rows;
+    expect(hashes).toHaveLength(4);
+    for (const h of hashes) expect(h.phone_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Forward-migration definer check: ludy_crm.booking_request_zns keeps exact signature and ludy_app-only EXECUTE grant.
+    const grants = (
+      await admin((c) =>
+        c.query<{ role: string; can: boolean }>(
+          `SELECT r.role,
+                  pg_catalog.has_function_privilege(
+                    r.role,
+                    'ludy_crm.booking_request_zns(text,text,timestamptz,text,text,text,text,text,bytea,uuid,text)',
+                    'EXECUTE'
+                  ) AS can
+           FROM (VALUES ('ludy_app'), ('ludy_worker'), ('ludy_tenant'), ('ludy_definer_tenant'), ('public')) AS r(role)`,
+        ),
+      )
+    ).rows;
+    expect(grants.map((g) => [g.role, g.can])).toEqual([
+      ['ludy_app', true],
+      ['ludy_worker', false],
+      ['ludy_tenant', false],
+      ['ludy_definer_tenant', false],
+      ['public', false],
+    ]);
   });
 });

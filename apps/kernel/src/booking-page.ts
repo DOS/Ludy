@@ -144,7 +144,8 @@ export async function bookingRequest(runtime: Runtime, org: string, type: string
   const id = await runtime.orgless(async (db) => {
     try {
       // A request that came through a deal's "Đặt lịch" link names the deal (#3103); explicit PDPL consent for Zalo ZNS
-      // booking reminders (#6829) goes through ludy_crm.booking_request_zns (delegating to booking_request_deal).
+      // booking reminders (#6829, #8197) goes through ludy_crm.booking_request_zns, which records it as unproven
+      // ('page_unverified') until a member confirms it or the phone matches a verified Zalo OA shared phone.
       const hasZnsConsent = r.znsConsent === true && r.znsConsentVersion === BOOKING_ZNS_CONSENT_VERSION && Boolean(r.phone?.trim());
       const { rows } = hasZnsConsent
         ? await sql<{ id: string | null }>`

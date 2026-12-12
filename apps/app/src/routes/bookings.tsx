@@ -145,6 +145,8 @@ function BookingRow({
   const tCommon = useTranslations('common');
   const [notesOpen, setNotesOpen] = useState(false);
   const { userId } = useMe();
+  const confirmContact = useMutation(orpc.crm.bookings.confirmContact.mutationOptions({ onSuccess: () => void refresh() }));
+  const confirmZns = useMutation(orpc.crm.bookings.confirmZnsConsent.mutationOptions({ onSuccess: () => void refresh() }));
   const when = whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale);
   const name = `${b.eventType.title}, ${when}`;
   return (
@@ -192,6 +194,61 @@ function BookingRow({
           {b.visitor.email && <p className="text-xs text-muted-foreground">{b.visitor.email}</p>}
           {b.visitor.phone && <p className="text-xs text-muted-foreground">{b.visitor.phone}</p>}
           {b.visitor.note && <p className="mt-1 whitespace-pre-line text-xs text-muted-foreground">{b.visitor.note}</p>}
+          {b.partyId && b.partyUnverified && (
+            <div className="mt-2 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="warning" data-testid="booking-contact-unverified">
+                  {t('contactUnverified')}
+                </Badge>
+                {editor && b.status === 'confirmed' && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="max-md:min-h-11"
+                    loading={confirmContact.isPending}
+                    onClick={() => confirmContact.mutate({ bookingId: b.id })}
+                    data-testid="booking-confirm-contact"
+                  >
+                    {t('confirmContact')}
+                  </Button>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground" data-testid="booking-contact-unverified-hint">
+                {t('contactUnverifiedHint')}
+              </p>
+              {confirmContact.error && <ErrorText>{errorMessage(confirmContact.error)}</ErrorText>}
+            </div>
+          )}
+          {b.status === 'confirmed' && b.visitor.phone && b.znsConsent.recorded && (
+            <div className="mt-2 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {b.znsConsent.proven ? (
+                  <Badge variant="success" data-testid="booking-zns-proven">
+                    {t('znsProven')}
+                  </Badge>
+                ) : (
+                  <>
+                    <Badge variant="warning" data-testid="booking-zns-unproven">
+                      {t('znsUnproven')}
+                    </Badge>
+                    {editor && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        loading={confirmZns.isPending}
+                        onClick={() => confirmZns.mutate({ bookingId: b.id })}
+                        data-testid="booking-confirm-zns"
+                      >
+                        {t('confirmZns')}
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+              {confirmZns.error && <ErrorText>{errorMessage(confirmZns.error)}</ErrorText>}
+            </div>
+          )}
         </TableCell>
         <TableCell>
           <Badge variant={b.status === 'confirmed' ? 'success' : 'outline'}>{t(`status.${b.status === 'confirmed' ? 'confirmed' : 'cancelled'}`)}</Badge>
@@ -205,7 +262,7 @@ function BookingRow({
               <Link
                 to="/o/$slug/meetings/record"
                 params={{ slug }}
-                search={{ title: [b.eventType.title, b.visitor.name].filter(Boolean).join(' - '), calendarEventId: b.calendarEventId, ...(b.partyId ? { partyId: b.partyId } : {}) }}
+                search={{ title: [b.eventType.title, b.visitor.name].filter(Boolean).join(' - '), calendarEventId: b.calendarEventId, ...(b.partyId && !b.partyUnverified ? { partyId: b.partyId } : {}) }}
                 className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}
                 data-testid="booking-record-meeting"
               >

@@ -101,6 +101,8 @@ const booking: BookingItem = {
   timeZone: 'Asia/Ho_Chi_Minh',
   visitor: { name: 'Nguyễn Văn Khách', email: 'khach@example.test', phone: null, note: null },
   partyId: null,
+  partyUnverified: false,
+  znsConsent: { recorded: false, proven: false, source: null },
   calendarEventId: '00000000-0000-7000-8000-0000000000c1',
   meeting: { state: 'none', url: null },
   deal: null,
@@ -252,5 +254,37 @@ describe('Settings: event types and their link', () => {
     // "Add" is the primary button, not an outline one.
     expect(form).toMatch(/<button[^>]*type="submit"[^>]*>/);
     expect(form.match(/<button[^>]*type="submit"[^>]*>/)?.[0]).not.toContain('border-border');
+  });
+
+  it('shows unverified contact and unproven ZNS badges with confirm actions for editors only (#8197)', () => {
+    const unverifiedBooking: BookingItem = {
+      ...booking,
+      visitor: { ...booking.visitor, phone: '0909876543' },
+      partyId: '00000000-0000-7000-8000-0000000000d1',
+      partyUnverified: true,
+      znsConsent: { recorded: true, proven: false, source: 'page_unverified' },
+    };
+    const ownerVi = page('owner', [consult], [unverifiedBooking], 'vi');
+    expect(ownerVi).toContain('data-testid="booking-contact-unverified"');
+    expect(ownerVi).toContain(viMessages.bookings.contactUnverified);
+    expect(ownerVi).toContain('data-testid="booking-confirm-contact"');
+    expect(ownerVi).toContain(viMessages.bookings.confirmContact);
+    expect(ownerVi).toContain('data-testid="booking-zns-unproven"');
+    expect(ownerVi).toContain('data-testid="booking-confirm-zns"');
+    expect(ownerVi).toContain(viMessages.bookings.confirmZns);
+    const viewerEn = page('viewer', [consult], [unverifiedBooking], 'en');
+    expect(viewerEn).toContain('data-testid="booking-contact-unverified"');
+    expect(viewerEn).toContain('data-testid="booking-zns-unproven"');
+    expect(viewerEn).not.toContain('data-testid="booking-confirm-contact"');
+    expect(viewerEn).not.toContain('data-testid="booking-confirm-zns"');
+    const provenBooking: BookingItem = {
+      ...unverifiedBooking,
+      partyUnverified: false,
+      znsConsent: { recorded: true, proven: true, source: 'manual' },
+    };
+    const provenHtml = page('owner', [consult], [provenBooking], 'vi');
+    expect(provenHtml).not.toContain('data-testid="booking-contact-unverified"');
+    expect(provenHtml).toContain('data-testid="booking-zns-proven"');
+    expect(provenHtml).not.toContain('data-testid="booking-confirm-zns"');
   });
 });

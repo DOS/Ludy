@@ -53,6 +53,8 @@ const booking = (id: string, over: Partial<BookingItem> = {}): BookingItem => ({
   timeZone: 'Asia/Ho_Chi_Minh',
   visitor: { name: 'Nguyễn Văn Khách', email: 'khach@example.test', phone: null, note: null },
   partyId: null,
+  partyUnverified: false,
+  znsConsent: { recorded: false, proven: false, source: null },
   calendarEventId: '00000000-0000-4000-8000-000000000060',
   meeting: { state: 'none', url: null },
   deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'manual' },
