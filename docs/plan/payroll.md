@@ -352,3 +352,27 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S20-1` | [#8137](https://github.com/DOS/Ludy/issues/8137) | Month-over-month payroll variance API (`hr.payroll.run.variance`) & `/hr/payroll` Variance Workbench UI | none |
 | `S20-2` | [#8138](https://github.com/DOS/Ludy/issues/8138) | Ly AI `hr.payroll_variance_digest` coworker (`E1..En`) & Stage 20 Playwright E2E + 375px WCAG 2.2 AA | `S20-1` (#8137) |
 | `S20-3` | [#8139](https://github.com/DOS/Ludy/issues/8139) | Built-in VN bank presets (`VCB`/`TCB`/`BIDV`/`MB`), count-only `hr.payroll.bank_file.summary`, interbank `all_employees` export & `/hr/payroll` + `/hr/payroll/bank-templates` UX | none |
+
+## 17. Stage 21: Employee Lifecycle Automation (Stage 20B)
+
+### Owner decisions (2026-12-12)
+
+- **Scope (OPC & SME Fit):** Automate monthly SME employee lifecycle follow-ups (30/60-day probation check-in/end reminders and cross-module offboarding clearance & final settlement sync) inside existing `/hr/employees` and `/hr/my` screens without adding top-level navigation entries or database migrations:
+  - **Fit:** SME founders and HR handle probation conversions and departing employee handovers every month; missed 30/60-day probation deadlines or unsettled advances/leave/assets cause payroll errors and disputes.
+  - **Smallest slice:**
+    - `S21-1`: Probation Milestone Queue on `/hr/employees` (`hr.probation.due_queue`) highlighting upcoming/overdue 30-day check-ins and end-of-probation (`probation_end_on`) reviews, plus 1-click deduplicated PDPL-safe Zalo OA / Telegram / Slack reminders (`hr.probation.reminders.send`).
+    - `S21-2`: Cross-module Pre-Exit Readiness (`preExitReadiness` in `hr.offboarding.checklist` across unreturned assets, pending leave requests, pending attendance corrections, unconfirmed timesheets, and open salary advances), 1-click PDPL clearance reminder (`hr.offboarding.clearance_remind`), and 1-click final leave/severance/advance sync into the open `draft` payroll run (`hr.offboarding.sync_final_settlement`).
+  - **AI part:** Lifecycle milestone math, pre-exit blocker aggregation, chat reminder delivery, and settlement calculation run 100% deterministically via `decimal.js` (0 new AI calls); existing Stage 5B `hr.probation.brief.read` and Stage 8D `hr.asset_clearance.ai_source` remain available for optional Ly drafting.
+- **Schema & Security:**
+  - Zero database migrations required: reuses `ludy_hr.payroll_employment`, `probation_review`, `offboarding_task`, `employee_asset_handover`, `leave_request`, `attendance_correction`, `timesheet_confirmation`, `salary_advance_request`, `payroll_run`/`payroll_line`, and RLS-scoped `ludy_hr.chat_delivery`.
+  - Chat reminders (`probation_milestone_reminder`, `offboarding_clearance_reminder`) carry PDPL-safe link-only payloads (`/o/<slug>/hr/...`) with zero salary amounts or private review/medical notes and respect consent + opt-in checks.
+
+### Stage 21 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S21-1` | [#8267](https://github.com/DOS/Ludy/issues/8267) | Probation 30/60-day milestone queue & Zalo OA / Telegram PDPL reminders | none |
+| `S21-2` | [#8268](https://github.com/DOS/Ludy/issues/8268) | Offboarding cross-module pre-exit readiness, Zalo/Telegram clearance notices & final payroll sync | none |
+| `S21-3` | [#8269](https://github.com/DOS/Ludy/issues/8269) | Stage 21 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S21-1` (#8267), `S21-2` (#8268) |
