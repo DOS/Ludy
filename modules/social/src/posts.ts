@@ -61,6 +61,7 @@ import { publishHoldCommands, publishHoldQueries } from './publish-hold.ts';
 import { chatAlertCommands, chatAlertQueries } from './chat-alerts.ts';
 import { channelSetCommands, channelSetQueries } from './channel-sets.ts';
 import { calendarNoteCommands, calendarNoteQueries } from './calendar-notes.ts';
+import { occasionPackCommands } from './occasion-pack.ts';
 import { calendarFeedCommands, calendarFeedQueries } from './calendar-feed.ts';
 import { CONTENT_MANAGER_TEMPLATE, preReviewTask, type PreReview } from './agent.ts';
 import { reviewLinkCommands, reviewLinkQueries } from './review-links.ts';
@@ -2279,6 +2280,7 @@ export const socialCommands = [
   ...chatAlertCommands,
   ...channelSetCommands,
   ...calendarNoteCommands,
+  ...occasionPackCommands,
   ...calendarFeedCommands,
   ...reviewLinkCommands,
   ...activityCommands,

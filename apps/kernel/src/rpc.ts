@@ -4795,6 +4795,9 @@ export function createRpcHandler(
         save: os.social.calendarNotes.save.handler(socialCommand('social.calendar_note.save')),
         remove: os.social.calendarNotes.remove.handler(socialCommand('social.calendar_note.remove')),
       },
+      occasionPack: {
+        create: os.social.occasionPack.create.handler(socialCommand('social.occasion.pack_create')),
+      },
       ideas: {
         list: os.social.ideas.list.handler(socialQuery('social.idea.list')),
         get: os.social.ideas.get.handler(socialQuery('social.idea.get')),

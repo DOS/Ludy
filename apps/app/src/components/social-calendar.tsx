@@ -83,6 +83,7 @@ import { dayIsPast, flightsByDay, flightsRange, flightsWanted } from '../lib/soc
 import { useLabels } from './social-labels.tsx';
 import { PlanExportPanel } from './social-plan-export.tsx';
 import { occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
+import { OccasionPackButton, packOpenFor } from './social-occasion-pack.tsx';
 
 const excerpt = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -1305,11 +1306,14 @@ export function SocialCalendar({
                           <span className="text-foreground">{t(`occasions.names.${o.id as 'tet'}`)}</span>
                           <span className="text-subtle-foreground">{' · '}{f.date(o.date)}</span>
                         </span>
-                        {occasionStart(o.date) && (
-                          <Button size="sm" variant="outline" onClick={() => startFor(o)}>
-                            {t('occasions.draft')}
-                          </Button>
-                        )}
+                        <span className="flex flex-wrap items-start justify-end gap-2">
+                          {packOpenFor(o, dayId(new Date())) && <OccasionPackButton occasion={o} />}
+                          {occasionStart(o.date) && (
+                            <Button size="sm" variant="outline" onClick={() => startFor(o)}>
+                              {t('occasions.draft')}
+                            </Button>
+                          )}
+                        </span>
                       </li>
                     ))}
                   </ul>
