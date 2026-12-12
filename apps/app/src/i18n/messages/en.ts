@@ -29323,6 +29323,7 @@ export const en = {
       BOOKING_LINK_NOT_FOUND: 'This link no longer works.',
       BOOKING_CHECK_FAILED: 'The anti-bot check did not pass; try again.',
       BOOKING_NOT_FOUND: 'This booking was not found.',
+      DUE_BACK_BOOKING_STALE: 'This customer has a newer booking for this event type. Refresh the list and try again.',
       BOOKING_HOST_FORBIDDEN: 'You can only change bookings you host.',
       BOOKING_NOT_CHANGEABLE: 'This booking was cancelled or has started.',
       BOOKING_NO_DEAL: 'This booking is not linked to a deal.',

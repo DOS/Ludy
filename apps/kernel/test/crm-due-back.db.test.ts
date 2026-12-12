@@ -263,7 +263,6 @@ suite('customer due-back reminder per booking type (#8179)', () => {
     // Second slot on the SAME day (35d ago, later hour) must NOT create a 0-day gap; it becomes the latest booking of day 28.
     const pDueLastBookingSameDay = await a.addBooking(typeAuto.id, pDue, 35, { email: 'lan@dueback.test', hour: 15 });
     const pDueConv = await a.addEmailThread(pDue, 'lan@dueback.test');
-    void pDueLastBooking;
 
     // 2. NOT due yet (day 62): bookings 62d ago and 34d ago -> gap 28 + 7 = 35 -> due tomorrow.
     const pDay62 = await a.createParty('Chưa đến ngày', 'day62@dueback.test');
@@ -433,7 +432,10 @@ suite('customer due-back reminder per booking type (#8179)', () => {
     const secondPass = (await a.deliveries(grantId)).filter((d) => d.type === 'engage.customer_due_back');
     expect(secondPass).toHaveLength(2);
 
-    // Snooze `pSingleFixedBooking` for 7 days -> disappears from both UI list and wake read; cross-org snooze refused 404.
+    // Snooze rejects an older/non-latest booking id (409 DUE_BACK_BOOKING_STALE) and rejects cross-org booking ids (404).
+    await expect(
+      rt.execute('crm.due_back.snooze', { bookingId: pDueLastBooking, days: 7 }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toMatchObject({ status: 409, code: 'DUE_BACK_BOOKING_STALE' });
     await expect(
       rt.execute('crm.due_back.snooze', { bookingId: pSingleFixedBooking, days: 7 }, { actor: asUser(b.owner), orgId: b.orgId }),
     ).rejects.toMatchObject({ status: 404, code: 'BOOKING_NOT_FOUND' });

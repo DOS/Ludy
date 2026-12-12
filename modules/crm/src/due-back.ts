@@ -390,8 +390,57 @@ export const crmDueBackSnooze = defineCommand({
       .where('ends_at', '<=', ctx.now)
       .forUpdate()
       .executeTakeFirst();
-    if (!booking) {
+    if (!booking || booking.party_id === null) {
       throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn này');
+    }
+    const { rows: canonicalRows } = await sql<{ canonical_party_id: string }>`
+      SELECT kp.id AS canonical_party_id
+      FROM ludy_kernel.party p
+      JOIN ludy_kernel.party kp
+        ON kp.org_id = p.org_id
+       AND kp.id = COALESCE(p.duplicate_of, p.id)
+       AND kp.duplicate_of IS NULL
+       AND kp.erased_at IS NULL
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.id = ${booking.party_id}::uuid
+        AND p.erased_at IS NULL
+      LIMIT 1`.execute(ctx.trx);
+    const canonicalPartyId = canonicalRows[0]?.canonical_party_id;
+    if (!canonicalPartyId) {
+      throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn này');
+    }
+    const { rows: newerRows } = await sql<{ id: string }>`
+      SELECT nb.id
+      FROM ludy_crm.booking nb
+      JOIN ludy_kernel.party np
+        ON np.org_id = nb.org_id
+       AND np.id = nb.party_id
+       AND np.erased_at IS NULL
+      WHERE nb.org_id = ${ctx.orgId}::uuid
+        AND nb.event_type_id = ${booking.event_type_id}::uuid
+        AND nb.status = 'confirmed'
+        AND nb.party_id IS NOT NULL
+        AND nb.party_unverified = false
+        AND COALESCE(np.duplicate_of, np.id) = ${canonicalPartyId}::uuid
+        AND nb.id <> ${booking.id}::uuid
+        AND (
+          nb.ends_at > ${ctx.now}::timestamptz
+          OR (
+            nb.ends_at <= ${ctx.now}::timestamptz
+            AND (
+              (nb.ends_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+              nb.ends_at,
+              nb.id
+            ) > (
+              (${booking.ends_at}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date,
+              ${booking.ends_at}::timestamptz,
+              ${booking.id}::uuid
+            )
+          )
+        )
+      LIMIT 1`.execute(ctx.trx);
+    if (newerRows.length > 0) {
+      throw new DomainError('DUE_BACK_BOOKING_STALE', 409, 'Khách hàng đã có lịch hẹn mới hơn cho loại dịch vụ này; hãy tải lại danh sách');
     }
     const snoozedUntil = new Date(ctx.now.getTime() + input.days * DAY_MS);
     await ctx.trx

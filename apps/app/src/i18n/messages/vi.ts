@@ -29327,6 +29327,7 @@ export const vi = {
       BOOKING_LINK_NOT_FOUND: 'Liên kết này không còn dùng được',
       BOOKING_CHECK_FAILED: 'Chưa xác minh được bạn không phải máy, hãy thử lại',
       BOOKING_NOT_FOUND: 'Không tìm thấy lịch hẹn này',
+      DUE_BACK_BOOKING_STALE: 'Khách hàng đã có lịch hẹn mới hơn cho loại dịch vụ này; hãy tải lại danh sách',
       BOOKING_HOST_FORBIDDEN: 'Bạn chỉ đổi được lịch hẹn do chính mình chủ trì',
       BOOKING_NOT_CHANGEABLE: 'Lịch hẹn này đã hủy hoặc đã bắt đầu',
       BOOKING_NO_DEAL: 'Lịch hẹn này chưa liên kết với cơ hội nào',
