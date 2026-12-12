@@ -244,14 +244,59 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
     });
     expect(toggled.revision).toBe(2);
 
-    // Whole-org member edits title, body, tags, and shared notebook.
+    const parentWiki = await o.exec<NoteWritten>(o.owner, 'notes.note.create', {
+      title: 'Cẩm nang tổng hợp',
+      visibility: 'org',
+      editableByOrg: true,
+    });
+
+    // Non-author whole-org collaborator cannot reassign notebookId or reparent (standalone or bundled with text edits).
+    await expect(
+      catchDomain(() =>
+        o.exec(o.member, 'notes.note.update', {
+          noteId: wiki.noteId,
+          revision: 2,
+          notebookId: sharedNotebook.notebookId,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    await expect(
+      catchDomain(() =>
+        o.exec(o.member, 'notes.note.update', {
+          noteId: wiki.noteId,
+          revision: 2,
+          title: 'Sửa kèm đổi sổ tay',
+          notebookId: sharedNotebook.notebookId,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    await expect(
+      catchDomain(() =>
+        o.exec(o.member, 'notes.note.update', {
+          noteId: wiki.noteId,
+          revision: 2,
+          parentNoteId: parentWiki.noteId,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    await expect(
+      catchDomain(() =>
+        o.exec(o.member, 'notes.note.update', {
+          noteId: wiki.noteId,
+          revision: 2,
+          body: 'Sửa kèm đổi trang cha',
+          parentNoteId: parentWiki.noteId,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+
+    // Whole-org member edits title, body, and tags on editable_by_org Wiki note.
     const edited = await o.exec<NoteWritten>(o.member, 'notes.note.update', {
       noteId: wiki.noteId,
       revision: 2,
       title: 'Quy trình bán hàng v2',
       body: 'Bước 1: Tiếp nhận khách hàng\nBước 2: Gửi báo giá',
       tags: ['sop', 'ban-hang'],
-      notebookId: sharedNotebook.notebookId,
     });
     expect(edited.revision).toBe(3);
 
@@ -260,12 +305,65 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
       title: 'Quy trình bán hàng v2',
       body: 'Bước 1: Tiếp nhận khách hàng\nBước 2: Gửi báo giá',
       tags: ['sop', 'ban-hang'],
-      notebookId: sharedNotebook.notebookId,
+      notebookId: null,
+      parentNoteId: null,
       editableByOrg: true,
       lastEditedBy: o.member,
       lastEditedByName: 'Minh Cộng tác',
       revision: 3,
     });
+
+    // Org manager (admin/owner) or author can reassign notebookId and reparent/detach parentNoteId.
+    const movedByAdmin = await o.exec<NoteWritten>(o.adminUser, 'notes.note.update', {
+      noteId: wiki.noteId,
+      revision: 3,
+      notebookId: sharedNotebook.notebookId,
+      parentNoteId: parentWiki.noteId,
+    });
+    expect(movedByAdmin.revision).toBe(4);
+    const afterAdminMove = await o.query<Note>(o.author, 'notes.note.get', { noteId: wiki.noteId });
+    expect(afterAdminMove).toMatchObject({
+      notebookId: sharedNotebook.notebookId,
+      parentNoteId: parentWiki.noteId,
+      revision: 4,
+    });
+
+    // Non-author collaborator still cannot detach parentNoteId (standalone or bundled with text).
+    await expect(
+      catchDomain(() =>
+        o.exec(o.member, 'notes.note.update', {
+          noteId: wiki.noteId,
+          revision: 4,
+          parentNoteId: null,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+    await expect(
+      catchDomain(() =>
+        o.exec(o.member, 'notes.note.update', {
+          noteId: wiki.noteId,
+          revision: 4,
+          title: 'Sửa kèm gỡ trang cha',
+          parentNoteId: null,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+
+    // Author can detach parentNoteId cleanly.
+    const detachedByAuthor = await o.exec<NoteWritten>(o.author, 'notes.note.update', {
+      noteId: wiki.noteId,
+      revision: 4,
+      parentNoteId: null,
+    });
+    expect(detachedByAuthor.revision).toBe(5);
+
+    // Update once more as member so lastEditedBy / lastEditedByName assertions below stay anchored on member.
+    const editedAgain = await o.exec<NoteWritten>(o.member, 'notes.note.update', {
+      noteId: wiki.noteId,
+      revision: 5,
+      body: 'Bước 1: Tiếp nhận khách hàng\nBước 2: Gửi báo giá\nBước 3: Chốt đơn',
+    });
+    expect(editedAgain.revision).toBe(6);
 
     const listed = await o.query<NoteSummary[]>(o.owner, 'notes.note.list', { view: 'shared' });
     expect(listed.find((item) => item.id === wiki.noteId)).toMatchObject({
@@ -274,10 +372,10 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
       lastEditedByName: 'Minh Cộng tác',
     });
 
-    // Version snapshot was recorded before overwrite.
+    // Version snapshots were recorded before overwrites (revisions 2 and 5).
     const versions = await o.query<NoteVersion[]>(o.author, 'notes.note.versions', { noteId: wiki.noteId });
-    expect(versions).toHaveLength(1);
-    expect(versions[0]).toMatchObject({
+    expect(versions).toHaveLength(2);
+    expect(versions[1]).toMatchObject({
       revision: 2,
       title: 'Quy trình bán hàng',
       body: 'Bước 1: Tiếp nhận khách hàng',
@@ -293,7 +391,7 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
           body: 'Ghi đè bản cũ',
         }),
       ),
-    ).resolves.toMatchObject({ code: 'NOTE_REVISION_CONFLICT', status: 409, details: { revision: 3 } });
+    ).resolves.toMatchObject({ code: 'NOTE_REVISION_CONFLICT', status: 409, details: { revision: 6 } });
 
     // Non-author collaborator cannot change visibility, delete, archive, or tamper via raw SQL.
     await expect(

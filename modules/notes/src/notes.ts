@@ -495,6 +495,7 @@ export const noteUpdate = defineCommand({
     const userId = userOf(ctx.actor);
     const wholeOrg = await hasWholeOrgScope(ctx.trx);
     const editsText = input.title !== undefined || input.body !== undefined || input.tags !== undefined;
+    const editsNotebook = input.notebookId !== undefined;
     const editsParent = input.parentNoteId !== undefined;
     const togglesWiki = input.editableByOrg !== undefined;
 
@@ -510,9 +511,15 @@ export const noteUpdate = defineCommand({
           throw wikiOrgOnly();
         }
       }
-      if (editsText || editsParent) {
+      if (editsNotebook || editsParent) {
+        if (!isAuthor && !isOrgManager) {
+          throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới làm được việc này');
+        }
+      }
+      if (editsText) {
         if (!isAuthor && !isOrgWikiWriter) assertAuthor(row, userId);
-      } else if (!togglesWiki) {
+      }
+      if (!togglesWiki && !editsNotebook && !editsParent && !editsText) {
         if (!isAuthor && !isOrgManager && !isOrgWikiWriter) assertMayManage(ctx, row, userId);
       }
     };

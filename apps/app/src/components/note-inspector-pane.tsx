@@ -155,7 +155,7 @@ export function NoteInspectorPane({
           noteVisibility={note.visibility}
           notebookId={note.notebookId}
           notebooks={notebooks}
-          editable={(mayManage || (note.visibility === 'org' && note.editableByOrg === true && writer)) && !inTrash}
+          editable={mayManage && !inTrash}
           disabled={blocked || notebookAssignPending || saveConflictOrError}
           onChangeNotebook={onChangeNotebook}
         />
