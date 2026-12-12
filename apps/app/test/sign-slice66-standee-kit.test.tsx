@@ -421,6 +421,9 @@ describe('Slice 66: SignStandeeKitDialog & DirectLinkCard SSR rendering (#8235)'
     assertPairedLabels(batchHtml);
     expect(batchHtml).toContain('data-testid="sign-standee-batch-textarea"');
     expect(batchHtml).toContain('data-testid="sign-standee-preview-count"');
+    expect(batchHtml).toContain('0 thẻ in');
+    const printBtnTag = batchHtml.match(/<button[^>]*data-testid="sign-standee-print-btn"[^>]*>/)?.[0] ?? '';
+    expect(printBtnTag).toContain('disabled=""');
 
     const closedHtml = renderLocale(
       <SignStandeeKitDialog
@@ -488,6 +491,7 @@ describe('Slice 66: SignStandeeKitDialog & DirectLinkCard SSR rendering (#8235)'
     expect(src).toContain('win.opener = null');
     expect(src).toContain('win.location.replace(url)');
     expect(src).toContain('URL.revokeObjectURL(url)');
+    expect(src).toContain('if (batchMode && batchBranches.length === 0) return;');
     expect(src).not.toContain('lucide-react');
     expect(src).not.toMatch(/<select[\s>]/);
     expect(src).not.toMatch(/<textarea[\s>]/);

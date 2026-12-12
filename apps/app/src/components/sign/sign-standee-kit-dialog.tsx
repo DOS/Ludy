@@ -126,7 +126,7 @@ export function SignStandeeKitDialog({
     [batchText],
   );
 
-  const previewBranchLabel = batchMode ? (batchBranches[0] ?? branchLabel.trim()) : branchLabel.trim();
+  const previewBranchLabel = batchMode ? (batchBranches[0] ?? '') : branchLabel.trim();
   const previewSlug = useMemo(() => sanitizeCampaignSlug(previewBranchLabel), [previewBranchLabel]);
   const previewTargetUrl = useMemo(
     () => buildStandeeTargetUrl(activeBaseUrl, previewBranchLabel),
@@ -186,11 +186,8 @@ export function SignStandeeKitDialog({
 
   const handlePrintStandee = () => {
     if (!activeBaseUrl || typeof window === 'undefined' || typeof URL === 'undefined') return;
-    const labels: string[] = batchMode
-      ? batchBranches.length > 0
-        ? batchBranches
-        : [branchLabel.trim()]
-      : [branchLabel.trim()];
+    if (batchMode && batchBranches.length === 0) return;
+    const labels: string[] = batchMode ? batchBranches : [branchLabel.trim()];
 
     const cards: StandeeCardData[] = [];
     for (const label of labels) {
@@ -250,8 +247,10 @@ export function SignStandeeKitDialog({
     toast(t('printFallbackDownloadedToast'), 'success');
   };
 
-  const previewCardCount = batchMode ? Math.max(1, batchBranches.length) : 1;
+  const batchEmpty = batchMode && batchBranches.length === 0;
+  const previewCardCount = batchMode ? batchBranches.length : 1;
   const actionsDisabled = !previewQr?.ok;
+  const printDisabled = actionsDisabled || batchEmpty;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -467,7 +466,7 @@ export function SignStandeeKitDialog({
           <Button
             type="button"
             className="max-md:min-h-11"
-            disabled={actionsDisabled}
+            disabled={printDisabled}
             onClick={handlePrintStandee}
             data-testid="sign-standee-print-btn"
           >
