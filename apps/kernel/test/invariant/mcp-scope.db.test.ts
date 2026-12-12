@@ -231,6 +231,7 @@ const SIGN_READS: readonly string[] = [];
 // `social.mcp.media_library` and `social.mcp.brand_context` (#6819): graduated into REACHABLE in step 1; pinned in test/invariant/mcp-social-media-brand.db.test.ts.
 // `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
 // (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduated into REACHABLE in step 1 (#8177).
+// `social.wake.occasions` (#8318, step 0): ids-only list of campaign pack occasion words (`tet`, `women_day`, `vietnam_women_day`, `black_friday`) switched off by the org, for a company grant of an owner or admin only (never tenant text or another org's switches). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
@@ -238,6 +239,7 @@ const SOCIAL_READS: readonly string[] = [
   // holding `ludy.social.draft`, refused to `ludy.read`-only and member-bound grants.
   'social.mcp.labels:ludy.read',
   'social.mcp.queue_slots:ludy.read',
+  'social.wake.occasions:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
@@ -384,7 +386,10 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {};
+  const PROPOSALS_PENDING: Record<string, string> = {
+    // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into PROPOSALS in Step 1.
+    'kernel.party.fill_contact_approved': 'ludy.engage.write',
+  };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
@@ -417,7 +422,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
@@ -446,6 +451,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   let appUrl = '';
   const pools: pg.Pool[] = [];
   let runtime: Runtime;
+  const runtimeQueries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...signQueries, ...socialQueries];
   let orgA = '';
   let orgB = '';
   const users = { ownerA: '', adminA: '', memberA: '', ownerB: '' };
@@ -507,7 +513,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     // No session source: a grant's standing is checked whatever the deployment's session mode.
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
-      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...signQueries],
+      queries: runtimeQueries,
     });
     for (const key of Object.keys(users) as Array<keyof typeof users>) {
       users[key] = await upsertIdentity(db, { issuer: 'mcp-scope', subject: key, email: `${key}@mcp-scope.test`, name: null });
@@ -531,7 +537,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     const about = await runtime.query<{ orgName: string; clientName: string }>('kernel.mcp.about', {}, { actor: mcp(users.ownerA, grant), orgId: orgA });
     expect(about).toMatchObject({ orgName: 'Org A', clientName: 'Test client' });
     // Every other registered query that takes an empty input is closed (rule mcp_scope), whoever the user is and whatever their role: the check precedes the role check.
-    const registered = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...signQueries].map((q) => q.name);
+    const registered = runtimeQueries.map((q) => q.name);
     const closed = queries.filter((q) => registered.includes(q.name) && (q as { mcp?: unknown }).mcp === undefined && q.input.safeParse({}).success && q.stream !== true);
     expect(closed.length).toBeGreaterThan(20);
     for (const q of closed) {
@@ -581,6 +587,31 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
         await admin(async (c) => {
           await c.query(`DELETE FROM ludy_finance.channel_order_line WHERE org_id = $1 AND order_id = $2`, [orgA, orderId]);
           await c.query(`DELETE FROM ludy_finance.channel_order WHERE org_id = $1 AND id = $2`, [orgA, orderId]);
+          await c.query(`DELETE FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgA, memberGrant]);
+          await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [orgA]);
+        });
+      }
+    }
+    // Step 0 (#8318): once social.wake.occasions is registered, pin that a company grant of the owner reads the org's switched-off occasions while the same owner's member-bound grant and browser sessions (owner and member) are refused 403.
+    if (socialQueries.some((q) => q.name === 'social.wake.occasions')) {
+      const memberGrant = randomUUID();
+      await admin(async (c) => {
+        await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
+        await c.query(
+          `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+           VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+          [orgA, memberGrant, users.ownerA, `client-member-${memberGrant}`, `oauth-member-${memberGrant}`],
+        );
+      });
+      try {
+        const companyGrant: UserActor = { type: 'user', userId: users.ownerA, aal: 'aal1', mcp: { grantId: grant, clientId: 'client-1', clientName: 'Test client', scopes: ['ludy.read'], kind: 'company' } };
+        const memberOwner: UserActor = { type: 'user', userId: users.ownerA, aal: 'aal1', mcp: { grantId: memberGrant, clientId: `client-member-${memberGrant}`, clientName: 'Test client', scopes: ['ludy.read'], kind: 'member' } };
+        await expect(runtime.query('social.wake.occasions', {}, { actor: companyGrant, orgId: orgA })).resolves.toBeDefined();
+        expect((await refusal(runtime.query('social.wake.occasions', {}, { actor: memberOwner, orgId: orgA }))).status).toBe(403);
+        expect((await refusal(runtime.query('social.wake.occasions', {}, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+        expect((await refusal(runtime.query('social.wake.occasions', {}, { actor: browser(users.memberA), orgId: orgA }))).status).toBe(403);
+      } finally {
+        await admin(async (c) => {
           await c.query(`DELETE FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgA, memberGrant]);
           await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [orgA]);
         });

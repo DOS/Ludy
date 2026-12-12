@@ -165,6 +165,9 @@ import {
   type ConversationStatus,
   type ConversationIngested,
   type ConversationListed,
+  CONVERSATION_SEARCH_DAYS,
+  CONVERSATION_SEARCH_PER_THREAD,
+  CONVERSATION_SEARCH_THREADS,
   type ConversationSummary,
   type SavedReplyListed,
   type SavedReplyView,
@@ -3017,15 +3020,46 @@ export const conversationList = defineQuery({
     if (input.assignee === 'none') where.push(sql`c.assignee_user_id IS NULL`);
     if (input.intent === 'none') where.push(sql`c.intent IS NULL`);
     else if (input.intent) where.push(sql`c.intent = ${input.intent}`);
+    let searchPartial = false;
     if (input.q) {
       // The customer's name, the contact's name, or any message of the thread, ignoring case, Vietnamese marks and punctuation (search_fold, as the
       // contacts' search does). Text that folds to nothing (only punctuation) is no search: every thread stays. The folded text is matched with LIKE's own
       // characters escaped, so a fold that keeps one cannot widen the match.
       const needle = sql`'%' || replace(replace(replace(ludy_kernel.search_fold(${input.q}), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'`;
+      // The messages are looked through once, under the caller's own row security (a member sees no thread or message the policy hides from them, so no private message leads to a thread
+      // they may not read). Row security filters each row inside a scan and a LIMIT counts the rows it lets through, so a bound on messages alone would not bound the work of a member who may read
+      // little. The bound is on threads first: the newest CONVERSATION_SEARCH_THREADS threads active in the last CONVERSATION_SEARCH_DAYS days the caller may read (conversation_recent_idx), then in each
+      // the newest CONVERSATION_SEARCH_PER_THREAD messages (conversation_message_recent_idx, in its own order), so at most THREADS x PER_THREAD messages are folded. The channel, kind and posts the list
+      // is narrowed to narrow the threads; the fold is above the LIMITs so it is never pushed below them (#8202).
+      const threadWhere = [sql`c.org_id = ${ctx.orgId}::uuid`, sql`c.last_message_at >= now() - make_interval(days => ${CONVERSATION_SEARCH_DAYS})`, sql`ludy_kernel.search_fold(${input.q}) <> ''`];
+      if (input.kind) threadWhere.push(sql`c.kind = ${input.kind}`);
+      if (input.connectionId) threadWhere.push(sql`c.channel_connection_id = ${input.connectionId}::uuid`);
+      if (input.posts) {
+        const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);
+        threadWhere.push(sql`(${sql.join(pairs, sql` OR `)})`);
+      }
+      const found = await sql<{ ids: string[]; searched: boolean }>`
+        WITH rc AS MATERIALIZED (
+          SELECT c.id FROM ludy_kernel.conversation c
+          WHERE ${sql.join(threadWhere, sql` AND `)}
+          ORDER BY c.last_message_at DESC NULLS LAST, c.id DESC LIMIT ${CONVERSATION_SEARCH_THREADS}
+        ), w AS MATERIALIZED (
+          SELECT m.conversation_id, m.body FROM rc
+          CROSS JOIN LATERAL (
+            SELECT sm.conversation_id, sm.body FROM ludy_kernel.conversation_message sm
+            WHERE sm.org_id = ${ctx.orgId}::uuid AND sm.conversation_id = rc.id
+            ORDER BY sm.sent_at DESC, sm.seq DESC, sm.id DESC LIMIT ${CONVERSATION_SEARCH_PER_THREAD}
+          ) m
+        )
+        SELECT ludy_kernel.search_fold(${input.q}) <> '' AS searched,
+               ARRAY(SELECT DISTINCT w.conversation_id FROM w WHERE ludy_kernel.search_fold(w.body) LIKE ${needle} ESCAPE '\\') AS ids`.execute(ctx.trx);
+      const hit = found.rows[0];
+      // Older messages than the days (or past the window) are not looked through, so every search of messages says so.
+      searchPartial = hit?.searched === true;
+      const ids = hit?.ids ?? [];
       where.push(sql`(ludy_kernel.search_fold(${input.q}) = '' OR ludy_kernel.search_fold(COALESCE(i.display_name, '')) LIKE ${needle} ESCAPE '\\'
         OR ludy_kernel.search_fold(COALESCE(p.name, '')) LIKE ${needle} ESCAPE '\\'
-        OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message sm WHERE sm.org_id = c.org_id AND sm.conversation_id = c.id
-                   AND ludy_kernel.search_fold(sm.body) LIKE ${needle} ESCAPE '\\'))`);
+        OR c.id = ANY(${ids}::uuid[]))`);
     }
     if (input.posts) {
       const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);
@@ -3048,7 +3082,7 @@ export const conversationList = defineQuery({
       if (rows.length < take) rows = [...rows, ...(await page(sql`c.last_message_at IS NULL`, take - rows.length)).rows];
     }
     const more = rows.length > input.limit;
-    return { conversations: rows.slice(0, input.limit).map(toSummary), more };
+    return { conversations: rows.slice(0, input.limit).map(toSummary), more, ...(searchPartial ? { searchPartial } : {}) };
   },
 });
 

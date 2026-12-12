@@ -499,4 +499,54 @@ describe('Managerial P&L aggregator (TT133, TT99, breakdowns, reconciliation, pr
     expect(empty.summary.grossMarginPct).toBeNull();
     expect(empty.summary.operatingContributionMarginPct).toBeNull();
   });
+
+  it('separates >500 SQL SKU and customer overflow into other_items / other_customers instead of unattributed', () => {
+    const report = buildManagerialPnl({
+      month: '2026-10',
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      regime: 'tt133',
+      topLimit: 2,
+      lines: [
+        { accountCode: '5111', debit: '0', credit: '100000000' },
+        { accountCode: '632', debit: '60000000', credit: '0' },
+      ],
+      skus: [
+        { itemId: 'i1', skuCode: 'SKU-1', itemName: 'Item 1', netRevenue: '40000000', cogs: '24000000' },
+        { itemId: 'i2', skuCode: 'SKU-2', itemName: 'Item 2', netRevenue: '30000000', cogs: '18000000' },
+        { itemId: 'i3', skuCode: 'SKU-3', itemName: 'Item 3', netRevenue: '10000000', cogs: '6000000' },
+      ],
+      skuOverflow: { count: 15, netRevenue: '15000000', cogs: '9000000' },
+      customers: [
+        { partyId: 'c1', customerName: 'Cust 1', netRevenue: '50000000', cogs: '30000000' },
+        { partyId: 'c2', customerName: 'Cust 2', netRevenue: '20000000', cogs: '12000000' },
+      ],
+      customerOverflow: { count: 7, netRevenue: '25000000', cogs: '15000000' },
+    });
+
+    // SKU: top2 (70M) + other_items (i3 10M + overflow 15M = 25M) + true unattributed (5M) = 100M
+    expect(report.skuOverflowCount).toBe(15);
+    expect(report.bySku.find((r) => r.kind === 'other_items')).toMatchObject({
+      netRevenue: '25000000',
+      cogs: '15000000',
+      grossProfit: '10000000',
+    });
+    expect(report.bySku.find((r) => r.kind === 'unattributed')).toMatchObject({
+      netRevenue: '5000000',
+      cogs: '3000000',
+      grossProfit: '2000000',
+    });
+
+    // Customer: top2 (70M) + other_customers (overflow 25M) + true unattributed (5M) = 100M
+    expect(report.customerOverflowCount).toBe(7);
+    expect(report.byCustomer.find((r) => r.kind === 'other_customers')).toMatchObject({
+      netRevenue: '25000000',
+      cogs: '15000000',
+      grossProfit: '10000000',
+    });
+    expect(report.byCustomer.find((r) => r.kind === 'unattributed')).toMatchObject({
+      netRevenue: '5000000',
+      cogs: '3000000',
+      grossProfit: '2000000',
+    });
+  });
 });
