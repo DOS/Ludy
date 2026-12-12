@@ -62,10 +62,20 @@ export function verifyHandoff(handoff: SalesOrderHandoff): void {
       continue;
     }
     if (line.quantity === null || line.unitPrice === null || line.vatRate === null) throw mismatch();
-    const computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent });
+    let computed: ReturnType<typeof computeLineTotals>;
+    try {
+      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent });
+    } catch {
+      throw mismatch();
+    }
     if (!decimal(computed.amount).equals(decimal(line.amount)) || !decimal(computed.vatAmount).equals(decimal(line.vatAmount))) throw mismatch();
   }
-  const totals = sumLineTotals(handoff.lines.map((l) => ({ amount: l.amount, vatAmount: l.vatAmount })));
+  let totals: ReturnType<typeof sumLineTotals>;
+  try {
+    totals = sumLineTotals(handoff.lines.map((l) => ({ amount: l.amount, vatAmount: l.vatAmount })));
+  } catch {
+    throw mismatch();
+  }
   if (!decimal(totals.subtotal).equals(decimal(handoff.subtotal)) || !decimal(totals.vatAmount).equals(decimal(handoff.vatAmount)) || !decimal(totals.total).equals(decimal(handoff.total))) throw mismatch();
 }
 
