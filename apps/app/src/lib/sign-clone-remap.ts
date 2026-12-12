@@ -53,6 +53,7 @@ interface CloneSignerLike {
   name?: string | undefined;
   email?: string | null | undefined;
   phone?: string | null | undefined;
+  roleLabel?: string | null | undefined;
 }
 
 export interface CloneSignerOverride {
@@ -191,12 +192,23 @@ function hasSignerIdentityFields(signer: CloneSignerLike): boolean {
   );
 }
 
+function normalizedRoleLabel(signer: CloneSignerLike): string {
+  return (signer.roleLabel ?? '').trim();
+}
+
 /**
  * Maps an original signer ID to its cloned counterpart in the duplicated envelope.
- * Matches first by copied identity tuple (routingOrder, role, name, email, phone)
- * so parallel signers sharing a routingOrder are matched accurately even when
- * Postgres returns them in arbitrary UUID order, then falls back to sorted
- * (routingOrder, index) order.
+ *
+ * Fails closed (returns null) whenever the mapping is not provably unique, so
+ * signature fields are never moved to the wrong person (#8113):
+ * - A signer with identity fields matches only the single cloned signer with the
+ *   same identity tuple (routingOrder, role, name, email, phone). When several
+ *   cloned signers share that tuple, the role label may break the tie; if it does
+ *   not, the result is null. A missing identity match (for example the signer was
+ *   removed concurrently) is null too, never a positional guess.
+ * - A signer without identity fields matches by routingOrder only when it is the
+ *   sole original signer in that routing step and exactly one cloned signer
+ *   (not yet matched) sits in the same step.
  */
 export function matchClonedSignerId(
   originalSigners: readonly CloneSignerLike[],
@@ -206,29 +218,113 @@ export function matchClonedSignerId(
 ): string | null {
   const orig = originalSigners.find((s) => s.id === originalSignerId);
   if (!orig) return null;
+  const available = clonedSigners.filter((candidate) => !excludedClonedIds?.has(candidate.id));
 
   if (hasSignerIdentityFields(orig)) {
     const targetKey = signerIdentityKey(orig);
-    const exactMatch = clonedSigners.find(
+    const identityMatches = available.filter(
       (candidate) =>
-        !excludedClonedIds?.has(candidate.id) &&
-        hasSignerIdentityFields(candidate) &&
-        signerIdentityKey(candidate) === targetKey,
+        hasSignerIdentityFields(candidate) && signerIdentityKey(candidate) === targetKey,
     );
-    if (exactMatch) return exactMatch.id;
+    if (identityMatches.length === 1) return identityMatches[0]?.id ?? null;
+    if (identityMatches.length > 1) {
+      const targetLabel = normalizedRoleLabel(orig);
+      const labelMatches = identityMatches.filter(
+        (candidate) => normalizedRoleLabel(candidate) === targetLabel,
+      );
+      const sameLabelOriginals = originalSigners.filter(
+        (s) =>
+          hasSignerIdentityFields(s) &&
+          signerIdentityKey(s) === targetKey &&
+          normalizedRoleLabel(s) === targetLabel,
+      );
+      if (labelMatches.length === 1 && sameLabelOriginals.length === 1) {
+        return labelMatches[0]?.id ?? null;
+      }
+    }
+    return null;
   }
 
-  const sortStable = (list: readonly CloneSignerLike[]) =>
-    list
-      .map((item, idx) => ({ item, idx }))
-      .sort((a, b) => a.item.routingOrder - b.item.routingOrder || a.idx - b.idx)
-      .map((entry) => entry.item);
+  const sameStepOriginals = originalSigners.filter((s) => s.routingOrder === orig.routingOrder);
+  if (sameStepOriginals.length !== 1) return null;
+  const sameStepClones = available.filter((s) => s.routingOrder === orig.routingOrder);
+  if (sameStepClones.length !== 1) return null;
+  return sameStepClones[0]?.id ?? null;
+}
 
-  const sortedOrig = sortStable(originalSigners);
-  const sortedCloned = sortStable(clonedSigners);
-  const origIndex = sortedOrig.findIndex((s) => s.id === originalSignerId);
-  if (origIndex < 0 || origIndex >= sortedCloned.length) return null;
-  const fallback = sortedCloned[origIndex];
-  if (!fallback || excludedClonedIds?.has(fallback.id)) return null;
-  return fallback.id;
+interface CloneSwapFieldOwner {
+  signerId: string;
+}
+
+export interface CloneSignerSwapApi {
+  setFields: (envelopeId: string, fields: SignCloneFieldInput[]) => Promise<unknown>;
+  removeSigner: (envelopeId: string, signerId: string) => Promise<unknown>;
+  getEnvelope: (
+    envelopeId: string,
+  ) => Promise<{ fields: readonly CloneSwapFieldOwner[] }>;
+}
+
+export interface CloneSignerSwapInput {
+  api: CloneSignerSwapApi;
+  envelopeId: string;
+  oldClonedSignerId: string;
+  currentFields: readonly SignCloneFieldLike[];
+  addNewSigner: () => Promise<{ signerId: string }>;
+}
+
+/**
+ * Swaps one cloned signer for a new recipient: add the new signer, move the old
+ * signer's fields to it, then remove the old signer. Fields are persisted before
+ * the removal because Postgres cascades field deletion when a signer is removed.
+ *
+ * When `setFields` fails after the new signer was added, the new signer is rolled
+ * back best effort so the draft does not keep a duplicate signer with no fields
+ * (#8113). The rollback first re-reads the draft and skips the removal when the
+ * new signer already owns fields (the write landed despite the error) or when the
+ * re-read fails, so a rollback never deletes fields. The original error is always
+ * rethrown so the caller reports the partial clone.
+ *
+ * Returns the field list as it stands after the swap.
+ */
+export async function swapClonedSigner({
+  api,
+  envelopeId,
+  oldClonedSignerId,
+  currentFields,
+  addNewSigner,
+}: CloneSignerSwapInput): Promise<readonly SignCloneFieldLike[]> {
+  const added = await addNewSigner();
+  let nextFields: readonly SignCloneFieldLike[] = currentFields;
+
+  if (currentFields.some((field) => field.signerId === oldClonedSignerId)) {
+    const remapped = remapClonedFieldsForSignerSwap(
+      currentFields,
+      oldClonedSignerId,
+      added.signerId,
+    );
+    try {
+      await api.setFields(envelopeId, remapped);
+    } catch (err) {
+      await rollbackAddedSigner(api, envelopeId, added.signerId);
+      throw err;
+    }
+    nextFields = remapped;
+  }
+
+  await api.removeSigner(envelopeId, oldClonedSignerId);
+  return nextFields;
+}
+
+async function rollbackAddedSigner(
+  api: CloneSignerSwapApi,
+  envelopeId: string,
+  addedSignerId: string,
+): Promise<void> {
+  try {
+    const fresh = await api.getEnvelope(envelopeId);
+    if (fresh.fields.some((field) => field.signerId === addedSignerId)) return;
+    await api.removeSigner(envelopeId, addedSignerId);
+  } catch {
+    // Best effort: the caller still reports the partial clone warning.
+  }
 }
