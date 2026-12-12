@@ -112,7 +112,7 @@ test('Wave 17C Pomodoro Focus Bar + End-of-Day Shutdown Ritual + 360px WCAG 2.2 
     await expect(focusBar).toHaveCount(0);
   });
 
-  await test.step('Step 2: End-of-Day Shutdown Ritual — done summary, batch rollover, Top 3, standup copy & WCAG audit', async () => {
+  await test.step('Step 2: End-of-Day Shutdown Ritual - done summary, batch rollover, Top 3, standup copy & WCAG audit', async () => {
     await page.getByTestId('my-work-shutdown-btn').click();
     const modal = page.getByTestId('my-work-shutdown-modal');
     await waitOpacitySettled(modal);

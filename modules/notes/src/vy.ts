@@ -780,7 +780,9 @@ export const notesVyDailyReviewInputs = defineQuery({
         : null;
     const projectByTask = new Map(
       projectLookup && projectLookup.status === 'ok'
-        ? projectLookup.value.map((entry) => [entry.taskId, entry.project.name])
+        ? projectLookup.value.flatMap((entry) =>
+            entry.project?.name ? [[entry.taskId, entry.project.name] as const] : [],
+          )
         : [],
     );
 

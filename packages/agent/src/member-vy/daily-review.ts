@@ -136,7 +136,7 @@ export class DailyReviewError extends Error {
 
 function addCalendarDays(ymd: string, delta: number): string {
   const [y, m, d] = ymd.split('-').map(Number);
-  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, (d ?? 1) + delta));
+  const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + delta));
   const yy = String(dt.getUTCFullYear()).padStart(4, '0');
   const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(dt.getUTCDate()).padStart(2, '0');
@@ -145,7 +145,7 @@ function addCalendarDays(ymd: string, delta: number): string {
 
 function dayOfWeekUtc(ymd: string): number {
   const [y, m, d] = ymd.split('-').map(Number);
-  return new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, d ?? 1)).getUTCDay();
+  return new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1)).getUTCDay();
 }
 
 /** Returns `tomorrow` on weekdays, or Monday when `tomorrow` falls on Saturday/Sunday. */

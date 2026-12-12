@@ -476,7 +476,7 @@ export function MyWorkShutdownModal({
                                     onCheckedChange={(checked) => {
                                       setRolloverDrafts((prev) => ({
                                         ...prev,
-                                        [item.id]: { ...draft, selected: checked === true },
+                                        [item.id]: { ...(prev[item.id] ?? draft), selected: checked === true },
                                       }));
                                     }}
                                   />
@@ -510,7 +510,7 @@ export function MyWorkShutdownModal({
                                   onChange={(nextDate) => {
                                     setRolloverDrafts((prev) => ({
                                       ...prev,
-                                      [item.id]: { ...draft, targetDate: nextDate, error: null },
+                                      [item.id]: { ...(prev[item.id] ?? draft), targetDate: nextDate, error: null },
                                     }));
                                   }}
                                 />
