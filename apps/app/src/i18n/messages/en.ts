@@ -30359,6 +30359,9 @@ export const en = {
       categorization_rules: {
         list: 'List account rules',
       },
+      cash_count: {
+        worksheet: 'Read the cash book balance for a cash count',
+      },
       closing: {
         prepare: 'Prepare a year-end closing proposal',
         record: 'Post the year-end closing',

@@ -30363,6 +30363,9 @@ export const vi = {
       categorization_rules: {
         list: 'Xem các quy tắc định khoản',
       },
+      cash_count: {
+        worksheet: 'Đọc số dư sổ quỹ tiền mặt để kiểm quỹ',
+      },
       closing: {
         prepare: 'Chuẩn bị đề xuất kết chuyển cuối năm',
         record: 'Ghi sổ kết chuyển cuối năm',
