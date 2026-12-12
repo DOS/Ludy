@@ -612,7 +612,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
         displayName: 'Tiệm Cà Phê Ludy',
         scopes: ['https://www.googleapis.com/auth/business.manage'],
         expiresAt: null,
-        credential: { keyId: sealed.keyId, envelope: sealed.envelope },
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
       },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
