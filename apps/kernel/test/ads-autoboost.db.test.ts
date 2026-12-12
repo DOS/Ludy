@@ -468,6 +468,47 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(await due()).toEqual([]);
   });
 
+  it('records a refused plan once as a handled post with its reason, so it is not offered again, and a new approval makes it eligible again (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    // A traffic boost needs the post's own link: without one the plan rules refuse it.
+    expect(await runOne(o, ruleId, post, { linkUrl: null })).toEqual({ outcome: 'skipped', reason: 'plan_refused' });
+    const [refused] = await rows<{ outcome: string; refusal: string | null; launch_id: string | null; draft_id: string | null }>('SELECT outcome, refusal, launch_id, draft_id FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post]);
+    expect(refused).toEqual({ outcome: 'refused', refusal: 'link_needed', launch_id: null, draft_id: null });
+    // Handled: the second run does not try again, and the sweep's list of handled posts holds it, so the candidate slot goes to a post that can be boosted.
+    expect(await runOne(o, ruleId, post, { linkUrl: null })).toEqual({ outcome: 'skipped', reason: 'already_handled' });
+    const due = await worker.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, { actor: SYSTEM, orgId: o.orgId });
+    expect(due[0]?.handledPostIds).toContain(post);
+    // The rule's history says it, with the reason.
+    expect((await stateOf(o, o.owner))[0]?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'refused' })]);
+    // A new approval of the rule releases the refusal: the post is eligible again, once per rule version.
+    const again = await request(o, o.owner, { monthlyCap: '2000000' });
+    await approve(o, o.admin, again.proposalId);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post])).toHaveLength(0);
+    expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('a re-approval releases the posts whose queued launches it cancelled, and so does an approval after a switch-off, so they are boosted again (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const [a, b] = [randomUUID(), randomUUID()];
+    expect(await runOne(o, ruleId, a)).toMatchObject({ outcome: 'launched' });
+    // The owner raises the cap: the new approval cancels the queued launch, and its post must not stay handled.
+    const raised = await request(o, o.owner, { monthlyCap: '2000000' });
+    await approve(o, o.admin, raised.proposalId);
+    expect((await launchesOf(o)).map((l) => l.state)).toEqual(['cancelled']);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, a])).toHaveLength(0);
+    expect(await runOne(o, ruleId, a)).toMatchObject({ outcome: 'launched' });
+    // A switch-off cancels the queued launch of the second post and leaves its row; the next approval releases it as well.
+    expect(await runOne(o, ruleId, b)).toMatchObject({ outcome: 'launched' });
+    expect(await disable(o, o.owner)).toMatchObject({ launchesCancelled: 2 });
+    const back = await request(o, o.owner, { monthlyCap: '3000000' });
+    await approve(o, o.admin, back.proposalId);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+    expect(await runOne(o, ruleId, b)).toMatchObject({ outcome: 'launched' });
+  });
+
   it('stops at the kill switch, at blocked launches and at an expired approval, and an approval is renewed by approving the same rule again', async () => {
     const o = await org();
     const ruleId = await enable(o);

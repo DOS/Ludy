@@ -161,6 +161,7 @@ export const adsAutoboostEnable = defineCommand({
     const existing = await ctx.trx.selectFrom('ludy_ads.ad_autoboost_rule').select(['id', 'enabled']).where('org_id', '=', ctx.orgId).where('ad_account_id', '=', adAccountId).forUpdate().executeTakeFirst();
     let ruleId: string;
     let cancelled = 0;
+    let released = 0;
     if (existing) {
       // A rule that is on is first switched off, so turning it on again always goes through the approval branch of the guard (renewing the expiry even when no value changed).
       if (existing.enabled) await ctx.trx.updateTable('ludy_ads.ad_autoboost_rule').set({ enabled: false }).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
@@ -171,11 +172,14 @@ export const adsAutoboostEnable = defineCommand({
       cancelled = (
         await ctx.trx.updateTable('ludy_ads.ad_launch').set({ state: 'cancelled', stop_reason: 'switch_off' }).where('org_id', '=', ctx.orgId).where('autoboost_rule_id', '=', existing.id).where('state', '=', 'queued').returning('id').execute()
       ).length;
+      // The posts those launches (and an earlier switch-off's) were queued for keep a handled row, and a refused post keeps its refusal: both are released so the new rule is offered them
+      // again (#8201). Without this the posts a re-approval strands are never boosted.
+      released = await releasePosts(ctx, existing.id);
     } else {
       const inserted = await ctx.trx.insertInto('ludy_ads.ad_autoboost_rule').values({ org_id: ctx.orgId, ad_account_id: adAccountId, legal_entity_id: account.legalEntityId, ...values, enabled: true }).returning('id').executeTakeFirstOrThrow();
       ruleId = inserted.id;
     }
-    ctx.audit({ ruleId, adAccountId, monthlyCap: rule.monthlyCap, dailyBudget: rule.dailyBudget, days: rule.days, goal: rule.goal, threshold: rule.threshold, withinDays: rule.withinDays, ruleHash: payload.ruleHash, renewed: existing !== undefined, launchesCancelled: cancelled });
+    ctx.audit({ ruleId, adAccountId, monthlyCap: rule.monthlyCap, dailyBudget: rule.dailyBudget, days: rule.days, goal: rule.goal, threshold: rule.threshold, withinDays: rule.withinDays, ruleHash: payload.ruleHash, renewed: existing !== undefined, launchesCancelled: cancelled, postsReleased: released });
     return { ruleId, adAccountId, monthlyCap: rule.monthlyCap, currency: rule.currency };
   },
 });
@@ -211,6 +215,33 @@ export const adsAutoboostDisable = defineCommand({
 });
 
 const skipped = (reason: AdsAutoboostSkip): AdsAutoboostRun => ({ outcome: 'skipped', reason });
+
+// The rows of a rule that are inert after a new approval (a refused post, a launch a switch-off cancelled), deleted by the database's own function: tenant roles cannot delete from the table.
+async function releasePosts(ctx: Pick<CommandContext, 'trx'>, ruleId: string): Promise<number> {
+  const { rows } = await sql<{ n: number }>`SELECT ludy_ads.autoboost_release_posts(${ruleId}::uuid) AS n`.execute(ctx.trx);
+  return rows[0]?.n ?? 0;
+}
+
+// A short code of why the plan rules refused a post: lower snake case, never words (the column's check holds it to that).
+const refusalCode = (code: string | undefined): string => (code !== undefined && /^[a-z_]{1,40}$/.test(code) ? code : 'plan_invalid');
+
+// A post the plan rules refuse is recorded once, as a handled row with its reason, so the sweep stops offering it every hour and its candidate slot goes to a post that can be boosted. The
+// next approval of the rule releases it (the rule may allow it then). It is still reported as skipped, as before.
+async function refusePost(
+  ctx: CommandContext,
+  rule: { id: string; ad_account_id: string },
+  account: { id: string; legalEntityId: string; currency: string | null },
+  postId: string,
+  total: string,
+  refusal: string,
+): Promise<AdsAutoboostRun> {
+  await ctx.trx
+    .insertInto('ludy_ads.ad_autoboost_post')
+    .values({ org_id: ctx.orgId, rule_id: rule.id, ad_account_id: account.id, legal_entity_id: account.legalEntityId, post_id: postId, outcome: 'refused', refusal, amount: total })
+    .execute();
+  ctx.audit({ ruleId: rule.id, postId, outcome: 'refused', refusal, adAccountId: account.id });
+  return skipped('plan_refused');
+}
 
 // The system's run of one post against one rule. The caller (the worker that sweeps the posts that qualify, which reads Social's own numbers and passes the post's words in)
 // decides WHICH post; this command decides whether the money may move, in one transaction under the org's lock:
@@ -269,11 +300,14 @@ export const adsAutoboostRunOne = defineCommand({
       { adAccountId: account.id, postId, goal, audience: rule.audience as 'vn_all', budget: total, days: rule.days, pageConnectionId: rule.page_connection_id, creative: input.creative, linkUrl: input.linkUrl },
       { today: todayIn(account.timeZone, ctx.now), currency: account.currency },
     );
-    if ('refusal' in made || made.plan.dailyBudget !== new Decimal(rule.daily_budget).toFixed()) return skipped('plan_refused');
+    if ('refusal' in made) return refusePost(ctx, rule, account, postId, total, made.refusal);
+    if (made.plan.dailyBudget !== new Decimal(rule.daily_budget).toFixed()) return refusePost(ctx, rule, account, postId, total, 'budget_changed');
     const base = await contextBase(ctx, account.id);
     const checked = validatePlan(made.plan, await planContext(ctx, account, rule.page_connection_id, ctx.now, base));
     const plan = completePlan(made.plan);
-    if (!plan || checked.issues.some((i) => i.severity === 'error') || checked.maxSpend !== total || checked.days !== rule.days) return skipped('plan_refused');
+    if (!plan || checked.issues.some((i) => i.severity === 'error') || checked.maxSpend !== total || checked.days !== rule.days) {
+      return refusePost(ctx, rule, account, postId, total, refusalCode(checked.issues.find((i) => i.severity === 'error')?.code));
+    }
     // The account's and the org's caps (W2-2), exactly as the approval of a launch checks them, under the lock held here.
     try {
       await refuseOverCaps(ctx, { adAccountId: account.id, currency: account.currency, dailyBudget: plan.dailyBudget, startOn: plan.startOn, endOn: plan.endOn }, base.caps);
@@ -394,7 +428,7 @@ export const adsAutoboostState = defineQuery({
         expiresAt: r.expires_at,
         committedThisMonth: committed.toFixed(),
         roomThisMonth: room.toFixed(),
-        posts: posts.map((p) => ({ postId: p.post_id, outcome: p.outcome as 'launched' | 'needs_approval', amount: p.amount, at: new Date(p.created_at).toISOString() })),
+        posts: posts.map((p) => ({ postId: p.post_id, outcome: p.outcome as 'launched' | 'needs_approval' | 'refused', amount: p.amount, at: new Date(p.created_at).toISOString() })),
       });
     }
     return views;
