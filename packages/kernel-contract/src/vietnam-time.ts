@@ -10,6 +10,8 @@
 export const VIETNAM_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
 const VIETNAM_OFFSET_MS = 7 * 3_600_000;
+const DAY_MS = 86_400_000;
+const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 // 'YYYY-MM-DD' of `now` in Vietnam.
 export function vietnamToday(now: Date = new Date()): string {
@@ -20,6 +22,29 @@ export function vietnamToday(now: Date = new Date()): string {
 export function vietnamDate(value: Date | string): string {
   const instant = value instanceof Date ? value : new Date(value);
   return vietnamToday(instant);
+}
+
+// 'YYYY-MM-DD' of the previous calendar day in Vietnam (UTC+7 has no daylight saving).
+export function vietnamYesterday(now: Date = new Date()): string {
+  return vietnamToday(new Date(now.getTime() - DAY_MS));
+}
+
+// Exact UTC [start, end) instants covering a Vietnam calendar day ('YYYY-MM-DD').
+export function vietnamDayBounds(day: string): { start: Date; end: Date } {
+  if (!ISO_DAY_PATTERN.test(day)) {
+    throw new RangeError(`Invalid Vietnam calendar day: ${day}`);
+  }
+  const startMs = Date.parse(`${day}T00:00:00+07:00`);
+  if (Number.isNaN(startMs)) {
+    throw new RangeError(`Invalid Vietnam calendar day: ${day}`);
+  }
+  return { start: new Date(startMs), end: new Date(startMs + DAY_MS) };
+}
+
+// Whole seconds remaining until the next 00:00 in Vietnam (Asia/Ho_Chi_Minh), at least 1.
+export function secondsUntilVietnamMidnight(now: Date = new Date()): number {
+  const { end } = vietnamDayBounds(vietnamToday(now));
+  return Math.max(1, Math.ceil((end.getTime() - now.getTime()) / 1000));
 }
 
 // 'YYYY-MM' of `now` in Vietnam.

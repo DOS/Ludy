@@ -4,7 +4,7 @@
 // does not report is absent, never zero.
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { zId } from '@ludy/kernel-contract';
+import { vietnamToday, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { AVERAGE_METRIC_NAMES, METRIC_NAMES, POST_METRIC_NAMES, REEL_METRIC_NAMES, STORY_METRIC_NAMES, postTypeOf, type PostType, type Publisher } from '@ludy/channel';
 import type { Db } from '@ludy/db';
@@ -435,7 +435,7 @@ export const metricsExport = defineCommand({
     const labels = await labelsOfPosts(ctx.trx, ctx.orgId, [...new Set(rows.map((r) => r.postId))]);
     const labelNames = new Map([...labels].map(([postId, list]) => [postId, list.map((l) => l.name)] as const));
     ctx.audit({ days: input.days, rows: rows.length, truncated, ...(input.labelId ? { labelId: input.labelId } : {}) });
-    return { filename: `social-metrics-${input.days}d-${ctx.now.toISOString().slice(0, 10)}.csv`, csv: metricsCsv(rows, names, labelNames), truncated };
+    return { filename: `social-metrics-${input.days}d-${vietnamToday(ctx.now)}.csv`, csv: metricsCsv(rows, names, labelNames), truncated };
   },
 });
 
