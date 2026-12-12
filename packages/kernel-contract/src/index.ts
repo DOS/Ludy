@@ -315,6 +315,7 @@ export * from './hr-stage18.ts';
 export * from './hr-stage19.ts';
 export * from './hr-stage20.ts';
 export * from './hr-stage22.ts';
+export * from './hr-stage22-handover.ts';
 export * from './ly-ops.ts';
 export * from './finance-workbench.ts';
 export * from './finance-voucher-recovery.ts';

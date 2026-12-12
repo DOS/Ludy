@@ -494,7 +494,6 @@ import { ORG_SLUG, attachmentDisposition } from './attachment.ts';
 import { createExternalAgentHttpClient, NOOP_EXTERNAL_AGENT_CHAT_PORT, withAiScope, type AiMeter, type ExternalAgentChatPort } from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
-import { mountFinanceLyOpsRoutes } from './finance-ly-ops.ts';
 import { handleHrCvExtractPoll, handleHrCvExtractUpload } from './hr-cv-http.ts';
 import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extract-http.ts';
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
@@ -5863,13 +5862,6 @@ export function createHttpApp(deps: HttpDeps) {
     externalAgentChat,
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
-    problem,
-  });
-  mountFinanceLyOpsRoutes(app, {
-    config,
-    runtime,
-    aiMeter: deps.aiMeter,
-    aiEnabled: deps.aiEnabled,
     problem,
   });
   mountAdsManagedSpendRoutes(app, { runtime, problem });
