@@ -809,6 +809,37 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       o.exec(o.admin, 'hr.addendum.esign.sync', { addendumId: sameDayAdd.addendumId }),
     ).rejects.toMatchObject({ code: 'HR_ADDENDUM_SYNC_CONFLICT', status: 409 });
 
+    // 8b. Zero new_pay_rate on monthly addendum sync rejects cleanly with 422 HR_ADDENDUM_INVALID_PAY_RATE.
+    const zeroRateAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empId,
+      employmentId: baseEmploymentId,
+      addendumNumber: 'PL-ZERO-RATE',
+      effectiveOn: '2026-07-20',
+      changeSummary: 'Kiểm tra từ chối mức lương 0 khi đồng bộ lương tháng.',
+      previousPayRate: '20500000.50',
+      newPayRate: '0',
+      issueImmediately: true,
+    });
+    const { fileId: zeroFile, envelopeId: zeroEnv } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      zeroRateAdd.addendumId,
+      'hr_contract',
+      zeroRateAdd.addendumId,
+    );
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId: zeroRateAdd.addendumId,
+      signEnvelopeId: zeroEnv,
+    });
+    await setEnvelopeStatus(o.orgId, zeroEnv, 'completed', zeroFile);
+    await expect(
+      o.exec(o.admin, 'hr.addendum.esign.sync', { addendumId: zeroRateAdd.addendumId }),
+    ).rejects.toMatchObject({ code: 'HR_ADDENDUM_INVALID_PAY_RATE', status: 422 });
+    await o.exec(o.owner, 'hr.addendum.void', {
+      addendumId: zeroRateAdd.addendumId,
+      reason: 'Dọn dẹp phụ lục mức lương 0',
+    });
+
     // 9. Cross-org 404 & narrow le_scope (404 under RLS, 403 defense-in-depth without RLS).
     await expect(
       o2.exec(o2.owner, 'hr.addendum.esign.sync', { addendumId: draftAddendum.addendumId }),

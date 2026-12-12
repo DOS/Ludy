@@ -298,18 +298,19 @@ async function applyCompletedAddendum(
 
   if (addendum.new_pay_rate !== null) {
     const nextRateDec = money(addendum.new_pay_rate).toDecimalPlaces(2);
+    if (nextRateDec.lte(0)) {
+      throw new DomainError(
+        'HR_ADDENDUM_INVALID_PAY_RATE',
+        422,
+        'Mức lương mới trong phụ lục phải lớn hơn 0 khi đồng bộ hợp đồng lương',
+      );
+    }
     const nextRateStr = nextRateDec.toFixed(2);
     if (base.pay_basis === 'monthly') {
       baseWage = nextRateStr;
     } else if (base.pay_basis === 'hourly') {
-      if (nextRateDec.lte(0)) {
-        throw new DomainError('HR_ADDENDUM_INVALID_PAY_RATE', 422, 'Mức lương theo giờ trong phụ lục phải lớn hơn 0');
-      }
       hourlyRate = nextRateStr;
     } else if (base.pay_basis === 'piece_rate') {
-      if (nextRateDec.lte(0)) {
-        throw new DomainError('HR_ADDENDUM_INVALID_PAY_RATE', 422, 'Đơn giá sản phẩm trong phụ lục phải lớn hơn 0');
-      }
       pieceRate = nextRateStr;
     }
   }
