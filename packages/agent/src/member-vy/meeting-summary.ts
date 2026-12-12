@@ -537,6 +537,8 @@ export interface EnhanceInput {
   // The recorder's rough notes, as typed.
   notes: string;
   template?: SummaryTemplate;
+  // The organization's glossary (#4043, #8321): terms cleaned via glossaryTerms(), passed as data beside NOTES/TRANSCRIPT; applied only to Vy's added lines (own lines stay verbatim).
+  glossary?: readonly string[] | undefined;
 }
 export interface EnhancedLine {
   own: boolean;
@@ -568,7 +570,13 @@ export function noteLines(notes: string): string[] {
  * The checks, in code: parse what the model answered and keep only what holds. Returns the sections in the template's order with the recorder's lines verbatim. An answer that is not an object
  * throws SUMMARY_UNPARSABLE; one with no line of Vy's left throws SUMMARY_EMPTY (an expansion that adds nothing the transcript supports is not a result).
  */
-export function checkEnhanced(raw: string, segments: readonly SummarySegment[], notes: readonly string[], template: SummaryTemplate = { code: 'general', sections: [] }): EnhancedBody {
+export function checkEnhanced(
+  raw: string,
+  segments: readonly SummarySegment[],
+  notes: readonly string[],
+  template: SummaryTemplate = { code: 'general', sections: [] },
+  glossary: readonly string[] = [],
+): EnhancedBody {
   const parsed = jsonObject(raw);
   if (!isRecord(parsed)) throw new SummaryError('SUMMARY_UNPARSABLE');
   // A figure is fine when the transcript or the recorder's own notes hold it.
@@ -625,7 +633,8 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
           } else dropped += 1;
           continue;
         }
-        const text = typeof line.text === 'string' ? oneLine(line.text, ENHANCE_LIMITS.addedChars) : '';
+        const rawText = typeof line.text === 'string' ? oneLine(line.text, ENHANCE_LIMITS.addedChars) : '';
+        const text = glossary.length === 0 || rawText === '' ? rawText : oneLine(spellGlossary(rawText, glossary), ENHANCE_LIMITS.addedChars);
         const seconds = line.seconds;
         if (text === '') {
           dropped += 1;
@@ -658,7 +667,7 @@ export function checkEnhanced(raw: string, segments: readonly SummarySegment[], 
   return { template: template.code, ...(template.hash ? { templateHash: template.hash } : {}), sections: [], summary: '', decisions: [], items: [], dropped, enhanced: { sections } };
 }
 
-const ENHANCE_INSTRUCTION = (language: 'vi' | 'en', template: SummaryTemplate): string =>
+const ENHANCE_INSTRUCTION = (language: 'vi' | 'en', template: SummaryTemplate, glossary: readonly string[] = []): string =>
   [
     "You expand a person's rough meeting notes using the transcript of the same meeting.",
     `Write in ${language === 'vi' ? 'Vietnamese' : 'English'}.`,
@@ -669,6 +678,7 @@ const ENHANCE_INSTRUCTION = (language: 'vi' | 'en', template: SummaryTemplate): 
     template.sections.length === 0
       ? 'There is one section: use the key "all".'
       : ['The sections are these; use their keys exactly as given and leave out a section with nothing for it:', ...sectionLines(template)].join('\n'),
+    ...(glossary.length === 0 ? [] : [GLOSSARY_LINE]),
     'Use only numbers, names and dates that appear in the transcript or the notes. Never write a link, an email address or a phone number. Add nothing the transcript does not say.',
   ].join('\n');
 
@@ -689,8 +699,17 @@ export async function enhanceNotes(input: EnhanceInput, ports: BoundPorts, optio
   if (notes.length > ENHANCE_LIMITS.noteLines) throw new SummaryError('NOTES_TOO_LONG');
   const text = `NOTES:\n${notes.map((line, i) => `${i + 1}: ${oneLine(line, 6000)}`).join('\n')}\n\nTRANSCRIPT:\n${transcriptLines(input.segments)}`;
   if (new TextEncoder().encode(text).length > SUMMARY_LIMITS.transcriptBytes) throw new SummaryError('SUMMARY_TOO_LONG');
-  const labels = sectionData(template);
-  const out = await runFeature({ instruction: ENHANCE_INSTRUCTION(input.language, template), subject: privateText(labels + text), maxSubjectChars: SUMMARY_LIMITS.transcriptBytes + labels.length }, ports, options);
-  const parsed = checkEnhanced(revealPrivateText(out.text), input.segments, notes, template);
+  const glossary = glossaryTerms(input.glossary);
+  const labels = sectionData(template) + glossaryData(glossary);
+  const out = await runFeature(
+    {
+      instruction: ENHANCE_INSTRUCTION(input.language, template, glossary),
+      subject: privateText(labels + text),
+      maxSubjectChars: SUMMARY_LIMITS.transcriptBytes + labels.length,
+    },
+    ports,
+    options,
+  );
+  const parsed = checkEnhanced(revealPrivateText(out.text), input.segments, notes, template, glossary);
   return { body: privateText(JSON.stringify(parsed)), parsed, usage: out.usage };
 }
