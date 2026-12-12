@@ -314,13 +314,17 @@ async function main(): Promise<void> {
 
   let consentWindow: BrowserWindow | null = null;
   let openingConsent: Promise<void> | null = null;
+  let pendingConsentOptions: { preselectedEventId?: string | null } | null = null;
   let pillWindow: BrowserWindow | null = null;
   let lastConsentView: ConsentWindowViewState | null = null;
   let lastPillView: PillViewState | null = null;
   let allowPillClose = false;
 
   const ensureConsentWindow = (options?: { preselectedEventId?: string | null }): Promise<void> => {
-    if (openingConsent) return openingConsent;
+    if (openingConsent) {
+      if (options?.preselectedEventId) pendingConsentOptions = options;
+      return openingConsent;
+    }
     const run = (async () => {
       const view = await controller.openConsent(options);
       lastConsentView = view;
@@ -328,7 +332,6 @@ async function main(): Promise<void> {
         if (consentWindow.isMinimized()) consentWindow.restore();
         consentWindow.show();
         consentWindow.focus();
-        consentWindow.webContents.send('desktop-capture:consent-state', view);
         return;
       }
       const win = new BrowserWindow({
@@ -348,10 +351,14 @@ async function main(): Promise<void> {
       });
       await win.loadURL(`${CAPTURE_UI_SPECS.origin}/consent.html`);
     })();
-    openingConsent = run.finally(() => {
-      if (openingConsent === run) openingConsent = null;
+    const tracked = run.finally(() => {
+      if (openingConsent === tracked) openingConsent = null;
+      const queued = pendingConsentOptions;
+      pendingConsentOptions = null;
+      if (queued) void ensureConsentWindow(queued);
     });
-    return openingConsent;
+    openingConsent = tracked;
+    return tracked;
   };
 
   const ensurePillWindow = (state: PillViewState) => {
@@ -822,7 +829,8 @@ async function main(): Promise<void> {
   let lastSpec = describeTray(desktop.model());
   let homeUpcomingEvents: HomeUpcomingEvent[] = [];
   let homeAgendaSessionKey: string | null = null;
-  let refreshingHomeAgenda: Promise<HomeUpcomingEvent[]> | null = null;
+  let homeAgendaRefreshSeq = 0;
+  let refreshingHomeAgenda: { key: string; promise: Promise<HomeUpcomingEvent[]> } | null = null;
   let cachedMacPermissions: HomeMacPermissions | null = null;
 
   const homeSessionKeyOf = (): string | null => {
@@ -871,18 +879,19 @@ async function main(): Promise<void> {
   const refreshHomeAgenda = async (): Promise<HomeUpcomingEvent[]> => {
     const key = homeSessionKeyOf();
     if (!key) {
+      homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
       homeAgendaSessionKey = null;
       pushHomeState();
       return [];
     }
-    if (refreshingHomeAgenda) return refreshingHomeAgenda;
+    if (refreshingHomeAgenda !== null && refreshingHomeAgenda.key === key) {
+      return refreshingHomeAgenda.promise;
+    }
+    const seq = ++homeAgendaRefreshSeq;
     const run = (async (): Promise<HomeUpcomingEvent[]> => {
       const res = await controller.refreshAgenda();
-      if (homeSessionKeyOf() !== key) {
-        homeUpcomingEvents = [];
-        homeAgendaSessionKey = null;
-        pushHomeState();
+      if (seq !== homeAgendaRefreshSeq || homeSessionKeyOf() !== key) {
         return [];
       }
       homeUpcomingEvents = res.events.slice(0, MAX_HOME_UPCOMING_EVENTS);
@@ -891,9 +900,9 @@ async function main(): Promise<void> {
       return homeUpcomingEvents;
     })();
     const tracked = run.finally(() => {
-      if (refreshingHomeAgenda === tracked) refreshingHomeAgenda = null;
+      if (refreshingHomeAgenda?.promise === tracked) refreshingHomeAgenda = null;
     });
-    refreshingHomeAgenda = tracked;
+    refreshingHomeAgenda = { key, promise: tracked };
     return tracked;
   };
 
@@ -1101,9 +1110,11 @@ async function main(): Promise<void> {
     tray.setContextMenu(Menu.buildFromTemplate(template));
     const currentAgendaKey = homeSessionKeyOf();
     if (currentAgendaKey === null) {
+      if (homeAgendaSessionKey !== null || homeUpcomingEvents.length > 0) homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
       homeAgendaSessionKey = null;
     } else if (currentAgendaKey !== homeAgendaSessionKey) {
+      homeAgendaRefreshSeq += 1;
       homeUpcomingEvents = [];
       homeAgendaSessionKey = currentAgendaKey;
       if (homeWindow && !homeWindow.isDestroyed()) {

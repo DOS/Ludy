@@ -156,9 +156,11 @@ export function bootConsentUi(): void {
   };
 
   const applyAgendaChoice = () => {
+    appliedPreselectId = null;
     const selected = agendaSelect.selectedOptions[0];
     if (selected?.dataset.title && titleInput.value.trim() === '') {
       titleInput.value = selected.dataset.title;
+      lastAutoFilledTitle = selected.dataset.title;
     }
     renderSuggestion();
   };

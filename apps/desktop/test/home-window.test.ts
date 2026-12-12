@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createCaptureController } from '../src/capture/controller.ts';
 import {
   MAC_AUDIO_CAPTURE_SETTINGS_URL,
   MAC_MICROPHONE_SETTINGS_URL,
@@ -542,6 +543,79 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(macPermsSection.hidden).toBe(true);
   });
 
+  it('validates preselectedEventId in controller.openConsent against fetched agenda without auto-starting recording (#8420)', async () => {
+    let startCalls = 0;
+    const updates: Array<{ preselectedEventId?: string | null }> = [];
+    const controller = createCaptureController({
+      capture: {
+        start: async () => {
+          startCalls += 1;
+        },
+        stop: async () => undefined,
+        pieces: (async function* () {})(),
+      },
+      recordingStore: {
+        prepareDir: async () => undefined,
+        appendChunk: async () => undefined,
+        writeMeta: async () => undefined,
+        assemble: async () => new Uint8Array(0),
+        remove: async () => undefined,
+        list: async () => [],
+        keepsOnDisk: () => true,
+      },
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            json: {
+              enabled: true,
+              events: [
+                {
+                  id: 'evt-valid',
+                  title: 'Họp sáng',
+                  startsAt: '2026-12-12T10:00:00.000Z',
+                  endsAt: '2026-12-12T10:30:00.000Z',
+                  joinHost: 'meet.google.com',
+                },
+              ],
+              suggestedId: 'evt-valid',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      listWindows: async () => [],
+      getSession: () => ({
+        ludyUrl: 'https://app.ludy.vn',
+        token: 'tok-test',
+        orgId: 'org-1',
+        userId: 'user-1',
+        uploads: 'direct',
+        meetingsEnabled: true,
+        agendaEnabled: true,
+      }),
+      onTrayState: () => undefined,
+      ui: {
+        updateConsentState: (s) => {
+          updates.push({ preselectedEventId: s.preselectedEventId });
+        },
+        showPill: () => undefined,
+        updatePill: () => undefined,
+        hidePill: () => undefined,
+        closeConsent: () => undefined,
+      },
+    });
+
+    const validView = await controller.openConsent({ preselectedEventId: 'evt-valid' });
+    expect(validView.preselectedEventId).toBe('evt-valid');
+    expect(controller.phase()).toBe('consent');
+    expect(startCalls).toBe(0);
+
+    const staleView = await controller.openConsent({ preselectedEventId: 'evt-not-in-agenda' });
+    expect(staleView.preselectedEventId).toBeNull();
+    expect(controller.phase()).toBe('consent');
+    expect(startCalls).toBe(0);
+    expect(updates).toEqual([{ preselectedEventId: 'evt-valid' }, { preselectedEventId: null }]);
+  });
+
   it('handles macOS app activate and guards all home IPC handlers with isHomeSender and allowlists', () => {
     const mainSrc = readFileSync(fileURLToPath(new URL('../src/main.ts', import.meta.url)), 'utf8');
     const controllerSrc = readFileSync(fileURLToPath(new URL('../src/capture/controller.ts', import.meta.url)), 'utf8');
@@ -555,6 +629,8 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-request-mac-mic'");
     expect(mainSrc).toContain("ipcMain.handle('desktop:home-open-mac-settings'");
     expect(mainSrc).toContain('macPrivacySettingsUrl(target)');
+    expect(mainSrc).toContain('if (openingConsent === tracked) openingConsent = null;');
+    expect(mainSrc).toContain('refreshingHomeAgenda !== null && refreshingHomeAgenda.key === key');
     expect(mainSrc).toContain('await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`)');
     expect(controllerSrc).toContain('preselectedEventId');
   });
