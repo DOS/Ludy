@@ -11,6 +11,7 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
+import { projectsPortfolioOverview } from './portfolio.ts';
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
 import {
   tasksFromSourceConfirm,
@@ -19,6 +20,14 @@ import {
   tasksFromSourceStatus,
 } from './tasks-from-source.ts';
 import { projectWeeklyStatusSendMail, projectWeeklyStatusShareNote, projectWeeklyStatusSource } from './weekly-status.ts';
+import {
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
+} from './budget-health.ts';
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -542,6 +551,12 @@ export {
   projectTaskAttachmentDownloadMeta,
   projectTaskAttachmentList,
   type ProjectTaskAttachmentDownloadMeta,
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
 };
 export {
   projectArchive,
@@ -623,6 +638,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectUnassignedTasks,
   projectTaskProjects,
   projectsToday,
+  projectsPortfolioOverview,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
   tasksFromNoteSeats,
@@ -651,6 +667,8 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeSummary,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
+  projectBudgetRetainerRollover,
+  projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
   ...projectDeliveryAnalyticsQueries,

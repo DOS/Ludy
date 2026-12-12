@@ -318,8 +318,14 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Graduated into ENGAGE_WRITES in #8195 Step 1 (`crm.mcp.order_shipment_quote`) and #8175 PR 2 Step 1 (`kernel.mcp.conversation_set_intent`); the list stays, empty, as the other graduated lists do.
-const ENGAGE_WRITES_PENDING: readonly string[] = [];
+// Step 0 two-step allowance (#8185, owner decision 2026-12-12): narrow R1 internal direct writes under `ludy.engage.write` on `ludy_crm.booking`:
+// - `crm.mcp.booking_mark_no_show`: marks an ended confirmed booking as `no_show` (or undoes within 24 hours; never cancelled bookings, never future bookings).
+// - `crm.mcp.booking_link_deal`: links a booking to an org deal (coverage GAP 13; never unlinks, never changes visitor/time/status fields).
+// Optional before Step 1 registers them; both graduate into ENGAGE_WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
+const ENGAGE_WRITES_PENDING: readonly string[] = [
+  'crm.mcp.booking_mark_no_show:ludy.engage.write',
+  'crm.mcp.booking_link_deal:ludy.engage.write',
+];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
@@ -397,6 +403,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
     // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
     'social.occasion.pack_apply_approved': 'ludy.engage.write',
+    // Step 0 (#8185): proposal-only twin for Dy to propose sending one rebook invite email (fixed Ludy template, event type's public booking link, optional short note, never to a suppressed address) for a no-show or cancelled booking; graduates into PROPOSALS in Step 1.
+    'crm.booking.rebook_invite_approved': 'ludy.engage.write',
   };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {

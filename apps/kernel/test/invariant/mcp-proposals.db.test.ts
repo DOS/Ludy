@@ -135,6 +135,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
       // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
       'social.occasion.pack_apply_approved': 'ludy.engage.write',
+      // Step 0 (#8185): proposal-only twin for Dy to propose sending one rebook invite email (fixed Ludy template, event type's public booking link, optional short note, never to a suppressed address) for a no-show or cancelled booking; graduates into ENGAGE_TWINS in Step 1.
+      'crm.booking.rebook_invite_approved': 'ludy.engage.write',
     };
     const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];

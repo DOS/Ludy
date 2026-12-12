@@ -22,6 +22,7 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { money } from '@ludy/l10n-vn';
 import { monthFigures, nextMonth, type CostMove, type FifoLayer, type MonthFigures, type OpeningBalance } from './domain/stock-cost.ts';
 import { plainQuantity } from './domain/stock.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
 import { readStockCostingMethod, readStockCostingMethodsForYear } from './stock-costing.ts';
 import { loadWarehouseForRead } from './stock-warehouse.ts';
 
@@ -54,6 +55,7 @@ export async function movesUpTo(
 ): Promise<StockCostMoveRow[]> {
   if (filter.itemIds && filter.itemIds.length === 0) return [];
   const before = `${nextMonth(month)}-01`;
+  if (filter.from !== undefined && filter.from >= before) return [];
   const { rows } = await sql<StockCostMoveRow>`
     SELECT m.id::text AS id, m.item_id::text AS item_id, m.warehouse_id::text AS warehouse_id, m.move_date::text AS move_date, m.quantity::text AS quantity, m.source_type, m.document_id::text AS document_id, m.line_no,
            m.reverses_move_id::text AS reverses_move_id, m.return_of_move_id::text AS return_of_move_id, m.is_opening,
@@ -237,8 +239,9 @@ export async function stockReportRows(
   legalEntityId: string | undefined,
   warehouseId?: string | undefined,
 ): Promise<StockReportRow[]> {
-  const wh = warehouseId ? await loadWarehouseForRead(ctx, warehouseId, legalEntityId) : null;
-  const effectiveEntityId = legalEntityId ?? wh?.legalEntityId;
+  const resolvedLegalEntityId = legalEntityId ? await resolveLegalEntity(ctx, legalEntityId) : undefined;
+  const wh = warehouseId ? await loadWarehouseForRead(ctx, warehouseId, resolvedLegalEntityId) : null;
+  const effectiveEntityId = resolvedLegalEntityId ?? wh?.legalEntityId;
   const items = await ctx.trx
     .selectFrom('ludy_finance.stock_item')
     .select(['id', 'legal_entity_id', 'code', 'name', 'unit', 'active'])
@@ -246,9 +249,20 @@ export async function stockReportRows(
     .$if(effectiveEntityId !== undefined, (qb) => qb.where('legal_entity_id', '=', effectiveEntityId as string))
     .orderBy('code')
     .execute();
-  const moves = await movesUpTo(ctx, month, { legalEntityId: effectiveEntityId });
-  const closed = await closedMonths(ctx, month, effectiveEntityId);
   const entityIds = [...new Set(items.map((i) => i.legal_entity_id))];
+  const closed = await closedMonths(ctx, month, effectiveEntityId);
+  // Warehouse-scoped reports need moves before `month` to sum per-warehouse opening quantities (snapshots are entity-wide).
+  let from: string | undefined;
+  if (!wh) {
+    if (effectiveEntityId !== undefined) {
+      const last = closed.lastByEntity.get(effectiveEntityId);
+      if (last !== undefined) from = `${nextMonth(last)}-01`;
+    } else if (entityIds.length > 0 && entityIds.every((id) => closed.lastByEntity.has(id))) {
+      const minLast = entityIds.map((id) => closed.lastByEntity.get(id)!).sort()[0]!;
+      from = `${nextMonth(minLast)}-01`;
+    }
+  }
+  const moves = items.length === 0 ? [] : await movesUpTo(ctx, month, { legalEntityId: effectiveEntityId, ...(from ? { from } : {}) });
   const fiscalYear = Number(month.slice(0, 4));
   const methodsByEntity = await readStockCostingMethodsForYear(ctx, entityIds, fiscalYear);
   const byItem = new Map<string, StockCostMoveRow[]>();
@@ -349,8 +363,11 @@ export const stockCard = defineQuery({
       .executeTakeFirst();
     if (!item) throw new DomainError('STOCK_ITEM_NOT_FOUND', 404, 'Không tìm thấy mặt hàng này');
     const wh = input.warehouseId ? await loadWarehouseForRead(ctx, input.warehouseId, item.legal_entity_id) : null;
-    const moves = await movesUpTo(ctx, input.month, { itemId: item.id });
-    const closed = await closedMonths(ctx, input.month, item.legal_entity_id);
+    const closed = await closedMonths(ctx, input.month, item.legal_entity_id, [item.id]);
+    const last = closed.lastByEntity.get(item.legal_entity_id);
+    // When `month` itself is closed, the card still lists moves within `month`; warehouse-scoped cards need prior moves for per-warehouse opening quantity.
+    const from = wh ? undefined : last === undefined ? undefined : last === input.month ? `${input.month}-01` : `${nextMonth(last)}-01`;
+    const moves = await movesUpTo(ctx, input.month, { itemId: item.id, ...(from ? { from } : {}) });
     const policyMethod = await readStockCostingMethod(ctx, item.legal_entity_id, Number(input.month.slice(0, 4)));
     const { figures, closed: isClosed } = figuresOf(moves, input.month, item.id, item.legal_entity_id, closed, policyMethod);
     const costingMethod: StockCostingMethod = isClosed ? (closed.methodByEntity.get(item.legal_entity_id) ?? policyMethod) : policyMethod;
@@ -394,6 +411,7 @@ export const stockPeriods = defineQuery({
   input: zStockPeriodsInput,
   access: ALL,
   handler: async (ctx, input): Promise<StockPeriod[]> => {
+    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : undefined;
     const { rows } = await sql<{
       id: string;
       legal_entity_id: string;
@@ -406,7 +424,7 @@ export const stockPeriods = defineQuery({
       SELECT p.id::text AS id, p.legal_entity_id::text AS legal_entity_id, pg_catalog.to_char(p.period_month, 'YYYY-MM') AS month, p.total_cost::text AS total_cost,
              p.voucher_id::text AS voucher_id, p.closed_at, p.costing_method
       FROM ludy_finance.stock_period p
-      WHERE p.org_id = ${ctx.orgId}::uuid AND (${input.legalEntityId ?? null}::uuid IS NULL OR p.legal_entity_id = ${input.legalEntityId ?? null}::uuid)
+      WHERE p.org_id = ${ctx.orgId}::uuid AND (${legalEntityId ?? null}::uuid IS NULL OR p.legal_entity_id = ${legalEntityId ?? null}::uuid)
       ORDER BY p.period_month DESC, p.id`.execute(ctx.trx);
     return rows.map((r) => ({
       id: r.id,

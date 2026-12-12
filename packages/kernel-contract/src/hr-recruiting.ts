@@ -385,6 +385,8 @@ export const zHrCandidateHire = z.strictObject({
   probationEndOn: zLocalDate.nullable().optional(),
   probationWage: zHrWage.nullable().optional(),
   allowDirectHire: z.boolean().default(false),
+  syncOfferTerms: z.boolean().default(true),
+  syncPreboarding: z.boolean().default(true),
 });
 export type HrCandidateHire = z.input<typeof zHrCandidateHire>;
 
@@ -395,6 +397,9 @@ export const zHrCandidateHireResult = z.strictObject({
   legalEntityId: zId,
   stage: z.literal('hired'),
   hiredAt: zInstant,
+  syncedFromOfferId: zId.nullable().optional(),
+  syncedPreboardingInviteId: zId.nullable().optional(),
+  reusedExistingEmployee: z.boolean().optional(),
 });
 export type HrCandidateHireResult = z.infer<typeof zHrCandidateHireResult>;
 

@@ -30,6 +30,23 @@
 
       <section id="home-primary-actions" class="home-actions" aria-label="Thao tác chính"></section>
 
+      <section id="home-upcoming" class="home-card hidden" aria-label="Cuộc họp sắp tới trong 30 phút">
+        <div class="home-card-header">
+          <h2 class="home-card-title">Cuộc họp sắp tới (30 phút)</h2>
+          <button id="home-upcoming-refresh" type="button" class="home-inline-btn">Làm mới</button>
+        </div>
+        <ul id="home-upcoming-list" class="home-upcoming-list"></ul>
+        <p id="home-upcoming-empty" class="hint hidden">Không có cuộc họp nào trong 30 phút tới.</p>
+      </section>
+
+      <section id="home-mac-perms" class="home-card hidden" aria-label="Quyền ghi âm trên macOS">
+        <div class="home-card-header">
+          <h2 class="home-card-title">Quyền ghi âm macOS</h2>
+          <button id="home-perms-refresh" type="button" class="home-inline-btn">Kiểm tra lại</button>
+        </div>
+        <ul id="home-mac-perms-list" class="home-perms-list"></ul>
+      </section>
+
       <section id="home-secondary-actions" class="home-secondary" aria-label="Thao tác khác"></section>
 
       <p class="hint home-footer">Đóng cửa sổ này chỉ ẩn xuống thanh menu hoặc khay hệ thống để Ludy tiếp tục chạy nền.</p>
