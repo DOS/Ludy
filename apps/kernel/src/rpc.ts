@@ -90,7 +90,11 @@ import {
   type IntentSource,
   type OrgSummary,
 } from '@ludy/kernel';
-import type { OriginalRemedy, PartyTaxLookupResult } from '@ludy/kernel-contract';
+import type {
+  HrPayrollVarianceAiSource,
+  OriginalRemedy,
+  PartyTaxLookupResult,
+} from '@ludy/kernel-contract';
 import { getPartyTaxLookupAdapter } from './tax-lookup-casso.ts';
 import { runContactImportTaxLookup } from './tax-lookup-import.ts';
 import type { z } from 'zod';
@@ -212,6 +216,11 @@ import {
   hrTimesheetFreezeAi,
   type HrTimesheetFreezeAiPorts,
 } from './hr-timesheet-freeze-ai.ts';
+import {
+  hrPayrollVarianceAi,
+  summarizeHrPayrollVarianceWithLy,
+  type HrPayrollVarianceAiPorts,
+} from './hr-payroll-variance-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1235,6 +1244,14 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollVarianceAi = hrPayrollVarianceAi(
+    conversationReader?.hrPayrollVarianceDigest
+      ? {
+          hrPayrollVarianceDigest: conversationReader.hrPayrollVarianceDigest.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1796,6 +1813,11 @@ export function createRpcHandler(
   const hrTimesheetFreezeAiPorts = (orgId: string, actor: UserActor): HrTimesheetFreezeAiPorts => ({
     readSource: (input) => runtime.query<HrTimesheetFreezeAiSource>('hr.timesheet_period.ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.timesheet_period.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPayrollVarianceAiPorts = (orgId: string, actor: UserActor): HrPayrollVarianceAiPorts => ({
+    readSource: (input) => runtime.query<HrPayrollVarianceAiSource>('hr.payroll.variance.ai_source', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.payroll.variance.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2975,6 +2997,20 @@ export function createRpcHandler(
           syncStage8c: os.hr.payroll.runs.syncStage8c.handler(hrCommand('hr.payroll.run.sync_stage8c')),
           approve: os.hr.payroll.runs.approve.handler(hrCommand('hr.payroll.run.approve')),
           variance: os.hr.payroll.runs.variance.handler(hrQuery('hr.payroll.run.variance')),
+          varianceDigest: os.hr.payroll.runs.varianceDigest.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              summarizeHrPayrollVarianceWithLy(
+                payrollVarianceAi,
+                hrPayrollVarianceAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
         recurringAllowances: {
           list: os.hr.payroll.recurringAllowances.list.handler(hrQuery('hr.payroll.allowance.list')),
