@@ -173,7 +173,7 @@ export const zBookingZnsConfigView = z.strictObject({
 });
 export type BookingZnsConfigView = z.infer<typeof zBookingZnsConfigView>;
 
-export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled'] as const;
+export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
 // The Google Meet of a booking (C7, #1375): none (the type makes none, or the host cannot), pending (being made: the booking's mails wait for it), ready (the
 // join link is known) or failed (Google gave none: the booking stands and the type's fixed link, if any, is used).
 export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as const;
@@ -267,6 +267,10 @@ export const zBookingItem = z.strictObject({
   // Dy's suggestions (#3103): the guest's open deals, found by a fixed rule (never a model), for a booking that has no deal yet; a person links one with a click. At most
   // BOOKING_DEAL_SUGGESTIONS_MAX, best match first; empty for a linked booking, and on a read that does not look (the Home read).
   dealSuggestions: z.array(zBookingDealSuggestion),
+  // No-show timestamp (nullable, set when status is 'no_show'; undoable within 24 hours; #8185).
+  noShowAt: z.string().nullable(),
+  // Timestamp of the single rebook invite email queued for a no-show or cancelled booking (#8185), or null.
+  rebookInvitedAt: z.string().nullable(),
 });
 export type BookingItem = z.infer<typeof zBookingItem>;
 export const zBookingCreate = z.strictObject({
@@ -279,6 +283,18 @@ export const zBookingCreate = z.strictObject({
 export type BookingCreate = z.infer<typeof zBookingCreate>;
 export const zBookingCancel = z.strictObject({ bookingId: zId });
 export const zBookingMove = z.strictObject({ bookingId: zId, startsAt: z.iso.datetime({ offset: true }) });
+// Mark an ended confirmed booking as no-show, or undo within 24 hours (#8185).
+export const zBookingMarkNoShow = z.strictObject({
+  bookingId: zId,
+  noShow: z.boolean().default(true),
+});
+export type BookingMarkNoShowInput = z.infer<typeof zBookingMarkNoShow>;
+// Queue ONE rebook invite email for a no-show or cancelled booking (#8185).
+export const zBookingRebookInvite = z.strictObject({
+  bookingId: zId,
+  note: z.string().trim().max(500).refine(noNul, 'no NUL character').nullable().optional(),
+});
+export type BookingRebookInviteInput = z.infer<typeof zBookingRebookInvite>;
 // Link a booking to a deal, or take the link off (#3103). A booking has at most one deal; linking it to another deal moves the link. Both answer the booking and its deal now.
 export const zBookingDealLink = z.strictObject({ bookingId: zId, dealId: zId });
 export const zBookingDealUnlink = z.strictObject({ bookingId: zId });

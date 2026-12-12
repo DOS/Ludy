@@ -7,7 +7,7 @@ import { vietnamDate, zApprovedCall, zQuoteAcceptProposal } from '@ludy/kernel-c
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
-import { bookingCancel, bookingCreate, bookingMove } from './bookings.ts';
+import { bookingCancel, bookingCreate, bookingMove, bookingRebookInvite } from './bookings.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
 import { orderZnsNotify } from './order-zns.ts';
 import { orderShipmentCreate } from './shipping.ts';
@@ -139,6 +139,23 @@ export const bookingCancelApproved = defineCommand({
   },
 });
 
+export const bookingRebookInviteApproved = defineCommand({
+  name: 'crm.booking.rebook_invite_approved',
+  input: zApprovedCall(bookingRebookInvite.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.booking_rebook_invite',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.booking', id: input.payload.bookingId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const invited = await ctx.run<Record<string, unknown>>('crm.booking.rebook_invite', input.payload);
+    ctx.audit({ approved_command: 'crm.booking.rebook_invite' });
+    return invited;
+  },
+});
+
 export const bookingZnsRemindApproved = defineCommand({
   name: 'crm.booking.zns_remind_approved',
   input: zApprovedCall(bookingZnsRemind.input),
@@ -235,6 +252,7 @@ export const crmEngageProposalCommands = [
   bookingCreateApproved,
   bookingMoveApproved,
   bookingCancelApproved,
+  bookingRebookInviteApproved,
   bookingZnsRemindApproved,
   orderZnsNotifyApproved,
   orderShipmentCreateApproved,

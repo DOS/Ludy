@@ -30,6 +30,7 @@ const TOOLS: Record<string, string> = {
   ludy_booking_create: 'crm.booking.create_approved',
   ludy_booking_move: 'crm.booking.move_approved',
   ludy_booking_cancel: 'crm.booking.cancel_approved',
+  ludy_booking_rebook_invite: 'crm.booking.rebook_invite_approved',
   ludy_booking_zns_remind: 'crm.booking.zns_remind_approved',
   ludy_order_zns_notify: 'crm.order.zns_notify_approved',
   ludy_order_shipment_create: 'crm.order.shipment_create_approved',
@@ -82,6 +83,7 @@ describe('the Engage proposal tools (#3863)', () => {
     const module = (name: string) => all.find((t) => t.name === name)?.module;
     expect(module('ludy_booking_create')).toBe('crm');
     expect(module('ludy_booking_move')).toBe('crm');
+    expect(module('ludy_booking_rebook_invite')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
     expect(module('ludy_quote_accept')).toBe('crm');
     expect(module('ludy_sales_order_deliver')).toBe('crm');

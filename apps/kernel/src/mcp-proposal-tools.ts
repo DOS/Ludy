@@ -123,6 +123,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.booking.rebook_invite_approved',
+    tool: 'ludy_booking_rebook_invite',
+    title: 'Propose sending a rebook invite email for a missed or cancelled booking',
+    description:
+      'Proposes sending ONE rebook invite email to the guest of a no_show or cancelled booking (bookingId from ludy_bookings_list; optional short note up to 500 characters) using Ludy\'s fixed template and the active event type\'s public booking link. Use after `engage.booking_no_show` or a cancellation when `rebookInvitedAt` is null. When a person approves, Ludy refuses if the booking already received a rebook invite, the event type is inactive, the guest has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.zns_remind_approved',
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',

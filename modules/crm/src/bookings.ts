@@ -26,9 +26,9 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from 'kysely';
-import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, isProvenZnsConsentSource, normalizeVietnamZnsPhone, zBookingCancel, zBookingConfirmContact, zBookingCreate, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
+import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, isProvenZnsConsentSource, normalizeVietnamZnsPhone, zBookingCancel, zBookingConfirmContact, zBookingCreate, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMarkNoShow, zBookingMove, zBookingRebookInvite, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, isSuppressed, mailAddressHash, workingHoursOf } from '@ludy/kernel';
+import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, isEmailUnsubscribed, isSuppressed, mailAddressHash, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
 import { maybeQueueAutoZnsReminder, verifiedZaloSharedPhones } from './booking-zns.ts';
@@ -188,7 +188,7 @@ async function slotCheck(
   return busy.some(overlaps) ? 'taken' : 'unavailable';
 }
 
-export type BookingMailKind = 'confirmed' | 'moved' | 'cancelled' | 'reminder';
+export type BookingMailKind = 'confirmed' | 'moved' | 'cancelled' | 'reminder' | 'rebook_invite';
 interface BookingForMail {
   id: string;
   revision: number;
@@ -206,6 +206,7 @@ const SUBJECTS: Record<BookingMailKind, { visitor: (title: string) => string; ho
   moved: { visitor: (t) => `Lịch hẹn đã đổi giờ: ${t}`, host: (t) => `Lịch hẹn đã đổi giờ: ${t}` },
   cancelled: { visitor: (t) => `Lịch hẹn đã hủy: ${t}`, host: (t) => `Lịch hẹn đã hủy: ${t}` },
   reminder: { visitor: (t) => `Nhắc lịch hẹn: ${t}`, host: (t) => `Nhắc lịch hẹn: ${t}` },
+  rebook_invite: { visitor: (t) => `Mời bạn đặt lại lịch hẹn: ${t}`, host: (t) => `Mời bạn đặt lại lịch hẹn: ${t}` },
 };
 
 // A host the booking holds: whose calendar, which event there, and their working hours (whose zone their mails use).
@@ -845,7 +846,7 @@ async function bookingOfCaller(ctx: CommandContext, bookingId: string): Promise<
   const userId = ctx.actor.userId;
   const booking = await lockBooking(ctx, bookingId);
   // A request the worker has not decided or refused is not a booking: the screen never lists it.
-  if (!booking || (booking.status !== 'confirmed' && booking.status !== 'cancelled') || booking.calendar_event_id === null) {
+  if (!booking || (booking.status !== 'confirmed' && booking.status !== 'cancelled' && booking.status !== 'no_show') || booking.calendar_event_id === null) {
     throw new DomainError('BOOKING_NOT_FOUND', 404, 'Không tìm thấy lịch hẹn này');
   }
   if (ctx.role !== 'owner' && ctx.role !== 'admin') {
@@ -943,6 +944,155 @@ export const bookingConfirmContact = defineCommand({
     await ctx.activity('kernel.party', party.id, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(booking.time_zone, new Date(booking.starts_at).getTime())}`);
     ctx.audit({ bookingId: booking.id, partyId: party.id, verifiedBy: userId, contactVerified: true });
     return { bookingId: booking.id, partyId: party.id, contactVerified: true };
+  },
+});
+
+// Mark an ended confirmed booking as no-show, or undo within 24 hours (#8185): internal state change (R1),
+// never marks a cancelled or future booking, and never runs automatically.
+export const bookingMarkNoShow = defineCommand({
+  name: 'crm.booking.mark_no_show',
+  input: zBookingMarkNoShow,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<{ bookingId: string; status: 'confirmed' | 'no_show'; noShowAt: string | null }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const userId = ctx.actor.userId;
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (input.noShow) {
+      if (booking.status === 'no_show') {
+        const noShowAt = booking.no_show_at ? new Date(booking.no_show_at).toISOString() : null;
+        ctx.audit({ bookingId: booking.id, eventTypeId: booking.event_type_id, status: 'no_show', changed: false });
+        return { bookingId: booking.id, status: 'no_show', noShowAt };
+      }
+      if (booking.status !== 'confirmed') {
+        throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy nên không thể đánh dấu khách không đến');
+      }
+      if (new Date(booking.ends_at).getTime() > ctx.now.getTime()) {
+        throw new DomainError('BOOKING_NOT_ENDED', 409, 'Chỉ đánh dấu khách không đến sau khi lịch hẹn đã kết thúc');
+      }
+      await ctx.trx
+        .updateTable('ludy_crm.booking')
+        .set({ status: 'no_show', no_show_at: ctx.now, no_show_by: userId })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.id)
+        .execute();
+      if (booking.party_id && !booking.party_unverified) {
+        const type = await eventTypeOf(ctx, booking.event_type_id);
+        await ctx.activity('kernel.party', booking.party_id, 'crm.booking.no_show', `Khách không đến lịch hẹn ${type.title} lúc ${wallTime(booking.time_zone, new Date(booking.starts_at).getTime())}`);
+      }
+      ctx.audit({ bookingId: booking.id, eventTypeId: booking.event_type_id, status: 'no_show', changed: true });
+      return { bookingId: booking.id, status: 'no_show', noShowAt: ctx.now.toISOString() };
+    }
+    if (booking.status === 'confirmed') {
+      ctx.audit({ bookingId: booking.id, eventTypeId: booking.event_type_id, status: 'confirmed', changed: false });
+      return { bookingId: booking.id, status: 'confirmed', noShowAt: null };
+    }
+    if (booking.status !== 'no_show') {
+      throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này không ở trạng thái khách không đến');
+    }
+    if (!booking.no_show_at || ctx.now.getTime() - new Date(booking.no_show_at).getTime() > DAY_MS) {
+      throw new DomainError('BOOKING_NO_SHOW_UNDO_EXPIRED', 409, 'Đã quá 24 giờ nên không thể hoàn tác trạng thái khách không đến');
+    }
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({ status: 'confirmed', no_show_at: null, no_show_by: null })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+    if (booking.party_id && !booking.party_unverified) {
+      const type = await eventTypeOf(ctx, booking.event_type_id);
+      await ctx.activity('kernel.party', booking.party_id, 'crm.booking.no_show_undone', `Hoàn tác đánh dấu khách không đến cho lịch hẹn ${type.title}`);
+    }
+    ctx.audit({ bookingId: booking.id, eventTypeId: booking.event_type_id, status: 'confirmed', changed: true, undone: true });
+    return { bookingId: booking.id, status: 'confirmed', noShowAt: null };
+  },
+});
+
+// Queue ONE rebook invite email for a no-show or cancelled booking (#8185): sends through the kernel mail pipeline
+// using Ludy's fixed template, the active event type's public booking link, and an optional short note; refuses
+// suppressed or unsubscribed addresses fail-closed.
+export const bookingRebookInvite = defineCommand({
+  name: 'crm.booking.rebook_invite',
+  input: zBookingRebookInvite,
+  // Queues an external email to the guest (R2, external).
+  risk: 'R2',
+  sideEffect: 'external',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<{ bookingId: string; mailId: string; rebookInvitedAt: string }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const userId = ctx.actor.userId;
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (booking.status !== 'no_show' && booking.status !== 'cancelled') {
+      throw new DomainError('BOOKING_REBOOK_NOT_ELIGIBLE', 409, 'Chỉ gửi lời mời đặt lại cho lịch hẹn khách không đến hoặc đã hủy');
+    }
+    if (booking.rebook_invited_at !== null) {
+      throw new DomainError('BOOKING_REBOOK_ALREADY_SENT', 409, 'Lịch hẹn này đã được gửi lời mời đặt lại rồi');
+    }
+    const type = await eventTypeOf(ctx, booking.event_type_id);
+    if (!type.active) {
+      throw new DomainError('BOOKING_EVENT_TYPE_INACTIVE', 409, 'Loại lịch hẹn này đã ngừng nhận đặt lịch');
+    }
+    const email = booking.email?.trim() ?? null;
+    if (!email || email.length < 3 || email.length > 254 || !z.email().safeParse(email).success) {
+      throw new DomainError('BOOKING_EMAIL_REQUIRED', 422, 'Lịch hẹn này chưa có email hợp lệ của khách để gửi lời mời đặt lại');
+    }
+    const emailHash = await mailAddressHash(ctx, email);
+    // Fail-closed: refuse any address suppressed on all/marketing or unsubscribed in Email subscriptions.
+    if ((await isSuppressed(ctx, emailHash, 'marketing', ctx.now)) || (await isEmailUnsubscribed(ctx, email, booking.party_id))) {
+      throw new DomainError(
+        'BOOKING_EMAIL_SUPPRESSED',
+        422,
+        'Địa chỉ email này đã từ chối nhận thư hoặc đang bị chặn nên không thể gửi lời mời đặt lại',
+      );
+    }
+    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select(['slug', 'name']).where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+    const note = input.note?.trim() ? input.note.trim() : null;
+    const mail = await createMailMessage(ctx, {
+      stream: 'transactional',
+      source: 'crm.booking.rebook_invite',
+      sourceId: booking.id,
+      templateKey: BOOKING_MAIL_TEMPLATE,
+      to: email,
+      subject: SUBJECTS.rebook_invite.visitor(type.title).slice(0, 300),
+      payload: {
+        kind: 'rebook_invite',
+        recipient: 'visitor',
+        bookingId: booking.id,
+        revision: booking.revision,
+        org: tenant.slug,
+        orgName: tenant.name,
+        type: type.slug,
+        title: type.title,
+        startsAt: new Date(booking.starts_at).toISOString(),
+        endsAt: new Date(booking.ends_at).toISOString(),
+        timeZone: booking.time_zone,
+        locationKind: type.location_kind,
+        location: type.location_value,
+        ...(note ? { note } : {}),
+      },
+      status: 'queued',
+    });
+    if (mail.status === 'suppressed') {
+      throw new DomainError(
+        'BOOKING_EMAIL_SUPPRESSED',
+        422,
+        'Địa chỉ email này đang bị chặn nên không thể gửi lời mời đặt lại',
+      );
+    }
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({ rebook_invited_at: ctx.now, rebook_invited_by: userId })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+    if (booking.party_id && !booking.party_unverified) {
+      await ctx.activity('kernel.party', booking.party_id, 'crm.booking.rebook_invited', `Đã gửi lời mời đặt lại lịch hẹn ${type.title}`);
+    }
+    ctx.audit({ bookingId: booking.id, eventTypeId: type.id, status: booking.status, mailId: mail.id, hasNote: note !== null });
+    return { bookingId: booking.id, mailId: mail.id, rebookInvitedAt: ctx.now.toISOString() };
   },
 });
 
@@ -1054,6 +1204,8 @@ async function loadBookings(
       'b.meeting_url',
       'b.deal_id',
       'b.deal_link_source',
+      'b.no_show_at',
+      'b.rebook_invited_at',
       'dl.title as deal_title',
       'ds.name as deal_stage',
       'ds.kind as deal_status',
@@ -1066,7 +1218,7 @@ async function loadBookings(
         WHERE h.org_id = b.org_id AND h.id = ANY (b.hold_event_ids)), '{}')`.as('hold_user_ids'),
     ])
     .where('b.org_id', '=', ctx.orgId)
-    .where('b.status', 'in', 'day' in filter ? ['confirmed'] : ['confirmed', 'cancelled'])
+    .where('b.status', 'in', 'day' in filter ? ['confirmed'] : ['confirmed', 'cancelled', 'no_show'])
     .$if(filter.scope === 'mine', (q) =>
       q.where((eb) =>
         eb.or([
@@ -1129,6 +1281,8 @@ async function loadBookings(
             }
           : null,
       dealSuggestions: r.deal_id === null && options.suggest === true ? suggestDeals({ partyId: r.party_unverified ? null : r.party_id, email: r.email, phone: r.phone }, candidates) : [],
+      noShowAt: r.no_show_at ? new Date(r.no_show_at).toISOString() : null,
+      rebookInvitedAt: r.rebook_invited_at ? new Date(r.rebook_invited_at).toISOString() : null,
     };
   });
 }
@@ -1136,6 +1290,31 @@ async function loadBookings(
 // The member's own bookings that start between two instants and have not ended: the types they lead or held on their calendar, the same rule as the
 // screen's "mine" (the Home read, today.ts).
 export const bookingsOfDay = (ctx: QueryContext, userId: string, from: Date, to: Date): Promise<BookingItem[]> => loadBookings(ctx, userId, { scope: 'mine', day: { from, to } });
+
+// Count the member's own confirmed bookings that ended within the last 24 hours (for the Home no-show check line, #8185).
+export async function countRecentlyEndedConfirmedBookings(ctx: QueryContext, userId: string, since: Date, now: Date): Promise<number> {
+  const { rows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(*)::text AS n
+    FROM ludy_crm.booking b
+    JOIN ludy_crm.event_type e ON e.org_id = b.org_id AND e.id = b.event_type_id
+    JOIN ludy_kernel.calendar_event ev ON ev.org_id = b.org_id AND ev.id = b.calendar_event_id
+    WHERE b.org_id = ${ctx.orgId}::uuid
+      AND b.status = 'confirmed'
+      AND b.ends_at <= ${now}::timestamptz
+      AND b.ends_at > ${since}::timestamptz
+      AND (
+        e.host_user_id = ${userId}::uuid
+        OR ev.user_id = ${userId}::uuid
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.calendar_event h
+          WHERE h.org_id = b.org_id
+            AND h.id = ANY (b.hold_event_ids)
+            AND h.user_id = ${userId}::uuid
+        )
+      )`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
 
 // The past bookings (newest first) with one contact that the caller may read, in the screens' own scope (the types they lead or hold, or the whole org for owners and admins): Dy's booking brief (#6512).
 export const partyBookings = (ctx: QueryContext, userId: string, scope: 'mine' | 'org', partyId: string, limit: number): Promise<BookingItem[]> => loadBookings(ctx, userId, { scope, period: 'past', partyId }, { limit });
@@ -1227,4 +1406,4 @@ export const bookingLiveTarget = defineQuery({
 });
 export const bookingQueries = [bookingList, bookingGet, dealBookings, bookingLiveTarget];
 
-export const bookingCommands = [bookingCreate, bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal, bookingConfirmContact];
+export const bookingCommands = [bookingCreate, bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal, bookingConfirmContact, bookingMarkNoShow, bookingRebookInvite];

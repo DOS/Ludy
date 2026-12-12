@@ -14,7 +14,7 @@ import type { MailTemplate, MailTemplateInput } from './mail-queue.ts';
 
 const zText = (max: number) => z.string().max(max);
 const zPayload = z.object({
-  kind: z.enum(['confirmed', 'moved', 'cancelled', 'reminder']),
+  kind: z.enum(['confirmed', 'moved', 'cancelled', 'reminder', 'rebook_invite']),
   recipient: z.enum(['visitor', 'host']),
   bookingId: z.uuid(),
   revision: z.number().int().min(0),
@@ -27,6 +27,7 @@ const zPayload = z.object({
   timeZone: zText(64),
   locationKind: z.enum(['in_person', 'phone', 'video', 'google_meet']),
   location: zText(500).nullable(),
+  note: zText(500).nullable().optional(),
 });
 type Payload = z.infer<typeof zPayload>;
 // The payload with the visitor's name, and the Google Meet, as the booking holds them when the mail is sent.
@@ -41,9 +42,9 @@ const LOCATIONS: Record<Payload['locationKind'], string> = { in_person: 'Gặp t
 // is not made yet, leaves the booking valid), else only that it is online. A cancelled booking names no link.
 export function bookingPlace(p: Pick<Payload, 'kind' | 'locationKind' | 'location'> & { meeting: BookingMailData['meeting'] }): { label: string; link: string | null } {
   // A booking whose Meet is ready has its link whatever kind the type has now: the host may have changed the type since, and the visitor's reminders and moves keep the link.
-  if (p.kind !== 'cancelled' && p.meeting.state === 'ready' && p.meeting.url) return { label: LOCATIONS.google_meet, link: p.meeting.url };
+  if (p.kind !== 'cancelled' && p.kind !== 'rebook_invite' && p.meeting.state === 'ready' && p.meeting.url) return { label: LOCATIONS.google_meet, link: p.meeting.url };
   if (p.locationKind !== 'google_meet') return { label: LOCATIONS[p.locationKind], link: p.location };
-  if (p.kind === 'cancelled') return { label: LOCATIONS.google_meet, link: null };
+  if (p.kind === 'cancelled' || p.kind === 'rebook_invite') return { label: LOCATIONS.google_meet, link: null };
   return { label: LOCATIONS.video, link: p.location };
 }
 
@@ -63,6 +64,10 @@ const LEADS: Record<Payload['kind'], Record<Payload['recipient'], (p: Booking) =
   reminder: {
     visitor: (p) => `Nhắc bạn lịch hẹn sắp tới với ${p.orgName}.`,
     host: (p) => `Nhắc bạn lịch hẹn sắp tới với ${p.visitorName}.`,
+  },
+  rebook_invite: {
+    visitor: (p) => `Bạn có thể chọn lại một khung giờ thuận tiện hơn cho lịch hẹn với ${p.orgName}.`,
+    host: (p) => `Đã gửi lời mời đặt lại lịch hẹn cho ${p.visitorName}.`,
   },
 };
 
@@ -125,15 +130,23 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
   const p: Booking = { ...parsed.data, visitorName: name || 'Khách', meeting: data.meeting ?? { state: 'none', url: null } };
   const base = input.publicUrl.replace(/\/+$/, '');
   // The visitor's link to cancel or move, while the booking stands; its token goes in the fragment, which browsers never
-  // send to a server.
-  const manageUrl = p.recipient === 'visitor' && p.kind !== 'cancelled' && data.token ? `${base}/-/b/${p.org}/${p.type}#m=${data.token}` : null;
+  // send to a server. A rebook invite carries the event type's public booking link instead, never a manage token.
+  const manageUrl = p.recipient === 'visitor' && p.kind !== 'cancelled' && p.kind !== 'rebook_invite' && data.token ? `${base}/-/b/${p.org}/${p.type}#m=${data.token}` : null;
+  const rebookUrl = p.recipient === 'visitor' && p.kind === 'rebook_invite' ? `${base}/-/b/${p.org}/${p.type}` : null;
   const place = bookingPlace(p);
   const lead = LEADS[p.kind][p.recipient](p);
-  const details: Array<[string, string]> = [
-    ['Lịch hẹn', oneLine(p.title)],
-    ['Thời gian', bookingWhen(p.startsAt, p.endsAt, p.timeZone)],
-    ['Hình thức', `${place.label}${place.link ? `: ${oneLine(place.link)}` : ''}`],
-  ];
+  const details: Array<[string, string]> =
+    p.kind === 'rebook_invite'
+      ? [
+          ['Lịch hẹn', oneLine(p.title)],
+          ['Lịch hẹn trước', bookingWhen(p.startsAt, p.endsAt, p.timeZone)],
+          ...(p.note?.trim() ? [['Lời nhắn', p.note.trim()] as [string, string]] : []),
+        ]
+      : [
+          ['Lịch hẹn', oneLine(p.title)],
+          ['Thời gian', bookingWhen(p.startsAt, p.endsAt, p.timeZone)],
+          ['Hình thức', `${place.label}${place.link ? `: ${oneLine(place.link)}` : ''}`],
+        ];
   if (p.recipient === 'host') {
     // The host is told, in the mail of a new booking, when the Google Meet could not be made: the booking stands, with the fixed link when the type has one. `failed` is only
     // ever set for a booking whose type asked for a Meet when it was confirmed, so the type's kind now (the host may have switched it since) does not matter.
@@ -155,6 +168,7 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
     lead,
     '',
     ...details.map(([k, v]) => `${k}: ${v}`),
+    ...(rebookUrl ? ['', `Đặt lại lịch hẹn: ${rebookUrl}`] : []),
     ...(manageUrl ? ['', `Đổi giờ hoặc hủy lịch: ${manageUrl}`, 'Liên kết này chỉ dùng được một lần.'] : []),
     '',
     footer,
@@ -165,12 +179,13 @@ export async function renderBookingMail(input: MailTemplateInput, now: () => Dat
 <table style="border-collapse:collapse;margin:0 0 16px">${details
     .map(([k, v]) => `<tr><td style="padding:2px 12px 2px 0;color:#71717a;vertical-align:top">${escapeHtml(k)}</td><td style="padding:2px 0;white-space:pre-line">${escapeHtml(v)}</td></tr>`)
     .join('')}</table>
+${rebookUrl ? `<p style="margin:16px 0"><a href="${escapeHtml(rebookUrl)}" style="color:#0f766e">Đặt lại lịch hẹn</a></p>` : ''}
 ${manageUrl ? `<p style="margin:16px 0"><a href="${escapeHtml(manageUrl)}" style="color:#b91c1c">Đổi giờ hoặc hủy lịch</a><br><span style="font-size:12px;color:#71717a">Liên kết này chỉ dùng được một lần.</span></p>` : ''}
 <p style="font-size:12px;color:#71717a">${escapeHtml(footer)}</p>
 </body></html>`;
   const subject = [...oneLine(input.subject ?? lead)].slice(0, 200).join('');
   const attachments =
-    p.kind === 'reminder'
+    p.kind === 'reminder' || p.kind === 'rebook_invite'
       ? []
       : [{ filename: 'lich-hen.ics', contentType: `text/calendar; method=${p.kind === 'cancelled' ? 'CANCEL' : 'PUBLISH'}; charset=UTF-8`, content: bookingIcs(p, input.brand, now()) }];
   return { subject, text, html, ...(attachments.length ? { attachments } : {}) };

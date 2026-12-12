@@ -563,6 +563,6 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     const id = randomUUID();
     const since = '2026-11-19T01:00:00.000Z';
     expect(conversationItems({ newInbound: [], unanswered: [{ id, kind: 'email', since }], replyWindow: [], comments: [], reviews: [] })[0]).toMatchObject({ type: 'engage.conversation_unanswered', key: `engage_conversation_unanswered:${id}:2026-11-19`, data: { conversation_id: id, kind: 'email', since: '2026-11-19' } });
-    expect(crmItems({ quoteSteps: [], bookingsTomorrow: [], quietCustomers: [] })).toEqual([]);
+    expect(crmItems({ quoteSteps: [], bookingsTomorrow: [], bookingsNoShow: [], quietCustomers: [] })).toEqual([]);
   });
 });

@@ -173,7 +173,8 @@ export function liveApprovalCommands(): string[] {
 // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap (crm.order.zns_notify_approved, #8178, in ENGAGE_PROPOSALS) was given its approval policy.
 // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the org's monthly VND cap and cooldown (kernel.zalo.broadcast_send_approved, #8182, in ENGAGE_PROPOSALS) was given its approval policy.
 // 30: the proposal-only twin that sends the fixed Zalo OA share-info card inside the active 48h free window (kernel.conversation.request_info_approved, #8183, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 30;
+// 31: the proposal-only twin that queues one rebook invite email for a no-show or cancelled booking (crm.booking.rebook_invite_approved, #8185, in ENGAGE_PROPOSALS) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 31;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

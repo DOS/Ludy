@@ -154,7 +154,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "967241e8769e5a2d1ce4ab8e58893c3b403ebd36bd46f13077638ef80ba87966",
-      "outputSchemaSha256": "b51575d8aad97f2a0d216ce75c16ef22612896a6ed5d8bfad3221d9e5ef33a6f"
+      "outputSchemaSha256": "b613a6f29c8431feea8e6659002f8210780e4eb65dd95b569f1b3de5548c5d9b"
     },
     {
       "name": "ludy_conversation",
@@ -1356,6 +1356,47 @@
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
+      "name": "ludy_booking_link_deal",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bookingId",
+        "dealId"
+      ],
+      "required": [
+        "bookingId",
+        "dealId"
+      ],
+      "inputSchemaSha256": "e7057f69ae8816fad989fbe43c5fa0cfdd61c98fd939b1500a4eca87cdab8868",
+      "outputSchemaSha256": "b323827d1c3022576691478f3bcc9f1ac88eea69bc2941caa05c20c632c73c06"
+    },
+    {
+      "name": "ludy_booking_mark_no_show",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bookingId",
+        "noShow"
+      ],
+      "required": [
+        "bookingId"
+      ],
+      "inputSchemaSha256": "a7d17543015ede1ee8855b2e8f4bcfc44e3e9870456b7d9968bb7dd11c8c4294",
+      "outputSchemaSha256": "b9182dc3cdc991649447da0aa1af706e1e49c8fa5087511e9bf1ae253f610f18"
+    },
+    {
       "name": "ludy_booking_move",
       "module": "crm",
       "writeScope": "ludy.engage.write",
@@ -1374,6 +1415,26 @@
         "startsAt"
       ],
       "inputSchemaSha256": "92e141d80bddc8cfb854dda95f49bdcc7e1a12de005f1b6ffb460ae967035fa8",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_booking_rebook_invite",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "bookingId",
+        "note"
+      ],
+      "required": [
+        "bookingId"
+      ],
+      "inputSchemaSha256": "6d545769f049f356c66175f25befc7ddbbfd5d78e6fd8a72d084d8a322e7d1a6",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
@@ -1431,7 +1492,7 @@
       ],
       "required": [],
       "inputSchemaSha256": "967241e8769e5a2d1ce4ab8e58893c3b403ebd36bd46f13077638ef80ba87966",
-      "outputSchemaSha256": "b51575d8aad97f2a0d216ce75c16ef22612896a6ed5d8bfad3221d9e5ef33a6f"
+      "outputSchemaSha256": "b613a6f29c8431feea8e6659002f8210780e4eb65dd95b569f1b3de5548c5d9b"
     },
     {
       "name": "ludy_conversation",

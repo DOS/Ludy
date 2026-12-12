@@ -15,7 +15,7 @@ import { ENGAGE_WAKE_ROWS_MAX, vietnamToday, zTodayItems, type TodayItem } from 
 import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { bookingsOfDay } from './bookings.ts';
+import { bookingsOfDay, countRecentlyEndedConfirmedBookings } from './bookings.ts';
 import { countNextSteps, loadNextSteps } from './next-steps.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
@@ -159,6 +159,19 @@ export const crmToday = defineQuery({
     // GHN shipment alerts (#8176): failed deliveries and GHN-delivered orders that still have unmarked goods lines.
     // Scoped to the org for owner/admin and to the member's own deals for member; viewers see none.
     if (ctx.role !== 'viewer') {
+      // Ended confirmed bookings in the last 24h (#8185): Home prompt asking whether the customer showed up.
+      const endedNoShowCheck = await countRecentlyEndedConfirmedBookings(ctx, me, new Date(now.getTime() - DAY_MS), now);
+      if (endedNoShowCheck > 0) {
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: 'bookings-ended-no-show-check',
+          title: { key: 'crm.bookingEndedNoShowCheck' },
+          count: endedNoShowCheck,
+          severity: 'info',
+          href: '/bookings?period=past',
+        });
+      }
       const isManager = ctx.role === 'owner' || ctx.role === 'admin';
       const shipmentCounts = await sql<{ failed_orders: string; delivered_unmarked_orders: string }>`
         SELECT

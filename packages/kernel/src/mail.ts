@@ -129,6 +129,40 @@ export async function unsubscribedEmailPartyIds(
   return new Set(rows.map((r) => r.canonical_party_id));
 }
 
+// Whether an email address (or its linked canonical party) has an unsubscribed Email subscription (#8185).
+// Lives in the kernel so modules never name `ludy_email.*` directly (ADR-0031, plan §5.4). Checked fail-closed even
+// when the Email app is switched off so an opted-out guest is never emailed a rebook invite.
+export async function isEmailUnsubscribed(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  email: string,
+  partyId?: string | null,
+): Promise<boolean> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  const { rows } = await sql<{ found: number }>`
+    SELECT 1 AS found
+    FROM ludy_kernel.contact_point cp
+    JOIN ludy_email.subscription sub
+      ON sub.org_id = cp.org_id
+     AND sub.contact_point_id = cp.id
+     AND sub.status = 'unsubscribed'
+    LEFT JOIN ludy_kernel.party p
+      ON p.org_id = cp.org_id
+     AND p.id = cp.party_id
+     AND p.erased_at IS NULL
+    WHERE cp.org_id = ${ctx.orgId}::uuid
+      AND cp.kind = 'email'
+      AND cp.erased_at IS NULL
+      AND (
+        pg_catalog.lower(pg_catalog.btrim(cp.value_norm)) = ${normalized}
+        OR (${partyId ?? null}::uuid IS NOT NULL
+            AND p.id IS NOT NULL
+            AND (COALESCE(p.duplicate_of, p.id) = ${partyId ?? null}::uuid OR p.company_id = ${partyId ?? null}::uuid))
+      )
+    LIMIT 1`.execute(ctx.trx);
+  return rows.length > 0;
+}
+
 // SQL predicate excluding canonical parties with an unsubscribed Email subscription (checked only when the Email module
 // is installed, #6831/#8180). Lives in the kernel so modules never name `ludy_email.*` directly (ADR-0031, plan §5.4).
 export function notUnsubscribedEmailSql(

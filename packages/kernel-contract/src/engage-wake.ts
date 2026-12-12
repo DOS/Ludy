@@ -124,6 +124,8 @@ export const zEngageWakeCrm = z.strictObject({
   quoteSteps: z.array(z.strictObject({ stepId: zId, dealId: zId, sinceOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), dealAmount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/), currency: z.string().regex(/^[A-Z]{3}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Confirmed bookings that start tomorrow (Vietnam's calendar).
   bookingsTomorrow: z.array(z.strictObject({ bookingId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
+  // Bookings marked no-show in the last 7 days (#8185): ids + Vietnam booking date only (zero customer PII).
+  bookingsNoShow: z.array(z.strictObject({ bookingId: zId, eventTypeId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Past customers (won deal) with no contact for 60+ days, an active email or Telegram thread, and no opt-out (#6831):
   // one row per canonical customer; ids, channel enum and day of last contact only (never names, titles or messages).
   quietCustomers: z
@@ -294,6 +296,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.reply_window_closing', scope: 'ludy.engage.write' },
   { type: 'engage.quote_unanswered', scope: 'ludy.engage.write' },
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
+  { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
   { type: 'engage.review_new', scope: 'ludy.engage.write' },
