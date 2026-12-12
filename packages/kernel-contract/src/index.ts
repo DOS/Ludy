@@ -316,3 +316,4 @@ export * from './hr-stage20.ts';
 export * from './ly-ops.ts';
 export * from './finance-workbench.ts';
 export * from './finance-voucher-recovery.ts';
+export * from './zalo-broadcast.ts';

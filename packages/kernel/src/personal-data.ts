@@ -171,6 +171,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) binding proven customer Zalo notice consent to the verified phone; never stores the raw phone number',
   },
+  // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
+  'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the Zalo follower external_user_id (ludy_kernel.mail_address_hash) so unfollows and stop requests stay excluded without holding raw follower identifiers',
+  },
   // The title of the calendar event a booking holds is "<event type>: <visitor name>" (modules/crm/src/bookings.ts); the erasure puts the event type's title back when it clears the booking.
   'ludy_kernel.calendar_event.title': { kind: 'other', handling: 'erase', reason: "A booking's calendar event is titled with the event type and the visitor's name; the title goes back to the event type's alone when the booking's guest fields are cleared" },
   // Rows and filename of a contact import waiting for the member's go-ahead (#2229, #2256): the contact as read from the file.

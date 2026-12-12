@@ -23,7 +23,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { DomainError, toDomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { zMcpPartiesInput, zMcpConversationsInput, zMcpConversationInput, zMcpPartyTimelineInput, zMcpSeatsInput, zMcpMyProposalsInput, zMcpSavedRepliesInput, myOrgs } from '@ludy/kernel';
-import { MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput } from '@ludy/kernel-contract';
+import { MCP_WRITE_SCOPE_IDS, MONTH_CLOSE_ITEMS, SIGNAL_PARTIAL_VIEW_CODE, type McpWriteScopeId, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMyMeetingsInput, zMcpMyNotesInput, zMcpMyTasksInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMcpMinutesInput, zMcpSignEnvelopeGetInput, zMcpSignEnvelopesInput, zMcpSignRenewalsInput, zMcpSignTemplatesInput, zMcpZaloBroadcastDraftSave, zZaloAudienceInput } from '@ludy/kernel-contract';
 import { zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampaignsInput, zMcpEmailChangeRequestsInput, zMcpEmailSegmentPresetsInput, zMcpEmailSendersInput, zMcpEmailTemplatesInput, zMcpEmailTopicsInput } from '@ludy/mod-email';
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpQuoteInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
@@ -1784,6 +1784,7 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
     ...memberPrivateTools(runtime, actor, orgId),
     draftTool(runtime, actor, orgId, draftBudget, draftCaps),
     reviseTool(runtime, actor, orgId, draftBudget, draftCaps),
+    zaloBroadcastDraftTool(runtime, actor, orgId, draftBudget, draftCaps),
     ...engageWriteTools(runtime, actor, orgId, writeBudget, (grantId) => chargeDailyDraft(runtime, orgId, grantId, draftCaps)),
     // Uy's monthly marketing report over MCP (#6826): read-only month summary + create-only AI draft note (`ludy.notes.draft_write`).
     ...marketingReportTools(runtime, actor, orgId, writeBudget, (grantId) => chargeDailyDraft(runtime, orgId, grantId, draftCaps)),
@@ -2521,6 +2522,73 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
             annotations: READ_ONLY,
             read: run('kernel.mcp.seats'),
             rows: (value) => rowCount(value.seats),
+          },
+          {
+            name: 'ludy_zalo_audience',
+            title: 'Zalo OA follower broadcast audience counts',
+            description:
+              'Returns COUNTS ONLY of eligible Zalo OA followers who interacted within the requested recency window (default 90 days, plus 30/90/180-day buckets), excluding anyone who unfollowed, opted out, or was erased, along with each OA\'s broadcast enabled state, unit price (VND), monthly VND cap, amount spent/remaining this month, and 7-day cooldown status. NEVER returns follower names, phone numbers, or user IDs. Read only; company grant with ludy.read.',
+            inputSchema: schemaOf(zZaloAudienceInput),
+            argsSchema: zZaloAudienceInput,
+            outputSchema: {
+              type: 'object',
+              properties: {
+                recencyDays: { type: 'integer' },
+                accounts: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      channelConnectionId: { type: 'string' },
+                      displayName: { type: 'string' },
+                      enabled: { type: 'boolean' },
+                      unitCostVnd: { type: 'string' },
+                      monthlyCapVnd: { type: 'string' },
+                      spentThisMonthVnd: { type: 'string' },
+                      remainingThisMonthVnd: { type: 'string' },
+                      monthKey: { type: 'string' },
+                      cooldownDays: { type: 'integer' },
+                      defaultRecencyDays: { type: 'integer' },
+                      lastSentAt: NS,
+                      nextAllowedAt: NS,
+                      cooldownActive: { type: 'boolean' },
+                      eligibleCount: { type: 'integer' },
+                      optedOutCount: { type: 'integer' },
+                      countsByRecency: {
+                        type: 'object',
+                        properties: { days30: { type: 'integer' }, days90: { type: 'integer' }, days180: { type: 'integer' } },
+                        required: ['days30', 'days90', 'days180'],
+                      },
+                    },
+                    required: ['channelConnectionId', 'displayName', 'enabled', 'unitCostVnd', 'monthlyCapVnd', 'spentThisMonthVnd', 'remainingThisMonthVnd', 'monthKey', 'cooldownDays', 'defaultRecencyDays', 'lastSentAt', 'nextAllowedAt', 'cooldownActive', 'eligibleCount', 'optedOutCount', 'countsByRecency'],
+                  },
+                },
+                draftEstimate: {
+                  type: 'object',
+                  properties: {
+                    broadcastId: { type: 'string' },
+                    channelConnectionId: { type: 'string' },
+                    status: { type: 'string' },
+                    revision: { type: 'integer' },
+                    recencyDays: { type: 'integer' },
+                    eligibleCount: { type: 'integer' },
+                    unitCostVnd: { type: 'string' },
+                    estimatedCostVnd: { type: 'string' },
+                    monthlyCapVnd: { type: 'string' },
+                    spentThisMonthVnd: { type: 'string' },
+                    enabled: { type: 'boolean' },
+                    cooldownActive: { type: 'boolean' },
+                    nextAllowedAt: NS,
+                    guardErrorCode: NS,
+                  },
+                  required: ['broadcastId', 'channelConnectionId', 'status', 'revision', 'recencyDays', 'eligibleCount', 'unitCostVnd', 'estimatedCostVnd', 'monthlyCapVnd', 'spentThisMonthVnd', 'enabled', 'cooldownActive', 'nextAllowedAt', 'guardErrorCode'],
+                },
+              },
+              required: ['recencyDays', 'accounts'],
+            },
+            annotations: READ_ONLY,
+            read: run('kernel.mcp.zalo_audience'),
+            rows: (value) => Math.max(1, rowCount(value.accounts)),
           },
           {
             name: 'ludy_saved_replies',
@@ -3688,6 +3756,72 @@ function draftTool(runtime: Runtime, actor: UserActor, orgId: string, draftBudge
       }
     },
     // A draft reads no business data, so the daily row budget is not charged.
+    rows: () => 0,
+  };
+}
+
+// Zalo OA follower broadcast draft (#8182): creates ONE tainted AI draft for a connected Zalo OA (R1 internal,
+// scope ludy.social.draft). Never sends anything; a person must approve ludy_zalo_broadcast_send or send from Ludy.
+function zaloBroadcastDraftTool(runtime: Runtime, actor: UserActor, orgId: string, draftBudget: DraftBudget, caps: DraftDailyCaps): ToolDescriptor {
+  return {
+    name: 'ludy_zalo_broadcast_draft_save',
+    writeScope: MCP_DRAFT_SCOPE,
+    title: 'Save a Zalo OA follower broadcast draft',
+    description:
+      'Creates ONE draft Zalo OA follower broadcast for review (channelConnectionId from ludy_zalo_audience; body up to 2000 chars with no personalization placeholders like {tên}; optional mediaFileId from ludy_social_media_library; optional buttonLabel and safe public https:// buttonUrl; optional recencyDays 1..365, default 90). Marked as written by an AI app and tainted. Does NOT send anything and spends nothing: call ludy_zalo_broadcast_send afterwards to propose sending it for owner/admin approval in Ludy. Counted against the per-minute and daily draft limits.',
+    inputSchema: schemaOf(zMcpZaloBroadcastDraftSave),
+    argsSchema: zMcpZaloBroadcastDraftSave,
+    outputSchema: {
+      type: 'object',
+      properties: {
+        broadcastId: { type: 'string' },
+        channelConnectionId: { type: 'string' },
+        revision: { type: 'integer' },
+        recencyDays: { type: 'integer' },
+        audienceCount: { type: 'integer' },
+        unitCostVnd: { type: 'string' },
+        estimatedCostVnd: { type: 'string' },
+        status: { enum: ['draft'] },
+      },
+      required: ['broadcastId', 'channelConnectionId', 'revision', 'recencyDays', 'audienceCount', 'unitCostVnd', 'estimatedCostVnd', 'status'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    read: async (args) => {
+      const ticket = draftBudget.take(orgId, actor.userId);
+      if (!ticket.allowed) throw new DomainError('RATE_LIMITED', 429, 'Quá nhiều bản nháp trong một lúc, hãy thử lại sau', { retryAfterSeconds: ticket.retryAfterSeconds });
+      try {
+        const grantId = actor.mcp?.grantId;
+        if (grantId === undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được công cụ này');
+        const wait = await chargeDailyDraft(runtime, orgId, grantId, caps);
+        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ UTC', { retryAfterSeconds: wait, what: 'daily_drafts' });
+        const saved = await runtime.execute<{
+          broadcastId: string;
+          channelConnectionId: string;
+          revision: number;
+          recencyDays: number;
+          audienceCount: number;
+          unitCostVnd: string;
+          estimatedCostVnd: string;
+        }>('kernel.mcp.zalo_broadcast_draft_save', args, { actor, orgId });
+        if (typeof runtime.query === 'function' && actor.mcp?.scopes?.includes('ludy.read')) {
+          const live = await runtime.query<{
+            draftEstimate?: { eligibleCount: number; unitCostVnd: string; estimatedCostVnd: string };
+          }>('kernel.mcp.zalo_audience', { broadcastId: saved.broadcastId }, { actor, orgId });
+          if (live.draftEstimate) {
+            return {
+              ...saved,
+              audienceCount: live.draftEstimate.eligibleCount,
+              unitCostVnd: live.draftEstimate.unitCostVnd,
+              estimatedCostVnd: live.draftEstimate.estimatedCostVnd,
+              status: 'draft' as const,
+            };
+          }
+        }
+        return { ...saved, status: 'draft' as const };
+      } finally {
+        ticket.release();
+      }
+    },
     rows: () => 0,
   };
 }

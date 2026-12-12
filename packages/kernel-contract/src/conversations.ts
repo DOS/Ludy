@@ -589,6 +589,19 @@ export const zConversationDetail = z.strictObject({
 });
 export type ConversationDetail = z.infer<typeof zConversationDetail>;
 
+// What a search looks through (#8202): the threads active in the last CONVERSATION_SEARCH_DAYS days that the caller may read, the newest CONVERSATION_SEARCH_THREADS of them, and in each the
+// newest CONVERSATION_SEARCH_PER_THREAD messages, so a search costs about the same on a small inbox and on one with years of history. The rows read are bounded before row security runs on a
+// message (a member who reads few threads gets no thread to read, not a walk of every message), and each thread's newest messages come straight off conversation_message_recent_idx.
+// A search of messages says so (searchPartial) and the Inbox tells the person that older ones were not searched.
+export const CONVERSATION_SEARCH_THREADS = 500;
+export const CONVERSATION_SEARCH_PER_THREAD = 20;
+export const CONVERSATION_SEARCH_DAYS = 90;
+// "Search older messages" (#8202): each press n (1..CONVERSATION_SEARCH_OLDER_PAGES) reads, in the same kind of threads, the next CONVERSATION_SEARCH_PER_THREAD messages of each thread (ranks
+// n x PER_THREAD to (n + 1) x PER_THREAD), in the newest CONVERSATION_SEARCH_OLDER_THREADS threads, so the search reaches the CONVERSATION_SEARCH_DEPTH_MAX newest messages of a thread and
+// no further. A press costs at most OLDER_THREADS x (n + 1) x PER_THREAD message index rows, row security on each, and stops there.
+export const CONVERSATION_SEARCH_OLDER_PAGES = 4;
+export const CONVERSATION_SEARCH_OLDER_THREADS = 200;
+export const CONVERSATION_SEARCH_DEPTH_MAX = CONVERSATION_SEARCH_PER_THREAD * (CONVERSATION_SEARCH_OLDER_PAGES + 1);
 export const zConversationList = z.strictObject({
   status: zConversationStatus.optional(),
   kind: zConversationKind.optional(),
@@ -600,17 +613,12 @@ export const zConversationList = z.strictObject({
   intent: z.union([zConversationIntent, z.literal('none')]).optional(),
   // A search over the customer's name, the contact's name and the words of the thread, ignoring case, Vietnamese marks and punctuation (CV3).
   q: z.string().trim().min(1).max(CONVERSATION_SEARCH_MAX).refine(noNul, 'NUL character').optional(),
+  // With q: the threads the next older messages (see CONVERSATION_SEARCH_OLDER_PAGES) match, and no other (the first read has the names and the newest messages).
+  olderPage: z.number().int().min(1).max(CONVERSATION_SEARCH_OLDER_PAGES).optional(),
   limit: z.number().int().min(1).max(CONVERSATION_LIST_MAX).default(50),
   // The last thread of the previous page: lastMessageAt (null for none) and id.
   before: z.strictObject({ at: z.iso.datetime({ offset: true }).nullable(), id: zId }).optional(),
 });
-// What a search looks through (#8202): the threads active in the last CONVERSATION_SEARCH_DAYS days that the caller may read, the newest CONVERSATION_SEARCH_THREADS of them, and in each the
-// newest CONVERSATION_SEARCH_PER_THREAD messages, so a search costs about the same on a small inbox and on one with years of history. The rows read are bounded before row security runs on a
-// message (a member who reads few threads gets no thread to read, not a walk of every message), and each thread's newest messages come straight off conversation_message_recent_idx.
-// A search of messages says so (searchPartial) and the Inbox tells the person that older ones were not searched.
-export const CONVERSATION_SEARCH_THREADS = 500;
-export const CONVERSATION_SEARCH_PER_THREAD = 20;
-export const CONVERSATION_SEARCH_DAYS = 90;
 export const zConversationListed = z.strictObject({ conversations: z.array(zConversationSummary), more: z.boolean(), searchPartial: z.boolean().optional() });
 export type ConversationListed = z.infer<typeof zConversationListed>;
 
