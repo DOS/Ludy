@@ -545,7 +545,7 @@ suite('the bank salary file of a pay run (#2532)', () => {
     const sheetXml = zipEntry(xlsxBytes, 'xl/worksheets/sheet1.xml');
     const stylesXml = zipEntry(xlsxBytes, 'xl/styles.xml');
     expect(sheetXml).toBeTruthy();
-    expect(stylesXml).toContain('formatCode="@"');
+    expect(stylesXml).toContain('numFmtId="49"');
     expect(sheetXml).not.toMatch(/<f[\s>]/);
     for (const h of HR_VN_BANK_PRESETS.VCB.layout.columns.map((c) => c.header)) expect(sheetXml).toContain(h);
     expect(sheetXml).toContain('Chi luong thang 09/2026');
