@@ -7,6 +7,7 @@
 import { hasNamePlaceholder, zApprovedCall, zZaloBroadcastSend } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { conversationFollowUp, conversationHide, conversationReply, conversationReplyPrivately } from './conversations.ts';
+import { partyFillContact } from './parties.ts';
 
 // Only an approved proposal reaches the handler (the runtime's proposal state gate); the approver is a person, never an agent or a grant.
 export function requireApprover(ctx: Pick<CommandContext, 'actor' | 'proposalId'>): void {
@@ -87,6 +88,25 @@ export const conversationFollowUpApproved = defineCommand({
   },
 });
 
+// Proposing to fill a contact's missing email or phone from an Inbox thread (#8311): lets Dy propose contact details
+// learned from an unlinked or AI-linked thread, checked against what the thread actually shows and confirmed by a person in one click.
+export const partyFillContactApproved = defineCommand({
+  name: 'kernel.party.fill_contact_approved',
+  input: zApprovedCall(partyFillContact.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'kernel.party_fill_contact',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'kernel.party', id: input.payload.partyId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const filled = await ctx.run<{ partyId: string; version: number; filledFields: Array<'email' | 'phone'> }>('kernel.party.fill_contact', input.payload);
+    ctx.audit({ approved_command: 'kernel.party.fill_contact' });
+    return filled;
+  },
+});
+
 // Zalo OA follower broadcast send proposal twin (#8182, owner decision 2026-12-12): Uy drafts the broadcast via
 // ludy_zalo_broadcast_draft_save (R1) and asks to send via ludy_zalo_broadcast_send (R2 external, spends). An owner or
 // admin approves the server-owned approval card showing exact text, image, button link, live audience count, and VND cost;
@@ -113,5 +133,6 @@ export const conversationProposalCommands = [
   conversationReplyPrivatelyApproved,
   conversationHideApproved,
   conversationFollowUpApproved,
+  partyFillContactApproved,
   zaloBroadcastSendApproved,
 ];

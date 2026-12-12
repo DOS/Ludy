@@ -175,7 +175,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       name: 'ludy_party_fill_contact',
       scope: ENGAGE,
       title: 'Fill a contact email or phone from a conversation',
-      description: `Fills a missing email and/or phone number on ONE existing contact (partyId) using details from an Inbox conversation (conversationId from ludy_conversations_list; the thread must be unlinked, or already linked to that same contact by a person: a link a connected app made is refused until a person confirms it in the Inbox). Never overwrites an existing email or phone (returns an error if the field is already filled), validates email and phone format deterministically, and refuses erased (forgotten) or merged duplicate contacts. ${TAINT}${LIMIT}${NEVER}`,
+      description: `Fills a missing email and/or phone number on ONE existing contact (partyId) using details that actually appear in an Inbox conversation (conversationId from ludy_conversations_list; the thread must already be linked to that same contact by a person: unlinked threads and links a connected app made are refused, use ludy_party_fill_contact_propose to ask a person to confirm those in one click). Values filled directly are marked unverified until a person confirms them. Never overwrites an existing email or phone (returns an error if the field is already filled), validates email and phone format deterministically, and refuses erased (forgotten) or merged duplicate contacts. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpPartyFillContact,
       outputSchema: {
         type: 'object',

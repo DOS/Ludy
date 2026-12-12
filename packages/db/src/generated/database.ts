@@ -5670,7 +5670,11 @@ export interface KernelPartyTable {
   tax_code: string | null;
   address: string | null;
   email: string | null;
+  email_trust: string | null;
+  email_source_conversation_id: string | null;
   phone: string | null;
+  phone_trust: string | null;
+  phone_source_conversation_id: string | null;
   source_trust: Generated<string>;
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   verified_by: string | null;

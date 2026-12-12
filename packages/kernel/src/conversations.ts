@@ -6057,10 +6057,12 @@ export const conversationPersonalDataFind = defineCommand({
       probe.kind === 'email'
         ? sql`i.provider = 'email' AND pg_catalog.lower(pg_catalog.btrim(i.external_user_id)) = ${probe.email}`
         : sql`i.provider = 'whatsapp' AND i.external_user_id ~ '^[0-9]{7,15}$' AND ludy_kernel.phone_key(i.external_user_id) = ludy_kernel.phone_key(${phoneProbe})`;
+    // Only human-verified party contact fields (email_trust/phone_trust IS NULL) cross-link threads for a personal-data request (#8311),
+    // so an unverified AI-filled value cannot redirect a stranger's personal-data request onto another customer's threads.
     const partyCondition =
       probe.kind === 'email'
-        ? sql`p.email IS NOT NULL AND pg_catalog.lower(pg_catalog.btrim(p.email)) = ${probe.email}`
-        : sql`p.phone IS NOT NULL AND ludy_kernel.phone_key(p.phone) = ludy_kernel.phone_key(${phoneProbe})`;
+        ? sql`p.email IS NOT NULL AND p.email_trust IS NULL AND pg_catalog.lower(pg_catalog.btrim(p.email)) = ${probe.email}`
+        : sql`p.phone IS NOT NULL AND p.phone_trust IS NULL AND ludy_kernel.phone_key(p.phone) = ludy_kernel.phone_key(${phoneProbe})`;
 
     const candidates = await sql<{
       id: string;
@@ -6102,6 +6104,7 @@ export const conversationPersonalDataFind = defineCommand({
         JOIN matching_parties mp ON mp.id = c.party_id
         JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
         WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.party_linked_by = 'person'
           AND c.identity_id IS NOT NULL
           AND i.erased_at IS NULL
       ),
@@ -6240,7 +6243,7 @@ export const conversationPersonalDataFind = defineCommand({
           SELECT DISTINCT c.identity_id, mp.id AS party_id, mp.name AS party_name
           FROM ludy_kernel.conversation c
           JOIN matching_parties mp ON mp.id = c.party_id
-          WHERE c.org_id = ${ctx.orgId}::uuid AND c.identity_id = ANY(${ids}::uuid[])
+          WHERE c.org_id = ${ctx.orgId}::uuid AND c.party_linked_by = 'person' AND c.identity_id = ANY(${ids}::uuid[])
         ) x
         GROUP BY x.identity_id
       )

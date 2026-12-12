@@ -981,6 +981,10 @@ export const zEngageProposalAbout = z.object({
     'recipientMismatch',
     'conversationMoved',
     'targetComment',
+    'contactEmailTrust',
+    'contactPhoneTrust',
+    'threadLinkState',
+    'fillEvidence',
   ]),
   value: z.string(),
 });

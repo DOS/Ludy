@@ -387,23 +387,19 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.order.zns_notify_approved': 'ludy.engage.write',
     // #8182 (graduated from PROPOSALS_PENDING): the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown; it runs only from an approved proposal, as the approver.
     'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
-  };
-  // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {
-    // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into PROPOSALS in Step 1.
+    // #8311: proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click.
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
     // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window; it runs only from an approved proposal, as the approver.
     'kernel.conversation.request_info_approved': 'ludy.engage.write',
     // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
     'social.occasion.pack_apply_approved': 'ludy.engage.write',
   };
-  const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
-    expect(proposing.filter((c) => !Object.hasOwn(allowedProposals, c.name)).map((c) => c.name)).toEqual([]);
+    expect(proposing.filter((c) => !Object.hasOwn(PROPOSALS, c.name)).map((c) => c.name)).toEqual([]);
     for (const c of proposing) {
       // Exactly the scope and the mode, nothing more (a command that runs for a grant carries the scope alone).
-      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: allowedProposals[c.name], mode: 'proposal' });
+      expect((c as { mcp: unknown }).mcp, c.name).toStrictEqual({ scope: PROPOSALS[c.name], mode: 'proposal' });
       expect([c.risk, c.access], c.name).toEqual(['R2', 'proposal']);
       expect(c.permission, c.name).toBeUndefined();
       expect(c.extension, c.name).toBeUndefined();

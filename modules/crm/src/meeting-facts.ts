@@ -373,8 +373,8 @@ export const contactMeetingFactsQuery = defineQuery({
     const emailRows = await sql<{ id: string; email: string | null; company_email: string | null }>`
       SELECT
         k.id,
-        k.email,
-        co.email AS company_email
+        CASE WHEN k.email_trust IS NULL THEN k.email END AS email,
+        CASE WHEN co.email_trust IS NULL THEN co.email END AS company_email
       FROM ludy_kernel.party k
       LEFT JOIN ludy_kernel.party c0
         ON c0.org_id = k.org_id AND c0.id = k.company_id
@@ -398,6 +398,7 @@ export const contactMeetingFactsQuery = defineQuery({
         JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.party_id = ANY(${partyGroup}::uuid[])
+          AND c.party_linked_by = 'person'
           AND m.direction = 'in'
           AND m.platform_removed_at IS NULL
           AND m.hidden_at IS NULL

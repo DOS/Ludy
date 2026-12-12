@@ -434,6 +434,76 @@ describe('the Email campaign send card (#6441)', () => {
     expect(enZns).toContain('Proven consent on file (...567)');
     expect(enZns).toContain('350.00 VND');
   });
+
+  it('renders kernel.party_fill_contact details and AI-filled unverified email/phone warnings on send cards (#8311)', () => {
+    const fillAsk: EngageProposalView = {
+      command: 'kernel.party.fill_contact_approved',
+      about: [
+        { label: 'party', value: 'Chị Lan' },
+        { label: 'channel', value: 'facebook_page: Trang Bán Hàng' },
+        { label: 'contact', value: 'Lan Nguyễn' },
+        { label: 'customerMessage', value: 'Email của chị là lan@example.test, sđt 0900000001' },
+        { label: 'threadLinkState', value: 'unlinked' },
+        { label: 'fillEvidence', value: 'matched' },
+      ],
+      fields: [
+        { key: 'partyId', value: '6f1c0000-0000-4000-8000-000000000001', long: false },
+        { key: 'conversationId', value: '6f1c0000-0000-4000-8000-000000000002', long: false },
+        { key: 'email', value: 'lan@example.test', long: false },
+        { key: 'phone', value: '0900000001', long: false },
+      ],
+    };
+    const viFill = render('vi', 'pending', fillAsk, 'kernel.party_fill_contact');
+    expect(viFill).toContain('Bổ sung email hoặc số điện thoại còn thiếu của liên hệ từ hội thoại này');
+    expect(viFill).toContain('Chưa gắn với liên hệ nào');
+    expect(viFill).toContain('Có xuất hiện trong người gửi đã xác minh hoặc tin nhắn của khách trong hội thoại');
+    expect(viFill).toContain('Email sẽ điền');
+    expect(viFill).toContain('Số điện thoại sẽ điền');
+    const enFill = render('en', 'pending', fillAsk, 'kernel.party_fill_contact');
+    expect(enFill).toContain('Fill missing contact email or phone from this conversation');
+    expect(enFill).toContain('Not yet linked to a contact');
+    expect(enFill).toContain('Appears in the conversation&#x27;s verified sender or customer messages');
+
+    const quoteWithUnverifiedEmail: EngageProposalView = {
+      command: 'crm.quote.send_approved',
+      about: [
+        { label: 'quote', value: 'BG-2026-0011' },
+        { label: 'party', value: 'Chị Lan' },
+        { label: 'partyEmail', value: 'lan@example.test' },
+        { label: 'contactEmailTrust', value: 'unverified' },
+      ],
+      fields: [
+        { key: 'quoteId', value: '6f1c0000-0000-4000-8000-000000000007', long: false },
+        { key: 'version', value: '1', long: false },
+        { key: 'via', value: 'email', long: false },
+      ],
+    };
+    const viQuote = render('vi', 'pending', quoteWithUnverifiedEmail, 'crm.quote_send');
+    expect(viQuote).toContain('data-testid="engage-contact-email-unverified"');
+    expect(viQuote).toContain('Địa chỉ email này do ứng dụng AI tự điền và chưa có người xác nhận');
+    const enQuote = render('en', 'pending', quoteWithUnverifiedEmail, 'crm.quote_send');
+    expect(enQuote).toContain('data-testid="engage-contact-email-unverified"');
+    expect(enQuote).toContain('This email address was filled by an AI app and has not been confirmed by a person yet');
+
+    const znsWithUnverifiedPhone: EngageProposalView = {
+      command: 'crm.order.zns_notify_approved',
+      about: [
+        { label: 'order', value: 'DH-2026-0011' },
+        { label: 'party', value: 'Chị Lan' },
+        { label: 'contactPhoneTrust', value: 'unverified' },
+      ],
+      fields: [
+        { key: 'orderId', value: '6f1c0000-0000-4000-8000-000000000009', long: false },
+        { key: 'noticeType', value: 'order_confirmed', long: false },
+      ],
+    };
+    const viZnsWarn = render('vi', 'pending', znsWithUnverifiedPhone, 'crm.order_zns_notify');
+    expect(viZnsWarn).toContain('data-testid="engage-contact-phone-unverified"');
+    expect(viZnsWarn).toContain('Số điện thoại này do ứng dụng AI tự điền và chưa có người xác nhận');
+    const enZnsWarn = render('en', 'pending', znsWithUnverifiedPhone, 'crm.order_zns_notify');
+    expect(enZnsWarn).toContain('data-testid="engage-contact-phone-unverified"');
+    expect(enZnsWarn).toContain('This phone number was filled by an AI app and has not been confirmed by a person yet');
+  });
 });
 
 describe('the plain card a member or a viewer sees instead (L4 of #4160)', () => {
@@ -473,6 +543,7 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'kernel.conversation_reply_privately', view: { command: 'kernel.conversation.reply_privately_approved', about: about(['contact', 'Trần Thị Khách']), fields: [f('messageId', U(3)), f('body', 'Dạ em nhắn riêng ạ')] } },
     { kind: 'kernel.conversation_hide', view: { command: 'kernel.conversation.hide_approved', about: about(['customerMessage', 'Spam link']), fields: [f('messageId', U(4)), f('hidden', 'true')] } },
     { kind: 'kernel.conversation_follow_up', view: { command: 'kernel.conversation.follow_up_approved', about: about(['contact', 'Trần Thị Khách'], ['assignee', 'Bán hàng']), fields: [f('conversationId', U(5)), f('title', 'Gọi lại chị Lan'), f('assigneePositionId', U(6))] } },
+    { kind: 'kernel.party_fill_contact', view: { command: 'kernel.party.fill_contact_approved', about: about(['party', 'Chị Lan'], ['contact', 'Trần Thị Khách'], ['threadLinkState', 'unlinked'], ['fillEvidence', 'matched']), fields: [f('partyId', U(33)), f('conversationId', U(34)), f('email', 'lan@example.test'), f('phone', '0900 000 001')] } },
     { kind: 'crm.quote_send', view: { command: 'crm.quote.send_approved', about: about(['quote', 'BG-2026-0007'], ['quoteTotal', '32832000.0000'], ['party', 'Công ty Khách']), fields: [f('quoteId', U(7)), f('version', '2'), f('via', 'email'), f('to', 'khach@example.test')] } },
     { kind: 'crm.quote_accept', view: { command: 'crm.quote.accept_approved', about: about(['quote', 'BG-2026-0007'], ['customerMessage', 'Đồng ý nhé, chốt giúp mình'], ['citationState', 'ok']), fields: [f('quoteId', U(8)), f('version', '2'), f('messageId', U(9))] } },
     { kind: 'crm.booking_create', view: { command: 'crm.booking.create_approved', about: about(['party', 'Công ty Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('eventTypeId', U(10)), f('partyId', U(11)), f('startsAt', '2026-12-20T02:00:00Z')] } },

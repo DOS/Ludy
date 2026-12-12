@@ -141,7 +141,11 @@ export const PERSONAL_DATA_COLUMNS = {
     reason: 'The tax code of a party on recorded invoices and vouchers is part of the accounting records; a party with no document is erased',
   },
   'ludy_kernel.party.email': { kind: 'email', handling: 'erase', reason: 'Contact detail, not part of the books' },
+  'ludy_kernel.party.email_trust': { kind: 'other', handling: 'not_personal', reason: 'Trust provenance mark (unverified or null) for party.email; holds no personal data and is cleared when party.email is erased' },
+  'ludy_kernel.party.email_source_conversation_id': { kind: 'other', handling: 'not_personal', reason: 'Internal UUID of the conversation that supplied an unverified party.email; holds no personal data and is cleared on erasure or conversation deletion' },
   'ludy_kernel.party.phone': { kind: 'phone', handling: 'erase', reason: 'Contact detail, not part of the books' },
+  'ludy_kernel.party.phone_trust': { kind: 'other', handling: 'not_personal', reason: 'Trust provenance mark (unverified or null) for party.phone; holds no personal data and is cleared when party.phone is erased' },
+  'ludy_kernel.party.phone_source_conversation_id': { kind: 'other', handling: 'not_personal', reason: 'Internal UUID of the conversation that supplied an unverified party.phone; holds no personal data and is cleared on erasure or conversation deletion' },
   'ludy_kernel.contact_point.value_norm': {
     kind: 'email',
     handling: 'erase',
@@ -3437,7 +3441,11 @@ export const personalDataErase = defineCommand({
           .updateTable('ludy_kernel.party')
           .set((eb) => ({
             email: null,
+            email_trust: null,
+            email_source_conversation_id: null,
             phone: null,
+            phone_trust: null,
+            phone_source_conversation_id: null,
             address: null,
             job_title: null,
             website: null,
