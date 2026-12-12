@@ -2874,14 +2874,32 @@ suite('bank statement import (#326)', () => {
       expect(invite.status, JSON.stringify(invite.body)).toBe(200);
       expect((await rpc('invites/accept', await tokenFor(scopedMember), { token: String(invite.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
 
+      // Default-entity extraction row is hidden by RLS from a member scoped only to otherEntityId.
       const fileId = await stagedFile(rowsOf('SCOPE'));
-      expect(await rpc('bank/statementLines', await tokenFor(scopedMember), { fileId })).toMatchObject({ status: 403, body: { code: 'LEGAL_ENTITY_NOT_ALLOWED' } });
-      expect(await reject(fileId, scopedMember)).toMatchObject({ status: 403, body: { code: 'LEGAL_ENTITY_NOT_ALLOWED' } });
+      expect(await rpc('bank/statementLines', await tokenFor(scopedMember), { fileId })).toMatchObject({ status: 409, body: { code: 'STATEMENT_NOT_STAGED' } });
+      expect(await reject(fileId, scopedMember)).toMatchObject({ status: 409, body: { code: 'STATEMENT_NOT_STAGED' } });
       expect(await status(fileId)).toMatchObject({ status: 'staged' });
+
+      // Even when the extraction row itself is visible to scopedMember (legal_entity_id = otherEntityId),
+      // resolveLegalEntity(ctx, staged.summary.legalEntityId) denies cross-entity reads and rejections with 403.
+      const scopeRows = rowsOf('SCOPE2');
+      const outcome = await stage(scopeRows);
+      if (outcome.outcome !== 'staged') throw new Error(`not staged: ${outcome.outcome}`);
+      const visibleFileId = await ingestZip();
+      await recordRead(visibleFileId, {
+        status: 'done',
+        statement: true,
+        legalEntityId: otherEntityId,
+        result: { kind: 'bank_statement', summary: outcome.summary, rows: scopeRows },
+        summary: 'Sao kê chờ nhập',
+      });
+      expect(await rpc('bank/statementLines', await tokenFor(scopedMember), { fileId: visibleFileId })).toMatchObject({ status: 403, body: { code: 'LEGAL_ENTITY_NOT_ALLOWED' } });
+      expect(await reject(visibleFileId, scopedMember)).toMatchObject({ status: 403, body: { code: 'LEGAL_ENTITY_NOT_ALLOWED' } });
+      expect(await status(visibleFileId)).toMatchObject({ status: 'staged' });
 
       expect((await rpc('bank/statementLines', await tokenFor(member), { fileId })).status).toBe(200);
       expect((await reject(fileId, member)).status).toBe(200);
-      expect(await status(fileId)).toMatchObject({ status: 'rejected' });
+      expect(await status(fileId)).toMatchObject({ status: 'dismissed', statement: { state: 'rejected' } });
     });
 
     afterAll(async () => {
