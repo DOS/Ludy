@@ -31,6 +31,22 @@ export const GBP_LANGUAGES = ['vi', 'en', 'zh', 'ja', 'ko'] as const;
 export type GbpLanguage = (typeof GBP_LANGUAGES)[number];
 export const GBP_SUMMARY_MAX = 1500;
 export const GBP_EVENT_TITLE_MAX = 58;
+const GOOGLE_PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
+const GOOGLE_REVIEW_LINK_PREFIX = 'https://search.google.com/local/writereview?placeid=';
+
+// Extracts a safe Google Maps Place ID from location metadata (#8180); rejects query/fragment/path/control characters.
+export function googlePlaceIdOf(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return GOOGLE_PLACE_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+// Builds the official Google Maps review write URL from a validated Place ID (#8180).
+export function googleReviewWriteUrl(placeId: string): string {
+  const safe = googlePlaceIdOf(placeId);
+  if (!safe) throw new Error('invalid Google Place ID');
+  return `${GOOGLE_REVIEW_LINK_PREFIX}${safe}`;
+}
 const LOCATION = /^accounts\/\d{1,32}\/locations\/\d{1,32}$/;
 // Pages of 100 locations read per account when connecting (a chain of up to 1,000 places).
 const MAX_LOCATION_PAGES = 10;
@@ -178,14 +194,14 @@ export class GoogleBusinessConnector implements OAuthConnector {
       const name = typeof account.name === 'string' && /^accounts\/\d{1,32}$/.test(account.name) ? account.name : null;
       if (!name) continue;
       // Every location the account manages, 100 a page, up to MAX_LOCATION_PAGES pages.
-      const locations: { name?: unknown; title?: unknown }[] = [];
+      const locations: { name?: unknown; title?: unknown; metadata?: { placeId?: unknown } }[] = [];
       let pageToken: string | null = null;
       for (let page = 0; page < MAX_LOCATION_PAGES; page++) {
-        type LocationPage = { locations?: { name?: unknown; title?: unknown }[]; nextPageToken?: unknown };
+        type LocationPage = { locations?: { name?: unknown; title?: unknown; metadata?: { placeId?: unknown } }[]; nextPageToken?: unknown };
         const answer: LocationPage = await this.client
           .call<LocationPage>(
             'GET',
-            `https://mybusinessbusinessinformation.googleapis.com/v1/${name}/locations?readMask=name,title&pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`,
+            `https://mybusinessbusinessinformation.googleapis.com/v1/${name}/locations?readMask=name,title,metadata&pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`,
             token,
           )
           .catch((error: unknown) => {
@@ -199,7 +215,16 @@ export class GoogleBusinessConnector implements OAuthConnector {
         const id = typeof location.name === 'string' && /^locations\/\d{1,32}$/.test(location.name) ? `${name}/${location.name}` : null;
         if (!id) continue;
         const title = typeof location.title === 'string' && location.title.trim() ? location.title.trim() : id;
-        out.push({ provider: 'google_business', externalAccountId: id, displayName: title.slice(0, 200), scopes: granted, expiresAt: expiryOf(answer, now), secret });
+        const placeId = googlePlaceIdOf(location.metadata?.placeId);
+        out.push({
+          provider: 'google_business',
+          externalAccountId: id,
+          displayName: title.slice(0, 200),
+          scopes: granted,
+          expiresAt: expiryOf(answer, now),
+          secret,
+          ...(placeId ? { placeId } : {}),
+        });
       }
     }
     if (out.length === 0) throw new ConnectorError('denied', 'This Google account manages no Business Profile location', 'NO_LOCATION');
