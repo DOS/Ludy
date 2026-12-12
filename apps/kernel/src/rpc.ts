@@ -4169,8 +4169,8 @@ export function createRpcHandler(
         ),
       },
       reviewAsks: {
-        list: os.crm.reviewAsks.list.handler(({ context }) =>
-          inCrm(context, (orgId, actor) => runtime.query('crm.review_asks.list', {}, { actor, orgId })),
+        list: os.crm.reviewAsks.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.review_asks.list', input, { actor, orgId })),
         ),
       },
       dealSetting: {

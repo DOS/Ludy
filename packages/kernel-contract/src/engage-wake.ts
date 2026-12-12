@@ -207,9 +207,10 @@ export const zEngageWakeCrmReviewAsks = z.strictObject({
 export type EngageWakeCrmReviewAsks = z.infer<typeof zEngageWakeCrmReviewAsks>;
 
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
+// plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
   connectionId: zId,
-  displayName: z.string().min(1).max(120),
+  displayName: z.string().min(1).max(240),
   reviewUrl: z.string().startsWith(GOOGLE_REVIEW_LINK_PREFIX).max(320),
 });
 export type ReviewLinkItem = z.infer<typeof zReviewLinkItem>;
@@ -218,12 +219,13 @@ export const zMcpReviewLinks = z.strictObject({
   tainted: z.literal(true),
 });
 export type McpReviewLinks = z.infer<typeof zMcpReviewLinks>;
-export const zChannelReviewLinks = z.strictObject({
-  locations: z.array(zReviewLinkItem).max(50),
-});
-export type ChannelReviewLinks = z.infer<typeof zChannelReviewLinks>;
 
 // Browser-only list of review-ask candidates for the order and booking screens (works with AI off, #8180).
+export const zReviewAsksListInput = z.strictObject({
+  source: z.enum(REVIEW_ASK_SOURCES).optional(),
+  sourceIds: z.array(zId).max(ENGAGE_WAKE_ROWS_MAX).optional(),
+});
+export type ReviewAsksListInput = z.infer<typeof zReviewAsksListInput>;
 const zReviewAskCandidate = z.strictObject({
   partyId: zId,
   conversationId: zId,

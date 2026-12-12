@@ -21,10 +21,8 @@ import {
   likePattern,
   OTHER_MODULE_PROVIDER_PREFIXES,
   plainLine,
-  zChannelReviewLinks,
   zId,
   zMcpReviewLinks,
-  type ChannelReviewLinks,
   type McpReviewLinks,
   type ReviewLinkItem,
 } from '@ludy/kernel-contract';
@@ -174,11 +172,20 @@ export const channelConnect = defineCommand({
       refresh_last_error: null,
       refresh_next_at: null,
       updated_at: now,
-      ...(input.provider === 'google_business' && input.placeId !== undefined ? { place_id: input.placeId } : {}),
     };
     let id: string;
     if (existing) {
-      await ctx.trx.updateTable('ludy_kernel.channel_connection').set(values).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
+      await ctx.trx
+        .updateTable('ludy_kernel.channel_connection')
+        .set({
+          ...values,
+          // On a google_business reconnect, overwrite place_id (including null) so a stale Place ID
+          // is cleared if Google no longer returns a valid metadata.placeId (#8180).
+          ...(input.provider === 'google_business' ? { place_id: input.placeId ?? null } : {}),
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
       id = existing.id;
       // A Telegram connection that answers chats gets a new hook, and so a new secret, with its new token (#3132): the webhook is set again by a job,
       // with the token that was just sealed, and the old hook stays valid until then. A connection being turned off stays as it is.
@@ -198,8 +205,8 @@ export const channelConnect = defineCommand({
           org_id: ctx.orgId,
           provider: input.provider,
           external_account_id: input.externalAccountId,
-          place_id: input.provider === 'google_business' ? (input.placeId ?? null) : null,
           ...values,
+          place_id: input.provider === 'google_business' ? (input.placeId ?? null) : null,
         })
         .returning('id')
         .executeTakeFirstOrThrow()
@@ -1516,20 +1523,6 @@ export async function activeGoogleReviewLinks(ctx: Pick<QueryContext, 'trx' | 'o
   return out;
 }
 
-// Browser-only read of the org's Google review links for AI-off order/booking review-ask actions (#8180).
-const channelReviewLinks = defineQuery({
-  name: 'kernel.channel.review_links',
-  input: z.strictObject({}),
-  access: ALL,
-  handler: async (ctx): Promise<ChannelReviewLinks> => {
-    if (ctx.actor.type !== 'user' || ctx.actor.mcp) {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên trình duyệt mới dùng được truy vấn này');
-    }
-    const locations = await activeGoogleReviewLinks(ctx);
-    return zChannelReviewLinks.parse({ locations });
-  },
-});
-
 // Company-grant MCP read of the org's active Google Business Profile review links (`ludy_review_link`, #8180).
 // Owner/admin company grants only: refuses member-bound grants and browser sessions.
 // Returns only connectionId, plainLine displayName, reviewUrl, and tainted: true; zero tokens, external_account_id, or customer PII.
@@ -1548,4 +1541,4 @@ const mcpReviewLinks = defineQuery({
 });
 
 export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow];
-export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, channelReviewLinks, mcpReviewLinks];
+export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks];

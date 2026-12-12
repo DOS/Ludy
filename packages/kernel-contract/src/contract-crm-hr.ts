@@ -150,7 +150,7 @@ import {
   zPartyAttentionSeen,
   zQuietCustomersList,
 } from './crm-attention.ts';
-import { zReviewAsksList } from './engage-wake.ts';
+import { zReviewAsksList, zReviewAsksListInput } from './engage-wake.ts';
 import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
 import { zBookingPrep, zBookingPrepInput, zBookingPrepSettings, zBookingPrepSettingsInput } from './crm-booking-prep.ts';
 import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
@@ -1046,7 +1046,7 @@ export const crmContract = {
   },
   // Customers due for a Google review ask after full delivery or an attended booking (works with AI off, #8180).
   reviewAsks: {
-    list: oc.input(z.strictObject({})).output(zReviewAsksList),
+    list: oc.input(zReviewAsksListInput).output(zReviewAsksList),
   },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {

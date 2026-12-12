@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Google review ask after a delivered order or an attended booking (`engage.review_ask_due` / `ludy_review_link`, #8180):
-// - delivered sales order (all goods lines) triggers 3 days later (2 days, partial delivery, or reversed delivery do not);
+// - delivered sales order (all goods lines) triggers 3 days later (1 day, partial delivery, or reversed delivery do not);
 // - attended (confirmed, verified-party) booking triggers 1 day after ends_at (cancelled, unverified, or <24h do not);
 // - anti-gating invariant: customers with angry 1-star messages, 5-star praise, neutral messages, or no messages are all selected identically;
+// - Messenger >24h (within 168h HUMAN_AGENT window) is NOT selected and rejected at send time;
 // - excludes opted-out (`mail_suppression` fail-closed via `kernel.mail.suppressed_parties`), erased, merged-duplicate, and unreachable customers;
 // - Dy end-to-end MCP flow: `engage.review_ask_due` wake -> `kernel.mcp.review_links` -> `kernel.conversation.reply_approved` -> human approves ->
-//   records `engage.review_ask_sent` on party timeline (`ludy_kernel.activity` + `kernel.mcp.party_timeline`) -> 180-day cooldown suppresses second ask;
-// - AI-off Home (`crm.today`) shows `crm.reviewAsksDue` and clears once sent; `crm.review_asks.list` serves the order/booking button and refuses MCP grants.
+//   opt-out between proposal & approval rejects 409 `REVIEW_ASK_OPTED_OUT`; failed send writes NO `engage.review_ask_sent` activity;
+//   accepted send (`reply_record`) writes `engage.review_ask_sent` on party timeline (`ludy_kernel.activity` + `kernel.mcp.party_timeline`) -> 180-day cooldown holds;
+// - AI-off Home (`crm.today`) and `crm.review_asks.list` (including `source`/`sourceIds` filter and Social `apps_off` hiding);
+// - reconnecting `google_business` without `placeId` clears stale `place_id`.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -21,8 +24,9 @@ import {
   type ReviewAsksList,
   type TodayItem,
 } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, parseVaultKey, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { socialQueries } from '@ludy/mod-social';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
 import { engageWakeFeed } from '../src/mcp-wake-engage.ts';
 import { runWakeSweep } from '../src/mcp-wake-sweep.ts';
@@ -35,6 +39,7 @@ const SCOPES = ['ludy.read', 'ludy.engage.write'];
 const PLACE_ID = 'ChIJN1t_tDeuEmsRUsoyG83fr8180';
 const REVIEW_URL = `https://search.google.com/local/writereview?placeid=${PLACE_ID}`;
 const DAY_MS = 86_400_000;
+const SYSTEM: SystemActor = { type: 'system', name: 'review-ask-test' };
 
 function vnDayOffset(daysAgo: number): string {
   return new Date(Date.now() - daysAgo * DAY_MS + 7 * 3_600_000).toISOString().slice(0, 10);
@@ -76,8 +81,9 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     const openStage = (await rows<{ id: string }>("SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'open' LIMIT 1", [orgId]))[0]!.id;
     const entityId = (await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1', [orgId]))[0]!.id;
 
+    let gbpId: string | null = null;
     if (withGbp) {
-      const gbpId = randomUUID();
+      gbpId = randomUUID();
       await rows(
         `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by, place_id)
          VALUES ($1, $2, 'google_business', 'accounts/100/locations/8180', 'Tiệm Cà Phê Ludy', 'active', $3, $4)`,
@@ -124,6 +130,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       opts: {
         provider: 'email' | 'facebook_page' | 'zalo_oa' | 'telegram' | 'telegram_off';
         windowHoursFromNow?: number | null;
+        lastInboundHoursAgo?: number;
         messageBody?: string | null;
         erasedIdentity?: boolean;
       },
@@ -153,16 +160,17 @@ suite('Google review ask after delivery or booking (#8180)', () => {
         opts.windowHoursFromNow === undefined || opts.windowHoursFromNow === null
           ? null
           : new Date(Date.now() + opts.windowHoursFromNow * 3_600_000);
+      const lastInboundAt = new Date(Date.now() - (opts.lastInboundHoursAgo ?? 2) * 3_600_000);
       await rows(
         `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_inbound_at, last_message_at, opened_at, reply_window_until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 1, now() - interval '2 hours', now() - interval '2 hours', now() - interval '5 days', $8)`,
-        [orgId, convId, connId, kind, `thr-${convId}`, identId, partyId, replyWindowUntil],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 1, $8, $8, now() - interval '5 days', $9)`,
+        [orgId, convId, connId, kind, `thr-${convId}`, identId, partyId, lastInboundAt, replyWindowUntil],
       );
       if (opts.messageBody) {
         await rows(
           `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, body, tainted)
-           VALUES ($1, $2, $3, $4, 1, 'in', now() - interval '2 hours', now() - interval '2 hours', 'contact', $5, true)`,
-          [orgId, convId, connId, kind, opts.messageBody],
+           VALUES ($1, $2, $3, $4, 1, 'in', $5, $5, 'contact', $6, true)`,
+          [orgId, convId, connId, kind, lastInboundAt, opts.messageBody],
         );
       }
       return convId;
@@ -229,12 +237,21 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       opts: { endedHoursAgo: number; status?: 'confirmed' | 'cancelled'; partyUnverified?: boolean },
     ) => {
       const bookingId = randomUUID();
+      const calEventId = randomUUID();
+      const status = opts.status ?? 'confirmed';
+      const isCancelled = status === 'cancelled';
       const endsAt = new Date(Date.now() - opts.endedHoursAgo * 3_600_000);
       const startsAt = new Date(endsAt.getTime() - 30 * 60_000);
+      const cancelledAt = isCancelled ? new Date(endsAt.getTime() - 3_600_000) : null;
       await rows(
-        `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, time_zone, party_id, party_unverified)
-         VALUES ($1, $2, $3, $4, $5, $6, 'Asia/Ho_Chi_Minh', $7, $8)`,
-        [orgId, bookingId, eventTypeId, startsAt, endsAt, opts.status ?? 'confirmed', partyId, opts.partyUnverified ?? false],
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, title, starts_at, ends_at, kind, status, cancelled_at, created_by)
+         VALUES ($1, $2, $3, 'Tư vấn 30 phút', $4, $5, 'booking', $6, $7, $3)`,
+        [orgId, calEventId, owner, startsAt, endsAt, isCancelled ? 'cancelled' : 'active', cancelledAt],
+      );
+      await rows(
+        `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, cancelled_at, time_zone, party_id, party_unverified)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Asia/Ho_Chi_Minh', $9, $10)`,
+        [orgId, bookingId, eventTypeId, calEventId, startsAt, endsAt, status, cancelledAt, partyId, opts.partyUnverified ?? false],
       );
       return bookingId;
     };
@@ -252,7 +269,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       return { grantId, actor };
     };
 
-    return { orgId, owner, member, createParty, addThread, addDeliveredOrder, addBooking, makeGrant };
+    return { orgId, owner, member, gbpId, createParty, addThread, addDeliveredOrder, addBooking, makeGrant };
   }
 
   beforeAll(async () => {
@@ -271,13 +288,13 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       u.password = password;
       return u.toString();
     };
-    const appPool = createPool(login('ludy_app', 'test-app-pw'), 4);
-    const workerPool = createPool(login('ludy_worker', 'test-worker-pw'), 4);
+    const appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    const workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     workerDb = createDb(workerPool);
     const registered = {
       commands: [...kernelCommands, ...crmCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...socialQueries],
     };
     rt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(registered);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register(registered);
@@ -292,7 +309,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     await root.end();
   }, 60_000);
 
-  it('enforces order 3-day full delivery, booking 1-day end, anti-gating across all sentiments, opt-out/erased/unreachable filters, Dy MCP approval, 180-day cooldown, and AI-off Home', async () => {
+  it('enforces order 3-day full delivery, booking 1-day end, anti-gating, Messenger 24h, opt-out/cooldown guards, post-delivery activity, and AI-off Home', async () => {
     const o = await makeOrg('Main', true);
     const noGbp = await makeOrg('NoGbp', false);
 
@@ -306,7 +323,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     // --- Anti-gating cohort: 4 eligible customers across wildly different sentiments/ratings ---
     // 1. Angry 1-star complaint (2 goods lines, fully delivered 3 days ago, Messenger within 24h window)
     const pAngry = await o.createParty('Khách 1 sao', 'angry@revask.test');
-    const cAngry = await o.addThread(pAngry, { provider: 'facebook_page', windowHoursFromNow: 12, messageBody: '1 sao rất tệ, giao hàng chậm quá!' });
+    const cAngry = await o.addThread(pAngry, { provider: 'facebook_page', windowHoursFromNow: 12, lastInboundHoursAgo: 4, messageBody: '1 sao rất tệ, giao hàng chậm quá!' });
     const orderAngry = await o.addDeliveredOrder(pAngry, { goodsLines: 2, deliveredDaysAgo: [5, 3] });
 
     // 2. Happy 5-star praise (attended booking ended 30 hours ago, Zalo OA within 48h window)
@@ -325,10 +342,10 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     const orderSilent = await o.addDeliveredOrder(pSilent, { goodsLines: 1, deliveredDaysAgo: [4] });
 
     // --- Exclusions that MUST NOT appear ---
-    // Delivered only 2 days ago (< 3 days)
-    const pTooSoonOrder = await o.createParty('Đơn mới giao 2 ngày', 'soon-ord@revask.test');
+    // Delivered only 1 day ago (< 3 days, avoiding Vietnam midnight boundary flakes)
+    const pTooSoonOrder = await o.createParty('Đơn mới giao 1 ngày', 'soon-ord@revask.test');
     await o.addThread(pTooSoonOrder, { provider: 'email' });
-    await o.addDeliveredOrder(pTooSoonOrder, { goodsLines: 1, deliveredDaysAgo: [2] });
+    await o.addDeliveredOrder(pTooSoonOrder, { goodsLines: 1, deliveredDaysAgo: [1] });
 
     // Partially delivered (1 of 2 goods lines delivered)
     const pPartialOrder = await o.createParty('Đơn giao thiếu dòng', 'partial@revask.test');
@@ -340,23 +357,23 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     await o.addThread(pReversedOrder, { provider: 'email' });
     await o.addDeliveredOrder(pReversedOrder, { goodsLines: 1, deliveredDaysAgo: [4], reverseLineNo: 1 });
 
-    // Booking ended 12h ago (< 24h), cancelled booking, unverified public booking
+    // Booking ended 12h ago (< 24h), cancelled booking, unverified public booking (staggered slots for calendar GiST constraint)
     const pTooSoonBook = await o.createParty('Lịch mới xong 12h', 'soon-b@revask.test');
     await o.addThread(pTooSoonBook, { provider: 'email' });
     await o.addBooking(pTooSoonBook, { endedHoursAgo: 12 });
 
     const pCancelledBook = await o.createParty('Lịch đã hủy', 'cancel-b@revask.test');
     await o.addThread(pCancelledBook, { provider: 'email' });
-    await o.addBooking(pCancelledBook, { endedHoursAgo: 30, status: 'cancelled' });
+    await o.addBooking(pCancelledBook, { endedHoursAgo: 32, status: 'cancelled' });
 
     const pUnverifiedBook = await o.createParty('Lịch chưa xác minh', 'unver-b@revask.test');
     await o.addThread(pUnverifiedBook, { provider: 'email' });
-    await o.addBooking(pUnverifiedBook, { endedHoursAgo: 30, partyUnverified: true });
+    await o.addBooking(pUnverifiedBook, { endedHoursAgo: 34, partyUnverified: true });
 
-    // Closed Messenger window, closed Zalo window, Telegram chat off, erased identity
-    const pClosedFb = await o.createParty('FB hết hạn 24h', 'closed-fb@revask.test');
-    await o.addThread(pClosedFb, { provider: 'facebook_page', windowHoursFromNow: -1 });
-    await o.addDeliveredOrder(pClosedFb, { goodsLines: 1, deliveredDaysAgo: [4] });
+    // Messenger past 24h (even with 7-day HUMAN_AGENT reply_window_until still open!), closed Zalo window, Telegram chat off, erased identity
+    const pFbHumanAgent = await o.createParty('FB quá 24h HUMAN_AGENT', 'fb-ha@revask.test');
+    const cFbHumanAgent = await o.addThread(pFbHumanAgent, { provider: 'facebook_page', lastInboundHoursAgo: 36, windowHoursFromNow: 120 });
+    await o.addDeliveredOrder(pFbHumanAgent, { goodsLines: 1, deliveredDaysAgo: [4] });
 
     const pClosedZalo = await o.createParty('Zalo hết hạn 48h', 'closed-zalo@revask.test');
     await o.addThread(pClosedZalo, { provider: 'zalo_oa', windowHoursFromNow: -2 });
@@ -402,11 +419,11 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     await o.addDeliveredOrder(pOptOut, { goodsLines: 1, deliveredDaysAgo: [4] });
     await rows(
       `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
-       VALUES ($1, ludy_kernel.mail_address_hash('optout@revask.test'), 'all', 'unsubscribe')`,
+       VALUES ($1, ludy_kernel.mail_address_hash('optout@revask.test'), 'all', 'unsubscribe_all')`,
       [o.orgId],
     );
 
-    // 1. Browser UI list + Home line (AI off) select ALL 4 non-gated customers + pExpiredAsk (181d cooldown elapsed) and NONE of the excluded ones!
+    // 1. Browser UI list + Home line (AI off) select ALL 4 non-gated customers + pExpiredAsk and NONE of the excluded ones!
     const uiList = await rt.query<ReviewAsksList>('crm.review_asks.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(uiList.reviewLinks).toHaveLength(1);
     expect(uiList.reviewLinks[0]?.reviewUrl).toBe(REVIEW_URL);
@@ -416,6 +433,12 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     expect(uiList.items.find((i) => i.partyId === pNeutral)).toMatchObject({ conversationId: cNeutral, source: 'order', sourceId: orderNeutral, channel: 'telegram' });
     expect(uiList.items.find((i) => i.partyId === pSilent)).toMatchObject({ conversationId: cSilent, source: 'order', sourceId: orderSilent, channel: 'email' });
 
+    // Source + sourceIds scoping returns only requested orders/bookings (never truncated by 100-row global page limit).
+    const orderScoped = await rt.query<ReviewAsksList>('crm.review_asks.list', { source: 'order', sourceIds: [orderAngry] }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(orderScoped.items.map((i) => i.sourceId)).toEqual([orderAngry]);
+    const bookingScoped = await rt.query<ReviewAsksList>('crm.review_asks.list', { source: 'booking', sourceIds: [bookingHappy] }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(bookingScoped.items.map((i) => i.sourceId)).toEqual([bookingHappy]);
+
     const todayItems = await rt.query<TodayItem[]>('crm.today', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(todayItems.find((t) => t.id === 'review-asks-due')).toMatchObject({
       kind: 'flag',
@@ -424,12 +447,30 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       title: { key: 'crm.reviewAsksDue', params: { count: 5 } },
     });
 
+    // Sending a review ask over Messenger >24h (HUMAN_AGENT window) is refused at send time.
+    await expect(
+      rt.execute(
+        'kernel.conversation.reply',
+        { conversationId: cFbHumanAgent, body: `Mời bạn đánh giá trên Google tại đây: ${REVIEW_URL}`, lastSeenSeq: 1 },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'REPLY_WINDOW_CLOSED' });
+
     // 2. Wake sweep fires `engage.review_ask_due` for ALL 5 eligible customers and filters out `pOptOut` fail-closed!
     const { grantId, actor: dy } = await o.makeGrant();
-    // Browser query refuses MCP grants.
     await expect(rt.query('crm.review_asks.list', {}, { actor: dy, orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
 
-    await runWakeSweep(worker, workerDb, { feeds: [engageWakeFeed(worker)] });
+    const handedOver: string[] = [];
+    await runWakeSweep({
+      runtime: worker,
+      workerDb,
+      send: async (req) => {
+        handedOver.push(req.id);
+      },
+      evaluate: async () => ({ items: [], complete: [] }),
+      feeds: [engageWakeFeed(worker)],
+    });
+    expect(handedOver.length).toBeGreaterThanOrEqual(5);
     const deliveries = await rows<{ type: string; body: { data: Record<string, string> } }>(
       `SELECT type, body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND grant_id = $2 AND type = 'engage.review_ask_due'`,
       [o.orgId, grantId],
@@ -443,31 +484,114 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       expect(JSON.stringify(d.body)).not.toContain('sao');
     }
 
-    // 3. Dy reads `kernel.mcp.review_links` and proposes a reply via `kernel.conversation.reply_approved` (stays pending until human approves).
+    // 3. Dy reads `kernel.mcp.review_links` and proposes a reply via `kernel.conversation.reply_approved`.
     const links = await rt.query<McpReviewLinks>('kernel.mcp.review_links', {}, { actor: dy, orgId: o.orgId });
     expect(links.tainted).toBe(true);
     expect(links.locations).toHaveLength(1);
     expect(links.locations[0]?.reviewUrl).toBe(REVIEW_URL);
 
+    // 3a. Opting out AFTER proposal creation but BEFORE human approval blocks the send (409 REVIEW_ASK_OPTED_OUT).
+    const proposedSilent = await rt.execute<{ proposalId: string }>(
+      'kernel.conversation.reply_approved',
+      { payload: { conversationId: cSilent, body: `Cảm ơn bạn. Mời bạn đánh giá trên Google: ${REVIEW_URL}`, lastSeenSeq: 1 } },
+      { actor: dy, orgId: o.orgId },
+    );
+    await rows(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash('silent@revask.test'), 'marketing', 'unsubscribe_all')`,
+      [o.orgId],
+    );
+    const silentDetail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposedSilent.proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
+    await expect(
+      rt.execute('kernel.proposal.approve', { id: proposedSilent.proposalId, revision: silentDetail.revision }, { actor: asMfa(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 409, code: 'REVIEW_ASK_OPTED_OUT' });
+
+    // 3b. Failed delivery writes NO `engage.review_ask_sent` activity, leaving customer eligible again!
+    const failedQueued = await rt.execute<{ messageId: string }>(
+      'kernel.conversation.reply',
+      { conversationId: cNeutral, body: `Mời bạn đánh giá trên Google tại đây: ${REVIEW_URL}`, lastSeenSeq: 1 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const failedBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.reply_begin', { messageId: failedQueued.messageId }, { actor: SYSTEM, orgId: o.orgId });
+    expect(failedBegin.action).toBe('call');
+    await worker.execute(
+      'kernel.conversation.reply_record',
+      { messageId: failedQueued.messageId, callKey: failedBegin.callKey!, result: { kind: 'rejected', error: 'bad_request', code: '400' } },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    const timelineAfterFail = await rt.query<McpPartyTimeline>('kernel.mcp.party_timeline', { partyId: pNeutral }, { actor: dy, orgId: o.orgId });
+    expect(timelineAfterFail.items.some((i) => i.kind === REVIEW_ASK_ACTIVITY_KIND)).toBe(false);
+    const wakeAfterFail = await worker.query<EngageWakeCrmReviewAsks>('crm.wake.review_asks', {}, { actor: dy, orgId: o.orgId });
+    expect(wakeAfterFail.items.map((i) => i.partyId)).toContain(pNeutral);
+
+    // 4. Approved Dy proposal queues reply (no premature activity yet, but in-flight blocks duplicate send),
+    //    and once delivery succeeds (`reply_record` accepted), `engage.review_ask_sent` lands on party timeline and 180d cooldown holds!
     const proposed = await rt.execute<{ proposalId: string }>(
       'kernel.conversation.reply_approved',
       { payload: { conversationId: cAngry, body: `Cảm ơn bạn đã đặt hàng. Mời bạn đánh giá trên Google tại đây: ${REVIEW_URL}`, lastSeenSeq: 1 } },
       { actor: dy, orgId: o.orgId },
     );
-    // Before approval: no timeline event recorded yet!
-    const beforeApprove = await rt.query<McpPartyTimeline>('kernel.mcp.party_timeline', { partyId: pAngry }, { actor: dy, orgId: o.orgId });
-    expect(beforeApprove.items.some((i) => i.kind === REVIEW_ASK_ACTIVITY_KIND)).toBe(false);
-
-    // 4. Person approves Dy's proposal -> reply sends AND `engage.review_ask_sent` lands on party timeline -> 180-day cooldown holds!
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposed.proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
     await rt.execute('kernel.proposal.approve', { id: proposed.proposalId, revision: detail.revision }, { actor: asMfa(o.owner), orgId: o.orgId });
-    const afterApprove = await rt.query<McpPartyTimeline>('kernel.mcp.party_timeline', { partyId: pAngry }, { actor: dy, orgId: o.orgId });
-    expect(afterApprove.items.some((i) => i.kind === REVIEW_ASK_ACTIVITY_KIND)).toBe(true);
 
-    // Customer pAngry is immediately excluded by the 180-day cooldown in both wake read and Home!
+    // Queued (not yet sent): timeline does NOT claim sent yet, while in-flight suppresses duplicate wakes & sends.
+    const beforeDelivery = await rt.query<McpPartyTimeline>('kernel.mcp.party_timeline', { partyId: pAngry }, { actor: dy, orgId: o.orgId });
+    expect(beforeDelivery.items.some((i) => i.kind === REVIEW_ASK_ACTIVITY_KIND)).toBe(false);
+    await expect(
+      rt.execute(
+        'kernel.conversation.reply',
+        { conversationId: cAngry, body: `Nhắc lại đánh giá Google: ${REVIEW_URL}`, lastSeenSeq: 2 },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'REVIEW_ASK_ALREADY_SENT' });
+
+    const queuedMsg = (
+      await rows<{ id: string }>(
+        `SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out' ORDER BY seq DESC LIMIT 1`,
+        [o.orgId, cAngry],
+      )
+    )[0]!;
+    const okBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.reply_begin', { messageId: queuedMsg.id }, { actor: SYSTEM, orgId: o.orgId });
+    expect(okBegin.action).toBe('call');
+    await worker.execute(
+      'kernel.conversation.reply_record',
+      { messageId: queuedMsg.id, callKey: okBegin.callKey!, result: { kind: 'accepted', externalId: 'fb-mid-8180-1' } },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+
+    const afterDelivery = await rt.query<McpPartyTimeline>('kernel.mcp.party_timeline', { partyId: pAngry }, { actor: dy, orgId: o.orgId });
+    expect(afterDelivery.items.filter((i) => i.kind === REVIEW_ASK_ACTIVITY_KIND)).toHaveLength(1);
+
+    // Customer pAngry (sent) and pSilent (opted out) are both excluded; remaining 3 (pHappy, pNeutral, pExpiredAsk) stay due.
     const afterWake = await worker.query<EngageWakeCrmReviewAsks>('crm.wake.review_asks', {}, { actor: dy, orgId: o.orgId });
     expect(afterWake.items.map((i) => i.partyId)).not.toContain(pAngry);
     const afterToday = await rt.query<TodayItem[]>('crm.today', {}, { actor: asUser(o.owner), orgId: o.orgId });
-    expect(afterToday.find((t) => t.id === 'review-asks-due')?.count).toBe(4);
+    expect(afterToday.find((t) => t.id === 'review-asks-due')?.count).toBe(3);
+
+    // 5. Turning Social app off hides review asks in both `crm.review_asks.list` and `crm.today`.
+    await rows(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social']::text[] WHERE org_id = $1`, [o.orgId]);
+    const whenSocialOff = await rt.query<ReviewAsksList>('crm.review_asks.list', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(whenSocialOff.items).toEqual([]);
+    const todaySocialOff = await rt.query<TodayItem[]>('crm.today', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(todaySocialOff.find((t) => t.id === 'review-asks-due')).toBeUndefined();
+    await rows(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1`, [o.orgId]);
+
+    // 6. Reconnecting google_business without a valid placeId clears the stale place_id to NULL.
+    const sealed = vault.seal('reconnected-token', { orgId: o.orgId, provider: 'google_business', externalAccountId: 'accounts/100/locations/8180' });
+    await rt.execute(
+      'kernel.channel.connect',
+      {
+        provider: 'google_business',
+        externalAccountId: 'accounts/100/locations/8180',
+        displayName: 'Tiệm Cà Phê Ludy',
+        scopes: ['https://www.googleapis.com/auth/business.manage'],
+        expiresAt: null,
+        keyId: sealed.keyId,
+        envelope: sealed.envelope,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const afterReconnect = await rt.query<McpReviewLinks>('kernel.mcp.review_links', {}, { actor: dy, orgId: o.orgId });
+    expect(afterReconnect.locations).toEqual([]);
   });
 });

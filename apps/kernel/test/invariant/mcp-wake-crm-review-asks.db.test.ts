@@ -116,8 +116,8 @@ suite('who reaches crm.wake.review_asks and kernel.mcp.review_links, and what th
       [orgId, identId, `party-${label}@rev-wake.test`, CANARY_NAME, partyId],
     );
     await rows(
-      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_inbound_at, last_message_at, opened_at, subject)
-       VALUES ($1, $2, $3, 'email', $4, $5, $6, 'resolved', 1, now() - interval '2 days', now() - interval '2 days', now() - interval '5 days', $7)`,
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, resolved_at, last_seq, last_inbound_at, last_message_at, opened_at, subject)
+       VALUES ($1, $2, $3, 'email', $4, $5, $6, 'resolved', now() - interval '2 days', 1, now() - interval '2 days', now() - interval '2 days', now() - interval '5 days', $7)`,
       [orgId, convId, emailConn, `email-thread-${convId}`, identId, partyId, CANARY_MSG],
     );
     await rows(

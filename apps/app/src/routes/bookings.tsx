@@ -3,10 +3,10 @@
 // and admins may see the whole org's. A host (or an owner or admin) cancels a booking, or moves it to another free slot
 // of its type; the visitor is mailed with a new link. Times show in the viewer's own zone; each row names its hosts.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BookingItem, ReviewAskCandidate } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, type BookingItem, type ReviewAskCandidate, type ReviewLinkItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
@@ -28,7 +28,7 @@ import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../compo
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { visitorTimeZone } from '../lib/booking.ts';
-import { putReplyHandoff } from '../lib/reply-handoff.ts';
+import { ReviewAskButton } from '../components/review-ask-button.tsx';
 import { SlotPicker, whenOf } from './booking-page.tsx';
 
 type Period = 'upcoming' | 'past';
@@ -133,7 +133,7 @@ function BookingRow({
   nameOf,
   editor,
   reviewAsk,
-  reviewUrl,
+  reviewLinks,
 }: {
   b: BookingItem;
   slug: string;
@@ -143,12 +143,11 @@ function BookingRow({
   nameOf: (userId: string) => string | null;
   editor: boolean;
   reviewAsk: ReviewAskCandidate | null;
-  reviewUrl: string | null;
+  reviewLinks: readonly ReviewLinkItem[];
 }) {
   const t = useTranslations('bookings');
   const tn = useTranslations('notes');
   const tCommon = useTranslations('common');
-  const navigate = useNavigate();
   const [notesOpen, setNotesOpen] = useState(false);
   const { userId } = useMe();
   const confirmContact = useMutation(orpc.crm.bookings.confirmContact.mutationOptions({ onSuccess: () => void refresh() }));
@@ -265,20 +264,18 @@ function BookingRow({
         <TableCell>
           <div className="flex flex-wrap items-start gap-1">
             {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} when={when} />}
-            {editor && b.status === 'confirmed' && reviewAsk && reviewUrl && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="max-md:min-h-11"
-                onClick={() => {
-                  putReplyHandoff(reviewAsk.conversationId, t('reviewAskDraft', { url: reviewUrl }));
-                  void navigate({ to: '/o/$slug/social/inbox', params: { slug }, search: { c: reviewAsk.conversationId } });
-                }}
-                data-testid="booking-review-ask"
-              >
-                {t('reviewAsk')}
-              </Button>
+            {editor && b.status === 'confirmed' && reviewAsk && reviewLinks.length > 0 && (
+              <ReviewAskButton
+                slug={slug}
+                conversationId={reviewAsk.conversationId}
+                reviewLinks={reviewLinks}
+                draftForUrl={(url) => t('reviewAskDraft', { url })}
+                label={t('reviewAsk')}
+                ariaLabel={t('reviewAskOf', { name: rowLabel })}
+                locationLabel={t('reviewAskLocation')}
+                handoffError={t('reviewAskHandoffError')}
+                testId="booking-review-ask"
+              />
             )}
             {/* "Ghi lại cuộc họp này" (L1, #2587): opens the new-meeting screen prefilled and linked to this booking's contact and calendar event. It creates nothing
                 by itself: the recorder still confirms the recording notice there. Offered to the host whose calendar holds the booking (a link only takes the caller's own event). */}
@@ -339,13 +336,6 @@ export function BookingsPage() {
   const { userId } = useMe();
   const org = useQuery(orpc.org.get.queryOptions());
   const manager = org.data?.role === 'owner' || org.data?.role === 'admin';
-  const reviewAsks = useQuery({
-    ...orpc.crm.reviewAsks.list.queryOptions({ input: {} }),
-    enabled: period === 'past' && org.data?.role !== 'viewer',
-    retry: false,
-  });
-  const reviewAskByBookingId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'booking').map((r) => [r.sourceId, r] as const));
-  const reviewUrl = reviewAsks.data?.reviewLinks[0]?.reviewUrl ?? null;
   const bookings = useQuery({
     ...orpc.crm.bookings.list.queryOptions({ input: { scope: manager ? scope : 'mine', period, withSuggestions: true } }),
     enabled: org.data !== undefined,
@@ -358,6 +348,14 @@ export function BookingsPage() {
   const nameOf = (userId: string) => names.get(userId) ?? null;
   // A viewer changes no bookings and no event types: no link, no settings.
   const editor = org.data !== undefined && org.data.role !== 'viewer';
+  const reviewBookingIds = (bookings.data ?? []).filter((b) => b.status === 'confirmed').map((b) => b.id).slice(0, ENGAGE_WAKE_ROWS_MAX);
+  const reviewAsks = useQuery({
+    ...orpc.crm.reviewAsks.list.queryOptions({ input: { source: 'booking', sourceIds: reviewBookingIds } }),
+    enabled: period === 'past' && editor && reviewBookingIds.length > 0,
+    retry: false,
+  });
+  const reviewAskByBookingId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'booking').map((r) => [r.sourceId, r] as const));
+  const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
   const link = useBookingLink(slug, editor);
   // Owners and admins can create bookings for any active event type; members only for active types they host.
   const selectableTypes = manager ? link.types : link.types.filter((e) => e.hostUserId === userId);
@@ -490,7 +488,7 @@ export function BookingsPage() {
               nameOf={nameOf}
               editor={editor}
               reviewAsk={reviewAskByBookingId.get(b.id) ?? null}
-              reviewUrl={reviewUrl}
+              reviewLinks={reviewLinks}
             />
           ))}
         </DataTable>

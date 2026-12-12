@@ -19,6 +19,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { ROADMAP_SHIPPED_MAIL_SOURCE, ROADMAP_SHIPPED_MAIL_TEMPLATE, isMailAddress, zId } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { recordReviewAskSentIfNeeded } from './review-ask-activity.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -586,7 +587,7 @@ const REPLY_FROM: Readonly<Record<'sent' | 'failed' | 'unknown', readonly SendSt
 async function settleConversationReply(ctx: CommandContext, mailId: string, state: 'sent' | 'failed' | 'unknown', code: string | null): Promise<void> {
   const mail = await ctx.trx.selectFrom('ludy_kernel.mail_message').select(['source', 'source_id', 'message_id_header']).where('org_id', '=', ctx.orgId).where('id', '=', mailId).executeTakeFirst();
   if (mail?.source !== 'kernel.conversation.reply' || !mail.source_id) return;
-  await ctx.trx
+  const updated = await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
     .set({ send_state: state, send_error_code: state === 'sent' ? null : (code ?? (state === 'failed' ? 'SEND_FAILED' : 'OUTCOME_UNKNOWN')) })
     .where('org_id', '=', ctx.orgId)
@@ -595,7 +596,11 @@ async function settleConversationReply(ctx: CommandContext, mailId: string, stat
     // Only the mail the message now carries settles it: a late event of an earlier mail (a retry made a new one) must not undo the current one.
     .where('external_message_id', '=', mail.message_id_header)
     .where('send_state', 'in', [...REPLY_FROM[state]])
+    .returning('id')
     .execute();
+  if (state === 'sent' && updated.length > 0) {
+    await recordReviewAskSentIfNeeded(ctx, mail.source_id);
+  }
 }
 
 // A mail that cannot be sent leaves the queue as 'failed' with the reason, so no later pass picks it up again.

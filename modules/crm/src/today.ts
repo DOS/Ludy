@@ -269,12 +269,14 @@ export const crmToday = defineQuery({
       }
 
       // Google review asks due (#8180): deterministic, non-gated rule matching `engage.review_ask_due`, works with AI off.
-      // Scoped to org for owner/admin and own deals/bookings for member; viewers see none.
+      // Scoped to org for owner/admin and own deals/bookings + writable conversations for member; viewers see none.
       const dueReviewAsks = await queryDueReviewAsks(ctx, {
         limit: ENGAGE_WAKE_ROWS_MAX,
         offset: 0,
         now,
         includeMailSuppression: true,
+        requireSocialApp: true,
+        requireConversationWriteAccess: true,
         ...(isManager ? {} : { viewerUserId: me }),
       });
       if (dueReviewAsks.length > 0) {
