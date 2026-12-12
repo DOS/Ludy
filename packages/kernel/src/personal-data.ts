@@ -1070,6 +1070,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "A project comms message's body text, which may mention a person: mentions are replaced with a redaction marker",
   },
+  'ludy_projects.project_comms_message.search': {
+    kind: 'other',
+    handling: 'erase',
+    reason: "The folded search words of a project comms message's body, rebuilt from it by the database (a generated column): an erasure of a mention in the body takes it out of the words in the same statement, and they go with the row",
+  },
   'ludy_projects.project_custom_field.name': {
     kind: 'free_text',
     handling: 'erase',

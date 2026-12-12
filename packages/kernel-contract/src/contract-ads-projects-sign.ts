@@ -19,6 +19,14 @@ import {
   zProjectCommsMessageMutateResult,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
+  zProjectCommsScheduledCancelInput,
+  zProjectCommsScheduledCancelResult,
+  zProjectCommsScheduledListInput,
+  zProjectCommsScheduledListResult,
+  zProjectCommsScheduledUpdateInput,
+  zProjectCommsScheduledUpdateResult,
+  zProjectCommsSearchInput,
+  zProjectCommsSearchResult,
   zProjectCommsThreadCreateInput,
   zProjectCommsThreadCreateResult,
   zProjectCommsThreadDigestInput,
@@ -1193,6 +1201,16 @@ export const projectsContract = {
     },
     inbox: {
       list: oc.input(zProjectCommsInboxListInput).output(zProjectCommsInboxListResult),
+    },
+    search: oc.input(zProjectCommsSearchInput).output(zProjectCommsSearchResult),
+    scheduled: {
+      list: oc.input(zProjectCommsScheduledListInput).output(zProjectCommsScheduledListResult),
+      update: oc
+        .input(zProjectCommsScheduledUpdateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsScheduledUpdateResult),
+      cancel: oc
+        .input(zProjectCommsScheduledCancelInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsScheduledCancelResult),
     },
   },
   savedView: {

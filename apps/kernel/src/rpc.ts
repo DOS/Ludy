@@ -9135,6 +9135,12 @@ export function createRpcHandler(
         inbox: {
           list: os.projects.comms.inbox.list.handler(projectsQuery('projects.comms.inbox.list')),
         },
+        search: os.projects.comms.search.handler(projectsQuery('projects.comms.search')),
+        scheduled: {
+          list: os.projects.comms.scheduled.list.handler(projectsQuery('projects.comms.scheduled.list')),
+          update: os.projects.comms.scheduled.update.handler(projectsCommand('projects.comms.scheduled.update')),
+          cancel: os.projects.comms.scheduled.cancel.handler(projectsCommand('projects.comms.scheduled.cancel')),
+        },
       },
       savedView: {
         list: os.projects.savedView.list.handler(projectsQuery('projects.saved_view.list')),
