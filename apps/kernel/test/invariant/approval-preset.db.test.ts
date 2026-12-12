@@ -12,7 +12,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { approvalPolicies, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, type AgentActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -311,7 +311,12 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 26: the proposal-only twin that creates a GHN shipment from a sales order with the quoted fee shown on the card was given its approval policy (#6823).
     // 27: the proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel a sales order were given their approval policy (#8176).
     // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap was given its approval policy (#8178).
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(28);
+    // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown is given its approval policy (#8182).
+    // Two-step exact pin: #8178 is now graduated at 28; derive 29 only when #8182's pending twin is registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes.
+    const registeredPolicies = approvalPolicies();
+    const hasZaloBroadcast = registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved');
+    const expectedPolicyVersion = 28 + Number(hasZaloBroadcast);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

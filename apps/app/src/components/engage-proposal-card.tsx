@@ -97,6 +97,8 @@ const ABOUT_KEYS = [
   'campaignAi',
   'citationState',
   'recipientMismatch',
+  'conversationMoved',
+  'targetComment',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
@@ -131,7 +133,7 @@ const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   conversationId: ['contact', 'channel', 'customerMessage'],
-  messageId: ['contact', 'channel', 'customerMessage'],
+  messageId: ['contact', 'channel', 'customerMessage', 'targetComment'],
   // A draft has no number yet, so the quote line may be missing; its state line is always there.
   quoteId: ['quote', 'quoteStatus'],
   bookingId: ['guest', 'eventType', 'bookingTime'],
@@ -203,6 +205,9 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
     return f.value;
   };
   const mismatch = aboutLabels.has('recipientMismatch');
+  // Only a proposal still waiting can be refused for it: once sent, rejected or closed the thread has moved on by design (the reply itself is the newer message).
+  const moved = status === 'pending' && aboutLabels.has('conversationMoved');
+  const threadId = engage.fields.find((f) => f.key === 'conversationId' && UUID_TEXT.test(f.value))?.value;
   const shownFields = engage.fields.filter((f) => !hiddenId(f));
   // A booking's current time is shown in the reader's own clock beside the instant, like the proposed time below; a state in words.
   const aboutValue = (a: { label: string; value: string }): string => {
@@ -239,7 +244,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       <p className="text-sm text-muted-foreground">{t('engageTainted')}</p>
       {engage.about.length > 0 && (
         <dl className="space-y-2 rounded-md border border-border p-3" data-testid="engage-about">
-          {engage.about.filter((a) => a.label !== 'recipientMismatch' && (ABOUT_KEYS as readonly string[]).includes(a.label)).map((a) => (
+          {engage.about.filter((a) => a.label !== 'recipientMismatch' && a.label !== 'conversationMoved' && (ABOUT_KEYS as readonly string[]).includes(a.label)).map((a) => (
             <div key={a.label}>
               <dt className="text-sm text-muted-foreground">{t(`engageAbout.${a.label}`)}</dt>
               <dd className="whitespace-pre-wrap break-words text-base text-foreground" data-testid={`engage-about-${a.label}`}>
@@ -251,9 +256,24 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       )}
       {mismatch && (
         // The address the AI would send to is not the customer's own on file: said in words, not left for the approver to notice.
-        <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm font-medium text-foreground" data-testid="engage-recipient-mismatch">
+        <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" data-testid="engage-recipient-mismatch">
+          <strong className="font-semibold">{t('engageWarning')}: </strong>
           {t('engageAboutValue.recipientMismatch')}
         </p>
+      )}
+      {moved && (
+        // A newer message arrived after the one the AI read: approving is refused, so the card says so, links the thread and the AI writes a new reply.
+        <div role="note" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" data-testid="engage-conversation-moved">
+          <p>
+            <strong className="font-semibold">{t('engageWarning')}: </strong>
+            {t('engageAboutValue.conversationMoved')}
+          </p>
+          {threadId && (
+            <Link to="/o/$slug/social/inbox" params={{ slug }} search={{ c: threadId }} className="inline-flex min-h-11 items-center text-link hover:underline" data-testid="engage-open-thread">
+              {t('engageOpenThread')}
+            </Link>
+          )}
+        </div>
       )}
       {shownFields.length > 0 && (
       <dl className="space-y-2" data-testid="engage-fields">

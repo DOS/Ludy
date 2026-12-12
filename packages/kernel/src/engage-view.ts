@@ -52,7 +52,7 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
     case 'kernel.conversation.reply_approved':
     case 'kernel.conversation.reply_privately_approved':
     case 'kernel.conversation.hide_approved':
-      return conversationAbout(trx, orgId, p);
+      return conversationAbout(trx, orgId, p, command);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
     case 'crm.booking.create_approved':
@@ -90,13 +90,14 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
   }
 }
 
-// The thread itself: the channel, the customer's name and what the customer last wrote (or, for hiding, the comment itself).
-async function conversationAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+// The thread itself: the channel, the customer's name and what the customer last wrote (or, for hiding, the comment itself; for a private reply, the comment it answers). A reply carries the number of the last message the AI read
+// (`lastSeenSeq`); the approval refuses it when the thread has moved on (CONVERSATION_MOVED), so the card says so beforehand (#8200).
+async function conversationAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>, command = ''): Promise<About> {
   const messageId = idOf(p.messageId);
   const conversationId = idOf(p.conversationId);
   if (!messageId && !conversationId) return [];
-  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null }>`
-    SELECT cc.display_name AS channel, cc.provider AS provider, i.display_name AS contact,
+  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; last_seq: string | null }>`
+    SELECT cc.display_name AS channel, cc.provider AS provider, i.display_name AS contact, c.last_seq::text AS last_seq,
            CASE WHEN ${messageId}::uuid IS NOT NULL THEN m.body ELSE (
              SELECT lm.body FROM ludy_kernel.conversation_message lm
              WHERE lm.org_id = c.org_id AND lm.conversation_id = c.id AND lm.direction = 'in' AND lm.platform_removed_at IS NULL
@@ -112,7 +113,9 @@ async function conversationAbout(trx: Transaction<Database>, orgId: string, p: R
   const out: About = [];
   if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
   push(out, 'contact', row.contact);
-  push(out, 'customerMessage', row.said, 600);
+  // A private reply answers one comment: the comment itself, so the approver reads which one (a contact can have several threads).
+  push(out, command === 'kernel.conversation.reply_privately_approved' ? 'targetComment' : 'customerMessage', row.said, 600);
+  if (command === 'kernel.conversation.reply_approved' && typeof p.lastSeenSeq === 'number' && row.last_seq !== null && String(p.lastSeenSeq) !== row.last_seq) push(out, 'conversationMoved', 'yes');
   return out;
 }
 
