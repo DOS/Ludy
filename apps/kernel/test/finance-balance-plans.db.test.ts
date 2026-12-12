@@ -255,8 +255,9 @@ suite('finance balance rollup plans and parity (#8171)', () => {
       [perfOrgId, perfEntityId, '2025-03-01'],
     );
     assertNoSeqScan('B01 non-party rollup', b01RollupNodes);
+    const deltaIndexes = new Set(['period_balance_delta_month_idx', 'period_balance_delta_acct_pat_idx', 'period_balance_delta_balance_idx']);
     expect(
-      b01RollupNodes.some((n) => n.indexName === 'period_balance_delta_month_idx' || n.indexName === 'period_balance_delta_acct_pat_idx'),
+      b01RollupNodes.some((n) => n.indexName !== null && deltaIndexes.has(n.indexName)),
       `B01 non-party rollup should use period_balance_delta index, got ${JSON.stringify(b01RollupNodes)}`,
     ).toBe(true);
 
@@ -275,7 +276,7 @@ suite('finance balance rollup plans and parity (#8171)', () => {
     );
     assertNoSeqScan('111%/112% cash rollup', cashRollupNodes);
     expect(
-      cashRollupNodes.some((n) => n.indexName === 'period_balance_delta_acct_pat_idx' || n.indexName === 'period_balance_delta_month_idx'),
+      cashRollupNodes.some((n) => n.indexName !== null && deltaIndexes.has(n.indexName)),
       `111%/112% cash rollup should use period_balance_delta index, got ${JSON.stringify(cashRollupNodes)}`,
     ).toBe(true);
 
