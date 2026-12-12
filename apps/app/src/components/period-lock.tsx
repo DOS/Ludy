@@ -2,7 +2,7 @@
 // month once it has ended (the first lock may name any month that has); owners and chief accountants (#1279, or of
 // that entity, #1507) unlock the last locked month with a reason and a fresh second factor (R3).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { vietnamMonth } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -11,6 +11,7 @@ import { Input } from '@ludy/ui/components/input';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { canLockPeriods, monthLabel, previousMonth } from '../lib/period-lock.ts';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
@@ -30,8 +31,13 @@ export function PeriodLockPanel() {
   const [lockKey, setLockKey] = useState(() => crypto.randomUUID());
   const [unlockKey, setUnlockKey] = useState(() => crypto.randomUUID());
   // Every screen that posts or shows postings may read the lock, so all queries are refreshed.
+  // A second tap while the first is on its way sends nothing: the ref answers before the mutation has had time to say it is pending (#8169).
+  const lockTap = useRef(false);
   const lock = useMutation(
     orpc.periodLock.lock.mutationOptions({
+      onSettled: () => {
+        lockTap.current = false;
+      },
       onSuccess: () => {
         setLockKey(crypto.randomUUID());
         void queryClient.invalidateQueries();
@@ -91,9 +97,21 @@ export function PeriodLockPanel() {
             </label>
           )}
           {canLock && (
-            <Button variant="outline" disabled={lock.isPending || !ended} onClick={() => lock.mutate({ month: next, legalEntityId: data.legalEntityId, idempotencyKey: lockKey })}>
+            <ConfirmDialog
+              render={<Button variant="outline" />}
+              disabled={lock.isPending || !ended}
+              title={t('lockConfirm.title', { month: monthLabel(next) })}
+              description={t('lockConfirm.description', { month: monthLabel(next) })}
+              confirm={t('lockConfirm.yes', { month: monthLabel(next) })}
+              cancel={t('lockConfirm.keep')}
+              onConfirm={() => {
+                if (lockTap.current || lock.isPending) return;
+                lockTap.current = true;
+                lock.mutate({ month: next, legalEntityId: data.legalEntityId, idempotencyKey: lockKey });
+              }}
+            >
               {t('lock', { month: monthLabel(next) })}
-            </Button>
+            </ConfirmDialog>
           )}
           {canUnlock && last && !unlocking && (
             <Button variant="ghost" onClick={() => setUnlocking(true)}>

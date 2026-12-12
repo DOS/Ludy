@@ -19,6 +19,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { DecimalInput } from '../components/decimal-input.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
@@ -1207,9 +1208,18 @@ function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canAp
     <div className="mt-2" data-testid="invoice-issue">
       {notice === null && !stepUp && (
         <div className="inline-flex items-center gap-1.5">
-          <Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} disabled={busy} onClick={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())} data-testid="invoice-issue-button" title={t('issueHint')}>
+          {/* An issued invoice cannot be edited or taken back, so the button asks first, naming the buyer and the total (#8169). */}
+          <ConfirmDialog
+            render={<Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} data-testid="invoice-issue-button" title={t('issueHint')} />}
+            disabled={busy}
+            title={t('issueConfirm.title', { total: f.money(draft.total, 'VND') })}
+            description={t('issueConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
+            confirm={t('issueConfirm.yes')}
+            cancel={t('issueConfirm.keep')}
+            onConfirm={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())}
+          >
             {t('issue')}
-          </Button>
+          </ConfirmDialog>
           <InfoPopover label={t('issue')} side="top" align="start">
             {t('issueHintInfo')}
           </InfoPopover>
@@ -1541,9 +1551,17 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                     <Button variant="ghost" size="sm" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
                       {t('edit')}
                     </Button>
-                    <Button variant="ghost" size="sm" loading={remove.isPending && remove.variables === d.id} onClick={() => remove.mutate(d.id)} data-testid="invoice-delete">
+                    <ConfirmDialog
+                      render={<Button variant="ghost" size="sm" loading={remove.isPending && remove.variables === d.id} data-testid="invoice-delete" />}
+                      title={t('deleteConfirm.title', { total: f.money(d.total, 'VND') })}
+                      description={t('deleteConfirm.description', { buyer: d.buyerName ?? t('consumerName'), date: f.date(d.date) })}
+                      confirm={t('deleteConfirm.yes')}
+                      cancel={t('deleteConfirm.keep')}
+                      destructive
+                      onConfirm={() => remove.mutate(d.id)}
+                    >
                       {t('delete')}
-                    </Button>
+                    </ConfirmDialog>
                   </span>
                 )}
               </TableCell>
