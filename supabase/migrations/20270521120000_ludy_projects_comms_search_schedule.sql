@@ -156,3 +156,34 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_projects.comms_scheduled_due_orgs(integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_projects.comms_scheduled_due_orgs(integer) TO ludy_worker;
+
+-- Worker-only active author check for scheduled publish (verifies non-viewer tenant_member and non-disabled account
+-- without exposing ludy_kernel.user_account to module TypeScript or ludy_app).
+CREATE OR REPLACE FUNCTION ludy_projects.comms_scheduled_author_active(p_org_id uuid, p_user_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
+    RAISE EXCEPTION 'COMMS_SCHEDULED_SWEEP_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_org_id IS NULL OR p_user_id IS NULL THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (
+    SELECT 1
+      FROM ludy_kernel.tenant_member tm
+      JOIN ludy_kernel.user_account u
+        ON u.id = tm.user_id
+     WHERE tm.org_id = p_org_id
+       AND tm.user_id = p_user_id
+       AND tm.role IN ('owner', 'admin', 'member')
+       AND u.disabled_at IS NULL
+  );
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_projects.comms_scheduled_author_active(uuid, uuid)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_projects.comms_scheduled_author_active(uuid, uuid) TO ludy_worker;

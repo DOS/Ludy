@@ -1782,6 +1782,70 @@ async function publishScheduledMessageInTrx(
     return null;
   }
 
+  // When publishing in system context (worker sweep), system bypasses #2604 project_visibility RLS.
+  // Re-verify the author is still an active non-viewer org member with access to this project;
+  // if revoked, drop the orphaned scheduled draft so due-org scans do not spin on it.
+  if (ctx.actor.type === 'system') {
+    let authorized = false;
+    if (msg.author_user_id !== null) {
+      const [projectRow, memberRow, activeRes] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_projects.project')
+          .select(['id', 'visibility', 'owner_user_id', 'status', 'is_template'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', opts.projectId)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_kernel.tenant_member')
+          .select(['user_id', 'role'])
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', '=', msg.author_user_id)
+          .executeTakeFirst(),
+        sql<{ ok: boolean }>`
+          SELECT ludy_projects.comms_scheduled_author_active(${ctx.orgId}::uuid, ${msg.author_user_id}::uuid) AS ok`.execute(
+          ctx.trx,
+        ),
+      ]);
+      const accountActive = activeRes.rows[0]?.ok === true;
+      const roleCanWrite =
+        memberRow !== undefined && (memberRow.role === 'owner' || memberRow.role === 'admin' || memberRow.role === 'member');
+      if (
+        projectRow &&
+        !projectRow.is_template &&
+        projectRow.status !== 'archived' &&
+        accountActive &&
+        roleCanWrite
+      ) {
+        if (
+          projectRow.visibility === 'org' ||
+          projectRow.owner_user_id === msg.author_user_id ||
+          memberRow.role === 'owner' ||
+          memberRow.role === 'admin'
+        ) {
+          authorized = true;
+        } else {
+          const pmRow = await ctx.trx
+            .selectFrom('ludy_projects.project_member')
+            .select('user_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('project_id', '=', projectRow.id)
+            .where('user_id', '=', msg.author_user_id)
+            .executeTakeFirst();
+          authorized = pmRow !== undefined;
+        }
+      }
+    }
+    if (!authorized) {
+      await ctx.trx
+        .deleteFrom('ludy_projects.project_comms_message')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', msg.id)
+        .where('published_at', 'is', null)
+        .execute();
+      return null;
+    }
+  }
+
   const priorParticipants = await ctx.trx
     .selectFrom('ludy_projects.project_comms_message')
     .select('author_user_id')
@@ -2262,7 +2326,14 @@ export const projectCommsScheduledPublishDue = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   writes: [
-    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', ['published_at', 'updated_at']),
+    tableWrite(TABLES, 'ludy_projects', 'project_comms_message', [
+      'org_id',
+      'project_id',
+      'thread_id',
+      'id',
+      'published_at',
+      'updated_at',
+    ]),
     tableWrite(TABLES, 'ludy_projects', 'project_comms_thread', ['message_count', 'last_message_at', 'updated_at']),
     tableWrite(TABLES, 'ludy_projects', 'project_comms_read', [
       'org_id',

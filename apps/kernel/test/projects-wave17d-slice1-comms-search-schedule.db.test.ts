@@ -8,8 +8,10 @@
 //    - Pending scheduled messages are hidden from other org members (both SQL queries and RLS) and do not bump
 //      thread last_message_at, message_count, unread_count, or emit notifications until published.
 //    - Strict author-only edit/cancel (non-author owner/admin refused), zero body PII in idempotency_key/audit/outbox.
+//    - Org export snapshot excludes unpublished scheduled drafts and omits `search`.
 //    - Worker sweep publishes due messages idempotently, updates thread/unread counts using published_at,
-//      and makes messages searchable immediately after publish.
+//      makes messages searchable after publish, and deletes/drops orphaned scheduled drafts when the author
+//      is removed from a private project, downgraded to viewer, or disabled before scheduled_for.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -85,16 +87,16 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
   const exec = <T>(userId: string, orgId: string, command: string, input: unknown) =>
     rt.execute<T>(command, input, { actor: asUser(userId), orgId, idempotencyKey: randomUUID() });
 
-  const query = <T>(userId: string, orgId: string, name: string, input: unknown) =>
+  const query = <T>(userId: string, orgId: string, name: string, input: unknown = {}) =>
     rt.query<T>(name, input, { actor: asUser(userId), orgId });
 
-  async function addMember(orgId: string, userId: string, role: 'admin' | 'member' | 'viewer') {
-    await withAdmin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-        [orgId, userId, role],
-      );
-    });
+  async function inviteMember(ownerUserId: string, orgId: string, email: string, userId: string) {
+    const inv = await rt.execute<{ acceptPath: string }>(
+      'kernel.member.invite.create',
+      { email, role: 'member' },
+      { actor: asMfa(ownerUserId), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.executeOrgless('kernel.member.invite.accept', { token: inv.acceptPath.split('#')[1] }, { actor: asUser(userId) });
   }
 
   async function createProject(
@@ -113,20 +115,18 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
   }
 
   beforeAll(async () => {
-    const u = new URL(ADMIN!);
-    const rootUrl = new URL(u);
-    rootUrl.pathname = '/postgres';
-    const root = new pg.Client({ connectionString: rootUrl.toString() });
+    const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
-    await root.query(`CREATE DATABASE "${dbName}"`);
+    await root.query(`CREATE DATABASE ${dbName}`);
     await root.end();
 
-    u.pathname = `/${dbName}`;
-    adminUrl = u.toString();
-    await migrate(adminUrl, MIGRATIONS);
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
     const appPassword = `app_${randomUUID()}`;
     const workerPassword = `worker_${randomUUID()}`;
-    await setRolePasswords(adminUrl, { app: appPassword, worker: workerPassword });
+    await setRolePasswords(adminUrl, { ludy_app: appPassword, ludy_worker: workerPassword });
 
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
@@ -135,42 +135,30 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     workerUrl.username = 'ludy_worker';
     workerUrl.password = workerPassword;
 
-    pool = createPool(appUrl.toString());
-    workerPool = createPool(workerUrl.toString());
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
     workerDb = createDb(workerPool);
 
-    const makeRuntime = (targetDb: Db) => {
-      const runtime = new Runtime({
-        cells: { resolveTenant: async () => targetDb, controlPlane: () => targetDb },
-        modules: ['kernel', 'projects'],
-        manifests: TEST_MANIFESTS,
-        sessionStatus: createSessionStatusSource(targetDb),
-      });
-      for (const c of [...kernelCommands, ...projectsCommands]) runtime.registerCommand(c);
-      for (const q of [...kernelQueries, ...projectsQueries]) runtime.registerQuery(q);
-      return runtime;
-    };
-
-    rt = makeRuntime(db);
-    workerRt = makeRuntime(workerDb);
+    const rtOpts = { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' as const };
+    rt = new Runtime(db, rtOpts).register({
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+    });
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+    });
   }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
     await workerPool?.end();
-    if (ADMIN) {
-      const rootUrl = new URL(ADMIN);
-      rootUrl.pathname = '/postgres';
-      const root = new pg.Client({ connectionString: rootUrl.toString() });
-      await root.connect();
-      await root.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [dbName],
-      );
-      await root.query(`DROP DATABASE IF EXISTS "${dbName}"`);
-      await root.end();
-    }
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
   });
 
   it('supports unaccented Vietnamese FTS, respects #2604 private projects, cross-org isolation, and PDPL erasure', async () => {
@@ -179,10 +167,10 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     const outsiderA = await newPerson('outsiderA');
     const ownerB = await newPerson('ownerB');
 
-    const orgA = await createOrg(db, { name: 'Công ty An Khang', slug: `ankhang-${randomUUID().slice(0, 6)}`, ownerUserId: ownerA.userId });
-    const orgB = await createOrg(db, { name: 'Công ty Bình Minh', slug: `binhminh-${randomUUID().slice(0, 6)}`, ownerUserId: ownerB.userId });
-    await addMember(orgA.orgId, memberA.userId, 'member');
-    await addMember(orgA.orgId, outsiderA.userId, 'member');
+    const orgA = await createOrg(rt, asUser(ownerA.userId), 'Công ty An Khang');
+    const orgB = await createOrg(rt, asUser(ownerB.userId), 'Công ty Bình Minh');
+    await inviteMember(ownerA.userId, orgA.orgId, memberA.email, memberA.userId);
+    await inviteMember(ownerA.userId, orgA.orgId, outsiderA.email, outsiderA.userId);
 
     const orgProjectId = await createProject(ownerA.userId, orgA.orgId, 'Triển khai ERP');
     const privateProjectId = await createProject(ownerA.userId, orgA.orgId, 'M&A Nội bộ', 'private', [memberA.userId]);
@@ -262,7 +250,7 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     // PDPL erasure redacts body AND automatically rebuilds generated search tsvector so erased PII is unsearchable
     await rt.execute(
       'kernel.personal_data.erase',
-      { kind: 'email', value: 'billing-secret@ankhang.test' },
+      { value: 'billing-secret@ankhang.test' },
       { actor: asMfa(ownerA.userId), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
     const afterErase = await query<ProjectCommsSearchResult>(ownerA.userId, orgA.orgId, 'projects.comms.search', {
@@ -271,14 +259,18 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     expect(afterErase.hits).toEqual([]);
   });
 
-  it('enforces scheduled message isolation, author-only edit/cancel/sendNow, worker publish sweep, and zero PII in audit/outbox', async () => {
+  it('enforces scheduled message isolation, author-only edit/cancel/sendNow, worker publish sweep, revoked-access drop, and zero PII in audit/outbox', async () => {
     const owner = await newPerson('schedOwner');
     const author = await newPerson('schedAuthor');
     const teammate = await newPerson('schedTeammate');
+    const revokedMember = await newPerson('schedRevoked');
+    const viewerDemoted = await newPerson('schedDemoted');
 
-    const org = await createOrg(db, { name: 'Studio Hẹn Giờ', slug: `sched-${randomUUID().slice(0, 6)}`, ownerUserId: owner.userId });
-    await addMember(org.orgId, author.userId, 'member');
-    await addMember(org.orgId, teammate.userId, 'member');
+    const org = await createOrg(rt, asUser(owner.userId), 'Studio Hẹn Giờ');
+    await inviteMember(owner.userId, org.orgId, author.email, author.userId);
+    await inviteMember(owner.userId, org.orgId, teammate.email, teammate.userId);
+    await inviteMember(owner.userId, org.orgId, revokedMember.email, revokedMember.userId);
+    await inviteMember(owner.userId, org.orgId, viewerDemoted.email, viewerDemoted.userId);
 
     const projectId = await createProject(owner.userId, org.orgId, 'Chiến dịch Tết');
     const threadRes = await exec<ProjectCommsThreadCreateResult>(owner.userId, org.orgId, 'projects.comms.thread.create', {
@@ -334,7 +326,7 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     );
     expect(outboxBefore.rows.length).toBe(0);
 
-    // Pending scheduled message is invisible to teammate & owner in thread.get, search, inbox, scheduled.list, and channel unread
+    // Pending scheduled message is invisible to teammate & owner in thread.get, search, inbox, scheduled.list
     const teammateThread = await query<ProjectCommsThreadGetResult>(teammate.userId, org.orgId, 'projects.comms.thread.get', {
       projectId,
       threadId,
@@ -448,9 +440,10 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
       exec(owner.userId, org.orgId, 'projects.comms.scheduled.publish_due', { limit: 10 }),
     ).rejects.toMatchObject({ status: 403 });
 
-    // ludy_app cannot call worker-only definer ludy_projects.comms_scheduled_due_orgs
+    // ludy_app cannot call worker-only definers
+    await expect(pool.query(`SELECT org_id FROM ludy_projects.comms_scheduled_due_orgs(10)`)).rejects.toThrow();
     await expect(
-      pool.query(`SELECT org_id FROM ludy_projects.comms_scheduled_due_orgs(10)`),
+      pool.query(`SELECT ludy_projects.comms_scheduled_author_active($1::uuid, $2::uuid)`, [org.orgId, author.userId]),
     ).rejects.toThrow();
 
     // Future message is NOT published early by sweep
@@ -489,7 +482,7 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     const repeatCount = await sweepProjectsCommsScheduled({ runtime: workerRt, workerDb });
     expect(repeatCount).toBe(0);
 
-    // After publish: teammate sees the message, gets unreadCount = 1, finds it in FTS, and inbox shows mention
+    // After publish: teammate sees the message, gets unreadCount = 1, finds it in FTS
     const afterThread = await query<ProjectCommsThreadGetResult>(teammate.userId, org.orgId, 'projects.comms.thread.get', {
       projectId,
       threadId,
@@ -516,6 +509,75 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
         messageId: scheduled1.message.id,
       }),
     ).rejects.toMatchObject({ code: 'COMMS_SCHEDULED_ALREADY_PUBLISHED', status: 409 });
+
+    // Revoked private-project member & downgraded viewer scheduled drafts MUST be dropped/deleted and NEVER published (#8340)
+    const privateProjId = await createProject(owner.userId, org.orgId, 'Dự án kín hẹn giờ', 'private', [
+      revokedMember.userId,
+    ]);
+    const privThread = await exec<ProjectCommsThreadCreateResult>(owner.userId, org.orgId, 'projects.comms.thread.create', {
+      projectId: privateProjId,
+      title: 'Kênh bảo mật',
+      body: 'Khởi tạo luồng bảo mật.',
+    });
+    const revokedDraft = await exec<ProjectCommsMessageCreateResult>(
+      revokedMember.userId,
+      org.orgId,
+      'projects.comms.message.create',
+      {
+        projectId: privateProjId,
+        threadId: privThread.thread.id,
+        body: 'Tin hẹn giờ từ thành viên sắp bị gỡ khỏi dự án riêng tư',
+        scheduledFor: updatedFutureIso,
+      },
+    );
+    const demotedDraft = await exec<ProjectCommsMessageCreateResult>(
+      viewerDemoted.userId,
+      org.orgId,
+      'projects.comms.message.create',
+      {
+        projectId,
+        threadId,
+        body: 'Tin hẹn giờ từ thành viên sắp bị hạ quyền viewer',
+        scheduledFor: updatedFutureIso,
+      },
+    );
+
+    // Owner removes revokedMember from private project and demotes viewerDemoted to viewer before scheduled_for
+    await exec(owner.userId, org.orgId, 'projects.member.remove', {
+      projectId: privateProjId,
+      userId: revokedMember.userId,
+    });
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [
+        org.orgId,
+        viewerDemoted.userId,
+      ]),
+    );
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_projects.project_comms_message SET scheduled_for = pg_catalog.now() - interval '1 minute' WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [org.orgId, [revokedDraft.message.id, demotedDraft.message.id]],
+      ),
+    );
+
+    const revokedPublished = await sweepProjectsCommsScheduled({ runtime: workerRt, workerDb });
+    expect(revokedPublished).toBe(0);
+
+    // Both orphaned drafts were deleted cleanly so due-org scan returns 0 rows and neither appeared in threads
+    const remainingOrphans = await withAdmin((c) =>
+      c.query(`SELECT id FROM ludy_projects.project_comms_message WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
+        org.orgId,
+        [revokedDraft.message.id, demotedDraft.message.id],
+      ]),
+    );
+    expect(remainingOrphans.rows).toEqual([]);
+
+    const privThreadAfter = await query<ProjectCommsThreadGetResult>(owner.userId, org.orgId, 'projects.comms.thread.get', {
+      projectId: privateProjId,
+      threadId: privThread.thread.id,
+    });
+    expect(privThreadAfter.messages.map((m) => m.id)).toEqual([privThread.message.id]);
+    expect(privThreadAfter.thread.messageCount).toBe(1);
 
     // Zero raw message body PII in outbox_event and audit_event
     const outboxAfter = await withAdmin((c) =>

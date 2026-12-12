@@ -245,10 +245,10 @@ describe('projects wave 17D slice 1 comms search & schedule UI (Refs #8340)', ()
     };
     const member: ProjectMemberView = {
       userId: USER_ID,
+      role: 'owner',
       displayName: 'Minh Anh',
       email: 'minh@demo.test',
-      orgRole: 'owner',
-      addedAt: '2026-12-01T00:00:00.000Z',
+      onProject: true,
     };
 
     queryClientState.current.clear();
