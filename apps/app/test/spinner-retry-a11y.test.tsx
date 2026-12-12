@@ -3,7 +3,7 @@
 // 1. App Spinner localizes in vi with zero English "Loading" name and never repeats role="status" on bare spinners.
 // 2. Social list routes render skeletons (aria-busy + skeleton slots) while loading instead of bare spinners.
 // 3. BookingsPage, EventTypesCard and WorkingHoursCard render LoadError with "Thử lại" and refetch on click.
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -99,7 +99,7 @@ const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
-const { Spinner } = await import('../src/components/ui.tsx');
+const { Spinner, retryFocus } = await import('../src/components/ui.tsx');
 const { BookingsPage } = await import('../src/routes/bookings.tsx');
 const { EventTypesCard } = await import('../src/routes/event-types.tsx');
 const { WorkingHoursCard } = await import('../src/routes/working-hours.tsx');
@@ -205,7 +205,7 @@ describe('Social list loading states use skeletons (#8205)', () => {
     state.queryClient.setQueryData(['me', 'get'], SAMPLE_ME);
     state.queryClient.setQueryData(['org', 'get'], SAMPLE_ORG);
     state.queryClient.setQueryData(['social', 'labels', 'list'], []);
-    state.queryClient.setQueryData(['social', 'channelAccess', 'mine'], { restricted: false, channelConnectionIds: [] });
+    state.queryClient.setQueryData(['social', 'channelAccess', 'mine'], { limited: false, connectionIds: [] });
     const html = renderVi(
       <I18nProvider>
         <SocialPage />
@@ -224,10 +224,13 @@ describe('CRM read screens show LoadError with "Thử lại" and refetch on clic
     state.queryClient.clear();
     state.handlers = {};
     state.calls = {};
+    state.search = {};
+    retryFocus.pending = false;
     setActiveLocale('vi');
   });
 
   afterEach(async () => {
+    retryFocus.pending = false;
     setActiveLocale('vi');
     await domHarness.teardownScopedDom();
   });
@@ -343,7 +346,7 @@ describe('CRM read screens show LoadError with "Thử lại" and refetch on clic
         return SAMPLE_CALENDAR;
       },
       'calendar.providers': async () => [],
-      'calendar.caldavAvailable': async () => ({ available: false }),
+      'calendar.caldavAvailable': async () => false,
       'calendar.connections': async () => [],
     };
 
