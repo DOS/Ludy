@@ -69,15 +69,19 @@ suite('the open rule of a bank line in SQL and the bound of the batch matching (
       ),
     );
 
-  // A posted bank voucher settling the line (as its own line, or as the counter line of a pair), with the entry of the voucher; `reversedOn` adds the entry that reverses it.
+  // A posted bank voucher settling the line (as its own line, or as the counter line of a pair, which the table only allows beside a different own line: a settled line of another account is made for it), with the entry
+  // of the voucher; `reversedOn` adds the entry that reverses it.
+  let pairSeq = 900;
   async function settle(lineId: string, how: 'own' | 'counter', reversedOn?: string): Promise<void> {
     const voucher = randomUUID();
     const entry = randomUUID();
+    const ownLine = how === 'own' ? lineId : await line('1123', '2026-10-15', pairSeq++);
+    const counterLine = how === 'counter' ? lineId : null;
     await unguarded(async (c) => {
       await c.query(
-        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, description, amount, ${how === 'own' ? 'bank_line_id' : 'counter_bank_line_id'})
-         VALUES ($1, $2, 'bank_debit', 1 + (SELECT count(*) FROM ludy_finance.cash_voucher WHERE org_id = $1), '2026-10-05', '1121', 'Phiếu thử', 1000, $3)`,
-        [orgId, voucher, lineId],
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, voucher_type, number, voucher_date, cash_account, description, amount, bank_line_id, counter_bank_line_id)
+         VALUES ($1, $2, 'bank_debit', 1 + (SELECT count(*) FROM ludy_finance.cash_voucher WHERE org_id = $1), '2026-10-05', '1121', 'Phiếu thử', 1000, $3, $4)`,
+        [orgId, voucher, ownLine, counterLine],
       );
       await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, '2026-10-05', 'Phiếu thử', 'finance.cash_voucher', $3, $4)`, [orgId, entry, voucher, entity]);
       if (reversedOn) {
