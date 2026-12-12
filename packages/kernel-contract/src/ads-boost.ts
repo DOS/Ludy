@@ -18,6 +18,24 @@ export type AdsBoostAudience = (typeof ADS_BOOST_AUDIENCES)[number];
 // A boost runs a few days: the longest the panel offers (the plan's own longest flight is ADS_PLAN_LIMITS.daysMax).
 export const ADS_BOOST_DAYS_MAX = 30;
 
+// A destination the ad may open: an https address of at most 2000 characters, else null. The one check the manual Boost panel and the automatic Boost sweep share.
+export function boostHttpsLink(url: string | null | undefined): string | null {
+  if (url === null || url === undefined) return null;
+  const text = url.trim();
+  if (text.length === 0 || text.length > 2000) return null;
+  try {
+    return new URL(text).protocol === 'https:' ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+// Where the ad sends people (issue #8196): the post's OWN link (the shop's page) first. The post's permalink on the platform is only a fallback, and only where the caller allows it
+// (the manual panel shows it for the person to judge; the automatic sweep allows it only for a goal that needs no link, because a permalink sends paid traffic back to the post just seen).
+export function boostLinkOf(own: string | null | undefined, permalink: string | null | undefined, opts: { allowPermalink: boolean }): string | null {
+  return boostHttpsLink(own) ?? (opts.allowPermalink ? boostHttpsLink(permalink) : null);
+}
+
 // The creative copied from the post by the app (Ads reads no Social table, plan section 7): a headline and a text within the plan's limits, and the link the
 // ad opens (the post's own link, else its page on the platform).
 export const zAdsBoostCreative = zAdsAdVariant.pick({ headline: true, primaryText: true });

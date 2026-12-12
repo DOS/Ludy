@@ -3,7 +3,7 @@
 // words, its link, the Facebook Page it went out on), the defaults of the panel, the words for where a boost stands, and the posts the AI coworker suggests. The
 // server decides every rule (the switches, the caps, the plan); these only choose what to offer and what to send. Ads reads no Social table: the post is read here,
 // through Social's own query, and its words are copied into the request. Money is a decimal string, never a number.
-import { ADS_BOOST_AUDIENCES, ADS_BOOST_GOALS, ADS_PLAN_LIMITS, type AdsBoostAudience, type AdsBoostGoal, type AdsBoostState, type AdsObjective } from '@ludy/kernel-contract';
+import { ADS_BOOST_AUDIENCES, ADS_BOOST_GOALS, boostHttpsLink, boostLinkOf, ADS_PLAN_LIMITS, type AdsBoostAudience, type AdsBoostGoal, type AdsBoostState, type AdsObjective } from '@ludy/kernel-contract';
 import type { Translate } from '../i18n/runtime.ts';
 import { cutAt } from './ads-campaigns.ts';
 
@@ -25,20 +25,11 @@ export const BOOST_PROVIDERS = ['facebook_page', 'instagram', 'sandbox'] as cons
 export const boostableVariants = (post: BoostPost): BoostPost['variants'][number][] =>
   post.variants.filter((v) => v.status === 'published' && v.removedAt === null && (BOOST_PROVIDERS as readonly string[]).includes(v.provider));
 
-const https = (url: string | null): string | null => {
-  if (url === null) return null;
-  const text = url.trim();
-  if (text.length === 0 || text.length > 2000) return null;
-  try {
-    return new URL(text).protocol === 'https:' ? text : null;
-  } catch {
-    return null;
-  }
-};
+const https = boostHttpsLink;
 
 // The link the ad opens: the post's own link when it has one, else its page on the platform (the permalink of a published channel).
 export function boostLink(post: BoostPost): string | null {
-  return https(post.linkUrl) ?? boostableVariants(post).map((v) => https(v.externalUrl)).find((u) => u !== null) ?? null;
+  return boostLinkOf(post.linkUrl, boostableVariants(post).map((v) => https(v.externalUrl)).find((u) => u !== null) ?? null, { allowPermalink: true });
 }
 
 // The words of the ad, from the post: a headline from its title or first line and a first text from its body, within the platforms' soft limits. Empty
