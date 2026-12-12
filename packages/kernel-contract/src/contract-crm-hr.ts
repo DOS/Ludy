@@ -675,6 +675,11 @@ import {
   zHrTimelineResult,
 } from './hr-addendum-assets.ts';
 import {
+  zHrAddendumEsignLink,
+  zHrAddendumEsignSync,
+  zHrAddendumEsignSyncResult,
+} from './hr-stage23-esign.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -1467,6 +1472,10 @@ export const hrContract = {
     void: oc.input(zHrAddendumVoid).output(zHrAddendumWriteResult),
     pdf: oc.input(zHrAddendumPdfAsk).output(zHrAddendumPdfResult),
     check: oc.input(zHrAddendumCheckAsk).output(zHrAddendumCheckResult),
+    esign: {
+      link: oc.input(zHrAddendumEsignLink).output(zHrAddendumView),
+      sync: oc.input(zHrAddendumEsignSync).output(zHrAddendumEsignSyncResult),
+    },
   },
   timeline: {
     get: oc.input(zHrTimelineAsk).output(zHrTimelineResult),

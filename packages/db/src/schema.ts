@@ -2161,10 +2161,13 @@ export type HrBusinessTripExpenseTable = Refine<
 >;
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
+export const HR_ADDENDUM_ESIGN_STATUSES = ['pending_sign', 'completed', 'declined', 'voided', 'expired'] as const;
+export type HrAddendumEsignStatus = (typeof HR_ADDENDUM_ESIGN_STATUSES)[number];
 export type HrContractAddendumTable = Refine<
   G.HrContractAddendumTable,
   {
     status: Generated<HrAddendumStatus>;
+    esign_status: HrAddendumEsignStatus | null;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'

@@ -182,9 +182,9 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'hours_delta', 'source_kind', 'overtime_request_id', 'leave_request_id', 'work_date', 'expires_on', 'status', 'created_by', 'created_at', 'updated_at'],
         { note: 'pii' },
       ),
-      // Labor contract addendums (#4528 Stage 6C): owners/admins only; wage deltas are sensitive, free-text summaries/titles are PII.
+      // Labor contract addendums (#4528 Stage 6C, #8479 Stage 23): owners/admins only; wage deltas are sensitive, free-text summaries/titles are PII.
       contract_addendum: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'employment_id', 'addendum_number', 'effective_on', 'status', 'issued_at', 'voided_at', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'employment_id', 'addendum_number', 'effective_on', 'status', 'issued_at', 'voided_at', 'sign_envelope_id', 'signed_pdf_file_id', 'esign_status', 'synced_employment_id', 'synced_at', 'created_by', 'created_at', 'updated_at'],
         { change_summary: 'pii', previous_pay_rate: 'sensitive', new_pay_rate: 'sensitive', previous_title: 'pii', new_title: 'pii', void_reason: 'pii' },
       ),
       // CTV/freelancer/seasonal contractors (#7406 Stage 16a): owners/admins only, SubjectVault sealed PII + 10-year retention guard.
