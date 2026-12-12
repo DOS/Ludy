@@ -60,7 +60,7 @@ suite('the company a person may work at (#2438, PR 3)', () => {
     const conversation = randomUUID();
     await admin(async (c) => {
       await c.query("INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Kênh thử', $4)", [o.orgId, connection, `acct-${randomUUID().slice(0, 8)}`, o.owner]);
-      await c.query("INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id) VALUES ($1, $2, $3, $4, $5, $6)", [o.orgId, conversation, connection, kind, `t-${randomUUID().slice(0, 8)}`, partyId]);
+      await c.query("INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, party_linked_by) VALUES ($1, $2, $3, $4, $5, $6, 'person')", [o.orgId, conversation, connection, kind, `t-${randomUUID().slice(0, 8)}`, partyId]);
       let seq = 0;
       for (const m of messages) {
         seq += 1;
