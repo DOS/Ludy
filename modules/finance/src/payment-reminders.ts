@@ -38,6 +38,7 @@ import type { MemberRole } from '@ludy/db';
 import { createMailMessage } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
 import { RECEIVABLE_ACCOUNT, money, vietQrForBank } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { chartAccounts } from './accounts.ts';
 import { canonical } from './domain/money.ts';
 import {
@@ -134,7 +135,7 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
     .select(sql<string>`sum(l.debit - l.credit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where('l.account_code', 'like', `${RECEIVABLE_ACCOUNT}%`)
+    .where(prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT))
     .groupBy(kept)
     .having(sql<boolean>`sum(l.debit - l.credit) > 0`);
   if (bounds?.entriesTo !== undefined) {

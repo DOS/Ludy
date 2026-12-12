@@ -174,6 +174,12 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/intake/view':
+    'public Projects shareable intake form view (#8342, Wave 17F Slice 1): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 token_hash, optional expiry, revocable, per-IP rate limited, checks org_app_on + entitlement with opaque 404, no-store/no-referrer/noindex headers, returns allowlisted intake form metadata only and zero internal project or org data',
+  '/api/projects/intake/submit':
+    'public Projects shareable intake form submission (#8342, Wave 17F Slice 1): POST JSON body with 43-char 256-bit capability token (never in URL), zero CAPTCHA (#203), checks org_app_on + entitlement with opaque 404, strict per-IP and per-form rate limits and body size cap, and writes tainted = true rows into ludy_projects.project_triage_item without touching ludy_kernel.task directly',
+  '/api/projects/portal/deliverable/download':
+    'public Projects client portal curated deliverable download (#8342, Wave 17F Slice 2, ADR-0062): POST JSON body with 43-char 256-bit capability token and attachmentId (never token in GET URL), enforces org_app_on + entitlement opaque 404, optional OTP session cookie/header when allowed_emails is set, strict per-attachment portal opt-in allowlist on allowlisted portal_task items, bounded concurrency, and isolated BlobStore streaming with attachment disposition and no-store/no-referrer/nosniff headers',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

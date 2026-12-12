@@ -32,6 +32,9 @@ const ADS = 'ludy.ads.draft';
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
+// Step 0 (#8185): `ludy_crm.booking` (narrow UPDATE only: marking an ended confirmed booking `no_show` in the grantor's name or undoing within 24 hours, or linking a deal via `deal_id` + `deal_link_source = 'manual'`; never INSERT, never DELETE, never cancelled -> no_show, never guest/time/rebook columns)
+// is allowed in `mcp_write_row_ok`'s engage branch without being required before Step 1 lands. Kept out of ENGAGE_TABLES here so the sweep below continues to verify INSERT and DELETE refusals on `ludy_crm.booking`; Step 1 graduates it into ENGAGE_TABLES and pins the exact row-level UPDATE shapes.
+const ENGAGE_TABLES_PENDING = ['ludy_crm.booking'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -228,15 +231,21 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // The fifth is the link-mark trigger of #8188 (`conversation_party_linked_by_stamp`): it stamps `ludy_kernel.conversation.party_linked_by` as 'grant' for every link made from the sealed context, so a thread a connected app
       // linked is never taken for one a person linked. Step 0 of the landing (as for #6624): this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact list comes with the migration.
       // `ludy_kernel.conversation_intent_guard()` (#8175 PR 2, graduated from Step 0 #8246): allows `ludy_conversation_set_intent` to set or clear closed-enum `intent` in the grantor's name under `ludy.engage.write`.
+      // Step 0 (#8185): `ludy_crm.booking_no_show_guard()` will enforce ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()` in Step 1;
+      // allowed here as an optional pending caller (any unlisted caller or dropped required caller still fails) until Step 1 graduates it into the exact list.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      expect(callers.map((r) => r.n)).toEqual([
+      const pendingCallers = ['ludy_crm.booking_no_show_guard()'];
+      const requiredCallers = [
         'ludy_kernel.conversation_intent_guard()',
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
         'ludy_kernel.ctx_mcp_engage_write()',
         'ludy_kernel.mcp_deal_grant()',
         'ludy_kernel.mcp_origin_stamp_insert()',
         'ludy_kernel.mcp_origin_stamp_update()',
-      ]);
+      ];
+      const callerNames = callers.map((r) => r.n);
+      expect(callerNames.filter((n) => !pendingCallers.includes(n))).toEqual(requiredCallers);
+      expect(callerNames.filter((n) => !requiredCallers.includes(n) && !pendingCallers.includes(n))).toEqual([]);
       // The helper reads the sealed context as the tenant login itself (#4155, item 2): not a definer, with a pinned search path.
       expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_engage_write()'::regprocedure`)).rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
       // The engage kind is asked about in policies of exactly these tables, through the one function and never by reading the sealed key, and only by read or write checks the engage kind passes.
@@ -723,14 +732,16 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     const engageBranch = def.slice(engageIdx, adsIdx);
     const adsBranch = notesIdx === -1 ? def.slice(adsIdx) : def.slice(adsIdx, notesIdx);
     const named = (text: string) => [...text.matchAll(/p_table = '([a-z_]+\.[a-z_]+)'/g)].map((m) => m[1] as string).sort();
-    expect(named(engageBranch)).toStrictEqual([...ENGAGE_TABLES].sort());
+    const namedEngage = named(engageBranch);
+    expect(namedEngage.filter((t) => !ENGAGE_TABLES_PENDING.includes(t))).toStrictEqual([...ENGAGE_TABLES].sort());
+    expect(namedEngage.filter((t) => !ENGAGE_TABLES.includes(t) && !ENGAGE_TABLES_PENDING.includes(t))).toEqual([]);
     expect(named(adsBranch)).toStrictEqual([...ADS_TABLES].sort());
     if (notesIdx !== -1) {
       expect(named(def.slice(notesIdx))).toStrictEqual([...NOTES_DRAFT_TABLES].sort());
     }
     // Every table it names exists in the catalog (a renamed table would otherwise leave a branch that allows nothing, unnoticed).
     const exist = (await q<{ t: string }>(`SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')`)).rows.map((r) => r.t);
-    for (const t of [...ENGAGE_TABLES, ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
+    for (const t of [...ENGAGE_TABLES, ...ENGAGE_TABLES_PENDING, ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
   });
 
   it('never reaches another org: the sealed context of org A writes and updates nothing of org B, whatever the row names', async () => {

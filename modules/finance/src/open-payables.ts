@@ -4,6 +4,7 @@
 import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { canonical } from './domain/money.ts';
 import type { PayableDocument } from './domain/cash-forecast.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
@@ -22,7 +23,7 @@ export async function payableParties(ctx: QueryContext, entity: string, today: s
     .select(sql<string>`sum(l.credit - l.debit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where('l.account_code', 'like', `${PAYABLE_ACCOUNT}%`)
+    .where(prefixConditionSql(sql.ref('l.account_code'), PAYABLE_ACCOUNT))
     .where('j.entry_date', '<=', today)
     .groupBy(kept)
     .having(sql<boolean>`sum(l.credit - l.debit) > 0`)
@@ -42,7 +43,7 @@ export async function partylessPayables(ctx: QueryContext, entity: string, today
     .select(sql<string | null>`sum(l.credit - l.debit)`.as('balance'))
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', entity)
-    .where('l.account_code', 'like', `${PAYABLE_ACCOUNT}%`)
+    .where(prefixConditionSql(sql.ref('l.account_code'), PAYABLE_ACCOUNT))
     .where('l.party_id', 'is', null)
     .where('j.entry_date', '<=', today)
     .executeTakeFirst();
