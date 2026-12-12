@@ -47,11 +47,11 @@ const ENDED_QUARTER = `${ago(4).getUTCFullYear()}-Q${Math.floor(ago(4).getUTCMon
 
 // The five handlers that skip their report when there is no model, with the report each one reads.
 const ENDPOINTS = [
-  { path: 'financeCashForecast/explain', report: 'finance.cash_forecast', body: {} },
-  { path: 'financeOverview/explain', report: 'finance.overview', body: { range: 'last_30_days' } },
-  { path: 'financeExpenseVariance/explain', report: 'finance.expense_variance', body: { month: ENDED_MONTH } },
-  { path: 'financeUnusualEntries/explain', report: 'finance.unusual_entries.list', body: { month: ENDED_MONTH } },
-  { path: 'financeQuarterSummary/explain', report: 'finance.quarter_summary', body: { quarter: ENDED_QUARTER } },
+  { path: 'financeCashForecast/explain', report: 'finance.cash_forecast', body: {}, off: { ai: 'off', text: null } },
+  { path: 'financeOverview/explain', report: 'finance.overview', body: { range: 'last_30_days' }, off: { ai: 'off', text: null } },
+  { path: 'financeExpenseVariance/explain', report: 'finance.expense_variance', body: { month: ENDED_MONTH }, off: { ai: 'off', notes: [] } },
+  { path: 'financeUnusualEntries/explain', report: 'finance.unusual_entries.list', body: { month: ENDED_MONTH }, off: { ai: 'off', notes: [] } },
+  { path: 'financeQuarterSummary/explain', report: 'finance.quarter_summary', body: { quarter: ENDED_QUARTER }, off: { ai: 'off', notes: [] } },
 ] as const;
 
 const suite = ADMIN ? describe : describe.skip;
@@ -173,7 +173,8 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
         const calls = names(spy);
         spy.mockRestore();
         expect(response.status).toBe(200);
-        expect(((await response.json()) as { json: { ai: string } }).json.ai).toBe('off');
+        // The whole body, so a change of the `off` a handler carries fails here.
+        expect(((await response.json()) as { json: unknown }).json).toEqual(endpoint.off);
         expect(calls).toEqual(['finance.explain.access']);
       });
 
@@ -194,6 +195,14 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
         // And org A's entity is not readable from org B's own page either.
         const crossed = await call(appOff, ownerB, endpoint.path, { ...endpoint.body, legalEntityId: defaultA }, slugB);
         expect(crossed.status).toBe(403);
+      });
+
+      it('with no model answers off for a period that is not over yet (the report would have refused it), not an access refusal', async () => {
+        const future = endpoint.path.includes('Quarter') ? { quarter: `${new Date().getUTCFullYear()}-Q4` } : endpoint.path.includes('Variance') || endpoint.path.includes('Unusual') ? { month: `${new Date().getUTCFullYear() + 1}-01` } : null;
+        if (!future) return;
+        const response = await call(appOff, ownerA, endpoint.path, future, slugA);
+        expect(response.status).toBe(200);
+        expect(((await response.json()) as { json: unknown }).json).toEqual(endpoint.off);
       });
 
       it('with a model reads the report once and makes no separate entity check', async () => {
