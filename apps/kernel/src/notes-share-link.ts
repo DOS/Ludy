@@ -2,7 +2,7 @@
 // Orgless HTTP edge helpers for Public Read-Only Share-to-Web Note Links (Wave 17A Slice 2, Refs #8344, Refs #8337, ADR-0053, ADR-0062).
 // Every public route enforces publicPageAllowed (token_hash lookup + org_app_on + active org note + active creator + billing entitlement) -> uniform 404,
 // zero query tokens, zero CAPTCHA (#203), SHA-256 cookie binding, and explicit security headers.
-import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
@@ -35,8 +35,6 @@ const COOKIE_SHAPE = /^ns1\.([A-Za-z0-9_-]{1,512})\.([A-Za-z0-9_-]{43})$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 interface NoteShareSessionPayload {
-  orgId?: string;
-  shareLinkId: string;
   tokenHash: string;
   emailHash: string;
   iat: number;
@@ -66,8 +64,6 @@ export function deriveNoteShareSessionKey(
 export function mintNoteShareSessionCookie(
   key: Buffer,
   params: {
-    orgId?: string;
-    shareLinkId: string;
     tokenHash: string;
     emailHash: string;
     linkExpiresAt?: string | null;
@@ -82,8 +78,6 @@ export function mintNoteShareSessionCookie(
   const iat = Math.floor(nowMs / 1000);
   const exp = Math.max(iat + 1, Math.floor(maxExpMs / 1000));
   const payload: NoteShareSessionPayload = {
-    ...(params.orgId ? { orgId: params.orgId } : {}),
-    shareLinkId: params.shareLinkId,
     tokenHash: params.tokenHash,
     emailHash: params.emailHash,
     iat,
@@ -115,7 +109,7 @@ export function verifyNoteShareSessionToken(
   key: Buffer,
   expectedTokenHash: string,
   nowMs = Date.now(),
-): { orgId?: string; shareLinkId: string; emailHash: string } | null {
+): { emailHash: string } | null {
   const trimmed = rawToken?.trim();
   if (!trimmed || trimmed.length > 700 || !SHA256_RE.test(expectedTokenHash)) return null;
   const match = COOKIE_SHAPE.exec(trimmed);
@@ -127,7 +121,9 @@ export function verifyNoteShareSessionToken(
 
   const expectedSig = createHmac('sha256', key).update(`ns1.${bodyB64}`, 'utf8').digest();
   const providedSig = Buffer.from(sigB64, 'base64url');
-  if (providedSig.length !== expectedSig.length || !timingSafeEqual(providedSig, expectedSig)) return null;
+  const expectedDigest = createHash('sha256').update(expectedSig).digest();
+  const providedDigest = createHash('sha256').update(providedSig).digest();
+  if (!timingSafeEqual(providedDigest, expectedDigest)) return null;
 
   let parsed: unknown;
   try {
@@ -139,12 +135,12 @@ export function verifyNoteShareSessionToken(
   const payload = parsed as Partial<NoteShareSessionPayload>;
   const nowSec = Math.floor(nowMs / 1000);
   if (
-    (payload.orgId !== undefined && (typeof payload.orgId !== 'string' || payload.orgId.length === 0)) ||
-    typeof payload.shareLinkId !== 'string' ||
     typeof payload.tokenHash !== 'string' ||
     typeof payload.emailHash !== 'string' ||
     !SHA256_RE.test(payload.emailHash) ||
     payload.tokenHash !== expectedTokenHash ||
+    typeof payload.iat !== 'number' ||
+    !Number.isFinite(payload.iat) ||
     typeof payload.exp !== 'number' ||
     !Number.isFinite(payload.exp) ||
     payload.exp <= nowSec
@@ -152,8 +148,6 @@ export function verifyNoteShareSessionToken(
     return null;
   }
   return {
-    ...(payload.orgId ? { orgId: payload.orgId } : {}),
-    shareLinkId: payload.shareLinkId,
     emailHash: payload.emailHash,
   };
 }
@@ -163,7 +157,7 @@ export function verifyNoteShareSessionCookie(
   key: Buffer,
   expectedTokenHash: string,
   nowMs = Date.now(),
-): { orgId?: string; shareLinkId: string; emailHash: string } | null {
+): { emailHash: string } | null {
   return verifyNoteShareSessionToken(
     readCookieValue(cookieHeader, NOTE_SHARE_SESSION_COOKIE_NAME),
     key,
@@ -178,7 +172,7 @@ export function verifyNoteShareSessionForBody(
   cookieHeader: string | undefined,
   key: Buffer,
   nowMs = Date.now(),
-): { orgId?: string; shareLinkId: string; emailHash: string } | null {
+): { emailHash: string } | null {
   const parsed = zNoteShareTokenOnly.safeParse(body);
   if (!parsed.success) return null;
   const expectedTokenHash = sha256Hex(parsed.data.token);
@@ -343,10 +337,8 @@ export async function noteShareOtpVerify(
   });
 
   if (!res) return { status: 'not_found' };
-  if (res.verified === true && res.shareLinkId) {
+  if (res.verified === true) {
     const cookie = mintNoteShareSessionCookie(sessionKey, {
-      orgId: res.orgId,
-      shareLinkId: res.shareLinkId,
       tokenHash,
       emailHash: res.emailHash ?? emailHash,
       linkExpiresAt: res.expiresAt ?? null,

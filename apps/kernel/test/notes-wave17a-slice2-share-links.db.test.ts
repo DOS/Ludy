@@ -493,6 +493,13 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     expect(okVerify.headers.get('set-cookie')).toContain('ludy_note_share_session=');
     const verifiedBody = (await okVerify.json()) as { verified: boolean; sessionToken: string };
     expect(verifiedBody.verified).toBe(true);
+    const tokenParts = verifiedBody.sessionToken.split('.');
+    expect(tokenParts).toHaveLength(3);
+    const decodedSessionRaw = Buffer.from(tokenParts[1]!, 'base64url').toString('utf8');
+    const decodedSession = JSON.parse(decodedSessionRaw) as Record<string, unknown>;
+    expect(Object.keys(decodedSession).sort()).toEqual(['emailHash', 'exp', 'iat', 'tokenHash']);
+    expect(decodedSessionRaw).not.toContain(orgId);
+    expect(decodedSessionRaw).not.toContain(created.link.id);
 
     const openRes = await http.request('/api/notes/share/view', {
       method: 'POST',

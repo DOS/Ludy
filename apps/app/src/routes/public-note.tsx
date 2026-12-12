@@ -348,11 +348,19 @@ export function PublicNotePage({ token }: { token: string }) {
   );
 }
 
+function getNoteShareHashSnapshot(): string {
+  return typeof window === 'undefined' ? '' : window.location.hash;
+}
+
+function getNoteShareHashServerSnapshot(): string {
+  return '';
+}
+
 export function PublicNoteHashPage() {
   const hash = useSyncExternalStore(
     subscribeToNoteShareHash,
-    () => (typeof window === 'undefined' ? '' : window.location.hash),
-    () => '',
+    getNoteShareHashSnapshot,
+    getNoteShareHashServerSnapshot,
   );
   const token = noteShareTokenOfHash(hash) ?? '';
   return <PublicNotePage token={token} />;

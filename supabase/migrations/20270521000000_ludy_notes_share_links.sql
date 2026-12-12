@@ -174,7 +174,8 @@ CREATE POLICY note_share_link_update ON ludy_notes.note_share_link
     )
   );
 
--- Named b_* so ludy_kernel's agent_write_guard fires first alphabetically on any agent write.
+-- AFTER trigger so Postgres evaluates RLS WITH CHECK policies (and agent_write_guard) first, ensuring cross-org
+-- inserts fail with 42501 RLS while same-org inserts targeting private/trashed notes roll back with 23514.
 CREATE OR REPLACE FUNCTION ludy_notes.note_share_link_org_only()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -186,7 +187,7 @@ DECLARE
   v_deleted timestamptz;
 BEGIN
   IF TG_OP = 'INSERT'
-     OR (NEW.revoked_at IS NULL AND (OLD.revoked_at IS NOT NULL OR NEW.note_id IS DISTINCT FROM OLD.note_id)) THEN
+     OR (TG_OP = 'UPDATE' AND NEW.revoked_at IS NULL AND (OLD.revoked_at IS NOT NULL OR NEW.note_id IS DISTINCT FROM OLD.note_id)) THEN
     SELECT n.visibility, n.deleted_at
       INTO v_vis, v_deleted
       FROM ludy_notes.note n
@@ -197,14 +198,14 @@ BEGIN
       RAISE EXCEPTION 'NOTE_SHARE_ORG_ONLY' USING ERRCODE = '23514';
     END IF;
   END IF;
-  RETURN NEW;
+  RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION ludy_notes.note_share_link_org_only()
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DROP TRIGGER IF EXISTS b_note_share_link_org_only ON ludy_notes.note_share_link;
 CREATE TRIGGER b_note_share_link_org_only
-  BEFORE INSERT OR UPDATE OF note_id, revoked_at, expires_at, require_otp, allowed_emails
+  AFTER INSERT OR UPDATE OF note_id, revoked_at, expires_at, require_otp, allowed_emails
   ON ludy_notes.note_share_link
   FOR EACH ROW EXECUTE FUNCTION ludy_notes.note_share_link_org_only();
 
