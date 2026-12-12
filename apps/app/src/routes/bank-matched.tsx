@@ -85,6 +85,42 @@ function Undo({ item, slug }: { item: BankMatchedLine; slug: string }) {
   );
 }
 
+function Unlink({ linkId, code }: { linkId: string; code: string }) {
+  const t = useTranslations('bank.matched');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  async function send() {
+    setSending(true);
+    setError(null);
+    try {
+      await client.bank.unlinkVoucher({ linkId });
+      await queryClient.invalidateQueries();
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="pointer-coarse:min-h-11"
+        loading={sending}
+        aria-label={t('unlinkFor', { code })}
+        onClick={() => void send()}
+      >
+        {t('unlink')}
+      </Button>
+      {error !== null && <ErrorText>{errorMessage(error)}</ErrorText>}
+    </div>
+  );
+}
+
 export function BankMatchedPage() {
   const t = useTranslations('bank.matched');
   const say = useMatchText();
@@ -147,7 +183,7 @@ export function BankMatchedPage() {
             {items.map((item) => {
               const reversed = item.reversal !== null;
               return (
-                <TableRow key={item.voucher.id} data-testid="matched-line">
+                <TableRow key={item.linkId ?? `${item.voucher.id}:${item.line.id}`} data-testid="matched-line">
                   <TableCell data-label={t('columns.date')} className="text-muted-foreground tabular-nums">{f.date(item.line.date)}</TableCell>
                   <TableCell className="text-foreground">{item.line.description}</TableCell>
                   <TableCell data-label={t('columns.amount')} className={NUM}>{f.money(item.line.amount.replace(/^-/, ''))}</TableCell>
@@ -163,12 +199,13 @@ export function BankMatchedPage() {
                     ) : null}
                   </TableCell>
                   <TableCell data-label={t('columns.how')} className="text-xs text-muted-foreground" data-testid="matched-how">
-                    {say.matchedBy(item.matchedBy)}
+                    {item.linkId ? t('linkedHow') : say.matchedBy(item.matchedBy)}
                   </TableCell>
                   <TableCell className="text-xs">
                     {reversed ? <Badge variant="warning">{t('reversed')}</Badge> : <Badge variant="success">{t('posted')}</Badge>}
                     {!reversed && canUndo ? (
-                      <div className="mt-2">
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        {item.linkId ? <Unlink linkId={item.linkId} code={item.voucher.code} /> : null}
                         <Undo item={item} slug={slug} />
                       </div>
                     ) : null}
