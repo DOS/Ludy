@@ -26,6 +26,7 @@ const KIND_KEYS = [
   'kernel_conversation_reply_privately',
   'kernel_conversation_hide',
   'kernel_conversation_follow_up',
+  'kernel_conversation_request_info',
   'kernel_zalo_broadcast_send',
   'crm_quote_send',
   'crm_quote_accept',
@@ -111,6 +112,8 @@ const ABOUT_KEYS = [
   'packPosts',
   'packNotes',
   'packIdeas',
+  'shareInfoTitle',
+  'shareInfoSubtitle',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;

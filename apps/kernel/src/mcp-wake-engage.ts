@@ -31,6 +31,7 @@ import {
   ENGAGE_WAKE_ROWS_MAX,
   vietnamDayOf,
   zEngageWakeChannels,
+  zEngageWakeContactShares,
   zEngageWakeConversations,
   zEngageWakeCrm,
   zEngageWakeCrmReviewAsks,
@@ -42,6 +43,7 @@ import {
   zAdsFlag,
   type AdsFlag,
   type EngageWakeChannels,
+  type EngageWakeContactShares,
   type EngageWakeConversations,
   type EngageWakeCrm,
   type EngageWakeCrmReviewAsks,
@@ -220,6 +222,15 @@ export function leadItems(read: EngageWakeLeads): LineWakeItem[] {
   });
 }
 
+// A customer shared contact details via the Zalo OA share-info card (kernel.wake.contact_shares, #8183),
+// once per consent record and Vietnam day (ids and day only; never phone, name, address, or purpose text).
+export function contactShareItems(read: EngageWakeContactShares): LineWakeItem[] {
+  return read.shares.map((s) => {
+    const on = vietnamDayOf(s.sharedAt);
+    return item('engage.contact_shared', s.shareId, on, { conversation_id: s.conversationId, party_id: s.partyId, on });
+  });
+}
+
 // The Email campaigns' read as events: a campaign that finished sending (status `sent`) in the last ENGAGE_WAKE_LOOKBACK_DAYS days, and the guard's pause (the org's marketing is stopped until a person resumes it). Neither
 // carries a name, a subject or a number: the coworker reads the detail back through `ludy_email_campaigns` and `ludy_email_campaign_results`. The guard's subject is the org's own id; a pause that a person resumed and
 // the guard raised again on another day is a new window. `now` is the sweep's clock.
@@ -295,7 +306,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -481,6 +492,21 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           (p) => p.leads.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (leads) out.push(...leadItems(leads));
+        // Zalo OA share-info submissions (#8183): ids-only wake for customer contact shares in the last 7 days.
+        const contactShares = await readPages<EngageWakeContactShares>(
+          runtime,
+          'kernel.wake.contact_shares',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeContactShares.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({ shares: pages.flatMap((p) => p.shares) }),
+          (p) => p.shares.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (contactShares) out.push(...contactShareItems(contactShares));
       }
       if (social && inboxOn) {
         const facts = await readPages<EngageWakeSocial>(

@@ -984,6 +984,8 @@ export const zEngageProposalAbout = z.object({
     'packPosts',
     'packNotes',
     'packIdeas',
+    'shareInfoTitle',
+    'shareInfoSubtitle',
   ]),
   value: z.string(),
 });

@@ -39,6 +39,7 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
   { command: 'kernel.conversation.reply_privately_approved', wraps: 'kernel.conversation.reply_privately', kind: 'kernel.conversation_reply_privately', scope: 'ludy.engage.write' },
   { command: 'kernel.conversation.hide_approved', wraps: 'kernel.conversation.hide', kind: 'kernel.conversation_hide', scope: 'ludy.engage.write' },
   { command: 'kernel.conversation.follow_up_approved', wraps: 'kernel.conversation.follow_up', kind: 'kernel.conversation_follow_up', scope: 'ludy.engage.write' },
+  { command: 'kernel.conversation.request_info_approved', wraps: 'kernel.conversation.request_info', kind: 'kernel.conversation_request_info', scope: 'ludy.engage.write' },
   { command: 'kernel.zalo.broadcast_send_approved', wraps: 'kernel.zalo.broadcast_send', kind: 'kernel.zalo_broadcast_send', scope: 'ludy.engage.write' },
   { command: 'crm.quote.send_approved', wraps: 'crm.quote.send', kind: 'crm.quote_send', scope: 'ludy.engage.write' },
   { command: 'crm.quote.accept_approved', wraps: 'crm.quote.accept', kind: 'crm.quote_accept', scope: 'ludy.engage.write' },

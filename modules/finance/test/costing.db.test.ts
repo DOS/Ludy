@@ -99,6 +99,7 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
       sourceType: string;
       sourceId: string;
       reversesEntryId?: string | null;
+      voidDocumentId?: string | null;
       lines: ReadonlyArray<{ account: string; debit: string; credit: string; partyId?: string | null }>;
     },
   ): Promise<string> {
@@ -131,6 +132,14 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
           [org.orgId, entryId, lineNo, line.account, line.debit, line.credit, line.partyId ?? null, org.entity],
         );
         lineNo += 1;
+      }
+      if (opts.voidDocumentId) {
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_document_void
+             (org_id, document_id, reversal_entry_id, reason)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4)`,
+          [org.orgId, opts.voidDocumentId, entryId, 'Cross-month reversal test'],
+        );
       }
       await client.query('COMMIT');
       return entryId;
@@ -451,5 +460,60 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
     expect(orgBReport.bySku).toHaveLength(0);
     expect(orgBReport.byCustomer).toHaveLength(0);
     expect(orgBReport.byChannel).toHaveLength(0);
+  });
+
+  it('reconciles cross-month reversals with Trial Balance / B02-DNN per month (#8441)', async () => {
+    const org = await makeOrg('CrossMonth');
+    const cust = await seedParty(org, 'Khach hang Dao Thang');
+    const sku = await seedStockItem(org, 'SKU-CM', 'San pham X');
+
+    // Sale posted in 2026-09 (10,000,000 revenue, 6,000,000 COGS).
+    const sale = await seedSaleWithStock(org, {
+      date: '2026-09-25',
+      invoiceNo: '0000101',
+      customerId: cust,
+      items: [{ itemId: sku, desc: 'San pham X', qty: 10, amount: '10000000' }],
+      cogsTotal: '6000000',
+    });
+
+    // Reversal of that September sale posted in 2026-10 (cross-month reversal).
+    await seedJournalEntry(org, {
+      date: '2026-10-05',
+      description: 'Cross-month reversal of September sale',
+      sourceType: 'finance.journal_reversal',
+      sourceId: randomUUID(),
+      reversesEntryId: sale.entryId,
+      voidDocumentId: sale.docId,
+      lines: [
+        { account: '131', debit: '0', credit: '10000000', partyId: cust },
+        { account: '5111', debit: '10000000', credit: '0' },
+      ],
+    });
+
+    // September must retain its posted revenue (not retroactively erased by October reversal).
+    const sepReport = await rt.query<CostingProfitabilityReport>(
+      'finance.costing.profitability',
+      { month: '2026-09' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(sepReport.totals.totalRevenue).toBe('10000000');
+    expect(sepReport.totals.totalCogs).toBe('6000000');
+    expect(sepReport.byCustomer).toHaveLength(1);
+    expect(sepReport.byCustomer[0]).toMatchObject({ key: cust, revenue: '10000000' });
+    expect(sepReport.byChannel).toHaveLength(1);
+    expect(sepReport.byChannel[0]).toMatchObject({ key: 'direct', revenue: '10000000' });
+
+    // October must reflect the -10,000,000 reversal in totals, customer, and channel.
+    const octReport = await rt.query<CostingProfitabilityReport>(
+      'finance.costing.profitability',
+      { month: '2026-10' },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(octReport.totals.totalRevenue).toBe('-10000000');
+    expect(octReport.totals.totalCogs).toBe('0');
+    expect(octReport.byCustomer).toHaveLength(1);
+    expect(octReport.byCustomer[0]).toMatchObject({ key: cust, revenue: '-10000000' });
+    expect(octReport.byChannel).toHaveLength(1);
+    expect(octReport.byChannel[0]).toMatchObject({ key: 'direct', revenue: '-10000000' });
   });
 });

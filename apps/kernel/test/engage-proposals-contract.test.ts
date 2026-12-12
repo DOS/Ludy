@@ -23,8 +23,8 @@ describe('the Engage twins in the registry (#3863)', () => {
   it('has exactly the 26 twins of ENGAGE_PROPOSALS declare mode proposal: no prefix, no pattern, none more, none fewer', () => {
     const declared = all.filter((c) => (c.mcp as { mode?: string } | undefined)?.mode === 'proposal').map((c) => c.name);
     expect([...declared].sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(ENGAGE_PROPOSALS.length).toBe(26);
-    expect(new Set(ENGAGE_PROPOSALS.map((p) => p.command)).size).toBe(26);
+    expect(ENGAGE_PROPOSALS.length).toBe(27);
+    expect(new Set(ENGAGE_PROPOSALS.map((p) => p.command)).size).toBe(27);
   });
 
   it('has no preparer for any twin (a client\'s raw strict payload is what is stored), and none for what a twin runs', () => {

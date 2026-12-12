@@ -190,6 +190,8 @@ const REACHABLE = [
   'notes.mcp.my_notes:ludy.member.read',
   // Zalo OA follower broadcast counts-only audience read (#8182, graduated from KERNEL_READS_PENDING): company grants (owner/admin) only; pinned in mcp-zalo-broadcast.db.test.ts.
   'kernel.mcp.zalo_audience:ludy.read',
+  // Zalo OA share-info card wake read (#8183, graduated from KERNEL_WAKE_READS_PENDING): ids and sharedAt only for engage.contact_shared (never phone, name, address, or purpose text); company grants (owner/admin) alone; pinned in mcp-zalo-share-info.db.test.ts.
+  'kernel.wake.contact_shares:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -263,11 +265,8 @@ const CRM_READS: readonly string[] = [
   'crm.wake.due_back:ludy.read',
 ];
 
-// `kernel.wake.leads:ludy.read` graduated into REACHABLE in #8175 PR 2 Step 1 (step 0 was #8246).
-// #8183 (Zalo OA share-info card, step 0): `kernel.wake.contact_shares:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.contact_shared` (shareId, conversationId, partyId, and sharedAt only; never phone, name, address, or purpose text), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const KERNEL_WAKE_READS_PENDING: readonly string[] = [
-  'kernel.wake.contact_shares:ludy.read',
-];
+// `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
+const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
 // `kernel.mcp.review_links:ludy.read` (#8180) and `kernel.mcp.zalo_audience:ludy.read` (#8182) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
 const KERNEL_READS_PENDING: readonly string[] = [];
@@ -397,13 +396,13 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
     // #8177: the pack-level twin that applies an approved occasion campaign pack (the label on draft or queued posts, calendar notes, ideas) in one approval; it runs only from an approved proposal, as the approver.
     'social.occasion.pack_apply_approved': 'ludy.engage.write',
+    // #8183 (graduated from PROPOSALS_PENDING): the twin that sends the fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active 48h free reply window; it runs only from an approved proposal, as the approver.
+    'kernel.conversation.request_info_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
   const PROPOSALS_PENDING: Record<string, string> = {
     // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into PROPOSALS in Step 1.
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
-    // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window; it runs only from an approved proposal, as the approver.
-    'kernel.conversation.request_info_approved': 'ludy.engage.write',
     // Step 0 (#8185): proposal-only twin for Dy to propose sending one rebook invite email (fixed Ludy template, event type's public booking link, optional short note, never to a suppressed address) for a no-show or cancelled booking; graduates into PROPOSALS in Step 1.
     'crm.booking.rebook_invite_approved': 'ludy.engage.write',
   };
