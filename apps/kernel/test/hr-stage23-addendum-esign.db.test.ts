@@ -9,7 +9,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -35,11 +35,17 @@ import {
   sha256Hex,
   type BlobStore,
 } from '@ludy/kernel-runtime';
+import { PAYROLL_RULES } from '@ludy/l10n-vn';
 import { addendumEsignSync, hrCommands, hrQueries } from '@ludy/mod-hr';
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+
+vi.mock('@ludy/l10n-vn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
+  return { ...real, PAYROLL_RULES: real.PAYROLL_RULES.map((row) => ({ ...row })) };
+});
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -793,21 +799,31 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
     });
 
     // 7. Closed/approved payroll run blocks sync (HR_RUN_NOT_DRAFT 409 when targeted, skippedConflictCount in batch).
-    const runOpened = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-08' });
-    const runSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOpened.runId });
-    const hourlyLine = runSheet.lines.find((l) => l.employeeId === hourlyEmpId);
-    expect(hourlyLine).toBeDefined();
-    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
-      lineId: hourlyLine!.id,
-      inputs: { workedHours: '160' },
-    });
-    const updatedRunSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOpened.runId });
-    await o.exec(
-      o.owner,
-      'hr.payroll.run.approve',
-      { runId: runOpened.runId, fingerprint: updatedRunSheet.fingerprint, acceptFlags: true },
-      asMfa(o.owner),
-    );
+    const savedRuleStatuses = PAYROLL_RULES.map((row) => row.status);
+    for (const row of PAYROLL_RULES) (row as { status: string }).status = 'confirmed';
+    let runOpened!: HrRunWritten;
+    try {
+      runOpened = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-08' });
+      const runSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOpened.runId });
+      const hourlyLine = runSheet.lines.find((l) => l.employeeId === hourlyEmpId);
+      expect(hourlyLine).toBeDefined();
+      await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+        lineId: hourlyLine!.id,
+        inputs: { workedHours: '160' },
+      });
+      const updatedRunSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOpened.runId });
+      await o.exec(
+        o.owner,
+        'hr.payroll.run.approve',
+        { runId: runOpened.runId, fingerprint: updatedRunSheet.fingerprint, acceptFlags: true },
+        asMfa(o.owner),
+      );
+    } finally {
+      PAYROLL_RULES.forEach((row, idx) => {
+        const prev = savedRuleStatuses[idx];
+        if (prev !== undefined) (row as { status: string }).status = prev;
+      });
+    }
 
     const lockedAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
       employeeId: empId,
