@@ -388,6 +388,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   const PROPOSALS_PENDING: Record<string, string> = {
     // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into PROPOSALS in Step 1.
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
+    // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
+    'social.occasion.pack_apply_approved': 'ludy.engage.write',
   };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
