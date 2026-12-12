@@ -2352,6 +2352,9 @@ export function createRpcHandler(
           ),
         ),
         renew: os.hr.contract.renew.handler(hrCommand('hr.contract.renew')),
+        addendumTemplates: os.hr.contract.addendumTemplates.handler(hrQuery('hr.contract.addendum_templates')),
+        lifecycleQueue: os.hr.contract.lifecycleQueue.handler(hrQuery('hr.contract.lifecycle_queue')),
+        sendLifecycleReminders: os.hr.contract.sendLifecycleReminders.handler(hrCommand('hr.contract.reminders.send')),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
@@ -3509,6 +3512,11 @@ export function createRpcHandler(
       attachments: {
         list: os.notes.attachments.list.handler(notesQuery('notes.attachment.list')),
         delete: os.notes.attachments.delete.handler(notesCommand('notes.attachment.delete')),
+      },
+      shareLinks: {
+        list: os.notes.shareLinks.list.handler(notesQuery('notes.share_link.list')),
+        create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
+        revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
       },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),
