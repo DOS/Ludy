@@ -158,7 +158,8 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
 
   if (groups.isLoading) return null;
   if (groups.error && !groups.data) return <LoadError error={groups.error} refetch={groups.refetch} isFetching={groups.isFetching} />;
-  if (clean.length === 0 && look.length === 0) return null;
+  // The notice that only the first lines were read stands on its own when those lines gave nothing to show (#8167): hiding it would read as "nothing to match" while the period holds more.
+  if (clean.length === 0 && look.length === 0 && !groups.data?.more) return null;
   return (
     <Card className="mb-4 space-y-3 p-4" data-testid="match-groups">
       {clean.length > 0 && (
@@ -198,7 +199,11 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
           </ul>
         </div>
       )}
-      {groups.data?.more && <p className="text-xs text-warning">{t('more')}</p>}
+      {groups.data?.more && (
+        <p className="text-xs text-warning" role="status" data-testid="match-more">
+          {t('more')}
+        </p>
+      )}
     </Card>
   );
 }

@@ -15,77 +15,100 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // A date range of one legal entity's books (#1280): legalEntityId as in zLegalEntityChoice.
 const zRange = z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() });
 
+// The most parties the party list and the pickers show (the list was always cut here), and how many chosen parties a picker may ask to have added back (#8167).
+const PARTY_LIST_MAX = 500;
+const PARTY_PICK_INCLUDE_MAX = 5;
+
+// The parties of the party lists and pickers, `limit` rows at most, with the same rules for every caller.
+async function listParties(ctx: QueryContext, input: { q?: string | undefined; all?: boolean | undefined; ids?: readonly string[] | undefined }, limit: number) {
+  // A party and the parties marked as its duplicates (#887) are one: the list shows the kept party alone, with the
+  // documents of all of them, and finds it by the name or tax code of any of them.
+  const group = sql<string>`(SELECT x.id FROM ludy_kernel.party x WHERE x.org_id = p.org_id AND (x.id = p.id OR x.duplicate_of = p.id))`;
+  let query = ctx.trx
+    .selectFrom('ludy_kernel.party as p')
+    .select(['p.id', 'p.name', 'p.tax_code', 'p.address', 'p.email', 'p.phone', 'p.version'])
+    .select((eb) =>
+      eb
+        .selectFrom('ludy_finance.vendor_account_rule as r')
+        .select('r.debit_account')
+        .whereRef('r.org_id', '=', 'p.org_id')
+        .whereRef('r.party_id', '=', 'p.id')
+        .as('default_account'),
+    )
+    .select((eb) =>
+      eb
+        .selectFrom('ludy_finance.purchase_document as d')
+        .select(eb.fn.countAll<string>().as('n'))
+        .whereRef('d.org_id', '=', 'p.org_id')
+        .where(sql<boolean>`d.party_id IN ${group}`)
+        .where('d.direction', '=', 'purchase')
+        .as('document_count'),
+    )
+    .select(
+      sql<Array<{ id: string; name: string; taxCode: string | null }>>`(
+        SELECT coalesce(json_agg(json_build_object('id', x.id, 'name', x.name, 'taxCode', x.tax_code) ORDER BY x.name, x.id), '[]'::json)
+          FROM ludy_kernel.party x WHERE x.org_id = p.org_id AND x.duplicate_of = p.id)`.as('duplicates'),
+    )
+    .where('p.org_id', '=', ctx.orgId)
+    .where('p.duplicate_of', 'is', null)
+    // Case-insensitive by name, on party_name_idx (org_id, lower(name)): the scan stops at the 500th row instead of
+    // reading and checking every party of the org (#999). `limit` is 500 for the list and 501 for the picker, which reads one more than it shows to tell it was cut (#8167).
+    .orderBy(sql`lower(p.name)`)
+    .orderBy('p.name')
+    .orderBy('p.id')
+    .limit(limit);
+  if (input.ids) query = query.where('p.id', 'in', [...input.ids]);
+  // Vendors: every party but the customers of sales (issue #313) that never sold to the org.
+  if (!input.all) {
+    query = query.where(
+      sql<boolean>`NOT (
+        EXISTS (SELECT 1 FROM ludy_finance.purchase_document s WHERE s.org_id = p.org_id AND s.party_id IN ${group} AND s.direction = 'sale')
+        AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document b WHERE b.org_id = p.org_id AND b.party_id IN ${group} AND b.direction = 'purchase'))`,
+    );
+  }
+  if (input.q) {
+    const term = `%${input.q.toLowerCase()}%`;
+    // The parties that match, mapped to the kept party of their group, found once (an array, so the planner cannot
+    // turn it back into a per-party check along the name index: it overestimates LIKE matches, #999) and read by key.
+    query = query.where(
+      sql<boolean>`p.id = ANY (ARRAY(SELECT coalesce(m.duplicate_of, m.id) FROM ludy_kernel.party m
+        WHERE m.org_id = ${ctx.orgId}::uuid AND (lower(m.name) LIKE ${term} OR m.tax_code LIKE ${term})))`,
+    );
+  }
+  return (await query.execute()).map((r) => ({
+    id: r.id,
+    name: r.name,
+    taxCode: r.tax_code,
+    address: r.address,
+    email: r.email,
+    phone: r.phone,
+    version: r.version,
+    documentCount: Number(r.document_count ?? 0),
+    defaultAccount: r.default_account ?? null,
+    duplicates: r.duplicates,
+  }));
+}
+
 export const vendorsList = defineQuery({
   name: 'finance.vendors.list',
   // all: customers of sales too (the party picker of cash and bank vouchers, #327); vendors only otherwise.
   input: z.object({ q: z.string().max(100).optional(), all: z.boolean().optional() }),
   access: ALL,
+  handler: (ctx, input) => listParties(ctx, input, PARTY_LIST_MAX),
+});
+
+// The party pickers of vouchers (#8167): the same parties as the list (the first PARTY_LIST_MAX by name, or by the `q` filter on name and tax code), with `truncated` when more matched than are shown, and the parties named in
+// `include` (the one already chosen on the form) added when they are not among them, so a chosen party outside the first page keeps its name. The list query keeps returning a plain array for its other callers.
+export const partiesPick = defineQuery({
+  name: 'finance.parties.pick',
+  input: z.object({ q: z.string().max(100).optional(), all: z.boolean().optional(), include: z.array(zId).max(PARTY_PICK_INCLUDE_MAX).optional() }),
+  access: ALL,
   handler: async (ctx, input) => {
-    // A party and the parties marked as its duplicates (#887) are one: the list shows the kept party alone, with the
-    // documents of all of them, and finds it by the name or tax code of any of them.
-    const group = sql<string>`(SELECT x.id FROM ludy_kernel.party x WHERE x.org_id = p.org_id AND (x.id = p.id OR x.duplicate_of = p.id))`;
-    let query = ctx.trx
-      .selectFrom('ludy_kernel.party as p')
-      .select(['p.id', 'p.name', 'p.tax_code', 'p.address', 'p.email', 'p.phone', 'p.version'])
-      .select((eb) =>
-        eb
-          .selectFrom('ludy_finance.vendor_account_rule as r')
-          .select('r.debit_account')
-          .whereRef('r.org_id', '=', 'p.org_id')
-          .whereRef('r.party_id', '=', 'p.id')
-          .as('default_account'),
-      )
-      .select((eb) =>
-        eb
-          .selectFrom('ludy_finance.purchase_document as d')
-          .select(eb.fn.countAll<string>().as('n'))
-          .whereRef('d.org_id', '=', 'p.org_id')
-          .where(sql<boolean>`d.party_id IN ${group}`)
-          .where('d.direction', '=', 'purchase')
-          .as('document_count'),
-      )
-      .select(
-        sql<Array<{ id: string; name: string; taxCode: string | null }>>`(
-          SELECT coalesce(json_agg(json_build_object('id', x.id, 'name', x.name, 'taxCode', x.tax_code) ORDER BY x.name, x.id), '[]'::json)
-            FROM ludy_kernel.party x WHERE x.org_id = p.org_id AND x.duplicate_of = p.id)`.as('duplicates'),
-      )
-      .where('p.org_id', '=', ctx.orgId)
-      .where('p.duplicate_of', 'is', null)
-      // Case-insensitive by name, on party_name_idx (org_id, lower(name)): the scan stops at the 500th row instead of
-      // reading and checking every party of the org (#999).
-      .orderBy(sql`lower(p.name)`)
-      .orderBy('p.name')
-      .orderBy('p.id')
-      .limit(500);
-    // Vendors: every party but the customers of sales (issue #313) that never sold to the org.
-    if (!input.all) {
-      query = query.where(
-        sql<boolean>`NOT (
-          EXISTS (SELECT 1 FROM ludy_finance.purchase_document s WHERE s.org_id = p.org_id AND s.party_id IN ${group} AND s.direction = 'sale')
-          AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document b WHERE b.org_id = p.org_id AND b.party_id IN ${group} AND b.direction = 'purchase'))`,
-      );
-    }
-    if (input.q) {
-      const term = `%${input.q.toLowerCase()}%`;
-      // The parties that match, mapped to the kept party of their group, found once (an array, so the planner cannot
-      // turn it back into a per-party check along the name index: it overestimates LIKE matches, #999) and read by key.
-      query = query.where(
-        sql<boolean>`p.id = ANY (ARRAY(SELECT coalesce(m.duplicate_of, m.id) FROM ludy_kernel.party m
-          WHERE m.org_id = ${ctx.orgId}::uuid AND (lower(m.name) LIKE ${term} OR m.tax_code LIKE ${term})))`,
-      );
-    }
-    return (await query.execute()).map((r) => ({
-      id: r.id,
-      name: r.name,
-      taxCode: r.tax_code,
-      address: r.address,
-      email: r.email,
-      phone: r.phone,
-      version: r.version,
-      documentCount: Number(r.document_count ?? 0),
-      defaultAccount: r.default_account ?? null,
-      duplicates: r.duplicates,
-    }));
+    const read = await listParties(ctx, input, PARTY_LIST_MAX + 1);
+    const items = read.slice(0, PARTY_LIST_MAX);
+    const missing = (input.include ?? []).filter((id) => !items.some((p) => p.id === id));
+    const extra = missing.length > 0 ? (await listParties(ctx, { all: true, ids: missing }, missing.length)) : [];
+    return { items: [...items, ...extra], truncated: read.length > PARTY_LIST_MAX };
   },
 });
 

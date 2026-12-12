@@ -126,7 +126,7 @@ async function customerOf(trx: QueryContext['trx'], orgId: string, target: AskTa
     .where('c.id', '=', target.targetId)
     .executeTakeFirst();
   if (!thread || thread.party_id === null) return null;
-  if (thread.kind === 'email' && thread.sender_unverified !== false) return null;
+  if (thread.kind === 'lead' || (thread.kind === 'email' && thread.sender_unverified !== false)) return null;
   return { kind: 'party', id: thread.party_id };
 }
 

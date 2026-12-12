@@ -32,7 +32,7 @@ export interface ConversationTaskTitleMessage {
 }
 
 export interface ConversationTaskTitleInput {
-  kind: 'comment_thread' | 'direct' | 'email';
+  kind: 'comment_thread' | 'direct' | 'email' | 'lead';
   channelName: string;
   subject: string | null;
   messages: readonly ConversationTaskTitleMessage[];
@@ -40,7 +40,7 @@ export interface ConversationTaskTitleInput {
 }
 
 export interface PreparedConversationTaskTitleInput {
-  kind: 'comment_thread' | 'direct' | 'email';
+  kind: 'comment_thread' | 'direct' | 'email' | 'lead';
   channelName: string;
   subject: string | null;
   messages: readonly ConversationTaskTitleMessage[];
