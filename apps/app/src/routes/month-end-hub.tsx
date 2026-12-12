@@ -4,7 +4,7 @@
 // (with deterministic AI-off fallback), 4-step keyboard-navigable workbench (Checklist,
 // 6-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -51,7 +51,7 @@ import {
 } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient, uploadFiles } from '../lib/api.ts';
-import { resolveTabFromUrl } from '../lib/finance-nav-prefs.ts';
+import { syncTabToUrl } from '../lib/finance-nav-prefs.ts';
 import { formatMoney } from '../lib/format.ts';
 import { COUNTED_ITEMS, closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 import {
@@ -63,6 +63,7 @@ import {
   decodeBase64ToBlob,
   filterManagerialPnlRows,
   pairTotalDiffAmount,
+  resolveMonthEndHubTab,
   resolveReceiptContentType,
   shortSha256,
   sortManagerialPnlRows,
@@ -1147,9 +1148,10 @@ export function MonthEndHubView({
   const tChecklist = useTranslations('financeOverview.monthClose');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
+  const location = useLocation();
   const [month, setMonth] = useState(() => defaultCloseMonth(today));
   const [activeTab, setActiveTab] = useState<MonthEndHubTab>(
-    () => initialTab ?? resolveTabFromUrl(MONTH_END_HUB_TABS, 'cross_audit'),
+    () => initialTab ?? resolveMonthEndHubTab(location.searchStr, location.hash),
   );
   const live = useStreamLive();
   const ai = useAiAvailability('finance');
@@ -1163,20 +1165,20 @@ export function MonthEndHubView({
 
   const checklistQuery = useQuery({
     ...orpc.financeMonthClose.get.queryOptions({ input }),
-    enabled: entity.ready,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+    enabled: entity.ready && activeTab === 'checklist',
+    refetchInterval: activeTab === 'checklist' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const crossAuditQuery = useQuery({
     ...orpc.financeMonthEnd.crossAudit.queryOptions({ input }),
     enabled: entity.ready,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+    refetchInterval: activeTab === 'cross_audit' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const managerialPnlQuery = useQuery({
     ...orpc.financeMonthEnd.managerialPnl.queryOptions({ input }),
-    enabled: entity.ready,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+    enabled: entity.ready && activeTab === 'managerial_pnl',
+    refetchInterval: activeTab === 'managerial_pnl' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const receiptsQuery = useQuery({
@@ -1186,8 +1188,8 @@ export function MonthEndHubView({
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
+    enabled: entity.ready && activeTab === 'receipts',
+    refetchInterval: activeTab === 'receipts' ? pollEvery(live, 60_000, SAFETY_POLL_MS) : false,
   });
 
   const shouldQuerySummary = entity.ready && (ai.status === 'ready' || ai.status === 'unknown');
@@ -1203,14 +1205,15 @@ export function MonthEndHubView({
     retry: false,
   });
 
-  // Keep URL query parameter in sync when switching tabs.
+  // Keep activeTab in sync with in-app navigation (e.g. #receipts deep link or browser Back).
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') !== activeTab) {
-      url.searchParams.set('tab', activeTab);
-      window.history.replaceState(window.history.state, '', url.toString());
-    }
+    if (initialTab !== undefined) return;
+    setActiveTab(resolveMonthEndHubTab(location.searchStr, location.hash));
+  }, [initialTab, location.searchStr, location.hash]);
+
+  // Keep URL query parameter in sync when switching tabs and clear stale tab hashes.
+  useEffect(() => {
+    syncTabToUrl(activeTab, 'cross_audit', MONTH_END_HUB_TABS);
   }, [activeTab]);
 
   const tabButtonRefs = useRef<Partial<Record<MonthEndHubTab, HTMLButtonElement | null>>>({});
@@ -1405,12 +1408,14 @@ export function MonthEndHubView({
           return (
             <button
               key={tab}
+              id={`month-end-tab-${tab}`}
               ref={(el) => {
                 tabButtonRefs.current[tab] = el;
               }}
               type="button"
               role="tab"
               aria-selected={selected}
+              aria-controls={selected ? `month-end-tabpanel-${tab}` : undefined}
               tabIndex={selected ? 0 : -1}
               onClick={() => setActiveTab(tab)}
               onKeyDown={(e) => handleTabKeyDown(e, index)}
@@ -1428,7 +1433,12 @@ export function MonthEndHubView({
         })}
       </div>
 
-      <div role="tabpanel" data-testid={`month-end-tabpanel-${activeTab}`}>
+      <div
+        id={`month-end-tabpanel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`month-end-tab-${activeTab}`}
+        data-testid={`month-end-tabpanel-${activeTab}`}
+      >
         {activeTab === 'checklist' && (
           <div className="space-y-4">
             <PeriodicOpsPanel

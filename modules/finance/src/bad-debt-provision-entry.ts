@@ -11,6 +11,8 @@
 import { sql } from 'kysely';
 import { JOURNAL_VOUCHER_KIND, badDebtKey, parseBadDebtKey } from '@ludy/kernel-contract';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
+import { PROVISION_ACCOUNT } from './bad-debt-provision.ts';
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
@@ -26,7 +28,17 @@ export interface StandingBadDebtEntry {
 // (or a sub-account). `reversedOn` is the date of a reversal that came after it, null when there is none.
 export async function standingBadDebtEntries(ctx: Ctx, legalEntityId: string, asOf: string): Promise<StandingBadDebtEntry[]> {
   const rows = await ctx.trx
-    .selectFrom('ludy_finance.journal_entry as e')
+    .selectFrom(
+      ctx.trx
+        .selectFrom('ludy_finance.journal_line as l')
+        .select('l.entry_id')
+        .distinct()
+        .where('l.org_id', '=', ctx.orgId)
+        .where('l.legal_entity_id', '=', legalEntityId)
+        .where(prefixConditionSql(sql.ref('l.account_code'), PROVISION_ACCOUNT))
+        .as('pl'),
+    )
+    .innerJoin('ludy_finance.journal_entry as e', (join) => join.on('e.org_id', '=', ctx.orgId).onRef('e.id', '=', 'pl.entry_id'))
     .select(['e.id', sql<string>`e.entry_date::text`.as('entry_date'), sql<string | null>`(SELECT pg_catalog.min(r.entry_date)::text FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.as('reversed_on')])
     .where('e.org_id', '=', ctx.orgId)
     .where('e.legal_entity_id', '=', legalEntityId)
@@ -34,7 +46,6 @@ export async function standingBadDebtEntries(ctx: Ctx, legalEntityId: string, as
     .where('e.reverses_entry_id', 'is', null)
     .where(sql<boolean>`pg_catalog.strpos(e.description, ${badDebtKey(asOf)}) > 0`)
     .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id AND r.entry_date <= ${asOf}::date)`)
-    .where(sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line l WHERE l.org_id = e.org_id AND l.entry_id = e.id AND l.account_code LIKE '2293%')`)
     .orderBy('e.entry_date')
     .orderBy('e.id')
     .execute();
@@ -47,9 +58,9 @@ export async function pendingBadDebtProposal(ctx: Ctx, legalEntityId: string, as
     .selectFrom('ludy_kernel.proposal')
     .select('id')
     .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
     .where('kind', '=', JOURNAL_VOUCHER_KIND)
     .where('status', 'in', ['pending', 'approved'])
-    .where(sql<boolean>`payload->>'legalEntityId' = ${legalEntityId}`)
     .where(sql<boolean>`pg_catalog.strpos(payload->>'description', ${badDebtKey(asOf)}) > 0`)
     .orderBy('created_at')
     .orderBy('id');

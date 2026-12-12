@@ -259,7 +259,7 @@ describe('findHighValueMissingTaxCode', () => {
         partyId: PARTY_A,
         partyName: 'NCC Dưới ngưỡng 5M',
         invoiceNumber: 'INV-4.99M',
-        invoiceDate: '2026-08-14',
+        invoiceDate: '2026-08-13',
         total: '4999999.99',
         currency: 'VND',
         taxCode: null,
@@ -290,7 +290,7 @@ describe('findHighValueMissingTaxCode', () => {
         partyId: PARTY_A,
         partyName: 'NCC Kỳ cũ 19M',
         invoiceNumber: 'INV-LEGACY-19M',
-        invoiceDate: '2025-06-30',
+        invoiceDate: '2025-06-29',
         total: '19999999.99',
         currency: 'VND',
         taxCode: null,
@@ -323,6 +323,92 @@ describe('findHighValueMissingTaxCode', () => {
     expect(items[2]?.thresholdCitation).toBe(RISK_CONTROL_LEGACY_THRESHOLD_CITATION);
   });
 
+  it('aggregates same-day split purchases from one supplier missing taxCode against the 5M/20M threshold (#8358)', () => {
+    const docs: RiskControlPurchaseDocInput[] = [
+      // 2 x 3M VND = 6M VND >= 5M on 2026-08-15 -> both flagged
+      {
+        documentId: '00000000-0000-4000-8000-000000000301',
+        partyId: PARTY_A,
+        partyName: 'NCC Tach Hoa Don',
+        invoiceNumber: 'SPLIT-1',
+        invoiceDate: '2026-08-15',
+        total: '3000000',
+        currency: 'VND',
+        taxCode: null,
+      },
+      {
+        documentId: '00000000-0000-4000-8000-000000000302',
+        partyId: PARTY_A,
+        partyName: 'NCC Tach Hoa Don',
+        invoiceNumber: 'SPLIT-2',
+        invoiceDate: '2026-08-15',
+        total: '3000000',
+        currency: 'VND',
+        taxCode: '   ',
+      },
+      // Different supplier same day (3M < 5M) -> ignored
+      {
+        documentId: '00000000-0000-4000-8000-000000000303',
+        partyId: PARTY_B,
+        partyName: 'NCC Khac',
+        invoiceNumber: 'OTHER-1',
+        invoiceDate: '2026-08-15',
+        total: '3000000',
+        currency: 'VND',
+        taxCode: null,
+      },
+      // Same supplier next day (3M + 3M voided = 3M < 5M) -> ignored
+      {
+        documentId: '00000000-0000-4000-8000-000000000304',
+        partyId: PARTY_A,
+        partyName: 'NCC Tach Hoa Don',
+        invoiceNumber: 'NEXT-1',
+        invoiceDate: '2026-08-16',
+        total: '3000000',
+        currency: 'VND',
+        taxCode: null,
+      },
+      {
+        documentId: '00000000-0000-4000-8000-000000000305',
+        partyId: PARTY_A,
+        partyName: 'NCC Tach Hoa Don',
+        invoiceNumber: 'NEXT-VOID',
+        invoiceDate: '2026-08-16',
+        total: '3000000',
+        currency: 'VND',
+        taxCode: null,
+        voided: true,
+      },
+      // Pre-2025-07-01: 2 x 3M = 6M < 20M -> ignored
+      {
+        documentId: '00000000-0000-4000-8000-000000000306',
+        partyId: PARTY_A,
+        partyName: 'NCC Cu',
+        invoiceNumber: 'LEG-1',
+        invoiceDate: '2025-06-15',
+        total: '3000000',
+        currency: 'VND',
+        taxCode: null,
+      },
+      {
+        documentId: '00000000-0000-4000-8000-000000000307',
+        partyId: PARTY_A,
+        partyName: 'NCC Cu',
+        invoiceNumber: 'LEG-2',
+        invoiceDate: '2025-06-15',
+        total: '3000000',
+        currency: 'VND',
+        taxCode: null,
+      },
+    ];
+
+    const items = findHighValueMissingTaxCode(docs);
+    expect(items.map((item) => item.documentId)).toEqual([
+      '00000000-0000-4000-8000-000000000301',
+      '00000000-0000-4000-8000-000000000302',
+    ]);
+  });
+
   it('evaluates foreign-currency invoices in VND equivalent and flags missing exchange rates conservatively', () => {
     const docs: RiskControlPurchaseDocInput[] = [
       {
@@ -343,7 +429,7 @@ describe('findHighValueMissingTaxCode', () => {
         partyId: PARTY_A,
         partyName: 'Foreign Vendor Under',
         invoiceNumber: 'USD-100',
-        invoiceDate: '2026-08-14',
+        invoiceDate: '2026-08-12',
         total: '100',
         currency: 'USD',
         exchangeRate: '25450',

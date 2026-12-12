@@ -331,6 +331,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.tenant_member': KernelTenantMemberTable;
   'ludy_kernel.today_mail': KernelTodayMailTable;
   'ludy_kernel.usage_deferral': KernelUsageDeferralTable;
+  'ludy_kernel.zalo_broadcast': KernelZaloBroadcastTable;
+  'ludy_kernel.zalo_broadcast_config': KernelZaloBroadcastConfigTable;
+  'ludy_kernel.zalo_broadcast_opt_out': KernelZaloBroadcastOptOutTable;
 }
 
 export interface LudyMeetingsSchema {
@@ -4912,6 +4915,7 @@ export interface KernelChannelConnectionTable {
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncertain_cursor: string | null;
   hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
+  place_id: string | null;
 }
 
 /** ludy_kernel.contact_point */
@@ -5126,6 +5130,7 @@ export interface KernelConversationTable {
   lead_ad_name: ColumnType<string | null, string | null, NotGranted>;
   lead_form_id: ColumnType<string | null, string | null, NotGranted>;
   party_linked_by: string | null;
+  marketplace_order_no: string | null;
 }
 
 /** ludy_kernel.currency */
@@ -5994,6 +5999,67 @@ export interface KernelUsageDeferralTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_kernel.zalo_broadcast_config */
+export interface KernelZaloBroadcastConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  enabled: Generated<boolean>;
+  unit_cost_vnd: Generated<string>;
+  monthly_cap_vnd: Generated<string>;
+  cooldown_days: Generated<number>;
+  default_recency_days: Generated<number>;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.zalo_broadcast_opt_out */
+export interface KernelZaloBroadcastOptOutTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  external_user_id_hash: string;
+  identity_id: string | null;
+  reason: string;
+  recorded_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.zalo_broadcast */
+export interface KernelZaloBroadcastTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  status: Generated<string>;
+  body: string;
+  media_file_id: string | null;
+  button_label: string | null;
+  button_url: string | null;
+  recency_days: Generated<number>;
+  audience_count: Generated<number>;
+  unit_cost_vnd: Generated<string>;
+  estimated_cost_vnd: Generated<string>;
+  approved_max_cost_vnd: string | null;
+  month_key: string | null;
+  origin: Generated<string>;
+  actor_origin: Generated<string>;
+  tainted: Generated<boolean>;
+  ai_grant_id: string | null;
+  revision: Generated<number>;
+  created_by: string;
+  updated_by: string;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  proposal_id: string | null;
+  external_broadcast_id: string | null;
+  sent_count: Generated<number>;
+  failed_count: Generated<number>;
+  error_code: string | null;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_meetings.action_item */
 export interface MeetingsActionItemTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -6505,6 +6571,9 @@ export interface NotesNoteTable {
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
   ai_coworker: ColumnType<string | null, string | null, NotGranted>;
   mcp_dedupe_key: ColumnType<string | null, string | null, NotGranted>;
+  editable_by_org: Generated<boolean>;
+  parent_note_id: string | null;
+  last_edited_by: string | null;
 }
 
 /** ludy_notes.note_template */
@@ -7098,6 +7167,11 @@ export interface ProjectsProjectTable {
   cycle_duration_weeks: Generated<number>;
   points_enabled: Generated<boolean>;
   visibility: Generated<string>;
+  billing_mode: string | null;
+  budget_amount: string | null;
+  budget_currency: Generated<string>;
+  budget_hours: string | null;
+  client_party_id: string | null;
 }
 
 /** ludy_projects.project_task_field_value */

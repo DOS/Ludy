@@ -120,9 +120,10 @@ function parseRelatedInvoice(doc: Document): EInvoiceXmlRelatedInvoice | null {
 
 export function isXmlInvoiceFile(fileMeta: { filename: string; contentType: string } | null | undefined): boolean {
   if (!fileMeta) return false;
-  const ct = fileMeta.contentType.toLowerCase();
-  const fn = fileMeta.filename.toLowerCase();
-  return ct.includes('xml') || fn.endsWith('.xml');
+  const mime = (fileMeta.contentType.split(';', 1)[0] ?? '').trim().toLowerCase();
+  const fn = fileMeta.filename.trim().toLowerCase();
+  if (mime === 'application/xml' || mime === 'text/xml') return true;
+  return fn.endsWith('.xml');
 }
 
 export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null {
