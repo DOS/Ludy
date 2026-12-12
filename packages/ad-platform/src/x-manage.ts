@@ -22,7 +22,7 @@ import {
   xWriteMicros,
   xWriteRateLimitReset,
   xWriteUtcIso,
-  type XWriteAppConfig,
+  type XWriteClientConfig,
 } from './x-write-connector.ts';
 
 const LEVEL_PATHS: Readonly<Record<ManageLevel, string>> = {
@@ -40,16 +40,16 @@ function statusWord(deleted: unknown, value: unknown): PlatformObjectStatus {
   return word === 'active' ? 'active' : word === 'paused' ? 'paused' : word === 'archived' || word === 'deleted' ? 'archived' : 'other';
 }
 
-export interface XAdManagerOptions extends XWriteAppConfig {
+export type XAdManagerOptions = XWriteClientConfig & {
   writer: Pick<AdWriter, 'setStatus'>;
   activator: AdActivator;
   version?: string;
   fetch?: Fetch;
   now?: () => Date;
-}
+};
 
 export class XAdManager implements AdManager {
-  private readonly app: XWriteAppConfig;
+  private readonly app: XWriteClientConfig;
   private readonly fetch: Fetch;
   private readonly version: string;
   private readonly now: () => Date;
@@ -59,7 +59,10 @@ export class XAdManager implements AdManager {
   constructor(options: XAdManagerOptions) {
     const version = options.version ?? X_WRITE_API_VERSION;
     validateXWriteApp(options, version);
-    this.app = { clientId: options.clientId, clientSecret: options.clientSecret };
+    this.app =
+      'hubBacked' in options && options.hubBacked === true
+        ? { hubBacked: true, ...(options.clientId ? { clientId: options.clientId } : {}), ...(options.clientSecret ? { clientSecret: options.clientSecret } : {}) }
+        : { clientId: options.clientId, clientSecret: options.clientSecret };
     this.fetch = xAdsHostsOnly(options.fetch);
     this.version = version;
     this.now = options.now ?? (() => new Date());

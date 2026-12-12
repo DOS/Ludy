@@ -18,6 +18,14 @@ import { SandboxAdManager } from './sandbox-manage.ts';
 import { META_WRITE_PROVIDER } from './meta-write-connector.ts';
 import { MetaAdWriter } from './meta-write.ts';
 import { MetaAdStateReader } from './meta-state.ts';
+import {
+  withOAuthHubActivator,
+  withOAuthHubLaunchWriter,
+  withOAuthHubManager,
+  withOAuthHubPauser,
+  withOAuthHubStateReader,
+  type OAuthHubAdapterOption,
+} from './oauth-hub-adapters.ts';
 import { pauserOf, type AdPauser } from './pausers.ts';
 import { SandboxAdActivator } from './sandbox-activate.ts';
 import { SandboxAdStateReader } from './sandbox-state.ts';
@@ -67,6 +75,8 @@ export interface LaunchWritersOptions {
   tiktok?: { appId: string; appSecret: string; version?: string };
   // X Ads v12: only when ADS_LIVE_LAUNCH is on, with the write app OAuth 2.0 client credentials.
   x?: { clientId: string; clientSecret: string; version?: string };
+  // External OAuth hub: only when ADS_LIVE_LAUNCH is on and hub providers include write adapters.
+  oauthHub?: OAuthHubAdapterOption;
 }
 
 // The launch writers of a deployment, by the provider id of the write connection they work with. A provider without one has no entry: its launches stay queued,
@@ -94,6 +104,26 @@ export function adLaunchWriters(options: LaunchWritersOptions): Readonly<Record<
   if (options.x) {
     const xWriter = new XAdWriter(options.x);
     writers[X_WRITE_PROVIDER] = launchWriterOf(xWriter);
+  }
+  if (options.oauthHub) {
+    const hub = options.oauthHub;
+    const hubSet = new Set<string>(hub.providers);
+    if (hubSet.has(META_WRITE_PROVIDER)) {
+      const hubMeta = launchWriterOf(new MetaAdWriter({ appSecret: '', ...(hub.graphVersion ? { graphVersion: hub.graphVersion } : {}) }));
+      writers[META_WRITE_PROVIDER] = withOAuthHubLaunchWriter(writers[META_WRITE_PROVIDER] ?? hubMeta, hub.client, META_WRITE_PROVIDER, hubMeta);
+    }
+    if (hubSet.has(GOOGLE_WRITE_PROVIDER)) {
+      const hubGoogle = launchWriterOf(new GoogleAdWriter({ hubBacked: true, ...(hub.googleDeveloperToken ? { developerToken: hub.googleDeveloperToken } : {}) }));
+      writers[GOOGLE_WRITE_PROVIDER] = withOAuthHubLaunchWriter(writers[GOOGLE_WRITE_PROVIDER] ?? hubGoogle, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
+    }
+    if (hubSet.has(TIKTOK_WRITE_PROVIDER)) {
+      const hubTikTok = launchWriterOf(new TikTokAdWriter({}));
+      writers[TIKTOK_WRITE_PROVIDER] = withOAuthHubLaunchWriter(writers[TIKTOK_WRITE_PROVIDER] ?? hubTikTok, hub.client, TIKTOK_WRITE_PROVIDER, hubTikTok);
+    }
+    if (hubSet.has(X_WRITE_PROVIDER)) {
+      const hubX = launchWriterOf(new XAdWriter({ hubBacked: true }));
+      writers[X_WRITE_PROVIDER] = withOAuthHubLaunchWriter(writers[X_WRITE_PROVIDER] ?? hubX, hub.client, X_WRITE_PROVIDER, hubX);
+    }
   }
   return Object.freeze(writers);
 }
@@ -124,6 +154,26 @@ export function adPausers(options: LaunchWritersOptions): Readonly<Record<string
     const xWriter = new XAdWriter(options.x);
     pausers[X_WRITE_PROVIDER] = pauserOf(xWriter);
   }
+  if (options.oauthHub) {
+    const hub = options.oauthHub;
+    const hubSet = new Set<string>(hub.providers);
+    if (hubSet.has(META_WRITE_PROVIDER)) {
+      const hubMeta = pauserOf(new MetaAdWriter({ appSecret: '', ...(hub.graphVersion ? { graphVersion: hub.graphVersion } : {}) }));
+      pausers[META_WRITE_PROVIDER] = withOAuthHubPauser(pausers[META_WRITE_PROVIDER] ?? hubMeta, hub.client, META_WRITE_PROVIDER, hubMeta);
+    }
+    if (hubSet.has(GOOGLE_WRITE_PROVIDER)) {
+      const hubGoogle = pauserOf(new GoogleAdWriter({ hubBacked: true, ...(hub.googleDeveloperToken ? { developerToken: hub.googleDeveloperToken } : {}) }));
+      pausers[GOOGLE_WRITE_PROVIDER] = withOAuthHubPauser(pausers[GOOGLE_WRITE_PROVIDER] ?? hubGoogle, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
+    }
+    if (hubSet.has(TIKTOK_WRITE_PROVIDER)) {
+      const hubTikTok = pauserOf(new TikTokAdWriter({}));
+      pausers[TIKTOK_WRITE_PROVIDER] = withOAuthHubPauser(pausers[TIKTOK_WRITE_PROVIDER] ?? hubTikTok, hub.client, TIKTOK_WRITE_PROVIDER, hubTikTok);
+    }
+    if (hubSet.has(X_WRITE_PROVIDER)) {
+      const hubX = pauserOf(new XAdWriter({ hubBacked: true }));
+      pausers[X_WRITE_PROVIDER] = withOAuthHubPauser(pausers[X_WRITE_PROVIDER] ?? hubX, hub.client, X_WRITE_PROVIDER, hubX);
+    }
+  }
   return Object.freeze(pausers);
 }
 
@@ -150,6 +200,26 @@ export function adActivators(options: LaunchWritersOptions): Readonly<Record<str
   if (options.x) {
     activators[X_WRITE_PROVIDER] = activatorOf(new XAdActivator(options.x));
   }
+  if (options.oauthHub) {
+    const hub = options.oauthHub;
+    const hubSet = new Set<string>(hub.providers);
+    if (hubSet.has(META_WRITE_PROVIDER)) {
+      const hubMeta = activatorOf(new MetaAdActivator({ appSecret: '', ...(hub.graphVersion ? { graphVersion: hub.graphVersion } : {}) }));
+      activators[META_WRITE_PROVIDER] = withOAuthHubActivator(activators[META_WRITE_PROVIDER] ?? hubMeta, hub.client, META_WRITE_PROVIDER, hubMeta);
+    }
+    if (hubSet.has(GOOGLE_WRITE_PROVIDER)) {
+      const hubGoogle = activatorOf(new GoogleAdActivator({ hubBacked: true, ...(hub.googleDeveloperToken ? { developerToken: hub.googleDeveloperToken } : {}) }));
+      activators[GOOGLE_WRITE_PROVIDER] = withOAuthHubActivator(activators[GOOGLE_WRITE_PROVIDER] ?? hubGoogle, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
+    }
+    if (hubSet.has(TIKTOK_WRITE_PROVIDER)) {
+      const hubTikTok = activatorOf(new TikTokAdActivator({}));
+      activators[TIKTOK_WRITE_PROVIDER] = withOAuthHubActivator(activators[TIKTOK_WRITE_PROVIDER] ?? hubTikTok, hub.client, TIKTOK_WRITE_PROVIDER, hubTikTok);
+    }
+    if (hubSet.has(X_WRITE_PROVIDER)) {
+      const hubX = activatorOf(new XAdActivator({ hubBacked: true }));
+      activators[X_WRITE_PROVIDER] = withOAuthHubActivator(activators[X_WRITE_PROVIDER] ?? hubX, hub.client, X_WRITE_PROVIDER, hubX);
+    }
+  }
   return Object.freeze(activators);
 }
 
@@ -175,6 +245,26 @@ export function adStateReaders(options: LaunchWritersOptions): Readonly<Record<s
   }
   if (options.x) {
     readers[X_WRITE_PROVIDER] = stateReaderOf(new XAdStateReader(options.x));
+  }
+  if (options.oauthHub) {
+    const hub = options.oauthHub;
+    const hubSet = new Set<string>(hub.providers);
+    if (hubSet.has(META_WRITE_PROVIDER)) {
+      const hubMeta = stateReaderOf(new MetaAdStateReader({ appSecret: '', ...(hub.graphVersion ? { graphVersion: hub.graphVersion } : {}) }));
+      readers[META_WRITE_PROVIDER] = withOAuthHubStateReader(readers[META_WRITE_PROVIDER] ?? hubMeta, hub.client, META_WRITE_PROVIDER, hubMeta);
+    }
+    if (hubSet.has(GOOGLE_WRITE_PROVIDER)) {
+      const hubGoogle = stateReaderOf(new GoogleAdStateReader({ hubBacked: true, ...(hub.googleDeveloperToken ? { developerToken: hub.googleDeveloperToken } : {}) }));
+      readers[GOOGLE_WRITE_PROVIDER] = withOAuthHubStateReader(readers[GOOGLE_WRITE_PROVIDER] ?? hubGoogle, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
+    }
+    if (hubSet.has(TIKTOK_WRITE_PROVIDER)) {
+      const hubTikTok = stateReaderOf(new TikTokAdStateReader({}));
+      readers[TIKTOK_WRITE_PROVIDER] = withOAuthHubStateReader(readers[TIKTOK_WRITE_PROVIDER] ?? hubTikTok, hub.client, TIKTOK_WRITE_PROVIDER, hubTikTok);
+    }
+    if (hubSet.has(X_WRITE_PROVIDER)) {
+      const hubX = stateReaderOf(new XAdStateReader({ hubBacked: true }));
+      readers[X_WRITE_PROVIDER] = withOAuthHubStateReader(readers[X_WRITE_PROVIDER] ?? hubX, hub.client, X_WRITE_PROVIDER, hubX);
+    }
   }
   return Object.freeze(readers);
 }
@@ -213,6 +303,36 @@ export function adManagers(options: LaunchWritersOptions): Readonly<Record<strin
     const xWriter = new XAdWriter(options.x);
     const xActivator = new XAdActivator(options.x);
     managers[X_WRITE_PROVIDER] = managerOf(new XAdManager({ ...options.x, writer: xWriter, activator: xActivator }));
+  }
+  if (options.oauthHub) {
+    const hub = options.oauthHub;
+    const hubSet = new Set<string>(hub.providers);
+    if (hubSet.has(META_WRITE_PROVIDER)) {
+      const versioned = hub.graphVersion ? { graphVersion: hub.graphVersion } : {};
+      const hubMetaWriter = new MetaAdWriter({ appSecret: '', ...versioned });
+      const hubMetaActivator = new MetaAdActivator({ appSecret: '', ...versioned });
+      const hubMeta = managerOf(new MetaAdManager({ appSecret: '', writer: hubMetaWriter, activator: hubMetaActivator, ...versioned }));
+      managers[META_WRITE_PROVIDER] = withOAuthHubManager(managers[META_WRITE_PROVIDER] ?? hubMeta, hub.client, META_WRITE_PROVIDER, hubMeta);
+    }
+    if (hubSet.has(GOOGLE_WRITE_PROVIDER)) {
+      const googleHubOpts = { hubBacked: true as const, ...(hub.googleDeveloperToken ? { developerToken: hub.googleDeveloperToken } : {}) };
+      const hubGoogleWriter = new GoogleAdWriter(googleHubOpts);
+      const hubGoogleActivator = new GoogleAdActivator(googleHubOpts);
+      const hubGoogle = managerOf(new GoogleAdManager({ ...googleHubOpts, writer: hubGoogleWriter, activator: hubGoogleActivator }));
+      managers[GOOGLE_WRITE_PROVIDER] = withOAuthHubManager(managers[GOOGLE_WRITE_PROVIDER] ?? hubGoogle, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
+    }
+    if (hubSet.has(TIKTOK_WRITE_PROVIDER)) {
+      const hubTikTokWriter = new TikTokAdWriter({});
+      const hubTikTokActivator = new TikTokAdActivator({});
+      const hubTikTok = managerOf(new TikTokAdManager({ writer: hubTikTokWriter, activator: hubTikTokActivator }));
+      managers[TIKTOK_WRITE_PROVIDER] = withOAuthHubManager(managers[TIKTOK_WRITE_PROVIDER] ?? hubTikTok, hub.client, TIKTOK_WRITE_PROVIDER, hubTikTok);
+    }
+    if (hubSet.has(X_WRITE_PROVIDER)) {
+      const hubXWriter = new XAdWriter({ hubBacked: true });
+      const hubXActivator = new XAdActivator({ hubBacked: true });
+      const hubX = managerOf(new XAdManager({ hubBacked: true, writer: hubXWriter, activator: hubXActivator }));
+      managers[X_WRITE_PROVIDER] = withOAuthHubManager(managers[X_WRITE_PROVIDER] ?? hubX, hub.client, X_WRITE_PROVIDER, hubX);
+    }
   }
   return Object.freeze(managers);
 }

@@ -76,24 +76,47 @@ export interface GoogleWriteAppConfig {
   developerToken: string;
 }
 
+export type GoogleWriteClientConfig =
+  | GoogleWriteAppConfig
+  | { hubBacked: true; clientId?: string; clientSecret?: string; developerToken?: string };
+
 export interface GoogleWriteSecret {
-  refreshToken: string;
+  refreshToken?: string;
+  accessToken?: string;
   customerId: string;
+  developerToken?: string;
 }
 
-export function parseGoogleWriteSecret(secret: string): GoogleWriteSecret {
+export function parseGoogleWriteSecret(secret: string, allowAccessToken = false): GoogleWriteSecret {
   let parsed: unknown;
   try {
     parsed = JSON.parse(secret);
   } catch {
     throw new AdPlatformError('unknown', 'BAD_SECRET');
   }
-  const raw = parsed as { refreshToken?: unknown; customerId?: unknown } | null;
-  const refreshToken = raw?.refreshToken;
+  const raw = parsed as { refreshToken?: unknown; accessToken?: unknown; customerId?: unknown; developerToken?: unknown; hubResolved?: unknown } | null;
+  const refreshToken = typeof raw?.refreshToken === 'string' && raw.refreshToken !== '' ? raw.refreshToken : undefined;
+  const accessToken = typeof raw?.accessToken === 'string' && raw.accessToken !== '' ? raw.accessToken : undefined;
   const customerId = raw?.customerId;
-  if (typeof refreshToken !== 'string' || refreshToken === '') throw new AdPlatformError('unknown', 'BAD_SECRET');
+  const developerToken = typeof raw?.developerToken === 'string' && raw.developerToken !== '' ? raw.developerToken : undefined;
   if (typeof customerId !== 'string' || !GOOGLE_CUSTOMER_ID.test(customerId)) throw new AdPlatformError('unknown', 'BAD_SECRET');
-  return { refreshToken, customerId };
+  if (developerToken !== undefined && !DEVELOPER_TOKEN.test(developerToken)) throw new AdPlatformError('unknown', 'BAD_SECRET');
+  if (refreshToken) {
+    return {
+      refreshToken,
+      ...(accessToken ? { accessToken } : {}),
+      customerId,
+      ...(developerToken ? { developerToken } : {}),
+    };
+  }
+  if (accessToken && (allowAccessToken || raw?.hubResolved === true)) {
+    return {
+      accessToken,
+      customerId,
+      ...(developerToken ? { developerToken } : {}),
+    };
+  }
+  throw new AdPlatformError('unknown', 'BAD_SECRET');
 }
 
 // Parses only the refresh token (used by revokeToken where customerId may not be needed).
@@ -190,11 +213,23 @@ export class GoogleWriteReadClient {
   readonly hosts = GOOGLE_ADS_HOSTS;
   readonly version: string;
   protected readonly fetch: Fetch;
-  protected readonly app: GoogleWriteAppConfig;
+  protected readonly app: { clientId: string; clientSecret: string; developerToken: string };
 
-  constructor(app: GoogleWriteAppConfig, fetchImpl?: Fetch, version: string = GOOGLE_WRITE_API_VERSION) {
-    validateGoogleWriteConfig(app, version);
-    this.app = app;
+  constructor(app: GoogleWriteClientConfig, fetchImpl?: Fetch, version: string = GOOGLE_WRITE_API_VERSION) {
+    const hubBacked = 'hubBacked' in app && app.hubBacked === true;
+    if (!hubBacked) {
+      validateGoogleWriteConfig(app as GoogleWriteAppConfig, version);
+    } else {
+      if (!API_VERSION.test(version)) throw new Error('invalid Google Ads API version');
+      if (app.developerToken !== undefined && app.developerToken !== '' && !DEVELOPER_TOKEN.test(app.developerToken)) {
+        throw new Error('invalid Google Ads developer token');
+      }
+    }
+    this.app = {
+      clientId: app.clientId ?? '',
+      clientSecret: app.clientSecret ?? '',
+      developerToken: app.developerToken ?? '',
+    };
     this.fetch = googleHostsOnly(fetchImpl);
     this.version = version;
   }
@@ -203,16 +238,18 @@ export class GoogleWriteReadClient {
     return this.app.clientId;
   }
 
-  protected authHeaders(accessToken: string, jsonBody = false): Record<string, string> {
+  protected authHeaders(accessToken: string, jsonBody = false, developerTokenOverride?: string): Record<string, string> {
+    const devToken = developerTokenOverride ?? this.app.developerToken;
     return {
       authorization: `Bearer ${accessToken}`,
-      'developer-token': this.app.developerToken,
+      ...(devToken !== '' ? { 'developer-token': devToken } : {}),
       accept: 'application/json',
       ...(jsonBody ? { 'content-type': 'application/json' } : {}),
     };
   }
 
   async token(form: Record<string, string>, signal?: AbortSignal): Promise<TokenAnswer> {
+    if (!this.app.clientId || !this.app.clientSecret) throw new AdPlatformError('token_expired', 'BAD_SECRET');
     const response = await this.fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -231,10 +268,16 @@ export class GoogleWriteReadClient {
     return answer.access_token;
   }
 
-  async listAccessible(accessToken: string): Promise<string[]> {
+  async resolveAccessToken(parsed: GoogleWriteSecret, signal?: AbortSignal): Promise<string> {
+    if (parsed.accessToken) return parsed.accessToken;
+    if (parsed.refreshToken) return this.accessToken(parsed.refreshToken, signal);
+    throw new AdPlatformError('unknown', 'BAD_SECRET');
+  }
+
+  async listAccessible(accessToken: string, developerToken?: string): Promise<string[]> {
     const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers:listAccessibleCustomers`, {
       method: 'GET',
-      headers: this.authHeaders(accessToken),
+      headers: this.authHeaders(accessToken, false, developerToken),
     });
     const json = (await response.json().catch(() => null)) as unknown;
     if (!response.ok) throw new GoogleWriteHttpError(response.status, isRecord(json) ? json : null);
@@ -247,11 +290,11 @@ export class GoogleWriteReadClient {
     return ids.slice(0, MAX_ACCOUNTS);
   }
 
-  async search(accessToken: string, customerId: string, query: string, signal?: AbortSignal): Promise<Array<Record<string, unknown>>> {
+  async search(accessToken: string, customerId: string, query: string, signal?: AbortSignal, developerToken?: string): Promise<Array<Record<string, unknown>>> {
     if (!GOOGLE_CUSTOMER_ID.test(customerId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers/${customerId}/googleAds:searchStream`, {
       method: 'POST',
-      headers: this.authHeaders(accessToken, true),
+      headers: this.authHeaders(accessToken, true, developerToken),
       body: JSON.stringify({ query }),
       ...(signal ? { signal } : {}),
     });
@@ -281,8 +324,9 @@ export async function verifyGoogleWriteCustomer(
   accessToken: string,
   customerId: string,
   expectedCurrency?: string,
+  developerToken?: string,
 ): Promise<{ canRunAds: boolean; currency: string | null }> {
-  const rows = await client.search(accessToken, customerId, ACCOUNT_QUERY);
+  const rows = await client.search(accessToken, customerId, ACCOUNT_QUERY, undefined, developerToken);
   const customer = objectOf(rows[0]?.customer);
   if (rows.length === 0 || customer.manager === true || customer.status !== 'ENABLED') {
     return { canRunAds: false, currency: typeof customer.currencyCode === 'string' ? customer.currencyCode : null };
@@ -305,6 +349,7 @@ export async function resolveGoogleCountryGeoTargets(
   accessToken: string,
   customerId: string,
   countries: readonly string[],
+  developerToken?: string,
 ): Promise<string[]> {
   const unique: string[] = [];
   for (const raw of countries) {
@@ -318,6 +363,8 @@ export async function resolveGoogleCountryGeoTargets(
     accessToken,
     customerId,
     `SELECT geo_target_constant.id, geo_target_constant.country_code FROM geo_target_constant WHERE geo_target_constant.country_code IN (${inList}) AND geo_target_constant.target_type = 'Country' AND geo_target_constant.status = 'ENABLED'`,
+    undefined,
+    developerToken,
   );
   const byCountry = new Map<string, Set<string>>();
   for (const row of rows) {

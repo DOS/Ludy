@@ -7,6 +7,7 @@
 import { GOOGLE_WRITE_PROVIDER } from './google-write-connector.ts';
 import { GoogleAdWriter } from './google-write.ts';
 import { MetaAdWriter } from './meta-write.ts';
+import { withOAuthHubRevoker, type OAuthHubAdapterOption } from './oauth-hub-adapters.ts';
 import { pauserOf, type AdPauser } from './pausers.ts';
 import { sandboxAdWriter } from './sandbox-write.ts';
 import { TikTokAdWriter } from './tiktok-write.ts';
@@ -55,6 +56,7 @@ export interface AdRevokerOptions {
     clientSecret: string;
     version?: string;
   };
+  oauthHub?: OAuthHubAdapterOption;
 }
 
 // The revokers of a deployment, by the provider id of the connection the token belonged to. A provider without one has no entry: a token of it that
@@ -74,5 +76,34 @@ export function adRevokers(options: AdRevokerOptions): Readonly<Record<string, A
     );
   }
   if (options.x) revokers[X_WRITE_PROVIDER] = revokerOf(new XAdWriter(options.x));
+  if (options.oauthHub) {
+    const hub = options.oauthHub;
+    const hubSet = new Set<string>(hub.providers);
+    if (hubSet.has('metawrite_ads')) {
+      const hubMeta = pauserOf(new MetaAdWriter({ appSecret: '', ...(hub.graphVersion ? { graphVersion: hub.graphVersion } : {}) }));
+      revokers.metawrite_ads = withOAuthHubRevoker(revokers.metawrite_ads ?? null, hub.client, 'metawrite_ads', hubMeta);
+    }
+    if (hubSet.has('meta_ads')) {
+      const hubMetaRead = pauserOf(new MetaAdWriter({ appSecret: '', ...(hub.graphVersion ? { graphVersion: hub.graphVersion } : {}) }));
+      revokers.meta_ads = withOAuthHubRevoker(revokers.meta_ads ?? null, hub.client, 'meta_ads', hubMetaRead);
+    }
+    if (hubSet.has(GOOGLE_WRITE_PROVIDER)) {
+      const hubGoogle = pauserOf(new GoogleAdWriter({ hubBacked: true, ...(hub.googleDeveloperToken ? { developerToken: hub.googleDeveloperToken } : {}) }));
+      revokers[GOOGLE_WRITE_PROVIDER] = withOAuthHubRevoker(revokers[GOOGLE_WRITE_PROVIDER] ?? null, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
+    }
+    if (hubSet.has('tiktokwrite_ads')) {
+      const hubTikTok = pauserOf(new TikTokAdWriter({}));
+      revokers.tiktokwrite_ads = withOAuthHubRevoker(revokers.tiktokwrite_ads ?? null, hub.client, 'tiktokwrite_ads', hubTikTok);
+    }
+    if (hubSet.has(X_WRITE_PROVIDER)) {
+      const hubX = pauserOf(new XAdWriter({ hubBacked: true }));
+      revokers[X_WRITE_PROVIDER] = withOAuthHubRevoker(revokers[X_WRITE_PROVIDER] ?? null, hub.client, X_WRITE_PROVIDER, hubX);
+    }
+    for (const readProvider of ['google_ads', 'tiktok_ads', 'x_ads', 'linkedin_ads'] as const) {
+      if (hubSet.has(readProvider)) {
+        revokers[readProvider] = withOAuthHubRevoker(revokers[readProvider] ?? null, hub.client, readProvider);
+      }
+    }
+  }
   return Object.freeze(revokers);
 }

@@ -15,7 +15,7 @@ import {
   xWriteAccessToken,
   xWriteError,
   xWriteRateLimitReset,
-  type XWriteAppConfig,
+  type XWriteClientConfig,
 } from './x-write-connector.ts';
 
 const LEVEL_PATHS: Readonly<Record<StateLevel, string>> = {
@@ -48,14 +48,14 @@ export function xReasonOf(data: { approval_status?: unknown; reasons_not_servabl
   return null;
 }
 
-export interface XAdStateReaderOptions extends XWriteAppConfig {
+export type XAdStateReaderOptions = XWriteClientConfig & {
   version?: string;
   fetch?: Fetch;
   now?: () => Date;
-}
+};
 
 export class XAdStateReader implements AdObjectStateSource, AdStateReader {
-  private readonly app: XWriteAppConfig;
+  private readonly app: XWriteClientConfig;
   private readonly fetch: Fetch;
   private readonly version: string;
   private readonly now: () => Date;
@@ -63,7 +63,10 @@ export class XAdStateReader implements AdObjectStateSource, AdStateReader {
   constructor(options: XAdStateReaderOptions) {
     const version = options.version ?? X_WRITE_API_VERSION;
     validateXWriteApp(options, version);
-    this.app = { clientId: options.clientId, clientSecret: options.clientSecret };
+    this.app =
+      'hubBacked' in options && options.hubBacked === true
+        ? { hubBacked: true, ...(options.clientId ? { clientId: options.clientId } : {}), ...(options.clientSecret ? { clientSecret: options.clientSecret } : {}) }
+        : { clientId: options.clientId, clientSecret: options.clientSecret };
     this.fetch = xAdsHostsOnly(options.fetch);
     this.version = version;
     this.now = options.now ?? (() => new Date());

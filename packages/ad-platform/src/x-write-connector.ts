@@ -39,6 +39,8 @@ export interface XWriteAppConfig {
   clientSecret: string;
 }
 
+export type XWriteClientConfig = XWriteAppConfig | { hubBacked: true; clientId?: string; clientSecret?: string };
+
 export interface XWriteSecret {
   accessToken: string;
   refreshToken: string;
@@ -57,7 +59,7 @@ export function parseXWriteJson(rawText: string): unknown {
   return JSON.parse(safeText) as unknown;
 }
 
-export function parseXWriteSecret(secret: string): XWriteSecret {
+export function parseXWriteSecret(secret: string, allowAccessTokenOnly = false): XWriteSecret {
   let parsed: unknown;
   try {
     parsed = JSON.parse(secret);
@@ -65,10 +67,11 @@ export function parseXWriteSecret(secret: string): XWriteSecret {
     throw new AdPlatformError('token_expired', 'BAD_SECRET');
   }
   const obj = isRecord(parsed) ? parsed : null;
-  const refreshToken = obj?.refreshToken;
-  if (typeof refreshToken !== 'string' || !refreshToken) throw new AdPlatformError('token_expired', 'BAD_SECRET');
+  const refreshToken = typeof obj?.refreshToken === 'string' ? obj.refreshToken : '';
   const accessToken = typeof obj?.accessToken === 'string' ? obj.accessToken : '';
-  return { accessToken, refreshToken };
+  if (refreshToken) return { accessToken, refreshToken };
+  if (accessToken && (allowAccessTokenOnly || obj?.hubResolved === true)) return { accessToken, refreshToken: '' };
+  throw new AdPlatformError('token_expired', 'BAD_SECRET');
 }
 
 // Safely reads a string or non-negative safe integer id matching X_ACCOUNT_ID / X_ENTITY_ID.
@@ -153,9 +156,12 @@ export function xWriteBasicAuth(app: XWriteAppConfig): string {
   return `Basic ${Buffer.from(`${encodeURIComponent(app.clientId)}:${encodeURIComponent(app.clientSecret)}`).toString('base64')}`;
 }
 
-export function validateXWriteApp(app: XWriteAppConfig, version: string = X_WRITE_API_VERSION): void {
-  if (!CLIENT_ID.test(app.clientId)) throw new Error('invalid X Ads write client id');
-  if (!app.clientSecret) throw new Error('missing X Ads write client secret');
+export function validateXWriteApp(app: XWriteClientConfig, version: string = X_WRITE_API_VERSION): void {
+  const hubBacked = 'hubBacked' in app && app.hubBacked === true;
+  if (!hubBacked) {
+    if (!CLIENT_ID.test(app.clientId ?? '')) throw new Error('invalid X Ads write client id');
+    if (!app.clientSecret) throw new Error('missing X Ads write client secret');
+  }
   if (!/^\d{1,3}$/.test(version)) throw new Error('invalid X Ads API version');
 }
 
@@ -241,10 +247,12 @@ async function exchangeToken(fetchImpl: Fetch, app: XWriteAppConfig, form: Recor
 }
 
 // Resolves a live access token from the sealed secret, falling back to a refresh only when accessToken is empty.
-export async function xWriteAccessToken(secret: string, app: XWriteAppConfig, fetchImpl: Fetch, signal?: AbortSignal): Promise<string> {
-  const parsed = parseXWriteSecret(secret);
+export async function xWriteAccessToken(secret: string, app: XWriteClientConfig, fetchImpl: Fetch, signal?: AbortSignal): Promise<string> {
+  const hubBacked = 'hubBacked' in app && app.hubBacked === true;
+  const parsed = parseXWriteSecret(secret, hubBacked);
   if (parsed.accessToken) return parsed.accessToken;
-  const answer = await exchangeToken(fetchImpl, app, { grant_type: 'refresh_token', refresh_token: parsed.refreshToken }, signal);
+  if (!app.clientId || !app.clientSecret || !parsed.refreshToken) throw new AdPlatformError('token_expired', 'BAD_SECRET');
+  const answer = await exchangeToken(fetchImpl, { clientId: app.clientId, clientSecret: app.clientSecret }, { grant_type: 'refresh_token', refresh_token: parsed.refreshToken }, signal);
   if (typeof answer.access_token !== 'string' || !answer.access_token) throw new AdPlatformError('transient', 'NO_ACCESS_TOKEN');
   return answer.access_token;
 }
