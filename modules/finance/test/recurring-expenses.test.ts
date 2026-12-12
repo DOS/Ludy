@@ -5,9 +5,10 @@ import {
   buildRecurringVoucherDescription,
   clampDayToMonth,
   daysInMonth,
-  isBlockingProposalStatus,
-  isCompletedProposalStatus,
   mapProposalStatusToGenerationStatus,
+  RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES,
 } from '../src/domain/recurring-expenses.ts';
 
 describe('recurring fixed-expense domain helpers', () => {
@@ -38,23 +39,28 @@ describe('recurring fixed-expense domain helpers', () => {
     expect(mapProposalStatusToGenerationStatus('expired')).toBe('rejected');
   });
 
-  it('classifies blocking and completed proposal statuses accurately for regeneration and periodic ops', () => {
-    expect(isBlockingProposalStatus(null)).toBe(false);
-    expect(isBlockingProposalStatus(undefined)).toBe(false);
-    expect(isBlockingProposalStatus('pending')).toBe(true);
-    expect(isBlockingProposalStatus('approved')).toBe(true);
-    expect(isBlockingProposalStatus('executed')).toBe(true);
-    expect(isBlockingProposalStatus('rejected')).toBe(false);
-    expect(isBlockingProposalStatus('failed')).toBe(false);
-    expect(isBlockingProposalStatus('expired')).toBe(false);
+  it('defines blocking, pending, and completed proposal status sets consistently', () => {
+    const blocking = new Set<string>(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES);
+    expect(blocking.has('pending')).toBe(true);
+    expect(blocking.has('approved')).toBe(true);
+    expect(blocking.has('executed')).toBe(true);
+    expect(blocking.has('rejected')).toBe(false);
+    expect(blocking.has('failed')).toBe(false);
+    expect(blocking.has('expired')).toBe(false);
 
-    expect(isCompletedProposalStatus(null)).toBe(false);
-    expect(isCompletedProposalStatus('pending')).toBe(false);
-    expect(isCompletedProposalStatus('approved')).toBe(false);
-    expect(isCompletedProposalStatus('executed')).toBe(true);
-    expect(isCompletedProposalStatus('rejected')).toBe(false);
-    expect(isCompletedProposalStatus('failed')).toBe(false);
-    expect(isCompletedProposalStatus('expired')).toBe(false);
+    const pending = new Set<string>(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES);
+    expect(pending.has('pending')).toBe(true);
+    expect(pending.has('approved')).toBe(true);
+    expect(pending.has('executed')).toBe(false);
+    expect(pending.has('rejected')).toBe(false);
+
+    const completed = new Set<string>(RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES);
+    expect(completed.has('executed')).toBe(true);
+    expect(completed.has('pending')).toBe(false);
+    expect(completed.has('approved')).toBe(false);
+    expect(completed.has('rejected')).toBe(false);
+    expect(completed.has('failed')).toBe(false);
+    expect(completed.has('expired')).toBe(false);
   });
 
   it('builds a concise voucher description capped at 300 characters', () => {

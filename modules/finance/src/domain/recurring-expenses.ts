@@ -26,18 +26,11 @@ export function clampDayToMonth(periodYm: string, dayOfMonth: number): string {
 /** Proposal statuses that hold an active or posted draft for the period and block regeneration. */
 export const RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES = ['pending', 'approved', 'executed'] as const;
 
+/** Proposal statuses representing an unposted draft awaiting approval or execution. */
+export const RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES = ['pending', 'approved'] as const;
+
 /** Proposal statuses that count as posted/completed for the period. */
 export const RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES = ['executed'] as const;
-
-/** Returns true when a linked proposal blocks regenerating a draft for the same template and period. */
-export function isBlockingProposalStatus(proposalStatus: string | null | undefined): boolean {
-  return proposalStatus === 'pending' || proposalStatus === 'approved' || proposalStatus === 'executed';
-}
-
-/** Returns true when a linked proposal has been executed/posted for the period. */
-export function isCompletedProposalStatus(proposalStatus: string | null | undefined): boolean {
-  return proposalStatus === 'executed';
-}
 
 /** Maps a linked proposal's status (or absence of one) to the template's monthly generation status. */
 export function mapProposalStatusToGenerationStatus(proposalStatus: string | null | undefined): RecurringExpenseGenerationStatus {

@@ -166,7 +166,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
     );
 
-    await rt.execute(
+    const rentTemplate = await rt.execute<{ id: string }>(
       'finance.recurring_expense_template.set',
       {
         label: 'Thuê văn phòng',
@@ -262,7 +262,35 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
     });
     expect(ledgerCounts).toEqual({ journalEntries: 0, cashVouchers: 0 });
 
-    // Rejecting the recurring draft re-enables generation and never marks recurring_expenses done.
+    // Editing the template amount to 18M for future months must keep the pending 15M draft amount on this month's checklist.
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: rentTemplate.id,
+        label: 'Thuê văn phòng',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '18000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 25,
+      },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterTemplateEdit = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterTemplateEdit.canGenerateRecurring).toBe(false);
+    expect(afterTemplateEdit.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '15000000',
+    });
+
+    // Rejecting the recurring draft re-enables generation using the updated template amount (18M) and never marks done.
     const firstProposalId = recDrafts.created[0]?.proposalId as string;
     await rt.execute(
       'kernel.proposal.reject',
@@ -280,7 +308,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       key: 'recurring_expenses',
       status: 'action_needed',
       count: 1,
-      estimatedAmount: '15000000',
+      estimatedAmount: '18000000',
     });
 
     // Regenerate -> simulate 'failed' -> still action_needed and regeneratable.
@@ -304,7 +332,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       key: 'recurring_expenses',
       status: 'action_needed',
       count: 1,
-      estimatedAmount: '15000000',
+      estimatedAmount: '18000000',
     });
 
     // Regenerate a third time and approve -> DB status 'executed' -> recurring_expenses becomes done with count=1 (no fan-out).

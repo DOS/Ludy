@@ -441,4 +441,125 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     });
     expect(postedCounts).toEqual({ je: 2, cv: 2 });
   });
+
+  it('prevents duplicate drafts across kernel.proposal.resubmit and generate_drafts in both orders (Issue #8255)', async () => {
+    const o = await makeOrg();
+    const month = '2026-12';
+
+    const tResubmitFirst = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê kho gửi lại trước',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '10000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const tGenerateFirst = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê xe tạo nháp lại trước',
+        category: 'logistics',
+        voucherType: 'bank_debit',
+        amount: '8000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 6,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const firstRun = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstRun.created).toHaveLength(2);
+    const pResubmitFirst = firstRun.created.find((c) => c.templateId === tResubmitFirst.id)?.proposalId as string;
+    const pGenerateFirst = firstRun.created.find((c) => c.templateId === tGenerateFirst.id)?.proposalId as string;
+
+    // Expire both initial proposals.
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
+        o.orgId,
+        [pResubmitFirst, pGenerateFirst],
+      ]);
+    });
+
+    // Order A: Resubmit from Inbox first -> registers new proposal in generation log -> generate_drafts must skip it.
+    const resubmitted = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.resubmit',
+      { id: pResubmitFirst },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(resubmitted.proposalId).not.toBe(pResubmitFirst);
+
+    const afterResubmitGen = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, templateIds: [tResubmitFirst.id] },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(afterResubmitGen.created).toHaveLength(0);
+    expect(afterResubmitGen.skipped).toEqual([
+      { templateId: tResubmitFirst.id, reason: 'already_generated', proposalId: resubmitted.proposalId },
+    ]);
+
+    const listAfterOrderA = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const aRow = listAfterOrderA.templates.find((t) => t.id === tResubmitFirst.id);
+    expect(aRow?.generationStatus).toBe('pending_approval');
+    expect(aRow?.proposalId).toBe(resubmitted.proposalId);
+
+    // Order B: Regenerate via generate_drafts first -> Inbox canResubmit becomes false and kernel.proposal.resubmit refuses 409.
+    const regenerated = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, templateIds: [tGenerateFirst.id] },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(regenerated.created).toHaveLength(1);
+    const regeneratedProposalId = regenerated.created[0]?.proposalId as string;
+
+    const expiredDetail = await rt.query<{ canResubmit: boolean }>(
+      'kernel.inbox.get',
+      { id: pGenerateFirst },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(expiredDetail.canResubmit).toBe(false);
+
+    await expect(
+      rt.execute(
+        'kernel.proposal.resubmit',
+        { id: pGenerateFirst },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'PROPOSAL_SUPERSEDED', status: 409 });
+
+    // Approving both active proposals posts exactly 2 vouchers total.
+    for (const proposalId of [resubmitted.proposalId, regeneratedProposalId]) {
+      const d = await rt.query<{ revision: number }>(
+        'kernel.inbox.get',
+        { id: proposalId },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      );
+      await rt.execute(
+        'kernel.proposal.approve',
+        { id: proposalId, revision: d.revision },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+    }
+
+    const finalCounts = await admin(async (c) => {
+      const je = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [o.orgId]);
+      const cv = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.cash_voucher WHERE org_id = $1', [o.orgId]);
+      return { je: Number(je.rows[0]?.n ?? 0), cv: Number(cv.rows[0]?.n ?? 0) };
+    });
+    expect(finalCounts).toEqual({ je: 2, cv: 2 });
+  });
 });

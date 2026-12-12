@@ -15,6 +15,11 @@ import { defineQuery } from '@ludy/kernel-runtime';
 import { liveDepreciationLine } from './depreciation-live.ts';
 import { monthBounds } from './domain/month-close.ts';
 import { buildPeriodicChecklist } from './domain/periodic-ops.ts';
+import {
+  RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES,
+  RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES,
+} from './domain/recurring-expenses.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { unbookedBankLines } from './month-close.ts';
 
@@ -91,12 +96,27 @@ export const financePeriodicChecklistQuery = defineQuery({
         pg_catalog.count(*)::text AS total_active,
         pg_catalog.count(*) FILTER (WHERE flags.is_executed)::text AS executed_count,
         pg_catalog.count(*) FILTER (WHERE flags.is_blocking)::text AS blocking_count,
-        pg_catalog.sum(CASE WHEN NOT flags.is_executed THEN t.amount ELSE 0 END)::text AS due_amount
+        pg_catalog.sum(
+          CASE
+            WHEN flags.is_executed THEN 0
+            WHEN flags.pending_amount IS NOT NULL THEN flags.pending_amount
+            ELSE t.amount
+          END
+        )::text AS due_amount
       FROM ludy_finance.recurring_expense_template t
       CROSS JOIN LATERAL (
         SELECT
-          pg_catalog.bool_or(pr.status = 'executed') IS TRUE AS is_executed,
-          pg_catalog.bool_or(pr.status IN ('pending', 'approved', 'executed')) IS TRUE AS is_blocking
+          pg_catalog.bool_or(pr.status IN (${sql.join(RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES)})) IS TRUE AS is_executed,
+          pg_catalog.bool_or(pr.status IN (${sql.join(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES)})) IS TRUE AS is_blocking,
+          (pg_catalog.array_agg(
+            CASE
+              WHEN pr.status IN (${sql.join(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES)})
+                AND (pr.payload ->> 'total') ~ '^[0-9]+([.][0-9]+)?$'
+              THEN (pr.payload ->> 'total')::numeric
+              ELSE NULL
+            END
+            ORDER BY g.created_at DESC, g.id DESC
+          ) FILTER (WHERE pr.status IN (${sql.join(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES)})))[1] AS pending_amount
         FROM ludy_finance.recurring_expense_generation g
         INNER JOIN ludy_kernel.proposal pr
           ON pr.org_id = g.org_id AND pr.id = g.proposal_id
