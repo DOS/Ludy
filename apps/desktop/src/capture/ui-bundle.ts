@@ -8,7 +8,6 @@ export const UI_CSP =
 export const UI_BUNDLE_MIME: Readonly<Record<string, string>> = {
   'home.html': 'text/html; charset=utf-8',
   'home-ui.js': 'application/javascript; charset=utf-8',
-  'home-model.js': 'application/javascript; charset=utf-8',
   'consent.html': 'text/html; charset=utf-8',
   'consent-ui.js': 'application/javascript; charset=utf-8',
   'pill.html': 'text/html; charset=utf-8',

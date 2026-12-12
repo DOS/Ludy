@@ -812,6 +812,7 @@ async function main(): Promise<void> {
     if (openingHome) return openingHome;
     const run = (async () => {
       if (homeWindow && !homeWindow.isDestroyed()) {
+        if (homeWindow.isMinimized()) homeWindow.restore();
         homeWindow.show();
         homeWindow.focus();
         homeWindow.webContents.send('desktop:home-state', buildHomeViewState(lastSpec));
@@ -832,18 +833,23 @@ async function main(): Promise<void> {
       win.on('closed', () => {
         if (homeWindow === win) homeWindow = null;
       });
-      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`);
+      try {
+        await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`);
+      } catch (error: unknown) {
+        log(`home window load failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
     })();
-    openingHome = run;
-    void run.finally(() => {
-      if (openingHome === run) openingHome = null;
+    const tracked = run.finally(() => {
+      if (openingHome === tracked) openingHome = null;
     });
-    return run;
+    openingHome = tracked;
+    return tracked;
   };
 
   const showPrimaryWindow = (): Promise<void> => {
     for (const active of [consentWindow, settingsWindow, quickAddWindow]) {
       if (active && !active.isDestroyed()) {
+        if (active.isMinimized()) active.restore();
         active.show();
         active.focus();
         return Promise.resolve();
