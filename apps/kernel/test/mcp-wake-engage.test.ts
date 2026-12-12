@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmShipmentItems, crmSignalItems, emailItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -190,6 +190,23 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
     expect(crmShipmentItems({ shipmentUpdates: [], ordersUnshipped: [] })).toEqual([]);
+  });
+
+  it('turns newly arrived Meta Lead Ads rows into engage.lead_new events by Vietnam calendar day (#8175)', () => {
+    const leadId = randomUUID();
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const items = leadItems({ leads: [{ id: leadId, since: '2026-12-12T18:00:00.000Z' }] });
+    expect(items).toEqual([
+      {
+        type: 'engage.lead_new',
+        key: `engage_lead_new:${leadId}:2026-12-13`,
+        data: { conversation_id: leadId, since: '2026-12-13' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
+    expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
+    expect(leadItems({ leads: [] })).toEqual([]);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

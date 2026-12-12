@@ -20,12 +20,14 @@ import {
   OTHER_MODULE_PROVIDER_PREFIXES,
   likePattern,
   zEngageWakeChannels,
+  zEngageWakeLeads,
   zEngageWakeOffsetInput,
   zEngageWakeConversations,
   zEngageWakeConversationsInput,
   zEngageWakeRules,
   zTodayItems,
   type EngageWakeChannels,
+  type EngageWakeLeads,
   type EngageWakeConversations,
   type EngageWakeRulesView,
   type TodayItem,
@@ -253,4 +255,35 @@ export const wakeChannels = defineQuery({
   },
 });
 
-export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels];
+// kernel.wake.leads (#8175 PR 2): newly arrived open Meta Lead Ads threads (`kind = 'lead'`) in the last 24 hours,
+// returning conversation id and opened_at timestamp only (zero customer name, phone, email, or form answers).
+// Company grants alone: a person's own session, an agent without a company grant, and a member-bound grant are refused.
+export const wakeLeads = defineQuery({
+  name: 'kernel.wake.leads',
+  input: zEngageWakeOffsetInput,
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeLeads> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const freshFrom = new Date(Date.now() - ENGAGE_WAKE_FRESH_HOURS * HOUR_MS);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'opened_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('kind', '=', 'lead')
+      .where('status', 'in', ['new', 'pending'])
+      .where('opened_at', '>=', freshFrom)
+      .orderBy('opened_at', 'desc')
+      .orderBy('id', 'asc')
+      .limit(ENGAGE_WAKE_ROWS_MAX)
+      .offset(input.offset)
+      .execute();
+    return zEngageWakeLeads.parse({
+      leads: rows.map((r) => ({ id: r.id, since: new Date(r.opened_at).toISOString() })),
+    });
+  },
+});
+
+export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels, wakeLeads];

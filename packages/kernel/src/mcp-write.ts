@@ -13,6 +13,7 @@ import {
   conversationNoteAdd,
   conversationReopen,
   conversationResolve,
+  conversationSetIntent,
 } from './conversations.ts';
 import { createPartyAs, fillPartyContactFromConversation } from './parties.ts';
 import { zPartyCreate, zPartyFillContact } from '@ludy/kernel-contract';
@@ -30,6 +31,7 @@ export const mcpConversationResolve = twin('kernel.mcp.conversation_resolve', co
 export const mcpConversationReopen = twin('kernel.mcp.conversation_reopen', conversationReopen);
 export const mcpConversationNote = twin('kernel.mcp.conversation_note', conversationNoteAdd);
 export const mcpConversationLinkContact = twin('kernel.mcp.conversation_link_contact', conversationLinkContact);
+export const mcpConversationSetIntent = twin('kernel.mcp.conversation_set_intent', conversationSetIntent);
 
 // A contact the agent adds: the same checks as a person's (the tax code is unique, the fields are normalized), stored as `external`, a value nobody at the company vouched for.
 export const mcpPartyCreate = defineCommand({
@@ -54,4 +56,4 @@ export const mcpPartyFillContact = defineCommand({
   handler: (ctx, input) => fillPartyContactFromConversation(ctx, input),
 });
 
-export const mcpEngageWriteCommands = [mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpPartyCreate, mcpPartyFillContact];
+export const mcpEngageWriteCommands = [mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact];

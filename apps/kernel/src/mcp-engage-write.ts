@@ -15,8 +15,8 @@
 // `kernel.conversation.follow_up` has no R1 tool: its task is an event and wakes the assignee's agent, which the sealed write context does not allow; `ludy_conversation_follow_up` asks for it as a proposal (E4, #4148).
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
-import type { McpWriteScopeId } from '@ludy/kernel-contract';
+import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
+import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
 import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
@@ -145,6 +145,22 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       command: mcpConversationLinkContact,
       outputSchema: threadSchema,
       project: threadOut,
+    }),
+    tool({
+      name: 'ludy_conversation_set_intent',
+      scope: ENGAGE,
+      title: 'Set the intent label of an inbox thread',
+      description: `Sets ONE closed-enum intent label on an inbox thread (question, order_or_price, complaint, invoice_request, or spam) or clears it (null). Stored under the name of the person who connected this app; nothing is routed, assigned, resolved, or hidden by it. ${LIMIT}${NEVER}`,
+      command: mcpConversationSetIntent,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          conversationId: ID,
+          intent: { enum: [...CONVERSATION_INTENTS, null] },
+        },
+        required: ['conversationId', 'intent'],
+      },
+      project: (v) => pick(v, ['conversationId', 'intent']),
     }),
     tool({
       name: 'ludy_party_create',

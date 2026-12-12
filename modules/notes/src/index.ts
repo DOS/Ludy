@@ -3,6 +3,7 @@ import { attachmentCommands, attachmentQueries } from './attachments.ts';
 import { exportQueries } from './export.ts';
 import { importCommands } from './imports.ts';
 import { mcpNotesCommands } from './mcp.ts';
+import { mcpNotesQueries } from './mcp-my-notes.ts';
 import { notebookCommands, notebookQueries } from './notebooks.ts';
 import { noteCommands, noteQueries } from './notes.ts';
 import { systemCommands, systemQueries } from './system.ts';
@@ -13,6 +14,7 @@ import { vyCommands, vyQueries } from './vy.ts';
 export * from './attachments.ts';
 export * from './imports.ts';
 export * from './mcp.ts';
+export type { McpMyNotes } from './mcp-my-notes.ts';
 export * from './notes.ts';
 export * from './notebooks.ts';
 export * from './system.ts';
@@ -23,5 +25,5 @@ export * from './vy.ts';
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across notes commands.
 export const notesCommands: CommandDef<any, any>[] = [...noteCommands, ...mcpNotesCommands, ...attachmentCommands, ...notebookCommands, ...todoCommands, ...todoListCommands, ...todoFeedCommands, ...vyCommands, ...systemCommands, ...importCommands];
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across notes queries.
-export const notesQueries: QueryDef<any, any>[] = [...noteQueries, ...attachmentQueries, ...notebookQueries, ...todoQueries, ...meetingHandoffQueries, ...todoListQueries, ...todoFeedQueries, ...myWorkQueries, ...exportQueries, ...vyQueries, ...systemQueries];
+export const notesQueries: QueryDef<any, any>[] = [...noteQueries, ...mcpNotesQueries, ...attachmentQueries, ...notebookQueries, ...todoQueries, ...meetingHandoffQueries, ...todoListQueries, ...todoFeedQueries, ...myWorkQueries, ...exportQueries, ...vyQueries, ...systemQueries];
 export { notesManifest } from './manifest.ts';
