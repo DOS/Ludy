@@ -14,6 +14,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { SignBulkRosterPanel } from '../components/sign/sign-bulk-roster-panel.tsx';
 import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
 import { DataTable, Empty, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -538,6 +539,16 @@ export function SignBulkBatchDetailPage() {
               ) : null}
             </CardContent>
           </Card>
+
+          <SignBulkRosterPanel
+            batch={batch}
+            templateTitle={detail.templateTitle}
+            recipients={recipients}
+            canManage={detail.canManage}
+            slug={slug}
+            formatRecipientError={formatRecipientError}
+            onRefreshBatch={() => void batchQuery.refetch()}
+          />
 
           <Card className="overflow-hidden">
             <Tabs

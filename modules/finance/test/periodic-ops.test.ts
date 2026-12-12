@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
+import { zFinancePeriodicChecklist } from '@ludy/kernel-contract';
 import { buildPeriodicChecklist } from '../src/domain/periodic-ops.ts';
 
 describe('buildPeriodicChecklist (Wave 69b)', () => {
@@ -212,5 +213,166 @@ describe('buildPeriodicChecklist (Wave 69b)', () => {
     });
     expect(res.canGenerateRecurring).toBe(false);
     expect(res.canRunBatch).toBe(false);
+  });
+
+  it('builds exact steps from pre-aggregated assetTotals above the former 500-asset cap (#8258)', () => {
+    const res = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 550,
+        fixedAssetUnpostedCount: 50,
+        fixedAssetEstimatedAmount: '550000000.0000',
+        prepaidCount: 12,
+        prepaidUnpostedCount: 0,
+        prepaidEstimatedAmount: '6000000.0000',
+      },
+      depreciationPosted: false,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(res.steps).toEqual([
+      { key: 'depreciation_fixed_assets', status: 'action_needed', count: 50, estimatedAmount: '550000000' },
+      { key: 'allocation_prepaid_tools', status: 'done', count: 12, estimatedAmount: '6000000' },
+      { key: 'recurring_expenses', status: 'not_applicable', count: 0, estimatedAmount: null },
+      { key: 'bank_and_fx_review', status: 'done', count: 0, estimatedAmount: null },
+    ]);
+    expect(res.doneCount).toBe(2);
+    expect(res.actionNeededCount).toBe(1);
+    expect(res.canPrepareDepreciation).toBe(true);
+    expect(res.canRunBatch).toBe(true);
+  });
+
+  it('marks assetTotals done when all >500 assets are posted and clamps out-of-range counts', () => {
+    const doneRes = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 620,
+        fixedAssetUnpostedCount: 0,
+        fixedAssetEstimatedAmount: '620000000.5000',
+        prepaidCount: 0,
+        prepaidUnpostedCount: 0,
+        prepaidEstimatedAmount: null,
+      },
+      depreciationPosted: false,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(doneRes.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'done',
+      count: 620,
+      estimatedAmount: '620000000.5',
+    });
+    expect(doneRes.steps[1]).toEqual({
+      key: 'allocation_prepaid_tools',
+      status: 'not_applicable',
+      count: 0,
+      estimatedAmount: null,
+    });
+    expect(doneRes.canPrepareDepreciation).toBe(false);
+
+    const clampedUnposted = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 3,
+        fixedAssetUnpostedCount: 9,
+        fixedAssetEstimatedAmount: null,
+        prepaidCount: 2,
+        prepaidUnpostedCount: 5,
+        prepaidEstimatedAmount: '1000000',
+      },
+      depreciationPosted: false,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(clampedUnposted.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'action_needed',
+      count: 3,
+      estimatedAmount: null,
+    });
+    expect(clampedUnposted.steps[1]).toEqual({
+      key: 'allocation_prepaid_tools',
+      status: 'action_needed',
+      count: 2,
+      estimatedAmount: '1000000',
+    });
+    expect(clampedUnposted.canPrepareDepreciation).toBe(true);
+
+    const postedOverride = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 3,
+        fixedAssetUnpostedCount: 2,
+        fixedAssetEstimatedAmount: null,
+        prepaidCount: 2,
+        prepaidUnpostedCount: 2,
+        prepaidEstimatedAmount: '1000000',
+      },
+      depreciationPosted: true,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(postedOverride.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'done',
+      count: 3,
+      estimatedAmount: null,
+    });
+    expect(postedOverride.steps[1]).toEqual({
+      key: 'allocation_prepaid_tools',
+      status: 'done',
+      count: 2,
+      estimatedAmount: '1000000',
+    });
+    expect(postedOverride.canPrepareDepreciation).toBe(false);
+  });
+
+  it('parses aggregate estimatedAmount exceeding 16 integer digits through zFinancePeriodicChecklist (#8258)', () => {
+    const summary = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 1000,
+        fixedAssetUnpostedCount: 1000,
+        fixedAssetEstimatedAmount: '10000000000000000.0000',
+        prepaidCount: 0,
+        prepaidUnpostedCount: 0,
+        prepaidEstimatedAmount: null,
+      },
+      depreciationPosted: false,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    const parsed = zFinancePeriodicChecklist.parse({
+      month: '2026-10',
+      legalEntityId: '11111111-1111-4111-8111-111111111111',
+      ...summary,
+    });
+    expect(parsed.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'action_needed',
+      count: 1000,
+      estimatedAmount: '10000000000000000',
+    });
   });
 });

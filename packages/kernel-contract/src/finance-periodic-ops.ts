@@ -5,7 +5,7 @@
 // The batch runner UI only prepares proposals via existing proposal-only routes; nothing posts here.
 import { z } from 'zod';
 import { zCloseMonth } from './finance-month-close.ts';
-import { zId, zMoney } from './schemas.ts';
+import { zId } from './schemas.ts';
 
 export const PERIODIC_OPS_STEP_KEYS = [
   'depreciation_fixed_assets',
@@ -21,11 +21,14 @@ export const PERIODIC_OPS_STEP_STATUSES = ['done', 'action_needed', 'not_applica
 export const zPeriodicOpsStepStatus = z.enum(PERIODIC_OPS_STEP_STATUSES);
 export type PeriodicOpsStepStatus = z.infer<typeof zPeriodicOpsStepStatus>;
 
+// Aggregate periodic totals can exceed a single numeric(20,4) column's 16 integer digits when summing many assets (#8258).
+export const zPeriodicOpsEstimatedAmount = z.string().regex(/^\d{1,24}(\.\d{1,8})?$/, 'decimal string');
+
 export const zPeriodicOpsStep = z.object({
   key: zPeriodicOpsStepKey,
   status: zPeriodicOpsStepStatus,
   count: z.number().int().nonnegative(),
-  estimatedAmount: zMoney.nullable(),
+  estimatedAmount: zPeriodicOpsEstimatedAmount.nullable(),
 });
 export type PeriodicOpsStep = z.infer<typeof zPeriodicOpsStep>;
 
