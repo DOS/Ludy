@@ -113,6 +113,8 @@ export function ContractVaultBar({
   const [result, setResult] = useState<ContractVaultBarResultState | null>(initialResult);
   const [activeError, setActiveError] = useState<string | null>(null);
   const [registerOpen, setRegisterOpen] = useState(false);
+  // Mounted from the first open on, so the sheet can animate closed and Vy's proposals are kept.
+  const [registerMounted, setRegisterMounted] = useState(false);
 
   const searchMutation = useMutation({
     mutationFn: (q: string) => signApi.searchVault({ question: q, limit: 20 }),
@@ -252,7 +254,10 @@ export function ContractVaultBar({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setRegisterOpen(true)}
+            onClick={() => {
+              setRegisterMounted(true);
+              setRegisterOpen(true);
+            }}
             className="max-md:min-h-11"
             data-testid="sign-numbering-open-btn"
           >
@@ -500,7 +505,7 @@ export function ContractVaultBar({
             </div>
           )
       ) : null}
-      {registerOpen ? (
+      {registerMounted ? (
         <SignNumberRegisterDrawer open={registerOpen} onOpenChange={setRegisterOpen} slug={slug} canAskVy={canAskVy} />
       ) : null}
     </div>

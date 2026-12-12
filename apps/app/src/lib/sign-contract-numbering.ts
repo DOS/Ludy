@@ -269,8 +269,9 @@ const KIND_KEYWORDS: ReadonlyArray<{ code: string; vi: readonly string[]; ascii:
   },
   {
     code: 'HĐLĐ',
-    vi: ['lao động', 'thử việc', 'nhân sự', 'tuyển dụng'],
-    ascii: ['lao dong', 'thu viec', 'employment', 'labor', 'labour', 'hr', 'hdld'],
+    // No 'hr' or 'tuyển dụng': "Tư vấn HR" or "Dịch vụ tuyển dụng" is a service contract.
+    vi: ['lao động', 'thử việc', 'nhân sự'],
+    ascii: ['lao dong', 'thu viec', 'employment', 'labor', 'labour', 'hdld'],
   },
   {
     code: 'HĐKV',
@@ -468,7 +469,9 @@ export function findNumberConflicts(
 export function titleWithContractNumber(title: string, numberText: string): string {
   const number = numberText.trim();
   if (!number) return title;
-  if (title.includes(number)) return title.slice(0, 280);
+  // A whole-token match only: '1/2026/HĐDV' must not be found inside '11/2026/HĐDV'.
+  const present = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegex(number)}(?:$|[^\\p{L}\\p{N}])`, 'u');
+  if (present.test(title)) return title.slice(0, 280);
   return `${number} - ${title}`.slice(0, 280);
 }
 

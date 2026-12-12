@@ -204,6 +204,7 @@ describe('kind code suggestion', () => {
     expect(suggestKindCodeFromText('Biên bản nghiệm thu và thanh lý hợp đồng')).toBe('BBNTTL');
     expect(suggestKindCodeFromText('Biên bản thanh lý hợp đồng')).toBe('BBTL');
     expect(suggestKindCodeFromText('Service agreement with Acme')).toBe('HĐDV');
+    expect(suggestKindCodeFromText('Hợp đồng dịch vụ tuyển dụng')).toBe('HĐDV');
   });
 
   it('never reads a tax word as a lease', () => {
@@ -356,6 +357,8 @@ describe('reading envelopes and keeping settings', () => {
     );
     expect(titleWithContractNumber('05/2026/HĐDV - Hợp đồng', '05/2026/HĐDV')).toBe('05/2026/HĐDV - Hợp đồng');
     expect(titleWithContractNumber('Hợp đồng', '  ')).toBe('Hợp đồng');
+    expect(titleWithContractNumber('11/2026/HĐDV - Cũ', '1/2026/HĐDV')).toBe('1/2026/HĐDV - 11/2026/HĐDV - Cũ');
+    expect(titleWithContractNumber('Hợp đồng số 1/2026/HĐDV', '1/2026/HĐDV')).toBe('Hợp đồng số 1/2026/HĐDV');
     expect(titleWithContractNumber('a'.repeat(300), '01/2026/HĐDV').length).toBe(280);
   });
 

@@ -553,6 +553,8 @@ export function ContractDrafterDialog({
       if (!res) return;
       onOpenChange(false);
       if (res.kind === 'envelope') {
+        // The new number is taken now: the next suggestion and the register must read it back.
+        void queryClient.invalidateQueries({ queryKey: ['sign', 'numbering'] });
         toast(t('createdEnvelopeToast'));
         onEnvelopeCreated?.(res.id);
       } else {
@@ -698,11 +700,13 @@ export function ContractDrafterDialog({
                   ) : null}
                 </div>
               ) : null}
-              {contractNumberConflict ? (
-                <p className="text-warning" role="status" data-testid="drafter-contract-number-duplicate">
-                  {tNumbering('duplicateWarning', { title: contractNumberConflict.title })}
-                </p>
-              ) : null}
+              <div role="status" aria-live="polite">
+                {contractNumberConflict ? (
+                  <p className="text-warning" data-testid="drafter-contract-number-duplicate">
+                    {tNumbering('duplicateWarning', { title: contractNumberConflict.title })}
+                  </p>
+                ) : null}
+              </div>
               {contractNumber.trim() ? (
                 <p className="text-muted-foreground">{tNumbering('numberInTitleHint')}</p>
               ) : null}
