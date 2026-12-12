@@ -18,12 +18,15 @@ import type {
   SignInstallmentPortfolioListResult,
   SignObligationRenewalListItem,
   SignRadarDepositItem,
+  SignVaultAskResult,
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   DOSSIER_CSV_UTF8_BOM,
+  PRINT_MAX_CONTRACT_ROWS,
+  PRINT_MAX_RECEIVABLE_ROWS,
   buildCounterpartyDossierCsv,
   buildCounterpartyDossierPrintHtml,
   buildCounterpartyDossiers,
@@ -36,10 +39,13 @@ import {
   formatCounterpartyBriefCopyText,
   formatCurrencyTotalsInline,
   formatDossierMoney,
+  getTodayYmdVietnam,
   openPrintableCounterpartyDossier,
+  parseVyBriefLines,
   sanitizeDossierCsvCell,
   sortCounterpartyDossiers,
   summarizeCounterpartyPortfolio,
+  verifyScopedVyBrief,
 } from '../src/lib/sign-counterparty-dossier.ts';
 
 const aiState = vitest.hoisted(() => ({
@@ -529,7 +535,7 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
     // Portfolio summary aggregates across counterparties while preserving currency separation
     const portfolio = summarizeCounterpartyPortfolio(dossiers);
     expect(portfolio.totalCounterparties).toBe(3);
-    expect(portfolio.expiringCounterparties).toBe(2); // Alpha expiring + Gamma expired
+    expect(portfolio.expiringCounterparties).toBe(1); // Alpha expiring soon; Gamma is already expired
     expect(portfolio.overduePaymentCounterparties).toBe(2); // Alpha + Beta
     expect(portfolio.contractValuesByCurrency.map((c) => [c.currency, c.total])).toEqual([
       ['VND', '265000000'],
@@ -701,10 +707,12 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
     ]);
     expect(formatDossierMoney('-125.50', 'EUR', 'en')).toBe('-125.50 EUR');
     expect(formatDossierMoney('-2500000', 'VND', 'vi')).toBe('-2.500.000 VND');
+    expect(formatDossierMoney('-0', 'VND', 'vi')).toBe('0 VND');
     expect(formatCurrencyTotalsInline(dossier!.contractValuesByCurrency, 'en')).toBe(
       '100,000,000,000,000,001 VND | -125.50 EUR | 0.30 USD',
     );
     expect(diffDossierYmdDays('2026-02-30', TODAY_YMD)).toBeNull();
+    expect(getTodayYmdVietnam(new Date('2026-12-09T18:30:00.000Z'))).toBe('2026-12-10');
   });
 
   it('filters and sorts counterparties accurately across activity, expiring_soon, and overdue_exposure', () => {
@@ -772,9 +780,10 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
     });
 
     expect(filterCounterpartyDossiers(dossiers, 'all')).toHaveLength(3);
+    // Already-expired Gamma must not be grouped under "Expiring soon"
     expect(
       filterCounterpartyDossiers(dossiers, 'expiring').map((d) => d.counterpartyKey),
-    ).toEqual(['email:alpha@example.com', 'email:gamma@example.com']);
+    ).toEqual(['email:alpha@example.com']);
     expect(
       filterCounterpartyDossiers(dossiers, 'overdue_payment').map((d) => d.counterpartyKey),
     ).toEqual(['email:alpha@example.com', 'email:beta@example.com']);
@@ -783,14 +792,459 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
       sortCounterpartyDossiers(dossiers, 'activity').map((d) => d.counterpartyKey),
     ).toEqual(['email:beta@example.com', 'email:alpha@example.com', 'email:gamma@example.com']);
 
+    // Alpha is expiring soon (15d), Beta has future expiry (2027-09-01), Gamma is already expired
     expect(
       sortCounterpartyDossiers(dossiers, 'expiring_soon').map((d) => d.counterpartyKey),
-    ).toEqual(['email:gamma@example.com', 'email:alpha@example.com', 'email:beta@example.com']);
+    ).toEqual(['email:alpha@example.com', 'email:beta@example.com', 'email:gamma@example.com']);
 
     // Beta has maxDaysOverdue=9 > Alpha maxDaysOverdue=6 > Gamma 0
     expect(
       sortCounterpartyDossiers(dossiers, 'overdue_exposure').map((d) => d.counterpartyKey),
     ).toEqual(['email:beta@example.com', 'email:alpha@example.com', 'email:gamma@example.com']);
+  });
+
+  it('prevents cross-partner attribution, handles reported_paid deposits, preserves paid on voided envelopes, and guards closed chains', () => {
+    const terminatedGroup: SignCounterpartyGroup = {
+      counterpartyKey: 'email:terminated@example.com',
+      displayName: 'Cong ty Alpha', // Same name as Alpha, different email!
+      email: 'terminated@example.com',
+      totalContracts: 1,
+      activeCount: 0,
+      expiringCount: 1, // Stale count should be overridden by closed/terminated chain check
+      latestActivityAt: '2026-12-09T00:00:00.000Z',
+      chains: [
+        {
+          rootEnvelopeId: '01950000-0000-7000-8000-000000000701',
+          nodes: [
+            {
+              id: '01950000-0000-7000-8000-000000000701',
+              title: 'Bien ban thanh ly Alpha',
+              status: 'completed',
+              sourceKind: 'standalone',
+              parentEnvelopeId: null,
+              relationshipKind: 'termination',
+              depth: 0,
+              createdAt: '2026-12-01T00:00:00.000Z',
+              completedAt: '2026-12-02T00:00:00.000Z',
+              effectiveDate: '2026-12-02',
+              expiryDate: '2026-12-15',
+              contractValue: '50000000',
+              currency: 'VND',
+              obligationStatus: 'confirmed',
+              sourceFileId: null,
+            },
+          ],
+          latestTerms: {
+            sourceEnvelopeId: '01950000-0000-7000-8000-000000000701',
+            sourceTitle: 'Bien ban thanh ly Alpha',
+            sourceStatus: 'completed',
+            relationshipKind: 'termination',
+            effectiveDate: '2026-12-02',
+            expiryDate: '2026-12-15',
+            contractValue: '50000000',
+            currency: 'VND',
+            isExpiringSoon: true,
+            isExpired: false,
+          },
+        },
+      ],
+    };
+
+    const crossPartnerInstallments: readonly SignInstallmentPortfolioItem[] = [
+      {
+        // Different email with same display name -> MUST NOT attach to Alpha even when searching for Alpha only
+        id: '01950000-0000-7000-8000-000000002001',
+        envelopeId: '01950000-0000-7000-8000-000000009888',
+        envelopeTitle: 'Other Partner Contract',
+        envelopeStatus: 'completed',
+        seq: 1,
+        label: 'Dot 1 Other',
+        amount: '99000000',
+        currency: 'VND',
+        percent: '50',
+        dueDate: '2026-12-01',
+        dueTrigger: null,
+        paymentCode: 'CK-OTHER1',
+        status: 'pending',
+        bucket: 'overdue',
+        paidAt: null,
+        paidNote: null,
+        autoRemindEnabled: false,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        signerName: 'Cong ty Alpha',
+        signerEmail: 'other-alpha@example.com',
+      },
+      {
+        // Paid installment on voided envelope -> MUST be retained in collected totals
+        id: '01950000-0000-7000-8000-000000002002',
+        envelopeId: ID_ALPHA_MASTER,
+        envelopeTitle: 'Hop dong bi huy sau khi thu dot 1',
+        envelopeStatus: 'voided',
+        seq: 1,
+        label: 'Dot 1 da thu',
+        amount: '15000000',
+        currency: 'VND',
+        percent: '10',
+        dueDate: '2026-05-01',
+        dueTrigger: null,
+        paymentCode: 'CK-VOID-PAID',
+        status: 'paid',
+        bucket: 'paid',
+        paidAt: '2026-05-01T08:00:00.000Z',
+        paidNote: 'Da thu',
+        autoRemindEnabled: false,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        signerName: 'Cong ty Alpha',
+        signerEmail: 'alpha@example.com',
+      },
+      {
+        // Unpaid installment on voided envelope -> MUST be excluded
+        id: '01950000-0000-7000-8000-000000002003',
+        envelopeId: ID_ALPHA_MASTER,
+        envelopeTitle: 'Hop dong bi huy sau khi thu dot 1',
+        envelopeStatus: 'voided',
+        seq: 2,
+        label: 'Dot 2 chua thu',
+        amount: '45000000',
+        currency: 'VND',
+        percent: '30',
+        dueDate: '2026-12-01',
+        dueTrigger: null,
+        paymentCode: 'CK-VOID-OPEN',
+        status: 'pending',
+        bucket: 'overdue',
+        paidAt: null,
+        paidNote: null,
+        autoRemindEnabled: false,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        signerName: 'Cong ty Alpha',
+        signerEmail: 'alpha@example.com',
+      },
+    ];
+
+    const depositsWithReported: readonly SignRadarDepositItem[] = [
+      {
+        // Deposit with signerNoticeAt -> reported_paid (outstanding, NOT overdue)
+        envelopeId: ID_ALPHA_RENEWAL,
+        title: 'Gia han dich vu Alpha 2027',
+        amount: '10000000',
+        currency: 'VND',
+        memoToken: 'CK-REPORTED-1',
+        dueDays: 5,
+        dueDate: '2026-12-01',
+        daysUntilDue: -9,
+        completedAt: '2026-12-02T08:00:00.000Z',
+        signerNoticeAt: '2026-12-03T10:00:00.000Z',
+        signerName: 'Cong ty Alpha',
+      },
+      {
+        // Unmatched deposit by name when allowNameFallback is false -> MUST NOT attach
+        envelopeId: '01950000-0000-7000-8000-000000009777',
+        title: 'Other Alpha Deposit',
+        amount: '77000000',
+        currency: 'VND',
+        memoToken: 'CK-NAME-LEAK',
+        dueDays: 5,
+        dueDate: '2026-12-01',
+        daysUntilDue: -9,
+        completedAt: '2026-12-02T08:00:00.000Z',
+        signerNoticeAt: null,
+        signerName: 'Cong ty Alpha',
+      },
+    ];
+
+    const [alphaFiltered] = buildCounterpartyDossiers({
+      groups: [SAMPLE_GROUPS[0]!],
+      installments: crossPartnerInstallments,
+      deposits: depositsWithReported,
+      todayYmd: TODAY_YMD,
+      allowNameFallback: false,
+      receivablesState: 'ready',
+    });
+
+    // Neither CK-OTHER1 (mismatched email) nor CK-NAME-LEAK (name fallback disabled) nor CK-VOID-OPEN leaked in
+    expect(alphaFiltered!.overdueItemCount).toBe(0);
+    expect(alphaFiltered!.reportedPaidCount).toBe(1);
+    expect(alphaFiltered!.reportedPaidReceivablesByCurrency.map((c) => [c.currency, c.total])).toEqual([
+      ['VND', '10000000'],
+    ]);
+    expect(alphaFiltered!.outstandingReceivablesByCurrency.map((c) => [c.currency, c.total])).toEqual([
+      ['VND', '10000000'],
+    ]);
+    expect(alphaFiltered!.paidReceivablesByCurrency.map((c) => [c.currency, c.total])).toEqual([
+      ['VND', '15000000'],
+    ]);
+
+    const [terminated] = buildCounterpartyDossiers({
+      groups: [terminatedGroup],
+      todayYmd: TODAY_YMD,
+      receivablesState: 'ready',
+    });
+    expect(terminated!.expiringCount).toBe(0);
+    expect(terminated!.expiredCount).toBe(0);
+    expect(terminated!.nearestExpiryDate).toBeNull();
+  });
+
+  it('maintains strict weak ordering for multi-currency overdue_exposure sort and validates scoped Vy briefs', () => {
+    const makeOverdueDossier = (key: string, name: string, amount: string, currency: string) => {
+      const envId = `01950000-0000-7000-8000-00000000${key.slice(-4)}`;
+      const group: SignCounterpartyGroup = {
+        counterpartyKey: key,
+        displayName: name,
+        email: `${name.toLowerCase()}@example.com`,
+        totalContracts: 1,
+        activeCount: 1,
+        expiringCount: 0,
+        latestActivityAt: '2026-12-05T00:00:00.000Z',
+        chains: [
+          {
+            rootEnvelopeId: envId,
+            nodes: [
+              {
+                id: envId,
+                title: `Contract ${name}`,
+                status: 'completed',
+                sourceKind: 'standalone',
+                parentEnvelopeId: null,
+                relationshipKind: null,
+                depth: 0,
+                createdAt: '2026-12-01T00:00:00.000Z',
+                completedAt: '2026-12-02T00:00:00.000Z',
+                effectiveDate: '2026-12-02',
+                expiryDate: null,
+                contractValue: amount,
+                currency,
+                obligationStatus: 'confirmed',
+                sourceFileId: null,
+              },
+            ],
+            latestTerms: {
+              sourceEnvelopeId: envId,
+              sourceTitle: `Contract ${name}`,
+              sourceStatus: 'completed',
+              relationshipKind: null,
+              effectiveDate: '2026-12-02',
+              expiryDate: null,
+              contractValue: amount,
+              currency,
+              isExpiringSoon: false,
+              isExpired: false,
+            },
+          },
+        ],
+      };
+      const installment: SignInstallmentPortfolioItem = {
+        id: `01950000-0000-7000-8000-10000000${key.slice(-4)}`,
+        envelopeId: envId,
+        envelopeTitle: `Contract ${name}`,
+        envelopeStatus: 'completed',
+        seq: 1,
+        label: 'Dot 1',
+        amount,
+        currency,
+        percent: '100',
+        dueDate: '2026-12-01', // Same 9 days overdue across all 3
+        dueTrigger: null,
+        paymentCode: `CK-${key.slice(-4)}`,
+        status: 'pending',
+        bucket: 'overdue',
+        paidAt: null,
+        paidNote: null,
+        autoRemindEnabled: false,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        signerName: name,
+        signerEmail: `${name.toLowerCase()}@example.com`,
+      };
+      return { group, installment };
+    };
+
+    const p1 = makeOverdueDossier('email:0001', 'PartnerA', '10000000', 'VND');
+    const p2 = makeOverdueDossier('email:0002', 'PartnerB', '500.00', 'USD');
+    const p3 = makeOverdueDossier('email:0003', 'PartnerC', '50000000', 'VND');
+
+    const dossiers = buildCounterpartyDossiers({
+      groups: [p1.group, p2.group, p3.group],
+      installments: [p1.installment, p2.installment, p3.installment],
+      todayYmd: TODAY_YMD,
+    });
+
+    // Strict weak ordering: VND grouped before USD; within VND, 50M before 10M regardless of input order
+    const forward = sortCounterpartyDossiers(dossiers, 'overdue_exposure').map((d) => d.displayName);
+    const reversed = sortCounterpartyDossiers([...dossiers].reverse(), 'overdue_exposure').map(
+      (d) => d.displayName,
+    );
+    expect(forward).toEqual(['PartnerC', 'PartnerA', 'PartnerB']);
+    expect(reversed).toEqual(['PartnerC', 'PartnerA', 'PartnerB']);
+
+    // parseVyBriefLines preserves leading numbers in financial statements
+    expect(
+      parseVyBriefLines('1. 150.000.000 VND dang hieu luc\n- 250.20 USD qua han\n125.000.000 VND tong gia tri'),
+    ).toEqual([
+      '150.000.000 VND dang hieu luc',
+      '250.20 USD qua han',
+      '125.000.000 VND tong gia tri',
+    ]);
+
+    // verifyScopedVyBrief accepts strictly in-scope citations/items and rejects out-of-scope leaks
+    const scopedIds = new Set([ID_ALPHA_MASTER, ID_ALPHA_RENEWAL]);
+    const validRes: SignVaultAskResult = {
+      ai: 'used',
+      items: [
+        {
+          envelopeId: ID_ALPHA_RENEWAL,
+          title: 'Gia han dich vu Alpha 2027',
+          status: 'completed',
+          sourceKind: 'standalone',
+          pageCount: 2,
+          completedAt: '2026-12-02T08:00:00.000Z',
+          updatedAt: '2026-12-02T08:00:00.000Z',
+          counterpartyName: 'Cong ty Alpha',
+          effectiveDate: '2026-12-21',
+          expiryDate: '2026-12-25',
+          renewalNoticeDays: 15,
+          autoRenew: false,
+          contractValue: '150000000',
+          currency: 'VND',
+          score: 10,
+          snippets: [],
+        },
+      ],
+      summary: {
+        answer: '- 150.000.000 VND dang hieu luc',
+        proposedByAi: true,
+        citations: [
+          {
+            envelopeId: ID_ALPHA_RENEWAL,
+            envelopeTitle: 'Gia han dich vu Alpha 2027',
+            pageNumber: 1,
+            quoteExcerpt: '150.000.000 VND',
+          },
+        ],
+      },
+    };
+    expect(verifyScopedVyBrief(validRes, scopedIds)).toEqual({
+      status: 'ok',
+      lines: ['150.000.000 VND dang hieu luc'],
+    });
+
+    const leakedRes: SignVaultAskResult = {
+      ...validRes,
+      items: [
+        ...validRes.items,
+        {
+          ...validRes.items[0]!,
+          envelopeId: ID_BETA_MASTER,
+          title: 'Hop dong phan mem Beta',
+          counterpartyName: 'Cong ty Beta',
+        },
+      ],
+    };
+    expect(verifyScopedVyBrief(leakedRes, scopedIds)).toEqual({ status: 'out_of_scope' });
+  });
+
+  it('reports loading/unavailable/partial receivables honestly and caps 1-page print rows', () => {
+    const [unavailableDossier] = buildCounterpartyDossiers({
+      groups: [SAMPLE_GROUPS[0]!],
+      todayYmd: TODAY_YMD,
+      receivablesState: 'unavailable',
+    });
+    const briefUnavailable = buildDeterministicCounterpartyBrief(unavailableDossier!, 'en');
+    expect(briefUnavailable[2]).toContain('could not be loaded');
+
+    const csvUnavailable = buildCounterpartyDossierCsv([unavailableDossier!], 'en');
+    expect(csvUnavailable).toContain('Receivables coverage');
+    expect(csvUnavailable).toContain('Unavailable');
+
+    // Create > 8 contracts and > 8 receivables to verify 1-page print cap while retaining full KPI totals
+    const manyNodes = Array.from({ length: PRINT_MAX_CONTRACT_ROWS + 3 }, (_, idx) => ({
+      id: `01950000-0000-7000-8000-2000000000${String(idx + 10)}`,
+      title: `Contract Item #${String(idx + 1)}`,
+      status: 'completed' as const,
+      sourceKind: 'standalone' as const,
+      parentEnvelopeId: null,
+      relationshipKind: null,
+      depth: 0,
+      createdAt: `2026-10-${String(idx + 10)}T00:00:00.000Z`,
+      completedAt: `2026-10-${String(idx + 10)}T00:00:00.000Z`,
+      effectiveDate: '2026-10-01',
+      expiryDate: '2027-10-01',
+      contractValue: '1000000',
+      currency: 'VND',
+      obligationStatus: 'confirmed' as const,
+      sourceFileId: null,
+    }));
+    const bigGroup: SignCounterpartyGroup = {
+      counterpartyKey: 'email:big@example.com',
+      displayName: 'Big Corp',
+      email: 'big@example.com',
+      totalContracts: manyNodes.length,
+      activeCount: manyNodes.length,
+      expiringCount: 0,
+      latestActivityAt: '2026-12-10T00:00:00.000Z',
+      chains: manyNodes.map((node) => ({
+        rootEnvelopeId: node.id,
+        nodes: [node],
+        latestTerms: {
+          sourceEnvelopeId: node.id,
+          sourceTitle: node.title,
+          sourceStatus: node.status,
+          relationshipKind: null,
+          effectiveDate: node.effectiveDate,
+          expiryDate: node.expiryDate,
+          contractValue: node.contractValue,
+          currency: node.currency,
+          isExpiringSoon: false,
+          isExpired: false,
+        },
+      })),
+    };
+    const manyInstallments: SignInstallmentPortfolioItem[] = Array.from(
+      { length: PRINT_MAX_RECEIVABLE_ROWS + 2 },
+      (_, idx) => ({
+        id: `01950000-0000-7000-8000-3000000000${String(idx + 10)}`,
+        envelopeId: manyNodes[0]!.id,
+        envelopeTitle: manyNodes[0]!.title,
+        envelopeStatus: 'completed',
+        seq: idx + 1,
+        label: `Dot ${String(idx + 1)}`,
+        amount: '1000000',
+        currency: 'VND',
+        percent: '10',
+        dueDate: '2026-12-20',
+        dueTrigger: null,
+        paymentCode: `CK-BIG${String(idx + 1)}`,
+        status: 'pending',
+        bucket: 'pending',
+        paidAt: null,
+        paidNote: null,
+        autoRemindEnabled: false,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        signerName: 'Big Corp',
+        signerEmail: 'big@example.com',
+      }),
+    );
+
+    const [bigDossier] = buildCounterpartyDossiers({
+      groups: [bigGroup],
+      installments: manyInstallments,
+      todayYmd: TODAY_YMD,
+      receivablesState: 'partial',
+    });
+    const printHtml = buildCounterpartyDossierPrintHtml({
+      dossier: bigDossier!,
+      orgLabel: 'Acme VN',
+      locale: 'en',
+      generatedAtIso: '2026-12-10T00:00:00.000Z',
+      receivablesCoverageNote: 'Partial snapshot notice',
+    });
+    expect(printHtml).toContain('Partial snapshot notice');
+    expect(printHtml).toContain('+ 3 additional contract(s)');
+    expect(printHtml).toContain('+ 2 additional receivable item(s)');
   });
 
   it('neutralizes CSV formula payloads even after leading whitespace and emits UTF-8 BOM + CRLF', () => {
@@ -978,7 +1432,7 @@ describe('SignCounterpartyLineagePanel & SignCounterpartyDossierPanel SSR + i18n
     };
     qc.setQueryData(['sign', 'counterparty-lineage', 'acme', ''], lineageData);
     qc.setQueryData(['sign', 'counterparty-dossier-installments', 'acme'], installmentsData);
-    qc.setQueryData(['sign', 'counterparty-dossier-renewals', 'acme'], {
+    qc.setQueryData(['sign', 'renewals', 'acme'], {
       items: [],
       deposits: [...SAMPLE_DEPOSITS],
     });
@@ -1070,6 +1524,8 @@ describe('SignCounterpartyLineagePanel & SignCounterpartyDossierPanel SSR + i18n
     expect(htmlEn).toContain('Financial rollup (by currency)');
     expect(htmlEn).toContain('125,000,000 VND');
     expect(htmlEn).toContain('1,000.10 USD');
+    expect(htmlEn).toContain('Due date');
+    expect(htmlEn).toContain('Amount');
     expect(htmlEn).toContain('Ask Vy to summarize');
     expect(htmlEn).toContain('Standard summary');
     expect(htmlEn).not.toContain('counterparty-dossier-ai-off-hint');

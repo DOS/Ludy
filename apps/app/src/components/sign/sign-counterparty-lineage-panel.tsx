@@ -30,7 +30,7 @@ import {
   downloadCounterpartyDossierCsv,
   filterCounterpartyDossiers,
   formatCurrencyTotalsInline,
-  getTodayYmdUtc,
+  getTodayYmdVietnam,
   openPrintableCounterpartyDossier,
   sortCounterpartyDossiers,
   summarizeCounterpartyPortfolio,
@@ -38,6 +38,7 @@ import {
   type CounterpartyDossierRecord,
   type CounterpartyDossierSort,
   type CounterpartyPortfolioSummary,
+  type CounterpartyReceivablesState,
   type DossierLocale,
 } from '../../lib/sign-counterparty-dossier.ts';
 import { formatDecimalMoneyDisplay } from '../../lib/sign-renewal-helpers.ts';
@@ -158,6 +159,7 @@ function CounterpartyDossierToolbar({
   sort,
   visibleCount,
   locale,
+  receivablesCoverageNote,
   onFilterChange,
   onSortChange,
   onExportCsv,
@@ -167,11 +169,13 @@ function CounterpartyDossierToolbar({
   readonly sort: CounterpartyDossierSort;
   readonly visibleCount: number;
   readonly locale: DossierLocale;
+  readonly receivablesCoverageNote: string | null;
   readonly onFilterChange: (next: CounterpartyDossierFilter) => void;
   readonly onSortChange: (next: CounterpartyDossierSort) => void;
   readonly onExportCsv: () => void;
 }) {
   const td = useTranslations('sign.counterpartyDossier');
+  const isReceivablesLoading = summary.receivablesState === 'loading';
   const hasFinancialSummary =
     summary.contractValuesByCurrency.length > 0 ||
     summary.outstandingReceivablesByCurrency.length > 0 ||
@@ -238,7 +242,7 @@ function CounterpartyDossierToolbar({
             size="sm"
             variant="outline"
             className="min-h-11 shrink-0 text-xs"
-            disabled={visibleCount === 0}
+            disabled={visibleCount === 0 || isReceivablesLoading}
             data-testid="counterparty-dossier-export-csv"
             onClick={onExportCsv}
           >
@@ -246,6 +250,15 @@ function CounterpartyDossierToolbar({
           </Button>
         </div>
       </div>
+
+      {receivablesCoverageNote ? (
+        <p
+          data-testid="counterparty-dossier-toolbar-coverage-notice"
+          className="text-xs text-muted-foreground"
+        >
+          {receivablesCoverageNote}
+        </p>
+      ) : null}
 
       {hasFinancialSummary ? (
         <div
@@ -287,22 +300,27 @@ function CounterpartyDossierSummaryBar({
   orgLabel,
   todayYmd,
   locale,
+  receivablesCoverageNote,
   onOpenDossier,
 }: {
   readonly dossier: CounterpartyDossierRecord;
   readonly orgLabel: string;
   readonly todayYmd: string;
   readonly locale: DossierLocale;
+  readonly receivablesCoverageNote: string | null;
   readonly onOpenDossier: (dossier: CounterpartyDossierRecord) => void;
 }) {
   const td = useTranslations('sign.counterpartyDossier');
+  const isReceivablesLoading = dossier.receivablesState === 'loading';
 
   const handlePrint = () => {
+    if (isReceivablesLoading) return;
     const html = buildCounterpartyDossierPrintHtml({
       dossier,
       orgLabel,
       locale,
       generatedAtIso: `${todayYmd}T00:00:00.000Z`,
+      receivablesCoverageNote,
     });
     const opened = openPrintableCounterpartyDossier(
       html,
@@ -312,6 +330,7 @@ function CounterpartyDossierSummaryBar({
   };
 
   const handleExportSingleCsv = () => {
+    if (isReceivablesLoading) return;
     const csv = buildCounterpartyDossierCsv([dossier], locale);
     downloadCounterpartyDossierCsv(
       counterpartyDossierCsvFilename(todayYmd, dossier.displayName),
@@ -348,6 +367,11 @@ function CounterpartyDossierSummaryBar({
             {td('overdueBadge', { count: String(dossier.overdueItemCount) })}
           </Badge>
         ) : null}
+        {dossier.reportedPaidCount > 0 ? (
+          <Badge variant="warning" className="text-xs tabular-nums">
+            {td('reportedPaidBadge', { count: String(dossier.reportedPaidCount) })}
+          </Badge>
+        ) : null}
         {dossier.expiredCount > 0 ? (
           <Badge variant="destructive" className="text-xs tabular-nums">
             {td('expiredBadge', { count: String(dossier.expiredCount) })}
@@ -371,6 +395,7 @@ function CounterpartyDossierSummaryBar({
           size="sm"
           variant="outline"
           className="min-h-11 text-xs"
+          disabled={isReceivablesLoading}
           data-testid={`counterparty-print-dossier-${dossier.counterpartyKey}`}
           onClick={handlePrint}
         >
@@ -381,6 +406,7 @@ function CounterpartyDossierSummaryBar({
           size="sm"
           variant="outline"
           className="min-h-11 text-xs"
+          disabled={isReceivablesLoading}
           data-testid={`counterparty-csv-dossier-${dossier.counterpartyKey}`}
           onClick={handleExportSingleCsv}
         >
@@ -436,7 +462,7 @@ export function SignCounterpartyLineagePanel({
 
   const canListRenewals = typeof signApi.listRenewalEnvelopes === 'function';
   const renewalsQuery = useQuery({
-    queryKey: ['sign', 'counterparty-dossier-renewals', slug],
+    queryKey: ['sign', 'renewals', slug],
     queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
     enabled: canListRenewals,
     staleTime: 30_000,
@@ -447,8 +473,50 @@ export function SignCounterpartyLineagePanel({
     [lineageQuery.data],
   );
 
-  const todayYmd = installmentsQuery.data?.todayYmd || getTodayYmdUtc();
+  const todayYmd = installmentsQuery.data?.todayYmd || getTodayYmdVietnam();
   const orgLabel = installmentsQuery.data?.orgName || slug || 'Ludy';
+
+  const installmentsLoading =
+    canListInstallments && installmentsQuery.isPending && !installmentsQuery.data;
+  const renewalsLoading = canListRenewals && renewalsQuery.isPending && !renewalsQuery.data;
+  const installmentsReady = canListInstallments && Boolean(installmentsQuery.data);
+  const renewalsReady = canListRenewals && Boolean(renewalsQuery.data);
+  const installmentsFailed = canListInstallments && installmentsQuery.isError;
+  const renewalsFailed = canListRenewals && renewalsQuery.isError;
+  const installmentsTruncated = Boolean(
+    installmentsQuery.data &&
+      installmentsQuery.data.totalMatched > installmentsQuery.data.items.length,
+  );
+  const renewalsTruncated = Boolean(
+    renewalsQuery.data && renewalsQuery.data.items.length >= 100,
+  );
+
+  const receivablesState: CounterpartyReceivablesState =
+    !canListInstallments && !canListRenewals
+      ? 'unavailable'
+      : installmentsLoading || renewalsLoading
+        ? 'loading'
+        : !installmentsReady && !renewalsReady
+          ? 'unavailable'
+          : installmentsTruncated ||
+              renewalsTruncated ||
+              installmentsFailed ||
+              renewalsFailed ||
+              !canListInstallments ||
+              !canListRenewals
+            ? 'partial'
+            : 'ready';
+
+  const receivablesCoverageNote =
+    receivablesState === 'loading'
+      ? t('counterpartyDossier.receivablesLoadingNotice')
+      : receivablesState === 'unavailable' && (canListInstallments || canListRenewals)
+        ? t('counterpartyDossier.receivablesUnavailableNotice')
+        : receivablesState === 'partial'
+          ? t('counterpartyDossier.receivablesPartialNotice')
+          : null;
+
+  const allowNameFallback = trimmedSearch.length === 0 && !lineageQuery.data?.truncated;
 
   const allDossiers = useMemo(
     () =>
@@ -458,13 +526,23 @@ export function SignCounterpartyLineagePanel({
         deposits: renewalsQuery.data?.deposits,
         renewalItems: renewalsQuery.data?.items,
         todayYmd,
+        allowNameFallback,
+        receivablesState,
       }),
-    [groups, installmentsQuery.data?.items, renewalsQuery.data?.deposits, renewalsQuery.data?.items, todayYmd],
+    [
+      groups,
+      installmentsQuery.data?.items,
+      renewalsQuery.data?.deposits,
+      renewalsQuery.data?.items,
+      todayYmd,
+      allowNameFallback,
+      receivablesState,
+    ],
   );
 
   const portfolioSummary = useMemo(
-    () => summarizeCounterpartyPortfolio(allDossiers),
-    [allDossiers],
+    () => summarizeCounterpartyPortfolio(allDossiers, receivablesState),
+    [allDossiers, receivablesState],
   );
 
   const visibleDossiers = useMemo(
@@ -485,7 +563,7 @@ export function SignCounterpartyLineagePanel({
   );
 
   const handleExportVisibleCsv = () => {
-    if (visibleDossiers.length === 0) return;
+    if (visibleDossiers.length === 0 || receivablesState === 'loading') return;
     const csv = buildCounterpartyDossierCsv(visibleDossiers, locale);
     downloadCounterpartyDossierCsv(counterpartyDossierCsvFilename(todayYmd), csv);
     toast(t('counterpartyDossier.exportCsvSuccess', { count: String(visibleDossiers.length) }), 'success');
@@ -552,6 +630,7 @@ export function SignCounterpartyLineagePanel({
             sort={dossierSort}
             visibleCount={visibleDossiers.length}
             locale={locale}
+            receivablesCoverageNote={receivablesCoverageNote}
             onFilterChange={setDossierFilter}
             onSortChange={setDossierSort}
             onExportCsv={handleExportVisibleCsv}
@@ -643,6 +722,7 @@ export function SignCounterpartyLineagePanel({
                       orgLabel={orgLabel}
                       todayYmd={todayYmd}
                       locale={locale}
+                      receivablesCoverageNote={receivablesCoverageNote}
                       onOpenDossier={(picked) => setSelectedDossierKey(picked.counterpartyKey)}
                     />
                     {group.chains.map((chain) => {
@@ -842,6 +922,7 @@ export function SignCounterpartyLineagePanel({
             dossier={selectedDossier}
             orgLabel={orgLabel}
             todayYmd={todayYmd}
+            receivablesCoverageNote={receivablesCoverageNote}
             canCreateFollowupFor={canCreateFollowupFor}
             onOpenEnvelope={onOpenEnvelope}
             onCreateFollowup={onCreateFollowup}

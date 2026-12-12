@@ -3,7 +3,7 @@
 // with multi-currency rollup, formula-safe CSV export, printable 1-page dossier, and optional Vy brief
 // gated via useAiAvailability('sign') + AiActionButton (100% functional with AI off).
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   SignCounterpartyChain,
@@ -43,6 +43,7 @@ import {
   formatDossierDateDisplay,
   formatDossierMoney,
   openPrintableCounterpartyDossier,
+  verifyScopedVyBrief,
   type CounterpartyCurrencyTotal,
   type CounterpartyDossierRecord,
   type CounterpartyReceivableStatus,
@@ -60,6 +61,7 @@ export interface SignCounterpartyDossierContentProps {
   readonly dossier: CounterpartyDossierRecord;
   readonly orgLabel: string;
   readonly todayYmd: string;
+  readonly receivablesCoverageNote?: string | null | undefined;
   readonly canCreateFollowupFor: (
     item: Pick<SignCounterpartyLineageNode, 'sourceKind' | 'status'>,
   ) => boolean;
@@ -105,6 +107,7 @@ const RECEIVABLE_STATUS_VARIANT: Readonly<
   Record<CounterpartyReceivableStatus, 'destructive' | 'warning' | 'secondary' | 'success' | 'outline'>
 > = {
   overdue: 'destructive',
+  reported_paid: 'warning',
   due_soon: 'warning',
   pending: 'secondary',
   paid: 'success',
@@ -147,18 +150,6 @@ function buildChainComparePair(chain: SignCounterpartyChain): {
       sourceFileId: n.sourceFileId,
     })),
   };
-}
-
-function parseVyAnswerLines(answer: string): string[] {
-  const rawLines = answer
-    .split(/\r?\n+/)
-    .map((line) => line.replace(/^[-*•\d.)\s]+/, '').trim())
-    .filter((line) => line.length > 0);
-  if (rawLines.length > 0) {
-    return rawLines.slice(0, 3);
-  }
-  const trimmed = answer.trim();
-  return trimmed.length > 0 ? [trimmed] : [];
 }
 
 async function copyTextSafe(text: string, okMsg: string, errMsg: string): Promise<void> {
@@ -234,10 +225,19 @@ function VyCounterpartyBriefAction({
   );
 }
 
+interface VyBriefRequest {
+  readonly counterpartyKey: string;
+  readonly displayName: string;
+  readonly locale: DossierLocale;
+  readonly envelopeIds: ReadonlySet<string>;
+  readonly hasCompleted: boolean;
+}
+
 export function SignCounterpartyDossierContent({
   dossier,
   orgLabel,
   todayYmd,
+  receivablesCoverageNote,
   canCreateFollowupFor,
   onOpenEnvelope,
   onCreateFollowup,
@@ -250,53 +250,87 @@ export function SignCounterpartyDossierContent({
   const locale: DossierLocale = localeRaw === 'en' ? 'en' : 'vi';
 
   const [vyLines, setVyLines] = useState<readonly string[] | null>(null);
-  const [vyNotice, setVyNotice] = useState<'off' | 'empty' | 'error' | null>(null);
+  const [vyNotice, setVyNotice] = useState<'off' | 'empty' | 'out_of_scope' | 'error' | null>(null);
+  const activeTargetRef = useRef({ counterpartyKey: dossier.counterpartyKey, locale });
+  activeTargetRef.current = { counterpartyKey: dossier.counterpartyKey, locale };
 
   useEffect(() => {
     setVyLines(null);
     setVyNotice(null);
   }, [dossier.counterpartyKey, locale]);
 
+  const dossierEnvelopeIds = useMemo(
+    () => new Set(dossier.contracts.map((row) => row.node.id)),
+    [dossier.contracts],
+  );
+
   const deterministicBrief = useMemo(
     () => buildDeterministicCounterpartyBrief(dossier, locale),
     [dossier, locale],
   );
 
+  const isReceivablesLoading = dossier.receivablesState === 'loading';
+  const isReceivablesUnavailable = dossier.receivablesState === 'unavailable';
+  const finLoaded = !isReceivablesLoading && !isReceivablesUnavailable;
+
+  const effectiveCoverageNote =
+    receivablesCoverageNote ??
+    (isReceivablesLoading
+      ? td('receivablesLoadingNotice')
+      : isReceivablesUnavailable
+        ? td('receivablesUnavailableNotice')
+        : dossier.receivablesState === 'partial'
+          ? td('receivablesPartialNotice')
+          : null);
+
   const canAskVy = typeof signApi.askVault === 'function';
 
   const vyMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (req: VyBriefRequest) => {
       const prompt =
-        locale === 'en'
-          ? `Summarize active contracts, upcoming renewals, and key obligations for counterparty "${dossier.displayName}" in 3 concise bullet lines.`
-          : `Tóm tắt trong 3 gạch đầu dòng ngắn gọn các hợp đồng đang hiệu lực, hạn gia hạn và nghĩa vụ chính của đối tác "${dossier.displayName}".`;
+        req.locale === 'en'
+          ? `Summarize active contracts, upcoming renewals, and key obligations strictly for counterparty "${req.displayName}" in 3 concise bullet lines.`
+          : `Tóm tắt trong 3 gạch đầu dòng ngắn gọn các hợp đồng đang hiệu lực, hạn gia hạn và nghĩa vụ chính chỉ riêng của đối tác "${req.displayName}".`;
       return signApi.askVault({
         question: prompt.slice(0, 500),
+        ...(req.hasCompleted ? { status: 'completed' as const } : {}),
         limit: 10,
       });
     },
-    onSuccess: (res) => {
-      if (res.ai === 'used' && res.summary?.answer) {
-        const parsed = parseVyAnswerLines(res.summary.answer);
-        if (parsed.length > 0) {
-          setVyLines(parsed);
+    onSuccess: (res, req) => {
+      if (
+        activeTargetRef.current.counterpartyKey !== req.counterpartyKey ||
+        activeTargetRef.current.locale !== req.locale
+      ) {
+        return;
+      }
+      if (res.ai === 'used') {
+        const verified = verifyScopedVyBrief(res, req.envelopeIds);
+        if (verified.status === 'ok') {
+          setVyLines(verified.lines);
           setVyNotice(null);
           return;
         }
         setVyLines(null);
-        setVyNotice('empty');
+        setVyNotice(verified.status === 'out_of_scope' ? 'out_of_scope' : 'empty');
         return;
       }
       setVyLines(null);
       if (res.ai === 'off' || res.ai === 'budget') {
         setVyNotice('off');
-      } else if (res.ai === 'empty') {
+      } else if (res.ai === 'empty' || res.ai === 'no_matches') {
         setVyNotice('empty');
       } else {
         setVyNotice('error');
       }
     },
-    onError: () => {
+    onError: (_err, req) => {
+      if (
+        activeTargetRef.current.counterpartyKey !== req.counterpartyKey ||
+        activeTargetRef.current.locale !== req.locale
+      ) {
+        return;
+      }
       setVyLines(null);
       setVyNotice('error');
     },
@@ -315,6 +349,7 @@ export function SignCounterpartyDossierContent({
   }, [dossier.group.chains]);
 
   const handlePrint = () => {
+    if (isReceivablesLoading) return;
     const html = buildCounterpartyDossierPrintHtml({
       dossier,
       orgLabel,
@@ -322,6 +357,7 @@ export function SignCounterpartyDossierContent({
       generatedAtIso: `${todayYmd}T00:00:00.000Z`,
       briefLines: activeBriefLines,
       briefSource: activeBriefSource,
+      receivablesCoverageNote: effectiveCoverageNote,
     });
     const opened = openPrintableCounterpartyDossier(
       html,
@@ -331,6 +367,7 @@ export function SignCounterpartyDossierContent({
   };
 
   const handleExportCsv = () => {
+    if (isReceivablesLoading) return;
     const csv = buildCounterpartyDossierCsv([dossier], locale);
     downloadCounterpartyDossierCsv(
       counterpartyDossierCsvFilename(todayYmd, dossier.displayName),
@@ -357,6 +394,7 @@ export function SignCounterpartyDossierContent({
           size="sm"
           variant="outline"
           className="min-h-11 text-xs"
+          disabled={isReceivablesLoading}
           data-testid="counterparty-dossier-print-btn"
           onClick={handlePrint}
         >
@@ -367,6 +405,7 @@ export function SignCounterpartyDossierContent({
           size="sm"
           variant="outline"
           className="min-h-11 text-xs"
+          disabled={isReceivablesLoading}
           data-testid="counterparty-dossier-csv-btn"
           onClick={handleExportCsv}
         >
@@ -383,6 +422,15 @@ export function SignCounterpartyDossierContent({
           {td('briefCopyButton')}
         </Button>
       </div>
+
+      {effectiveCoverageNote ? (
+        <p
+          data-testid="counterparty-dossier-coverage-notice"
+          className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+        >
+          {effectiveCoverageNote}
+        </p>
+      ) : null}
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="counterparty-dossier-kpis">
         <div className="rounded-lg border border-border bg-muted/20 p-3">
@@ -406,7 +454,7 @@ export function SignCounterpartyDossierContent({
         <div className="rounded-lg border border-border bg-muted/20 p-3">
           <p className="text-xs text-muted-foreground">{td('kpiOverdueItems')}</p>
           <p className="mt-1 text-base font-semibold tabular-nums text-foreground">
-            {String(dossier.overdueItemCount)}
+            {finLoaded ? String(dossier.overdueItemCount) : '-'}
           </p>
         </div>
       </div>
@@ -430,28 +478,46 @@ export function SignCounterpartyDossierContent({
           <div className="space-y-1 rounded-md border border-border/70 bg-muted/20 p-2.5">
             <p className="text-xs text-muted-foreground">{td('finOutstanding')}</p>
             <CurrencyTotalsBadges
-              totals={dossier.outstandingReceivablesByCurrency}
+              totals={finLoaded ? dossier.outstandingReceivablesByCurrency : []}
               locale={locale}
               variant="secondary"
-              emptyLabel={td('noFinancialValue')}
+              emptyLabel={
+                isReceivablesLoading
+                  ? td('receivablesLoadingValue')
+                  : isReceivablesUnavailable
+                    ? td('receivablesUnavailableValue')
+                    : td('noFinancialValue')
+              }
             />
           </div>
           <div className="space-y-1 rounded-md border border-border/70 bg-muted/20 p-2.5">
             <p className="text-xs text-muted-foreground">{td('finOverdue')}</p>
             <CurrencyTotalsBadges
-              totals={dossier.overdueReceivablesByCurrency}
+              totals={finLoaded ? dossier.overdueReceivablesByCurrency : []}
               locale={locale}
               variant="destructive"
-              emptyLabel={td('noFinancialValue')}
+              emptyLabel={
+                isReceivablesLoading
+                  ? td('receivablesLoadingValue')
+                  : isReceivablesUnavailable
+                    ? td('receivablesUnavailableValue')
+                    : td('noFinancialValue')
+              }
             />
           </div>
           <div className="space-y-1 rounded-md border border-border/70 bg-muted/20 p-2.5">
             <p className="text-xs text-muted-foreground">{td('finCollected')}</p>
             <CurrencyTotalsBadges
-              totals={dossier.paidReceivablesByCurrency}
+              totals={finLoaded ? dossier.paidReceivablesByCurrency : []}
               locale={locale}
               variant="success"
-              emptyLabel={td('noFinancialValue')}
+              emptyLabel={
+                isReceivablesLoading
+                  ? td('receivablesLoadingValue')
+                  : isReceivablesUnavailable
+                    ? td('receivablesUnavailableValue')
+                    : td('noFinancialValue')
+              }
             />
           </div>
         </div>
@@ -487,7 +553,15 @@ export function SignCounterpartyDossierContent({
             {canAskVy ? (
               <VyCounterpartyBriefAction
                 isPending={vyMutation.isPending}
-                onAskVy={() => vyMutation.mutate()}
+                onAskVy={() =>
+                  vyMutation.mutate({
+                    counterpartyKey: dossier.counterpartyKey,
+                    displayName: dossier.displayName,
+                    locale,
+                    envelopeIds: dossierEnvelopeIds,
+                    hasCompleted: dossier.completedCount > 0,
+                  })
+                }
               />
             ) : null}
           </div>
@@ -501,9 +575,11 @@ export function SignCounterpartyDossierContent({
           <p className="text-xs text-muted-foreground" data-testid="counterparty-dossier-vy-notice">
             {vyNotice === 'off'
               ? td('vyFallbackOff')
-              : vyNotice === 'empty'
-                ? td('vyFallbackEmpty')
-                : td('vyFallbackError')}
+              : vyNotice === 'out_of_scope'
+                ? td('vyFallbackOutOfScope')
+                : vyNotice === 'empty'
+                  ? td('vyFallbackEmpty')
+                  : td('vyFallbackError')}
           </p>
         ) : null}
 
@@ -637,7 +713,11 @@ export function SignCounterpartyDossierContent({
         <h3 className="text-xs font-semibold text-foreground">
           {td('receivablesHeading', { count: String(dossier.receivables.length) })}
         </h3>
-        {dossier.receivables.length === 0 ? (
+        {!finLoaded ? (
+          <p className="rounded-md border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
+            {isReceivablesLoading ? td('receivablesLoadingNotice') : td('receivablesUnavailableNotice')}
+          </p>
+        ) : dossier.receivables.length === 0 ? (
           <p className="rounded-md border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
             {td('receivablesEmpty')}
           </p>
@@ -648,9 +728,9 @@ export function SignCounterpartyDossierContent({
                 <TableRow>
                   <TableHead>{td('colKind')}</TableHead>
                   <TableHead>{td('colContract')}</TableHead>
-                  <TableHead>{td('colExpiry')}</TableHead>
+                  <TableHead>{td('colDueDate')}</TableHead>
                   <TableHead>{td('colStatus')}</TableHead>
-                  <TableHead className="text-right">{td('colValue')}</TableHead>
+                  <TableHead className="text-right">{td('colAmount')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -658,13 +738,15 @@ export function SignCounterpartyDossierContent({
                   const statusLabel =
                     item.status === 'overdue'
                       ? td('recStatusOverdue', { days: String(item.daysOverdue) })
-                      : item.status === 'due_soon'
-                        ? td('recStatusDueSoon')
-                        : item.status === 'pending'
-                          ? td('recStatusPending')
-                          : item.status === 'paid'
-                            ? td('recStatusPaid')
-                            : td('recStatusWaived');
+                      : item.status === 'reported_paid'
+                        ? td('recStatusReportedPaid')
+                        : item.status === 'due_soon'
+                          ? td('recStatusDueSoon')
+                          : item.status === 'pending'
+                            ? td('recStatusPending')
+                            : item.status === 'paid'
+                              ? td('recStatusPaid')
+                              : td('recStatusWaived');
 
                   return (
                     <TableRow key={item.id} data-testid={`dossier-receivable-row-${item.id}`}>
@@ -714,6 +796,7 @@ export function SignCounterpartyDossierPanel({
   dossier,
   orgLabel,
   todayYmd,
+  receivablesCoverageNote,
   canCreateFollowupFor,
   onOpenEnvelope,
   onCreateFollowup,
@@ -738,6 +821,7 @@ export function SignCounterpartyDossierPanel({
           dossier={dossier}
           orgLabel={orgLabel}
           todayYmd={todayYmd}
+          receivablesCoverageNote={receivablesCoverageNote}
           canCreateFollowupFor={canCreateFollowupFor}
           onOpenEnvelope={onOpenEnvelope}
           onCreateFollowup={onCreateFollowup}

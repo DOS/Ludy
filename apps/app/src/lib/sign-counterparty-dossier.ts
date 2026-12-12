@@ -11,6 +11,7 @@ import type {
   SignInstallmentPortfolioItem,
   SignObligationRenewalListItem,
   SignRadarDepositItem,
+  SignVaultAskResult,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 
@@ -19,7 +20,14 @@ type DecimalValue = InstanceType<typeof Decimal>;
 export type DossierLocale = 'vi' | 'en';
 export type CounterpartyDossierFilter = 'all' | 'expiring' | 'overdue_payment';
 export type CounterpartyDossierSort = 'activity' | 'expiring_soon' | 'overdue_exposure';
-export type CounterpartyReceivableStatus = 'overdue' | 'due_soon' | 'pending' | 'paid' | 'waived';
+export type CounterpartyReceivableStatus =
+  | 'overdue'
+  | 'reported_paid'
+  | 'due_soon'
+  | 'pending'
+  | 'paid'
+  | 'waived';
+export type CounterpartyReceivablesState = 'ready' | 'partial' | 'loading' | 'unavailable';
 
 export interface CounterpartyCurrencyTotal {
   readonly currency: string;
@@ -67,14 +75,19 @@ export interface CounterpartyDossierRecord {
   readonly expiredCount: number;
   readonly nearestExpiryDate: string | null;
   readonly nearestDaysUntilExpiry: number | null;
+  readonly nearestUpcomingExpiryDate: string | null;
+  readonly nearestUpcomingDaysUntilExpiry: number | null;
   readonly contractValuesByCurrency: readonly CounterpartyCurrencyTotal[];
   readonly outstandingReceivablesByCurrency: readonly CounterpartyCurrencyTotal[];
   readonly overdueReceivablesByCurrency: readonly CounterpartyCurrencyTotal[];
+  readonly reportedPaidReceivablesByCurrency: readonly CounterpartyCurrencyTotal[];
   readonly paidReceivablesByCurrency: readonly CounterpartyCurrencyTotal[];
   readonly overdueItemCount: number;
+  readonly reportedPaidCount: number;
   readonly maxDaysOverdue: number;
   readonly pendingObligationCount: number;
   readonly overdueObligationCount: number;
+  readonly receivablesState: CounterpartyReceivablesState;
   readonly contracts: readonly CounterpartyDossierContractRow[];
   readonly receivables: readonly CounterpartyReceivableItem[];
 }
@@ -84,6 +97,7 @@ export interface CounterpartyPortfolioSummary {
   readonly expiringCounterparties: number;
   readonly overduePaymentCounterparties: number;
   readonly totalContracts: number;
+  readonly receivablesState: CounterpartyReceivablesState;
   readonly contractValuesByCurrency: readonly CounterpartyCurrencyTotal[];
   readonly outstandingReceivablesByCurrency: readonly CounterpartyCurrencyTotal[];
   readonly overdueReceivablesByCurrency: readonly CounterpartyCurrencyTotal[];
@@ -95,6 +109,16 @@ export interface BuildCounterpartyDossiersInput {
   readonly deposits?: readonly SignRadarDepositItem[] | null | undefined;
   readonly renewalItems?: readonly SignObligationRenewalListItem[] | null | undefined;
   readonly todayYmd?: string | null | undefined;
+  /**
+   * When false (e.g., groups list is filtered by search or truncated), never fall back to
+   * matching receivables by display name so another partner sharing the same name cannot leak in.
+   */
+  readonly allowNameFallback?: boolean | undefined;
+  /**
+   * Explicit status of the optional receivables/deposits data sources so callers never present
+   * loading/unavailable/truncated receivables as confirmed zero debt.
+   */
+  readonly receivablesState?: CounterpartyReceivablesState | undefined;
 }
 
 export interface CounterpartyDossierPrintInput {
@@ -104,28 +128,37 @@ export interface CounterpartyDossierPrintInput {
   readonly generatedAtIso?: string | undefined;
   readonly briefLines?: readonly string[] | undefined;
   readonly briefSource?: 'deterministic' | 'ai' | undefined;
+  readonly receivablesCoverageNote?: string | null | undefined;
 }
 
 export const DOSSIER_CSV_UTF8_BOM = '\uFEFF';
+export const PRINT_MAX_CONTRACT_ROWS = 8;
+export const PRINT_MAX_RECEIVABLE_ROWS = 8;
 
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const FORMULA_INJECTION_PREFIX = /^[=+\-@\t\r\n]/;
 const MS_PER_DAY = 86_400_000;
-const EXPIRING_SOON_DAYS = 30;
+const VN_UTC_OFFSET_MS = 7 * 3_600_000;
 const RECEIVABLE_DUE_SOON_DAYS = 7;
 
 const RECEIVABLE_STATUS_SEVERITY: Readonly<Record<CounterpartyReceivableStatus, number>> = {
-  overdue: 4,
+  overdue: 5,
+  reported_paid: 4,
   due_soon: 3,
   pending: 2,
   paid: 1,
   waived: 0,
 };
 
-export function getTodayYmdUtc(now: Date = new Date()): string {
-  const y = String(now.getUTCFullYear()).padStart(4, '0');
-  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(now.getUTCDate()).padStart(2, '0');
+/**
+ * Current calendar date in Vietnam business timezone (Asia/Ho_Chi_Minh, fixed UTC+7)
+ * to stay aligned with server-side radar & receivables dates between 00:00 and 07:00 VN time.
+ */
+export function getTodayYmdVietnam(now: Date = new Date()): string {
+  const vnTime = new Date(now.getTime() + VN_UTC_OFFSET_MS);
+  const y = String(vnTime.getUTCFullYear()).padStart(4, '0');
+  const m = String(vnTime.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vnTime.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
@@ -199,13 +232,14 @@ function parseDecimalSafe(raw: string | null | undefined): DecimalValue | null {
 }
 
 function canonicalAmountString(dec: DecimalValue, currency: string): string {
-  if (currency === 'VND' && dec.isInteger()) {
-    return dec.toFixed(0);
+  const safeDec = dec.isZero() ? new Decimal(0) : dec;
+  if (currency === 'VND' && safeDec.isInteger()) {
+    return safeDec.toFixed(0);
   }
-  if (currency !== 'VND' && dec.decimalPlaces() <= 2) {
-    return dec.toFixed(2);
+  if (currency !== 'VND' && safeDec.decimalPlaces() <= 2) {
+    return safeDec.toFixed(2);
   }
-  return dec.toFixed();
+  return safeDec.toFixed();
 }
 
 export function formatDossierMoney(
@@ -242,16 +276,18 @@ export function formatCurrencyTotalsInline(
     .join(separator);
 }
 
+function compareCurrencyCode(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a === 'VND') return -1;
+  if (b === 'VND') return 1;
+  return a.localeCompare(b);
+}
+
 function sortCurrencyTotals(
   map: Map<string, { sum: DecimalValue; count: number }>,
 ): CounterpartyCurrencyTotal[] {
   return Array.from(map.entries())
-    .sort(([a], [b]) => {
-      if (a === b) return 0;
-      if (a === 'VND') return -1;
-      if (b === 'VND') return 1;
-      return a.localeCompare(b);
-    })
+    .sort(([a], [b]) => compareCurrencyCode(a, b))
     .map(([currency, entry]) => ({
       currency,
       decimal: entry.sum,
@@ -350,6 +386,12 @@ function classifyDepositStatus(
   const resolvedDueDate =
     dueDateRaw ?? (daysDiff !== null ? addDaysToYmd(todayYmd, daysDiff) : null);
 
+  // Align with computeRadarSummary: a deposit with signerNoticeAt is awaiting bank reconciliation,
+  // not overdue for a repeat customer payment nag (and not yet verified as paid).
+  if (dep.signerNoticeAt && dep.signerNoticeAt.trim().length > 0) {
+    return { status: 'reported_paid', daysOverdue: 0, resolvedDueDate };
+  }
+
   if (daysDiff !== null) {
     if (daysDiff < 0) {
       return { status: 'overdue', daysOverdue: -daysDiff, resolvedDueDate };
@@ -376,11 +418,11 @@ function resolveChainDaysUntilExpiry(
   renewalByEnvelopeId: Map<string, SignObligationRenewalListItem>,
   todayYmd: string,
 ): number | null {
-  const matchedRenewal =
-    renewalByEnvelopeId.get(chain.latestTerms.sourceEnvelopeId) ??
-    renewalByEnvelopeId.get(chain.rootEnvelopeId);
+  if (!chain.latestTerms.expiryDate) return null;
+  const matchedRenewal = renewalByEnvelopeId.get(chain.latestTerms.sourceEnvelopeId);
   if (
     matchedRenewal &&
+    matchedRenewal.obligation.expiryDate === chain.latestTerms.expiryDate &&
     typeof matchedRenewal.daysUntilExpiry === 'number' &&
     Number.isFinite(matchedRenewal.daysUntilExpiry)
   ) {
@@ -389,17 +431,29 @@ function resolveChainDaysUntilExpiry(
   return diffDossierYmdDays(chain.latestTerms.expiryDate, todayYmd);
 }
 
+function resolveDefaultReceivablesState(
+  input: BuildCounterpartyDossiersInput,
+): CounterpartyReceivablesState {
+  if (input.receivablesState) return input.receivablesState;
+  if (input.installments === undefined && input.deposits === undefined) {
+    return 'unavailable';
+  }
+  return 'ready';
+}
+
 export function buildCounterpartyDossiers(
   input: BuildCounterpartyDossiersInput,
 ): CounterpartyDossierRecord[] {
   const todayYmd =
     input.todayYmd && parseYmdUtcMs(input.todayYmd) !== null
       ? input.todayYmd.trim()
-      : getTodayYmdUtc();
+      : getTodayYmdVietnam();
   const groups = input.groups;
   const installments = input.installments ?? [];
   const deposits = input.deposits ?? [];
   const renewalItems = input.renewalItems ?? [];
+  const allowNameFallback = input.allowNameFallback ?? true;
+  const receivablesState = resolveDefaultReceivablesState(input);
 
   const envelopeToGroupKey = new Map<string, string>();
   const emailEntries: Array<readonly [string, string]> = [];
@@ -420,7 +474,7 @@ export function buildCounterpartyDossiers(
   }
 
   const emailToGroupKey = buildUniqueLookup(emailEntries);
-  const nameToGroupKey = buildUniqueLookup(nameEntries);
+  const nameToGroupKey = allowNameFallback ? buildUniqueLookup(nameEntries) : new Map<string, string>();
 
   const renewalByEnvelopeId = new Map<string, SignObligationRenewalListItem>();
   for (const item of renewalItems) {
@@ -440,19 +494,19 @@ export function buildCounterpartyDossiers(
     if (byEnvelope) return byEnvelope;
     const normEmail = normalizeLookupKey(signerEmail);
     if (normEmail) {
-      const byEmail = emailToGroupKey.get(normEmail);
-      if (byEmail) return byEmail;
+      // Never fall back to display name when an explicit email is present and does not match,
+      // preventing cross-partner misattribution when two partners share a name.
+      return emailToGroupKey.get(normEmail) ?? null;
     }
+    if (!allowNameFallback) return null;
     const normName = normalizeLookupKey(signerName);
     if (normName) {
-      const byName = nameToGroupKey.get(normName);
-      if (byName) return byName;
+      return nameToGroupKey.get(normName) ?? null;
     }
     return null;
   };
 
   for (const inst of installments) {
-    if (inst.envelopeStatus === 'voided' || inst.envelopeStatus === 'declined') continue;
     const groupKey = resolveGroupKey(inst.envelopeId, inst.signerEmail, inst.signerName);
     if (!groupKey) continue;
 
@@ -460,7 +514,16 @@ export function buildCounterpartyDossiers(
     if (!amountDec) continue;
 
     const { status, daysOverdue } = classifyInstallmentStatus(inst, todayYmd);
-    if (inst.envelopeStatus === 'expired' && status !== 'paid') continue;
+    // Retain already-collected (paid) installments even if the envelope was later voided/declined/expired,
+    // while excluding open receivables on closed/invalid envelopes.
+    if (
+      status !== 'paid' &&
+      (inst.envelopeStatus === 'voided' ||
+        inst.envelopeStatus === 'declined' ||
+        inst.envelopeStatus === 'expired')
+    ) {
+      continue;
+    }
 
     const paymentCode = inst.paymentCode.trim();
     const memoKey = `${inst.envelopeId}::${paymentCode.toUpperCase()}`;
@@ -533,26 +596,28 @@ export function buildCounterpartyDossiers(
     let expiredChainsCount = 0;
     let nearestExpiryDate: string | null = null;
     let nearestDaysUntilExpiry: number | null = null;
+    let nearestUpcomingExpiryDate: string | null = null;
+    let nearestUpcomingDaysUntilExpiry: number | null = null;
     let pendingObligationCount = 0;
     let overdueObligationCount = 0;
     const countedObligationEnvelopes = new Set<string>();
 
     for (const chain of group.chains) {
+      const isClosedOrTerminated =
+        chain.latestTerms.sourceStatus === 'voided' ||
+        chain.latestTerms.sourceStatus === 'declined' ||
+        (chain.latestTerms.relationshipKind === 'termination' &&
+          chain.latestTerms.sourceStatus === 'completed');
       const chainDaysUntilExpiry = resolveChainDaysUntilExpiry(
         chain,
         renewalByEnvelopeId,
         todayYmd,
       );
-      const isChainExpired =
-        chain.latestTerms.isExpired ||
-        chain.latestTerms.sourceStatus === 'expired' ||
-        (chainDaysUntilExpiry !== null && chainDaysUntilExpiry < 0);
+      // Preserve authoritative expiry flags from Contract Vault's computeChainLatestTerms
+      // while explicitly guarding closed/terminated chains from expiring/expired counts.
+      const isChainExpired = !isClosedOrTerminated && chain.latestTerms.isExpired;
       const isChainExpiringSoon =
-        !isChainExpired &&
-        (chain.latestTerms.isExpiringSoon ||
-          (chainDaysUntilExpiry !== null &&
-            chainDaysUntilExpiry >= 0 &&
-            chainDaysUntilExpiry <= EXPIRING_SOON_DAYS));
+        !isClosedOrTerminated && !isChainExpired && chain.latestTerms.isExpiringSoon;
 
       if (isChainExpiringSoon) expiringChainsCount += 1;
       if (isChainExpired) expiredChainsCount += 1;
@@ -568,13 +633,9 @@ export function buildCounterpartyDossiers(
         );
       }
 
-      if (
-        chain.latestTerms.expiryDate &&
-        chain.latestTerms.sourceStatus !== 'voided' &&
-        chain.latestTerms.sourceStatus !== 'declined'
-      ) {
+      if (chain.latestTerms.expiryDate && !isClosedOrTerminated) {
         const candidateDays = chainDaysUntilExpiry;
-        const shouldReplace =
+        const shouldReplaceNearest =
           nearestExpiryDate === null ||
           (candidateDays !== null &&
             nearestDaysUntilExpiry !== null &&
@@ -582,9 +643,25 @@ export function buildCounterpartyDossiers(
           (candidateDays === null &&
             nearestDaysUntilExpiry === null &&
             chain.latestTerms.expiryDate < nearestExpiryDate);
-        if (shouldReplace) {
+        if (shouldReplaceNearest) {
           nearestExpiryDate = chain.latestTerms.expiryDate;
           nearestDaysUntilExpiry = candidateDays;
+        }
+
+        if (!isChainExpired && (candidateDays === null || candidateDays >= 0)) {
+          const shouldReplaceUpcoming =
+            nearestUpcomingExpiryDate === null ||
+            (candidateDays !== null &&
+              nearestUpcomingDaysUntilExpiry !== null &&
+              candidateDays < nearestUpcomingDaysUntilExpiry) ||
+            (candidateDays !== null && nearestUpcomingDaysUntilExpiry === null) ||
+            (candidateDays === null &&
+              nearestUpcomingDaysUntilExpiry === null &&
+              chain.latestTerms.expiryDate < nearestUpcomingExpiryDate);
+          if (shouldReplaceUpcoming) {
+            nearestUpcomingExpiryDate = chain.latestTerms.expiryDate;
+            nearestUpcomingDaysUntilExpiry = candidateDays;
+          }
         }
       }
 
@@ -604,7 +681,7 @@ export function buildCounterpartyDossiers(
           node,
           isLatestTerms,
           isExpiringSoon: isLatestTerms ? isChainExpiringSoon : false,
-          isExpired: isLatestTerms ? isChainExpired : node.status === 'expired',
+          isExpired: isLatestTerms ? isChainExpired : false,
           daysUntilExpiry: isLatestTerms
             ? chainDaysUntilExpiry
             : diffDossierYmdDays(node.expiryDate, todayYmd),
@@ -620,9 +697,11 @@ export function buildCounterpartyDossiers(
 
     const outstandingMap = new Map<string, { sum: DecimalValue; count: number }>();
     const overdueMap = new Map<string, { sum: DecimalValue; count: number }>();
+    const reportedPaidMap = new Map<string, { sum: DecimalValue; count: number }>();
     const paidMap = new Map<string, { sum: DecimalValue; count: number }>();
 
     let overdueItemCount = 0;
+    let reportedPaidCount = 0;
     let maxDaysOverdue = 0;
 
     for (const rec of receivables) {
@@ -630,6 +709,11 @@ export function buildCounterpartyDossiers(
         overdueItemCount += 1;
         if (rec.daysOverdue > maxDaysOverdue) maxDaysOverdue = rec.daysOverdue;
         accumulateCurrencyAmount(overdueMap, rec.amount, rec.currency);
+        accumulateCurrencyAmount(outstandingMap, rec.amount, rec.currency);
+      } else if (rec.status === 'reported_paid') {
+        reportedPaidCount += 1;
+        accumulateCurrencyAmount(reportedPaidMap, rec.amount, rec.currency);
+        // Reported transfers remain outstanding until bank reconciliation verifies receipt.
         accumulateCurrencyAmount(outstandingMap, rec.amount, rec.currency);
       } else if (rec.status === 'due_soon' || rec.status === 'pending') {
         accumulateCurrencyAmount(outstandingMap, rec.amount, rec.currency);
@@ -647,18 +731,23 @@ export function buildCounterpartyDossiers(
       totalContracts: group.totalContracts,
       activeCount: group.activeCount,
       completedCount,
-      expiringCount: Math.max(group.expiringCount, expiringChainsCount),
+      expiringCount: group.chains.length > 0 ? expiringChainsCount : group.expiringCount,
       expiredCount: expiredChainsCount,
       nearestExpiryDate,
       nearestDaysUntilExpiry,
+      nearestUpcomingExpiryDate,
+      nearestUpcomingDaysUntilExpiry,
       contractValuesByCurrency: sortCurrencyTotals(contractValuesMap),
       outstandingReceivablesByCurrency: sortCurrencyTotals(outstandingMap),
       overdueReceivablesByCurrency: sortCurrencyTotals(overdueMap),
+      reportedPaidReceivablesByCurrency: sortCurrencyTotals(reportedPaidMap),
       paidReceivablesByCurrency: sortCurrencyTotals(paidMap),
       overdueItemCount,
+      reportedPaidCount,
       maxDaysOverdue,
       pendingObligationCount,
       overdueObligationCount,
+      receivablesState,
       contracts,
       receivables,
     };
@@ -667,6 +756,7 @@ export function buildCounterpartyDossiers(
 
 export function summarizeCounterpartyPortfolio(
   dossiers: readonly CounterpartyDossierRecord[],
+  receivablesStateOverride?: CounterpartyReceivablesState,
 ): CounterpartyPortfolioSummary {
   let expiringCounterparties = 0;
   let overduePaymentCounterparties = 0;
@@ -674,7 +764,7 @@ export function summarizeCounterpartyPortfolio(
 
   for (const dossier of dossiers) {
     totalContracts += dossier.totalContracts;
-    if (dossier.expiringCount > 0 || dossier.expiredCount > 0) {
+    if (dossier.expiringCount > 0) {
       expiringCounterparties += 1;
     }
     if (dossier.overdueItemCount > 0) {
@@ -682,11 +772,15 @@ export function summarizeCounterpartyPortfolio(
     }
   }
 
+  const receivablesState =
+    receivablesStateOverride ?? dossiers[0]?.receivablesState ?? 'unavailable';
+
   return {
     totalCounterparties: dossiers.length,
     expiringCounterparties,
     overduePaymentCounterparties,
     totalContracts,
+    receivablesState,
     contractValuesByCurrency: sumCurrencyTotalGroups(
       dossiers.map((d) => d.contractValuesByCurrency),
     ),
@@ -705,7 +799,7 @@ export function filterCounterpartyDossiers(
 ): CounterpartyDossierRecord[] {
   if (filter === 'all') return [...dossiers];
   if (filter === 'expiring') {
-    return dossiers.filter((d) => d.expiringCount > 0 || d.expiredCount > 0);
+    return dossiers.filter((d) => d.expiringCount > 0);
   }
   return dossiers.filter((d) => d.overdueItemCount > 0);
 }
@@ -727,41 +821,85 @@ export function sortCounterpartyDossiers(
   }
   if (sort === 'expiring_soon') {
     return copy.sort((a, b) => {
-      const aUrgent = a.expiringCount > 0 || a.expiredCount > 0 ? 1 : 0;
-      const bUrgent = b.expiringCount > 0 || b.expiredCount > 0 ? 1 : 0;
-      if (aUrgent !== bUrgent) return bUrgent - aUrgent;
-      const aDays = a.nearestDaysUntilExpiry ?? Number.POSITIVE_INFINITY;
-      const bDays = b.nearestDaysUntilExpiry ?? Number.POSITIVE_INFINITY;
+      const aExpiring = a.expiringCount > 0 ? 1 : 0;
+      const bExpiring = b.expiringCount > 0 ? 1 : 0;
+      if (aExpiring !== bExpiring) return bExpiring - aExpiring;
+      const aDays = a.nearestUpcomingDaysUntilExpiry ?? Number.POSITIVE_INFINITY;
+      const bDays = b.nearestUpcomingDaysUntilExpiry ?? Number.POSITIVE_INFINITY;
       if (aDays !== bDays) return aDays - bDays;
-      const aDate = a.nearestExpiryDate ?? '9999-12-31';
-      const bDate = b.nearestExpiryDate ?? '9999-12-31';
+      const aDate = a.nearestUpcomingExpiryDate ?? '9999-12-31';
+      const bDate = b.nearestUpcomingExpiryDate ?? '9999-12-31';
       if (aDate !== bDate) return aDate.localeCompare(bDate);
       return compareActivityDesc(a, b);
     });
   }
+  // Strict weak ordering for multi-currency overdue exposure:
+  // 1) has overdue, 2) max days overdue desc, 3) overdue item count desc,
+  // 4) number of overdue currencies desc, 5) primary currency code (VND first, then alpha),
+  // 6) exact Decimal amount desc within the same currency group, 7) activity desc.
   return copy.sort((a, b) => {
     const aHasOverdue = a.overdueItemCount > 0 ? 1 : 0;
     const bHasOverdue = b.overdueItemCount > 0 ? 1 : 0;
     if (aHasOverdue !== bHasOverdue) return bHasOverdue - aHasOverdue;
     if (a.maxDaysOverdue !== b.maxDaysOverdue) return b.maxDaysOverdue - a.maxDaysOverdue;
     if (a.overdueItemCount !== b.overdueItemCount) return b.overdueItemCount - a.overdueItemCount;
-    // Compare exact Decimal overdue exposure only when both share the same single currency
-    // (never add or equate mixed currencies like USD and VND).
-    if (
-      a.overdueReceivablesByCurrency.length === 1 &&
-      b.overdueReceivablesByCurrency.length === 1 &&
-      a.overdueReceivablesByCurrency[0]!.currency === b.overdueReceivablesByCurrency[0]!.currency
-    ) {
-      const cmp = b.overdueReceivablesByCurrency[0]!.decimal.comparedTo(
-        a.overdueReceivablesByCurrency[0]!.decimal,
-      );
-      if (cmp !== 0) return cmp;
-    }
     if (a.overdueReceivablesByCurrency.length !== b.overdueReceivablesByCurrency.length) {
       return b.overdueReceivablesByCurrency.length - a.overdueReceivablesByCurrency.length;
     }
+    const aPrimary = a.overdueReceivablesByCurrency[0];
+    const bPrimary = b.overdueReceivablesByCurrency[0];
+    if (aPrimary && bPrimary) {
+      const curCmp = compareCurrencyCode(aPrimary.currency, bPrimary.currency);
+      if (curCmp !== 0) return curCmp;
+      const amtCmp = bPrimary.decimal.comparedTo(aPrimary.decimal);
+      if (amtCmp !== 0) return amtCmp;
+    }
     return compareActivityDesc(a, b);
   });
+}
+
+/**
+ * Strips genuine bullet/list markers (`- `, `* `, `• `, `1. `, `2) `) while preserving
+ * leading numeric values such as `150.000.000 VND`.
+ */
+export function parseVyBriefLines(answer: string): string[] {
+  const rawLines = answer
+    .split(/\r?\n+/)
+    .map((line) => line.replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)/, '').trim())
+    .filter((line) => line.length > 0);
+  if (rawLines.length > 0) {
+    return rawLines.slice(0, 3);
+  }
+  const trimmed = answer.trim();
+  return trimmed.length > 0 ? [trimmed] : [];
+}
+
+/**
+ * Verifies that a Vy vault answer is strictly scoped to this counterparty's envelopes.
+ * Rejects answers whose matched candidates or citations include any envelope outside the dossier
+ * so cross-partner financial data can never leak into a counterparty brief, copy, or printout.
+ */
+export function verifyScopedVyBrief(
+  result: SignVaultAskResult,
+  dossierEnvelopeIds: ReadonlySet<string>,
+): { status: 'ok'; lines: readonly string[] } | { status: 'out_of_scope' | 'empty' } {
+  if (!result.summary?.answer || result.summary.citations.length === 0) {
+    return { status: 'empty' };
+  }
+  const allCitationsInScope = result.summary.citations.every((citation) =>
+    dossierEnvelopeIds.has(citation.envelopeId),
+  );
+  const allMatchedItemsInScope =
+    result.items.length > 0 &&
+    result.items.every((item) => dossierEnvelopeIds.has(item.envelopeId));
+  if (!allCitationsInScope || !allMatchedItemsInScope) {
+    return { status: 'out_of_scope' };
+  }
+  const lines = parseVyBriefLines(result.summary.answer);
+  if (lines.length === 0) {
+    return { status: 'empty' };
+  }
+  return { status: 'ok', lines };
 }
 
 export function buildDeterministicCounterpartyBrief(
@@ -774,6 +912,8 @@ export function buildDeterministicCounterpartyBrief(
     locale,
   );
   const overdueText = formatCurrencyTotalsInline(dossier.overdueReceivablesByCurrency, locale);
+  const reportedText = formatCurrencyTotalsInline(dossier.reportedPaidReceivablesByCurrency, locale);
+  const upcomingDate = dossier.nearestUpcomingExpiryDate ?? dossier.nearestExpiryDate;
 
   if (locale === 'en') {
     const line1 =
@@ -782,22 +922,32 @@ export function buildDeterministicCounterpartyBrief(
         : `${dossier.displayName} has ${String(dossier.totalContracts)} contract(s) (${String(dossier.activeCount)} active), with no confirmed value recorded yet.`;
 
     const line2 =
-      dossier.expiredCount > 0 || dossier.expiringCount > 0
+      dossier.expiringCount > 0 || dossier.expiredCount > 0
         ? `Renewal watch: ${String(dossier.expiringCount)} expiring soon, ${String(dossier.expiredCount)} expired${
-            dossier.nearestExpiryDate
-              ? ` (nearest expiry ${formatDossierDateDisplay(dossier.nearestExpiryDate)}).`
-              : '.'
+            upcomingDate ? ` (nearest expiry ${formatDossierDateDisplay(upcomingDate)}).` : '.'
           }`
-        : dossier.nearestExpiryDate
-          ? `No contracts expiring soon (nearest expiry ${formatDossierDateDisplay(dossier.nearestExpiryDate)}).`
+        : upcomingDate
+          ? `No contracts expiring soon (nearest expiry ${formatDossierDateDisplay(upcomingDate)}).`
           : 'No contract expiry dates recorded yet.';
 
-    const line3 =
-      dossier.overdueItemCount > 0
-        ? `Payment follow-up needed: ${String(dossier.overdueItemCount)} overdue VietQR item(s) totaling ${overdueText} (max ${String(dossier.maxDaysOverdue)}d overdue).`
-        : dossier.outstandingReceivablesByCurrency.length > 0
-          ? `Receivables on track: ${outstandingText} outstanding with no overdue VietQR items.`
-          : 'No unpaid VietQR deposits or installments linked to this counterparty.';
+    let line3: string;
+    if (dossier.receivablesState === 'loading') {
+      line3 = 'VietQR receivables data is still loading; verify payment status once loaded.';
+    } else if (dossier.receivablesState === 'unavailable') {
+      line3 = 'VietQR receivables data could not be loaded; verify payment status separately.';
+    } else if (dossier.overdueItemCount > 0) {
+      const partialSuffix =
+        dossier.receivablesState === 'partial' ? ' (partial portfolio snapshot).' : '.';
+      line3 = `Payment follow-up needed: ${String(dossier.overdueItemCount)} overdue VietQR item(s) totaling ${overdueText} (max ${String(dossier.maxDaysOverdue)}d overdue)${partialSuffix}`;
+    } else if (dossier.reportedPaidCount > 0) {
+      line3 = `${String(dossier.reportedPaidCount)} VietQR deposit(s) reported transferred (${reportedText}) awaiting bank reconciliation.`;
+    } else if (dossier.outstandingReceivablesByCurrency.length > 0) {
+      line3 = `Receivables on track: ${outstandingText} outstanding with no overdue VietQR items.`;
+    } else if (dossier.receivablesState === 'partial') {
+      line3 = 'No unpaid VietQR items found in the latest loaded snapshot (partial coverage).';
+    } else {
+      line3 = 'No unpaid VietQR deposits or installments linked to this counterparty.';
+    }
 
     return [line1, line2, line3];
   }
@@ -808,22 +958,32 @@ export function buildDeterministicCounterpartyBrief(
       : `${dossier.displayName} có ${String(dossier.totalContracts)} hợp đồng (${String(dossier.activeCount)} đang hiệu lực), chưa ghi nhận giá trị xác nhận.`;
 
   const line2 =
-    dossier.expiredCount > 0 || dossier.expiringCount > 0
+    dossier.expiringCount > 0 || dossier.expiredCount > 0
       ? `Theo dõi gia hạn: ${String(dossier.expiringCount)} sắp hết hạn, ${String(dossier.expiredCount)} đã hết hạn${
-          dossier.nearestExpiryDate
-            ? ` (hạn gần nhất ${formatDossierDateDisplay(dossier.nearestExpiryDate)}).`
-            : '.'
+          upcomingDate ? ` (hạn gần nhất ${formatDossierDateDisplay(upcomingDate)}).` : '.'
         }`
-      : dossier.nearestExpiryDate
-        ? `Chưa có hợp đồng sắp hết hạn (hạn gần nhất ${formatDossierDateDisplay(dossier.nearestExpiryDate)}).`
+      : upcomingDate
+        ? `Chưa có hợp đồng sắp hết hạn (hạn gần nhất ${formatDossierDateDisplay(upcomingDate)}).`
         : 'Chưa ghi nhận ngày hết hạn hợp đồng.';
 
-  const line3 =
-    dossier.overdueItemCount > 0
-      ? `Cần nhắc thanh toán: ${String(dossier.overdueItemCount)} khoản VietQR quá hạn, tổng ${overdueText} (trễ tối đa ${String(dossier.maxDaysOverdue)} ngày).`
-      : dossier.outstandingReceivablesByCurrency.length > 0
-        ? `Công nợ đúng hạn: còn ${outstandingText} chưa thu, chưa có khoản VietQR quá hạn.`
-        : 'Chưa có khoản cọc hoặc đợt thanh toán VietQR chưa thu của đối tác này.';
+  let line3: string;
+  if (dossier.receivablesState === 'loading') {
+    line3 = 'Đang tải dữ liệu công nợ VietQR; vui lòng chờ hoàn tất trước khi đối chiếu.';
+  } else if (dossier.receivablesState === 'unavailable') {
+    line3 = 'Chưa tải được dữ liệu công nợ VietQR; vui lòng kiểm tra riêng tại mục Công nợ VietQR.';
+  } else if (dossier.overdueItemCount > 0) {
+    const partialSuffix =
+      dossier.receivablesState === 'partial' ? ' (dữ liệu tổng hợp một phần).' : '.';
+    line3 = `Cần nhắc thanh toán: ${String(dossier.overdueItemCount)} khoản VietQR quá hạn, tổng ${overdueText} (trễ tối đa ${String(dossier.maxDaysOverdue)} ngày)${partialSuffix}`;
+  } else if (dossier.reportedPaidCount > 0) {
+    line3 = `Có ${String(dossier.reportedPaidCount)} khoản cọc VietQR đã báo chuyển khoản (${reportedText}), đang chờ đối soát sao kê.`;
+  } else if (dossier.outstandingReceivablesByCurrency.length > 0) {
+    line3 = `Công nợ đúng hạn: còn ${outstandingText} chưa thu, chưa có khoản VietQR quá hạn.`;
+  } else if (dossier.receivablesState === 'partial') {
+    line3 = 'Chưa thấy khoản VietQR chưa thu trong phạm vi dữ liệu đã tải (dữ liệu một phần).';
+  } else {
+    line3 = 'Chưa có khoản cọc hoặc đợt thanh toán VietQR chưa thu của đối tác này.';
+  }
 
   return [line1, line2, line3];
 }
@@ -858,6 +1018,34 @@ export function sanitizeDossierCsvCell(raw: string): string {
   return safe;
 }
 
+function localizedReceivablesStateCsvLabel(
+  state: CounterpartyReceivablesState,
+  locale: DossierLocale,
+): string {
+  if (locale === 'en') {
+    switch (state) {
+      case 'ready':
+        return 'Complete';
+      case 'partial':
+        return 'Partial snapshot';
+      case 'loading':
+        return 'Loading';
+      case 'unavailable':
+        return 'Unavailable';
+    }
+  }
+  switch (state) {
+    case 'ready':
+      return 'Đầy đủ';
+    case 'partial':
+      return 'Một phần';
+    case 'loading':
+      return 'Đang tải';
+    case 'unavailable':
+      return 'Chưa tải được';
+  }
+}
+
 export function buildCounterpartyDossierCsv(
   dossiers: readonly CounterpartyDossierRecord[],
   locale: DossierLocale,
@@ -877,6 +1065,7 @@ export function buildCounterpartyDossierCsv(
           'Overdue VietQR (by currency)',
           'Overdue items',
           'Max days overdue',
+          'Receivables coverage',
           'Latest activity',
         ]
       : [
@@ -892,12 +1081,15 @@ export function buildCounterpartyDossierCsv(
           'Quá hạn thanh toán (theo tiền tệ)',
           'Số khoản quá hạn',
           'Quá hạn tối đa (ngày)',
+          'Phạm vi dữ liệu công nợ',
           'Hoạt động gần nhất',
         ];
 
   const lines: string[] = [headers.map(sanitizeDossierCsvCell).join(',')];
 
   for (const dossier of dossiers) {
+    const finLoaded =
+      dossier.receivablesState === 'ready' || dossier.receivablesState === 'partial';
     const row = [
       dossier.displayName,
       dossier.email ?? '',
@@ -905,18 +1097,19 @@ export function buildCounterpartyDossierCsv(
       String(dossier.activeCount),
       String(dossier.expiringCount),
       String(dossier.expiredCount),
-      dossier.nearestExpiryDate ?? '',
+      dossier.nearestUpcomingExpiryDate ?? dossier.nearestExpiryDate ?? '',
       dossier.contractValuesByCurrency.length > 0
         ? formatCurrencyTotalsInline(dossier.contractValuesByCurrency, locale)
         : '',
-      dossier.outstandingReceivablesByCurrency.length > 0
+      finLoaded && dossier.outstandingReceivablesByCurrency.length > 0
         ? formatCurrencyTotalsInline(dossier.outstandingReceivablesByCurrency, locale)
         : '',
-      dossier.overdueReceivablesByCurrency.length > 0
+      finLoaded && dossier.overdueReceivablesByCurrency.length > 0
         ? formatCurrencyTotalsInline(dossier.overdueReceivablesByCurrency, locale)
         : '',
-      String(dossier.overdueItemCount),
-      String(dossier.maxDaysOverdue),
+      finLoaded ? String(dossier.overdueItemCount) : '',
+      finLoaded ? String(dossier.maxDaysOverdue) : '',
+      localizedReceivablesStateCsvLabel(dossier.receivablesState, locale),
       dossier.latestActivityAt.slice(0, 10),
     ];
     lines.push(row.map(sanitizeDossierCsvCell).join(','));
@@ -1041,6 +1234,8 @@ function localizedReceivableStatusLabel(
     switch (status) {
       case 'overdue':
         return `Overdue (${String(daysOverdue)}d)`;
+      case 'reported_paid':
+        return 'Transfer reported';
       case 'due_soon':
         return 'Due soon';
       case 'pending':
@@ -1054,6 +1249,8 @@ function localizedReceivableStatusLabel(
   switch (status) {
     case 'overdue':
       return `Quá hạn (${String(daysOverdue)} ngày)`;
+    case 'reported_paid':
+      return 'Đã báo CK (chờ đối soát)';
     case 'due_soon':
       return 'Sắp đến hạn';
     case 'pending':
@@ -1065,13 +1262,38 @@ function localizedReceivableStatusLabel(
   }
 }
 
+function prioritizeContractsForPrint(
+  contracts: readonly CounterpartyDossierContractRow[],
+): readonly CounterpartyDossierContractRow[] {
+  return [...contracts].sort((a, b) => {
+    const aLatest = a.isLatestTerms ? 1 : 0;
+    const bLatest = b.isLatestTerms ? 1 : 0;
+    if (aLatest !== bLatest) return bLatest - aLatest;
+    const aExp = a.isExpiringSoon ? 1 : 0;
+    const bExp = b.isExpiringSoon ? 1 : 0;
+    if (aExp !== bExp) return bExp - aExp;
+    return b.node.createdAt.localeCompare(a.node.createdAt);
+  });
+}
+
 export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrintInput): string {
-  const { dossier, orgLabel, locale, generatedAtIso, briefLines, briefSource = 'deterministic' } =
-    input;
+  const {
+    dossier,
+    orgLabel,
+    locale,
+    generatedAtIso,
+    briefLines,
+    briefSource = 'deterministic',
+    receivablesCoverageNote,
+  } = input;
   const isEn = locale === 'en';
   const lang = isEn ? 'en' : 'vi';
-  const generatedYmd = (generatedAtIso ?? new Date().toISOString()).slice(0, 10);
+  const generatedYmd = generatedAtIso
+    ? generatedAtIso.slice(0, 10)
+    : getTodayYmdVietnam();
   const generatedDisplay = formatDossierDateDisplay(generatedYmd);
+  const finLoaded =
+    dossier.receivablesState === 'ready' || dossier.receivablesState === 'partial';
 
   const docTitle = isEn
     ? `Counterparty Contract Dossier - ${dossier.displayName}`
@@ -1090,17 +1312,20 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         finOutstanding: 'Outstanding VietQR',
         finOverdue: 'Overdue VietQR',
         finCollected: 'Collected VietQR',
+        finUnavailable: 'Data not loaded',
         sectionBrief:
           briefSource === 'ai' ? '2. Counterparty brief (Vy advisory)' : '2. Counterparty brief',
         vyNote: 'Drafted by Vy for review. Verify against signed documents before external sharing.',
-        sectionContracts: '3. Contract lineage',
+        sectionContracts: '3. Contract lineage (1-page priority view)',
         colContract: 'Contract',
         colKind: 'Type',
         colStatus: 'Status',
         colExpiry: 'Expiry',
         colValue: 'Value',
         latestTag: 'Latest terms',
-        sectionReceivables: '4. VietQR deposits and installments',
+        moreContracts: (count: number) =>
+          `+ ${String(count)} additional contract(s) included in KPI totals above; export CSV for the full list.`,
+        sectionReceivables: '4. VietQR deposits and installments (1-page priority view)',
         colRecType: 'Type',
         colRecItem: 'Contract / Item',
         colRecDue: 'Due date',
@@ -1108,7 +1333,12 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         colRecAmount: 'Amount',
         kindInstallment: 'Installment',
         kindDeposit: 'Deposit',
-        noReceivables: 'No VietQR deposits or installments linked to this counterparty.',
+        noReceivables:
+          finLoaded
+            ? 'No VietQR deposits or installments linked to this counterparty.'
+            : 'VietQR receivables data could not be loaded at print time.',
+        moreReceivables: (count: number) =>
+          `+ ${String(count)} additional receivable item(s) included in financial totals above; export CSV for full detail.`,
         footerNote:
           'Generated from Ludy Contract Vault. Figures are strictly separated by currency; review source documents before booking or payment follow-up.',
       }
@@ -1124,17 +1354,20 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         finOutstanding: 'Công nợ VietQR chưa thu',
         finOverdue: 'VietQR quá hạn',
         finCollected: 'VietQR đã thu',
+        finUnavailable: 'Chưa tải được dữ liệu',
         sectionBrief:
           briefSource === 'ai' ? '2. Tóm tắt đối tác (gợi ý từ Vy)' : '2. Tóm tắt tình trạng đối tác',
         vyNote: 'Nội dung do Vy gợi ý. Vui lòng đối chiếu hợp đồng gốc trước khi gửi ra ngoài.',
-        sectionContracts: '3. Danh sách chuỗi hợp đồng',
+        sectionContracts: '3. Danh sách chuỗi hợp đồng (ưu tiên 1 trang)',
         colContract: 'Hợp đồng',
         colKind: 'Loại',
         colStatus: 'Trạng thái',
         colExpiry: 'Ngày hết hạn',
         colValue: 'Giá trị',
         latestTag: 'Hiệu lực mới nhất',
-        sectionReceivables: '4. Đợt thanh toán và đặt cọc VietQR',
+        moreContracts: (count: number) =>
+          `+ ${String(count)} hợp đồng khác đã tính trong tổng chỉ số ở trên; xuất CSV để xem toàn bộ.`,
+        sectionReceivables: '4. Đợt thanh toán và đặt cọc VietQR (ưu tiên 1 trang)',
         colRecType: 'Loại',
         colRecItem: 'Hợp đồng / Khoản mục',
         colRecDue: 'Hạn thanh toán',
@@ -1142,7 +1375,12 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         colRecAmount: 'Số tiền',
         kindInstallment: 'Đợt thanh toán',
         kindDeposit: 'Đặt cọc',
-        noReceivables: 'Chưa có khoản đặt cọc hoặc đợt thanh toán VietQR gắn với đối tác này.',
+        noReceivables:
+          finLoaded
+            ? 'Chưa có khoản đặt cọc hoặc đợt thanh toán VietQR gắn với đối tác này.'
+            : 'Chưa tải được dữ liệu công nợ VietQR tại thời điểm in.',
+        moreReceivables: (count: number) =>
+          `+ ${String(count)} khoản thanh toán khác đã tính trong tổng tài chính ở trên; xuất CSV để xem đầy đủ.`,
         footerNote:
           'Tạo từ Kho hợp đồng Ludy. Số liệu được tách riêng theo từng loại tiền tệ; vui lòng kiểm tra chứng từ gốc trước khi hạch toán hoặc nhắc thanh toán.',
       };
@@ -1152,8 +1390,12 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
       ? briefLines
       : buildDeterministicCounterpartyBrief(dossier, locale);
 
-  const contractsRowsHtml = dossier.contracts
-    .map((row) => {
+  const prioritizedContracts = prioritizeContractsForPrint(dossier.contracts);
+  const printedContracts = prioritizedContracts.slice(0, PRINT_MAX_CONTRACT_ROWS);
+  const remainingContracts = prioritizedContracts.length - printedContracts.length;
+
+  const contractsRowsHtml = [
+    ...printedContracts.map((row) => {
       const kindLabel = localizedRelationshipLabel(row.node.relationshipKind, row.node.depth, locale);
       const statusLabel = localizedEnvelopeStatusLabel(row.node.status, locale);
       const expiryLabel = formatDossierDateDisplay(row.node.expiryDate);
@@ -1170,14 +1412,22 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
   <td class="num">${escapeDossierHtml(expiryLabel)}</td>
   <td class="num">${escapeDossierHtml(valueLabel)}</td>
 </tr>`;
-    })
-    .join('\n');
+    }),
+    ...(remainingContracts > 0
+      ? [
+          `<tr><td colspan="5" class="muted">${escapeDossierHtml(labels.moreContracts(remainingContracts))}</td></tr>`,
+        ]
+      : []),
+  ].join('\n');
+
+  const printedReceivables = dossier.receivables.slice(0, PRINT_MAX_RECEIVABLE_ROWS);
+  const remainingReceivables = dossier.receivables.length - printedReceivables.length;
 
   const receivablesRowsHtml =
-    dossier.receivables.length === 0
+    !finLoaded || dossier.receivables.length === 0
       ? `<tr><td colspan="5" class="empty">${escapeDossierHtml(labels.noReceivables)}</td></tr>`
-      : dossier.receivables
-          .map((item) => {
+      : [
+          ...printedReceivables.map((item) => {
             const typeLabel = item.kind === 'deposit' ? labels.kindDeposit : labels.kindInstallment;
             const statusLabel = localizedReceivableStatusLabel(item.status, item.daysOverdue, locale);
             const dueLabel = formatDossierDateDisplay(item.dueDate);
@@ -1190,8 +1440,13 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
   <td>${escapeDossierHtml(statusLabel)}</td>
   <td class="num">${escapeDossierHtml(amountLabel)}</td>
 </tr>`;
-          })
-          .join('\n');
+          }),
+          ...(remainingReceivables > 0
+            ? [
+                `<tr><td colspan="5" class="muted">${escapeDossierHtml(labels.moreReceivables(remainingReceivables))}</td></tr>`,
+              ]
+            : []),
+        ].join('\n');
 
   const briefListHtml = resolvedBriefLines
     .map((line) => `<li>${escapeDossierHtml(line)}</li>`)
@@ -1200,38 +1455,44 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
   const vyDisclaimerHtml =
     briefSource === 'ai' ? `<p class="muted">${escapeDossierHtml(labels.vyNote)}</p>` : '';
 
+  const coverageBannerHtml = receivablesCoverageNote
+    ? `<div class="warn-box">${escapeDossierHtml(receivablesCoverageNote)}</div>`
+    : '';
+
   return `<!DOCTYPE html>
 <html lang="${lang}">
 <head>
 <meta charset="utf-8" />
 <title>${escapeDossierHtml(docTitle)}</title>
 <style>
-@page { size: A4 portrait; margin: 12mm; }
+@page { size: A4 portrait; margin: 10mm; }
 * { box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: CanvasText; background: Canvas; margin: 0; padding: 18px; font-size: 12px; line-height: 1.4; }
-.header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; border-bottom: 2px solid currentColor; padding-bottom: 10px; margin-bottom: 12px; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: CanvasText; background: Canvas; margin: 0; padding: 14px; font-size: 12px; line-height: 1.35; }
+.header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; border-bottom: 2px solid currentColor; padding-bottom: 8px; margin-bottom: 10px; }
 .org { font-size: 12px; font-weight: 600; opacity: 0.8; }
-h1 { margin: 3px 0 0; font-size: 16px; font-weight: 700; }
+h1 { margin: 2px 0 0; font-size: 15px; font-weight: 700; }
 .meta { text-align: right; font-size: 12px; opacity: 0.85; white-space: nowrap; }
-h2 { font-size: 13px; font-weight: 700; margin: 12px 0 6px; }
-.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
-.kpi { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 6px; padding: 7px 9px; }
+h2 { font-size: 12px; font-weight: 700; margin: 10px 0 5px; }
+.warn-box { border: 1px solid currentColor; border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; font-weight: 600; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.kpi { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 6px; padding: 6px 8px; }
 .kpi-label { font-size: 12px; opacity: 0.72; }
 .kpi-value { font-size: 14px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.fin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
-.fin-card { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 6px; padding: 7px 9px; }
+.fin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.fin-card { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 6px; padding: 6px 8px; }
 .fin-val { font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.brief-box { border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
+.brief-box { border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 6px; padding: 7px 9px; margin-bottom: 8px; }
+.brief-box h2 { margin-top: 0; }
 .brief-box ul { margin: 4px 0 0; padding-left: 18px; }
-.brief-box li { margin-bottom: 3px; }
+.brief-box li { margin-bottom: 2px; }
 table { width: 100%; border-collapse: collapse; margin-top: 4px; }
-th, td { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); padding: 5px 7px; text-align: left; vertical-align: top; }
+th, td { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); padding: 4px 6px; text-align: left; vertical-align: top; }
 th { background: color-mix(in srgb, currentColor 6%, transparent); font-weight: 600; font-size: 12px; }
-td.empty { text-align: center; opacity: 0.65; padding: 10px; }
+td.empty { text-align: center; opacity: 0.65; padding: 8px; }
 .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .muted { opacity: 0.72; font-size: 12px; }
-.tag { display: inline-block; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 4px; padding: 0 5px; font-size: 12px; font-weight: 600; margin-left: 4px; }
-.footer { margin-top: 14px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); font-size: 12px; opacity: 0.75; }
+.tag { display: inline-block; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 4px; padding: 0 4px; font-size: 12px; font-weight: 600; margin-left: 4px; }
+.footer { margin-top: 10px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); font-size: 12px; opacity: 0.75; }
 @media print { body { padding: 0; } }
 </style>
 </head>
@@ -1247,19 +1508,21 @@ td.empty { text-align: center; opacity: 0.65; padding: 10px; }
   </div>
 </div>
 
+${coverageBannerHtml}
+
 <div class="kpis">
   <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiTotal)}</div><div class="kpi-value">${escapeDossierHtml(String(dossier.totalContracts))}</div></div>
   <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiActive)}</div><div class="kpi-value">${escapeDossierHtml(String(dossier.activeCount))}</div></div>
   <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiExpiring)}</div><div class="kpi-value">${escapeDossierHtml(`${String(dossier.expiringCount)} / ${String(dossier.expiredCount)}`)}</div></div>
-  <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiOverdue)}</div><div class="kpi-value">${escapeDossierHtml(String(dossier.overdueItemCount))}</div></div>
+  <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiOverdue)}</div><div class="kpi-value">${escapeDossierHtml(finLoaded ? String(dossier.overdueItemCount) : '-')}</div></div>
 </div>
 
 <h2>${escapeDossierHtml(labels.sectionFinancial)}</h2>
 <div class="fin-grid">
   <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finContractValue)}</div><div class="fin-val">${escapeDossierHtml(formatCurrencyTotalsInline(dossier.contractValuesByCurrency, locale))}</div></div>
-  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finOutstanding)}</div><div class="fin-val">${escapeDossierHtml(formatCurrencyTotalsInline(dossier.outstandingReceivablesByCurrency, locale))}</div></div>
-  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finOverdue)}</div><div class="fin-val">${escapeDossierHtml(formatCurrencyTotalsInline(dossier.overdueReceivablesByCurrency, locale))}</div></div>
-  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finCollected)}</div><div class="fin-val">${escapeDossierHtml(formatCurrencyTotalsInline(dossier.paidReceivablesByCurrency, locale))}</div></div>
+  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finOutstanding)}</div><div class="fin-val">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.outstandingReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
+  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finOverdue)}</div><div class="fin-val">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.overdueReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
+  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finCollected)}</div><div class="fin-val">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.paidReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
 </div>
 
 <section class="brief-box">
