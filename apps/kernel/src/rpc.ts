@@ -363,7 +363,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -3128,6 +3128,8 @@ export function createRpcHandler(
         revokeAccess: os.hr.offboarding.revokeAccess.handler(hrCommand('hr.offboarding.revoke_access')),
         completeTermination: os.hr.offboarding.completeTermination.handler(hrCommand('hr.offboarding.complete_termination')),
         pdf: os.hr.offboarding.pdf.handler(hrQuery('hr.offboarding.pdf')),
+        clearanceRemind: os.hr.offboarding.clearanceRemind.handler(hrCommand('hr.offboarding.clearance_remind')),
+        syncFinalSettlement: os.hr.offboarding.syncFinalSettlement.handler(hrCommand('hr.offboarding.sync_final_settlement')),
       },
       oneOnOne: {
         list: os.hr.oneOnOne.list.handler(hrQuery('hr.one_on_one.list')),
@@ -6568,18 +6570,28 @@ export function createRpcHandler(
             language: language ?? 'vi',
           });
           if (aiRes.aiStatus === 'ok' && aiRes.targetKind && aiRes.reason) {
-            const updated = await runtime.execute<IntakeItemContract>(
-              'finance.intake.item_apply_ai',
-              {
-                itemId: added.item.id,
-                targetKind: aiRes.targetKind,
-                direction: aiRes.direction,
-                confidenceTier: aiRes.confidenceTier,
-                reason: aiRes.reason,
-              },
-              { actor, orgId },
-            );
-            return { item: updated, aiStatus: 'ok' as const };
+            const applyPayload = {
+              itemId: added.item.id,
+              targetKind: aiRes.targetKind,
+              direction: aiRes.direction,
+              confidenceTier: aiRes.confidenceTier,
+              reason: aiRes.reason,
+            };
+            try {
+              const updated = await withIntakeAiApplyAuth(
+                { orgId, userId: actor.userId, ...applyPayload },
+                () => runtime.execute<IntakeItemContract>('finance.intake.item_apply_ai', applyPayload, { actor, orgId }),
+              );
+              return { item: updated, aiStatus: 'ok' as const };
+            } catch (err) {
+              if (err instanceof DomainError && err.code === 'FORBIDDEN' && err.details?.reason === 'kill_switch') {
+                return { item: added.item, aiStatus: 'off' as const };
+              }
+              if (err instanceof DomainError && err.code === 'INVALID') {
+                return { item: added.item, aiStatus: 'failed' as const };
+              }
+              throw err;
+            }
           }
           return { item: added.item, aiStatus: aiRes.aiStatus };
         }),

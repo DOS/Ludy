@@ -211,6 +211,8 @@ interface ConversationRow {
   external_post_id: string | null;
   identity_id: string | null;
   party_id: string | null;
+  // Who made the link to party_id (#8188): a person, or a connected AI app (a grant). Null when party_id is null.
+  party_linked_by: 'person' | 'grant' | null;
   sender_unverified: boolean;
   status: ConversationStatus;
   assignee_user_id: string | null;
@@ -226,7 +228,7 @@ interface ConversationRow {
   lead_form_id: string | null;
 }
 const CONVERSATION_COLUMNS = [
-  'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'sender_unverified', 'status',
+  'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status',
   'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
   'lead_form_name', 'lead_ad_name', 'lead_form_id',
 ] as const;
@@ -291,6 +293,13 @@ async function lockMessage(ctx: CommandContext, messageId: string): Promise<Mess
     .executeTakeFirst();
   if (!row) throw messageNotFound();
   return row as MessageRow;
+}
+
+// Whether this statement runs in the sealed write context of a connected AI app (an MCP grant). The database stamps such a link as the app's whatever a statement says
+// (conversation_party_linked_by_stamp); a command asks first so it does not name a column the sealed context may not write (#8188).
+async function inMcpEngageWrite(ctx: CommandContext): Promise<boolean> {
+  const { rows } = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_mcp_engage_write() AS ok`.execute(ctx.trx);
+  return rows[0]?.ok === true;
 }
 
 // A member with kernel.conversation.direct.read passes WRITERS and lockConversation/lockMessage SELECT policies on direct and email
@@ -1809,6 +1818,7 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
       last_message_at: newer(target.last_message_at, source.last_message_at),
       last_inbound_at: newer(target.last_inbound_at, source.last_inbound_at),
       party_id: target.party_id ?? source.party_id,
+      party_linked_by: target.party_id ? target.party_linked_by : source.party_linked_by,
       assignee_user_id: target.assignee_user_id ?? source.assignee_user_id,
       status,
       ...(status === 'resolved' ? {} : { resolved_at: null, resolved_by: null }),
@@ -2696,7 +2706,7 @@ async function ingestEvent(
   // private message's contact is not shown on a public comment) brings its party to the new thread.
   const linked = await ctx.trx
     .selectFrom('ludy_kernel.conversation')
-    .select('party_id')
+    .select(['party_id', 'party_linked_by'])
     .where('org_id', '=', ctx.orgId)
     .where('identity_id', '=', identity.id)
     .where('kind', '=', event.kind)
@@ -2715,6 +2725,8 @@ async function ingestEvent(
       external_post_id: event.postId ?? null,
       identity_id: identity.id,
       party_id: unverifiedSender ? null : (linked?.party_id ?? null),
+      // An inherited link keeps who made it (#8188): a link a connected app made does not become a person's by passing to a new thread.
+      party_linked_by: unverifiedSender ? null : (linked?.party_linked_by ?? null),
       subject: event.kind === 'email' ? (event.subject ?? null) : null,
       sender_unverified: unverifiedSender,
       referral_ad_id: referralAdId,
@@ -2910,6 +2922,7 @@ interface SummaryRow {
   identity_name: string | null;
   external_user_id: string | null;
   party_id: string | null;
+  party_linked_by: string | null;
   party_name: string | null;
   assignee_user_id: string | null;
   last_seq: number;
@@ -2934,7 +2947,7 @@ interface SummaryRow {
 // security decides which threads exist for the viewer.
 const summarySelect = (orgId: string, viewer: string | null) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
-         c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, p.name AS party_name,
+         c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
          c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
          c.lead_form_name, c.lead_ad_name, c.lead_form_id,
          (SELECT m.body FROM ludy_kernel.conversation_message m
@@ -2959,7 +2972,7 @@ function toSummary(row: SummaryRow): ConversationSummary {
     status: row.status as ConversationSummary['status'],
     channel: { connectionId: row.channel_connection_id, provider: row.provider, displayName: row.channel_name },
     postId: row.external_post_id,
-    contact: { identityId: row.identity_id, displayName: row.identity_name, idTail: tail, partyId: row.party_id, partyName: row.party_name, ...(row.kind === 'email' ? { address: row.external_user_id } : {}) },
+    contact: { identityId: row.identity_id, displayName: row.identity_name, idTail: tail, partyId: row.party_id, partyName: row.party_name, ...(row.party_id !== null ? { partyLinkedBy: row.party_linked_by === 'person' ? ('person' as const) : ('grant' as const) } : {}), ...(row.kind === 'email' ? { address: row.external_user_id } : {}) },
     assigneeUserId: row.assignee_user_id,
     lastSeq: row.last_seq,
     lastMessageAt: iso(row.last_message_at),
@@ -3478,7 +3491,7 @@ export const conversationReplyPrivately = defineCommand({
     }
     const linked = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select('party_id')
+      .select(['party_id', 'party_linked_by'])
       .where('org_id', '=', ctx.orgId)
       .where('identity_id', '=', identityId)
       .where('kind', '=', 'direct')
@@ -3499,6 +3512,7 @@ export const conversationReplyPrivately = defineCommand({
         parent_conversation_id: parentConv.id,
         identity_id: identityId,
         party_id: linked?.party_id ?? null,
+        party_linked_by: linked?.party_linked_by ?? null,
         reply_window_until: privateReplyDeadline,
         status: 'pending',
         assignee_user_id: me,
@@ -5069,12 +5083,15 @@ export const conversationLinkContact = defineCommand({
     ) {
       throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
     }
-    // A person's decision about who this is: it holds for the customer's other threads of the same kind, never across kinds.
-    await ctx.trx.updateTable('ludy_kernel.conversation').set({ party_id: input.partyId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
+    // A person's decision about who this is: it holds for the customer's other threads of the same kind, never across kinds. It is marked a person's (#8188), and a person who
+    // links the party a connected app had linked takes the link over. The twin of a connected app writes no mark: the database stamps its link 'grant', and the citation of a
+    // customer's own message (crm.quote.accept_approved) accepts only a link a person made.
+    const linkedBy = (await inMcpEngageWrite(ctx)) ? {} : { party_linked_by: input.partyId ? ('person' as const) : null };
+    await ctx.trx.updateTable('ludy_kernel.conversation').set({ party_id: input.partyId, ...linkedBy, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
     if (conversation.identity_id) {
       await ctx.trx
         .updateTable('ludy_kernel.conversation')
-        .set({ party_id: input.partyId, updated_at: ctx.now })
+        .set({ party_id: input.partyId, ...linkedBy, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('identity_id', '=', conversation.identity_id)
         .where('kind', '=', conversation.kind)
