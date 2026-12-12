@@ -806,7 +806,7 @@ export const orderShipmentTrackRecord = defineCommand({
         .set({
           status: input.status,
           status_at: nextStatusAt,
-          status_history: sql`${JSON.stringify(history)}::jsonb`,
+          status_history: JSON.stringify(history),
           actual_fee_vnd: input.actualFeeVnd ? formatMoney2(money(input.actualFeeVnd)) : row.actual_fee_vnd,
           cod_collected_vnd: input.codCollectedVnd ? formatMoney2(money(input.codCollectedVnd)) : row.cod_collected_vnd,
           last_polled_at: ctx.now,
