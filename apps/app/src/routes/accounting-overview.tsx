@@ -30,6 +30,7 @@ import { QuarterSummaryCard } from './quarter-summary-card.tsx';
 import { CitEstimateCard } from './cit-estimate-card.tsx';
 import { ReceivableReviewCard } from './receivable-review-card.tsx';
 import { StaffAdvancesCard } from './staff-advances-card.tsx';
+import { CashCountCard } from '../components/cash-count-card.tsx';
 import { CardSkeleton, Empty, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
@@ -350,6 +351,8 @@ export function AccountingOverviewPage() {
               {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The staff advances (account 141) still open per person (#6916); a household has none. */}
               {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+              {/* The cash count worksheet (#8158): a company starts the voucher for a gap; a household gets the record and no voucher. */}
+              <CashCountCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
               </TabsContent>
             </Tabs>
           )}
