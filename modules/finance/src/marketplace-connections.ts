@@ -212,8 +212,28 @@ export const marketplaceConnectionUnlink = defineCommand({
       .where('ch.status', '<>', 'revoked')
       .executeTakeFirst();
     if (live) throw new DomainError('MARKETPLACE_CONNECTION_LIVE', 409, 'Hãy ngắt kết nối với sàn trước khi xóa dòng này');
+    const meta = await ctx.trx
+      .selectFrom('ludy_finance.marketplace_connection')
+      .select(['provider', 'seller_ref'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .executeTakeFirst();
     const gone = await ctx.trx.deleteFrom('ludy_finance.marketplace_connection').where('org_id', '=', ctx.orgId).where('id', '=', input.id).executeTakeFirst();
     const removed = Number(gone.numDeletedRows) > 0;
+    // Unlinking a TikTok Shop marketplace connection also disconnects its paired `tiktok_shop` Hộp thư chat channel so buyer chats are deleted automatically (#8186).
+    if (removed && meta?.provider === 'marketplace_tiktok_shop' && meta.seller_ref) {
+      const pairedChat = await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('provider', '=', 'tiktok_shop')
+        .where('external_account_id', '=', meta.seller_ref)
+        .where('status', '<>', 'revoked')
+        .executeTakeFirst();
+      if (pairedChat) {
+        await ctx.run('kernel.channel.disconnect', { connectionId: pairedChat.id });
+      }
+    }
     ctx.audit({ removed });
     return { removed };
   },
@@ -685,6 +705,12 @@ export const marketplaceConnectionAuthorizeComplete = defineCommand({
       credential: input.credential,
     });
     if (!replaced.refreshed) return fail();
+    if (input.chatSync) {
+      await ctx.run('kernel.channel.sync_marketplace_chat', {
+        sourceConnectionId: found.channel_connection_id,
+        ...input.chatSync,
+      });
+    }
     await ctx.trx
       .updateTable('ludy_finance.marketplace_connection')
       .set({

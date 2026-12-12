@@ -5130,6 +5130,7 @@ export interface KernelConversationTable {
   lead_ad_name: ColumnType<string | null, string | null, NotGranted>;
   lead_form_id: ColumnType<string | null, string | null, NotGranted>;
   party_linked_by: string | null;
+  marketplace_order_no: string | null;
 }
 
 /** ludy_kernel.currency */
