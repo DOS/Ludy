@@ -398,7 +398,7 @@ export function ProjectPortfolioView({
       scheduleSourceExplicit: tp('csv.sourceExplicit'),
       scheduleSourceDerived: tp('csv.sourceDerived'),
       scheduleSourceUnset: tp('csv.sourceUnset'),
-      unassignedOwner: t('card.noOwner'),
+      unassignedOwner: tp('unassigned'),
     });
     downloadPortfolioCsv(csv, data.asOfDate);
   };

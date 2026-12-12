@@ -420,4 +420,36 @@ suite('Wave 17E Slice 1+2: Cross-Project Portfolio Dashboard & Roadmap Gantt (Re
     expect(org2View.projects).toEqual([]);
     expect(org2View.workload).toEqual([]);
   });
+
+  it('rejects healthStatus, startOn, and targetOn updates from viewers and non-owner members with FORBIDDEN', async () => {
+    const owner = await person('owner-auth');
+    const nonOwnerMember = await person('member-auth');
+    const viewer = await person('viewer-auth');
+    const org = await createOrg(rt, asUser(owner.userId), 'Auth Guard Co');
+    await inviteAndJoin(org.orgId, owner.userId, nonOwnerMember, 'member');
+    await inviteAndJoin(org.orgId, owner.userId, viewer, 'viewer');
+
+    const { projectId } = await exec<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Owner Managed Project',
+      startOn: '2026-06-01',
+      targetOn: '2026-08-01',
+      healthStatus: 'on_track',
+    });
+
+    await expect(
+      exec(org.orgId, viewer.userId, 'projects.project.update', {
+        projectId,
+        healthStatus: 'off_track',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    await expect(
+      exec(org.orgId, nonOwnerMember.userId, 'projects.project.update', {
+        projectId,
+        healthStatus: 'at_risk',
+        startOn: '2026-06-15',
+        targetOn: '2026-09-01',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 });

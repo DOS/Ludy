@@ -11,6 +11,7 @@ import { CSV_UTF8_BOM, sanitizeCsvCell } from './project-csv-export.ts';
 export type PortfolioGanttZoom = 'month' | 'quarter';
 
 export const PORTFOLIO_HEALTH_OPTIONS: readonly ProjectHealthStatus[] = PROJECT_HEALTH_STATUSES;
+export const MAX_PORTFOLIO_GANTT_MONTHS = 60;
 
 export interface EffectiveProjectSpan {
   startOn: string;
@@ -201,6 +202,19 @@ export function computePortfolioGanttWindow(
     }
   }
 
+  // Bound maximum window to 60 months (20 quarters) centered around asOfDate to prevent extreme-date DOM explosion.
+  const boundedTotalMonths = (endYear - startYear) * 12 + (endMonth - startMonth) + 1;
+  if (boundedTotalMonths > MAX_PORTFOLIO_GANTT_MONTHS) {
+    const anchor = new Date(parseIsoDayUtc(asOfDate));
+    const clampedStart = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() - 24, 1));
+    startYear = clampedStart.getUTCFullYear();
+    startMonth =
+      zoom === 'quarter' ? Math.floor(clampedStart.getUTCMonth() / 3) * 3 : clampedStart.getUTCMonth();
+    const clampedEnd = new Date(Date.UTC(startYear, startMonth + MAX_PORTFOLIO_GANTT_MONTHS - 1, 1));
+    endYear = clampedEnd.getUTCFullYear();
+    endMonth = clampedEnd.getUTCMonth();
+  }
+
   const windowStart = monthStartIso(startYear, startMonth);
   const windowEnd = monthEndIso(endYear, endMonth);
   const totalDays = Math.max(1, daysBetweenIso(windowStart, windowEnd) + 1);
@@ -286,6 +300,8 @@ export function computePortfolioGanttBar(
 
   const rawStart = daysBetweenIso(windowStart, span.startOn);
   const rawEnd = daysBetweenIso(windowStart, span.targetOn) + 1;
+  if (rawEnd <= 0 || rawStart >= totalDays) return null;
+
   const clampedStart = Math.max(0, Math.min(totalDays, rawStart));
   const clampedEnd = Math.max(clampedStart, Math.min(totalDays, rawEnd));
 

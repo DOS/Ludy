@@ -10,6 +10,7 @@ import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
+  MAX_PORTFOLIO_GANTT_MONTHS,
   buildPortfolioCsv,
   computePortfolioGanttBar,
   computePortfolioGanttWindow,
@@ -241,6 +242,35 @@ describe('Wave 17E portfolio helpers: span resolution, CSV formula neutralizatio
     expect(msPct).not.toBeNull();
     expect(msPct!).toBeGreaterThan(0);
     expect(msPct!).toBeLessThan(100);
+  });
+
+  it('bounds Gantt buckets to 60 months / 20 quarters on extreme date spans and drops out-of-window bars', () => {
+    const extremeProjects: ProjectPortfolioItem[] = [
+      { ...PROJECT_EXPLICIT, id: '44444444-4444-4444-8444-444444444444', startOn: '2000-01-01', targetOn: '2099-12-31' },
+    ];
+    const monthWin = computePortfolioGanttWindow(extremeProjects, '2026-07-05', 'month', 'en');
+    expect(monthWin.buckets.length).toBeLessThanOrEqual(MAX_PORTFOLIO_GANTT_MONTHS);
+    expect(monthWin.todayPct).not.toBeNull();
+
+    const quarterWin = computePortfolioGanttWindow(extremeProjects, '2026-07-05', 'quarter', 'en');
+    expect(quarterWin.buckets.length).toBeLessThanOrEqual(MAX_PORTFOLIO_GANTT_MONTHS / 3);
+    expect(quarterWin.todayPct).not.toBeNull();
+
+    // Projects strictly before or after the clamped window must not render phantom edge bars.
+    expect(
+      computePortfolioGanttBar(
+        { startOn: '2000-01-01', targetOn: '2000-06-30', derivedStartOn: null, derivedTargetOn: null },
+        monthWin.windowStart,
+        monthWin.totalDays,
+      ),
+    ).toBeNull();
+    expect(
+      computePortfolioGanttBar(
+        { startOn: '2099-01-01', targetOn: '2099-12-31', derivedStartOn: null, derivedTargetOn: null },
+        monthWin.windowStart,
+        monthWin.totalDays,
+      ),
+    ).toBeNull();
   });
 });
 
