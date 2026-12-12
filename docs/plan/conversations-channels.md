@@ -246,7 +246,7 @@ The fit is the highest of any channel here for hộ kinh doanh (most of their cu
 
 **Built in [#8186](https://github.com/DOS/Ludy/issues/8186):**
 - Adapter `TikTokShopConversations` (`packages/channel/src/tiktok-shop-conversation.ts`) wired on `deps.channels.conversationAdapters` (not in `CHANNEL_PROVIDERS`, so no social publish queue is synthesized), reusing `TIKTOK_HOSTS` (`open-api.tiktokglobalshop.com`) and the sealed partner credentials.
-- Migration `20270518190000_ludy_kernel_tiktok_shop_chat.sql` adds `ludy_kernel.conversation.marketplace_order_no` (nullable `text`, length 1..64, no cross-schema FK) and extends `ludy_kernel.conversation_purge_due(integer)` for the 90-day `tiktok_shop` retention cap (both whole threads and older messages inside active threads).
+- Migration `20270518220000_ludy_kernel_tiktok_shop_chat.sql` adds `ludy_kernel.conversation.marketplace_order_no` (nullable `text`, length 1..64, no cross-schema FK) and extends `ludy_kernel.conversation_purge_due(integer)` for the 90-day `tiktok_shop` retention cap (both whole threads and older messages inside active threads).
 - `kernel.channel.disconnect` and `kernel.channel.revoke_by_platform` automatically run `eraseConnectionConversations` for `provider = 'tiktok_shop'`.
 - Live check on a real TikTok Shop seller account waits on TikTok Shop partner app approval (#2523, #5491, person-only step).
 
