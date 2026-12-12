@@ -361,8 +361,8 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
       sourceId: randomUUID(),
       reversesEntryId: origRevId,
       lines: [
-        { account: '5111', debit: '99000000', credit: '0' },
         { account: '131', debit: '0', credit: '99000000' },
+        { account: '5111', debit: '99000000', credit: '0' },
       ],
     });
 
