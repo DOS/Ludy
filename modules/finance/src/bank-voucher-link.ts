@@ -295,6 +295,51 @@ export const bankLinkVoucher = defineCommand({
       throw new DomainError('VOUCHER_ALREADY_LINKED', 409, 'Chứng từ này đã được liên kết với một dòng sao kê khác');
     }
 
+    // If an active link on this line points to a voucher whose entry has since been reversed, close that stale link
+    // under the line lock so the partial unique index lets the reopened line link to a replacement voucher.
+    const staleLinks = await ctx.trx
+      .selectFrom('ludy_finance.bank_line_voucher_link as bl')
+      .select('bl.id')
+      .where('bl.org_id', '=', ctx.orgId)
+      .where('bl.bank_line_id', '=', line.id)
+      .where('bl.unlinked_at', 'is', null)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('ludy_finance.journal_entry as e')
+              .select('e.id')
+              .whereRef('e.org_id', '=', 'bl.org_id')
+              .whereRef('e.source_id', '=', 'bl.voucher_id')
+              .where('e.source_type', '=', VOUCHER_SOURCE)
+              .where('e.reverses_entry_id', 'is', null)
+              .where(latestRevision('e'))
+              .where(({ not, exists, selectFrom }) =>
+                not(
+                  exists(
+                    selectFrom('ludy_finance.journal_entry as r')
+                      .select('r.id')
+                      .whereRef('r.org_id', '=', 'e.org_id')
+                      .whereRef('r.reverses_entry_id', '=', 'e.id'),
+                  ),
+                ),
+              ),
+          ),
+        ),
+      )
+      .execute();
+    if (staleLinks.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_finance.bank_line_voucher_link')
+        .set({
+          unlinked_at: sql<Date>`pg_catalog.now()`,
+          unlinked_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', staleLinks.map((r) => r.id))
+        .where('unlinked_at', 'is', null)
+        .execute();
+    }
+
     const inserted = await ctx.trx
       .insertInto('ludy_finance.bank_line_voucher_link')
       .values({

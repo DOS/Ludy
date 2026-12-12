@@ -547,4 +547,69 @@ suite('bank line to existing posted voucher linking (#8168)', () => {
       ).rejects.toMatchObject({ code: expectedCode });
     }
   });
+
+  it('allows linking a bank line to a replacement voucher after its previously linked voucher is reversed', async () => {
+    const v1 = await postBankVoucher({
+      type: 'bank_debit',
+      date: '2026-10-18',
+      cashAccount: '1121.VCB',
+      counterAccount: '6422',
+      amount: '3000000',
+      description: 'Original voucher before reversal',
+      legalEntityId: entityA,
+    });
+    const v2 = await postBankVoucher({
+      type: 'bank_debit',
+      date: '2026-10-18',
+      cashAccount: '1121.VCB',
+      counterAccount: '6422',
+      amount: '3000000',
+      description: 'Replacement voucher after reversal',
+      legalEntityId: entityA,
+    });
+
+    const ids = await importRows('1121.VCB', entityA, [
+      makeRow('2026-10-18', '', '3000000', 'REF-REV-RELINK-1', 'Payment to relink after reversal'),
+    ]);
+    const lineId = ids['REF-REV-RELINK-1']!;
+
+    const firstLink = await rt.execute<BankLinkVoucherResult>(
+      'finance.bank.link_voucher',
+      { bankLineId: lineId, voucherId: v1.voucherId },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstLink.voucherId).toBe(v1.voucherId);
+
+    const revReq = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.journal.reverse',
+        idempotencyKey: randomUUID(),
+        input: { entryId: v1.journalEntryId, entryDate: '2026-10-19', reason: 'Reverse linked voucher' },
+      },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await approveProposal(revReq.proposalId);
+
+    // Line reopens automatically when its linked voucher is reversed, and linking to v2 succeeds cleanly.
+    const secondLink = await rt.execute<BankLinkVoucherResult>(
+      'finance.bank.link_voucher',
+      { bankLineId: lineId, voucherId: v2.voucherId },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(secondLink.voucherId).toBe(v2.voucherId);
+    expect(secondLink.linkId).not.toBe(firstLink.linkId);
+
+    const linesAfter = await rt.query<BankLines>(
+      'finance.bank.lines',
+      { bankAccount: '1121.VCB', period: '2026-10', legalEntityId: entityA },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(linesAfter.lines.find((l) => l.id === lineId)?.state).toEqual({
+      status: 'matched',
+      voucherId: v2.voucherId,
+      code: v2.code,
+      linkId: secondLink.linkId,
+    });
+  });
 });
