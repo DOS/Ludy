@@ -278,7 +278,7 @@ suite('finance balance rollup plans and parity (#8171)', () => {
       `111%/112% cash rollup should use period_balance_delta index, got ${JSON.stringify(cashRollupNodes)}`,
     ).toBe(true);
 
-    // 3. 131%/331% party read from journal_line using journal_line_entity_acct_pat_idx.
+    // 3. 131%/331% party read from journal_line using Index Only Scan on journal_line_entity_acct_pat_idx (one UNION ALL branch per prefix, matching statements.ts and ledger-reports.ts).
     const partyNodes = await explainNodes(
       perfOrgId,
       `SELECT jl.account_code, COALESCE(dp.duplicate_of, jl.party_id) AS party_id,
@@ -288,7 +288,20 @@ suite('finance balance rollup plans and parity (#8171)', () => {
        LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = jl.org_id AND dp.id = jl.party_id
        WHERE jl.org_id = $1::uuid
          AND jl.legal_entity_id = $2::uuid
-         AND (jl.account_code LIKE '131%' OR jl.account_code LIKE '331%')
+         AND jl.account_code LIKE '131%'
+         AND j.org_id = $1::uuid
+         AND j.legal_entity_id = $2::uuid
+         AND j.entry_date <= $3::date
+       GROUP BY jl.account_code, COALESCE(dp.duplicate_of, jl.party_id), j.reverses_entry_id IS NOT NULL
+       UNION ALL
+       SELECT jl.account_code, COALESCE(dp.duplicate_of, jl.party_id) AS party_id,
+              j.reverses_entry_id IS NOT NULL AS reversal, sum(jl.debit) AS debit, sum(jl.credit) AS credit
+       FROM ludy_finance.journal_line AS jl
+       INNER JOIN ludy_finance.journal_entry AS j ON j.org_id = jl.org_id AND j.id = jl.entry_id
+       LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = jl.org_id AND dp.id = jl.party_id
+       WHERE jl.org_id = $1::uuid
+         AND jl.legal_entity_id = $2::uuid
+         AND jl.account_code LIKE '331%'
          AND j.org_id = $1::uuid
          AND j.legal_entity_id = $2::uuid
          AND j.entry_date <= $3::date

@@ -138,6 +138,11 @@ function monthBounds(isoDate: string): { monthStart: string; isMonthEnd: boolean
   };
 }
 
+function prefixLike(prefix: string) {
+  if (!/^[0-9]+$/.test(prefix)) throw new Error(`invalid account prefix: ${prefix}`);
+  return sql.lit(`${prefix}%`);
+}
+
 function partitionAccountPrefixes(prefixes?: readonly string[]): {
   nonParty: { include: string[] | null; excludeParty: boolean };
   party: string[];
@@ -160,14 +165,19 @@ function partitionAccountPrefixes(prefixes?: readonly string[]): {
       nonPartyInclude.push(p);
     }
   }
-  return { nonParty: { include: nonPartyInclude, excludeParty }, party: [...partySet] };
+  const sortedParty = [...partySet].sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const disjointParty: string[] = [];
+  for (const p of sortedParty) {
+    if (!disjointParty.some((existing) => p.startsWith(existing))) disjointParty.push(p);
+  }
+  return { nonParty: { include: nonPartyInclude, excludeParty }, party: disjointParty };
 }
 
 // The debits and credits of the legal entity's entries in [from, to] (from null: since the first entry), per account,
 // party and reversal. A line of a party marked as a duplicate (#887) counts under the party kept, as the trial balance and the aging read it (#6878), so a customer's invoices on the duplicate and receipts on the kept party
 // net out instead of showing as a receivable and an advance side by side. `withoutClosing` leaves out every entry that has a line on the year-end closing account.
 // When `from === null && !withoutClosing` (as-of balance reads), non-131/331 accounts read completed months from `period_balance_delta` (plus the partial current month from `journal_line` when `to` is mid-month),
-// while 131/331 accounts read `journal_line` by party, all inside one UNION ALL subquery so READ COMMITTED snapshot consistency (#365) is preserved.
+// while each 131/331 prefix reads `journal_line` in its own UNION ALL branch (enabling Index Only Scan on `journal_line_entity_acct_pat_idx`), all inside one subquery so READ COMMITTED snapshot consistency (#365) is preserved.
 export function balances(
   ctx: QueryContext,
   legalEntityId: string,
@@ -197,7 +207,7 @@ export function balances(
 
       if (nonParty.include !== null) {
         const prefixes = nonParty.include;
-        deltaQuery = deltaQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('d.account_code', 'like', `${prefix}%`))));
+        deltaQuery = deltaQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('d.account_code', 'like', prefixLike(prefix)))));
       }
       if (nonParty.excludeParty) {
         deltaQuery = deltaQuery
@@ -226,7 +236,7 @@ export function balances(
 
         if (nonParty.include !== null) {
           const prefixes = nonParty.include;
-          partialQuery = partialQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('jl.account_code', 'like', `${prefix}%`))));
+          partialQuery = partialQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('jl.account_code', 'like', prefixLike(prefix)))));
         }
         if (nonParty.excludeParty) {
           partialQuery = partialQuery
@@ -237,7 +247,7 @@ export function balances(
       }
     }
 
-    if (party.length > 0) {
+    for (const prefix of party) {
       const kept = sql<string | null>`COALESCE(dp.duplicate_of, jl.party_id)`;
       const partyQuery = ctx.trx
         .selectFrom('ludy_finance.journal_line as jl')
@@ -252,7 +262,7 @@ export function balances(
         ])
         .where('jl.org_id', '=', ctx.orgId)
         .where('jl.legal_entity_id', '=', legalEntityId)
-        .where((eb) => eb.or(party.map((prefix) => eb('jl.account_code', 'like', `${prefix}%`))))
+        .where('jl.account_code', 'like', prefixLike(prefix))
         .where('j.org_id', '=', ctx.orgId)
         .where('j.legal_entity_id', '=', legalEntityId)
         .where('j.entry_date', '<=', to)
@@ -296,7 +306,7 @@ export function balances(
     .where('j.entry_date', '<=', to);
   if (from !== null) query = query.where('j.entry_date', '>=', from);
   if (accountPrefixes && accountPrefixes.length > 0) {
-    query = query.where((eb) => eb.or(accountPrefixes.map((prefix) => eb('l.account_code', 'like', `${prefix}%`))));
+    query = query.where((eb) => eb.or(accountPrefixes.map((prefix) => eb('l.account_code', 'like', prefixLike(prefix)))));
   }
   if (withoutClosing) {
     query = query.where(({ not, exists, selectFrom }) =>
