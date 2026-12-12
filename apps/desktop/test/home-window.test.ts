@@ -545,7 +545,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
 
   it('validates preselectedEventId in controller.openConsent against fetched agenda without auto-starting recording (#8420)', async () => {
     let startCalls = 0;
-    const updates: Array<{ preselectedEventId?: string | null }> = [];
+    const updates: Array<{ preselectedEventId: string | null | undefined }> = [];
     const controller = createCaptureController({
       capture: {
         start: async () => {
