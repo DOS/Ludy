@@ -15135,7 +15135,7 @@ export const vi = {
     remove: 'Gỡ',
     removeOf: 'Gỡ số tài khoản {number}',
     removeConfirmTitle: 'Gỡ số tài khoản ngân hàng?',
-    removeConfirmDesc: 'Số tài khoản {number} sẽ bị gỡ khỏi danh sách tự khớp sao kê. Các dòng sao kê và chứng từ đã nhập không bị ảnh hưởng.',
+    removeConfirmDesc: 'Số tài khoản {number} đã khai báo thủ công sẽ bị gỡ và không còn là lựa chọn tài khoản nhận tiền trên thư nhắc nợ. Kết nối ngân hàng (nếu có), sao kê và chứng từ đã nhập không bị ảnh hưởng.',
     removeConfirmBtn: 'Gỡ số tài khoản',
     noBankAccounts: 'Chưa có tài khoản ngân hàng (112) nào đang dùng; hãy tạo ở Hệ thống tài khoản.',
     bank: 'Ngân hàng',

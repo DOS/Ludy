@@ -160,6 +160,9 @@ export function ExportTemplateDrawer({
     }),
   );
 
+  const newTemplateButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedDeleteRef = useRef(false);
+
   const remove = useMutation(
     orpc.exportTemplates.delete.mutationOptions({
       onSuccess: invalidate,
@@ -620,6 +623,7 @@ export function ExportTemplateDrawer({
                   <p className="text-xs font-medium text-muted-foreground">{t('customHeading')}</p>
                   {canManage && (
                     <Button
+                      ref={newTemplateButtonRef}
                       type="button"
                       size="sm"
                       variant="outline"
@@ -662,6 +666,10 @@ export function ExportTemplateDrawer({
                               <ConfirmDialog
                                 destructive
                                 disabled={remove.isPending}
+                                onOpenChange={(nextOpen) => {
+                                  if (nextOpen) confirmedDeleteRef.current = false;
+                                }}
+                                finalFocus={() => (confirmedDeleteRef.current ? (newTemplateButtonRef.current ?? true) : true)}
                                 title={t('deleteConfirmTitle')}
                                 description={t('deleteConfirmDesc', { name: template.name })}
                                 confirm={t('deleteConfirmBtn')}
@@ -677,6 +685,7 @@ export function ExportTemplateDrawer({
                                 }
                                 onConfirm={() => {
                                   if (!remove.isPending) {
+                                    confirmedDeleteRef.current = true;
                                     remove.mutate({ id: template.id });
                                   }
                                 }}

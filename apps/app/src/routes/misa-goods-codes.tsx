@@ -4,7 +4,7 @@
 // its nearest parent's, or the defaults. Owners and admins set or clear an account's codes; the server enforces every
 // rule and the screen shows its reason otherwise.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { accountParents, isStockAccount, resolveMisaGoodsCodes, type AccountParents, type MisaGoodsCode } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -65,6 +65,8 @@ function CodesForm({ account, initial, onDone }: { account: ChartAccount; initia
 function StockAccountRow({ account, saved, parents, canManage }: { account: ChartAccount; saved: readonly MisaGoodsCode[]; parents: AccountParents; canManage: boolean }) {
   const t = useTranslations('misaGoods');
   const [editing, setEditing] = useState(false);
+  const editButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedResetRef = useRef(false);
   const remove = useMutation(orpc.misaGoodsCodes.remove.mutationOptions({ onSuccess: refresh }));
   // The badge names the account the codes come from: along the chart's parent chain, as the export resolves them.
   const codes = resolveMisaGoodsCodes(account.code, saved, parents);
@@ -89,6 +91,7 @@ function StockAccountRow({ account, saved, parents, canManage }: { account: Char
           {canManage && !editing && (
             <>
               <Button
+                ref={editButtonRef}
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -102,6 +105,10 @@ function StockAccountRow({ account, saved, parents, canManage }: { account: Char
                 <ConfirmDialog
                   destructive
                   disabled={remove.isPending}
+                  onOpenChange={(open) => {
+                    if (open) confirmedResetRef.current = false;
+                  }}
+                  finalFocus={() => (confirmedResetRef.current ? (editButtonRef.current ?? true) : true)}
                   title={t('resetConfirmTitle')}
                   description={t('resetConfirmDesc', { code: account.code })}
                   confirm={t('resetConfirmBtn')}
@@ -112,12 +119,12 @@ function StockAccountRow({ account, saved, parents, canManage }: { account: Char
                       size="sm"
                       className="max-md:min-h-11 pointer-coarse:min-h-11"
                       loading={remove.isPending}
-                      disabled={remove.isPending}
                       aria-label={t('resetOf', { code: account.code })}
                     />
                   }
                   onConfirm={() => {
                     if (!remove.isPending) {
+                      confirmedResetRef.current = true;
                       remove.mutate({ accountCode: account.code });
                     }
                   }}
