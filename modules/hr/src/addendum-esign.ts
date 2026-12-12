@@ -563,7 +563,7 @@ export const addendumEsignSync = defineCommand({
 
       if (mappedStatus === 'declined' || mappedStatus === 'voided' || mappedStatus === 'expired') {
         declinedCount += 1;
-        if (locked.esign_status !== mappedStatus) {
+        if (locked.esign_status !== 'completed' && locked.esign_status !== mappedStatus) {
           await ctx.trx
             .updateTable('ludy_hr.contract_addendum')
             .set({ esign_status: mappedStatus, updated_at: ctx.now })
@@ -612,18 +612,6 @@ export const addendumEsignSync = defineCommand({
       } catch (err) {
         if (!(err instanceof DomainError)) throw err;
         if (singleTargeted) throw err;
-        if (locked.esign_status !== 'completed' || locked.signed_pdf_file_id !== nextPdfFileId) {
-          await ctx.trx
-            .updateTable('ludy_hr.contract_addendum')
-            .set({
-              esign_status: 'completed',
-              signed_pdf_file_id: nextPdfFileId,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', locked.id)
-            .execute();
-        }
         skippedConflictCount += 1;
         items.push({
           addendumId: locked.id,
@@ -631,7 +619,7 @@ export const addendumEsignSync = defineCommand({
           addendumNumber: locked.addendum_number,
           effectiveOn,
           signEnvelopeId: locked.sign_envelope_id,
-          esignStatus: 'completed',
+          esignStatus: locked.esign_status ?? 'pending_sign',
           outcome: 'skipped_conflict',
           syncedEmploymentId: null,
           errorCode: err.code,

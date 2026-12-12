@@ -113,8 +113,12 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       input: unknown,
       actor: ReturnType<typeof asUser> | ReturnType<typeof asMfa> = asUser(userId),
     ) => rt.execute<O>(name, input, { actor, orgId });
-    const query = <O>(userId: string, name: string, input: unknown = {}) =>
-      rt.query<O>(name, input, { actor: asUser(userId), orgId });
+    const query = <O>(
+      userId: string,
+      name: string,
+      input: unknown = {},
+      actor: ReturnType<typeof asUser> | ReturnType<typeof asMfa> = asUser(userId),
+    ) => rt.query<O>(name, input, { actor, orgId });
 
     return { orgId, owner, admin, staff, viewer, exec, query };
   }
@@ -132,7 +136,7 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
     });
     const pdfBytes = Buffer.from(pdf.pdfBase64, 'base64');
     const storageKey = fileKey(o.orgId, pdf.sha256);
-    const generation = await store.put(storageKey, new Uint8Array(pdfBytes));
+    const generation = await store.put(storageKey, new Uint8Array(pdfBytes), 'application/pdf');
     const { fileId } = await o.exec<{ fileId: string }>(actorId, 'kernel.file.ingest', {
       filename: pdf.filename,
       contentType: 'application/pdf',
@@ -698,7 +702,7 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       o.exec(o.admin, 'hr.addendum.esign.sync', { addendumId: lockedAdd.addendumId }),
     ).rejects.toMatchObject({ code: 'HR_RUN_NOT_DRAFT', status: 409 });
 
-    // Batch sync records conflict cleanly without aborting and marks esign_status = 'completed'.
+    // Batch sync records conflict cleanly without prematurely locking esign_status = 'completed' (allows retry/void).
     const batchLocked = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
       employeeId: empId,
     });
@@ -710,10 +714,38 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
     });
     expect(batchLocked.items[0]).toMatchObject({
       addendumId: lockedAdd.addendumId,
-      esignStatus: 'completed',
+      esignStatus: 'pending_sign',
       outcome: 'skipped_conflict',
       errorCode: 'HR_RUN_NOT_DRAFT',
       syncedEmploymentId: null,
+    });
+
+    // Reopening the payroll run allows the skipped conflict addendum to sync cleanly on retry.
+    const unlockClient = await adminPool.connect();
+    try {
+      await unlockClient.query('BEGIN');
+      await unlockClient.query('SET LOCAL session_replication_role = replica');
+      await unlockClient.query(
+        `UPDATE ludy_hr.payroll_run SET status = 'draft' WHERE org_id = $1 AND id = $2`,
+        [o.orgId, runOpened.runId],
+      );
+      await unlockClient.query('COMMIT');
+    } finally {
+      unlockClient.release();
+    }
+    const retryAfterUnlock = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+      employeeId: empId,
+    });
+    expect(retryAfterUnlock).toMatchObject({
+      checkedCount: 1,
+      completedCount: 1,
+      syncedCount: 1,
+      skippedConflictCount: 0,
+    });
+    expect(retryAfterUnlock.items[0]).toMatchObject({
+      addendumId: lockedAdd.addendumId,
+      esignStatus: 'completed',
+      outcome: 'synced',
     });
 
     // 8. Same-day effective_on conflict rejects cleanly with HR_ADDENDUM_SYNC_CONFLICT (409).
