@@ -52,6 +52,12 @@ import {
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
+import {
+  NoteLastEditedAttribution,
+  NoteRevisionConflictBanner,
+  NoteSubpageTreeList,
+  NoteWikiToggle,
+} from '../components/note-wiki-controls.tsx';
 import { NotesMeetingsHub } from '../components/notes-meetings-hub.tsx';
 import { NotesVyOrganizerPanel, NotesVyOrganizerTrigger } from '../components/notes-vy-organizer.tsx';
 import { VisibilityBadge, refreshNotes } from '../components/notes-panel.tsx';
@@ -151,6 +157,7 @@ function Editor({
   inspectorOpen,
   onCloseInspector,
   onTag,
+  onSubpageCreated,
   notebooks = [],
   linkableNotes = [],
 }: {
@@ -164,6 +171,7 @@ function Editor({
   inspectorOpen: boolean;
   onCloseInspector: () => void;
   onTag: (tag: string) => void;
+  onSubpageCreated?: ((noteId: string, targetList: NoteListView) => void) | undefined;
   notebooks?: readonly NotebookSummary[];
   linkableNotes?: readonly NoteSummary[];
 }) {
@@ -173,12 +181,17 @@ function Editor({
   const f = useFormat();
   const navigate = useNavigate();
   const [values, setValues] = useState<NoteValues>(() => valuesOf(note));
-  const [editorMode, setEditorMode] = useState<NoteEditorMode>(note.mine ? 'write' : 'preview');
+  const [editorMode, setEditorMode] = useState<NoteEditorMode>(
+    role !== undefined && role !== 'viewer' && (note.mine || (note.visibility === 'org' && note.editableByOrg === true))
+      ? 'write'
+      : 'preview',
+  );
   const isPreviewOnly = editorMode === 'preview';
   const showPreview = editorMode === 'preview' || editorMode === 'split';
   const showEditor = editorMode !== 'preview';
   const [state, setState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<unknown>(null);
+  const [reloadingLatest, setReloadingLatest] = useState(false);
   const [confirmShare, setConfirmShare] = useState(false);
   const [confirmMeetingRefresh, setConfirmMeetingRefresh] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -228,7 +241,15 @@ function Editor({
   const writer = role !== undefined && role !== 'viewer';
   const mayManage = writer && (note.mine || (note.visibility === 'org' && manager));
   const inTrash = note.deletedAt !== null;
-  const editable = note.mine && writer && !inTrash;
+  const isCollaborativeWiki = note.visibility === 'org' && note.editableByOrg === true;
+  const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
+  const canEditAuthorOnly = note.mine && writer && !inTrash;
+  const canToggleWiki = note.visibility === 'org' && mayManage && !inTrash;
+  const canAddSubpage = (editable || mayManage) && !inTrash && (note.parentNoteId ?? null) === null;
+  const parentNote = useMemo(
+    () => (note.parentNoteId ? linkableNotes.find((item) => item.id === note.parentNoteId) ?? null : null),
+    [note.parentNoteId, linkableNotes],
+  );
   const canMakeTodo = writer && !inTrash;
   const hasProjects = projectsInstalled();
   const canShareComms = hasProjects && writer && !inTrash;
@@ -278,7 +299,7 @@ function Editor({
   const openShareComms = (excerpt: string, fromSelection: boolean) => {
     setShareCommsState({ open: true, excerpt, fromSelection });
   };
-  const attachmentUploader = useNoteAttachmentUploader({ noteId: note.id, slug, enabled: editable && !locked });
+  const attachmentUploader = useNoteAttachmentUploader({ noteId: note.id, slug, enabled: canEditAuthorOnly && !locked });
 
   // Focus body immediately when opening a newly created Daily Note.
   useEffect(() => {
@@ -358,12 +379,17 @@ function Editor({
   };
   // The server's copy, read again whatever the cache holds, replaces the text (after a conflict).
   const reload = async () => {
-    const fresh = await queryClient.fetchQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: note.id } }), staleTime: 0 });
-    saver.reset(fresh.revision);
-    setValues(valuesOf(fresh));
-    setSummarySyncError(false);
-    invalidateSelectionVy();
-    setVyUndoBody(null);
+    setReloadingLatest(true);
+    try {
+      const fresh = await queryClient.fetchQuery({ ...orpc.notes.get.queryOptions({ input: { noteId: note.id } }), staleTime: 0 });
+      saver.reset(fresh.revision);
+      setValues(valuesOf(fresh));
+      setSummarySyncError(false);
+      invalidateSelectionVy();
+      setVyUndoBody(null);
+    } finally {
+      setReloadingLatest(false);
+    }
   };
 
   const act = useMutation({
@@ -411,6 +437,34 @@ function Editor({
     },
   });
   const blocked = act.isPending || state === 'saving' || locked;
+  const wikiToggle = useMutation({
+    mutationFn: async (nextEditableByOrg: boolean) => {
+      if (editable) await saver.settle();
+      if (saver.dirty()) throw new Error(t('conflict'));
+      return api.notes.update({ noteId: note.id, revision: saver.revision(), editableByOrg: nextEditableByOrg });
+    },
+    onSuccess: (done) => {
+      saver.setRevision(done.revision);
+      void refreshNotes();
+    },
+  });
+  const createSubpage = useMutation({
+    mutationFn: () =>
+      api.notes.create({
+        title: t('wiki.subpageDefaultTitle'),
+        visibility: note.visibility,
+        ...(note.visibility === 'org' && note.editableByOrg === true ? { editableByOrg: true } : {}),
+        parentNoteId: note.id,
+        ...(note.notebookId ? { notebookId: note.notebookId } : {}),
+      }),
+    onSuccess: (done) => {
+      void refreshNotes();
+      toast(t('wiki.subpageCreatedToast'), 'success');
+      const targetList: NoteListView = note.visibility === 'org' ? 'shared' : 'mine';
+      if (onSubpageCreated) onSubpageCreated(done.noteId, targetList);
+      else void navigate({ to: '/o/$slug/notes', params: { slug }, search: { list: targetList, note: done.noteId } });
+    },
+  });
   const notebookAssign = useMutation({
     mutationFn: async (nextNotebookId: string | null) => {
       await saver.settle();
@@ -918,6 +972,14 @@ function Editor({
           <article className="space-y-4" aria-labelledby="note-title">
             <div className="flex flex-wrap items-center gap-2">
               <VisibilityBadge note={note} />
+              <NoteWikiToggle
+                visibility={note.visibility}
+                editableByOrg={note.editableByOrg === true}
+                canToggle={canToggleWiki}
+                pending={wikiToggle.isPending}
+                disabled={blocked || state === 'conflict'}
+                onToggle={(next) => wikiToggle.mutate(next)}
+              />
               {note.tainted && (
                 <Badge variant="proposal" title={t('taintedHint')} data-testid="note-ai-badge">
                   {t('aiBadge')}
@@ -927,11 +989,30 @@ function Editor({
               {note.archivedAt && <Badge variant="outline">{t('archivedBadge')}</Badge>}
               {inTrash && <Badge variant="destructive">{t('trashBadge')}</Badge>}
               <span className="text-xs text-subtle-foreground">{note.mine ? t('byMe') : t('byOther')}</span>
+              <NoteLastEditedAttribution lastEditedBy={note.lastEditedBy} lastEditedByName={note.lastEditedByName} />
               <span className="text-xs text-subtle-foreground">{t('updated', { when: f.dateTime(note.updatedAt) })}</span>
               <span className="ml-auto text-xs text-subtle-foreground" role="status">
                 {state === 'saving' ? t('saving') : state === 'saved' ? t('saved') : ''}
               </span>
             </div>
+            {wikiToggle.error && <ErrorText>{errorMessage(wikiToggle.error)}</ErrorText>}
+            {note.parentNoteId && (
+              <div
+                className="flex flex-wrap items-center gap-1.5 text-xs text-subtle-foreground"
+                data-testid="note-parent-breadcrumb"
+              >
+                <ProjectIcon name="cornerDownRight" className="size-3.5 shrink-0" />
+                <span>{t('wiki.parentPageLabel')}</span>
+                <Link
+                  to="/o/$slug/notes"
+                  params={{ slug }}
+                  search={{ ...back, note: note.parentNoteId }}
+                  className="inline-flex min-h-11 items-center font-medium text-link underline md:min-h-0"
+                >
+                  {parentNote ? parentNote.title : t('wiki.openParentPage')}
+                </Link>
+              </div>
+            )}
 
             {!inTrash && (
               <div
@@ -940,6 +1021,20 @@ function Editor({
                 aria-label={t('exportActions.label')}
                 data-testid="note-export-actions"
               >
+                {canAddSubpage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={createSubpage.isPending}
+                    disabled={blocked || createSubpage.isPending}
+                    onClick={() => createSubpage.mutate()}
+                    className="max-md:min-h-11"
+                    data-testid="note-add-subpage-btn"
+                  >
+                    {t('wiki.addSubpage')}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -976,6 +1071,7 @@ function Editor({
                 )}
               </div>
             )}
+            {createSubpage.error && <ErrorText>{errorMessage(createSubpage.error)}</ErrorText>}
 
             {note.tainted && (
               <p role="note" data-testid="note-tainted-hint" className="rounded-md border border-proposal/30 bg-proposal/5 px-3 py-2 text-xs text-foreground">
@@ -1029,7 +1125,7 @@ function Editor({
                       </Badge>
                     )}
                   </div>
-                  {note.sourceKind === 'summary' && editable && !confirmMeetingRefresh && (
+                  {note.sourceKind === 'summary' && canEditAuthorOnly && !confirmMeetingRefresh && (
                     <Button
                       type="button"
                       size="sm"
@@ -1047,7 +1143,7 @@ function Editor({
                     </Button>
                   )}
                 </div>
-                {note.sourceKind === 'summary' && editable && confirmMeetingRefresh && (
+                {note.sourceKind === 'summary' && canEditAuthorOnly && confirmMeetingRefresh && (
                   <div
                     role="alertdialog"
                     aria-label={t('meetingOrigin.refreshConfirmTitle')}
@@ -1393,7 +1489,7 @@ function Editor({
               <NoteAttachments
                 attachments={note.attachments ?? []}
                 slug={slug}
-                canUpload={editable && !locked}
+                canUpload={canEditAuthorOnly && !locked}
                 canDelete={mayManage && !locked}
                 uploader={attachmentUploader}
               />
@@ -1408,12 +1504,10 @@ function Editor({
               </div>
             )}
             {state === 'conflict' && (
-              <div className="flex flex-wrap items-center gap-2" role="alert">
-                <ErrorText>{t('conflict')}</ErrorText>
-                <Button size="sm" variant="outline" onClick={() => void reload()}>
-                  {t('reload')}
-                </Button>
-              </div>
+              <NoteRevisionConflictBanner
+                reloading={reloadingLatest}
+                onReload={() => void reload().catch((err) => toast(errorMessage(err), 'error'))}
+              />
             )}
             {state === 'error' && <ErrorText>{errorMessage(saveError)}</ErrorText>}
 
@@ -1584,6 +1678,15 @@ export function NotesPage() {
   useEffect(() => setQ(search.q ?? ''), [search.q]);
   const [created, setCreated] = useState<string | null>(null);
   const [focusBodyNoteId, setFocusBodyNoteId] = useState<string | null>(null);
+  const [collapsedParents, setCollapsedParents] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleParentCollapse = (parentId: string) => {
+    setCollapsedParents((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) next.delete(parentId);
+      else next.add(parentId);
+      return next;
+    });
+  };
   const dailyPendingRef = useRef(false);
   const [importOpen, setImportOpen] = useState(false);
   const go = (next: NotesSearch) => void navigate({ to: '/o/$slug/notes', params: { slug }, search: next });
@@ -2084,33 +2187,32 @@ export function NotesPage() {
                   }
                 />
               ) : (
-                <ul className="divide-y rounded-lg border">
-                  {visibleNotes.map((n) => (
-                    <li key={n.id}>
-                      <Link
-                        to="/o/$slug/notes"
-                        params={{ slug }}
-                        search={{ ...back, note: n.id }}
-                        className="block px-3 py-2 text-sm hover:bg-muted/50 focus-visible:bg-muted/50 aria-[current=page]:bg-muted"
-                        aria-current={n.id === search.note ? 'page' : undefined}
-                        data-testid="note-row"
-                      >
-                        <span className="block truncate font-medium text-foreground">{n.title}</span>
-                        <span className="mt-1 flex flex-wrap items-center gap-1 text-xs text-subtle-foreground">
-                          <VisibilityBadge note={n} />
-                          {n.sourceMeetingId && (
-                            <Badge variant="outline" data-testid="note-meeting-badge">
-                              {t('meetingOrigin.badge')}
-                            </Badge>
-                          )}
-                          {n.tainted && <Badge variant="proposal">{t('aiBadge')}</Badge>}
-                          {n.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
-                          {f.date(n.updatedAt)}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
+                <NoteSubpageTreeList
+                  notes={visibleNotes}
+                  slug={slug}
+                  back={back}
+                  activeNoteId={search.note}
+                  collapsedParents={collapsedParents}
+                  onToggleParent={toggleParentCollapse}
+                  renderMeta={(n) => (
+                    <>
+                      <VisibilityBadge note={n} />
+                      {n.visibility === 'org' && n.editableByOrg && (
+                        <Badge variant="secondary" data-testid="note-row-wiki-badge">
+                          {t('wiki.badge')}
+                        </Badge>
+                      )}
+                      {n.sourceMeetingId && (
+                        <Badge variant="outline" data-testid="note-meeting-badge">
+                          {t('meetingOrigin.badge')}
+                        </Badge>
+                      )}
+                      {n.tainted && <Badge variant="proposal">{t('aiBadge')}</Badge>}
+                      {n.pinned && <Badge variant="secondary">{t('pinnedBadge')}</Badge>}
+                      {f.date(n.updatedAt)}
+                    </>
+                  )}
+                />
               )}
             </div>
           </section>
@@ -2128,6 +2230,11 @@ export function NotesPage() {
             inspectorOpen={inspectorOpen}
             onCloseInspector={() => setInspectorOpen(false)}
             onTag={(tagVal) => go({ list: listOfNote(open.data, search.q ? undefined : search.list), ...backScope, tag: tagVal })}
+            onSubpageCreated={(noteId, targetList) => {
+              setCreated(noteId);
+              setFocusBodyNoteId(null);
+              go({ list: targetList, ...backScope, note: noteId });
+            }}
             notebooks={notebooksList}
             linkableNotes={linkableNotes}
           />
