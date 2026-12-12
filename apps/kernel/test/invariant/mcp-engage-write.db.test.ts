@@ -229,12 +229,11 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       ).rows;
       // The fourth is the deal grant trigger of #6624 (`mcp_deal_grant`, migration 20270504140000): it stamps `ludy_crm.deal.ai_grant_id` from the sealed context at insert and checks the grant on an edit of a deal's title, amount or day.
       // The fifth is the link-mark trigger of #8188 (`conversation_party_linked_by_stamp`): it stamps `ludy_kernel.conversation.party_linked_by` as 'grant' for every link made from the sealed context, so a thread a connected app
-      // linked is never taken for one a person linked. Step 0 of the landing (as for #6624): this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact five come with the migration.
-      // Step 0 (#8175 PR 2): `ludy_kernel.conversation_intent_guard()` already exists on dev (currently user-only) and will call `ctx_mcp_engage_write()` in Step 1 so `ludy_conversation_set_intent` can set a conversation's closed-enum intent
-      // under `ludy.engage.write` (stamping `intent_set_by` = grantor); allowed here as an optional pending caller until Step 1 graduates it into the exact list.
+      // linked is never taken for one a person linked. Step 0 of the landing (as for #6624): this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact list comes with the migration.
+      // `ludy_kernel.conversation_intent_guard()` (#8175 PR 2, graduated from Step 0 #8246): allows `ludy_conversation_set_intent` to set or clear closed-enum `intent` in the grantor's name under `ludy.engage.write`.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      const pendingCallers = ['ludy_kernel.conversation_intent_guard()'];
-      expect(callers.map((r) => r.n).filter((n) => !pendingCallers.includes(n))).toEqual([
+      expect(callers.map((r) => r.n)).toEqual([
+        'ludy_kernel.conversation_intent_guard()',
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
         'ludy_kernel.ctx_mcp_engage_write()',
         'ludy_kernel.mcp_deal_grant()',
@@ -366,14 +365,22 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
 
   it('lets the engage context update a thread\'s assignee, status, resolution and contact, and nothing else of it, and read its messages', async () => {
     const g = await grant(orgId, users.owner);
+    // Pre-label s.conv2 as another member so we verify an unrelated update under mcp_engage_write preserves intent_set_by (#8175 PR 2).
+    await q(`UPDATE ludy_kernel.conversation SET intent = 'question', intent_set_by = $2, intent_set_at = now() WHERE org_id = $3 AND id = $1`, [s.conv2, users.admin, orgId]);
     await inWrite(g, ENGAGE, async (attempt, c) => {
       expect((await c.query(`SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE conversation_id = $1`, [s.conv])).rows[0].n).toBe(1);
       expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.admin, orgId])).toBeNull();
       expect(await attempt(`UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now(), resolved_by = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.owner, orgId])).toBeNull();
       expect(await attempt(`UPDATE ludy_kernel.conversation SET party_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, s.party, orgId])).toBeNull();
-      // A thread another member resolved keeps them when only its assignee or contact changes; the grantor becomes the resolver only when the resolution itself changes.
+      // Closed-enum intent may be set in the grantor's name and cleared cleanly (#8175 PR 2), never forged for another member or set to free text.
+      expect(await attempt(`UPDATE ludy_kernel.conversation SET intent = 'order_or_price', intent_set_by = $2, intent_set_at = now(), updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.owner, orgId])).toBeNull();
+      refused('intent attributed to another member', await attempt(`UPDATE ludy_kernel.conversation SET intent = 'question', intent_set_by = $2, intent_set_at = now(), updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.admin, orgId]));
+      refused('intent cleared while keeping intent_set_by', await attempt(`UPDATE ludy_kernel.conversation SET intent = NULL, intent_set_at = NULL, updated_at = now() WHERE org_id = $2 AND id = $1`, [s.conv, orgId]));
+      refused('invalid intent outside closed enum', await attempt(`UPDATE ludy_kernel.conversation SET intent = 'free_text', intent_set_by = $2, intent_set_at = now(), updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.owner, orgId]));
+      expect(await attempt(`UPDATE ludy_kernel.conversation SET intent = NULL, intent_set_by = NULL, intent_set_at = NULL, updated_at = now() WHERE org_id = $2 AND id = $1`, [s.conv, orgId])).toBeNull();
+      // A thread another member resolved or labeled keeps them when only its assignee or contact changes; the grantor becomes the resolver only when the resolution itself changes.
       expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv2, users.owner, orgId])).toBeNull();
-      expect((await c.query(`SELECT resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [s.conv2])).rows[0].resolved_by).toBe(users.admin);
+      expect((await c.query(`SELECT resolved_by, intent_set_by FROM ludy_kernel.conversation WHERE id = $1`, [s.conv2])).rows[0]).toEqual({ resolved_by: users.admin, intent_set_by: users.admin });
       refused('a resolution taken over by the grantor without reopening it', await attempt(`UPDATE ludy_kernel.conversation SET resolved_by = $2 WHERE org_id = $3 AND id = $1`, [s.conv2, users.member, orgId]));
       for (const [label, set] of [
         ['its channel', `channel_connection_id = '${randomUUID()}'`],

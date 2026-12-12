@@ -146,6 +146,9 @@ const REACHABLE = [
   'crm.wake.shipments:ludy.read',
   'social.wake.facts:ludy.read',
   'kernel.wake.channels:ludy.read',
+  // Meta Lead Ads wake read for Dy (#8175 PR 2, graduated from Step 0 #8246): newly arrived open `kind = 'lead'` threads in the last 24 hours,
+  // returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone; pinned in test/invariant/mcp-wake-lead-new.db.test.ts.
+  'kernel.wake.leads:ludy.read',
   // The four eSign read-only projections for a company grant (#4438 / #4441, Slice 5c): non-confidential envelopes, single envelope progress with confirmed obligations,
   // upcoming renewals, and reusable templates. Never returns hr_contract or meeting_minutes envelopes, signing tokens, OTPs, counterparty names, or signer emails/phones;
   // pinned in test/invariant/mcp-sign-company.db.test.ts.
@@ -227,8 +230,8 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
 const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read'];
 
-// #8175 (Meta Lead Ads PR 2, step 0): `kernel.wake.leads:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.lead_new` (conversation id and timestamp only; never customer name, phone, email, or form answers). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const KERNEL_WAKE_READS_PENDING: readonly string[] = ['kernel.wake.leads:ludy.read'];
+// Graduated into REACHABLE in #8175 PR 2 Step 1 (`kernel.wake.leads:ludy.read`, step 0 was #8246); the list stays, empty, as the other graduated lists do.
+const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -245,6 +248,8 @@ const ENGAGE_WRITES: readonly string[] = [
   'kernel.mcp.conversation_reopen:ludy.engage.write',
   'kernel.mcp.conversation_note:ludy.engage.write',
   'kernel.mcp.conversation_link_contact:ludy.engage.write',
+  // Meta Lead Ads intent tagging (#8175 PR 2, graduated from Step 0 #8246): sets or clears closed-enum intent in the grantor's name inside the sealed engage write context; pinned in mcp-engage-write.db.test.ts and mcp-wake-lead-new.db.test.ts.
+  'kernel.mcp.conversation_set_intent:ludy.engage.write',
   'kernel.mcp.party_create:ludy.engage.write',
   'kernel.mcp.party_fill_contact:ludy.engage.write',
   'crm.mcp.deal_create:ludy.engage.write',
@@ -265,15 +270,10 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Step 0 two-step allowance (#8195, Engage security audit S3; #8175 PR 2):
-// - `crm.mcp.order_shipment_quote`: quote-request-only MCP command under `ludy.engage.write` that inserts a `status = 'quoting'` row on `ludy_crm.sales_order_shipment`
-//   (R1, internal, owners and admins, no outbox emit, no carrier create) so Dy can request a server-owned GHN fee quote before proposing `crm.order.shipment_create_approved`.
-// - `kernel.mcp.conversation_set_intent`: R1 internal twin under `ludy.engage.write` that updates a conversation's closed-enum `intent`, `intent_set_by`, `intent_set_at` (guarded in `mcp_write_row_ok`) so Dy can classify a lead's intent.
-// Optional before Step 1 registers them; graduate into ENGAGE_WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
-const ENGAGE_WRITES_PENDING: readonly string[] = [
-  'crm.mcp.order_shipment_quote:ludy.engage.write',
-  'kernel.mcp.conversation_set_intent:ludy.engage.write',
-];
+// Step 0 two-step allowance (#8195, Engage security audit S3): quote-request-only MCP command under `ludy.engage.write` that inserts a `status = 'quoting'` row on `ludy_crm.sales_order_shipment`
+// (R1, internal, owners and admins, no outbox emit, no carrier create) so Dy can request a server-owned GHN fee quote before proposing `crm.order.shipment_create_approved`.
+// Optional before Step 1 registers it; graduates into ENGAGE_WRITES in Step 1 (`kernel.mcp.conversation_set_intent` graduated in #8175 PR 2 Step 1). Any unlisted command or wrong scope/shape still fails.
+const ENGAGE_WRITES_PENDING: readonly string[] = ['crm.mcp.order_shipment_quote:ludy.engage.write'];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
 

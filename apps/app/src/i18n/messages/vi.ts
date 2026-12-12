@@ -32449,6 +32449,7 @@ export const vi = {
       wake: {
         channels: 'Cho ứng dụng AI xem các kênh đăng nhập đã hết hạn hoặc lỗi, theo mã và từ khi nào (không có tên kênh)',
         conversations: 'Cho ứng dụng AI và Hôm nay xem hội thoại nào đang chờ, theo mã và từ lúc nào (không có nội dung tin nhắn)',
+        leads: 'Cho ứng dụng AI xem các khách để lại thông tin mới từ Meta Lead Ads, theo mã và thời điểm (không có nội dung biểu mẫu)',
         today: 'Xem các mốc nhắc việc của hộp thư cần bạn hôm nay',
       },
       mcp: {
@@ -32457,6 +32458,7 @@ export const vi = {
         conversation_note: 'Cho ứng dụng AI ghi chú nội bộ vào một cuộc trò chuyện trong Hộp thư',
         conversation_reopen: 'Cho ứng dụng AI mở lại một cuộc trò chuyện đã xong trong Hộp thư',
         conversation_resolve: 'Cho ứng dụng AI đánh dấu xong một cuộc trò chuyện trong Hộp thư',
+        conversation_set_intent: 'Cho ứng dụng AI gắn hoặc xóa nhãn ý định cho một cuộc trò chuyện trong Hộp thư',
         party_create: 'Cho ứng dụng AI thêm một liên hệ',
         party_fill_contact: 'Cho ứng dụng AI bổ sung email hoặc số điện thoại còn thiếu của liên hệ từ hội thoại',
         conversation: 'Cho ứng dụng AI xem một cuộc trò chuyện trong Hộp thư cùng các tin nhắn',
