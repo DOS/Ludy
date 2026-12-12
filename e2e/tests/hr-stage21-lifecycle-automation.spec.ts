@@ -616,7 +616,9 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
     const runRow = page.getByTestId('hr-run-row').filter({ hasText: currentMonth }).first();
     await expect(runRow).toBeVisible();
     await runRow.getByTestId('hr-run-view').click();
-    await expect(page.getByText(empExitName)).toBeVisible();
+    await expect(
+      page.getByTestId('hr-line-row').filter({ hasText: empExitName }).getByRole('cell', { name: new RegExp(empExitName) }),
+    ).toBeVisible();
   });
 
   await test.step('3. 375x812 mobile overflow, >= 44px touch targets & WCAG 2.2 AA AxeBuilder scan', async () => {
