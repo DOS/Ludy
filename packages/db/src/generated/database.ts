@@ -7163,6 +7163,11 @@ export interface ProjectsProjectTable {
   cycle_duration_weeks: Generated<number>;
   points_enabled: Generated<boolean>;
   visibility: Generated<string>;
+  billing_mode: string | null;
+  budget_amount: string | null;
+  budget_currency: Generated<string>;
+  budget_hours: string | null;
+  client_party_id: string | null;
 }
 
 /** ludy_projects.project_task_field_value */

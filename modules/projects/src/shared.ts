@@ -5,11 +5,15 @@ import type { MemberRole } from '@ludy/db';
 import {
   PROJECT_TIME_DURATION_MAX,
   PROJECT_TIME_DURATION_MIN,
+  type ProjectBillingMode,
+  type ProjectBudgetCurrency,
+  type ProjectBudgetSummary,
   type ProjectSeat,
   type ProjectSeatHolder,
   type ProjectStatus,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
+import { Decimal, computeProjectBudgetSummaryFromTotals, money } from '@ludy/l10n-vn';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 
 export const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -41,9 +45,109 @@ export interface ProjectRow {
   cycles_enabled: boolean;
   cycle_duration_weeks: number;
   points_enabled: boolean;
+  billing_mode: ProjectBillingMode | null;
+  budget_amount: string | null;
+  budget_currency: ProjectBudgetCurrency;
+  budget_hours: string | null;
+  client_party_id: string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+export function normalizeBudgetAmountInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_INVALID_BUDGET', 422, 'Số tiền dự toán không hợp lệ');
+  }
+  if (parsed.isNegative()) {
+    throw new DomainError('PROJECT_INVALID_BUDGET', 422, 'Số tiền dự toán không được âm');
+  }
+  return parsed.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function normalizeBudgetHoursInput(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  let parsed: InstanceType<typeof Decimal>;
+  try {
+    parsed = money(value);
+  } catch {
+    throw new DomainError('PROJECT_INVALID_BUDGET', 422, 'Số giờ dự toán không hợp lệ');
+  }
+  if (parsed.isNegative()) {
+    throw new DomainError('PROJECT_INVALID_BUDGET', 422, 'Số giờ dự toán không được âm');
+  }
+  return parsed.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export function formatBudgetDecimalOutput(value: string | null): string | null {
+  if (value === null) return null;
+  return money(value).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+}
+
+export async function assertClientPartyExists(trx: Trx, orgId: string, partyId: string): Promise<void> {
+  const row = await trx
+    .selectFrom('ludy_kernel.party')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('id', '=', partyId)
+    .executeTakeFirst();
+  if (!row) {
+    throw new DomainError('PROJECT_CLIENT_PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tác khách hàng trong tổ chức này');
+  }
+}
+
+export async function loadProjectBudgetSummary(
+  trx: Trx,
+  orgId: string,
+  project: Pick<ProjectRow, 'id' | 'billing_mode' | 'budget_amount' | 'budget_currency' | 'budget_hours'>,
+): Promise<ProjectBudgetSummary> {
+  const { rows } = await sql<{ billable_minutes: number; spent_amount: string }>`
+    SELECT
+      COALESCE(pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END), 0)::int AS billable_minutes,
+      COALESCE(
+        pg_catalog.sum(
+          CASE
+            WHEN te.billable AND te.hourly_rate IS NOT NULL
+            THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
+            ELSE 0
+          END
+        ),
+        0
+      )::text AS spent_amount
+    FROM ludy_projects.time_entry te
+    WHERE te.org_id = ${orgId}::uuid
+      AND te.project_id = ${project.id}::uuid
+      AND te.ended_at IS NOT NULL
+      AND te.duration_minutes IS NOT NULL
+      AND (
+        te.task_id IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.task t
+          WHERE t.org_id = te.org_id
+            AND t.id = te.task_id
+        )
+      )`.execute(trx);
+
+  const agg = rows[0];
+  return computeProjectBudgetSummaryFromTotals(
+    {
+      billingMode: project.billing_mode,
+      budgetAmount: project.budget_amount,
+      budgetCurrency: project.budget_currency,
+      budgetHours: project.budget_hours,
+    },
+    {
+      billableMinutes: Number(agg?.billable_minutes ?? 0),
+      spentAmount: agg?.spent_amount ?? '0',
+    },
+  );
 }
 
 export interface MemberProfile {
@@ -155,6 +259,11 @@ export async function loadProject(
       'cycles_enabled',
       'cycle_duration_weeks',
       'points_enabled',
+      'billing_mode',
+      'budget_amount',
+      'budget_currency',
+      'budget_hours',
+      'client_party_id',
       'created_by',
       'created_at',
       'updated_at',
@@ -166,7 +275,13 @@ export async function loadProject(
   else if (lock === 'share') q = q.forShare();
   const row = await q.executeTakeFirst();
   if (!row) throw projectNotFound();
-  return { ...row, status: row.status as ProjectStatus, visibility: row.visibility as ProjectVisibility };
+  return {
+    ...row,
+    status: row.status as ProjectStatus,
+    visibility: row.visibility as ProjectVisibility,
+    billing_mode: row.billing_mode as ProjectBillingMode | null,
+    budget_currency: row.budget_currency as ProjectBudgetCurrency,
+  };
 }
 
 export async function memberProfilesMap(trx: Trx, userIds: readonly string[]): Promise<Map<string, MemberProfile>> {

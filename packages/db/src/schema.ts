@@ -2702,6 +2702,10 @@ export const PROJECT_STATUSES = ['active', 'on_hold', 'done', 'archived'] as con
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 export const PROJECT_VISIBILITIES = ['org', 'private'] as const;
 export type ProjectVisibility = (typeof PROJECT_VISIBILITIES)[number];
+export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retainer'] as const;
+export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
+export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
+export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
 export type ProjectColumnStatus = (typeof PROJECT_COLUMN_STATUSES)[number];
 export const PROJECT_COLUMN_COLORS = ['neutral', 'primary', 'warning', 'proposal', 'success', 'destructive'] as const;
@@ -2721,6 +2725,8 @@ export type ProjectsProjectTable = Refine<
   {
     status: Generated<ProjectStatus>;
     visibility: Generated<ProjectVisibility>;
+    billing_mode: ProjectBillingMode | null;
+    budget_currency: Generated<ProjectBudgetCurrency>;
   }
 >;
 

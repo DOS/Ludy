@@ -21,3 +21,56 @@ export function filterXmlLines(raw: string, query: string): { text: string; matc
   const matched = lines.filter((line) => line.toLowerCase().includes(q));
   return { text: matched.join('\n'), matchCount: matched.length };
 }
+
+export type PreviewFileTypeKey = 'nd123Xml' | 'pdf' | 'excel' | 'csv' | 'image' | 'zip' | 'other';
+
+function fileExtension(filename: string | undefined): string {
+  if (!filename) return '';
+  const match = /\.([a-z0-9]+)$/i.exec(filename.trim());
+  return match?.[1]?.toLowerCase() ?? '';
+}
+
+export function resolvePreviewFileTypeBadgeKey(input: {
+  isXml: boolean;
+  contentType: string;
+  filename?: string | undefined;
+}): PreviewFileTypeKey {
+  if (input.isXml) return 'nd123Xml';
+
+  const mime = (input.contentType.split(';', 1)[0] ?? '').trim().toLowerCase();
+  const ext = fileExtension(input.filename);
+
+  if (mime === 'application/xml' || mime === 'text/xml' || ext === 'xml') {
+    return 'nd123Xml';
+  }
+  if (mime === 'application/pdf' || ext === 'pdf') {
+    return 'pdf';
+  }
+  if (
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    mime === 'application/vnd.ms-excel' ||
+    mime.includes('spreadsheetml') ||
+    ext === 'xlsx' ||
+    ext === 'xls'
+  ) {
+    return 'excel';
+  }
+  if (mime === 'text/csv' || mime === 'application/csv' || ext === 'csv') {
+    return 'csv';
+  }
+  if (
+    mime.startsWith('image/') ||
+    ext === 'png' ||
+    ext === 'jpg' ||
+    ext === 'jpeg' ||
+    ext === 'webp' ||
+    ext === 'gif' ||
+    ext === 'heic'
+  ) {
+    return 'image';
+  }
+  if (mime === 'application/zip' || mime === 'application/x-zip-compressed' || ext === 'zip') {
+    return 'zip';
+  }
+  return 'other';
+}

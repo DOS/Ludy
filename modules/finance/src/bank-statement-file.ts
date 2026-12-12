@@ -222,7 +222,9 @@ export const bankStatementReject = defineCommand({
   handler: async (ctx, input): Promise<{ fileId: string }> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới bỏ qua được sao kê');
     await lockStatement(ctx, input.fileId);
-    if (!(await stagedRun(ctx, input.fileId, true))) throw notStaged();
+    const staged = await stagedRun(ctx, input.fileId, true);
+    if (!staged) throw notStaged();
+    await resolveLegalEntity(ctx, staged.summary.legalEntityId);
     // Nothing was stored in the account, and every dedupe key stays free. The rows themselves stay in the staged run's
     // result, which nothing may change (extraction_guard) and no tenant role may delete: they are bounded
     // (STAGED_STATEMENT_MAX_BYTES) and read by no screen once the statement is skipped. The nightly worker deletes that
@@ -240,11 +242,12 @@ export const bankStatementLines = defineQuery({
   handler: async (ctx, input): Promise<StatementLines> => {
     const staged = await stagedRun(ctx, input.fileId, false);
     if (!staged) throw notStaged();
+    const legalEntityId = await resolveLegalEntity(ctx, staged.summary.legalEntityId);
     // Against the account as it is now, not as it was when the file was read: a line another source stored since shows.
     const preview = await previewStatement(
       ctx,
-      { bankAccount: staged.summary.bankAccount, filename: staged.summary.filename, rows: staged.rows, legalEntityId: staged.summary.legalEntityId },
-      staged.summary.legalEntityId,
+      { bankAccount: staged.summary.bankAccount, filename: staged.summary.filename, rows: staged.rows, legalEntityId },
+      legalEntityId,
     );
     const conflicts = preview.rows.filter((r) => r.status === 'conflict');
     const others = preview.rows.filter((r) => r.status !== 'conflict');

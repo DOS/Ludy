@@ -32,12 +32,12 @@ export const esignEn: EsignCopy = {
   },
   groups: {
     title: 'What Ludy eSign does today',
-    lead: 'From drafting and mobile 3-line pre-sign summary (sender, total, expiry) to deposits and audit dossiers.',
+    lead: '3-line pre-sign summary, bulk send roster by branch/status, print/CSV & copy group reminder, deposits & audit.',
     items: [
       {
         id: 'templates-and-drafting',
         title: '9 SME templates, bundles & clause snippets',
-        lead: '5 multi-file SME bundles, CRM tax ID autofill, 1-click acceptance & liquidation drafts.',
+        lead: 'Industry packet presets, 1-tap multi-doc bundle, 1-click acceptance & liquidation drafts.',
         points: [
           'Reusable clause snippets, CRM tax ID autofill & clone for new counterparty',
           'Native Word (.docx) to A4 PDF, bulk send, saved signer directory & redline diff',
@@ -67,7 +67,7 @@ export const esignEn: EsignCopy = {
         lead: 'Zero-login public QR verification, status portal & paper-signed contract archive.',
         points: [
           'Signature & stamp photo cleanup; Q1-Q4 folder presets, bulk filing & archive CSV',
-          'Bulk paper-signed PDF archive, counterparty lineage, Folders, Starred & ZIP',
+          'Partner dossier (dues by currency, CSV & print) & counterparty lineage',
         ],
       },
       {
@@ -110,8 +110,8 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} is the AI coworker across Ludy, running inside your budget on request. Every core workflow works 100% with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Summarizes pre-approval gaps (fields, docs), checks stamp clarity & checklists',
-      'Checks 6 rules (value/VAT, 8% cap), drafts invite/3-line deposit & renewal briefs',
+      'Briefs pre-approval gaps & partner dossiers, checks stamp clarity, flags missing docs',
+      'Checks 6 rules (value/VAT, 8% cap), drafts invites, 3-line briefs & group reminders',
       'Suggests 2-step PDF fields, drafts Projects tasks & invoice payment memos',
     ],
     doesNotTitle: `${N.gm} does not`,
@@ -239,7 +239,7 @@ export const esignEn: EsignCopy = {
     },
     sealing: {
       title: 'SHA-256 sealing & Q1-Q4 Vault',
-      sub: 'QR verify · Bulk folder filing & A4 minutes',
+      sub: 'QR verify · Bulk paper-signed PDF archive · Folders & Starred',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
       nodes: ['Signed', 'Q1-Q4 folders', 'A4 minutes'],
