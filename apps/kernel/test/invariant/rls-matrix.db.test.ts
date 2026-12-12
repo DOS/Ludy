@@ -106,6 +106,9 @@ const MACHINERY = new Set([
   'ludy_meetings.chat_channel_target',
   // #3168: the message of a queued post to a minutes channel, kept only while the post is queued and deleted when it settles: reached only by definers, no login role grant.
   'ludy_meetings.chat_post_body',
+  // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges (otp_sha256, email_hash, attempts) for OTP-gated shared org note links (mirroring ADR-0062 portal_otp):
+  // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_notes.note_share_otp',
   // #5157 Step 0 / #5158 Slice 1 (Projects GitHub Integration, ADR-0060): idempotent sync delivery ledger
   // (carries RESTRICTIVE project_visibility alongside REVOKE ALL), per-connection webhook secret hashes, and
   // transient PAT raw webhook notice buffer (deleted on claim and by 10-minute keeping sweep). Definer-only with RLS
@@ -193,6 +196,8 @@ const PENDING_TABLES = new Set<string>([
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0): public read-only capability share link for shared org notes (token_hash only, strictly forbidden on private notes). Lands before its migration.
   'ludy_notes.note_share_link',
+  // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges for OTP-gated shared org note links (MACHINERY, zero login role grants). Lands before its migration.
+  'ludy_notes.note_share_otp',
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, step 0; ADR-0037): author-only saved smart filters on My Work. Lands before its migration.
   'ludy_notes.todo_filter',
@@ -6929,6 +6934,36 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           note_id: note.id,
           token_hash: hex64(),
           created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Definer-only machinery (Wave 17A Slice 2, #8344, step 0b): short-lived hashed 6-digit email OTP challenges for OTP-gated note share links (mirroring ADR-0062 portal_otp). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.note_share_otp': {
+    make: (o) => {
+      const note = notesNoteRow(o, 'org');
+      const link = {
+        org_id: o.id,
+        id: randomUUID(),
+        note_id: note.id,
+        token_hash: hex64(),
+        created_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_notes.note', values: note },
+          { table: 'ludy_notes.note_share_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          share_link_id: link.id,
+          email: 'reader@rls.test',
+          email_hash: hex64(),
+          ip_hash: hex64(),
+          otp_sha256: hex64(),
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          attempts: 0,
         },
       };
     },
