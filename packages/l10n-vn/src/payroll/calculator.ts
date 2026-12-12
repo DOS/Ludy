@@ -110,6 +110,10 @@ export interface PayrollMonthInputs {
   /** Hours of ordinary night work (the premium on top of the pay already in the base wage). */
   nightHours?: string;
   bonus?: Money;
+  /** Non-prorated, outside BHXH, PIT-taxable unused annual leave payout on termination (Labor Code Art. 113(3)). */
+  offboardingLeavePayout?: Money;
+  /** Non-prorated, outside BHXH, PIT-exempt statutory severance on termination (Labor Code Art. 46, Circular 111 Art. 2(2)(b.6)). */
+  offboardingSeverance?: Money;
   /** Post-trip business expense reimbursement settled via payroll: excluded from gross, BHXH and PIT, added directly to net pay. */
   expenseReimbursement?: Money;
   /** Registered dependents on the month. */
@@ -201,6 +205,8 @@ export interface PayrollBreakdown {
     bonus: Money;
     retroPay?: Money;
     kpiCommission?: Money;
+    offboardingLeavePayout?: Money;
+    offboardingSeverance?: Money;
     expenseReimbursement?: Money;
   };
   insurance: {
@@ -217,6 +223,7 @@ export interface PayrollBreakdown {
     exemptOtherAllowances?: Money;
     exemptOvertime: Money;
     exemptNightWork: Money;
+    exemptOffboardingSeverance?: Money;
     taxableIncome: Money;
     /** Taxable income less the employee's insurance (progressive) or less nothing (flat / non_resident_flat). */
     incomeAfterInsurance: Money;
@@ -456,8 +463,15 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
   let nightPay = zero;
   if (nightHours.greaterThan(0)) nightPay = nightHours.times(hourlyRate()).times(money(book.get('night_premium', 'default').nightWork)).toDecimalPlaces(0);
 
+  const offboardingLeavePayout = amount('offboardingLeavePayout', inputs.offboardingLeavePayout);
+  const offboardingSeverance = amount('offboardingSeverance', inputs.offboardingSeverance);
   const bonus = amount('bonus', inputs.bonus);
-  const gross = regularPaid.plus(overtimePay).plus(nightPay).plus(bonus);
+  const gross = regularPaid
+    .plus(overtimePay)
+    .plus(nightPay)
+    .plus(bonus)
+    .plus(offboardingLeavePayout)
+    .plus(offboardingSeverance);
 
   // Insurance: suspension check (unpaid leave + BHXH sickness + BHXH maternity >= 14 working days), then bounds and funds.
   let suspended: InsuranceSuspensionReason | null = null;
@@ -555,7 +569,13 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
   // Night-work pay here is the premium alone, exempt under either reading; the row is still consulted so the month lists it.
   if (nightPay.greaterThan(0)) book.get('pit_overtime_exemption', 'default');
   const exemptNight = nightPay;
-  const taxableIncome = gross.minus(exemptMeal).minus(exemptOtherAllowances).minus(exemptOvertime).minus(exemptNight);
+  const rawTaxableIncome = gross
+    .minus(exemptMeal)
+    .minus(exemptOtherAllowances)
+    .minus(exemptOvertime)
+    .minus(exemptNight)
+    .minus(offboardingSeverance);
+  const taxableIncome = rawTaxableIncome.isNegative() ? zero : rawTaxableIncome;
 
   const dependents = inputs.dependents ?? [];
   const pension = amount('voluntaryPension', inputs.voluntaryPension);
@@ -673,6 +693,8 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
       overtime: overtimeLines,
       nightWork: nightHours.greaterThan(0) ? { hours: nightHours.toFixed(), pay: toMoney(nightPay) } : null,
       bonus: toMoney(bonus),
+      ...(offboardingLeavePayout.greaterThan(0) ? { offboardingLeavePayout: toMoney(offboardingLeavePayout) } : {}),
+      ...(offboardingSeverance.greaterThan(0) ? { offboardingSeverance: toMoney(offboardingSeverance) } : {}),
       ...(expenseReimbursement.greaterThan(0) ? { expenseReimbursement: toMoney(expenseReimbursement) } : {}),
     },
     insurance: {
@@ -688,6 +710,7 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
       ...(exemptOtherAllowances.greaterThan(0) ? { exemptOtherAllowances: toMoney(exemptOtherAllowances) } : {}),
       exemptOvertime: toMoney(exemptOvertime),
       exemptNightWork: toMoney(exemptNight),
+      ...(offboardingSeverance.greaterThan(0) ? { exemptOffboardingSeverance: toMoney(offboardingSeverance) } : {}),
       taxableIncome: toMoney(taxableIncome),
       incomeAfterInsurance: toMoney(incomeAfterInsurance),
       personalDeduction: toMoney(personalDeduction),

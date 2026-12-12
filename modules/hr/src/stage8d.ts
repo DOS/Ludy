@@ -1220,16 +1220,11 @@ export const offboardingPdf = defineQuery({
   },
 });
 
-const OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_TAG = 'offboarding_unused_leave';
-const OFFBOARDING_SEVERANCE_ALLOWANCE_TAG = 'offboarding_severance';
-const OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_LABEL = `Thanh toán phép năm chưa nghỉ (${OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_TAG})`;
-const OFFBOARDING_SEVERANCE_ALLOWANCE_LABEL = `Trợ cấp thôi việc (${OFFBOARDING_SEVERANCE_ALLOWANCE_TAG})`;
-
 export const offboardingClearanceRemind = defineCommand({
   name: 'hr.offboarding.clearance_remind',
   input: zHrOffboardingClearanceRemind,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: MANAGERS,
   permission: 'hr.payroll.run',
   target: empTarget,
@@ -1556,42 +1551,10 @@ export const offboardingSyncFinalSettlement = defineCommand({
     const syncedTotalAmount = toMoney(leaveDec.plus(sevDec));
 
     const existingInputs = parseInputs(payLine.inputs);
-    const keptAllowances = existingInputs.allowances.filter(
-      (a) =>
-        !a.label.includes(OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_TAG) &&
-        !a.label.includes(OFFBOARDING_SEVERANCE_ALLOWANCE_TAG),
-    );
-    const settlementAllowances: typeof keptAllowances = [];
-    if (leaveDec.gt(0)) {
-      settlementAllowances.push({
-        label: OFFBOARDING_UNUSED_LEAVE_ALLOWANCE_LABEL,
-        amount: syncedUnusedLeaveAmount,
-        type: 'other',
-        namedInContract: false,
-        code: 'other',
-      });
-    }
-    if (sevDec.gt(0)) {
-      settlementAllowances.push({
-        label: OFFBOARDING_SEVERANCE_ALLOWANCE_LABEL,
-        amount: syncedSeveranceAmount,
-        type: 'other',
-        namedInContract: false,
-        code: 'other',
-      });
-    }
-    if (keptAllowances.length + settlementAllowances.length > 20) {
-      throw new DomainError(
-        'HR_PAYROLL_ALLOWANCES_LIMIT',
-        422,
-        'Số khoản phụ cấp trên dòng lương đã đạt giới hạn 20 mục',
-      );
-    }
-
     const nextInputs = zHrPayrollInputs.parse({
       ...existingInputs,
-      allowances: [...keptAllowances, ...settlementAllowances],
-      allowancesFromCatalog: false,
+      offboardingLeavePayout: syncedUnusedLeaveAmount,
+      offboardingSeverance: syncedSeveranceAmount,
     });
     const figures = figuresOf(person, nextInputs, targetDraft.month, targetDraft.working_days);
     if (figures.status === 'refused') {

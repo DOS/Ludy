@@ -426,9 +426,21 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
     );
     expect(zaloRemind.queuedCount).toBe(1);
 
-    // 3. Final settlement sync into draft payroll run + idempotency + decimal math accuracy.
+    // 3. Final settlement sync into draft payroll run with mid-month exit (daysNotEmployed = 13):
+    // verifies zero proration, zero BHXH impact, PIT applied to leave payout only (0 PIT on severance),
+    // untouched allowances, and idempotent re-sync.
+    const sheetInit = await o1.query<HrRunSheet>(o1.owner, 'hr.payroll.run.sheet', { runId: draftRun.runId });
+    const lineInit = sheetInit.lines.find((l) => l.employeeId === o1.emp1)!;
+    await o1.exec(o1.owner, 'hr.payroll.line.inputs.set', {
+      lineId: lineInit.id,
+      inputs: {
+        daysNotEmployed: '13',
+      },
+    });
+
     const sheetBefore = await o1.query<HrRunSheet>(o1.owner, 'hr.payroll.run.sheet', { runId: draftRun.runId });
     const lineBefore = sheetBefore.lines.find((l) => l.employeeId === o1.emp1)!;
+    const beforeAllowances = zHrPayrollInputs.parse(lineBefore.inputs).allowances;
 
     const sync1 = await o1.exec<HrOffboardingSyncSettlementResult>(
       o1.admin,
@@ -453,18 +465,48 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
 
     const sheetAfter1 = await o1.query<HrRunSheet>(o1.owner, 'hr.payroll.run.sheet', { runId: draftRun.runId });
     const lineAfter1 = sheetAfter1.lines.find((l) => l.employeeId === o1.emp1)!;
-    expect(toMoney(money(lineAfter1.gross ?? '0').minus(money(lineBefore.gross ?? '0')))).toBe(
+    // Exact zero proration even with daysNotEmployed = 13!
+    expect(toMoney(money(lineAfter1.figures!.gross).minus(money(lineBefore.figures!.gross)))).toBe(
       sync1.syncedTotalAmount,
     );
-    // Non-contract offboarding allowances must NOT alter BHXH employee insurance base.
-    expect(lineAfter1.employeeInsurance).toBe(lineBefore.employeeInsurance);
+    // Statutory severance is PIT-exempt under Circular 111 Art. 2(2)(b.6), so taxableIncome rises by leave payout ONLY!
+    expect(toMoney(money(lineAfter1.figures!.taxableIncome).minus(money(lineBefore.figures!.taxableIncome)))).toBe(
+      sync1.syncedUnusedLeaveAmount,
+    );
+    // Both payouts stay outside BHXH insurable base.
+    expect(lineAfter1.figures!.employeeInsurance).toBe(lineBefore.figures!.employeeInsurance);
 
     const parsedAfter1 = zHrPayrollInputs.parse(lineAfter1.inputs);
-    expect(parsedAfter1.allowancesFromCatalog).toBe(false);
-    expect(parsedAfter1.allowances.filter((a) => a.label.includes('offboarding_unused_leave'))).toHaveLength(1);
-    expect(parsedAfter1.allowances.filter((a) => a.label.includes('offboarding_severance'))).toHaveLength(1);
+    expect(parsedAfter1.allowances).toEqual(beforeAllowances);
+    expect(parsedAfter1.offboardingLeavePayout).toBe(sync1.syncedUnusedLeaveAmount);
+    expect(parsedAfter1.offboardingSeverance).toBe(sync1.syncedSeveranceAmount);
+    expect(lineAfter1.breakdown).toMatchObject({
+      pay: {
+        offboardingLeavePayout: sync1.syncedUnusedLeaveAmount,
+        offboardingSeverance: sync1.syncedSeveranceAmount,
+      },
+      tax: {
+        exemptOffboardingSeverance: sync1.syncedSeveranceAmount,
+      },
+    });
 
-    // Repeat sync must replace cleanly without duplicating allowance items.
+    // Editing another field via hr.payroll.line.inputs.set preserves synced offboarding settlement fields.
+    await o1.exec(o1.owner, 'hr.payroll.line.inputs.set', {
+      lineId: lineBefore.id,
+      inputs: {
+        daysNotEmployed: '13',
+        bonus: '500000',
+      },
+    });
+    const sheetAfterEdit = await o1.query<HrRunSheet>(o1.owner, 'hr.payroll.run.sheet', { runId: draftRun.runId });
+    const parsedAfterEdit = zHrPayrollInputs.parse(
+      sheetAfterEdit.lines.find((l) => l.employeeId === o1.emp1)!.inputs,
+    );
+    expect(parsedAfterEdit.bonus).toBe('500000');
+    expect(parsedAfterEdit.offboardingLeavePayout).toBe(sync1.syncedUnusedLeaveAmount);
+    expect(parsedAfterEdit.offboardingSeverance).toBe(sync1.syncedSeveranceAmount);
+
+    // Repeat sync must be idempotent without duplicating allowances or drifting totals.
     const sync2 = await o1.exec<HrOffboardingSyncSettlementResult>(
       o1.admin,
       'hr.offboarding.sync_final_settlement',
@@ -481,17 +523,17 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
     const sheetAfter2 = await o1.query<HrRunSheet>(o1.owner, 'hr.payroll.run.sheet', { runId: draftRun.runId });
     const lineAfter2 = sheetAfter2.lines.find((l) => l.employeeId === o1.emp1)!;
     const parsedAfter2 = zHrPayrollInputs.parse(lineAfter2.inputs);
-    expect(parsedAfter2.allowances.filter((a) => a.label.includes('offboarding_unused_leave'))).toHaveLength(1);
-    expect(parsedAfter2.allowances.filter((a) => a.label.includes('offboarding_severance'))).toHaveLength(1);
-    expect(lineAfter2.gross).toBe(lineAfter1.gross);
+    expect(parsedAfter2.allowances).toEqual(beforeAllowances);
+    expect(parsedAfter2.offboardingLeavePayout).toBe(sync1.syncedUnusedLeaveAmount);
+    expect(parsedAfter2.offboardingSeverance).toBe(sync1.syncedSeveranceAmount);
 
-    // Recalculate run preserves synced offboarding allowances because allowancesFromCatalog is false.
+    // Recalculate run preserves synced offboarding payouts.
     await o1.exec(o1.owner, 'hr.payroll.run.recalculate', { runId: draftRun.runId });
     const sheetAfterRecalc = await o1.query<HrRunSheet>(o1.owner, 'hr.payroll.run.sheet', { runId: draftRun.runId });
     const lineAfterRecalc = sheetAfterRecalc.lines.find((l) => l.employeeId === o1.emp1)!;
-    expect(lineAfterRecalc.gross).toBe(lineAfter1.gross);
+    expect(lineAfterRecalc.figures!.gross).toBe(lineAfter2.figures!.gross);
 
-    // Re-syncing with includeSeverance: false removes the severance tag cleanly.
+    // Re-syncing with includeSeverance: false clears severance and exemptOffboardingSeverance cleanly.
     const syncLeaveOnly = await o1.exec<HrOffboardingSyncSettlementResult>(
       o1.admin,
       'hr.offboarding.sync_final_settlement',
@@ -506,11 +548,14 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
     expect(syncLeaveOnly.syncedSeveranceAmount).toBe('0');
     expect(syncLeaveOnly.syncedTotalAmount).toBe(sync1.syncedUnusedLeaveAmount);
     const sheetLeaveOnly = await o1.query<HrRunSheet>(o1.owner, 'hr.payroll.run.sheet', { runId: draftRun.runId });
-    const parsedLeaveOnly = zHrPayrollInputs.parse(
-      sheetLeaveOnly.lines.find((l) => l.employeeId === o1.emp1)!.inputs,
-    );
-    expect(parsedLeaveOnly.allowances.filter((a) => a.label.includes('offboarding_severance'))).toHaveLength(0);
-    expect(parsedLeaveOnly.allowances.filter((a) => a.label.includes('offboarding_unused_leave'))).toHaveLength(1);
+    const lineLeaveOnly = sheetLeaveOnly.lines.find((l) => l.employeeId === o1.emp1)!;
+    const parsedLeaveOnly = zHrPayrollInputs.parse(lineLeaveOnly.inputs);
+    expect(parsedLeaveOnly.offboardingLeavePayout).toBe(sync1.syncedUnusedLeaveAmount);
+    expect(parsedLeaveOnly.offboardingSeverance).toBe('0');
+    expect('offboardingSeverance' in (lineLeaveOnly.breakdown as { pay: Record<string, unknown> }).pay).toBe(false);
+    expect(
+      'exemptOffboardingSeverance' in (lineLeaveOnly.breakdown as { tax: Record<string, unknown> }).tax,
+    ).toBe(false);
 
     // Approve payroll run (R3 MFA), then sync_final_settlement must refuse 409 HR_RUN_NOT_DRAFT.
     await o1.exec(
