@@ -110,7 +110,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',
     description:
-      'Proposes sending one Zalo ZNS booking reminder for a confirmed upcoming booking (bookingId from ludy_bookings_list) using the organization\'s fixed Zalo-approved template (never AI text). When a person approves, Ludy checks that ZNS reminders are enabled, the guest gave recorded PDPL consent with a valid Vietnamese mobile number, and the monthly VND spend cap has room.' +
+      'Proposes sending one Zalo ZNS booking reminder for a confirmed upcoming booking (bookingId from ludy_bookings_list) using the organization\'s fixed Zalo-approved template (never AI text). Only propose when `consentProven` is true in ludy_bookings_list (confirmed by a member or matching a verified Zalo OA shared phone). When `consentProven` is false (an unproven typed phone), do NOT call this tool; propose `ludy_conversation_reply` asking the customer to confirm in Zalo instead. When a person approves, Ludy checks that ZNS reminders are enabled, the phone has proven PDPL consent with a valid Vietnamese mobile number, and both the per-phone monthly ceiling and the organization\'s monthly VND spend cap have room (otherwise it is refused).' +
       HOW,
     module: 'crm',
   },
@@ -119,7 +119,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_order_shipment_create',
     title: 'Propose creating a GHN shipment from a sales order',
     description:
-      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order (orderId from ludy_sales_orders_list; quotedFeeVnd as a decimal string in VND from GHN fee quote; recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, weightGrams, optional codAmountVnd and shipmentId). The quoted fee is shown on the approval card and a person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
+      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order from a fresh server-side GHN fee quote (orderId from ludy_sales_orders_list and shipmentId in status "quoted" from ludy_order_shipment_quote + ludy_order_shipments, under 30 minutes old). Takes no fee argument: the approval card reads GHN\'s quoted fee and quote time directly from the database, and any optional parcel/recipient field that differs from the quoted row is refused (SHIPMENT_QUOTE_MISMATCH). Only one live shipment per order is allowed (SHIPMENT_ALREADY_LIVE). A person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
       HOW,
     module: 'crm',
   },

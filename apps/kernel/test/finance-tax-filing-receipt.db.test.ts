@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DB tests for Wave 64b (#7930; Refs #7891): ludy_finance.tax_filing_receipt
-// - finance.tax_filing_receipt.record (R1, owner/admin or finance.vat.file, user-only, SHA-256 check, append-only)
+// - finance.tax_filing_receipt.record (R1, owner/admin or finance.vat.file, user-only, SHA-256 + MIME check)
 // - finance.tax_filing_receipt.list (3-state filing lifecycle + amendment chain + tenant isolation)
 // - finance.tax_filing_receipt.meta + readVerifiedTaxFilingReceipt (SHA-256 + magic-byte verification)
+// Security refusal invariants live in apps/kernel/test/invariant/finance-tax-filing-receipt-file-gate.db.test.ts (#8257).
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +36,7 @@ function sha256Of(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-suite('finance.tax_filing_receipt (#7930)', () => {
+suite('finance.tax_filing_receipt (#7930, #8257)', () => {
   const dbName = `ludy_test_tax_receipt_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
@@ -69,13 +70,19 @@ suite('finance.tax_filing_receipt (#7930)', () => {
 
   async function setupOrg() {
     const owner = await identity('owner');
-    const { orgId } = await createOrg(rt, asUser(owner), `Công ty Biên nhận ${randomUUID().slice(0, 6)}`);
+    const created = await createOrg(rt, asUser(owner), `Công ty Biên nhận ${randomUUID().slice(0, 6)}`);
+    const { orgId, slug } = created;
     const member = await identity('member');
+    const chief = await identity('chief');
     const viewer = await identity('viewer');
     await admin(async (c) => {
       await c.query(
-        "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')",
-        [orgId, member, viewer],
+        "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')",
+        [orgId, member, chief, viewer],
+      );
+      await c.query(
+        "INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by) VALUES ($1, $2, 'finance.chief_accountant', NULL, $3)",
+        [orgId, chief, owner],
       );
     });
     const entity = await admin(async (c) => {
@@ -85,7 +92,7 @@ suite('finance.tax_filing_receipt (#7930)', () => {
       );
       return r.rows[0]?.id as string;
     });
-    return { orgId, owner, member, viewer, entity };
+    return { orgId, slug, owner, member, chief, viewer, entity };
   }
 
   async function seedFile(
@@ -93,18 +100,45 @@ suite('finance.tax_filing_receipt (#7930)', () => {
     bytes: Uint8Array,
     contentType: string,
     filename: string,
-  ): Promise<{ id: string; sha256: string; storageKey: string }> {
+    options?: {
+      source?: string;
+      createdBy?: string | null;
+      uploadEntityId?: string | null;
+      originalDeletedAt?: Date | null;
+    },
+  ): Promise<{ id: string; sha256: string; storageKey: string; generation: string }> {
     const id = randomUUID();
     const sha256 = sha256Of(bytes);
     const storageKey = `org/${orgId}/${sha256}`;
+    const generation = `content:${sha256}`;
+    const source = options?.source ?? 'upload';
+    const createdBy = options && 'createdBy' in options ? options.createdBy : null;
+    const uploadEntityId = options?.uploadEntityId ?? null;
+    const originalDeletedAt = options?.originalDeletedAt ?? null;
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'upload')`,
-        [orgId, id, sha256, storageKey, filename, contentType, bytes.byteLength],
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes,
+           source, created_by, upload_entity_id, original_deleted_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          orgId,
+          id,
+          sha256,
+          storageKey,
+          generation,
+          filename,
+          contentType,
+          bytes.byteLength,
+          source,
+          createdBy,
+          uploadEntityId,
+          originalDeletedAt,
+        ],
       ),
     );
-    return { id, sha256, storageKey };
+    return { id, sha256, storageKey, generation };
   }
 
   beforeAll(async () => {
@@ -142,8 +176,12 @@ suite('finance.tax_filing_receipt (#7930)', () => {
 
     const pdfBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n');
     const xmlBytes = new TextEncoder().encode('<?xml version="1.0" encoding="UTF-8"?><TBao>OK</TBao>');
-    const file1 = await seedFile(orgA.orgId, pdfBytes, 'application/pdf', 'tb01-2026-09.pdf');
-    const file2 = await seedFile(orgA.orgId, xmlBytes, 'application/xml', 'tb01-2026-09-bs1.xml');
+    const file1 = await seedFile(orgA.orgId, pdfBytes, 'application/pdf', 'tb01-2026-09.pdf', {
+      createdBy: orgA.owner,
+    });
+    const file2 = await seedFile(orgA.orgId, xmlBytes, 'application/xml', 'tb01-2026-09-bs1.xml', {
+      createdBy: orgA.owner,
+    });
 
     // Initial state: not_filed
     const initial = await rt.query<TaxFilingReceiptListResult>(

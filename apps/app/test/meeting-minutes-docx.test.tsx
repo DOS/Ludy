@@ -122,8 +122,10 @@ describe('the button', () => {
     expect(html).toContain('data-testid="minutes-docx-language"');
     expect(html).toContain('data-testid="minutes-docx-lang-original"');
     expect(html).toContain('data-testid="minutes-docx-lang-en"');
+    expect(html).toContain('data-testid="minutes-docx-lang-bilingual"');
     expect(html).toContain('Original (Tiếng Việt)');
     expect(html).toContain('English');
+    expect(html).toContain(en.meetings.minutes.docxBilingual);
     expect(html).toContain('min-h-11');
 
     client.current.clear();
@@ -135,6 +137,7 @@ describe('the button', () => {
     const viHtml = page(results({ published }), 'vi');
     expect(viHtml).toContain('Bản gốc (Tiếng Việt)');
     expect(viHtml).toContain('English');
+    expect(viHtml).toContain(viMessages.meetings.minutes.docxBilingual);
 
     client.current.clear();
     client.current.setQueryData(['meetings', 'minutesVersion', 'get'], {
@@ -144,6 +147,7 @@ describe('the button', () => {
     });
     const enOrigHtml = page(results({ published }), 'en');
     expect(enOrigHtml).toContain('data-testid="minutes-docx-lang-vi"');
+    expect(enOrigHtml).toContain('data-testid="minutes-docx-lang-bilingual"');
     expect(enOrigHtml).toContain('Original (English)');
     expect(enOrigHtml).toContain('Tiếng Việt');
   });

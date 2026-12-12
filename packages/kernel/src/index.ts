@@ -56,6 +56,7 @@ export { zMcpPartiesInput } from './mcp.ts';
 export { zMcpConversationsInput, zMcpConversationInput } from './mcp-conversations.ts';
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
+export type { McpMyTasks } from './mcp-my-tasks.ts';
 export { emitProposalDecided } from './proposal-decided.ts';
 export {
   MCP_PARTY_TIMELINE_DEFAULT,

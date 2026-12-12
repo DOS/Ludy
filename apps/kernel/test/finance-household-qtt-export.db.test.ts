@@ -18,6 +18,7 @@ import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -93,6 +94,7 @@ suite('the 02/CNKD-TNCN-QTT worksheet download (#5285)', () => {
       const id = (await a.query<{ id: string }>("INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, 'Sổ cái', 'finance.bank_match', $3, $4) RETURNING id", [orgId, date, randomUUID(), entity])).rows[0]?.id;
       let no = 1;
       for (const [account, debit, credit] of lines) await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, $4, $5, $6)', [orgId, id, no++, account, debit, credit]);
+      await syncPeriodBalanceDelta(a, orgId, id);
       await a.query('COMMIT');
     })();
 

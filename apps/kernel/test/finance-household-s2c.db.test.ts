@@ -14,6 +14,7 @@ import type { HouseholdProfileView, HouseholdS2c } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -130,6 +131,7 @@ suite('the S2c-HKD revenue and expense detail of a household business (#2517 sli
         ).rows[0]?.id as string;
         let no = 1;
         for (const [account, debit, credit] of lines) await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, $4, $5, $6)', [o.orgId, id, no++, account, debit, credit]);
+        await syncPeriodBalanceDelta(a, o.orgId, id);
         await a.query('COMMIT');
         return id;
       } catch (error) {

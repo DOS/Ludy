@@ -189,6 +189,10 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   push(out, 'quoteTotal', row.total);
   push(out, 'party', row.party);
   push(out, 'partyEmail', row.email);
+  // An address the AI proposes that is not the customer's own on file is flagged, so the approver does not have to compare the two (#8200). Compared as the mail system does: trimmed, case-insensitive.
+  const to = typeof p.to === 'string' ? p.to.trim().toLowerCase() : '';
+  // Only a send by email goes to an address: by link the address is not used.
+  if (p.via === 'email' && to !== '' && to !== (row.email ?? '').trim().toLowerCase()) push(out, 'recipientMismatch', 'yes');
   return out;
 }
 
@@ -199,10 +203,10 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   const quoteId = idOf(p.quoteId);
   const messageId = idOf(p.messageId);
   if (!quoteId || !messageId) return out;
-  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; by_customer: boolean | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
+  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; by_customer: boolean | null; linked_by: string | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
     SELECT cc.display_name AS channel, cc.provider AS provider, a.display_name AS contact, m.body AS said, m.direction AS direction,
            (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = c.party_id) AS same_party,
-           (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
+           (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer, c.party_linked_by AS linked_by,
            (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at AND m.received_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
     FROM ludy_crm.quote q
     LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
@@ -220,13 +224,16 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
-  push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
+  push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : row.linked_by !== 'person' ? 'linked_by_app' : !row.after_send ? 'before_send' : 'ok');
   return out;
 }
 
-// Creating a GHN shipment from a confirmed sales order (#6823): shows the order number, buyer/customer name, carrier (GHN), and quoted fee in VND.
+// Creating a GHN shipment from a confirmed sales order (#6823, #8195): shows the order number, buyer/customer name,
+// carrier (GHN), and server-owned quoted fee with timestamp plus recipient, phone, delivery address, COD, and parcel weight
+// read directly from ludy_crm.sales_order_shipment (never from the AI's proposal payload).
 async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const orderId = idOf(p.orderId);
+  const shipmentId = idOf(p.shipmentId);
   const out: About = [];
   if (orderId) {
     const { rows } = await sql<{ number: string | null; buyer: string | null }>`
@@ -241,8 +248,32 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
     }
   }
   push(out, 'carrier', 'GHN');
-  if (typeof p.quotedFeeVnd === 'string' && p.quotedFeeVnd.trim()) {
-    push(out, 'quotedFee', `${p.quotedFeeVnd.trim()} VND`);
+  if (orderId && shipmentId) {
+    const { rows } = await sql<{
+      quoted_fee_vnd: string;
+      quoted_at: Date | string | null;
+      cod_amount_vnd: string;
+      weight_grams: number;
+      recipient_name: string | null;
+      recipient_phone: string | null;
+      recipient_address: string | null;
+    }>`
+      SELECT s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
+             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address
+      FROM ludy_crm.sales_order_shipment s
+      WHERE s.org_id = ${orgId}::uuid AND s.id = ${shipmentId}::uuid AND s.order_id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const s = rows[0];
+    if (s) {
+      if (s.quoted_at !== null) {
+        push(out, 'quotedFee', `${s.quoted_fee_vnd} VND (${new Date(s.quoted_at).toISOString()})`);
+      }
+      push(out, 'shipmentRecipient', s.recipient_name);
+      push(out, 'shipmentPhone', s.recipient_phone);
+      push(out, 'shipmentAddress', s.recipient_address, 300);
+      push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
+      push(out, 'shipmentWeight', `${s.weight_grams} g`);
+    }
   }
   return out;
 }

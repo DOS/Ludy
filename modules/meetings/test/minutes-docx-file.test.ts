@@ -284,3 +284,97 @@ describe('the line for the other attendees (#7421)', () => {
     expect(texts({}).join('|')).not.toContain('Thành phần khác');
   });
 });
+
+describe('bilingual VI/EN .docx (#8272)', () => {
+  const bilingualDoc = (over: Partial<MinutesDoc> = {}): MinutesDoc =>
+    doc({
+      place: 'Phòng họp tầng 3',
+      secondary: {
+        language: 'en',
+        sections: [{ heading: null, text: 'Delivered 12 orders.\n\n3 orders pending.' }],
+        conclusions: ['Approve 15,000,000 VND accounting package'],
+        actionTitles: ['Send final quote', 'Draft contract'],
+      },
+      ...over,
+    });
+
+  it('builds a deterministic, well-formed bilingual VI+EN Word archive pairing headers, summary, conclusions, action cells, and signatures', () => {
+    const bytes = buildMinutesDocx(bilingualDoc());
+    expect(Buffer.from(bytes).equals(Buffer.from(buildMinutesDocx(bilingualDoc())))).toBe(true);
+    const parts = unzip(bytes);
+    for (const xml of parts.values()) assertWellFormed(xml);
+    expect(parts.get('word/styles.xml')).toContain('w:val="vi-VN"');
+    const xml = parts.get('word/document.xml') ?? '';
+    const runs = [...xml.matchAll(/<w:t xml:space="preserve">([^<]*)<\/w:t>/gu)].map((m) => m[1]);
+    expect(runs).toEqual(
+      expect.arrayContaining([
+        'CÔNG TY TNHH GIAO BAN',
+        'BIÊN BẢN CUỘC HỌP',
+        'MEETING MINUTES',
+        'V/v: Họp giao ban tuần / Re: Họp giao ban tuần',
+        'Thời gian / Time: ',
+        'Từ 09:00 đến 10:30, ngày 24 tháng 11 năm 2026 (From 09:00 to 10:30, 24/11/2026)',
+        'Địa điểm / Place: ',
+        'Phòng họp tầng 3',
+        '• Nguyễn Văn Lan (Người ghi biên bản / Minute taker)',
+        'I. NỘI DUNG CUỘC HỌP / MEETING SUMMARY',
+        'Đã giao 12 đơn hàng.',
+        'English:',
+        'Delivered 12 orders.',
+        '3 orders pending.',
+        'II. KẾT LUẬN / DECISIONS',
+        '• Chốt giá gói kế toán 15.000.000 đồng',
+        'Approve 15,000,000 VND accounting package',
+        'III. CÔNG VIỆC CẦN THỰC HIỆN / ACTION ITEMS',
+        'STT / #',
+        'Nội dung công việc / Task',
+        'Người phụ trách / Assignee',
+        'Hạn hoàn thành / Due date',
+        'Gửi báo giá bản cuối',
+        'Send final quote',
+        'Soạn hợp đồng',
+        'Draft contract',
+        'NGƯỜI GHI BIÊN BẢN / MINUTE TAKER',
+        'CHỦ TRÌ CUỘC HỌP / CHAIR OF THE MEETING',
+      ]),
+    );
+  });
+
+  it('supports EN primary + VI secondary, otherAttendees line, empty sections, and escapes hostile secondary markup', () => {
+    const hostile = '<w:p>&amp;</w:p>\u0000\u202e';
+    const enPrimary = buildMinutesDocx(
+      doc({
+        language: 'en',
+        attendees: ['Alice'],
+        otherAttendees: true,
+        sections: [],
+        conclusions: [],
+        actions: [],
+        secondary: {
+          language: 'vi',
+          sections: [{ heading: hostile, text: hostile }],
+          conclusions: [],
+          actionTitles: [],
+        },
+      }),
+    );
+    const parts = unzip(enPrimary);
+    for (const xml of parts.values()) assertWellFormed(xml);
+    const xml = parts.get('word/document.xml') ?? '';
+    expect(xml).toContain('Other attendees / Thành phần khác: ');
+    expect(xml).toContain('Tiếng Việt:');
+    expect(xml).toContain('&lt;w:p&gt;&amp;amp;&lt;/w:p&gt;');
+    expect(xml).not.toContain('\u202e');
+    expect(xml).toContain('No decisions were recorded. / Chưa có kết luận được ghi.');
+    expect(xml).toContain('No action items were assigned. / Không có công việc nào được giao.');
+  });
+
+  it('names bilingual downloads cleanly and bounds length in both primary languages', () => {
+    expect(minutesFilename('Họp giao ban tuần', '2026-11-24', 'vi', true)).toBe('Biên bản họp song ngữ - Họp giao ban tuần - 2026-11-24.docx');
+    expect(minutesFilename('Weekly sync', '2026-11-24', 'en', true)).toBe('Bilingual meeting minutes - Weekly sync - 2026-11-24.docx');
+    for (const lang of ['vi', 'en'] as const) {
+      const longName = minutesFilename('Báo cáo '.repeat(80), '2026-11-24', lang, true);
+      expect(zMinutesDocx.safeParse({ filename: longName, mimeType: MINUTES_DOCX_MIME, bytes: 1, contentBase64: 'AA==' }).success, lang).toBe(true);
+    }
+  });
+});

@@ -19,7 +19,7 @@ import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote,
 import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -262,6 +262,20 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       command: mcpNextStepSnooze,
       outputSchema: stepsSchema,
       project: steps,
+    }),
+    tool({
+      name: 'ludy_order_shipment_quote',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Request a GHN shipping fee quote for a sales order',
+      description: `Requests a live server-side GHN (Giao Hang Nhanh) shipping fee quote for a confirmed sales order (orderId from ludy_sales_orders_list; parcel weightGrams, recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, optional codAmountVnd as decimal string and serviceTypeId). Returns { shipmentId, status: "quoting" }; poll ludy_order_shipments until status is "quoted" to read the server-owned GHN quotedFeeVnd and quotedAt, then pass that shipmentId to ludy_order_shipment_create within 30 minutes. It does NOT create a carrier shipment or spend money. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpOrderShipmentQuote,
+      outputSchema: {
+        type: 'object',
+        properties: { shipmentId: ID, status: { enum: ['quoting'] } },
+        required: ['shipmentId', 'status'],
+      },
+      project: (v) => pick(v, ['shipmentId', 'status']),
     }),
     tool({
       name: 'ludy_ads_campaign_draft_save',

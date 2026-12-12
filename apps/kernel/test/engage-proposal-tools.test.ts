@@ -173,3 +173,11 @@ describe('the Email campaign send tool (#6441)', () => {
     expect(tool()).toBeDefined();
   });
 });
+
+describe('the ZNS booking reminder tool (#8197)', () => {
+  it('tells the coworker to check consentProven and propose ludy_conversation_reply instead for unproven phones', () => {
+    const zns = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_booking_zns_remind');
+    expect(zns?.description).toMatch(/consentProven/);
+    expect(zns?.description).toMatch(/ludy_conversation_reply/);
+  });
+});

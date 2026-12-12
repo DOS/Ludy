@@ -43,19 +43,39 @@ export interface LineTotals {
   vatAmount: string;
 }
 
-// A line that cannot be computed (a quantity or price that is not a decimal) comes out as zero and is left to the caller's checks.
+const UNSIGNED_DECIMAL = /^\d+(?:\.\d+)?$/;
+const SIGNED_DECIMAL = /^-?\d+(?:\.\d+)?$/;
+
+function parseLineDecimal(value: string, field: 'quantity' | 'unitPrice' | 'discountPercent' | 'amount' | 'vatAmount', allowNegative: boolean): Decimal {
+  if (typeof value !== 'string') throw new RangeError(`Invalid ${field}: expected a decimal string`);
+  const trimmed = value.trim();
+  const pattern = allowNegative ? SIGNED_DECIMAL : UNSIGNED_DECIMAL;
+  if (trimmed === '' || !pattern.test(trimmed)) throw new RangeError(`Invalid ${field}: ${value}`);
+  return money(trimmed);
+}
+
+// Strict line-totals calculation: rejects empty, malformed, or out-of-range numeric inputs instead of silently returning zero.
+// Unit price may be negative for adjusting e-invoices (#2504); quantity must be non-negative; discountPercent must be in [0, 100].
 export function computeLineTotals(line: LineTotalsInput): LineTotals {
   const rate = normalizeVatRate(line.vatRate) ?? line.vatRate;
-  let amount = money(0);
-  try {
-    const gross = money(line.quantity).times(money(line.unitPrice));
-    const discount = money(line.discountPercent ?? '0');
-    amount = gross.times(money(100).minus(discount)).dividedBy(100).toDecimalPlaces(0);
-  } catch {
-    // Reported by the checks.
-  }
+  const quantity = parseLineDecimal(line.quantity, 'quantity', false);
+  const unitPrice = parseLineDecimal(line.unitPrice, 'unitPrice', true);
+  const discount = line.discountPercent === undefined ? money(0) : parseLineDecimal(line.discountPercent, 'discountPercent', false);
+  if (discount.greaterThan(100)) throw new RangeError(`Invalid discountPercent: ${line.discountPercent}`);
+  const gross = quantity.times(unitPrice);
+  const amount = gross.times(money(100).minus(discount)).dividedBy(100).toDecimalPlaces(0);
   const vat = amount.times(ratePercent(rate)).dividedBy(100).toDecimalPlaces(0);
   return { vatRate: rate, amount: toMoney(amount), vatAmount: toMoney(vat) };
+}
+
+// Explicit non-throwing variant for live-typing UI previews and draft validation checks.
+// Returns null when any numeric field is empty, malformed, or out of range; server/domain persistence paths must call computeLineTotals.
+export function tryComputeLineTotals(line: LineTotalsInput): LineTotals | null {
+  try {
+    return computeLineTotals(line);
+  } catch {
+    return null;
+  }
 }
 
 export interface DocumentTotals {
@@ -66,7 +86,7 @@ export interface DocumentTotals {
 
 // The document's totals from lines already computed (the sum of the rounded lines).
 export function sumLineTotals(lines: readonly { amount: string; vatAmount: string }[]): DocumentTotals {
-  const subtotal = lines.reduce((acc, l) => acc.plus(money(l.amount)), money(0));
-  const vat = lines.reduce((acc, l) => acc.plus(money(l.vatAmount)), money(0));
+  const subtotal = lines.reduce((acc, l) => acc.plus(parseLineDecimal(l.amount, 'amount', true)), money(0));
+  const vat = lines.reduce((acc, l) => acc.plus(parseLineDecimal(l.vatAmount, 'vatAmount', true)), money(0));
   return { subtotal: toMoney(subtotal), vatAmount: toMoney(vat), total: toMoney(subtotal.plus(vat)) };
 }

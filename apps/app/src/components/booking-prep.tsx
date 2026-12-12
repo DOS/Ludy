@@ -94,7 +94,7 @@ export function BookingPrepBody({ prep, slug }: { prep: BookingPrep; slug: strin
 // The card of one booking row. It asks only for a confirmed booking with a known contact that has not ended and starts within a day, and shows nothing while the answer is off, loading or failing: the
 // brief is a help, never a gate on the row.
 export function BookingPrepCard({ booking, slug }: { booking: BookingItem; slug: string }) {
-  const ask = booking.status === 'confirmed' && booking.partyId !== null && Date.parse(booking.endsAt) > Date.now() && Date.parse(booking.startsAt) - Date.now() <= ASK_WITHIN_MS;
+  const ask = booking.status === 'confirmed' && booking.partyId !== null && !booking.partyUnverified && Date.parse(booking.endsAt) > Date.now() && Date.parse(booking.startsAt) - Date.now() <= ASK_WITHIN_MS;
   const prep = useQuery({ ...orpc.crm.bookings.prep.queryOptions({ input: { bookingId: booking.id } }), enabled: ask, retry: false, refetchOnWindowFocus: false });
   if (!ask || !prep.data) return null;
   return <BookingPrepBody prep={prep.data} slug={slug} />;

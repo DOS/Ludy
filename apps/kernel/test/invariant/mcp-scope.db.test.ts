@@ -5,7 +5,7 @@
 //   commands that carry `mcp` are the proposal-only Engage twins of E4 (#3863, #4181, #4148), each declared `{ scope, mode: 'proposal' }`: a call to one never runs it, it leaves a pending proposal a person approves
 //   (pinned below, and in mcp-proposals.db.test.ts);
 // - a grant reaches a query only if that query declares the scope (`mcp`), the set of queries that do is pinned here (a new one is a change to this protected
-//   file), and none of them is sensitive, open to member mode or an extension token, or holds data private to one member (member-bound grants are a later step);
+//   file), and none of them is sensitive or open to member mode or an extension token (member-private queries under `ludy.member.read` are strictly limited to the three pinned reads of #7647);
 // - the grant's standing is read in the transaction of every call, with no session check configured: a revoked or expired grant, a consenting user who is no
 //   longer an owner or admin, who was removed or disabled, an org that is stopped (its "Dung AI") or the deployment's AI switch refuses the very next call, 401;
 // - the grant tables and the authorization server's storage are reachable by no login role except through the API's definers, and the worker reaches none.
@@ -168,6 +168,10 @@ const REACHABLE = [
   // Email preset behaviour segments for Uy (#6824, owner decision 2026-12-06): counts only for bought, quoted and booked over the last N days, masking presets below the minimum segment size, plus the internal CRM read port returning only deduplicated org-scoped party ids (never exposed as an MCP tool). Pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
   'email.mcp.segment_presets:ludy.read',
   'crm.segment.behaviour_parties:ludy.read',
+  // Member-private MCP reads (#7647 step 2, graduated from MEMBER_PRIVATE_READS): the three read-only queries a member-bound grant with `ludy.member.read` runs in its sealed `mcp_member` context (own seat tasks, own published meetings/minutes/action items with unexpired text retention, and metadata-only `ludy_notes.note_meta` without note body). Pinned in test/invariant/mcp-member-private.db.test.ts and apps/kernel/test/mcp-member-private-tools.db.test.ts.
+  'kernel.mcp.my_tasks:ludy.member.read',
+  'meetings.mcp.my_meetings:ludy.member.read',
+  'notes.mcp.my_notes:ludy.member.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -210,9 +214,12 @@ const SIGN_READS: readonly string[] = [];
 // channel (one plain line, cut at 500 characters) and the day it was written; never who decided, a checklist, an internal comment, a person's own draft, or a post that is not sent back. Its projection pins land under
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
 // `social.mcp.media_library` and `social.mcp.brand_context` (#6819): graduated into REACHABLE in step 1; pinned in test/invariant/mcp-social-media-brand.db.test.ts.
+// `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
+// (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
+  'social.mcp.occasions:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
@@ -228,10 +235,17 @@ const PROPOSAL_READS: readonly string[] = [];
 
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
 // `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
-const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read'];
+// `crm.mcp.zns_status:ludy.read` (#8178, step 0): read-only status of the org's shared Zalo ZNS monthly VND cap (decimal strings), usage this month, and enabled order notice types for a company grant's owner or admin only; never returns customer PII, phone numbers, or channel tokens. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+const CRM_READS: readonly string[] = [
+  'crm.mcp.order_shipments:ludy.read',
+  'crm.mcp.zns_status:ludy.read',
+];
 
 // Graduated into REACHABLE in #8175 PR 2 Step 1 (`kernel.wake.leads:ludy.read`, step 0 was #8246); the list stays, empty, as the other graduated lists do.
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
+
+// Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
+const MEMBER_PRIVATE_READS: readonly string[] = [];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -261,6 +275,8 @@ const ENGAGE_WRITES: readonly string[] = [
   'crm.mcp.quote_revise:ludy.engage.write',
   'crm.mcp.next_step_done:ludy.engage.write',
   'crm.mcp.next_step_snooze:ludy.engage.write',
+  // Proposal-free GHN fee quote request (#8195, S3; graduated from step 0 #8232): inserts a `status = 'quoting'` row on `ludy_crm.sales_order_shipment` (no outbox emit, no carrier create) so Dy reads a server-owned GHN quote before proposing shipment creation.
+  'crm.mcp.order_shipment_quote:ludy.engage.write',
   'email.mcp.campaign_draft_save:ludy.engage.write',
   'email.mcp.template_draft_save:ludy.engage.write',
   // The narrow revision of an AI campaign draft a person sent back (#6590, owner decision 2026-12-05; test/invariant/mcp-email-campaign-revise.db.test.ts): the guard lets the sealed context UPDATE the subject and blocks of a draft this very grant made, while it is sent back.
@@ -270,10 +286,8 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Step 0 two-step allowance (#8195, Engage security audit S3): quote-request-only MCP command under `ludy.engage.write` that inserts a `status = 'quoting'` row on `ludy_crm.sales_order_shipment`
-// (R1, internal, owners and admins, no outbox emit, no carrier create) so Dy can request a server-owned GHN fee quote before proposing `crm.order.shipment_create_approved`.
-// Optional before Step 1 registers it; graduates into ENGAGE_WRITES in Step 1 (`kernel.mcp.conversation_set_intent` graduated in #8175 PR 2 Step 1). Any unlisted command or wrong scope/shape still fails.
-const ENGAGE_WRITES_PENDING: readonly string[] = ['crm.mcp.order_shipment_quote:ludy.engage.write'];
+// Graduated into ENGAGE_WRITES in #8195 Step 1 (`crm.mcp.order_shipment_quote`) and #8175 PR 2 Step 1 (`kernel.mcp.conversation_set_intent`); the list stays, empty, as the other graduated lists do.
+const ENGAGE_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
 
@@ -282,8 +296,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // A command of mode 'proposal' (the 14 proposal-only twins of E4, #3863) never runs for a grant: it is pinned in the test below and in mcp-proposals.db.test.ts.
     const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
-    const pending = [...NOTES_WRITES_PENDING, ...ENGAGE_WRITES_PENDING];
     const required = [...WRITES, ...ENGAGE_WRITES].sort();
+    const pending = [...NOTES_WRITES_PENDING, ...ENGAGE_WRITES_PENDING];
     const allowed = [...WRITES, ...ENGAGE_WRITES, ...pending];
     expect(named.filter((n) => !pending.includes(n))).toStrictEqual(required);
     expect(named.filter((n) => !allowed.includes(n))).toEqual([]);
@@ -338,7 +352,10 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.sales_order.cancel_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {};
+  const PROPOSALS_PENDING: Record<string, string> = {
+    // Step 1 of 2 for #8178: the twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
+    'crm.order.zns_notify_approved': 'ludy.engage.write',
+  };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
@@ -360,15 +377,18 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   it('pins the queries that carry `mcp`, and none is sensitive, streamed, role-less or open to member mode or an extension token', () => {
     const carrying = queries.filter((q) => (q as { mcp?: unknown }).mcp !== undefined);
     const names = carrying.map((q) => `${q.name}:${(q as { mcp: { scope: string } }).mcp.scope}`).sort();
-    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !PROPOSAL_READS.includes(n) && !KERNEL_WAKE_READS_PENDING.includes(n))).toStrictEqual([...REACHABLE].sort());
+    expect(names.filter((n) => !SIGNALS.includes(n) && !FINANCE_READS.includes(n) && !SIGN_READS.includes(n) && !SOCIAL_READS.includes(n) && !EMAIL_READS.includes(n) && !ADS_READS.includes(n) && !CRM_READS.includes(n) && !PROPOSAL_READS.includes(n) && !KERNEL_WAKE_READS_PENDING.includes(n) && !MEMBER_PRIVATE_READS.includes(n))).toStrictEqual([...REACHABLE].sort());
     for (const q of carrying) {
       expect(Array.isArray(q.access), q.name).toBe(true);
       expect(q.sensitive === true, q.name).toBe(false);
       expect(q.stream === true, q.name).toBe(false);
       expect(q.memberVy, q.name).toBeUndefined();
       expect(q.extension, q.name).toBeUndefined();
-      // Member-private data (ADR-0049, ADR-0037): nothing from the notes, the member's own results or memory, until the member-bound grant exists. The screens' own conversation queries (`kernel.conversation.*`, `kernel.inbox*`) stay out of a grant's reach (the signals rule over them reports not_available); a grant reads conversations only through `kernel.mcp.conversations` and `kernel.mcp.conversation`, which read inside the sealed grant context and are pinned in mcp-conversation-reads.db.test.ts.
-      expect(q.name.startsWith('notes.') || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
+      // Member-private data (ADR-0049, ADR-0037): no screen notes query, member Vy result/memory, or inbox/conversation screen query ever carries `mcp`. Only the narrow metadata-only `notes.mcp.my_notes` (reading `ludy_notes.note_meta`, never note body, strictly under `ludy.member.read`) may carry `mcp` under the `notes.` prefix.
+      const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
+      expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
+      if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
+      if (q.name === 'crm.mcp.zns_status') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 

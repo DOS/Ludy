@@ -171,11 +171,10 @@ suite('GHN shipment tracking and Dy notice (#8176)', () => {
     };
 
     const makeCreatedShipment = async (orderId: string, trackingCode: string) => {
-      const created = await app.execute<{ shipmentId: string }>(
-        'crm.order.shipment_create',
+      const quoted = await app.execute<{ shipmentId: string }>(
+        'crm.order.shipment_quote_request',
         {
           orderId,
-          quotedFeeVnd: '30000.00',
           codAmountVnd: '500000.00',
           weightGrams: 500,
           recipientName: 'Khach Track',
@@ -184,6 +183,16 @@ suite('GHN shipment tracking and Dy notice (#8176)', () => {
           toDistrictId: 1450,
           toWardCode: '20804',
         },
+        { actor: asUser(owner), orgId },
+      );
+      await worker.execute(
+        'crm.order.shipment_quote_settle',
+        { shipmentId: quoted.shipmentId, status: 'quoted', quotedFeeVnd: '30000.00' },
+        { actor: SYSTEM, orgId },
+      );
+      const created = await app.execute<{ shipmentId: string }>(
+        'crm.order.shipment_create',
+        { orderId, shipmentId: quoted.shipmentId },
         { actor: asUser(owner), orgId },
       );
       await worker.execute(

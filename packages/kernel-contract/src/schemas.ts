@@ -957,12 +957,18 @@ export const zEngageProposalAbout = z.object({
     'order',
     'carrier',
     'quotedFee',
+    'shipmentRecipient',
+    'shipmentPhone',
+    'shipmentAddress',
+    'shipmentCod',
+    'shipmentWeight',
     'campaignState',
     'campaignRevision',
     'campaignAudience',
     'campaignTopic',
     'campaignAi',
     'citationState',
+    'recipientMismatch',
   ]),
   value: z.string(),
 });
@@ -1865,6 +1871,9 @@ export const zAccountLedger = z.object({
   debit: zMoney,
   credit: zMoney,
   closing: zMoney,
+  // The lines of the whole account and where `lines` starts in them (#8172): `lines` is the window asked for with `offset` and `limit`, every line when no `limit` is given.
+  total: z.number().int().nonnegative(),
+  offset: z.number().int().nonnegative(),
 });
 
 // AI agents as org members (ADR-0029): the chart, the agents, their tasks, budgets and the "Stop AI" kill switch.

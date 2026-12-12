@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Meta Lead Ads Dy wake event and MCP intent tagging (#8175 PR 2; ADR-0051 decisions 10, 11, and 13):
 --   1. Register `engage.lead_new` in `ludy_kernel.mcp_wake_event_type` (ids + Vietnam day only: conversation_id, since; zero customer PII).
---   2. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270515230000, extending the `mcp_engage_write` branch on `ludy_kernel.conversation`
+--   2. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270517040000, extending the `mcp_engage_write` branch on `ludy_kernel.conversation`
 --      to allow updating closed-enum `intent`, `intent_set_by`, and `intent_set_at` (with `intent_set_by = p_grantor` on set, NULL on clear).
 --   3. Update `ludy_kernel.conversation_intent_guard()` so the sealed `mcp_engage_write` context (`ludy_kernel.ctx_mcp_engage_write()`) may
 --      set or clear `intent` in the grantor's name, while continuing to refuse `system`, org-chart agents, and all other non-user actors.
@@ -13,7 +13,7 @@ INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr) VALUES
    '{"conversation_id": "id", "since": "date"}'::jsonb, 'ADR-0051 decision 13')
 ON CONFLICT (type) DO NOTHING;
 
--- Row shape helper, restated whole from 20270515230000 with `intent`, `intent_set_by`, `intent_set_at` added on `ludy_kernel.conversation`.
+-- Row shape helper, restated whole from 20270517040000 with `intent`, `intent_set_by`, `intent_set_at` added on `ludy_kernel.conversation`.
 CREATE OR REPLACE FUNCTION ludy_kernel.mcp_write_row_ok(p_kind text, p_table text, p_op text, p_old jsonb, p_new jsonb, p_grantor uuid) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -81,6 +81,27 @@ BEGIN
         AND p_new ->> 'created_by' = p_grantor::text AND p_new ->> 'published_version' IS NULL AND p_new ->> 'archived_at' IS NULL
       WHEN p_table = 'ludy_crm.quote_line' THEN
         p_op IN ('INSERT', 'DELETE')
+      WHEN p_table = 'ludy_crm.sales_order_shipment' THEN
+        p_op = 'INSERT'
+        AND p_new ->> 'carrier' = 'ghn'
+        AND p_new ->> 'status' = 'quoting'
+        AND p_new ->> 'quoted_fee_vnd' ~ '^0(?:\.0+)?$'
+        AND p_new ->> 'actual_fee_vnd' IS NULL
+        AND p_new ->> 'tracking_code' IS NULL
+        AND p_new ->> 'carrier_order_id' IS NULL
+        AND p_new ->> 'expected_delivery_at' IS NULL
+        AND p_new ->> 'error_code' IS NULL
+        AND p_new ->> 'proposal_id' IS NULL
+        AND p_new ->> 'quoted_at' IS NULL
+        AND p_new ->> 'settled_at' IS NULL
+        AND p_new ->> 'pii_redacted_at' IS NULL
+        AND p_new ->> 'status_at' IS NULL
+        AND p_new -> 'status_history' = '[]'::jsonb
+        AND p_new ->> 'cod_collected_vnd' IS NULL
+        AND p_new ->> 'last_polled_at' IS NULL
+        AND p_new ->> 'next_poll_after' IS NULL
+        AND p_new ->> 'poll_backoff_count' = '0'
+        AND p_new ->> 'created_by' = p_grantor::text
       ELSE false
     END;
   ELSIF p_kind = 'mcp_ads_draft' THEN

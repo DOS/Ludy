@@ -100,6 +100,16 @@ export type BookingRequest = z.infer<typeof zBookingRequest>;
 export const BOOKING_ZNS_CONSENT_VERSION = '2026-12-zns-booking-v1';
 export const BOOKING_ZNS_CONSENT_LINE_VI = 'Tôi đồng ý nhận tin nhắn nhắc lịch hẹn qua Zalo ZNS đến số điện thoại này.';
 export const BOOKING_ZNS_CONSENT_LINE_EN = 'I agree to receive booking reminder notices via Zalo ZNS at this phone number.';
+// PDPL consent provenance on a booking (#6829, #8197): only 'manual' (member confirmed) and 'zalo_share_info'
+// (Zalo OA follower shared phone, #8183) count as proven for paid ZNS sends; 'page_unverified' (and legacy 'page')
+// never trigger automatic or one-off ZNS sends.
+export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'page_unverified', 'zalo_share_info', 'manual'] as const;
+export type BookingZnsConsentSource = (typeof BOOKING_ZNS_CONSENT_SOURCES)[number];
+export const BOOKING_ZNS_PER_PHONE_MONTHLY_MAX = 4;
+
+export function isProvenZnsConsentSource(source: string | null | undefined): boolean {
+  return source === 'manual' || source === 'zalo_share_info';
+}
 
 // Normalizes a Vietnamese mobile number into Zalo ZNS format (`84xxxxxxxxx`, 11 digits). Returns null for invalid or non-VN numbers.
 export function normalizeVietnamZnsPhone(raw: string | null | undefined): string | null {
@@ -130,6 +140,16 @@ export const zBookingZnsRemind = z.strictObject({
   bookingId: zId,
 });
 export type BookingZnsRemindInput = z.infer<typeof zBookingZnsRemind>;
+
+export const zBookingConfirmContact = z.strictObject({
+  bookingId: zId,
+});
+export type BookingConfirmContactInput = z.infer<typeof zBookingConfirmContact>;
+
+export const zBookingConfirmZnsConsent = z.strictObject({
+  bookingId: zId,
+});
+export type BookingConfirmZnsConsentInput = z.infer<typeof zBookingConfirmZnsConsent>;
 
 export const zBookingZnsConfigView = z.strictObject({
   configured: z.boolean(),
@@ -229,6 +249,14 @@ export const zBookingItem = z.strictObject({
   // Null once a personal-data erasure cleared them.
   visitor: z.strictObject({ name: z.string().nullable(), email: z.string().nullable(), phone: z.string().nullable(), note: z.string().nullable() }),
   partyId: z.string().nullable(),
+  // True when a public booking matched an existing live contact by typed email without a sent deal link (#8197).
+  partyUnverified: z.boolean(),
+  // Zalo ZNS PDPL consent state on the booking (#6829, #8197): proven only after member confirmation or verified Zalo OA shared phone.
+  znsConsent: z.strictObject({
+    recorded: z.boolean(),
+    proven: z.boolean(),
+    source: z.enum(BOOKING_ZNS_CONSENT_SOURCES).nullable(),
+  }),
   // The calendar event that holds the booking on the host's calendar (the meetings module links a recorded meeting to it, L1 #2587).
   calendarEventId: z.string(),
   // The Google Meet of the booking (C7, #1375): its state, and the join link once it is ready.
@@ -377,16 +405,15 @@ export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteR
 
 export const zOrderShipmentCreate = z.strictObject({
   orderId: zId,
-  shipmentId: zId.optional(),
-  quotedFeeVnd: zNonNegativeMoneyText,
+  shipmentId: zId,
   codAmountVnd: zNonNegativeMoneyText.optional(),
-  weightGrams: z.number().int().min(1).max(50_000),
+  weightGrams: z.number().int().min(1).max(50_000).optional(),
   serviceTypeId: z.number().int().positive().optional(),
-  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
-  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
-  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
-  toDistrictId: z.number().int().positive(),
-  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').optional(),
+  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').optional(),
+  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').optional(),
+  toDistrictId: z.number().int().positive().optional(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
 });
 export type OrderShipmentCreateInput = z.infer<typeof zOrderShipmentCreate>;
 
@@ -403,9 +430,9 @@ export const zOrderShipmentView = z.strictObject({
   codCollectedVnd: z.string().nullable(),
   weightGrams: z.number().int(),
   serviceTypeId: z.number().int(),
-  recipientName: z.string(),
-  recipientPhone: z.string(),
-  recipientAddress: z.string(),
+  recipientName: z.string().nullable(),
+  recipientPhone: z.string().nullable(),
+  recipientAddress: z.string().nullable(),
   toDistrictId: z.number().int(),
   toWardCode: z.string(),
   trackingCode: z.string().nullable(),
@@ -413,7 +440,9 @@ export const zOrderShipmentView = z.strictObject({
   expectedDeliveryAt: z.string().nullable(),
   errorCode: z.string().nullable(),
   createdAt: z.string(),
+  quotedAt: z.string().nullable(),
   settledAt: z.string().nullable(),
+  piiRedactedAt: z.string().nullable(),
   lastPolledAt: z.string().nullable(),
 });
 export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
@@ -433,6 +462,7 @@ export const zMcpOrderShipment = z.strictObject({
   expectedDeliveryAt: z.string().nullable(),
   errorCode: z.string().nullable(),
   createdAt: z.string(),
+  quotedAt: z.string().nullable(),
   settledAt: z.string().nullable(),
 });
 export type McpOrderShipment = z.infer<typeof zMcpOrderShipment>;

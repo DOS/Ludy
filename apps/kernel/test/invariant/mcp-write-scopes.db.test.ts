@@ -34,13 +34,14 @@ const ENGAGE = 'ludy.engage.write';
 const ADS = 'ludy.ads.draft';
 const DRAFT = 'ludy.social.draft';
 const NOTES_DRAFT = 'ludy.notes.draft_write';
+const MEMBER_READ = 'ludy.member.read';
 // Step 0 two-step allowance (#6826): accepts either the current 5-scope / 3-write-scope set before Step 1
 // or the exact 6-scope / 4-write-scope set once `ludy.notes.draft_write` lands in Step 1. Zero weakening:
 // arbitrary scopes still fail, and once `ludy.notes.draft_write` exists it is held to every check below.
 const HAS_NOTES_DRAFT = (MCP_SCOPE_IDS as readonly string[]).includes(NOTES_DRAFT);
 const EXPECTED_SCOPES = HAS_NOTES_DRAFT
-  ? ['ludy.read', 'ludy.member.read', DRAFT, ENGAGE, ADS, NOTES_DRAFT]
-  : ['ludy.read', 'ludy.member.read', DRAFT, ENGAGE, ADS];
+  ? ['ludy.read', MEMBER_READ, DRAFT, ENGAGE, ADS, NOTES_DRAFT]
+  : ['ludy.read', MEMBER_READ, DRAFT, ENGAGE, ADS];
 const EXPECTED_WRITES = HAS_NOTES_DRAFT ? [DRAFT, ENGAGE, ADS, NOTES_DRAFT] : [DRAFT, ENGAGE, ADS];
 
 describe('the lists of MCP scopes agree (#3858 slice c)', () => {
@@ -48,8 +49,8 @@ describe('the lists of MCP scopes agree (#3858 slice c)', () => {
     expect([...MCP_SCOPE_IDS]).toEqual(EXPECTED_SCOPES);
     expect([...MCP_WRITE_SCOPE_IDS]).toEqual(EXPECTED_WRITES);
     expect([...MCP_WRITE_SCOPES].sort()).toEqual([...MCP_WRITE_SCOPE_IDS].sort());
-    // The runtime's list of a grant's scopes is the read scope and the write scopes (the member scope ships dark: no query declares it).
-    expect([...MCP_SCOPES].sort()).toEqual(['ludy.read', ...EXPECTED_WRITES].sort());
+    // The runtime's list of a grant's scopes is the read scopes (`ludy.read` and `ludy.member.read`, graduated in #7647 Step 2) and the write scopes.
+    expect([...MCP_SCOPES].sort()).toEqual(['ludy.read', MEMBER_READ, ...EXPECTED_WRITES].sort());
     // Every write scope has its sealed write context (Social draft, Engage/Ads of E2 #3861, and Notes draft-write of #6826 once Step 1 lands).
     expect([...MCP_WRITE_CONTEXT_SCOPES]).toEqual(EXPECTED_WRITES);
   });

@@ -69,6 +69,49 @@ export interface IntakeClassificationOutcome {
 
 export const INTAKE_UNRESOLVED_REASON_VI = 'Cần chọn loại chứng từ thủ công';
 
+// Only direct document uploads are allowed in universal intake (excludes eSign artifacts, HR contracts,
+// meeting media, social media, portal imports, invoice-correction agreements, and inbound emails; #8276).
+export const INTAKE_ALLOWED_FILE_SOURCES = ['upload'] as const;
+export type IntakeAllowedFileSource = (typeof INTAKE_ALLOWED_FILE_SOURCES)[number];
+
+const INTAKE_SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+const INTAKE_CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
+
+export function isAllowedIntakeFileSource(source: string): source is IntakeAllowedFileSource {
+  return (INTAKE_ALLOWED_FILE_SOURCES as readonly string[]).includes(source);
+}
+
+export function isValidIntakeSha256(hash: string): boolean {
+  return INTAKE_SHA256_HEX_RE.test(hash);
+}
+
+export function isValidIntakeTargetDirection(
+  targetKind: IntakeRuleTargetKind,
+  direction: IntakeDirection,
+): boolean {
+  switch (targetKind) {
+    case 'purchase_invoice':
+      return direction === 'purchase';
+    case 'sale_invoice':
+      return direction === 'sale';
+    case 'portal_list':
+      return direction === null || direction === 'purchase' || direction === 'sale';
+    case 'bank_statement':
+    case 'cash_voucher':
+    case 'supporting_doc':
+      return direction === null;
+  }
+}
+
+export function isValidIntakeAiReason(reason: string): boolean {
+  const trimmed = reason.trim();
+  return trimmed.length >= 1 && trimmed.length <= 300 && !INTAKE_CONTROL_OR_FORMAT_RE.test(reason);
+}
+
+export function canManageIntakeRules(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
 const PORTAL_LIST_MARKERS = [
   'danh sach hoa don',
   'bang ke hoa don',

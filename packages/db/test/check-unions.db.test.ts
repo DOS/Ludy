@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../src/migrate.ts';
 import {
   ACTOR_ORIGINS,
+  CONVERSATION_PARTY_LINKED_BYS,
   EXPENSE_BUDGET_CATEGORIES,
   RECURRING_EXPENSE_VOUCHER_TYPES,
   CASH_FORECAST_ITEM_CATEGORIES,
@@ -852,6 +853,7 @@ const UNIONS = unions({
   'ludy_kernel.channel_connection.status': CHANNEL_CONNECTION_STATUSES,
   'ludy_kernel.conversation.intent': CONVERSATION_INTENTS,
   'ludy_kernel.conversation.kind': CONVERSATION_KINDS,
+  'ludy_kernel.conversation.party_linked_by': CONVERSATION_PARTY_LINKED_BYS,
   'ludy_kernel.conversation.status': CONVERSATION_STATUSES,
   'ludy_kernel.conversation_attachment.content_type': ATTACHMENT_CONTENT_TYPES,
   'ludy_kernel.conversation_attachment.kind': CONVERSATION_KINDS,

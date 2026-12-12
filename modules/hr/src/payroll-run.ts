@@ -166,6 +166,8 @@ function calculationOf(person: Person, inputs: HrPayrollInputs, month: string, w
     overtime: inputs.overtime,
     nightHours: inputs.nightHours,
     bonus: toMoney(money(inputs.bonus).plus(inputs.retroPay).plus(inputs.kpiCommission ?? '0')),
+    ...(inputs.offboardingLeavePayout !== undefined ? { offboardingLeavePayout: inputs.offboardingLeavePayout } : {}),
+    ...(inputs.offboardingSeverance !== undefined ? { offboardingSeverance: inputs.offboardingSeverance } : {}),
     expenseReimbursement: inputs.expenseReimbursement,
     dependents: Array.from({ length: person.dependents }, () => ({ ownMonthlyIncome: '0' })),
     voluntaryPension: inputs.voluntaryPension,
@@ -1549,6 +1551,14 @@ export const lineInputsSet = defineCommand({
       input.inputs.kpiCommission === undefined || money(input.inputs.kpiCommission).equals(existing.kpiCommission ?? '0')
         ? (input.inputs.kpiCommissionFromEntries === undefined ? existing.kpiCommissionFromEntries : input.inputs.kpiCommissionFromEntries)
         : false;
+    const offboardingLeavePayout =
+      input.inputs.offboardingLeavePayout === undefined
+        ? existing.offboardingLeavePayout
+        : input.inputs.offboardingLeavePayout;
+    const offboardingSeverance =
+      input.inputs.offboardingSeverance === undefined
+        ? existing.offboardingSeverance
+        : input.inputs.offboardingSeverance;
     const nextInputs = zHrPayrollInputs.parse({
       ...input.inputs,
       overtime,
@@ -1574,6 +1584,8 @@ export const lineInputsSet = defineCommand({
       ...(allowancesFromCatalog !== undefined ? { allowancesFromCatalog } : {}),
       ...(kpiCommission !== undefined ? { kpiCommission } : {}),
       ...(kpiCommissionFromEntries !== undefined ? { kpiCommissionFromEntries } : {}),
+      ...(offboardingLeavePayout !== undefined ? { offboardingLeavePayout } : {}),
+      ...(offboardingSeverance !== undefined ? { offboardingSeverance } : {}),
     });
     const f = figuresOf(person, nextInputs, run.month, run.working_days);
     await updatePayLine(ctx, line.id, person.terms.id, nextInputs, f);

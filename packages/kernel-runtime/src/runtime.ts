@@ -76,7 +76,7 @@ export interface ExtensionQueryAccess {
 // (CommandDef.mcp) only from the short list below, which the owner widened one scope at a time (#3227, 2026-11-14: `ludy.social.draft`, one command that creates a
 // draft post for a person to review); every other command is closed to an MCP grant. ludy_kernel.agent_grant's CHECK lists the same scopes; a new one is a migration
 // and an entry here.
-export const MCP_READ_SCOPES = Object.freeze(['ludy.read'] as const);
+export const MCP_READ_SCOPES = Object.freeze(['ludy.read', 'ludy.member.read'] as const);
 export const MCP_WRITE_SCOPES = Object.freeze(['ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] as const);
 // The write scopes that have a sealed write context to enter (ADR-0051 decision 11, #3858 slice c). A scope is listed in MCP_WRITE_SCOPES before its commands exist, so a person can consent to it and the tool list can
 // be filtered by it; a command that declares a scope with no context here is refused at run time (rule `mcp_scope`), never run in another scope's context. A scope joins this list with the migration that seals its context
@@ -902,6 +902,10 @@ function mcpDetail(mcp: McpGrant): Record<string, unknown> {
 function authorizeMcp(access: McpAccess | McpWriteAccess | undefined, actor: Actor): void {
   if (actor.type !== 'user' || !actor.mcp) return;
   if (!access || !actor.mcp.scopes.includes(access.scope)) {
+    throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
+  }
+  // Private member read scope (#7647): strictly bound to a member grant; a company grant can never invoke a ludy.member.read query.
+  if (access.scope === 'ludy.member.read' && actor.mcp.kind !== 'member') {
     throw new DomainError('FORBIDDEN', 403, 'Quyền kết nối MCP không được thực hiện việc này', { rule: 'mcp_scope' });
   }
   // A scope that has no sealed write context yet (MCP_WRITE_CONTEXT_SCOPES): a grant may hold it, but a command that runs directly under it is refused here, after the context was entered, so the

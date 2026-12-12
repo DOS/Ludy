@@ -31,10 +31,7 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-// Step 0 (#8195, Engage security audit S3): `ludy_crm.sales_order_shipment` (INSERT only in `status = 'quoting'` shape with `quoted_fee_vnd = 0` and no tracking/carrier/settlement fields; no UPDATE, no DELETE)
-// is allowed in `mcp_write_row_ok`'s engage branch without being required before Step 1 lands. Step 1 graduates it into ENGAGE_TABLES and pins the exact quoting-only shape.
-const ENGAGE_TABLES_PENDING = ['ludy_crm.sales_order_shipment'];
+const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -477,6 +474,140 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     });
   });
 
+  it('lets the engage context insert only a quoting-shape GHN shipment row and refuses queued/quoted, non-zero fee, forged author, update, or delete (#8195)', async () => {
+    const entityId = randomUUID();
+    const quoteAcc = randomUUID();
+    const orderId = randomUUID();
+    const ghnConn = randomUUID();
+    const existingShipment = randomUUID();
+    await q(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1, $2, 'CTY GHN', 'branch', $3)`, [orgId, entityId, users.owner]);
+    await q(
+      `INSERT INTO ludy_crm.quote (org_id, id, deal_id, party_id, valid_until, created_by, status, number, sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total)
+       VALUES ($1, $2, $3, $4, '2031-02-01', $5, 'accepted', 'BG-GHN-1', now(), 'link', $6, 200000, 0, 200000)`,
+      [orgId, quoteAcc, s.deal, s.party, users.owner, entityId],
+    );
+    await q(
+      `INSERT INTO ludy_crm.sales_order (org_id, id, quote_id, deal_id, party_id, issuer_entity_id, number, order_date, buyer_name, subtotal, vat_amount, total, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, 'DH-GHN-1', '2026-12-12', 'Khach GHN', 200000, 0, 200000, $7)`,
+      [orgId, orderId, quoteAcc, s.deal, s.party, entityId, users.owner],
+    );
+    await q(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'shipping_ghn', 'ghn-1', 'GHN Test', $3)`,
+      [orgId, ghnConn, users.owner],
+    );
+    await q(
+      `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, quoted_at, created_by)
+       VALUES ($1, $2, $3, $4, 'ghn', 'quoted', 32500.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', now(), $5)`,
+      [orgId, existingShipment, orderId, ghnConn, users.owner],
+    );
+    const g = await grant(orgId, users.owner);
+    await inWrite(g, ENGAGE, async (attempt, c) => {
+      // Positive: exact quoting-only INSERT shape passes.
+      const okId = randomUUID();
+      expect(
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, cod_amount_vnd, weight_grams, service_type_id, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 0.00, 500, 2, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, okId, orderId, ghnConn, users.owner],
+        ),
+      ).toBeNull();
+      // Negative: queued or quoted status, non-zero quoted_fee_vnd, forged created_by, tracking_code, quoted_at, or DEFAULT VALUES are all refused.
+      refused(
+        'queued shipment insert',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'queued', 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoted shipment insert with forged fee',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, quoted_at, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoted', 15000.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', now(), $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with non-zero fee',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 15000.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment in another user name',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.admin],
+        ),
+      );
+      refused(
+        'quoting shipment with tracking code',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, tracking_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', 'FORGED', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged cod_collected_vnd',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, cod_collected_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 500000.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged status_history',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, status_history, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', '[{"status":"delivered","at":"2026-12-12T00:00:00Z"}]'::jsonb, 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged status_at',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, status_at, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now(), 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged last_polled_at',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, last_polled_at, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now(), 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged next_poll_after',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, next_poll_after, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now() + interval '1 hour', 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged poll_backoff_count',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, poll_backoff_count, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 3, 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused('shipment default values', await attempt(`INSERT INTO ludy_crm.sales_order_shipment DEFAULT VALUES`));
+      refused('shipment update', await attempt(`UPDATE ludy_crm.sales_order_shipment SET quoted_fee_vnd = 1.00 WHERE org_id = $2 AND id = $1`, [existingShipment, orgId]));
+      refused('shipment status update', await attempt(`UPDATE ludy_crm.sales_order_shipment SET status = 'queued' WHERE org_id = $2 AND id = $1`, [existingShipment, orgId]));
+      await kept('a shipment deleted', c, attempt, 'ludy_crm.sales_order_shipment', existingShipment);
+    });
+  });
+
   it('lets the ads context save a new AI draft of the grantor and edit no draft, and nothing else', async () => {
     const g = await grant(orgId, users.owner);
     await inWrite(g, ADS, async (attempt, c) => {
@@ -592,16 +723,14 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     const engageBranch = def.slice(engageIdx, adsIdx);
     const adsBranch = notesIdx === -1 ? def.slice(adsIdx) : def.slice(adsIdx, notesIdx);
     const named = (text: string) => [...text.matchAll(/p_table = '([a-z_]+\.[a-z_]+)'/g)].map((m) => m[1] as string).sort();
-    const namedEngage = named(engageBranch);
-    expect(namedEngage.filter((t) => !ENGAGE_TABLES_PENDING.includes(t))).toStrictEqual([...ENGAGE_TABLES].sort());
-    expect(namedEngage.filter((t) => !ENGAGE_TABLES.includes(t) && !ENGAGE_TABLES_PENDING.includes(t))).toEqual([]);
+    expect(named(engageBranch)).toStrictEqual([...ENGAGE_TABLES].sort());
     expect(named(adsBranch)).toStrictEqual([...ADS_TABLES].sort());
     if (notesIdx !== -1) {
       expect(named(def.slice(notesIdx))).toStrictEqual([...NOTES_DRAFT_TABLES].sort());
     }
     // Every table it names exists in the catalog (a renamed table would otherwise leave a branch that allows nothing, unnoticed).
     const exist = (await q<{ t: string }>(`SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')`)).rows.map((r) => r.t);
-    for (const t of [...ENGAGE_TABLES, ...ENGAGE_TABLES_PENDING, ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
+    for (const t of [...ENGAGE_TABLES, ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
   });
 
   it('never reaches another org: the sealed context of org A writes and updates nothing of org B, whatever the row names', async () => {

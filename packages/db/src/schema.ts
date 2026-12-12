@@ -1121,6 +1121,8 @@ export type PortalInvoiceRowTable = Refine<
 
 // Finance tables refined only for their legal entity (#1280).
 export type BankLineTable = Refine<G.FinanceBankLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+// Links between open bank statement lines and already-posted bank vouchers (#8168); one-way soft-unlink.
+export type BankLineVoucherLinkTable = Refine<G.FinanceBankLineVoucherLinkTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // The disposal voucher proposal of a fixed asset's end (#6715): append-only, the latest row of an asset is the live link; the entity is the asset's, filled by the database.
 export type FixedAssetEndProposalTable = Refine<G.FinanceFixedAssetEndProposalTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type DepreciationLineTable = Refine<G.FinanceDepreciationLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -1354,6 +1356,8 @@ export type CrmImportRowTable = Refine<
 // while the customer has not, resolved when a person closes it; an outbound message is queued, sending, sent, failed or unknown.
 export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
+// Who linked a thread to its customer (#8188): a person, or a connected AI app (a 'grant'); stamped by the database, null exactly when the thread has no customer.
+export const CONVERSATION_PARTY_LINKED_BYS = ['person', 'grant'] as const;
 // The intent a person applies to a conversation (CV3, #2306); what the AI coworker suggests is never stored, only this decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
@@ -1362,7 +1366,12 @@ export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unkn
 export const MESSAGE_HIDE_REQUESTS = ['hide', 'unhide'] as const;
 export type ConversationTable = Refine<
   G.KernelConversationTable,
-  { kind: (typeof CONVERSATION_KINDS)[number]; status: Generated<(typeof CONVERSATION_STATUSES)[number]>; intent: (typeof CONVERSATION_INTENTS)[number] | null }
+  {
+    kind: (typeof CONVERSATION_KINDS)[number];
+    status: Generated<(typeof CONVERSATION_STATUSES)[number]>;
+    intent: (typeof CONVERSATION_INTENTS)[number] | null;
+    party_linked_by: (typeof CONVERSATION_PARTY_LINKED_BYS)[number] | null;
+  }
 >;
 export type ConversationMessageTable = Refine<
   G.KernelConversationMessageTable,
@@ -1416,8 +1425,8 @@ export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
 // How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
 export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
-// Zalo ZNS booking reminders (#6829): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
-export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'manual'] as const;
+// Zalo ZNS booking reminders (#6829, #8197): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
+export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'page_unverified', 'zalo_share_info', 'manual'] as const;
 export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off'] as const;
 export const BOOKING_ZNS_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
 export type CrmBookingTable = Refine<
@@ -3675,6 +3684,7 @@ type Refined = Tables<{
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
   'ludy_finance.bank_line': BankLineTable;
+  'ludy_finance.bank_line_voucher_link': BankLineVoucherLinkTable;
   'ludy_finance.depreciation_line': DepreciationLineTable;
   'ludy_finance.purchase_line': PurchaseLineTable;
   'ludy_finance.purchase_tax_rate': PurchaseTaxRateTable;

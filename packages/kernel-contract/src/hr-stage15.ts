@@ -139,9 +139,13 @@ export function formatHrChatNotificationText(input: {
                     ? input.lang === 'vi'
                       ? 'Ludy HR: Khieu nai cham cong thang cua ban da duoc xu ly'
                       : 'Ludy HR: Your monthly timesheet dispute has been resolved'
-                    : input.lang === 'vi'
-                      ? 'Ludy HR: Ban co mot cap nhat moi can xem'
-                      : 'Ludy HR: You have a new HR update';
+                    : input.kind === 'offboarding_clearance_reminder'
+                      ? input.lang === 'vi'
+                        ? 'Ludy HR: Ban co dau muc ban giao nghi viec can hoan tat'
+                        : 'Ludy HR: You have pending offboarding clearance items to complete'
+                      : input.lang === 'vi'
+                        ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+                        : 'Ludy HR: You have a new HR update';
   const periodOrDate =
     typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
       ? input.summaryMeta.period.trim()

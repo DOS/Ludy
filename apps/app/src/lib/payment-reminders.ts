@@ -123,3 +123,20 @@ export function resolveSendSubject(editedSubject: string, fallbackSubject: strin
   if (channel === 'zalo_oa') return editedSubject.trim() || fallbackSubject;
   return editedSubject;
 }
+
+export type ReminderTextField = 'subject' | 'greeting' | 'lead' | 'closing';
+
+const REMINDER_TEXT_FIELDS: ReadonlySet<string> = new Set<ReminderTextField>(['subject', 'greeting', 'lead', 'closing']);
+
+// Reads the exact invalid field names from a REMINDER_AI_TEXT_INVALID refusal (`data.fields` on oRPC, `details.fields` on DomainError),
+// or returns null when the error carries no explicit field list so callers can fall back gracefully (#8256).
+export function reminderInvalidFields(error: unknown): ReadonlySet<ReminderTextField> | null {
+  const carrier = error as { data?: { fields?: unknown }; details?: { fields?: unknown } } | null | undefined;
+  const raw = carrier?.data?.fields ?? carrier?.details?.fields;
+  if (!Array.isArray(raw)) return null;
+  const fields = new Set<ReminderTextField>();
+  for (const item of raw) {
+    if (typeof item === 'string' && REMINDER_TEXT_FIELDS.has(item)) fields.add(item as ReminderTextField);
+  }
+  return fields.size > 0 ? fields : null;
+}

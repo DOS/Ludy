@@ -17,7 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
-import { EngageProposalCard, EngageProposalHiddenCard } from './engage-proposal-card.tsx';
+import { EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } from './engage-proposal-card.tsx';
 import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
 import { EInvoiceIssueCard } from './einvoice-issue-card.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
@@ -1033,7 +1033,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
         )}
         {item.canApprove && engage && (
           <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
-            {t('approveEngage')}
+            {t(engageApproveKey(item.kind))}
           </Button>
         )}
         {item.canApprove && issue && (
