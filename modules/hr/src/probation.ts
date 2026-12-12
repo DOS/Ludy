@@ -592,7 +592,7 @@ async function loadProbationDueQueue(
 
   const dateVn = vietnamToday(args.now);
   const todayCal = parseIsoCalendarDate(dateVn);
-  const day30WindowStart = addCalendarDaysIso(dateVn, -7);
+  const day30WindowStart = addCalendarDaysIso(dateVn, -Math.min(7, args.horizonDays));
   const horizonEnd = addCalendarDaysIso(dateVn, args.horizonDays);
   if (!todayCal || !day30WindowStart || !horizonEnd) {
     throw new DomainError('INTERNAL', 500, 'Lỗi xử lý ngày hệ thống');
@@ -1017,7 +1017,9 @@ export const probationRemindersSend = defineCommand({
       }
     }
 
-    const resultByEmp = new Map<string, HrProbationReminderDispatchItem>();
+    const itemKey = (employeeId: string, milestone: HrProbationMilestone, milestoneDate: string) =>
+      `${employeeId}:${milestone}:${milestoneDate}`;
+    const resultByItem = new Map<string, HrProbationReminderDispatchItem>();
     let queuedCount = 0;
     let deduplicatedCount = 0;
 
@@ -1026,7 +1028,7 @@ export const probationRemindersSend = defineCommand({
       const isDeduplicated = parsed.dryRun ? existingKeys.has(p.dedupeKey) : !wasQueued;
       if (wasQueued) queuedCount += 1;
       if (isDeduplicated) deduplicatedCount += 1;
-      resultByEmp.set(p.employeeId, {
+      resultByItem.set(itemKey(p.employeeId, p.milestone, p.milestoneDate), {
         employeeId: p.employeeId,
         milestone: p.milestone,
         milestoneDate: p.milestoneDate,
@@ -1036,10 +1038,12 @@ export const probationRemindersSend = defineCommand({
       });
     }
     for (const s of skippedItems) {
-      resultByEmp.set(s.employeeId, s);
+      resultByItem.set(itemKey(s.employeeId, s.milestone, s.milestoneDate), s);
     }
 
-    const items = bundle.evaluatedItems.map((entry) => resultByEmp.get(entry.item.employeeId)!);
+    const items = bundle.evaluatedItems.map(
+      (entry) => resultByItem.get(itemKey(entry.item.employeeId, entry.item.milestone, entry.item.milestoneDate))!,
+    );
 
     ctx.audit({
       dateVn: bundle.dateVn,

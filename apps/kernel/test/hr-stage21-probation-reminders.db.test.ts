@@ -495,6 +495,29 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       empExtend,
       empDay30,
     ]);
+
+    // Stale day-30 candidate from today - 5 (effectiveFrom = today - 35 -> day30 = today - 5):
+    // included in default 14d window ([-7d, +14d]) but excluded when horizonDays = 1 ([-1d, +1d]).
+    const empDay30Stale = await createEmployeeWithProbation({
+      name: 'Nguyen Stale 5 Ngay',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -35)!,
+      probationEndOn: addCalendarDaysIso(today, 25)!,
+    });
+    const wideQueue = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
+      horizonDays: 14,
+    });
+    expect(wideQueue.items.map((i) => i.employeeId)).toContain(empDay30Stale);
+
+    const narrowQueue = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
+      horizonDays: 1,
+    });
+    expect(narrowQueue.items.map((i) => i.employeeId)).toEqual([
+      empOverdue,
+      empDueToday,
+      empDueTomorrow,
+    ]);
   });
 
   it('dispatches PDPL link-only Zalo OA & Slack reminders, deduplicates idempotently, and delivers via worker sweep', async () => {
