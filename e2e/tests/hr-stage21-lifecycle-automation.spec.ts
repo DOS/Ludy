@@ -187,29 +187,6 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
       await memberCtx.close();
     }
 
-    // Seed enabled Telegram channel in DB so E2E never relies on external api.telegram.org
-    // and concurrent worker sweeps settle cleanly as 'skipped' (or remain 'queued').
-    exec(
-      `INSERT INTO ludy_hr.chat_channel (org_id, id, kind, label, enabled, saved_by)
-       VALUES (:'orgId'::uuid, :'channelId'::uuid, 'telegram', 'Telegram HR S21', true, :'savedBy'::uuid)`,
-      { orgId, channelId: tgChannelId, savedBy: ownerUserId },
-    );
-
-    // Owner (department manager) and member (exiting employee) both grant PDPL chat opt-in
-    const ownerOptIn = await postRpc(page.request, 'hr/self/chatLink/save', ownerToken, slug, {
-      channelId: tgChannelId,
-      externalChatId: '111222333',
-      consentAccepted: true,
-    });
-    expect(ownerOptIn.status, `owner chatLink save failed: ${ownerOptIn.text}`).toBe(200);
-
-    const memberOptIn = await postRpc(page.request, 'hr/self/chatLink/save', memberToken, slug, {
-      channelId: tgChannelId,
-      externalChatId: '444555666',
-      consentAccepted: true,
-    });
-    expect(memberOptIn.status, `member chatLink save failed: ${memberOptIn.text}`).toBe(200);
-
     // Create department managed by owner
     const deptRes = await postRpc(page.request, 'hr/departments/add', ownerToken, slug, {
       name: 'Phòng Kỹ thuật',
@@ -224,6 +201,46 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
       managerUserId: ownerUserId,
     });
     expect(setMgrRes.status, `setManager failed: ${setMgrRes.text}`).toBe(200);
+
+    // Link owner to an active official employee record before hr/self/chatLink/save
+    // (hr.self.chat_link.save requires an active linked employee via resolveSelfEmployee).
+    const ownerHireYear = Number(currentYear) - 1;
+    const addOwnerEmp = await postRpc(page.request, 'hr/payroll/employees/add', ownerToken, slug, {
+      displayName: 'Phạm Quản Lý Chính Thức',
+      departmentId: deptId,
+      jobTitle: 'Trưởng phòng Kỹ thuật',
+      employment: {
+        effectiveFrom: `${ownerHireYear}-01-01`,
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '22000000',
+        payFunction: 'admin',
+      },
+    });
+    expect(addOwnerEmp.status, `add owner employee failed: ${addOwnerEmp.text}`).toBe(200);
+    const ownerEmpId = (addOwnerEmp.json as { json: { employeeId: string } }).json.employeeId;
+
+    const linkOwner = await postRpc(page.request, 'hr/payroll/employees/linkMember', ownerToken, slug, {
+      employeeId: ownerEmpId,
+      userId: ownerUserId,
+    });
+    expect(linkOwner.status, `linkOwner failed: ${linkOwner.text}`).toBe(200);
+
+    // Seed enabled Telegram channel in DB so E2E never relies on external api.telegram.org
+    // and concurrent worker sweeps settle cleanly as 'skipped' (or remain 'queued').
+    exec(
+      `INSERT INTO ludy_hr.chat_channel (org_id, id, kind, label, enabled, saved_by)
+       VALUES (:'orgId'::uuid, :'channelId'::uuid, 'telegram', 'Telegram HR S21', true, :'savedBy'::uuid)`,
+      { orgId, channelId: tgChannelId, savedBy: ownerUserId },
+    );
+
+    // Owner (department manager) grants PDPL chat opt-in while linked as active employee
+    const ownerOptIn = await postRpc(page.request, 'hr/self/chatLink/save', ownerToken, slug, {
+      channelId: tgChannelId,
+      externalChatId: '111222333',
+      consentAccepted: true,
+    });
+    expect(ownerOptIn.status, `owner chatLink save failed: ${ownerOptIn.text}`).toBe(200);
 
     // Employee 1: day_30_checkin milestone (started 28 days ago, 60 inclusive days => diff = 59)
     const prob30Start = addDaysIso(todayIso, -28);
@@ -292,6 +309,14 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
       userId: memberUserId,
     });
     expect(linkExit.status, `linkMember failed: ${linkExit.text}`).toBe(200);
+
+    // Member grants PDPL chat opt-in AFTER linking and BEFORE employees/end marks status = 'ended'
+    const memberOptIn = await postRpc(page.request, 'hr/self/chatLink/save', memberToken, slug, {
+      channelId: tgChannelId,
+      externalChatId: '444555666',
+      consentAccepted: true,
+    });
+    expect(memberOptIn.status, `member chatLink save failed: ${memberOptIn.text}`).toBe(200);
 
     // Ensure positive unused leave even in January via opening_balance
     const leaveSet = await postRpc(page.request, 'hr/payroll/leave/set', ownerToken, slug, {
