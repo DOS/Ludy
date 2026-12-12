@@ -9766,7 +9766,7 @@ export const en = {
       reloadLatest: 'Load latest version',
       addSubpage: '+ Sub-page',
       subpageDefaultTitle: 'New sub-page',
-      subpagesCount: '{count} sub-pages',
+      subpagesCount: 'Sub-pages ({count})',
       expandSubpages: 'Expand sub-pages of {title}',
       collapseSubpages: 'Collapse sub-pages of {title}',
       parentPageLabel: 'Sub-page of:',

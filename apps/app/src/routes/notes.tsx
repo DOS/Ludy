@@ -243,7 +243,7 @@ function Editor({
   const editable = (note.mine || isCollaborativeWiki) && writer && !inTrash;
   const canEditAuthorOnly = note.mine && writer && !inTrash;
   const canToggleWiki = note.visibility === 'org' && mayManage && !inTrash;
-  const canAddSubpage = writer && !inTrash && (note.parentNoteId ?? null) === null;
+  const canAddSubpage = (editable || mayManage) && !inTrash && (note.parentNoteId ?? null) === null;
   const parentNote = useMemo(
     () => (note.parentNoteId ? linkableNotes.find((item) => item.id === note.parentNoteId) ?? null : null),
     [note.parentNoteId, linkableNotes],
@@ -1502,7 +1502,10 @@ function Editor({
               </div>
             )}
             {state === 'conflict' && (
-              <NoteRevisionConflictBanner reloading={reloadingLatest} onReload={() => void reload()} />
+              <NoteRevisionConflictBanner
+                reloading={reloadingLatest}
+                onReload={() => void reload().catch((err) => toast(errorMessage(err), 'error'))}
+              />
             )}
             {state === 'error' && <ErrorText>{errorMessage(saveError)}</ErrorText>}
 

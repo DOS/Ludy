@@ -55,6 +55,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_parent_parent uuid;
   v_parent_vis text;
+  v_parent_editable boolean;
   v_parent_author uuid;
   v_parent_deleted timestamptz;
   v_ctx_org uuid := ludy_kernel.ctx_org_id();
@@ -66,12 +67,34 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- When restoring a trashed sub-page, detach it cleanly if its parent was deleted, reparented, or made incompatible.
+  IF TG_OP = 'UPDATE'
+     AND OLD.deleted_at IS NOT NULL
+     AND NEW.deleted_at IS NULL
+     AND NEW.parent_note_id IS NOT DISTINCT FROM OLD.parent_note_id THEN
+    SELECT n.parent_note_id, n.visibility, n.author_user_id, n.deleted_at
+      INTO v_parent_parent, v_parent_vis, v_parent_author, v_parent_deleted
+      FROM ludy_notes.note n
+     WHERE n.org_id = NEW.org_id
+       AND n.id = NEW.parent_note_id
+       FOR SHARE;
+
+    IF NOT FOUND
+       OR v_parent_deleted IS NOT NULL
+       OR v_parent_parent IS NOT NULL
+       OR (v_parent_vis = 'private' AND NEW.visibility = 'org')
+       OR (NEW.visibility = 'private' AND v_parent_author IS DISTINCT FROM NEW.author_user_id) THEN
+      NEW.parent_note_id := NULL;
+      RETURN NEW;
+    END IF;
+  END IF;
+
   IF TG_OP = 'INSERT'
      OR NEW.parent_note_id IS DISTINCT FROM OLD.parent_note_id
      OR NEW.visibility IS DISTINCT FROM OLD.visibility
      OR NEW.author_user_id IS DISTINCT FROM OLD.author_user_id THEN
-    SELECT n.parent_note_id, n.visibility, n.author_user_id, n.deleted_at
-      INTO v_parent_parent, v_parent_vis, v_parent_author, v_parent_deleted
+    SELECT n.parent_note_id, n.visibility, n.editable_by_org, n.author_user_id, n.deleted_at
+      INTO v_parent_parent, v_parent_vis, v_parent_editable, v_parent_author, v_parent_deleted
       FROM ludy_notes.note n
      WHERE n.org_id = NEW.org_id
        AND n.id = NEW.parent_note_id
@@ -105,16 +128,36 @@ BEGIN
       END IF;
     END IF;
 
+    IF NEW.visibility = 'private' AND v_parent_author IS DISTINCT FROM NEW.author_user_id THEN
+      RAISE EXCEPTION 'NOTES_PARENT_NOT_ACCESSIBLE' USING ERRCODE = '42501';
+    END IF;
+
+    -- Plain members may only attach sub-pages under their own notes or opt-in Wiki (`editable_by_org`) shared notes.
+    IF v_ctx_org IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.parent_note_id IS DISTINCT FROM OLD.parent_note_id) THEN
+      IF v_parent_author IS DISTINCT FROM v_ctx_user
+         AND NOT (
+           v_parent_vis = 'org'
+           AND (
+             v_parent_editable IS TRUE
+             OR v_ctx_user IS NULL
+             OR EXISTS (
+               SELECT 1 FROM ludy_kernel.tenant_member m
+                WHERE m.org_id = NEW.org_id
+                  AND m.user_id = v_ctx_user
+                  AND m.role IN ('owner', 'admin')
+             )
+           )
+         ) THEN
+        RAISE EXCEPTION 'NOTES_PARENT_AUTHOR_ONLY' USING ERRCODE = '42501';
+      END IF;
+    END IF;
+
     IF v_parent_parent IS NOT NULL THEN
       RAISE EXCEPTION 'NOTES_PARENT_MAX_DEPTH' USING ERRCODE = '23514';
     END IF;
 
     IF v_parent_vis = 'private' AND NEW.visibility = 'org' THEN
       RAISE EXCEPTION 'NOTES_SHARED_UNDER_PRIVATE_PARENT' USING ERRCODE = '23514';
-    END IF;
-
-    IF NEW.visibility = 'private' AND v_parent_author IS DISTINCT FROM NEW.author_user_id THEN
-      RAISE EXCEPTION 'NOTES_PARENT_NOT_ACCESSIBLE' USING ERRCODE = '42501';
     END IF;
 
     IF TG_OP = 'UPDATE' AND EXISTS (
@@ -132,7 +175,7 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_notes.note_wiki_integrity() FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 
 DROP TRIGGER IF EXISTS b_note_wiki_integrity ON ludy_notes.note;
-CREATE TRIGGER b_note_wiki_integrity BEFORE INSERT OR UPDATE OF parent_note_id, visibility, author_user_id ON ludy_notes.note
+CREATE TRIGGER b_note_wiki_integrity BEFORE INSERT OR UPDATE OF parent_note_id, visibility, author_user_id, deleted_at ON ludy_notes.note
   FOR EACH ROW EXECUTE FUNCTION ludy_notes.note_wiki_integrity();
 
 -- Detach shared or foreign-authored child notes if a shared parent note is switched back to private,

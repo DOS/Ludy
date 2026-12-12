@@ -168,6 +168,9 @@ export function rethrowNotebookConstraintError(err: unknown): never {
   if (pgErr?.code === '42501' && pgErr.message?.includes('NOTES_PARENT_NOT_ACCESSIBLE')) {
     throw parentNotFound();
   }
+  if (pgErr?.code === '42501' && pgErr.message?.includes('NOTES_PARENT_AUTHOR_ONLY')) {
+    throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú cha, quản trị viên, hoặc ghi chú Wiki mới thêm được trang con');
+  }
   if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_PARENT_MAX_DEPTH')) {
     throw parentMaxDepth();
   }
@@ -232,6 +235,7 @@ async function validateParentForNote(
   childNoteId: string | null,
   noteAuthorUserId: string,
   noteVisibility: NoteVisibility,
+  callerUserId: string,
 ): Promise<string> {
   const normParentId = parentNoteId.toLowerCase();
   if (childNoteId !== null && normParentId === childNoteId.toLowerCase()) {
@@ -239,12 +243,18 @@ async function validateParentForNote(
   }
   const parent = await ctx.trx
     .selectFrom('ludy_notes.note')
-    .select(['id', 'author_user_id', 'visibility', 'parent_note_id', 'deleted_at'])
+    .select(['id', 'author_user_id', 'visibility', 'editable_by_org', 'parent_note_id', 'deleted_at'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', normParentId)
     .executeTakeFirst();
   if (!parent || parent.deleted_at !== null) throw parentNotFound();
   if (noteVisibility === 'private' && parent.author_user_id !== noteAuthorUserId) throw parentNotFound();
+  const isParentAuthor = parent.author_user_id === callerUserId;
+  const isParentManager = parent.visibility === 'org' && ctx.role !== null && MANAGERS.includes(ctx.role);
+  const isParentWiki = parent.visibility === 'org' && parent.editable_by_org;
+  if (!isParentAuthor && !isParentManager && !isParentWiki) {
+    throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú cha, quản trị viên, hoặc ghi chú Wiki mới thêm được trang con');
+  }
   if (noteVisibility === 'org' && parent.visibility === 'private') throw sharedUnderPrivateParent();
   if (parent.parent_note_id !== null) throw parentMaxDepth();
   if (childNoteId !== null) {
@@ -376,7 +386,7 @@ export const noteCreate = defineCommand({
     if (rawParentId !== null) {
       if (notebookId === null) await lockNotesEraseShared(ctx);
       await lockNote(ctx, rawParentId, true);
-      parentNoteId = await validateParentForNote(ctx, rawParentId, null, userId, input.visibility);
+      parentNoteId = await validateParentForNote(ctx, rawParentId, null, userId, input.visibility, userId);
     }
     let row: { id: string; visibility: NoteVisibility; revision: number };
     try {
@@ -542,7 +552,7 @@ export const noteUpdate = defineCommand({
       input.parentNoteId !== undefined
         ? input.parentNoteId === null
           ? null
-          : await validateParentForNote(ctx, input.parentNoteId, before.id, before.author_user_id, before.visibility)
+          : await validateParentForNote(ctx, input.parentNoteId, before.id, before.author_user_id, before.visibility, userId)
         : before.parent_note_id;
 
     const nextTitle = input.title ?? before.title;
@@ -752,6 +762,7 @@ export const noteRefreshFromMeetingSummary = defineCommand({
         title: nextTitle,
         body: nextBody,
         tainted: true,
+        last_edited_by: userId,
         revision: before.revision + 1,
         updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
       })

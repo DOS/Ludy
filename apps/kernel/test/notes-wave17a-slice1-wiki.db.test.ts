@@ -433,6 +433,63 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
       ),
     ).resolves.toMatchObject({ code: 'NOTE_PARENT_NOT_FOUND', status: 404 });
 
+    // Plain member cannot attach a sub-page under another user's read-only (editable_by_org = false) shared note.
+    const readOnlyShared = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Thông báo chỉ đọc',
+      visibility: 'org',
+      editableByOrg: false,
+    });
+    await expect(
+      catchDomain(() =>
+        o.exec(o.member, 'notes.note.create', {
+          title: 'Trang con trái phép',
+          visibility: 'org',
+          parentNoteId: readOnlyShared.noteId,
+        }),
+      ),
+    ).resolves.toMatchObject({ code: 'NOTE_AUTHOR_ONLY', status: 403 });
+
+    // Restoring a trashed child after its parent became a sub-page cleanly detaches the child (prevents 3-level tree).
+    const trashParent = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Cha sẽ lồng',
+      visibility: 'org',
+      editableByOrg: true,
+    });
+    const trashChild = await o.exec<NoteWritten>(o.author, 'notes.note.create', {
+      title: 'Con sẽ vào thùng rác',
+      visibility: 'org',
+      editableByOrg: true,
+      parentNoteId: trashParent.noteId,
+    });
+    await o.exec(o.author, 'notes.note.delete', { noteId: trashChild.noteId });
+    await o.exec(o.author, 'notes.note.update', {
+      noteId: trashParent.noteId,
+      revision: 1,
+      parentNoteId: otherRootOrg.noteId,
+    });
+    await o.exec(o.author, 'notes.note.restore', { noteId: trashChild.noteId });
+    const restoredChild = await o.query<Note>(o.author, 'notes.note.get', { noteId: trashChild.noteId });
+    expect(restoredChild.deletedAt).toBeNull();
+    expect(restoredChild.parentNoteId).toBeNull();
+
+    // Rolling 20-snapshot version pruning works when a collaborating member edits a Wiki note >20 times.
+    let rev = 1;
+    for (let i = 1; i <= 22; i += 1) {
+      const next = await o.exec<NoteWritten>(o.member, 'notes.note.update', {
+        noteId: otherRootOrg.noteId,
+        revision: rev,
+        body: `Cập nhật cộng tác lần ${i}`,
+      });
+      rev = next.revision;
+    }
+    const prunedCount = await admin(
+      async (c) =>
+        Number(
+          (await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_notes.note_version WHERE org_id = $1 AND note_id = $2`, [o.orgId, otherRootOrg.noteId])).rows[0]?.n ?? '0',
+        ),
+    );
+    expect(prunedCount).toBe(20);
+
     // Hard-deleting parent via trash_empty triggers ON DELETE SET NULL (parent_note_id) without failing org_id NOT NULL.
     await o.exec(o.author, 'notes.note.delete', { noteId: rootOrg.noteId });
     await admin((c) =>
