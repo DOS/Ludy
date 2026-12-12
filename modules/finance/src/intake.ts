@@ -6,7 +6,6 @@
 //   finance.intake.item_apply_ai.
 // - Batch approval (finance.intake.approve_batch) is bounded to 100 clean high-confidence items and NEVER auto-posts
 //   to journal_entry.
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -92,10 +91,30 @@ interface IntakeAiApplyGrantState extends IntakeAiApplyGrant {
 // Single-use in-process capability scope bound to one verified Tier 2 Ly AI classification result (#8276).
 // Prevents direct calls to finance.intake.item_apply_ai from bypassing runIntakeTier2Ai, DraftBudget,
 // the AI budget meter, or the kill switch.
-const intakeAiApplyStorage = new AsyncLocalStorage<IntakeAiApplyGrantState>();
+const intakeAiApplyGrants = new Map<string, IntakeAiApplyGrantState>();
 
-export function withIntakeAiApplyAuth<T>(grant: IntakeAiApplyGrant, fn: () => Promise<T>): Promise<T> {
-  return intakeAiApplyStorage.run({ ...grant, consumed: false }, fn);
+function intakeAiApplyGrantKey(orgId: string, userId: string, itemId: string): string {
+  return `${orgId.toLowerCase()}:${userId.toLowerCase()}:${itemId.toLowerCase()}`;
+}
+
+export async function withIntakeAiApplyAuth<T>(grant: IntakeAiApplyGrant, fn: () => Promise<T>): Promise<T> {
+  const key = intakeAiApplyGrantKey(grant.orgId, grant.userId, grant.itemId);
+  if (intakeAiApplyGrants.has(key)) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ luồng phân loại AI hợp lệ của hệ thống mới được áp dụng kết quả phân loại chứng từ',
+    );
+  }
+  const state: IntakeAiApplyGrantState = { ...grant, consumed: false };
+  intakeAiApplyGrants.set(key, state);
+  try {
+    return await fn();
+  } finally {
+    if (intakeAiApplyGrants.get(key) === state) {
+      intakeAiApplyGrants.delete(key);
+    }
+  }
 }
 
 function consumeIntakeAiApplyAuth(
@@ -109,7 +128,8 @@ function consumeIntakeAiApplyAuth(
     reason: string;
   },
 ): void {
-  const grant = intakeAiApplyStorage.getStore();
+  const key = intakeAiApplyGrantKey(orgId, userId, input.itemId);
+  const grant = intakeAiApplyGrants.get(key);
   if (
     !grant ||
     grant.consumed ||
@@ -128,6 +148,7 @@ function consumeIntakeAiApplyAuth(
     );
   }
   grant.consumed = true;
+  intakeAiApplyGrants.delete(key);
 }
 
 async function assertValidIntakeFile(
@@ -136,8 +157,8 @@ async function assertValidIntakeFile(
   expectedCreatorId: string,
   legalEntityId: string,
 ): Promise<AccessibleOrgFile> {
-  // Enforce the exact kernel.file.get gate (org ownership, ludy_sign.can_read_sign_file 404 parity for sealed
-  // HR/eSign artifacts, and original_deleted_at 409) before checking upload source, creator, entity, and integrity (#8276).
+  // Enforce the exact kernel.file.get gate (org ownership, sealed HR/eSign file 404 parity,
+  // and original_deleted_at 409) before checking upload source, creator, entity, and integrity (#8276).
   const file = await readAccessibleOrgFile(ctx, fileId);
   if (file.id.toLowerCase() !== fileId.toLowerCase()) {
     throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');

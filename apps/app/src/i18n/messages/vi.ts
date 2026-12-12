@@ -28817,7 +28817,6 @@ export const vi = {
       PARTY_CHANGING: 'Khách hàng này đang được gộp hoặc tách. Hãy thử lại sau giây lát.',
       INTAKE_BATCH_NOT_FOUND: 'Không tìm thấy đợt tải chứng từ này.',
       INTAKE_ITEM_NOT_FOUND: 'Không tìm thấy mục chứng từ này trong đợt tải lên.',
-      INTAKE_FILE_NOT_FOUND: 'Không tìm thấy tệp chứng từ đã tải lên.',
       INTAKE_ITEM_NOT_CLEAN: 'Chỉ được duyệt nhanh các chứng từ độ tin cậy cao và không có cảnh báo chặn.',
       INTAKE_RULE_NOT_FOUND: 'Không tìm thấy quy tắc phân loại chứng từ này.',
       INTAKE_RULE_TEXT_EMPTY: 'Từ khóa học quy tắc phân loại không được để trống.',
