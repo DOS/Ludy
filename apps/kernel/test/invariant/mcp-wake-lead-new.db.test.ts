@@ -89,10 +89,11 @@ suite('Meta Lead Ads wake (kernel.wake.leads / engage.lead_new) and conversation
          VALUES ($1, $2, 'facebook_page', $3, $4)`,
         [orgId, identId, `${opts.kind}:${convId.slice(0, 8)}`, CANARY_NAME],
       );
+      const status = opts.status ?? 'new';
       await rows(
         `INSERT INTO ludy_kernel.conversation
-           (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_inbound_at, last_message_at, opened_at, sender_unverified, lead_form_name, lead_ad_name, lead_form_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 1, now() - ($8 || ' hours')::interval, now() - ($8 || ' hours')::interval, now() - ($8 || ' hours')::interval, $9, $10, $11, $12)`,
+           (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, status, resolved_at, last_seq, last_inbound_at, last_message_at, opened_at, sender_unverified, lead_form_name, lead_ad_name, lead_form_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, now() - ($9 || ' hours')::interval, now() - ($9 || ' hours')::interval, now() - ($9 || ' hours')::interval, $10, $11, $12, $13)`,
         [
           orgId,
           convId,
@@ -100,7 +101,8 @@ suite('Meta Lead Ads wake (kernel.wake.leads / engage.lead_new) and conversation
           opts.kind,
           `${opts.kind}:${convId.slice(0, 8)}`,
           identId,
-          opts.status ?? 'new',
+          status,
+          status === 'resolved' ? new Date() : null,
           String(opts.ageHours),
           opts.kind === 'lead',
           opts.kind === 'lead' ? CANARY_FORM : null,
