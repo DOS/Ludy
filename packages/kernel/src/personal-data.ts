@@ -5449,10 +5449,13 @@ export const personalDataErase = defineCommand({
       // Pending unpublished scheduled Project Comms drafts across all org authors (#8340): deleted via owner-only definer
       // inside !shortNumber so 8-9 digit probes respect SHORT_NUMBER_COLUMNS, while remaining callable when Projects is off.
       const { rows: commsScheduledErased } = await sql<{
-        summary: { messages?: number; attachments?: number };
+        summary: { messages?: number; attachments?: number; message_ids?: unknown };
       }>`
         SELECT ludy_projects.personal_data_erase_comms_scheduled(${probe.kind}, ${probeValue(probe)}) AS summary`.execute(ctx.trx);
       const commsScheduledSummary = commsScheduledErased[0]?.summary;
+      const commsScheduledMessageIds = Array.isArray(commsScheduledSummary?.message_ids)
+        ? commsScheduledSummary.message_ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [];
       add('ludy_projects.project_comms_message.body', Number(commsScheduledSummary?.messages ?? 0));
       add('ludy_projects.project_comms_attachment.filename', Number(commsScheduledSummary?.attachments ?? 0));
 
@@ -5500,14 +5503,22 @@ export const personalDataErase = defineCommand({
                RETURNING pca.id`.execute(ctx.trx);
       add('ludy_projects.project_comms_attachment.filename', erasedCommsAttachments.length);
 
-      if (commsChannels.length > 0 || commsThreads.length > 0 || commsMessages.length > 0) {
+      if (
+        commsChannels.length > 0 ||
+        commsThreads.length > 0 ||
+        commsMessages.length > 0 ||
+        commsScheduledMessageIds.length > 0
+      ) {
         const channelIds = commsChannels.map((c) => c.id);
         const nextChannelNames = commsChannels.map((c) => c.next_name);
         const nextChannelDescriptions = commsChannels.map((c) => c.next_desc);
         const threadIds = commsThreads.map((t) => t.id);
         const nextThreadTitles = commsThreads.map((t) => t.next_title);
-        const messageIds = commsMessages.map((m) => m.id);
-        const nextMessageBodies = commsMessages.map((m) => m.next_body);
+        const messageIds = [...commsMessages.map((m) => m.id), ...commsScheduledMessageIds];
+        const nextMessageBodies = [
+          ...commsMessages.map((m) => m.next_body),
+          ...commsScheduledMessageIds.map(() => REDACTED_MARK),
+        ];
         await sql`
           SELECT ludy_kernel.idempotency_scrub_personal_data_comms(
             ${channelIds}::text[],

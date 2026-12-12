@@ -690,6 +690,18 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
       expect.arrayContaining([`projects/${o.orgId}/${schedAttId}`, `projects/${o.orgId}/${pubAttId}`]),
     );
 
+    // Cached idempotency_key response for the erased scheduled draft must also have PII scrubbed.
+    const leakedIdem = await withAdmin((c) =>
+      c.query<{ key: string }>(
+        `SELECT key FROM ludy_kernel.idempotency_key
+          WHERE org_id = $1
+            AND command = 'projects.comms.message.create'
+            AND response::text ILIKE $2`,
+        [o.orgId, `%${piiEmail}%`],
+      ),
+    );
+    expect(leakedIdem.rows).toEqual([]);
+
     // Put org into aged offboarding and verify cumulative org_purge deletes Comms attachment blob & bookmark/attachment rows
     const dayMs = 24 * HOUR_MS;
     await withAdmin(async (c) => {

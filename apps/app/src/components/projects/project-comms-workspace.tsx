@@ -1068,18 +1068,22 @@ export function ProjectCommsWorkspace({
       });
       if (filesToUpload.length > 0) {
         setUploadingFiles(true);
+        let uploadedCount = 0;
         try {
           for (const file of filesToUpload) {
             await uploadProjectCommsAttachment(projectId, activeThread.id, created.message.id, file, slug);
+            uploadedCount += 1;
+            setPendingReplyFiles((prev) => prev.filter((item) => item !== file));
           }
-          setPendingReplyFiles([]);
-          await invalidateCommsQueries();
           toast(t('comms.attachmentUploadedToast'), 'success');
         } catch (err) {
           const msg = errorMessage(err);
           setAttachmentActionError(msg);
           toast(msg, 'error');
         } finally {
+          if (uploadedCount > 0) {
+            await invalidateCommsQueries();
+          }
           setUploadingFiles(false);
         }
       }
@@ -1092,18 +1096,22 @@ export function ProjectCommsWorkspace({
     if (!activeThread || !effectiveCanWrite || !files || files.length === 0) return;
     setUploadingMessageId(messageId);
     setAttachmentActionError(null);
+    let uploadedCount = 0;
     try {
       const list = Array.from(files).slice(0, PROJECT_COMMS_ATTACHMENTS_MAX);
       for (const file of list) {
         await uploadProjectCommsAttachment(projectId, activeThread.id, messageId, file, slug);
+        uploadedCount += 1;
       }
-      await invalidateCommsQueries();
       toast(t('comms.attachmentUploadedToast'), 'success');
     } catch (err) {
       const msg = errorMessage(err);
       setAttachmentActionError(msg);
       toast(msg, 'error');
     } finally {
+      if (uploadedCount > 0) {
+        await invalidateCommsQueries();
+      }
       setUploadingMessageId(null);
     }
   };
@@ -3178,7 +3186,7 @@ export function ProjectCommsWorkspace({
                     params={{ slug }}
                     search={{ note: decisionNoteSavedId }}
                     data-testid="comms-decision-note-saved-link"
-                    className="font-medium text-primary underline underline-offset-2"
+                    className="inline-flex min-h-11 items-center font-medium text-primary underline underline-offset-2 md:min-h-0"
                   >
                     {t('comms.decisionNoteOpenNote')}
                   </Link>

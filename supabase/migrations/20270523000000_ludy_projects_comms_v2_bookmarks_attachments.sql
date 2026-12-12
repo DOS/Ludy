@@ -246,6 +246,7 @@ DECLARE
   v_org uuid := ludy_kernel.ctx_org_id();
   v_att_rows integer := 0;
   v_msg_rows integer := 0;
+  v_msg_ids text[] := ARRAY[]::text[];
 BEGIN
   IF v_org IS NULL
      OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
@@ -253,6 +254,13 @@ BEGIN
     RAISE EXCEPTION 'PERSONAL_DATA_OWNER_ONLY' USING ERRCODE = '42501';
   END IF;
   PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
+  IF p_kind = 'digits' AND pg_catalog.length(p_value) < 10 THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'messages', 0,
+      'attachments', 0,
+      'message_ids', '[]'::jsonb
+    );
+  END IF;
 
   -- Acquire locks on matching pending scheduled parent messages in canonical id ASC order first
   -- so concurrent attachment uploads/deletes never invert lock order.
@@ -291,14 +299,24 @@ BEGIN
 
   -- Delete matching unpublished scheduled drafts across all org authors (RLS normally hides other authors' drafts);
   -- ON DELETE CASCADE removes any remaining attachments/bookmarks and enqueues blob cleanup.
-  DELETE FROM ludy_projects.project_comms_message m
-   WHERE m.org_id = v_org
-     AND m.scheduled_for IS NOT NULL
-     AND m.published_at IS NULL
-     AND ludy_kernel.text_mentions(m.body, p_kind, p_value);
-  GET DIAGNOSTICS v_msg_rows = ROW_COUNT;
+  WITH gone AS (
+    DELETE FROM ludy_projects.project_comms_message m
+     WHERE m.org_id = v_org
+       AND m.scheduled_for IS NOT NULL
+       AND m.published_at IS NULL
+       AND ludy_kernel.text_mentions(m.body, p_kind, p_value)
+    RETURNING m.id
+  )
+  SELECT pg_catalog.count(*)::integer,
+         COALESCE(pg_catalog.array_agg(g.id::text ORDER BY g.id), ARRAY[]::text[])
+    INTO v_msg_rows, v_msg_ids
+    FROM gone g;
 
-  RETURN pg_catalog.jsonb_build_object('messages', v_msg_rows, 'attachments', v_att_rows);
+  RETURN pg_catalog.jsonb_build_object(
+    'messages', v_msg_rows,
+    'attachments', v_att_rows,
+    'message_ids', pg_catalog.to_jsonb(v_msg_ids)
+  );
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_projects.personal_data_erase_comms_scheduled(text, text) FROM PUBLIC;
