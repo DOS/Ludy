@@ -13,8 +13,8 @@ const CALL_TIMEOUT_MS = 20_000;
 const OBJECT_ID = /^\d{1,32}$/;
 
 export interface MetaAdActivatorOptions {
-  // The secret of the write app that issued the token.
-  appSecret: string;
+  // The secret of the write app that issued the token (optional for external OAuth hub-backed usage).
+  appSecret?: string;
   graphVersion?: string;
   fetch?: Fetch;
   now?: () => Date;
@@ -40,7 +40,7 @@ export class MetaAdActivator implements AdActivator {
   private readonly now: () => Date;
 
   constructor(options: MetaAdActivatorOptions) {
-    this.graph = new Graph(options.appSecret, options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphHostOnly(options.fetch));
+    this.graph = new Graph(options.appSecret ?? '', options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphHostOnly(options.fetch));
     this.now = options.now ?? (() => new Date());
   }
 

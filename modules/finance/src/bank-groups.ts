@@ -16,7 +16,8 @@ import { voucherCode, zAccountCode, zId, zLedgerPeriod, zBankMatchedBy, type Ban
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
-import { BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
+import { openBankLine } from './bank-open-line.ts';
+import { BANK_LINE_PENDING_COMMANDS, BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
 import { numbersIn } from './domain/bank-match.ts';
 import { classifyLine, invoiceKey, sharedInvoices, type Classified } from './domain/bank-groups.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -92,19 +93,23 @@ export const bankMatchGroups = defineQuery({
   handler: async (ctx, input): Promise<BankMatchGroups> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
-    const ids = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('bank_account', '=', input.bankAccount)
-      .where('value_date', '>=', period.from)
-      .where('value_date', '<=', period.to)
-      .orderBy('value_date')
-      .orderBy('import_id')
-      .orderBy('position')
-      .limit(BANK_SUGGESTIONS_MAX)
+    // The open lines only, in statement order, one more than the bound to tell whether the period holds more (#8167): the open rule is applied BEFORE the limit, so booked lines never use up the bound.
+    const found = await ctx.trx
+      .selectFrom('ludy_finance.bank_line as l')
+      .select('l.id')
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.bank_account', '=', input.bankAccount)
+      .where('l.value_date', '>=', period.from)
+      .where('l.value_date', '<=', period.to)
+      .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
+      .orderBy('l.value_date')
+      .orderBy('l.import_id')
+      .orderBy('l.position')
+      .limit(BANK_SUGGESTIONS_MAX + 1)
       .execute();
+    const more = found.length > BANK_SUGGESTIONS_MAX;
+    const ids = found.slice(0, BANK_SUGGESTIONS_MAX);
     const states = await bankLineStates(ctx, ids.map((r) => r.id));
     const open = await findBankLines(ctx, ids.filter((r) => states.get(r.id)?.status === 'open').map((r) => r.id));
     const byId = new Map(open.map((l) => [l.id, l]));
@@ -231,7 +236,7 @@ export const bankMatchGroups = defineQuery({
       if (balance === null || sum.greaterThan(balance)) demote(r, 'no_invoice');
       else taken.set(key, sum);
     }
-    const out: BankMatchGroups = { clean: [], look: [], more: ids.length >= BANK_SUGGESTIONS_MAX };
+    const out: BankMatchGroups = { clean: [], look: [], more };
     for (const r of rows) {
       if (r.classified.group === 'clean') {
         // The clean line shows the invoice it settles, whatever reason found its party.

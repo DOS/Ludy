@@ -424,6 +424,7 @@ import {
   zStaffAdvancesInput,
 } from './staff-advances.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
+import { zCashCountWorksheet, zCashCountWorksheetInput } from './cash-count.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
@@ -1157,6 +1158,10 @@ export const financeContractParts = {
   // period against the period before, the six months' results and the expense mix, all read from the books; explain is the finance coworker's sentence on the
   // biggest change, asked of the model outside any transaction from the aggregated figures only, and its text is dropped when it states a number the figures
   // do not hold (ai says why there is none).
+  // The cash count worksheet (kiểm quỹ, #8158 slice 1), every role, read only: the book balance of each cash account (111) of one legal entity on a date. The count, the difference and the voucher it starts are the SPA's.
+  cashCount: {
+    worksheet: oc.input(zCashCountWorksheetInput).output(zCashCountWorksheet),
+  },
   financeCashForecast: {
     get: oc.input(zFinanceCashForecastInput).output(zCashForecast),
     explain: oc.input(zFinanceCashForecastExplainAsk).output(zCashForecastExplanation),

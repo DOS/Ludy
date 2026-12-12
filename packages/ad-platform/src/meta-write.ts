@@ -103,7 +103,8 @@ const SEARCH_LIMIT = '10';
 
 export interface MetaAdWriterOptions {
   // The secret of the Meta app the token belongs to: the write app for a write connection, the read ads app for a read token the revoke closes.
-  appSecret: string;
+  // Optional only when instantiated for external OAuth hub-backed usage without a local app secret.
+  appSecret?: string;
   graphVersion?: string;
   fetch?: Fetch;
   now?: () => Date;
@@ -153,7 +154,7 @@ export class MetaAdWriter implements AdWriter {
   private readonly now: () => Date;
 
   constructor(options: MetaAdWriterOptions) {
-    this.graph = new Graph(options.appSecret, options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphOrVideoHostOnly(options.fetch));
+    this.graph = new Graph(options.appSecret ?? '', options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphOrVideoHostOnly(options.fetch));
     this.now = options.now ?? (() => new Date());
   }
 

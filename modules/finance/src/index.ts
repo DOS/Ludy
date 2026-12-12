@@ -25,7 +25,7 @@ import { openingBalancePost, openingBalancePreview } from './opening-balance.ts'
 import { openingInvoiceCommands, openingInvoiceQueries } from './opening-invoice.ts';
 import { openingInvoiceDraftQueries } from './opening-invoice-draft.ts';
 import { fileForExtraction, purchaseLookup } from './extract.ts';
-import { accountsList, documentGet, documentsList, journalExport, journalGet, journalList, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
+import { accountsList, documentGet, documentsList, journalExport, journalGet, journalList, partiesPick, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
 import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
 import { vatOffsetCheckQuery } from './vat-offset.ts';
 import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } from './ledger-reports.ts';
@@ -190,6 +190,7 @@ import { payrollSettlement } from './payroll-settlement.ts';
 import { payrollPostingCommands } from './payroll-posting.ts';
 import { stockCloseCommands } from './stock-close.ts';
 import { stockCloseQueries } from './stock-close-check.ts';
+import { cashCountQueries } from './cash-count.ts';
 import { stockCountCommands, stockCountQueries } from './stock-count.ts';
 import { stockOpeningCommands, stockOpeningQueries } from './stock-opening.ts';
 import { stockExportCommands } from './stock-export.ts';
@@ -492,6 +493,7 @@ export const financeQueries: FinanceQueryList = [
   fileForExtraction,
   purchaseLookup,
   vendorsList,
+  partiesPick,
   customersList,
   documentsList,
   documentGet,
@@ -602,6 +604,7 @@ export const financeQueries: FinanceQueryList = [
   ...stockCountQueries,
   ...stockOpeningQueries,
   ...stockCloseQueries,
+  ...cashCountQueries,
   ...marketplaceQueries,
   ...marketplaceColumnProfileQueries,
   ...marketplaceColumnApplyQueries,

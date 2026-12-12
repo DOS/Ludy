@@ -14,6 +14,7 @@ export * from './tax-code.ts';
 export * from './tax-lookup.ts';
 export * from './legal-entity.ts';
 export * from './roles.ts';
+export * from './cash-count.ts';
 export * from './cash-voucher.ts';
 export * from './household.ts';
 export * from './household-calendar.ts';

@@ -5706,6 +5706,9 @@ export function createRpcHandler(
       list: os.parties.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vendors.list', input, { actor, orgId })),
       ),
+      pick: os.parties.pick.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.parties.pick', input, { actor, orgId })),
+      ),
       setDefaultAccount: os.parties.setDefaultAccount.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.vendor.set_default_account', input, { actor, orgId })),
       ),
@@ -6149,6 +6152,9 @@ export function createRpcHandler(
       remove: os.bankAccountRules.remove.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.bank_account_rule.remove', input, { actor, orgId })),
       ),
+    },
+    cashCount: {
+      worksheet: os.cashCount.worksheet.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.cash_count.worksheet', input, { actor, orgId }))),
     },
     financeCashForecast: {
       get: os.financeCashForecast.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<CashForecast>('finance.cash_forecast', input, { actor, orgId }))),

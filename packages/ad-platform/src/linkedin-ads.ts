@@ -155,16 +155,23 @@ interface TokenAnswer {
   scope?: unknown;
 }
 
+type LinkedInAdsClientConfig = LinkedInAdsAppConfig | { hubBacked: true; clientId?: string; clientSecret?: string };
+
 class LinkedInAdsClient {
   private readonly fetch: Fetch;
-  private readonly app: LinkedInAdsAppConfig;
+  private readonly app: { clientId: string; clientSecret: string };
   private readonly version: string;
 
-  constructor(app: LinkedInAdsAppConfig, fetchImpl?: Fetch, version: string = LINKEDIN_ADS_API_VERSION) {
-    if (!CLIENT_ID.test(app.clientId)) throw new Error('invalid LinkedIn Ads client id');
-    if (!app.clientSecret) throw new Error('missing LinkedIn Ads client secret');
+  constructor(app: LinkedInAdsClientConfig, fetchImpl?: Fetch, version: string = LINKEDIN_ADS_API_VERSION) {
+    const hubBacked = 'hubBacked' in app && app.hubBacked === true;
+    const clientId = app.clientId ?? '';
+    const clientSecret = app.clientSecret ?? '';
+    if (!hubBacked) {
+      if (!CLIENT_ID.test(clientId)) throw new Error('invalid LinkedIn Ads client id');
+      if (!clientSecret) throw new Error('missing LinkedIn Ads client secret');
+    }
     if (!/^\d{6}$/.test(version)) throw new Error('invalid LinkedIn Ads API version');
-    this.app = app;
+    this.app = { clientId, clientSecret };
     this.fetch = linkedinAdsHostsOnly(fetchImpl);
     this.version = version;
   }
@@ -174,6 +181,7 @@ class LinkedInAdsClient {
   }
 
   async token(form: Record<string, string>): Promise<TokenAnswer> {
+    if (!this.app.clientId || !this.app.clientSecret) throw new AdPlatformError('token_expired', 'BAD_SECRET');
     const response = await this.fetch('https://www.linkedin.com/oauth/v2/accessToken', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -408,11 +416,11 @@ function rowOf(
   };
 }
 
-export interface LinkedInAdsPlatformOptions extends LinkedInAdsAppConfig {
+export type LinkedInAdsPlatformOptions = LinkedInAdsClientConfig & {
   fetch?: Fetch;
   now?: () => Date;
   version?: string;
-}
+};
 
 export class LinkedInAdsPlatform implements AdPlatform {
   readonly id = LINKEDIN_ADS_PROVIDER;

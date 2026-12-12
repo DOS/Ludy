@@ -25,6 +25,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/components/menu';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { PartyCombobox } from '../components/party-combobox.tsx';
 import { Table, TableBody, TableCell, TableRow } from '@ludy/ui/components/table';
 import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
@@ -516,12 +517,12 @@ export function VoucherFormPanel({
         <div className="text-xs sm:col-span-2">
           <label className="block">
             <span className="text-subtle-foreground">{t('form.party')}</span>
-            <NativeSelect
-              {...fieldControl(idOf('party'), { hint: true, error: Boolean(fields.of('party')) })}
-              className="mt-1 w-full"
+            <PartyCombobox
               value={partyId}
-              onChange={(e) => {
-                const nextPartyId = e.target.value;
+              noneLabel={t('form.noParty')}
+              inputProps={fieldControl(idOf('party'), { hint: true, error: Boolean(fields.of('party')) })}
+              testId="voucher-party"
+              onChange={(nextPartyId) => {
                 setPartyId(nextPartyId);
                 setFxSearch('');
                 setSelectedFxById({});
@@ -529,14 +530,7 @@ export function VoucherFormPanel({
                 fields.edit('party');
                 editLines();
               }}
-            >
-              <NativeSelectOption value="">{t('form.noParty')}</NativeSelectOption>
-              {(parties.data ?? []).map((p) => (
-                <NativeSelectOption key={p.id} value={p.id}>
-                  {p.taxCode ? `${p.name} (${p.taxCode})` : p.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            />
           </label>
           <p id={fieldHintId(idOf('party'))} className="mt-1 text-subtle-foreground">
             {t('form.partyHint')}
