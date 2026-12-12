@@ -27,7 +27,7 @@ export const esignVi = {
     steps: [
       { name: 'Chọn mẫu hoặc tải tệp', body: 'Dùng 9 mẫu SME, 5 bộ hồ sơ SME nhiều tệp, tự điền MST từ CRM hoặc tải PDF/Word.', outcome: 'Hồ sơ sẵn sàng', tone: 'neutral' as const },
       { name: 'Đặt ô ký và duyệt', body: 'Đặt ô ký, ký nháy mọi trang nhiều bên, bảng giá VAT, giấy tờ & ngưỡng duyệt VND.', outcome: 'Sẵn sàng gửi', tone: 'accent' as const },
-      { name: 'Gửi qua Zalo hoặc QR', body: 'Zalo PIN, hàng đợi ký quầy đổi QR 5 phút, báo ô thiếu & nhảy 1 chạm khi ký.', outcome: 'Đã gửi ký', tone: 'ok' as const },
+      { name: 'Gửi qua Zalo hoặc QR', body: 'Zalo PIN, hàng đợi ký quầy, lưu nháp & khôi phục 1 chạm, báo ô thiếu & nhảy 1 chạm.', outcome: 'Đã gửi ký', tone: 'ok' as const },
       { name: 'Niêm phong & thu cọc', body: 'Biên nhận QR Zalo sau ký, gói bàn giao .zip, VietQR nhiều đợt & Projects.', outcome: 'Niêm phong xong', tone: 'ok' as const },
     ],
   },
@@ -140,7 +140,7 @@ export const esignVi = {
       },
       {
         q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?',
-        a: 'Không. Khách mở link Zalo (PIN), hàng đợi ký quầy hay cổng tra cứu khách; tải nhanh PDF nhiều trang, báo ô thiếu & nhảy 1 chạm, không tài khoản hay CAPTCHA.',
+        a: 'Không. Khách mở link Zalo (PIN) hay QR: đọc gọn chỉnh cỡ chữ, tìm không dấu, tự lưu nháp, xem lại & tải bản xem trước trước khi ký, không tài khoản.',
       },
       {
         q: 'Tắt AI thì các tính năng ký có chạy bình thường không?',
@@ -277,7 +277,7 @@ export const esignVi = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Tự cài đặt & thương hiệu riêng', values: ['AGPL-3.0, 0 phí ghế, logo riêng', 'Bản CE tự cài; logo trả phí', 'Chỉ SaaS đóng, phí theo năm', 'SaaS năm + gói lượt ký & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo PIN, hàng đợi ký quầy, tải nhanh PDF & 2 bước', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, ký dẫn đường & form 2 bước', values: ['Zalo PIN, ký quầy, đọc gọn, lưu nháp & xem trước', 'Chỉ email và link trực tiếp', 'Email/SMS, không Zalo OA', 'Email, SMS và Zalo ZNS trả phí'] },
       { id: 'docx-multi-doc', label: 'Word (.docx), kho điều khoản & bảng giá', values: ['9 mẫu SME, 5 bộ hồ sơ, tự điền MST & duyệt VND', 'LibreOffice; chưa gửi lô/VAT', 'Đủ tính năng ở gói Pro/IAM', 'Word & ký lô; chưa có VAT'] },
       { id: 'post-sign-vietqr', label: 'Đặt cọc VietQR động & kế toán', values: ['VietQR nhiều đợt, gộp đợt hoá đơn, .xlsx/PDF & CSV', 'Không hỗ trợ thu tiền/VietQR', 'Thẻ/ACH gói cao, không VietQR', 'Tách riêng sang AMIS Kế toán'] },
       { id: 'vn-signatures-kyc', label: 'Ký nháy, con dấu đỏ & CCCD', values: ['Ký nháy nhiều bên, dấu đỏ, đối ký 1 chạm & CCCD', 'Ký nháy tay, không kiểm KYC', 'Dấu gói cao, không kiểm CCCD', 'Ký nháy, dấu đỏ & eKYC CCCD'] },
