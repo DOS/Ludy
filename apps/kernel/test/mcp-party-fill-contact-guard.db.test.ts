@@ -524,7 +524,7 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
 
     // 1. Quote send card (via email vs via link).
     await exec<PipelineStage[]>('crm.pipeline.setup', {});
-    const deal = await exec<Deal>('crm.deal.create', { partyId: p, title: 'Đơn thử cảnh báo', amount: '1500000' });
+    const deal = await exec<Deal>('crm.deal.create', { partyId: p, title: 'Đơn thử cảnh báo', amount: '1500000', expectedClose: null });
     const quote = await exec<Quote>('crm.quote.save', {
       dealId: deal.id,
       validUntil: zonedDate(VN, Date.now() + 14 * DAY),
@@ -539,11 +539,17 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
     const bookingCreateAbout = await aboutOf(actor, 'crm.booking.create_approved', { eventTypeId, partyId: p, startsAt: at(day, 600) });
     expect(bookingCreateAbout).toContainEqual({ label: 'contactEmailTrust', value: 'unverified' });
 
+    const bookingEventId = randomUUID();
     const bookingId = randomUUID();
     await h.q(
-      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, party_id, visitor_name, email, phone, starts_at, ends_at, time_zone, status)
-       VALUES ($1, $2, $3, $4, 'Khách Chưa Xác Nhận', 'ai-send@example.test', '0900000009', $5, $6, $7, 'confirmed')`,
-      [h.orgId, bookingId, eventTypeId, p, at(day, 660), at(day, 690), VN],
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, title, starts_at, ends_at, time_zone, kind, status, created_by)
+       VALUES ($1, $2, $3, 'Tư vấn hợp đồng', $4, $5, $6, 'booking', 'active', $3)`,
+      [h.orgId, bookingEventId, h.owner, at(day, 660), at(day, 690), VN],
+    );
+    await h.q(
+      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, party_id, visitor_name, email, phone, starts_at, ends_at, time_zone, status)
+       VALUES ($1, $2, $3, $4, $5, 'Khách Chưa Xác Nhận', 'ai-send@example.test', '0900000009', $6, $7, $8, 'confirmed')`,
+      [h.orgId, bookingId, eventTypeId, bookingEventId, p, at(day, 660), at(day, 690), VN],
     );
     expect(await aboutOf(actor, 'crm.booking.move_approved', { bookingId, startsAt: at(day, 720) })).toContainEqual({ label: 'contactEmailTrust', value: 'unverified' });
     expect(await aboutOf(actor, 'crm.booking.cancel_approved', { bookingId })).toContainEqual({ label: 'contactEmailTrust', value: 'unverified' });
