@@ -213,4 +213,101 @@ describe('buildPeriodicChecklist (Wave 69b)', () => {
     expect(res.canGenerateRecurring).toBe(false);
     expect(res.canRunBatch).toBe(false);
   });
+
+  it('builds exact steps from pre-aggregated assetTotals above the former 500-asset cap (#8258)', () => {
+    const res = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 550,
+        fixedAssetUnpostedCount: 50,
+        fixedAssetEstimatedAmount: '550000000.0000',
+        prepaidCount: 12,
+        prepaidUnpostedCount: 0,
+        prepaidEstimatedAmount: '6000000.0000',
+      },
+      depreciationPosted: false,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(res.steps).toEqual([
+      { key: 'depreciation_fixed_assets', status: 'action_needed', count: 50, estimatedAmount: '550000000' },
+      { key: 'allocation_prepaid_tools', status: 'done', count: 12, estimatedAmount: '6000000' },
+      { key: 'recurring_expenses', status: 'not_applicable', count: 0, estimatedAmount: null },
+      { key: 'bank_and_fx_review', status: 'done', count: 0, estimatedAmount: null },
+    ]);
+    expect(res.doneCount).toBe(2);
+    expect(res.actionNeededCount).toBe(1);
+    expect(res.canPrepareDepreciation).toBe(true);
+    expect(res.canRunBatch).toBe(true);
+  });
+
+  it('marks assetTotals done when all >500 assets are posted and clamps out-of-range counts', () => {
+    const doneRes = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 620,
+        fixedAssetUnpostedCount: 0,
+        fixedAssetEstimatedAmount: '620000000.5000',
+        prepaidCount: 0,
+        prepaidUnpostedCount: 0,
+        prepaidEstimatedAmount: null,
+      },
+      depreciationPosted: false,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(doneRes.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'done',
+      count: 620,
+      estimatedAmount: '620000000.5',
+    });
+    expect(doneRes.steps[1]).toEqual({
+      key: 'allocation_prepaid_tools',
+      status: 'not_applicable',
+      count: 0,
+      estimatedAmount: null,
+    });
+    expect(doneRes.canPrepareDepreciation).toBe(false);
+
+    const clampedRes = buildPeriodicChecklist({
+      month: '2026-10',
+      assetTotals: {
+        fixedAssetCount: 3,
+        fixedAssetUnpostedCount: 9,
+        fixedAssetEstimatedAmount: null,
+        prepaidCount: 2,
+        prepaidUnpostedCount: 2,
+        prepaidEstimatedAmount: '1000000',
+      },
+      depreciationPosted: true,
+      depreciationPendingProposalId: null,
+      recurringRulesTotal: 0,
+      recurringDueCount: 0,
+      recurringGeneratedCount: 0,
+      unmatchedBankLinesCount: 0,
+    });
+
+    expect(clampedRes.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'done',
+      count: 3,
+      estimatedAmount: null,
+    });
+    expect(clampedRes.steps[1]).toEqual({
+      key: 'allocation_prepaid_tools',
+      status: 'done',
+      count: 2,
+      estimatedAmount: '1000000',
+    });
+    expect(clampedRes.canPrepareDepreciation).toBe(false);
+  });
 });
