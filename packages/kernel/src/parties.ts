@@ -432,7 +432,7 @@ export async function conversationShowsContact(
     !phoneMatched &&
     targetPhoneKey !== null &&
     conv.erased_at === null &&
-    (conv.provider === 'whatsapp' || conv.provider === 'zalo_oa' || conv.provider === 'sms') &&
+    (conv.provider === 'whatsapp' || conv.provider === 'sms') &&
     conv.external_user_id !== null &&
     /^[0-9+ ()-]{7,20}$/.test(conv.external_user_id.trim()) &&
     canonicalPhoneKey(conv.external_user_id) === targetPhoneKey

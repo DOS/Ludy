@@ -91,11 +91,12 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off.
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7; Refs #8344, Wave 17A Slice 2): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off, and notes.share_link.revoke revokes a public note share link while Notes is off (mirroring notes.todo_feed.revoke).
     // Accepted present or absent here so follow-up slices can declare runsWhenOff on them, pass this file from the base branch, and move them into current.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
+      'notes.share_link.revoke',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });

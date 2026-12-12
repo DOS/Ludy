@@ -18,21 +18,27 @@ export interface ProjectAcceptancePdfInput {
 export interface SalesInvoiceHandoffSearch {
   description?: string;
   reference?: string;
+  quantity?: string;
+  unit?: string;
   unitPrice?: string;
   vatRate?: string;
   buyerName?: string;
   buyerTaxCode?: string;
+  partyId?: string;
   sourceKind?: string;
 }
 
 export const ACCEPTANCE_SEARCH_DESCRIPTION_MAX = 300;
 export const ACCEPTANCE_SEARCH_REFERENCE_MAX = 120;
+export const SALES_INVOICE_SEARCH_UNIT_MAX = 50;
 export const SALES_INVOICE_SEARCH_BUYER_NAME_MAX = 400;
 export const SALES_INVOICE_SEARCH_TAX_CODE_MAX = 20;
 export const SALES_INVOICE_SEARCH_SOURCE_KIND_MAX = 40;
 const SALES_INVOICE_SEARCH_VAT_RATES = new Set(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
+const SALES_INVOICE_SEARCH_QUANTITY_RE = /^\d{1,12}(?:\.\d{1,4})?$/;
 const SALES_INVOICE_SEARCH_PRICE_RE = /^\d+(?:\.\d{1,4})?$/;
 const SALES_INVOICE_SEARCH_TAX_CODE_RE = /^[0-9]{10}(?:-[0-9]{3})?$/;
+const SALES_INVOICE_SEARCH_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SALES_INVOICE_SEARCH_SOURCE_KIND_RE = /^[a-z][a-z0-9_]{0,39}$/;
 
 function stripUnsafeSearchChars(raw: string): string {
@@ -90,14 +96,24 @@ export function normalizeSalesInvoiceSearchVatRate(raw: string): string | undefi
 export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>): SalesInvoiceHandoffSearch {
   const rawDescription = typeof search.description === 'string' ? stripUnsafeSearchChars(search.description) : '';
   const rawReference = typeof search.reference === 'string' ? stripUnsafeSearchChars(search.reference) : '';
+  const rawQuantity = typeof search.quantity === 'string' ? stripUnsafeSearchChars(search.quantity) : '';
+  const rawUnit = typeof search.unit === 'string' ? stripUnsafeSearchChars(search.unit) : '';
   const rawUnitPrice = typeof search.unitPrice === 'string' ? stripUnsafeSearchChars(search.unitPrice) : '';
   const rawVatRate = typeof search.vatRate === 'string' ? stripUnsafeSearchChars(search.vatRate) : '';
   const rawBuyerName = typeof search.buyerName === 'string' ? stripUnsafeSearchChars(search.buyerName) : '';
   const rawBuyerTaxCode = typeof search.buyerTaxCode === 'string' ? stripUnsafeSearchChars(search.buyerTaxCode) : '';
+  const rawPartyId = typeof search.partyId === 'string' ? stripUnsafeSearchChars(search.partyId) : '';
   const rawSourceKind = typeof search.sourceKind === 'string' ? stripUnsafeSearchChars(search.sourceKind) : '';
 
   const description = rawDescription ? sliceCodePoints(rawDescription, ACCEPTANCE_SEARCH_DESCRIPTION_MAX) : undefined;
   const reference = rawReference ? sliceCodePoints(rawReference, ACCEPTANCE_SEARCH_REFERENCE_MAX) : undefined;
+  const quantity =
+    rawQuantity &&
+    SALES_INVOICE_SEARCH_QUANTITY_RE.test(rawQuantity) &&
+    !/^0+(?:\.0+)?$/.test(rawQuantity)
+      ? rawQuantity
+      : undefined;
+  const unit = rawUnit ? sliceCodePoints(rawUnit, SALES_INVOICE_SEARCH_UNIT_MAX) : undefined;
   const unitPrice =
     rawUnitPrice &&
     SALES_INVOICE_SEARCH_PRICE_RE.test(rawUnitPrice) &&
@@ -113,6 +129,10 @@ export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>):
     SALES_INVOICE_SEARCH_TAX_CODE_RE.test(rawBuyerTaxCode)
       ? rawBuyerTaxCode
       : undefined;
+  const partyId =
+    rawPartyId && SALES_INVOICE_SEARCH_UUID_RE.test(rawPartyId)
+      ? rawPartyId.toLowerCase()
+      : undefined;
   const sourceKind =
     rawSourceKind &&
     rawSourceKind.length <= SALES_INVOICE_SEARCH_SOURCE_KIND_MAX &&
@@ -123,12 +143,36 @@ export function parseSalesInvoiceHandoffSearch(search: Record<string, unknown>):
   return {
     ...(description ? { description } : {}),
     ...(reference ? { reference } : {}),
+    ...(quantity ? { quantity } : {}),
+    ...(unit ? { unit } : {}),
     ...(unitPrice ? { unitPrice } : {}),
     ...(vatRate ? { vatRate } : {}),
     ...(buyerName ? { buyerName } : {}),
     ...(buyerTaxCode ? { buyerTaxCode } : {}),
+    ...(partyId ? { partyId } : {}),
     ...(sourceKind ? { sourceKind } : {}),
   };
+}
+
+/** Builds safe browser-carried URL search parameters linking unbilled project time to Ludy Ke toan (#8347, ADR-0050). */
+export function buildSalesInvoiceTimeHandoffSearch(input: {
+  description: string;
+  reference: string;
+  quantity?: string | null;
+  unit?: string | null;
+  unitPrice?: string | null;
+  partyId?: string | null;
+}): SalesInvoiceHandoffSearch {
+  const candidate: Record<string, unknown> = {
+    description: input.description,
+    reference: input.reference,
+    ...(input.quantity ? { quantity: input.quantity } : {}),
+    ...(input.unit ? { unit: input.unit } : {}),
+    ...(input.unitPrice ? { unitPrice: input.unitPrice } : {}),
+    ...(input.partyId ? { partyId: input.partyId } : {}),
+    sourceKind: 'projects_time',
+  };
+  return parseSalesInvoiceHandoffSearch(candidate);
 }
 
 /** Builds safe browser-carried URL search parameters linking a sealed contract envelope to Ludy Ke toan. */

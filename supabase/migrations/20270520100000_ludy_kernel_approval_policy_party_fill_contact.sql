@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Approval policy and proposal erasure for kernel.party.fill_contact_approved (#8311):
---   1. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270517110000,
+--   1. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270520020000,
 --      adding `'kernel.party.fill_contact_approved'` as an Engage twin (owner or admin, four-eyes with one-person path P10,
 --      fresh second factor P11, live: runs `kernel.party.fill_contact` as the approver). Kept equal to `approval.ts`
---      (`APPROVAL_POLICY_VERSION = 29`) by `proposal-approve-gate.db.test.ts`.
+--      (`APPROVAL_POLICY_VERSION = 30`) by `proposal-approve-gate.db.test.ts`.
 --   2. Register `'kernel.party.fill_contact_approved'` in `ludy_kernel.mcp_proposal_command` (`ludy.engage.write`,
 --      `kernel.party_fill_contact`, `ADR-0051`).
 --   3. Restate `ludy_kernel.engage_proposal_erase_gone()` whole from 20270513040000 to sweep `'kernel.party.fill_contact_approved'`
@@ -24,7 +24,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                          'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend') AS is_ads,
            p_command IN ('finance.einvoice.issue', 'finance.supplier_payment.record') AS is_einvoice,
            p_command IN ('kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
-                         'kernel.conversation.follow_up_approved', 'kernel.party.fill_contact_approved',
+                         'kernel.conversation.follow_up_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
                          'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                          'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
@@ -46,7 +46,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT p_command IN ('ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise',
                        'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record',
                        'kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
-                       'kernel.conversation.follow_up_approved', 'kernel.party.fill_contact_approved',
+                       'kernel.conversation.follow_up_approved', 'kernel.party.fill_contact_approved', 'kernel.zalo.broadcast_send_approved',
                        'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                        'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',

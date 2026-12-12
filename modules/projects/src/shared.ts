@@ -107,7 +107,7 @@ export async function loadProjectBudgetSummary(
   orgId: string,
   project: Pick<ProjectRow, 'id' | 'billing_mode' | 'budget_amount' | 'budget_currency' | 'budget_hours'>,
 ): Promise<ProjectBudgetSummary> {
-  const { rows } = await sql<{ billable_minutes: number; spent_amount: string }>`
+  const { rows } = await sql<{ billable_minutes: number; spent_amount: string; invoiced_amount: string }>`
     SELECT
       COALESCE(pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END), 0)::int AS billable_minutes,
       COALESCE(
@@ -119,7 +119,17 @@ export async function loadProjectBudgetSummary(
           END
         ),
         0
-      )::text AS spent_amount
+      )::text AS spent_amount,
+      COALESCE(
+        pg_catalog.sum(
+          CASE
+            WHEN te.billable AND te.hourly_rate IS NOT NULL AND te.billed_at IS NOT NULL
+            THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
+            ELSE 0
+          END
+        ),
+        0
+      )::text AS invoiced_amount
     FROM ludy_projects.time_entry te
     WHERE te.org_id = ${orgId}::uuid
       AND te.project_id = ${project.id}::uuid
@@ -146,6 +156,7 @@ export async function loadProjectBudgetSummary(
     {
       billableMinutes: Number(agg?.billable_minutes ?? 0),
       spentAmount: agg?.spent_amount ?? '0',
+      invoicedAmount: agg?.invoiced_amount ?? '0',
     },
   );
 }
