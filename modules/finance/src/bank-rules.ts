@@ -60,6 +60,89 @@ export async function learnedParties(
   return { text: rows.filter((r) => r.kind === 'text').map((r) => r.party_id), account: own ? [] : accountHits };
 }
 
+// Batched variant of learnedParties for a set of lines in one legal entity (#8170): executes a single SQL lookup
+// for all distinct text keys and counterparty accounts, and checks accountNumberIsOwn once per hit account.
+export async function learnedPartiesBatch(
+  ctx: QueryContext,
+  legalEntityId: string,
+  lines: ReadonlyArray<{ id: string; description: string; counterpartyAccount?: string | null }>,
+): Promise<Map<string, { text: string[]; account: string[] }>> {
+  const out = new Map<string, { text: string[]; account: string[] }>();
+  if (lines.length === 0) return out;
+
+  const lineKeys: Array<{ id: string; textKey: string | null; accountRaw: string | null; accountKey: string | null }> = [];
+  const textKeysSet = new Set<string>();
+  const accountKeysSet = new Set<string>();
+  const rawAccountByKey = new Map<string, string>();
+
+  for (const line of lines) {
+    const key = bankLineKey(line.description);
+    const textKey = key === null ? null : hashed('text', key);
+    const accountRaw = line.counterpartyAccount ?? null;
+    const accountKey = accountRaw === null ? null : hashed('account', accountRaw);
+    if (textKey !== null) textKeysSet.add(textKey);
+    if (accountKey !== null && accountRaw !== null) {
+      accountKeysSet.add(accountKey);
+      rawAccountByKey.set(accountKey, accountRaw);
+    }
+    lineKeys.push({ id: line.id, textKey, accountRaw, accountKey });
+  }
+
+  const textKeys = [...textKeysSet];
+  const accountKeys = [...accountKeysSet];
+  if (textKeys.length === 0 && accountKeys.length === 0) {
+    for (const line of lines) out.set(line.id, { text: [], account: [] });
+    return out;
+  }
+
+  const { rows } = await sql<{ kind: string; raw_key: string; party_id: string }>`
+    WITH wanted(kind, raw_key) AS (
+      SELECT 'text'::text, u.k FROM pg_catalog.unnest(${textKeys}::text[]) AS u(k)
+      UNION ALL
+      SELECT 'account'::text, u.k FROM pg_catalog.unnest(${accountKeys}::text[]) AS u(k)
+    ),
+    hashed_wanted AS (
+      SELECT kind, raw_key, ludy_finance.bank_party_rule_hash(kind, raw_key) AS key_hash
+      FROM wanted
+    )
+    SELECT w.kind, w.raw_key, r.party_id
+    FROM hashed_wanted w
+    JOIN ludy_finance.bank_party_rule r
+      ON r.org_id = ${ctx.orgId}
+     AND r.legal_entity_id = ${legalEntityId}
+     AND r.kind = w.kind
+     AND r.key_hash = w.key_hash
+    WHERE NOT EXISTS (
+      SELECT 1 FROM ludy_finance.journal_entry j
+      JOIN ludy_finance.journal_entry x ON x.org_id = j.org_id AND x.reverses_entry_id = j.id
+      WHERE j.org_id = r.org_id AND j.source_id = r.source_voucher_id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL
+    )`.execute(ctx.trx);
+
+  const textHitsByKey = new Map<string, string[]>();
+  const accountHitsByKey = new Map<string, string[]>();
+  for (const r of rows) {
+    const map = r.kind === 'text' ? textHitsByKey : accountHitsByKey;
+    const list = map.get(r.raw_key);
+    if (list) list.push(r.party_id);
+    else map.set(r.raw_key, [r.party_id]);
+  }
+
+  const ownCache = new Map<string, boolean>();
+  for (const accountKey of accountHitsByKey.keys()) {
+    const rawAccount = rawAccountByKey.get(accountKey);
+    if (!rawAccount) continue;
+    if (!ownCache.has(accountKey)) ownCache.set(accountKey, await accountNumberIsOwn(ctx, rawAccount));
+  }
+
+  for (const item of lineKeys) {
+    const text = item.textKey ? (textHitsByKey.get(item.textKey) ?? []) : [];
+    const rawAccountHits = item.accountKey ? (accountHitsByKey.get(item.accountKey) ?? []) : [];
+    const isOwn = rawAccountHits.length > 0 && item.accountKey !== null && (ownCache.get(item.accountKey) ?? false);
+    out.set(item.id, { text, account: isOwn ? [] : rawAccountHits });
+  }
+  return out;
+}
+
 // Writes the rules a user's own choice of party teaches, inside finance.voucher.record: one for the line's words and one for its
 // counterparty account number when it has one; nothing when the approver is not a user, and nothing for a rule that exists.
 // Returns what it wrote, for the audit row.

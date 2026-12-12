@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { normalizeStatementAmount, type BankPayrollMatch, type BankStatementRow, type HrRunPaymentAmounts, type HrRunSheet, type HrRunWritten, type HrWritten, type PayrollSettlement } from '@ludy/kernel-contract';
+import { normalizeStatementAmount, type BankPayrollMatch, type BankPayrollMatches, type BankStatementRow, type HrRunPaymentAmounts, type HrRunSheet, type HrRunWritten, type HrWritten, type PayrollSettlement } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { PAYROLL_POSTING_MAPS, PAYROLL_RULES, money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -1014,6 +1014,40 @@ suite('the payment of a pay run on PostgreSQL (#2532)', () => {
       [o99.orgId, plain99.proposalId],
     );
     expect(checks99?.checks).toEqual([expect.objectContaining({ code: 'anomaly_payroll.active_payment', params: { accounts: '3386' } })]);
+  });
+
+  it('batches finance.bank.payroll_matches with parity against single-line payroll_match and enforces cross-org isolation (#8170)', async () => {
+    const o = await org('tt133', 'trio');
+    const otherOrg = await org('tt133', 'solo');
+    const { totals } = await postedRun(o, 'trio');
+    const otherPosted = await postedRun(otherOrg);
+    const insurance = money(totals.employeeInsurance).plus(totals.employerInsurance).toFixed(0);
+    const [netLine, insLine, plainLine, otherAmtLine, inflowLine] = await statement(o, [
+      { out: vn(totals.net), description: 'CK TRA LUONG THANG 03' },
+      { out: vn(insurance), description: 'Nop BHXH T03' },
+      { out: vn(totals.net), description: 'Chuyen khoan' },
+      { out: '123456', description: 'Phi dich vu' },
+      { in: vn(totals.net), description: 'Thu tien khach hang' },
+    ]);
+    const [otherOrgLine] = await statement(otherOrg, [
+      { out: vn(otherPosted.totals.net), description: 'CK TRA LUONG THANG 03' },
+    ]);
+
+    const ids = [netLine as string, insLine as string, plainLine as string, otherAmtLine as string, inflowLine as string];
+    const singleResults = await Promise.all(ids.map((id) => matchOf(o, id, o.owner)));
+    // Include duplicate uppercase ID and cross-org line ID: duplicate is deduplicated, cross-org ID is omitted.
+    const batched = await o.query<BankPayrollMatches>(o.owner, 'finance.bank.payroll_matches', {
+      bankLineIds: [...ids, (netLine as string).toUpperCase(), otherOrgLine as string],
+    });
+
+    expect(batched.matches).toEqual(singleResults);
+    expect(batched.matches.find((m) => m.bankLineId === otherOrgLine)).toBeUndefined();
+    expect(batched.matches[0]?.candidates[0]?.reason).toBe('amount_note');
+    expect(batched.matches[2]?.candidates[0]?.reason).toBe('amount');
+    expect(batched.matches[3]?.candidates).toEqual([]);
+    expect(batched.matches[4]?.candidates).toEqual([]);
+    // Non-manager member is forbidden from calling batched payroll_matches.
+    await expect(o.query(o.member, 'finance.bank.payroll_matches', { bankLineIds: ids })).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
 });
