@@ -125,7 +125,7 @@ const zVariantIds = z.array(zId).min(1).max(MAX_CHANNELS_PER_POST);
 // many each channel takes; 20 is the most any supported channel shows in one post.
 export const MAX_MEDIA_PER_POST = 20;
 // Stored grid thumbnails for bio pages (#8199): capped at 512 KiB so grid loads never hold 10 MiB originals.
-export const BIO_THUMB_MAX_BYTES = 512 * 1024;
+const BIO_THUMB_MAX_BYTES = 512 * 1024;
 const zMediaItem = z.strictObject({
   fileId: zId,
   altText: z.string().trim().max(1000).nullable().optional(),

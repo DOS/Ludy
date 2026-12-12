@@ -27,7 +27,6 @@ export const BIO_INQUIRY_PER_IP_PER_SLUG_PER_HOUR = 5;
 export const BIO_INQUIRY_PER_SLUG_PER_MINUTE = 15;
 export const BIO_INQUIRY_BODY_MAX = 4096;
 export const BIO_IMAGE_MAX_CONCURRENT_READS = 4;
-export const BIO_THUMB_MAX_BYTES = 512 * 1024;
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 const TARGET = /^(button:[0-9]{1,2}|post:[0-9a-f-]{36})$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
