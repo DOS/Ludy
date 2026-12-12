@@ -254,8 +254,12 @@ describe('Slice 66: sign-standee-kit pure helpers (#8235)', () => {
     expect(parsed[0]).toBe('Chi nhánh Quận 1');
     expect(parsed[1]).toBe('Chi nhánh 2');
 
-    const safeSvg = buildStandeeQrSvgMarkup({ viewBox: '0 0 33 33', pathD: 'M4,4h1v1h-1z' });
+    const safeSvg = buildStandeeQrSvgMarkup({ viewBox: '0 0 33 33', pathD: 'M4,4h1v1h-1z', size: Number.NaN });
     expect(safeSvg).toContain('viewBox="0 0 33 33"');
+    expect(safeSvg).toContain('width="512" height="512"');
+    expect(safeSvg).toContain('fill="#ffffff"');
+    expect(safeSvg).toContain('fill="#000000"');
+    expect(safeSvg).not.toContain('Canvas');
     expect(safeSvg).toContain('d="M4,4h1v1h-1z"');
 
     const injectedSvg = buildStandeeQrSvgMarkup({

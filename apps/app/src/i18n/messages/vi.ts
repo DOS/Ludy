@@ -36849,7 +36849,7 @@ export const vi = {
       sourcePublicHubOption: 'Cổng tự ký công khai của doanh nghiệp',
       sourceDirectBadge: 'Liên kết trực tiếp riêng của mẫu',
       sourcePublicHubBadge: 'Cổng tự ký công khai',
-      publicHubOnlyHint: 'Đang dùng cổng công khai. Bấm Đổi liên kết nếu bạn muốn tạo mã QR mở thẳng mẫu này.',
+      publicHubOnlyHint: 'Đang dùng cổng công khai. Bấm Tạo lại liên kết mới để tạo mã QR mở thẳng mẫu này.',
       layoutLabel: 'Khổ in biển quầy',
       layoutA5: 'Biển để bàn A5 (1 mặt)',
       layoutA4: 'Áp phích quầy A4 (1 trang)',

@@ -893,6 +893,7 @@ export function DirectLinkCard({
 
             {standeeOpen && canOpenStandeeKit ? (
               <SignStandeeKitDialog
+                key={detail.template.id}
                 open={standeeOpen}
                 onOpenChange={setStandeeOpen}
                 templateTitle={detail.template.title}
@@ -3385,7 +3386,11 @@ export function SignTemplatesPage() {
                   detail={detail}
                   freshDirectUrl={freshDirectUrl}
                   orgSlug={slug}
-                  orgName={orgQuery.data?.name ?? (defaultPartyAName || undefined)}
+                  orgName={
+                    signBrandingQuery.data?.branding?.displayName ||
+                    orgQuery.data?.name ||
+                    (defaultPartyAName || undefined)
+                  }
                   accentColor={signBrandingQuery.data?.branding?.accentColor ?? null}
                   pending={directLinkSetMutation.isPending || directLinkRotateMutation.isPending}
                   rotating={directLinkRotateMutation.isPending}

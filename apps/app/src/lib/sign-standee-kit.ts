@@ -4,7 +4,10 @@
 
 export type StandeeLayout = 'a5' | 'a4' | 'sheet-2up' | 'sheet-4up';
 
-export const STANDEE_DEFAULT_ACCENT = `${String.fromCharCode(35)}5b21b6`;
+const HASH_CHAR = String.fromCharCode(35);
+export const STANDEE_DEFAULT_ACCENT = `${HASH_CHAR}5b21b6`;
+const QR_BG_HEX = `${HASH_CHAR}ffffff`;
+const QR_FG_HEX = `${HASH_CHAR}000000`;
 export const STANDEE_MAX_BRANCHES = 12;
 const STANDEE_MAX_SLUG_LENGTH = 48;
 
@@ -117,11 +120,12 @@ export function buildStandeeQrSvgMarkup(input: {
 }): string {
   const safeViewBox = SAFE_VIEWBOX_RE.test(input.viewBox.trim()) ? input.viewBox.trim() : '0 0 33 33';
   const safePath = SAFE_QR_PATH_RE.test(input.pathD) ? input.pathD : '';
-  const size = Math.max(128, Math.min(2048, Math.round(input.size ?? 512)));
+  const rawSize = typeof input.size === 'number' && Number.isFinite(input.size) ? input.size : 512;
+  const size = Math.max(128, Math.min(2048, Math.round(rawSize)));
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${safeViewBox}" width="${size}" height="${size}" shape-rendering="crispEdges">`,
-    '<rect width="100%" height="100%" fill="Canvas"/>',
-    `<path d="${safePath}" fill="CanvasText"/>`,
+    `<rect width="100%" height="100%" fill="${QR_BG_HEX}"/>`,
+    `<path d="${safePath}" fill="${QR_FG_HEX}"/>`,
     '</svg>',
   ].join('');
 }
@@ -164,6 +168,13 @@ function chunkCards<T>(items: readonly T[], perPage: number): T[][] {
  */
 export function buildStandeePrintHtml(input: StandeePrintHtmlInput): string {
   const locale = input.locale === 'en' ? 'en' : 'vi';
+  const safeLayout: StandeeLayout =
+    input.layout === 'a5' ||
+    input.layout === 'a4' ||
+    input.layout === 'sheet-2up' ||
+    input.layout === 'sheet-4up'
+      ? input.layout
+      : 'a5';
   const safeAccent = sanitizeAccentColor(input.accentColor);
   const cleanOrgName = sanitizeLineText(input.orgName) || 'Ludy';
   const cleanTemplateTitle =
@@ -198,21 +209,21 @@ export function buildStandeePrintHtml(input: StandeePrintHtmlInput): string {
       : 'Nhấn Ctrl+P (hoặc Cmd+P trên Mac) để in hoặc lưu PDF. Bật Đồ họa nền (Background graphics) để giữ màu thương hiệu.';
 
   const pageCss =
-    input.layout === 'a5'
+    safeLayout === 'a5'
       ? '@page { size: A5 portrait; margin: 10mm; }'
-      : input.layout === 'sheet-2up'
+      : safeLayout === 'sheet-2up'
         ? '@page { size: A4 landscape; margin: 10mm; }'
-        : input.layout === 'sheet-4up'
+        : safeLayout === 'sheet-4up'
           ? '@page { size: A4 portrait; margin: 8mm; }'
           : '@page { size: A4 portrait; margin: 14mm; }';
 
-  const isSheet = input.layout === 'sheet-2up' || input.layout === 'sheet-4up';
-  const cardsPerPage = input.layout === 'sheet-4up' ? 4 : input.layout === 'sheet-2up' ? 2 : 1;
+  const isSheet = safeLayout === 'sheet-2up' || safeLayout === 'sheet-4up';
+  const cardsPerPage = safeLayout === 'sheet-4up' ? 4 : safeLayout === 'sheet-2up' ? 2 : 1;
   const effectiveCards = input.cards.slice(0, isSheet ? STANDEE_MAX_BRANCHES : 1);
   const pages = chunkCards(effectiveCards, cardsPerPage);
 
   const qrPixelSize =
-    input.layout === 'a4' ? 280 : input.layout === 'a5' ? 210 : input.layout === 'sheet-2up' ? 184 : 132;
+    safeLayout === 'a4' ? 280 : safeLayout === 'a5' ? 210 : safeLayout === 'sheet-2up' ? 184 : 132;
 
   const renderCard = (card: StandeeCardData): string => {
     const branchText = sanitizeLineText(card.branchLabel);
@@ -237,7 +248,7 @@ export function buildStandeePrintHtml(input: StandeePrintHtmlInput): string {
     const showSubtitle = headlineText.toLowerCase() !== cleanTemplateTitle.toLowerCase();
 
     return [
-      `<article class="standee-card standee-card--${input.layout}">`,
+      `<article class="standee-card standee-card--${safeLayout}">`,
       '  <div class="accent-bar" aria-hidden="true"></div>',
       '  <header class="card-header">',
       `    <div class="org-name">${safeOrg}</div>`,
@@ -249,8 +260,8 @@ export function buildStandeePrintHtml(input: StandeePrintHtmlInput): string {
       `    <p class="cta">${safeCta}</p>`,
       '    <div class="qr-frame">',
       `      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${safeSize} ${safeSize}" width="${qrPixelSize}" height="${qrPixelSize}" role="img" aria-label="${qrAria}" shape-rendering="crispEdges">`,
-      '        <rect width="100%" height="100%" fill="Canvas"/>',
-      `        <path d="${safePath}" fill="CanvasText"/>`,
+      `        <rect width="100%" height="100%" fill="${QR_BG_HEX}"/>`,
+      `        <path d="${safePath}" fill="${QR_FG_HEX}"/>`,
       '      </svg>',
       '    </div>',
       '    <ol class="steps">',
@@ -270,7 +281,7 @@ export function buildStandeePrintHtml(input: StandeePrintHtmlInput): string {
   const renderedPages = pages
     .map(
       (pageCards, idx) =>
-        `<section class="sheet sheet--${input.layout}${idx < pages.length - 1 ? ' sheet--break' : ''}">\n${pageCards
+        `<section class="sheet sheet--${safeLayout}${idx < pages.length - 1 ? ' sheet--break' : ''}">\n${pageCards
           .map(renderCard)
           .join('\n')}\n</section>`,
     )

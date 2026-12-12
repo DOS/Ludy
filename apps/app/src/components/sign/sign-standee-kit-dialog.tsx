@@ -134,8 +134,8 @@ export function SignStandeeKitDialog({
   );
   const previewDisplayUrl = useMemo(() => sanitizeDisplayUrl(previewTargetUrl), [previewTargetUrl]);
   const previewQr = useMemo(
-    () => (previewTargetUrl ? safeQrSvgPath(previewTargetUrl, SIGN_QR_QUIET_ZONE) : null),
-    [previewTargetUrl],
+    () => (open && previewTargetUrl ? safeQrSvgPath(previewTargetUrl, SIGN_QR_QUIET_ZONE) : null),
+    [open, previewTargetUrl],
   );
 
   if (!open) return null;
@@ -272,6 +272,7 @@ export function SignStandeeKitDialog({
                 <Label htmlFor={sourceSelectId}>{t('linkSourceLabel')}</Label>
                 <NativeSelect
                   id={sourceSelectId}
+                  className="w-full"
                   value={effectiveSource}
                   onChange={(e) => setLinkSource(e.target.value === 'public_hub' ? 'public_hub' : 'direct')}
                   data-testid="sign-standee-source-select"
@@ -299,6 +300,7 @@ export function SignStandeeKitDialog({
               <Label htmlFor={layoutSelectId}>{t('layoutLabel')}</Label>
               <NativeSelect
                 id={layoutSelectId}
+                className="w-full"
                 value={layout}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -391,7 +393,7 @@ export function SignStandeeKitDialog({
               <div className="h-2 w-full" style={{ backgroundColor: safeAccent }} aria-hidden="true" />
               <div className="space-y-2.5 p-3.5">
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold" style={{ color: safeAccent }}>
+                  <p className="text-xs font-semibold text-foreground">
                     {orgName?.trim() || 'Ludy'}
                   </p>
                   {previewBranchLabel ? (
