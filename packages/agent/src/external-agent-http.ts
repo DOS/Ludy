@@ -1203,6 +1203,11 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       if (agentId !== null) {
         const orgSegment = encodePathSegment(input.orgId, 'orgId');
         await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);
+        // The live agent is not the stored one: the stored agent may still run, so the row is kept and tried again unless the gateway itself lists that agent as gone (the same rule as when no agent is live
+        // below). A list that is only a page proves nothing, and a complete list that does not name the stored id at all is not a confirmation either (#7291).
+        if (input.externalAgentId && input.externalAgentId !== agentId && (found.partial || !found.gone.has(input.externalAgentId))) {
+          throw new ExternalAgentHttpError(409, found.partial ? 'The gateway lists only part of the org agents' : 'The gateway does not list the stored org agent as gone', { errorCode: found.partial ? 'agent_list_incomplete' : 'agent_not_confirmed_gone', retryable: true });
+        }
         return { ...base, externalAgentId: null, externalGrantId: null };
       }
       // No live agent in the list. When the caller holds an agent id for the org (the stored one, used here only to compare, never sent), an absence is not proof that the agent is gone: the list may be a page of
