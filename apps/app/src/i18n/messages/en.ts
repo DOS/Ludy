@@ -29662,7 +29662,6 @@ export const en = {
       PROJECT_INTAKE_FORM_NOT_FOUND: 'This intake form link was not found.',
       PROJECT_INTAKE_FORMS_MAX: 'This project has reached the maximum number of active intake form links.',
       INTAKE_FORM_INVALID: 'This intake form link is invalid, revoked, or has expired.',
-      INTAKE_RATE_LIMIT: 'This form has temporarily reached its hourly submission limit. Please try again later.',
       PORTAL_UPDATE_STALE: 'This draft was edited after you opened it. Review the new text, then publish again.',
       PORTAL_CLIENT_TITLE_REQUIRED: 'This task was made from a meeting. Write a title for the client before sharing it.',
       PORTAL_TASK_ALREADY_EXISTS: 'This task is already included in this client portal link.',

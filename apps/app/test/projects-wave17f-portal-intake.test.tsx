@@ -9,6 +9,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { ProjectTaskAttachment } from '@ludy/kernel-contract';
+
+vi.hoisted(() => {
+  vi.stubGlobal('window', {
+    location: { origin: 'https://app.ludy.test', hash: '' },
+    navigator: { clipboard: { writeText: async () => undefined } },
+  });
+});
+
 import { catalog } from '../src/i18n/runtime.ts';
 import { ProjectTaskAttachmentsPanel } from '../src/components/project-task-attachments.tsx';
 import {
@@ -19,10 +27,6 @@ import {
 import { PublicPortalView, type PublicPortalState } from '../src/routes/portal.$token.tsx';
 import { PublicIntakeView, type PublicIntakeState } from '../src/routes/public-intake.tsx';
 
-vi.stubGlobal('window', {
-  location: { origin: 'https://app.ludy.test', hash: '' },
-  navigator: { clipboard: { writeText: async () => undefined } },
-});
 afterAll(() => {
   vi.unstubAllGlobals();
 });

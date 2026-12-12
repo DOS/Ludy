@@ -199,14 +199,22 @@ suite('Wave 17F Client Portal v2: Public Intake Forms, Curated Deliverable Downl
       ['outsider', 'outsider@w17f.test', 'Outsider 17F'],
       ['otherOwner', 'other@w17f.test', 'Other Org Owner'],
     ] as const) {
-      const id = await upsertIdentity(db, { sub: `sub-${k}`, email, displayName: name });
-      users[k] = id.id;
+      users[k] = await upsertIdentity(db, {
+        issuer: 'test',
+        subject: `sub-${k}-${randomUUID()}`,
+        email,
+        name,
+      });
     }
 
-    const org = await createOrg(db, { name: 'Studio Wave 17F', slug: 'studio-w17f', ownerUserId: users.owner! });
+    const org = await createOrg(runtime, asUser('owner'), 'Studio Wave 17F', randomUUID());
     orgId = org.orgId;
-    const otherOrg = await createOrg(db, { name: 'Other Wave 17F', slug: 'other-w17f', ownerUserId: users.otherOwner! });
+    const otherOrg = await createOrg(runtime, asUser('otherOwner'), 'Other Wave 17F', randomUUID());
     otherOrgId = otherOrg.orgId;
+
+    await exec('owner', 'kernel.org.set_app', { module: 'projects', enabled: true });
+    await exec('owner', 'kernel.org.set_app', { module: 'sign', enabled: true });
+    await exec('otherOwner', 'kernel.org.set_app', { module: 'projects', enabled: true }, otherOrgId);
 
     await sqlAdmin(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)

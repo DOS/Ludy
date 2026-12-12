@@ -61,12 +61,6 @@ REVOKE UPDATE ON TABLE ludy_projects.project_intake_form FROM ludy_tenant;
 GRANT UPDATE (title, description, allowed_fields, expires_at, revoked_at, updated_at)
   ON TABLE ludy_projects.project_intake_form TO ludy_tenant;
 
-DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.project_intake_form;
-CREATE POLICY briefing_sealed_closed ON ludy_projects.project_intake_form
-  AS RESTRICTIVE FOR ALL TO ludy_tenant
-  USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing')
-  WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_briefing');
-
 DROP POLICY IF EXISTS project_visibility ON ludy_projects.project_intake_form;
 CREATE POLICY project_visibility ON ludy_projects.project_intake_form
   AS RESTRICTIVE FOR ALL TO ludy_tenant
@@ -653,7 +647,7 @@ BEGIN
   END IF;
 
   v_title := pg_catalog.btrim(COALESCE(p_title, ''));
-  IF v_title = '' OR pg_catalog.length(v_title) > 300 OR pg_catalog.strpos(v_title, pg_catalog.chr(0)) > 0 THEN
+  IF v_title = '' OR pg_catalog.length(v_title) > 300 THEN
     RETURN pg_catalog.jsonb_build_object(
       'status', 'error',
       'code', 'VALIDATION',
@@ -681,7 +675,7 @@ BEGIN
   END IF;
 
   IF v_allow_description AND p_description IS NOT NULL THEN
-    IF pg_catalog.strpos(p_description, pg_catalog.chr(0)) > 0 OR pg_catalog.length(p_description) > 8000 THEN
+    IF pg_catalog.length(p_description) > 8000 THEN
       RETURN pg_catalog.jsonb_build_object(
         'status', 'error',
         'code', 'VALIDATION',
@@ -696,7 +690,7 @@ BEGIN
   END IF;
 
   IF v_allow_name AND p_submitter_name IS NOT NULL THEN
-    IF pg_catalog.strpos(p_submitter_name, pg_catalog.chr(0)) > 0 OR pg_catalog.length(p_submitter_name) > 120 THEN
+    IF pg_catalog.length(p_submitter_name) > 120 THEN
       RETURN pg_catalog.jsonb_build_object(
         'status', 'error',
         'code', 'VALIDATION',
@@ -708,7 +702,7 @@ BEGIN
   END IF;
 
   IF v_allow_contact AND p_submitter_contact IS NOT NULL THEN
-    IF pg_catalog.strpos(p_submitter_contact, pg_catalog.chr(0)) > 0 OR pg_catalog.length(p_submitter_contact) > 200 THEN
+    IF pg_catalog.length(p_submitter_contact) > 200 THEN
       RETURN pg_catalog.jsonb_build_object(
         'status', 'error',
         'code', 'VALIDATION',

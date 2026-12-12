@@ -29666,7 +29666,6 @@ export const vi = {
       PROJECT_INTAKE_FORM_NOT_FOUND: 'Không tìm thấy biểu mẫu tiếp nhận yêu cầu này',
       PROJECT_INTAKE_FORMS_MAX: 'Dự án đã đạt giới hạn số biểu mẫu tiếp nhận đang hoạt động',
       INTAKE_FORM_INVALID: 'Liên kết biểu mẫu không hợp lệ, đã bị thu hồi hoặc đã hết hạn',
-      INTAKE_RATE_LIMIT: 'Biểu mẫu tạm đạt giới hạn tiếp nhận trong giờ này, vui lòng thử lại sau',
       PORTAL_UPDATE_STALE: 'Bản nháp đã được sửa sau khi bạn mở nó. Hãy xem lại nội dung mới rồi xuất bản lại.',
       PORTAL_CLIENT_TITLE_REQUIRED: 'Công việc này được tạo từ một cuộc họp. Hãy viết tiêu đề dành cho khách trước khi chia sẻ.',
       PORTAL_TASK_ALREADY_EXISTS: 'Công việc này đã có trong danh sách chia sẻ của liên kết',
