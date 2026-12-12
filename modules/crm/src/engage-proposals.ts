@@ -45,8 +45,8 @@ export const quoteAcceptApproved = defineCommand({
   handler: async (ctx, input) => {
     requireApprover(ctx);
     const { messageId, ...accept } = input.payload;
-    const { rows } = await sql<{ party_id: string | null; sent_at: Date | string | null; msg_party_id: string | null; direction: string | null; sent_msg_at: Date | string | null; received_msg_at: Date | string | null; removed: boolean | null; found: boolean | null; by_customer: boolean | null }>`
-      SELECT q.party_id AS party_id, q.sent_at AS sent_at, c.party_id AS msg_party_id, m.direction AS direction,
+    const { rows } = await sql<{ party_id: string | null; sent_at: Date | string | null; msg_party_id: string | null; msg_linked_by: string | null; direction: string | null; sent_msg_at: Date | string | null; received_msg_at: Date | string | null; removed: boolean | null; found: boolean | null; by_customer: boolean | null }>`
+      SELECT q.party_id AS party_id, q.sent_at AS sent_at, c.party_id AS msg_party_id, c.party_linked_by AS msg_linked_by, m.direction AS direction,
              m.sent_at AS sent_msg_at, m.received_at AS received_msg_at,
              (m.platform_removed_at IS NOT NULL) AS removed, (m.id IS NOT NULL) AS found,
              (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer
@@ -63,6 +63,9 @@ export const quoteAcceptApproved = defineCommand({
       if (row.direction !== 'in' || row.removed || !row.by_customer) throw new DomainError('ACCEPT_MESSAGE_NOT_CUSTOMER', 422, 'Tin nhắn dẫn ra không phải do chính khách viết trong cuộc trò chuyện của họ, hoặc đã bị gỡ trên kênh');
       // The thread's customer is the one a person linked (conversation.party_id), never a guess; it must be the quote's own.
       if (!row.party_id || !row.msg_party_id || row.party_id !== row.msg_party_id) throw new DomainError('ACCEPT_MESSAGE_WRONG_THREAD', 422, 'Tin nhắn dẫn ra không thuộc cuộc trò chuyện của khách của báo giá này');
+      // Only a link a person made counts (#8188): a connected AI app can link a thread to a customer itself, so its link is no proof that the thread's writer is that customer.
+      // A person confirms the link in the Inbox and it stands.
+      if (row.msg_linked_by !== 'person') throw new DomainError('ACCEPT_MESSAGE_NOT_CUSTOMER', 422, 'Cuộc trò chuyện này do ứng dụng AI liên kết với khách, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư rồi mới dẫn tin nhắn này');
       const quoteSentMs = new Date(row.sent_at).getTime();
       const msgSentMs = row.sent_msg_at ? new Date(row.sent_msg_at).getTime() : Number.NaN;
       const msgReceivedMs = row.received_msg_at ? new Date(row.received_msg_at).getTime() : Number.NaN;

@@ -13143,6 +13143,8 @@ export const en = {
       linkSearch: 'Type a name or tax code to search',
       results: 'Contact search results',
       noMatch: 'No contact matches.',
+      linkedByApp: 'Linked by an AI app. Confirm it is the right customer before a message in this thread can be cited as the customer accepting a quote.',
+      confirmLink: 'Confirm link',
       unlink: 'Unlink',
       create: 'Create a new contact',
       createName: 'Name of the new contact',
@@ -19492,6 +19494,7 @@ export const en = {
     engageAboutValue: {
       citation_ok: 'In this customer\'s thread and written after the quote was sent',
       citation_wrong_thread: 'Not in this customer\'s thread: approving will be refused',
+      citation_linked_by_app: 'The thread was linked to this customer by an AI app and no person confirmed it: approving will be refused',
       citation_before_send: 'Written before the quote was last sent: approving will be refused',
       citation_not_customer: 'Not a message the customer wrote, or removed on the platform: approving will be refused',
       citation_missing: 'Message not found: approving will be refused',

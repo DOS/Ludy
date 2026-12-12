@@ -268,6 +268,9 @@ export const zConversationContact = z.strictObject({
   idTail: z.string(),
   partyId: zId.nullable(),
   partyName: z.string().nullable(),
+  // Who linked the thread to that customer (#8188): a person, or a connected AI app (a grant). A link of an AI app is shown so a person can confirm it; only a person's link lets a
+  // customer's message stand as their acceptance of a quote. Absent when the thread has no customer.
+  partyLinkedBy: z.enum(['person', 'grant']).optional(),
   // An email thread's sender address (#2439), shown beside the name, which the sender chose: null for every other kind.
   address: z.string().nullable().optional(),
 });

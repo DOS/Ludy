@@ -220,6 +220,17 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, bioConversation, partyId]);
     const bioMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, bioConversation])).rows[0]?.id as string;
     expect(await verdict(bioMessage)).toBe('not_customer');
+
+    // A thread a connected AI app linked to the customer (#8188): the verdict says so, and a person's confirmation turns it to ok.
+    const { actor: dy } = await h.grant();
+    const appThreadId = `thread-${randomUUID().slice(0, 8)}`;
+    await h.system('conversations', 'kernel.conversation.ingest', { connectionId, events: [{ kind: 'comment_thread', threadId: appThreadId, postId: 'post-1', messageId: `m-${appThreadId}`, direction: 'in', contact: { id: `u-${appThreadId}`, name: 'Người lạ' }, text: 'Đồng ý, chốt nhé', at: new Date(Date.now() + 5_000).toISOString() }] });
+    const appConversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, appThreadId])).rows[0]?.id as string;
+    const appMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, appConversation])).rows[0]?.id as string;
+    await h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: appConversation, partyId }, { actor: dy, orgId: h.orgId });
+    expect(await verdict(appMessage)).toBe('linked_by_app');
+    await exec('kernel.conversation.link_contact', { conversationId: appConversation, partyId });
+    expect(await verdict(appMessage)).toBe('ok');
   });
 
   it('post submit and variant schedule: the post\'s title (or the start of its text) and the channels of the variants the ask names, all of them when it names none', async () => {

@@ -13144,6 +13144,8 @@ export const vi = {
       linkSearch: 'Gõ tên hoặc mã số thuế để tìm',
       results: 'Kết quả tìm liên hệ',
       noMatch: 'Không thấy liên hệ nào khớp.',
+      linkedByApp: 'Liên kết bởi ứng dụng AI. Hãy xác nhận đúng khách thì tin nhắn của cuộc trò chuyện này mới được dẫn làm bằng chứng khách đồng ý báo giá.',
+      confirmLink: 'Xác nhận liên kết',
       unlink: 'Bỏ liên kết',
       create: 'Tạo liên hệ mới',
       createName: 'Tên liên hệ mới',
@@ -19491,6 +19493,7 @@ export const vi = {
     engageAboutValue: {
       citation_ok: 'Nằm trong cuộc trò chuyện của khách này và viết sau lần gửi báo giá',
       citation_wrong_thread: 'Không nằm trong cuộc trò chuyện của khách này: duyệt sẽ bị từ chối',
+      citation_linked_by_app: 'Cuộc trò chuyện do ứng dụng AI liên kết với khách, chưa có người xác nhận: duyệt sẽ bị từ chối',
       citation_before_send: 'Viết trước lần gửi báo giá gần nhất: duyệt sẽ bị từ chối',
       citation_not_customer: 'Không phải tin khách viết, hoặc đã bị gỡ trên kênh: duyệt sẽ bị từ chối',
       citation_missing: 'Không tìm thấy tin nhắn: duyệt sẽ bị từ chối',

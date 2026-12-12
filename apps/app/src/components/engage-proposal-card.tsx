@@ -90,7 +90,7 @@ const ABOUT_KEYS = [
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
 void ABOUT_KEYS_ARE_ALL;
 const STATE_KEYS = ['draft', 'sent', 'in_review', 'approved', 'scheduled', 'sending', 'paused', 'accepted', 'declined', 'superseded', 'queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled', 'applied', 'unclear'] as const;
-const CITATION_STATES = ['ok', 'wrong_thread', 'before_send', 'not_customer', 'missing'] as const;
+const CITATION_STATES = ['ok', 'wrong_thread', 'linked_by_app', 'before_send', 'not_customer', 'missing'] as const;
 const isCitationState = (value: string): value is (typeof CITATION_STATES)[number] => (CITATION_STATES as readonly string[]).includes(value);
 const CHANGE_KINDS = ['resume', 'budget_raise', 'schedule_extend', 'pause', 'archive', 'budget_lower', 'schedule_shorten'] as const;
 const SLOT_KEYS = ['campaign', 'ad_set', 'ad_1', 'ad_2', 'ad_3'] as const;
