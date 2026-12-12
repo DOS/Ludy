@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TAX_FILING_RETURN_KIND_VALUES,
+  vietnamToday,
   type FinanceMonthEndSummaryOut,
   type ManagerialPnlChannelRow,
   type ManagerialPnlCustomerRow,
@@ -821,12 +822,14 @@ function TaxFilingReceiptsPanel({
   legalEntityId,
   slug,
   canFile,
+  today,
 }: {
   receiptsData: TaxFilingReceiptListOut;
   month: string;
   legalEntityId?: string | undefined;
   slug: string;
   canFile: boolean;
+  today: Date;
 }) {
   const t = useTranslations('financeMonthEndHub.receipts');
   const tStatus = useTranslations('financeMonthEndHub.filingStatus');
@@ -836,7 +839,7 @@ function TaxFilingReceiptsPanel({
   const [fileError, setFileError] = useState<string | null>(null);
   const [returnKind, setReturnKind] = useState<TaxFilingReturnKind>('vat_01_gtgt');
   const [receiptNumber, setReceiptNumber] = useState('');
-  const [submittedOn, setSubmittedOn] = useState(() => new Date().toISOString().slice(0, 10));
+  const [submittedOn, setSubmittedOn] = useState(() => vietnamToday(today));
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
@@ -1542,6 +1545,7 @@ export function MonthEndHubView({
                 legalEntityId={entity.legalEntityId}
                 slug={slug}
                 canFile={canFile}
+                today={today}
               />
             )}
           </>
