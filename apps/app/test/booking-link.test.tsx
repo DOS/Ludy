@@ -269,9 +269,11 @@ describe('Settings: event types and their link', () => {
     expect(ownerVi).toContain(viMessages.bookings.contactUnverified);
     expect(ownerVi).toContain('data-testid="booking-confirm-contact"');
     expect(ownerVi).toContain(viMessages.bookings.confirmContact);
+    expect(ownerVi).toContain('aria-label="Xác nhận đúng khách cho Nguyễn Văn Khách, Tư vấn thuế,');
     expect(ownerVi).toContain('data-testid="booking-zns-unproven"');
     expect(ownerVi).toContain('data-testid="booking-confirm-zns"');
     expect(ownerVi).toContain(viMessages.bookings.confirmZns);
+    expect(ownerVi).toContain('aria-label="Xác nhận khách đồng ý nhận nhắc lịch Zalo cho Nguyễn Văn Khách, Tư vấn thuế,');
     const viewerEn = page('viewer', [consult], [unverifiedBooking], 'en');
     expect(viewerEn).toContain('data-testid="booking-contact-unverified"');
     expect(viewerEn).toContain('data-testid="booking-zns-unproven"');

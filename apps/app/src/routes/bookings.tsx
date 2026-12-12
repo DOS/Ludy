@@ -149,6 +149,7 @@ function BookingRow({
   const confirmZns = useMutation(orpc.crm.bookings.confirmZnsConsent.mutationOptions({ onSuccess: () => void refresh() }));
   const when = whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale);
   const name = `${b.eventType.title}, ${when}`;
+  const rowLabel = b.visitor.name ? `${b.visitor.name}, ${name}` : name;
   return (
     <>
       <TableRow data-testid="booking-row">
@@ -207,6 +208,7 @@ function BookingRow({
                     className="max-md:min-h-11"
                     loading={confirmContact.isPending}
                     onClick={() => confirmContact.mutate({ bookingId: b.id })}
+                    aria-label={t('confirmContactOf', { name: rowLabel })}
                     data-testid="booking-confirm-contact"
                   >
                     {t('confirmContact')}
@@ -238,6 +240,7 @@ function BookingRow({
                         className="max-md:min-h-11"
                         loading={confirmZns.isPending}
                         onClick={() => confirmZns.mutate({ bookingId: b.id })}
+                        aria-label={t('confirmZnsOf', { name: rowLabel })}
                         data-testid="booking-confirm-zns"
                       >
                         {t('confirmZns')}
