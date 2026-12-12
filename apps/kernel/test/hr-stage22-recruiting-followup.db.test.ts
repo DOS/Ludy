@@ -669,7 +669,7 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
     const auditRes = await adminPool.query<{ detail: unknown }>(
       `SELECT detail FROM ludy_kernel.audit_event
        WHERE org_id = $1 AND command = 'hr.recruiting.reminders.send'
-       ORDER BY at DESC LIMIT 1`,
+       ORDER BY occurred_at DESC LIMIT 1`,
       [orgId],
     );
     const auditJson = JSON.stringify(auditRes.rows[0]?.detail ?? {});

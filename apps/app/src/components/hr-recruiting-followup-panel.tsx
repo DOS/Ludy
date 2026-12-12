@@ -63,7 +63,6 @@ export function HrRecruitingFollowUpPanel({
     ...orpc.hr.recruiting.followUpQueue.queryOptions({
       input: {
         ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
-        ...(milestoneFilter ? { milestone: milestoneFilter } : {}),
         horizonDays: FOLLOWUP_HORIZON_DAYS,
       },
     }),
@@ -109,7 +108,7 @@ export function HrRecruitingFollowUpPanel({
   };
 
   const visibleItems: readonly HrRecruitingFollowUpQueueItem[] = data
-    ? milestoneFilter && queueOverride !== undefined
+    ? milestoneFilter
       ? data.items.filter((item) => item.milestone === milestoneFilter)
       : data.items
     : [];

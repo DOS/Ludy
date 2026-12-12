@@ -147,63 +147,13 @@ async function loadRecruitingFollowUpQueue(
     candQuery = candQuery.where('c.id', 'in', [...new Set(args.candidateIds)]);
   }
 
-  const [
-    tenantRow,
-    candidates,
-    scorecardRows,
-    acceptedOffers,
-    submittedPreboardings,
-    employeeEntities,
-    memberRows,
-    roleAssignments,
-    chatChannels,
-    chatLinks,
-  ] = await Promise.all([
+  const [tenantRow, candidates, chatChannels] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select(['slug'])
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst(),
     candQuery.execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.interview_scorecard')
-      .select(['candidate_id'])
-      .distinct()
-      .where('org_id', '=', ctx.orgId)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.job_offer')
-      .select(['candidate_id', 'decided_at', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('status', '=', 'accepted')
-      .orderBy('updated_at', 'desc')
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.preboarding_invite')
-      .select(['candidate_id', 'submitted_at', 'updated_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('status', '=', 'submitted')
-      .where('candidate_id', 'is not', null)
-      .orderBy('updated_at', 'desc')
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.payroll_employee')
-      .select(['user_id', 'legal_entity_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', 'is not', null)
-      .where('status', '=', 'active')
-      .where('erased_at', 'is', null)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_kernel.tenant_member')
-      .select(['user_id', 'role'])
-      .where('org_id', '=', ctx.orgId)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_kernel.role_assignment')
-      .select(['user_id', 'legal_entity_id'])
-      .where('org_id', '=', ctx.orgId)
-      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.chat_channel')
       .select(['id', 'kind', 'saved_by', 'created_at'])
@@ -212,22 +162,100 @@ async function loadRecruitingFollowUpQueue(
       .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
       .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.member_chat_link')
-      .select(['user_id', 'channel_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('kind', 'in', ['telegram', 'zalo_oa'])
-      .where('revoked_at', 'is', null)
-      .where('consent_given_at', 'is not', null)
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .execute(),
   ]);
 
-  const interviewerNames = await loadInterviewerNames(
-    ctx,
-    candidates.map((c) => (c.active_interview_event_id !== null ? c.interviewer_user_id : null)),
-  );
+  const candidateIds = candidates.map((c) => c.id);
+  const managerUserIds = candidates
+    .map((c) => (c.department_archived_at === null ? c.manager_user_id : null))
+    .filter((id): id is string => id !== null);
+  const channelSaverIds = chatChannels.map((c) => c.saved_by);
+  const relevantUserIds = [...new Set([...managerUserIds, ...channelSaverIds])];
+
+  const [
+    scorecardRows,
+    acceptedOffers,
+    submittedPreboardings,
+    employeeEntities,
+    memberRows,
+    roleAssignments,
+    chatLinks,
+    interviewerNames,
+  ] = await Promise.all([
+    candidateIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.interview_scorecard')
+          .select(['candidate_id'])
+          .distinct()
+          .where('org_id', '=', ctx.orgId)
+          .where('candidate_id', 'in', candidateIds)
+          .execute()
+      : Promise.resolve([] as Array<{ candidate_id: string }>),
+    candidateIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.job_offer')
+          .select(['candidate_id', 'decided_at', 'updated_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('status', '=', 'accepted')
+          .where('candidate_id', 'in', candidateIds)
+          .orderBy('updated_at', 'desc')
+          .execute()
+      : Promise.resolve([] as Array<{ candidate_id: string; decided_at: Date | string | null; updated_at: Date | string }>),
+    candidateIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.preboarding_invite')
+          .select(['candidate_id', 'submitted_at', 'updated_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('status', '=', 'submitted')
+          .where('candidate_id', 'in', candidateIds)
+          .orderBy('updated_at', 'desc')
+          .execute()
+      : Promise.resolve(
+          [] as Array<{ candidate_id: string | null; submitted_at: Date | string | null; updated_at: Date | string }>,
+        ),
+    relevantUserIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.payroll_employee')
+          .select(['user_id', 'legal_entity_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', 'in', relevantUserIds)
+          .where('status', '=', 'active')
+          .where('erased_at', 'is', null)
+          .execute()
+      : Promise.resolve([] as Array<{ user_id: string | null; legal_entity_id: string }>),
+    relevantUserIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_kernel.tenant_member')
+          .select(['user_id', 'role'])
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', 'in', relevantUserIds)
+          .execute()
+      : Promise.resolve([] as Array<{ user_id: string; role: string }>),
+    relevantUserIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_kernel.role_assignment')
+          .select(['user_id', 'legal_entity_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', 'in', relevantUserIds)
+          .execute()
+      : Promise.resolve([] as Array<{ user_id: string; legal_entity_id: string | null }>),
+    relevantUserIds.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_hr.member_chat_link')
+          .select(['user_id', 'channel_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('user_id', 'in', relevantUserIds)
+          .where('kind', 'in', ['telegram', 'zalo_oa'])
+          .where('revoked_at', 'is', null)
+          .where('consent_given_at', 'is not', null)
+          .orderBy('created_at', 'desc')
+          .orderBy('id', 'desc')
+          .execute()
+      : Promise.resolve([] as Array<{ user_id: string; channel_id: string }>),
+    loadInterviewerNames(
+      ctx,
+      candidates.map((c) => (c.active_interview_event_id !== null ? c.interviewer_user_id : null)),
+    ),
+  ]);
 
   const scorecardCandidateIds = new Set(scorecardRows.map((r) => r.candidate_id));
   const acceptedOfferAtByCand = new Map<string, string>();

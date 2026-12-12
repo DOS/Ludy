@@ -451,6 +451,18 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     );
     expect(afterHtml).toContain('data-testid="hr-recruiting-followup-dispatch-notice"');
     expect(afterHtml).toContain('Đã xếp hàng 2 nhắc nhở, trùng lặp bỏ qua 1, thiếu kênh 0.');
+
+    const filterBtn = findByTestId(capturedTree, 'hr-recruiting-followup-filter-interview_upcoming')!;
+    (filterBtn.props.onClick as () => void)();
+    const filteredHtml = renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(filteredHtml).toContain('Nguyễn Sắp Phỏng Vấn');
+    expect(filteredHtml).not.toContain('Trần Quá Hạn Chấm Phiếu');
   });
 
   it('populates OpeningForm deterministically when picking an SME JD template and keeps Ly JD draft available', () => {
