@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// MISA-style Risk Control Hub (/o/$slug/accounting/risk-control, Wave 70a, Refs #8125):
+// Combines the 6-pair Tax Risk Cross-Audit (finance.tax_risk_audit.period) with deterministic
+// Risk Control checks (finance.risk_control.summary): duplicate supplier invoices, >= 20M VND
+// purchases missing supplier tax code (MST), and stale pending finance proposals (> 7 days).
+// Works 100% deterministically with AI off; optional Ly Drawer trigger when AI is available.
+import { useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { useMemo, useState, type ReactNode } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import type {
+  FinanceRiskControlSummary,
+  RiskControlSeverity,
+  RiskControlStatus,
+  TaxRiskAuditOut,
+  TaxRiskPairKeyContract,
+  TaxRiskSeverityContract,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { Empty, LoadError, MoneyText, PageCanvas, PageHeader } from '../components/ui.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
+import { orpc } from '../lib/api.ts';
+import { formatMoney } from '../lib/format.ts';
+import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
+
+const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline';
+
+function statusBadgeVariant(status: RiskControlStatus): 'success' | 'warning' | 'destructive' {
+  if (status === 'clean') return 'success';
+  if (status === 'attention') return 'warning';
+  return 'destructive';
+}
+
+function severityBadgeVariant(
+  severity: RiskControlSeverity | TaxRiskSeverityContract | null,
+): 'destructive' | 'warning' | 'secondary' {
+  if (severity === 'high') return 'destructive';
+  if (severity === 'medium') return 'warning';
+  return 'secondary';
+}
+
+function openLyDrawer(): void {
+  if (typeof document === 'undefined') return;
+  const trigger = document.querySelector<HTMLButtonElement>('[data-testid="ly-drawer-trigger"]');
+  if (trigger) trigger.click();
+}
+
+function CrossAuditFixLink({
+  pairKey,
+  month,
+  slug,
+  children,
+}: {
+  pairKey: TaxRiskPairKeyContract;
+  month: string;
+  slug: string;
+  children: ReactNode;
+}) {
+  const params = { slug };
+  switch (pairKey) {
+    case 'invoices_vat':
+      return (
+        <Link to="/o/$slug/portal-invoices" params={params} search={{ period: month }} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
+    case 'vat_ledger':
+      return (
+        <Link to="/o/$slug/vat" params={params} search={{ period: month }} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
+    case 'bank_cash_arap':
+      return (
+        <Link to="/o/$slug/bank" params={params} search={{ month }} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
+    case 'payroll_ledger':
+      return (
+        <Link to="/o/$slug/inbox" params={params} search={{ status: 'pending' }} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
+    case 'stock_ledger':
+      return (
+        <Link to="/o/$slug/stock" params={params} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
+    case 'cash_threshold_unusual':
+      return (
+        <Link to="/o/$slug/vouchers" params={params} className={LINK_CLASS}>
+          {children}
+        </Link>
+      );
+  }
+}
+
+export function RiskControlView({ slug }: { slug: string }) {
+  const t = useTranslations('riskControl');
+  const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
+  const today = useMemo(() => new Date(), []);
+  const [month, setMonth] = useState<string>(() => defaultCloseMonth(today));
+  const months = useMemo(() => closeMonths(today), [today]);
+  const entity = useChosenEntity();
+  const ai = useAiAvailability('finance');
+
+  const queryInput = useMemo(
+    () => ({
+      month,
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+    }),
+    [month, entity.legalEntityId],
+  );
+
+  const summaryQuery = useQuery<FinanceRiskControlSummary>({
+    ...orpc.financeRiskControl.summary.queryOptions({ input: queryInput }),
+    enabled: entity.ready,
+  });
+
+  const crossAuditQuery = useQuery<TaxRiskAuditOut>({
+    ...orpc.financeMonthEnd.crossAudit.queryOptions({ input: queryInput }),
+    enabled: entity.ready,
+  });
+
+  const summary = summaryQuery.data;
+  const audit = crossAuditQuery.data;
+  const hasSummaryError = summaryQuery.isError;
+  const hasAuditError = crossAuditQuery.isError;
+
+  const combinedHighCount =
+    !hasSummaryError && !hasAuditError && summary && audit
+      ? summary.severityCounts.high + audit.counts.high
+      : null;
+
+  return (
+    <PageCanvas>
+      <PageHeader
+        title={t('title')}
+        subtitle={t('subtitle')}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect
+              aria-label={t('periodLabel')}
+              value={month}
+              onChange={(event) => setMonth(event.target.value)}
+              className="min-h-11"
+              data-testid="risk-control-period-select"
+            >
+              {months.map((m) => (
+                <NativeSelectOption key={m} value={m}>
+                  {m}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {ai.status === 'ready' ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={openLyDrawer}
+                data-testid="risk-control-ask-ly"
+              >
+                {t('askLy')}
+              </Button>
+            ) : null}
+          </div>
+        }
+      />
+
+      <StatStrip columns={4} className="mb-4" data-testid="risk-control-stat-strip">
+        <StatCard
+          label={t('kpi.overallStatus')}
+          value={
+            hasSummaryError ? (
+              <Badge variant="destructive">{t('kpi.errorValue')}</Badge>
+            ) : summaryQuery.isPending ? (
+              '...'
+            ) : summary ? (
+              <Badge variant={statusBadgeVariant(summary.status)}>{t(`status.${summary.status}`)}</Badge>
+            ) : (
+              t('kpi.errorValue')
+            )
+          }
+        />
+        <StatCard
+          label={t('kpi.highRisks')}
+          value={
+            hasSummaryError || hasAuditError
+              ? t('kpi.errorValue')
+              : summaryQuery.isPending || crossAuditQuery.isPending
+                ? '...'
+                : combinedHighCount !== null
+                  ? String(combinedHighCount)
+                  : t('kpi.errorValue')
+          }
+        />
+        <StatCard
+          label={t('kpi.taxRiskScore')}
+          value={
+            hasAuditError ? (
+              t('kpi.errorValue')
+            ) : crossAuditQuery.isPending ? (
+              '...'
+            ) : audit ? (
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span className="font-mono tabular-nums">
+                  {t('kpi.scoreOutOf100', { score: String(audit.score) })}
+                </span>
+                <Badge
+                  variant={statusBadgeVariant(
+                    audit.riskBand === 'low_risk'
+                      ? 'clean'
+                      : audit.riskBand === 'needs_review'
+                        ? 'attention'
+                        : 'critical',
+                  )}
+                >
+                  {t(`riskBand.${audit.riskBand}`)}
+                </Badge>
+              </span>
+            ) : (
+              t('kpi.errorValue')
+            )
+          }
+        />
+        <StatCard
+          label={t('kpi.staleProposals')}
+          value={
+            hasSummaryError
+              ? t('kpi.errorValue')
+              : summaryQuery.isPending
+                ? '...'
+                : summary
+                  ? String(summary.stalePendingProposals.length)
+                  : t('kpi.errorValue')
+          }
+        />
+      </StatStrip>
+
+      {hasSummaryError ? (
+        <div className="mb-4">
+          <LoadError
+            error={summaryQuery.error}
+            refetch={() => void summaryQuery.refetch()}
+            isFetching={summaryQuery.isFetching}
+          />
+        </div>
+      ) : null}
+
+      {hasAuditError ? (
+        <div className="mb-4">
+          <LoadError
+            error={crossAuditQuery.error}
+            refetch={() => void crossAuditQuery.refetch()}
+            isFetching={crossAuditQuery.isFetching}
+          />
+        </div>
+      ) : null}
+
+      <div className="space-y-4">
+        {/* Section 1: Duplicate supplier invoices */}
+        <Card className="p-4" data-testid="risk-control-duplicates-card">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-foreground">{t('sections.duplicates.title')}</h2>
+                {!hasSummaryError && summary ? (
+                  <Badge variant={summary.duplicateInvoices.length > 0 ? 'destructive' : 'success'}>
+                    {t('sections.countBadge', { count: String(summary.duplicateInvoices.length) })}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.duplicates.description')}</p>
+            </div>
+            <Link to="/o/$slug/documents" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-documents">
+              {t('actions.openDocuments')}
+            </Link>
+          </div>
+          {summaryQuery.isPending ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : !hasSummaryError && summary ? (
+            summary.duplicateInvoices.length === 0 ? (
+              <Empty title={t('sections.duplicates.emptyTitle')} hint={t('sections.duplicates.emptyBody')} />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('table.supplier')}</TableHead>
+                    <TableHead>{t('table.invoiceNumber')}</TableHead>
+                    <TableHead>{t('table.occurrences')}</TableHead>
+                    <TableHead>{t('table.latestDate')}</TableHead>
+                    <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
+                    <TableHead>{t('table.severity')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {summary.duplicateInvoices.map((group) => (
+                    <TableRow key={`${group.partyId}-${group.normalizedInvoiceNumber}`}>
+                      <TableCell className="font-medium">{group.partyName}</TableCell>
+                      <TableCell className="font-mono text-xs">{group.invoiceNumberDisplay}</TableCell>
+                      <TableCell>{t('table.duplicateCount', { count: String(group.count) })}</TableCell>
+                      <TableCell>{group.latestInvoiceDate}</TableCell>
+                      <TableCell className="text-right">
+                        <MoneyText>{formatMoney(group.totalAmount, locale, 'VND')}</MoneyText>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={severityBadgeVariant(group.severity)}>{t(`severity.${group.severity}`)}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )
+          ) : null}
+        </Card>
+
+        {/* Section 2: High-value >= 20M VND missing tax code (MST) */}
+        <Card className="p-4" data-testid="risk-control-missing-mst-card">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-foreground">{t('sections.missingTaxCode.title')}</h2>
+                {!hasSummaryError && summary ? (
+                  <Badge variant={summary.highValueMissingTaxCode.length > 0 ? 'destructive' : 'success'}>
+                    {t('sections.countBadge', { count: String(summary.highValueMissingTaxCode.length) })}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.missingTaxCode.description')}</p>
+            </div>
+            <Link to="/o/$slug/vendors" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-vendors">
+              {t('actions.openVendors')}
+            </Link>
+          </div>
+          {summaryQuery.isPending ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : !hasSummaryError && summary ? (
+            summary.highValueMissingTaxCode.length === 0 ? (
+              <Empty title={t('sections.missingTaxCode.emptyTitle')} hint={t('sections.missingTaxCode.emptyBody')} />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('table.supplier')}</TableHead>
+                    <TableHead>{t('table.invoiceNumber')}</TableHead>
+                    <TableHead>{t('table.invoiceDate')}</TableHead>
+                    <TableHead className="text-right">{t('table.totalAmount')}</TableHead>
+                    <TableHead>{t('table.severity')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {summary.highValueMissingTaxCode.map((item) => (
+                    <TableRow key={item.documentId}>
+                      <TableCell className="font-medium">{item.partyName}</TableCell>
+                      <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
+                      <TableCell>{item.invoiceDate}</TableCell>
+                      <TableCell className="text-right">
+                        <MoneyText>{formatMoney(item.total, locale, 'VND')}</MoneyText>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )
+          ) : null}
+        </Card>
+
+        {/* Section 3: Stale pending finance proposals */}
+        <Card className="p-4" data-testid="risk-control-stale-proposals-card">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-foreground">{t('sections.staleProposals.title')}</h2>
+                {!hasSummaryError && summary ? (
+                  <Badge variant={summary.stalePendingProposals.length > 0 ? 'warning' : 'success'}>
+                    {t('sections.countBadge', { count: String(summary.stalePendingProposals.length) })}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {t('sections.staleProposals.description', {
+                  days: String(summary?.staleDays ?? 7),
+                })}
+              </p>
+            </div>
+            <Link
+              to="/o/$slug/inbox"
+              params={{ slug }}
+              search={{ status: 'pending' }}
+              className={LINK_CLASS}
+              data-testid="risk-control-link-inbox"
+            >
+              {t('actions.openApprovals')}
+            </Link>
+          </div>
+          {summaryQuery.isPending ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+          ) : !hasSummaryError && summary ? (
+            summary.stalePendingProposals.length === 0 ? (
+              <Empty title={t('sections.staleProposals.emptyTitle')} hint={t('sections.staleProposals.emptyBody')} />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('table.proposalTitle')}</TableHead>
+                    <TableHead>{t('table.command')}</TableHead>
+                    <TableHead>{t('table.age')}</TableHead>
+                    <TableHead>{t('table.severity')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {summary.stalePendingProposals.map((item) => (
+                    <TableRow key={item.proposalId}>
+                      <TableCell className="font-medium">{item.title}</TableCell>
+                      <TableCell className="font-mono text-xs">{item.command}</TableCell>
+                      <TableCell>{t('table.daysOld', { days: String(item.ageDays) })}</TableCell>
+                      <TableCell>
+                        <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )
+          ) : null}
+        </Card>
+
+        {/* Section 4: 6-pair Tax Risk Cross-Audit */}
+        <Card className="p-4" data-testid="risk-control-cross-audit-card">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-semibold text-foreground">{t('sections.crossAudit.title')}</h2>
+                {!hasAuditError && audit ? (
+                  <Badge
+                    variant={statusBadgeVariant(
+                      audit.riskBand === 'low_risk'
+                        ? 'clean'
+                        : audit.riskBand === 'needs_review'
+                          ? 'attention'
+                          : 'critical',
+                    )}
+                  >
+                    {t('kpi.scoreOutOf100', { score: String(audit.score) })}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.crossAudit.description')}</p>
+            </div>
+            <Link to="/o/$slug/accounting/month-end" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-month-end">
+              {t('actions.openMonthEnd')}
+            </Link>
+          </div>
+          {crossAuditQuery.isPending ? (
+            <div className="space-y-2">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </div>
+          ) : !hasAuditError && audit ? (
+            <div className="grid gap-3 md:grid-cols-2">
+              {audit.pairs.map((pair) => {
+                const count = pair.findings.length;
+                return (
+                  <div
+                    key={pair.key}
+                    className="flex flex-col justify-between gap-2 rounded-lg border border-border p-3"
+                    data-testid={`risk-control-pair-${pair.key}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-foreground">{t(`pairs.${pair.key}`)}</h3>
+                      <Badge variant={pair.status === 'clean' ? 'success' : pair.status === 'not_applicable' ? 'secondary' : severityBadgeVariant(pair.highestSeverity)}>
+                        {pair.status === 'clean'
+                          ? t('sections.crossAudit.cleanPair')
+                          : pair.status === 'not_applicable'
+                            ? t('sections.crossAudit.notApplicablePair')
+                            : t('sections.countBadge', { count: String(count) })}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-xs text-muted-foreground">
+                        {count === 0
+                          ? t('sections.crossAudit.noFindings')
+                          : t('sections.crossAudit.findingsSummary', { count: String(count) })}
+                      </span>
+                      <CrossAuditFixLink pairKey={pair.key} month={month} slug={slug}>
+                        {t('actions.inspectPair')}
+                      </CrossAuditFixLink>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </Card>
+      </div>
+    </PageCanvas>
+  );
+}
+
+export function RiskControlPage() {
+  const { slug } = useParams({ from: '/o/$slug/accounting/risk-control' });
+  return <RiskControlView slug={slug} />;
+}
