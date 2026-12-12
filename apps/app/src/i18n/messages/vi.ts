@@ -33881,10 +33881,13 @@ export const vi = {
       time: {
         delete: 'Xóa lượt ghi giờ dự án',
         export_csv: 'Xuất CSV giờ làm và giờ tính phí của dự án',
+        invoice_handoff: 'Tổng hợp giờ công chưa lập hóa đơn để chuyển sang hóa đơn nháp',
         log: 'Ghi nhận giờ làm thủ công cho dự án',
+        mark_billed: 'Đánh dấu giờ công dự án đã lập hóa đơn nháp',
         start: 'Bắt đầu bấm giờ công việc dự án',
         stop: 'Dừng bấm giờ công việc dự án',
         summary: 'Xem tổng hợp giờ làm và giờ tính phí của dự án',
+        unmark_billed: 'Gỡ đánh dấu đã lập hóa đơn của giờ công dự án',
         update: 'Cập nhật lượt ghi giờ dự án',
       },
       timeline: 'Xem biểu đồ Gantt và dòng thời gian của dự án',

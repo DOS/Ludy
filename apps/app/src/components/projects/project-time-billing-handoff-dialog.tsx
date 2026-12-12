@@ -42,6 +42,7 @@ export function ProjectTimeBillingHandoffDialog({
   onMarked,
 }: ProjectTimeBillingHandoffDialogProps) {
   const t = useTranslations('projects.time');
+  const common = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const navigate = useNavigate();
   const idPrefix = useId();
@@ -130,7 +131,7 @@ export function ProjectTimeBillingHandoffDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="project-time-billing-handoff-dialog">
+      <DialogContent closeLabel={common('close')} className="sm:max-w-lg" data-testid="project-time-billing-handoff-dialog">
         <DialogHeader>
           <DialogTitle>{t('invoiceHandoffTitle')}</DialogTitle>
           <DialogDescription>{t('invoiceHandoffDesc')}</DialogDescription>
@@ -194,14 +195,16 @@ export function ProjectTimeBillingHandoffDialog({
               {refError && <ErrorText>{t('invoiceHandoffRefRequired')}</ErrorText>}
             </div>
 
-            <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-xs text-foreground">
-              <Checkbox
-                checked={markAsBilled}
-                onCheckedChange={(checked) => setMarkAsBilled(checked === true)}
-                data-testid="handoff-mark-billed-checkbox"
-              />
-              <span>{t('invoiceHandoffMarkCheckbox')}</span>
-            </label>
+            {financeInstalled && (
+              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-xs text-foreground">
+                <Checkbox
+                  checked={markAsBilled}
+                  onCheckedChange={(checked) => setMarkAsBilled(checked === true)}
+                  data-testid="handoff-mark-billed-checkbox"
+                />
+                <span>{t('invoiceHandoffMarkCheckbox')}</span>
+              </label>
+            )}
 
             {!financeInstalled && (
               <Alert className="border-border bg-muted/30" data-testid="handoff-finance-off-hint">

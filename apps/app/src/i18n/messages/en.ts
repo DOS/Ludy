@@ -33877,10 +33877,13 @@ export const en = {
       time: {
         delete: 'Delete a project time entry',
         export_csv: 'Export project time entries as CSV',
+        invoice_handoff: 'Summarize unbilled project time for draft sales invoice handoff',
         log: 'Log manual project time entry',
+        mark_billed: 'Mark project time entries as billed on a draft invoice',
         start: 'Start a project time tracker',
         stop: 'Stop a running project time tracker',
         summary: 'View project time and billable hours summary',
+        unmark_billed: 'Clear billed invoice mark on project time entries',
         update: 'Update a project time entry',
       },
       timeline: 'Read the project Gantt chart and timeline',

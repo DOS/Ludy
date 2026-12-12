@@ -51,6 +51,7 @@ vi.mock('@ludy/ui/components/dialog', () => {
     DialogTitle: pass('h2'),
     DialogDescription: pass('p'),
     DialogFooter: pass('div'),
+    DialogClose: pass('span'),
   };
 });
 

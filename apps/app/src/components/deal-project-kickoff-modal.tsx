@@ -90,6 +90,7 @@ export function DealProjectKickoffModal({
 }: DealProjectKickoffModalProps) {
   const t = useTranslations('deals.kickoff');
   const tBudget = useTranslations('projects.budget');
+  const common = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const navigate = useNavigate();
   const idPrefix = useId();
@@ -139,7 +140,8 @@ export function DealProjectKickoffModal({
     ? 'builtin:client-onboarding'
     : '';
   const templateChoice = templateChoiceOverride ?? defaultTemplateChoice;
-  const submitting = createProject.isPending || createFromTemplate.isPending || updateProject.isPending;
+  const mutating = createProject.isPending || createFromTemplate.isPending || updateProject.isPending;
+  const submitting = templatesQuery.isPending || mutating;
   const mutationError = createProject.error ?? createFromTemplate.error ?? updateProject.error;
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -220,7 +222,7 @@ export function DealProjectKickoffModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="deal-project-kickoff-modal">
+      <DialogContent closeLabel={common('close')} className="sm:max-w-lg" data-testid="deal-project-kickoff-modal">
         <DialogHeader>
           <DialogTitle>{t('modalTitle')}</DialogTitle>
           <DialogDescription>{t('modalDesc')}</DialogDescription>
@@ -336,10 +338,10 @@ export function DealProjectKickoffModal({
               type="submit"
               className="min-h-11"
               disabled={submitting}
-              loading={submitting}
+              loading={mutating}
               data-testid="kickoff-submit-btn"
             >
-              {submitting ? t('creatingBtn') : t('submitBtn')}
+              {mutating ? t('creatingBtn') : t('submitBtn')}
             </Button>
           </DialogFooter>
         </form>
