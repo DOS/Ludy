@@ -106,6 +106,14 @@ import {
   zHrPayrollVarianceView,
 } from './hr-stage20.ts';
 import {
+  zHrRecruitingFollowUpQueueQuery,
+  zHrRecruitingFollowUpQueueView,
+  zHrRecruitingRemindersResult,
+  zHrRecruitingRemindersSend,
+  zHrSmeJdTemplatesAsk,
+  zHrSmeJdTemplatesResult,
+} from './hr-stage22.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -1707,6 +1715,9 @@ export const hrContract = {
       pdf: oc.input(zHrJobOfferPdfAsk).output(zHrJobOfferPdfResult),
     },
     jdDraft: oc.input(zHrJdDraftAsk).output(zHrJdDraftResult),
+    jdTemplates: oc.input(zHrSmeJdTemplatesAsk).output(zHrSmeJdTemplatesResult),
+    followUpQueue: oc.input(zHrRecruitingFollowUpQueueQuery).output(zHrRecruitingFollowUpQueueView),
+    sendFollowUpReminders: oc.input(zHrRecruitingRemindersSend).output(zHrRecruitingRemindersResult),
     interviewers: {
       list: oc.output(z.array(zHrInterviewerOption)),
     },

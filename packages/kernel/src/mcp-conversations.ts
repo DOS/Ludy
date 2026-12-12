@@ -64,6 +64,8 @@ export interface McpConversation {
   intent: string | null;
   subject: string | null;
   senderUnverified: boolean;
+  // Read-only marketplace order reference for a linked TikTok Shop buyer chat thread (#8186), or null.
+  marketplaceOrderNo: string | null;
   // The last message that was not removed, as one plain line: a customer's words (tainted) unless a member wrote it.
   preview: string;
   tainted: true;
@@ -117,6 +119,7 @@ interface SummaryRow {
   intent: string | null;
   subject: string | null;
   sender_unverified: boolean | null;
+  marketplace_order_no: string | null;
   preview: string | null;
 }
 
@@ -134,7 +137,7 @@ const optionalLine = (value: string | null, max: number): string | null => {
 const summarySelect = (orgId: string) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
          i.display_name AS identity_name, i.external_user_id, c.party_id, p.name AS party_name,
-         c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
+         c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified, c.marketplace_order_no,
          (SELECT pg_catalog.left(m.body, 2000) FROM ludy_kernel.conversation_message m
           WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.platform_removed_at IS NULL ORDER BY m.seq DESC LIMIT 1) AS preview
   FROM ludy_kernel.conversation c
@@ -166,6 +169,7 @@ function toConversation(row: SummaryRow): McpConversation {
     intent: row.intent,
     subject: optionalLine(row.subject, 300),
     senderUnverified: row.sender_unverified === true,
+    marketplaceOrderNo: optionalLine(row.marketplace_order_no, 64),
     preview: plainLine(row.preview ?? '', MCP_PREVIEW_MAX),
     tainted: true,
   };

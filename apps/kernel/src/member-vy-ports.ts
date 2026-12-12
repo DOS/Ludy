@@ -43,11 +43,12 @@ import {
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
   NoteOrganizeError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
-  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, deterministicNoteSelectionTransform, noKnowledge,
+  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
-  revealPrivateText, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  revealPrivateText, reviewDayWithVy, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
-  type BoundPorts, type CheckedAnswer, type MemberRef, type MemoryEntry, type MemoryPort,
+  type BoundPorts, type CheckedAnswer, type DailyReviewAiInput, type DailyReviewCompletedInput, type DailyReviewUnfinishedInput,
+  type DailyReviewUpcomingInput, type MemberRef, type MemoryEntry, type MemoryPort,
   type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports,
   type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles,
   CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote,
@@ -78,6 +79,7 @@ import {
   type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
   type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
   type NoteSelectionTransformInput, type NoteSelectionTransformResult,
+  type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
   type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
@@ -4312,6 +4314,222 @@ export async function runNotesTransformSelection(
       actionItems: result.parsed.actionItems,
       tainted: true,
     };
+  } finally {
+    ticket.release();
+  }
+}
+
+interface DailyReviewQuerySnapshot {
+  today: string;
+  tomorrow: string;
+  completedToday: DailyReviewCompletedInput[];
+  unfinishedTodayAndOverdue: DailyReviewUnfinishedInput[];
+  upcomingCandidates: DailyReviewUpcomingInput[];
+  counts: {
+    completedToday: number;
+    completedTodosToday: number;
+    completedTasksToday: number;
+    unfinishedToday: number;
+    overdue: number;
+  };
+}
+
+function hydrateDailyReviewResult(
+  snapshot: DailyReviewQuerySnapshot,
+  parsed: ReturnType<typeof buildDeterministicDailyReview>,
+  meta: { ai: DailyReviewResult['ai']; tainted: boolean; runId: string | null },
+): DailyReviewResult {
+  const rolloverById = new Map(parsed.rollovers.map((r) => [r.id, r]));
+  const unfinished: DailyReviewUnfinishedItem[] = snapshot.unfinishedTodayAndOverdue.map((item) => {
+    const r = rolloverById.get(item.id);
+    return {
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      priority: item.priority,
+      dueOn: item.dueOn,
+      overdue: item.overdue,
+      tags: [...item.tags],
+      revision: item.revision,
+      projectName: item.projectName,
+      suggestedDueOn: r ? r.suggestedDueOn : snapshot.tomorrow,
+      reason: r ? r.reason : '',
+    };
+  });
+
+  const candidateById = new Map<
+    string,
+    { id: string; kind: 'todo' | 'task'; title: string; priority: 1 | 2 | 3 | 4 | null; dueOn: string | null }
+  >();
+  for (const item of snapshot.unfinishedTodayAndOverdue) {
+    candidateById.set(item.id, item);
+  }
+  for (const item of snapshot.upcomingCandidates) {
+    if (!candidateById.has(item.id)) candidateById.set(item.id, item);
+  }
+
+  const tomorrowTop3: DailyReviewTopPriority[] = [];
+  for (const top of parsed.tomorrowTop3) {
+    const live = candidateById.get(top.id);
+    if (!live) continue;
+    tomorrowTop3.push({
+      id: live.id,
+      kind: live.kind,
+      title: live.title,
+      priority: live.priority,
+      dueOn: live.dueOn,
+      reason: top.reason,
+    });
+  }
+
+  return {
+    ai: meta.ai,
+    tainted: meta.tainted,
+    runId: meta.runId,
+    today: snapshot.today,
+    tomorrow: snapshot.tomorrow,
+    counts: snapshot.counts,
+    summary: parsed.summary,
+    completedToday: snapshot.completedToday.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      priority: item.priority,
+      tags: [...item.tags],
+      projectName: item.projectName,
+      completedAt: item.completedAt,
+    })),
+    unfinished,
+    tomorrowTop3,
+    standupDraft: parsed.standupDraft,
+  };
+}
+
+// Member-scoped Vy End-of-Day Shutdown Ritual & Daily Review (Wave 17C Slice 3, #8351, ADR-0037, ADR-0049):
+// reads ONLY caller's own personal to-dos and assigned team tasks via notes.vy.daily_review_inputs, always builds
+// deterministic counts/rollover/Top-3/standup fallback so the ritual works 100% with AI off, meters Vy calls
+// under notes.todo_plan outside any transaction, stores counts-only JSON in member_vy_result, and never mutates data.
+export async function runNotesDailyReview(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: DailyReviewInput,
+): Promise<DailyReviewResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+  const reviewQuery = {
+    ...(input.timeZone !== undefined ? { timeZone: input.timeZone } : {}),
+    ...(input.date !== undefined ? { date: input.date } : {}),
+  };
+
+  const initial = await deps.runtime.query<DailyReviewQuerySnapshot>('notes.vy.daily_review_inputs', reviewQuery, as);
+
+  const toAiInput = (snapshot: DailyReviewQuerySnapshot): DailyReviewAiInput => ({
+    today: snapshot.today,
+    tomorrow: snapshot.tomorrow,
+    language,
+    completedToday: snapshot.completedToday,
+    unfinishedTodayAndOverdue: snapshot.unfinishedTodayAndOverdue,
+    upcomingCandidates: snapshot.upcomingCandidates,
+    counts: snapshot.counts,
+  });
+
+  const fallback = (
+    snapshot: DailyReviewQuerySnapshot,
+    ai: 'off' | 'budget' | 'unavailable',
+  ): DailyReviewResult => {
+    const det = buildDeterministicDailyReview(toAiInput(snapshot));
+    return hydrateDailyReviewResult(snapshot, det, { ai, tainted: false, runId: null });
+  };
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return fallback(initial, 'budget');
+    return fallback(initial, 'off');
+  }
+
+  const hasItems =
+    initial.completedToday.length > 0 ||
+    initial.unfinishedTodayAndOverdue.length > 0 ||
+    initial.upcomingCandidates.length > 0;
+  if (!hasItems) {
+    return fallback(initial, 'off');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return fallback(initial, 'budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.todo_plan', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return fallback(initial, 'budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof reviewDayWithVy>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () => reviewDayWithVy(toAiInput(initial), ports)),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-daily-review] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-daily-review] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return fallback(initial, 'budget');
+      }
+      return fallback(initial, 'unavailable');
+    }
+
+    // Re-read caller's items after model call so revisions and list membership stay fresh (guards TOCTOU).
+    let latest: DailyReviewQuerySnapshot;
+    try {
+      latest = await deps.runtime.query<DailyReviewQuerySnapshot>('notes.vy.daily_review_inputs', reviewQuery, as);
+    } catch (error: unknown) {
+      const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-daily-review] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      throw error;
+    }
+
+    // Store counts only in member_vy_result (ADR-0049: zero private titles or standup copy persisted).
+    const countsJson = JSON.stringify(result.counts);
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-daily-review', runId, countsJson, 1);
+    if (stoppedCode !== null) {
+      return fallback(latest, 'off');
+    }
+
+    return hydrateDailyReviewResult(latest, result.parsed, { ai: 'used', tainted: true, runId });
   } finally {
     ticket.release();
   }

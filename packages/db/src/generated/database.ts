@@ -331,6 +331,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.tenant_member': KernelTenantMemberTable;
   'ludy_kernel.today_mail': KernelTodayMailTable;
   'ludy_kernel.usage_deferral': KernelUsageDeferralTable;
+  'ludy_kernel.zalo_broadcast': KernelZaloBroadcastTable;
+  'ludy_kernel.zalo_broadcast_config': KernelZaloBroadcastConfigTable;
+  'ludy_kernel.zalo_broadcast_opt_out': KernelZaloBroadcastOptOutTable;
 }
 
 export interface LudyMeetingsSchema {
@@ -5128,6 +5131,7 @@ export interface KernelConversationTable {
   lead_ad_name: ColumnType<string | null, string | null, NotGranted>;
   lead_form_id: ColumnType<string | null, string | null, NotGranted>;
   party_linked_by: string | null;
+  marketplace_order_no: string | null;
 }
 
 /** ludy_kernel.currency */
@@ -5994,6 +5998,67 @@ export interface KernelUsageDeferralTable {
   retry_at: ColumnType<Date, Date | string, NotGranted>;
   notified: ColumnType<boolean, boolean | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_kernel.zalo_broadcast_config */
+export interface KernelZaloBroadcastConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  enabled: Generated<boolean>;
+  unit_cost_vnd: Generated<string>;
+  monthly_cap_vnd: Generated<string>;
+  cooldown_days: Generated<number>;
+  default_recency_days: Generated<number>;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.zalo_broadcast_opt_out */
+export interface KernelZaloBroadcastOptOutTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  external_user_id_hash: string;
+  identity_id: string | null;
+  reason: string;
+  recorded_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.zalo_broadcast */
+export interface KernelZaloBroadcastTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  status: Generated<string>;
+  body: string;
+  media_file_id: string | null;
+  button_label: string | null;
+  button_url: string | null;
+  recency_days: Generated<number>;
+  audience_count: Generated<number>;
+  unit_cost_vnd: Generated<string>;
+  estimated_cost_vnd: Generated<string>;
+  approved_max_cost_vnd: string | null;
+  month_key: string | null;
+  origin: Generated<string>;
+  actor_origin: Generated<string>;
+  tainted: Generated<boolean>;
+  ai_grant_id: string | null;
+  revision: Generated<number>;
+  created_by: string;
+  updated_by: string;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  proposal_id: string | null;
+  external_broadcast_id: string | null;
+  sent_count: Generated<number>;
+  failed_count: Generated<number>;
+  error_code: string | null;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_meetings.action_item */
@@ -7313,6 +7378,8 @@ export interface ProjectsTimeEntryTable {
   note: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  invoice_ref: string | null;
 }
 
 /** ludy_sign.ai_analysis */

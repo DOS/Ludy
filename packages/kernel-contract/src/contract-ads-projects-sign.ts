@@ -147,7 +147,11 @@ import {
   zProjectTimeDeleteResult,
   zProjectTimeExportCsvInput,
   zProjectTimeExportCsvResult,
+  zProjectTimeInvoiceHandoffInput,
+  zProjectTimeInvoiceHandoffResult,
   zProjectTimeLogFields,
+  zProjectTimeMarkBilledInput,
+  zProjectTimeMarkBilledResult,
   zProjectTimeMutateResult,
   zProjectTimeStartInput,
   zProjectTimeStartResult,
@@ -155,6 +159,8 @@ import {
   zProjectTimeStopResult,
   zProjectTimeSummaryInput,
   zProjectTimeSummaryResult,
+  zProjectTimeUnmarkBilledInput,
+  zProjectTimeUnmarkBilledResult,
   zProjectTimeUpdateFields,
   validTimeLogRange,
   validTimeUpdateRange,
@@ -1349,6 +1355,13 @@ export const projectsContract = {
     .output(zProjectTimeDeleteResult),
   timeSummary: oc.input(zProjectTimeSummaryInput).output(zProjectTimeSummaryResult),
   exportTimeCsv: oc.input(zProjectTimeExportCsvInput).output(zProjectTimeExportCsvResult),
+  timeInvoiceHandoff: oc.input(zProjectTimeInvoiceHandoffInput).output(zProjectTimeInvoiceHandoffResult),
+  markTimeBilled: oc
+    .input(zProjectTimeMarkBilledInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTimeMarkBilledResult),
+  unmarkTimeBilled: oc
+    .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTimeUnmarkBilledResult),
   triage: {
     create: oc
       .input(

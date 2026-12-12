@@ -69,6 +69,7 @@ import {
   ZaloOaPublisher,
   ZaloOaRefresher,
   Graph,
+  TikTokShopConversations,
   WhatsAppConversations,
   CHANNEL_OPTIONS_CALL_TIMEOUT_MS,
   meetingPlatformAdapters,
@@ -189,7 +190,7 @@ import { WORKER_LAG_EXIT_MS, WORKER_LAG_SUSTAIN_MS, startLagWatchdog } from './b
 import { bankFeedHostedProviders, bankFeedProviders, type BankFeedProvider } from '@ludy/bank-feed';
 import { hostBoundFetch } from './marketplace-adapter-kit.ts';
 import { LAZADA_TOKEN_HOSTS, LazadaRefresher } from './marketplace-lazada-token.ts';
-import { partnerAppRefresher, withPartnerApp, type PartnerApp } from './marketplace-partner-app.ts';
+import { partnerAppRefresher, resolvePartnerSecret, withPartnerApp, type PartnerApp } from './marketplace-partner-app.ts';
 import { SHOPEE_HOSTS, shopeeCaller } from './marketplace-shopee.ts';
 import { shopeeAuthorizeUrl, shopeePartnerAuthorizeUrl, withShopeeAuthorize } from './marketplace-shopee-authorize.ts';
 import { shopeeFinance } from './marketplace-shopee-finance.ts';
@@ -621,10 +622,29 @@ const zaloApp = (config: Pick<Config, 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_
 // offered only with the verify token too (the webhook route needs both), so a number is never connected where no customer's message could arrive.
 type WhatsAppConfig = Partial<Pick<Config, 'CHANNEL_WHATSAPP_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'>>;
 export const whatsappApp = (config: WhatsAppConfig) => (config.CHANNEL_WHATSAPP_APP_SECRET ? { appSecret: config.CHANNEL_WHATSAPP_APP_SECRET, graphVersion: config.CHANNEL_META_GRAPH_VERSION } : null);
-// The conversation adapters of channels that never publish (so have no Publisher), by provider id: the worker sends their replies and fetches their images.
-export function channelConversationAdapters(config: WhatsAppConfig): Record<string, ConversationAdapter> {
+type ConversationAdapterConfig = WhatsAppConfig &
+  Partial<Pick<Config, 'MARKETPLACE_PROVIDERS' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID'>>;
+// The conversation adapters of channels that never publish (so have no Publisher), by provider id: the worker sends their replies, polls history, and fetches their images.
+export function channelConversationAdapters(config: ConversationAdapterConfig): Record<string, ConversationAdapter> {
+  const adapters: Record<string, ConversationAdapter> = {};
   const whatsapp = whatsappApp(config);
-  return whatsapp ? { whatsapp: new WhatsAppConversations(new Graph(whatsapp.appSecret, whatsapp.graphVersion)) } : {};
+  if (whatsapp) adapters.whatsapp = new WhatsAppConversations(new Graph(whatsapp.appSecret, whatsapp.graphVersion));
+  // TikTok Shop buyer chat (#8186): reuses Ludy's TikTok Shop partner app authorization over open-api.tiktokglobalshop.com (bound via hostBoundFetch).
+  if (config.MARKETPLACE_PROVIDERS?.split(',').some((id) => id.trim() === 'tiktok_shop')) {
+    const partner = tiktokPartnerApp(config);
+    adapters.tiktok_shop = new TikTokShopConversations({
+      fetch: hostBoundFetch(TIKTOK_HOSTS),
+      ...(partner
+        ? {
+            resolveSecret: (secret: string) => {
+              const resolved = resolvePartnerSecret(secret, partner);
+              return 'problem' in resolved ? null : resolved.secret;
+            },
+          }
+        : {}),
+    });
+  }
+  return adapters;
 }
 
 // The meeting platforms a deployment has (Meetings C1 to C4): the offline sandbox when the channel sandbox is on, Zoom only when the deployment has its own Zoom OAuth app, Teams only when it has its own
@@ -1222,7 +1242,15 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
     const tiktok = new TiktokRefresher({ fetch: hostBoundFetch(TIKTOK_TOKEN_HOSTS) });
     // On Ludy's own partner app (#5491, slice 2) the connection holds no app key or secret: the wrapper fills the deployment's in for the call and strips them from the renewed secret before it is sealed.
     const partner = tiktokPartnerApp(config);
-    refreshers.marketplace_tiktok_shop = partner ? partnerAppRefresher(tiktok, partner) : tiktok;
+    const wrapped = partner ? partnerAppRefresher(tiktok, partner) : tiktok;
+    refreshers.marketplace_tiktok_shop = wrapped;
+    // Buyer chat connections (#8186) use provider `tiktok_shop` and share the same TikTok Shop token lifecycle.
+    // Delegate `refresh` explicitly so prototype methods on `TiktokRefresher` are never dropped by object spread.
+    refreshers.tiktok_shop = {
+      provider: 'tiktok_shop',
+      ...(wrapped.horizonSeconds === undefined ? {} : { horizonSeconds: wrapped.horizonSeconds }),
+      refresh: (secret: string) => wrapped.refresh(secret),
+    };
   }
   // A Shopee connection's tokens (#2524, S1 = #4274): the same, for `marketplace_shopee`. The partner id and key are in each connection's sealed secret; the fetch reaches only the one API host, and the refresh
   // token rotates and works once, so the sweep's `ifVersion` re-seal is what keeps the pair.
@@ -1631,7 +1659,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             // The audio of a video-only platform recording (C2a, #3306): crove-media extracts it; without MEDIA_URL the extractor is not configured and such a recording fails `no_audio`.
             meetingsImportExtractor: mediaAudioExtractorFor(config.MEDIA_URL, config.MEDIA_CALL_TIMEOUT_MS),
             ...(config.MEDIA_MAX_INPUT_BYTES ? { meetingsImportMediaInputBytes: config.MEDIA_MAX_INPUT_BYTES } : {}),
-            channels: { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) },
+            channels: { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) },
             publicUrl: config.PUBLIC_URL,
             appUrl: appUrl(config),
             brand: config.BRAND_NAME,
