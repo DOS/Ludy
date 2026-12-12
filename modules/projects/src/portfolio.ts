@@ -2,6 +2,7 @@
 // Cross-Project Portfolio Overview query (Wave 17E Slice 1, Refs #8341).
 // Runs strictly under caller RLS (org_id + #2604 private-project visibility + le_scope task visibility)
 // with batched zero-N+1 SQL aggregations, derived schedule spans, and decimal.js budget burn summaries.
+import { Decimal } from '@ludy/l10n-vn';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -68,6 +69,7 @@ export interface ProjectPortfolioExecutiveBriefInputs {
   counts: ProjectPortfolioBriefCounts;
   attentionProjects: ProjectPortfolioBriefProjectSummary[];
   overloadedMembers: ProjectPortfolioBriefOverloadedMember[];
+  includesPrivateProjects: boolean;
   aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
@@ -506,9 +508,17 @@ export const projectsPortfolioExecutiveBriefInputs = defineQuery({
       const severity = attentionSeverity(project, earliestSlipping !== null);
       if (severity > 0) {
         const effectiveTargetOn = project.targetOn ?? project.derivedTargetOn;
-        const budgetBurnPct = project.budgetSummary?.hasBudget
-          ? (project.budgetSummary.burnPct ?? project.budgetSummary.hoursBurnPct ?? null)
-          : null;
+        const budgetSummary = project.budgetSummary;
+        let budgetBurnPct: string | null = null;
+        if (budgetSummary?.hasBudget) {
+          const mBurn = budgetSummary.burnPct;
+          const hBurn = budgetSummary.hoursBurnPct;
+          if (mBurn !== null && hBurn !== null) {
+            budgetBurnPct = new Decimal(hBurn).gt(new Decimal(mBurn)) ? hBurn : mBurn;
+          } else {
+            budgetBurnPct = mBurn ?? hBurn ?? null;
+          }
+        }
         rankedCandidates.push({
           severity,
           summary: {
@@ -570,6 +580,7 @@ export const projectsPortfolioExecutiveBriefInputs = defineQuery({
       },
       attentionProjects,
       overloadedMembers,
+      includesPrivateProjects: overview.projects.some((p) => p.visibility === 'private'),
       aiAllowed,
       aiStopped,
       aiBudgetSpent,

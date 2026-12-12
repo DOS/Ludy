@@ -184,6 +184,7 @@ const DETERMINISTIC_BRIEF: ProjectPortfolioExecutiveBriefResult = {
   },
   attentionProjects: [],
   overloadedMembers: [],
+  includesPrivateProjects: false,
   canWrite: true,
   truncated: false,
 };
@@ -273,5 +274,22 @@ describe('Wave 17E Slice 3: @Vy Monday Portfolio Executive Brief UI (Refs #8341)
     expect(html).toContain('data-testid="portfolio-brief-copy-btn"');
     expect(html).not.toContain('data-testid="portfolio-brief-save-note-btn"');
     expect(html).not.toContain('data-testid="portfolio-brief-share-comms-toggle"');
+  });
+
+  it('surfaces private-project notice from server includesPrivateProjects even when client table is filtered empty', () => {
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <ProjectPortfolioBriefDialog
+          slug="acme"
+          open={true}
+          onOpenChange={() => {}}
+          includeArchived={false}
+          projects={[]}
+          initialBrief={{ ...DETERMINISTIC_BRIEF, includesPrivateProjects: true }}
+        />,
+      ),
+    );
+    expect(html).toContain('data-testid="portfolio-brief-private-notice"');
   });
 });

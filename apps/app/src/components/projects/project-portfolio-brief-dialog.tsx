@@ -100,13 +100,17 @@ export function ProjectPortfolioBriefDialog({
     [projects],
   );
   const hasPrivateProjects = useMemo(
-    () => projects.some((p) => p.visibility === 'private'),
-    [projects],
+    () => Boolean(brief?.includesPrivateProjects) || projects.some((p) => p.visibility === 'private'),
+    [brief?.includesPrivateProjects, projects],
   );
 
-  const effectiveProjectId = activeCommsProjects.some((p) => p.id === selectedProjectId)
-    ? selectedProjectId
-    : (activeCommsProjects[0]?.id ?? '');
+  const targetProject = useMemo(
+    () => activeCommsProjects.find((p) => p.id === selectedProjectId) ?? activeCommsProjects[0] ?? null,
+    [activeCommsProjects, selectedProjectId],
+  );
+  const effectiveProjectId = targetProject?.id ?? '';
+  const sharingPrivateToOrgProject =
+    hasPrivateProjects && targetProject !== null && targetProject.visibility === 'org';
 
   const generateBrief = useMutation({
     ...orpc.projects.portfolioExecutiveBrief.mutationOptions(),
@@ -130,7 +134,14 @@ export function ProjectPortfolioBriefDialog({
   useEffect(() => {
     if (!open) {
       fetchedForOpenRef.current = false;
+      if (!initialBrief) {
+        setBrief(null);
+        setTitleDraft('');
+        setBodyDraft('');
+      }
       setCopyStatus(null);
+      setSavedNoteId(null);
+      setPostedComms(null);
       setShareCommsOpen(false);
       setActionError(null);
       return;
@@ -243,7 +254,6 @@ export function ProjectPortfolioBriefDialog({
       tags: ['portfolio-brief', 'monday-brief'],
       visibility: hasPrivateProjects ? 'private' : 'org',
       tainted: brief.tainted,
-      idempotencyKey: crypto.randomUUID(),
     });
   };
 
@@ -430,7 +440,9 @@ export function ProjectPortfolioBriefDialog({
                       >
                         {activeCommsProjects.map((proj) => (
                           <NativeSelectOption key={proj.id} value={proj.id}>
-                            {proj.name}
+                            {proj.visibility === 'private'
+                              ? `${proj.name} (${tp('brief.privateTag')})`
+                              : proj.name}
                           </NativeSelectOption>
                         ))}
                       </NativeSelect>
@@ -459,6 +471,14 @@ export function ProjectPortfolioBriefDialog({
                       </NativeSelect>
                     </div>
                   </div>
+                )}
+                {sharingPrivateToOrgProject && (
+                  <p
+                    className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+                    data-testid="portfolio-brief-comms-private-warning"
+                  >
+                    {tp('brief.shareCommsPrivateWarning')}
+                  </p>
                 )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
@@ -506,7 +526,7 @@ export function ProjectPortfolioBriefDialog({
                     to="/o/$slug/notes"
                     params={{ slug }}
                     search={{ note: savedNoteId }}
-                    className="font-medium underline"
+                    className="inline-flex min-h-11 items-center font-medium underline md:min-h-0"
                     data-testid="portfolio-brief-saved-note-link"
                   >
                     {tp('brief.savedNoteLink')}
@@ -523,7 +543,7 @@ export function ProjectPortfolioBriefDialog({
                   <Link
                     to="/o/$slug/projects/$id"
                     params={{ slug, id: postedComms.projectId }}
-                    className="font-medium underline"
+                    className="inline-flex min-h-11 items-center font-medium underline md:min-h-0"
                     data-testid="portfolio-brief-open-comms-link"
                   >
                     {tp('brief.openCommsLink')}

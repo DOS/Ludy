@@ -3317,6 +3317,7 @@ export const zProjectPortfolioExecutiveBriefResult = z.object({
   counts: zProjectPortfolioBriefCounts,
   attentionProjects: z.array(zProjectPortfolioBriefProjectSummary),
   overloadedMembers: z.array(zProjectPortfolioBriefOverloadedMember),
+  includesPrivateProjects: z.boolean(),
   canWrite: z.boolean(),
   truncated: z.boolean(),
 });

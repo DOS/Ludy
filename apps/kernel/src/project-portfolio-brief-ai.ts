@@ -68,6 +68,7 @@ export async function prepareProjectPortfolioExecutiveBrief(
       counts: source.counts,
       attentionProjects: source.attentionProjects,
       overloadedMembers: source.overloadedMembers,
+      includesPrivateProjects: source.includesPrivateProjects,
       canWrite: source.canWrite,
       truncated: source.truncated,
     };
@@ -103,7 +104,13 @@ export async function prepareProjectPortfolioExecutiveBrief(
       : await runReader();
 
     if (out.source === 'deterministic') {
-      ticket.refund?.();
+      if (
+        out.fallbackReason === 'budget' ||
+        out.fallbackReason === 'off' ||
+        out.fallbackReason === 'empty'
+      ) {
+        ticket.refund?.();
+      }
       const mappedState: ProjectPortfolioBriefState =
         out.fallbackReason === 'budget'
           ? 'budget'
@@ -124,6 +131,7 @@ export async function prepareProjectPortfolioExecutiveBrief(
         counts: source.counts,
         attentionProjects: source.attentionProjects,
         overloadedMembers: source.overloadedMembers,
+        includesPrivateProjects: source.includesPrivateProjects,
         canWrite: source.canWrite,
         truncated: source.truncated,
       };
@@ -141,6 +149,7 @@ export async function prepareProjectPortfolioExecutiveBrief(
       counts: source.counts,
       attentionProjects: source.attentionProjects,
       overloadedMembers: source.overloadedMembers,
+      includesPrivateProjects: source.includesPrivateProjects,
       canWrite: source.canWrite,
       truncated: source.truncated,
     };

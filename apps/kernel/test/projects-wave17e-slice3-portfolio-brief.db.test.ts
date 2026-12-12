@@ -230,6 +230,7 @@ suite('Wave 17E Slice 3: @Vy Monday Portfolio Executive Brief PG17 integration (
     expect(ownerInputs.counts.slippingMilestoneCount).toBe(2);
     expect(ownerInputs.attentionProjects.map((p) => p.projectId)).toContain(privateProjId);
     expect(ownerInputs.overloadedMembers.length).toBeGreaterThanOrEqual(1);
+    expect(ownerInputs.includesPrivateProjects).toBe(true);
     expect(ownerInputs.aiAllowed).toBe(true);
 
     const invitedInputs = await query<ProjectPortfolioExecutiveBriefInputs>(
@@ -239,6 +240,7 @@ suite('Wave 17E Slice 3: @Vy Monday Portfolio Executive Brief PG17 integration (
       {},
     );
     expect(invitedInputs.counts.totalProjects).toBe(2);
+    expect(invitedInputs.includesPrivateProjects).toBe(true);
     expect(invitedInputs.attentionProjects.map((p) => p.projectId)).toContain(privateProjId);
 
     const outsiderInputs = await query<ProjectPortfolioExecutiveBriefInputs>(
@@ -250,6 +252,7 @@ suite('Wave 17E Slice 3: @Vy Monday Portfolio Executive Brief PG17 integration (
     expect(outsiderInputs.counts.totalProjects).toBe(1);
     expect(outsiderInputs.counts.offTrackCount).toBe(0);
     expect(outsiderInputs.counts.slippingMilestoneCount).toBe(1);
+    expect(outsiderInputs.includesPrivateProjects).toBe(false);
     expect(outsiderInputs.attentionProjects.map((p) => p.projectId)).toEqual([publicProjId]);
     expect(JSON.stringify(outsiderInputs)).not.toContain(secretProjectName);
     expect(JSON.stringify(outsiderInputs)).not.toContain('Ký NDA mật');
@@ -284,6 +287,7 @@ suite('Wave 17E Slice 3: @Vy Monday Portfolio Executive Brief PG17 integration (
     );
     expect(viewerModelCalls).toBe(0);
     expect(viewerResult.aiState).toBe('forbidden');
+    expect(viewerResult.includesPrivateProjects).toBe(false);
     expect(viewerResult.source).toBe('deterministic');
     expect(viewerResult.tainted).toBe(false);
     expect(viewerResult.bullets).toHaveLength(5);
@@ -299,6 +303,7 @@ suite('Wave 17E Slice 3: @Vy Monday Portfolio Executive Brief PG17 integration (
       'vi',
     );
     expect(offResult.aiState).toBe('off');
+    expect(offResult.includesPrivateProjects).toBe(true);
     expect(offResult.source).toBe('deterministic');
     expect(offResult.tainted).toBe(false);
     expect(offResult.bullets).toHaveLength(5);

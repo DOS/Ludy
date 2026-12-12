@@ -200,8 +200,7 @@ function isHighBudgetBurn(raw: string | null): boolean {
   if (!raw) return false;
   const m = /^(\d+)(?:\.(\d+))?$/.exec(raw.trim());
   if (!m) return false;
-  const intVal = Number(m[1]);
-  return Number.isFinite(intVal) && intVal >= 80;
+  return BigInt(m[1]!) >= 80n;
 }
 
 export function buildPortfolioBriefTitle(asOfDate: string, language: 'vi' | 'en'): string {
@@ -252,8 +251,17 @@ export function buildDeterministicPortfolioExecutiveBrief(
       ? `Portfolio overview (${dateLabel}): ${counts.totalProjects} visible projects (${counts.onTrackCount} on track, ${counts.atRiskCount} at risk, ${counts.offTrackCount} off track, ${counts.unsetHealthCount} unset).`
       : `Toàn cảnh danh mục (${dateLabel}): ${counts.totalProjects} dự án trong phạm vi (${counts.onTrackCount} đúng tiến độ, ${counts.atRiskCount} có rủi ro, ${counts.offTrackCount} chậm tiến độ, ${counts.unsetHealthCount} chưa đánh giá).`;
 
-  // Bullet 2: Overdue tasks & slipping milestones
-  const topSlipping = attention.find((p) => p.nextSlippingMilestone !== null);
+  // Bullet 2: Overdue tasks & slipping milestones (select true earliest slipping milestone by dueOn)
+  let topSlipping: PortfolioBriefProjectFact | undefined;
+  for (const proj of attention) {
+    if (!proj.nextSlippingMilestone) continue;
+    if (
+      !topSlipping?.nextSlippingMilestone ||
+      proj.nextSlippingMilestone.dueOn < topSlipping.nextSlippingMilestone.dueOn
+    ) {
+      topSlipping = proj;
+    }
+  }
   const bullet2 =
     language === 'en'
       ? topSlipping?.nextSlippingMilestone
