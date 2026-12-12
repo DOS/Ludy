@@ -21,6 +21,7 @@ import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
+import { openBankLine } from './bank-open-line.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -43,7 +44,6 @@ import {
   type TaxRiskAuditReport,
 } from './domain/tax-risk-audit.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { databaseToday } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
@@ -172,51 +172,7 @@ async function readUnbookedBankLines(ctx: QueryContext, entity: string, b: Month
     .where('l.legal_entity_id', '=', entity)
     .where('l.value_date', '>=', b.from)
     .where('l.value_date', '<', b.next)
-    .where(({ not, exists, selectFrom }) =>
-      not(
-        exists(
-          selectFrom('ludy_finance.cash_voucher as v')
-            .innerJoin('ludy_finance.journal_entry as e', (join) =>
-              join
-                .onRef('e.org_id', '=', 'v.org_id')
-                .onRef('e.source_id', '=', 'v.id')
-                .on('e.source_type', '=', VOUCHER_SOURCE)
-                .on('e.reverses_entry_id', 'is', null)
-                .on(latestRevision('e')),
-            )
-            .select('v.id')
-            .whereRef('v.org_id', '=', 'l.org_id')
-            .where((eb) =>
-              eb.or([eb('v.bank_line_id', '=', eb.ref('l.id')), eb('v.counter_bank_line_id', '=', eb.ref('l.id'))]),
-            )
-            .where(({ not, exists, selectFrom }) =>
-              not(
-                exists(
-                  selectFrom('ludy_finance.journal_entry as r')
-                    .select('r.id')
-                    .whereRef('r.org_id', '=', 'e.org_id')
-                    .whereRef('r.reverses_entry_id', '=', 'e.id'),
-                ),
-              ),
-            ),
-        ),
-      ),
-    )
-    .where((eb) => eb.not(unreversedPayoutForLine('l')))
-    .where(({ not, exists, selectFrom }) =>
-      not(
-        exists(
-          selectFrom('ludy_kernel.proposal as p')
-            .select('p.id')
-            .whereRef('p.org_id', '=', 'l.org_id')
-            .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
-            .where('p.status', '=', 'pending')
-            .where(
-              sql<boolean>`(pg_catalog.lower(p.payload->>'bankLineId') = pg_catalog.lower(l.id::text) OR pg_catalog.lower(p.payload->>'counterBankLineId') = pg_catalog.lower(l.id::text))`,
-            ),
-        ),
-      ),
-    )
+    .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
     .executeTakeFirst();
   return Number(row?.n ?? 0);
 }

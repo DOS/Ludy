@@ -20,6 +20,7 @@ import {
   BANK_SUPPLIER_MATCH_BATCH_MAX,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
   VOUCHER_KIND,
+  vietnamDate,
   zBankSupplierMatch,
   zBankSupplierMatchesInput,
   zId,
@@ -78,9 +79,6 @@ async function loadPayment(ctx: QueryContext, paymentId: string): Promise<Paymen
   return row;
 }
 
-// The day (Vietnam time) a timestamp falls on.
-const localDay = (value: Date | string): string => new Date(new Date(value).getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
-
 // The description of the voucher is fixed from the invoice: never free text from a requester or a bank statement.
 const clean = (text: string): string => text.replace(/[\p{Cc}\s]+/gu, ' ').trim();
 const settleDescription = (invoiceNumber: string | null): string => `Thanh toan hoa don ${clean(invoiceNumber ?? '')}`.trim().slice(0, 300);
@@ -104,7 +102,7 @@ async function checkSettleable(ctx: CommandContext, p: PaymentRow, line: StoredB
   if (problems.length > 0) {
     throw new DomainError('SUPPLIER_PAYMENT_LINE_MISMATCH', 422, 'Dòng sao kê phải là tiền ra, đúng số tiền và cùng pháp nhân với khoản chi', { paymentId: p.id, problems });
   }
-  if (line.date < localDay(p.first_exported_at)) {
+  if (line.date < vietnamDate(p.first_exported_at)) {
     throw new DomainError('SUPPLIER_PAYMENT_LINE_BEFORE_FILE', 422, 'Dòng sao kê có ngày trước ngày xuất file chuyển khoản nên không phải khoản chi này', { paymentId: p.id });
   }
   await beneficiaryIsApproved(ctx, p, line);

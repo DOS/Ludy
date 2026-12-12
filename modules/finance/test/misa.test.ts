@@ -344,6 +344,14 @@ describe('allocateVat', () => {
     expect(allocateVat([], '0')).toEqual([]);
     expect(() => allocateVat([], '10')).toThrow(/no line/);
   });
+
+  it('breaks equal-amount ties by higher VAT rate first, then lowest line index, matching VAT return allocation', () => {
+    // 5% of 10 = 0.5 -> 1; 10% of 10 = 1; residual +1 goes to the 10% line regardless of line order.
+    expect(allocateVat([{ amount: '10', percent: pct('5%') }, { amount: '10', percent: pct('10%') }], '3')).toEqual(['1', '2']);
+    expect(allocateVat([{ amount: '10', percent: pct('10%') }, { amount: '10', percent: pct('5%') }], '3')).toEqual(['2', '1']);
+    // Same amount and same rate: first line absorbs the residual.
+    expect(allocateVat([{ amount: '100001', percent: pct('10%') }, { amount: '100001', percent: pct('10%') }], '20001')).toEqual(['10001', '10000']);
+  });
 });
 
 describe('purchaseRows', () => {

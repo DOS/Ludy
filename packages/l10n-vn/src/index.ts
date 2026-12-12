@@ -1,4 +1,5 @@
 export * from './money.ts';
+export * from './vat-residual.ts';
 export * from './tax-code.ts';
 export * from './buyer-label.ts';
 export * from './invoice.ts';

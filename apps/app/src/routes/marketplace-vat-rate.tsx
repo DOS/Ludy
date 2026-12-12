@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { LegalEntity, MarketplaceVatRateRow } from '@ludy/kernel-contract';
+import { vietnamToday, type LegalEntity, type MarketplaceVatRateRow } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
@@ -19,9 +19,6 @@ import type { Role } from '../lib/members.ts';
 const refresh = async () => {
   await queryClient.invalidateQueries({ queryKey: orpc.marketplace.vatRates.list.key() });
 };
-
-// Today in Vietnam (the server's day), not UTC: before 07:00 local the UTC date is still yesterday.
-const today = (): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
 function RowText({ row }: { row: MarketplaceVatRateRow }) {
   const t = useTranslations('marketplaceVatRate');
@@ -45,9 +42,9 @@ function Rows({ legalEntityId, entities, canManage }: { legalEntityId: string; e
   const rows = currentSchedule(entries);
   const offered = suggestionOffered(entries);
   const suggestion = suggestedRows(entries, suggestMethod);
-  const current = rowInForce(entries, today());
+  const current = rowInForce(entries, vietnamToday());
   // The newest row is 8% and none follows it (#6639): tell where the reduced-rate period ends; the row itself is added by a person.
-  const endHint = periodEndHint(entries, today());
+  const endHint = periodEndHint(entries, vietnamToday());
   const problem = tried ? draftProblem(draft) : null;
   const entityName = entities.find((e) => e.id === legalEntityId)?.name;
   const save = (next: readonly MarketplaceVatRateRow[]) => set.mutate({ legalEntityId, rows: [...next], idempotencyKey: crypto.randomUUID() });

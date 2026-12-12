@@ -18,11 +18,11 @@ import {
   PAYABLE_ACCOUNT,
   VAT_INPUT_ASSETS,
   VAT_INPUT_GOODS,
+  allocateResidual,
   fixedAssetVat,
   isFixedAssetAccount,
   parseVatRate,
   money,
-  sum,
   type DecimalValue,
 } from '@ludy/l10n-vn';
 import { isInflow, isStockAccount, resolveMisaGoodsCodes, type AccountParents, type MisaGoodsCode, type ResolvedMisaGoodsCodes, type VoucherType } from '@ludy/kernel-contract';
@@ -171,6 +171,8 @@ const NO_RATE: MisaVatRate = { code: null, otherRate: null, percent: null };
  * Spreads a VAT total over lines so the line amounts add up to it exactly. Each line gets its amount times its
  * rate, rounded to whole VND; the rounding difference (an invoice rounds VAT per rate, not per line) goes to the
  * largest line with a positive rate, else to the largest line whose rate is unknown, else to the largest line.
+ * Uses the canonical residual tie-breaker (largest |amount|, then higher VAT rate percent, then lowest index)
+ * so MISA exports and 01/GTGT VAT returns always agree on ties.
  */
 export function allocateVat(lines: ReadonlyArray<{ amount: string; percent: DecimalValue | null }>, total: string): string[] {
   const target = money(total);
@@ -180,23 +182,18 @@ export function allocateVat(lines: ReadonlyArray<{ amount: string; percent: Deci
   }
   // No VAT on the invoice: no line carries any, whatever rate it shows.
   if (target.isZero()) return lines.map(() => '0');
-  const estimates = lines.map((l) => (l.percent ? roundToCurrency(money(l.amount).times(l.percent).dividedBy(100), 'VND') : money(0)));
-  const residual = target.minus(sum(estimates));
-  if (!residual.isZero()) {
-    const largest = (keep: (l: { percent: DecimalValue | null }) => boolean): number => {
-      let best = -1;
-      lines.forEach((l, i) => {
-        if (!keep(l)) return;
-        if (best === -1 || money(l.amount).abs().greaterThan(money(lines[best]?.amount).abs())) best = i;
-      });
-      return best;
-    };
-    let index = largest((l) => l.percent !== null && l.percent.greaterThan(0));
-    if (index === -1) index = largest((l) => l.percent === null);
-    if (index === -1) index = largest(() => true);
-    estimates[index] = (estimates[index] ?? money(0)).plus(residual);
-  }
-  return estimates.map(canonical);
+  const hasPositiveRate = lines.some((l) => l.percent !== null && l.percent.greaterThan(0));
+  const hasUnknownRate = !hasPositiveRate && lines.some((l) => l.percent === null);
+  const { amounts } = allocateResidual(
+    lines.map((l) => ({
+      estimate: l.percent ? roundToCurrency(money(l.amount).times(l.percent).dividedBy(100), 'VND') : money(0),
+      weight: money(l.amount),
+      priority: l.percent,
+      eligible: hasPositiveRate ? l.percent !== null && l.percent.greaterThan(0) : hasUnknownRate ? l.percent === null : true,
+    })),
+    target,
+  );
+  return amounts.map(canonical);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
