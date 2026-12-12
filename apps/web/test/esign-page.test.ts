@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -151,6 +151,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // mobile compact reader mode with Vietnamese diacritic-insensitive text search & adjustable font size (#8120).
       // Live Wave 13 eSign packages (#8191): mobile 3-line plain-language pre-sign summary card (#8142), Vietnam business-hours send advisor & .ics calendar reminder queue (#8143),
       // completion-rate & turnaround analytics by staff and template with UTF-8 CSV export (#8144).
+      // Live Wave 14 eSign packages (#8234): post-sign fiscal-quarter folder presets (Q1-Q4), bulk filing & archive CSV (#8192),
+      // structured renewal & addendum old-vs-new commercial terms comparator (#8193), quarterly Q1-Q4 accounting completeness scorecard, handover CSV & printable A4 minutes (#8194).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -216,6 +218,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'tóm tắt 3 dòng trước ký',
               'gợi ý gửi giờ hành chính VN & lịch nhắc .ics',
               'tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8)',
+              'thư mục Q1-Q4 1 chạm, xếp lô & CSV Kho',
+              'So sánh cũ-mới (giá trị, ngày/hở hạn, cọc/TK, đợt)',
+              'bảng điểm hồ sơ Q1-Q4, CSV & in biên bản bàn giao A4',
             ]
           : [
               'Folders',
@@ -280,6 +285,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               '3-line pre-sign summary',
               'Vietnam business-hours send advisor & .ics',
               'completion & speed analytics by staff/template (UTF-8 CSV)',
+              'Q1-Q4 folder presets, bulk filing & archive CSV',
+              'Side-by-side old-vs-new diff (value, dates/gaps, deposit/bank, installments)',
+              'Q1-Q4 accounting scorecard, handover CSV & printable A4 minutes',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
