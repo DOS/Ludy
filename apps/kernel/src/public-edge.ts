@@ -901,7 +901,7 @@ export class ConcurrencySemaphore {
     };
   }
 
-  async run<T>(fn: () => Promise<T>): Promise<T> {
+  async withPermit<T>(fn: () => Promise<T>): Promise<T> {
     const release = await this.acquire();
     try {
       return await fn();

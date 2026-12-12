@@ -4626,6 +4626,8 @@ export function createHttpApp(deps: HttpDeps) {
     // preventing cross-replica replay of single-use tokens.
     const bioInquiryChallengeSecret = deriveEdgeChallengeSecret(deps.bioInquiryLimits?.challengeSecret);
     const bioInquiryChallengeStore = new ChallengeStore();
+    // Separate render budget for HTML form error/challenge re-renders so failed inquiry POSTs never starve normal GET /b/:slug reads.
+    const bioInquiryErrorRenders = new RateLimiter({ perMinute: 30 });
     const bioImageSemaphore = deps.bioImageSemaphore ?? new ConcurrencySemaphore({ maxConcurrent: BIO_IMAGE_MAX_CONCURRENT_READS });
     const notFound = (c: Context) => c.text('Không tìm thấy trang này', 404);
     const renderBioInquiryPage = async (
@@ -4658,7 +4660,7 @@ export function createHttpApp(deps: HttpDeps) {
           const slug = c.req.param('slug') ?? '';
           const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
           const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
-          const canRenderPage = isValidBioSlug(slug) && bioLimit.take(ipKey).allowed;
+          const canRenderPage = !wantsJson(c) && isValidBioSlug(slug) && bioInquiryErrorRenders.take(ipKey).allowed;
           return formError(
             c,
             canRenderPage ? () => renderBioInquiryPage(slug, { error: message }) : null,
@@ -4738,7 +4740,7 @@ export function createHttpApp(deps: HttpDeps) {
             : rl.scope === 'per_ip_target_hour'
               ? 'Bạn đã đạt giới hạn gửi tin nhắn trong giờ này cho trang này, vui lòng thử lại sau.'
               : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
-          const canRenderPage = Boolean(rl.challenge) && bioLimit.take(ipKey).allowed;
+          const canRenderPage = !isJson && Boolean(rl.challenge) && bioInquiryErrorRenders.take(ipKey).allowed;
           return formError(
             c,
             canRenderPage
@@ -4774,7 +4776,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (status === 500) console.error('[http]', error);
           const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
           const code = domain ? domain.code : 'INTERNAL';
-          const canRenderPage = (status === 422 || status === 429) && bioLimit.take(ipKey).allowed;
+          const canRenderPage = !isJson && (status === 422 || status === 429) && bioInquiryErrorRenders.take(ipKey).allowed;
           return formError(
             c,
             canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,

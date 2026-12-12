@@ -317,7 +317,7 @@ describe('public-edge ConcurrencySemaphore (F12, #8199)', () => {
     const releases: Array<() => void> = [];
 
     const startSlow = () =>
-      sem.run(
+      sem.withPermit(
         () =>
           new Promise<string>((resolve) => {
             peak = Math.max(peak, sem.inFlight);
@@ -334,7 +334,7 @@ describe('public-edge ConcurrencySemaphore (F12, #8199)', () => {
     expect(peak).toBe(2);
 
     // 3rd concurrent read fails immediately with 503 BUSY and retryAfterSeconds.
-    await expect(sem.run(async () => 'overflow')).rejects.toMatchObject({
+    await expect(sem.withPermit(async () => 'overflow')).rejects.toMatchObject({
       code: 'BUSY',
       status: 503,
       details: { retryAfterSeconds: 2 },
@@ -345,14 +345,55 @@ describe('public-edge ConcurrencySemaphore (F12, #8199)', () => {
     expect(await Promise.all([p1, p2])).toEqual(['ok', 'ok']);
     expect(sem.inFlight).toBe(0);
 
-    // Throwing inside run() never leaks a permit.
+    // Throwing inside withPermit() never leaks a permit.
     await expect(
-      sem.run(async () => {
+      sem.withPermit(async () => {
         throw new Error('boom');
       }),
     ).rejects.toThrow('boom');
     expect(sem.inFlight).toBe(0);
-    expect(await sem.run(async () => 'recovered')).toBe('recovered');
+    expect(await sem.withPermit(async () => 'recovered')).toBe('recovered');
     expect(sem.inFlight).toBe(0);
+  });
+
+  it('hands off permits cleanly to queued waiters and returns inFlight to 0 once drained', async () => {
+    const sem = new ConcurrencySemaphore({ maxConcurrent: 1, maxQueue: 1, retryAfterSeconds: 2 });
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    let firstStarted = false;
+    let secondStarted = false;
+
+    const p1 = sem.withPermit(
+      () =>
+        new Promise<string>((resolve) => {
+          firstStarted = true;
+          releaseFirst = () => resolve('first');
+        }),
+    );
+    while (!firstStarted) await Promise.resolve();
+    expect(sem.inFlight).toBe(1);
+    expect(sem.waiting).toBe(0);
+
+    const p2 = sem.withPermit(
+      () =>
+        new Promise<string>((resolve) => {
+          secondStarted = true;
+          releaseSecond = () => resolve('second');
+        }),
+    );
+    expect(sem.inFlight).toBe(1);
+    expect(sem.waiting).toBe(1);
+    expect(secondStarted).toBe(false);
+
+    releaseFirst();
+    expect(await p1).toBe('first');
+    while (!secondStarted) await Promise.resolve();
+    expect(sem.inFlight).toBe(1);
+    expect(sem.waiting).toBe(0);
+
+    releaseSecond();
+    expect(await p2).toBe('second');
+    expect(sem.inFlight).toBe(0);
+    expect(sem.waiting).toBe(0);
   });
 });

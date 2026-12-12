@@ -128,26 +128,41 @@ export async function bioImage(
   if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'bio' }, slug))) return null;
   const requestedSize: BioImageSize = options.size === 'thumb' ? 'thumb' : 'full';
   const file = await runtime.orgless(async (db) => {
-    const { rows } = await sql<{ storage_key: string; generation: string | null; sha256: string; content_type: string; size_bytes: string }>`
+    const { rows } = await sql<{
+      storage_key: string;
+      generation: string | null;
+      sha256: string;
+      content_type: string;
+      size_bytes: string;
+      resolved_variant: string;
+    }>`
       WITH _cfg AS MATERIALIZED (
-        SELECT pg_catalog.set_config('ludy_social.bio_file_variant', ${requestedSize}, true) AS _v
+        SELECT pg_catalog.set_config('ludy_social.bio_file_variant', ${requestedSize}, true) AS _v,
+               pg_catalog.set_config('ludy_social.bio_file_resolved_variant', 'full', true) AS _r
+      ),
+      resolved AS MATERIALIZED (
+        SELECT f.storage_key, f.generation, f.sha256, f.content_type, f.size_bytes
+          FROM _cfg
+          CROSS JOIN LATERAL ludy_social.bio_page_file(
+            CASE WHEN _cfg._v IS NOT NULL THEN ${slug} END,
+            ${fileId}::uuid
+          ) AS f
       )
-      SELECT f.storage_key, f.generation, f.sha256, f.content_type, f.size_bytes
-        FROM _cfg
-        CROSS JOIN LATERAL ludy_social.bio_page_file(
-          CASE WHEN _cfg._v IS NOT NULL THEN ${slug} END,
-          ${fileId}::uuid
-        ) AS f`.execute(db);
+      SELECT r.storage_key, r.generation, r.sha256, r.content_type, r.size_bytes,
+             CASE WHEN r.storage_key IS NOT NULL
+                  THEN COALESCE(NULLIF(pg_catalog.current_setting('ludy_social.bio_file_resolved_variant', true), ''), 'full')
+                  ELSE 'full' END AS resolved_variant
+        FROM resolved r`.execute(db);
     return rows[0] ?? null;
   });
   const declaredBytes = file ? Number(file.size_bytes) : 0;
   if (!file || !Number.isFinite(declaredBytes) || declaredBytes < 0 || declaredBytes > MAX_IMAGE_BYTES) return null;
   const maxReadBytes = Math.min(Math.trunc(declaredBytes), MAX_IMAGE_BYTES);
   const semaphore = options.semaphore ?? DEFAULT_IMAGE_SEMAPHORE;
-  const bytes = await semaphore.run(() =>
+  const bytes = await semaphore.withPermit(() =>
     readVerified(store, { key: file.storage_key, generation: file.generation, sha256: file.sha256 }, maxReadBytes),
   );
-  const variant: BioImageSize = requestedSize === 'thumb' && bytes.byteLength <= BIO_THUMB_MAX_BYTES ? 'thumb' : 'full';
+  const variant: BioImageSize = file.resolved_variant === 'thumb' ? 'thumb' : 'full';
   return { bytes, contentType: file.content_type, variant };
 }
 

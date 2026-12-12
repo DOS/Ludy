@@ -219,7 +219,19 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
       media: [{ fileId: original.id, thumbFileId: thumb.id }],
       channels: [{ connectionId: conn }],
     });
-    await admin((c) => c.query("UPDATE ludy_social.post_variant SET status = 'published', published_at = now(), external_url = 'https://social.example/p/thumb' WHERE post_id = $1", [postId]));
+    const smallFallbackBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7]);
+    const fallbackImg = await socialFile(o.orgId, o.owner, 'image/jpeg', smallFallbackBytes.byteLength, smallFallbackBytes);
+    const { postId: fallbackPostId } = await exec<{ postId: string }>(o, o.owner, 'social.post.create', {
+      body: 'Bánh nhỏ không có thumbnail riêng',
+      linkUrl: 'https://tiembanh.example/fallback',
+      media: [{ fileId: fallbackImg.id }],
+      channels: [{ connectionId: conn }],
+    });
+    await admin((c) =>
+      c.query("UPDATE ludy_social.post_variant SET status = 'published', published_at = now(), external_url = 'https://social.example/p/thumb' WHERE post_id = ANY($1::uuid[])", [
+        [postId, fallbackPostId],
+      ]),
+    );
     await save(o, o.owner, { slug: 'bio-thumb', title: 'Tiệm Ảnh', buttons: [], showPosts: true, published: true, inquiryEnabled: true });
 
     // Rendered bio page uses ?size=thumb in the post grid and WCAG 1.4.11 --field-border token.
@@ -229,10 +241,12 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
     expect(html).toContain('--field-border: #71717a');
     expect(html).toContain('border: 1px solid var(--field-border)');
 
-    // Stored thumbnail is returned for size='thumb'; original is returned for size='full'.
+    // Stored thumbnail is returned for size='thumb'; original is returned for size='full';
+    // small original without thumbFileId reports variant='full' (never falsely labeled 'thumb').
     const blobs = new Map<string, Uint8Array>([
       [original.key, origBytes],
       [thumb.key, thumbBytes],
+      [fallbackImg.key, smallFallbackBytes],
     ]);
     let inFlight = 0;
     let peakInFlight = 0;
@@ -264,6 +278,10 @@ suite('social link-in-bio page on PostgreSQL (#707)', () => {
     const fullRes = await bioImage(rt, store, 'bio-thumb', original.id, { size: 'full' });
     expect(fullRes?.variant).toBe('full');
     expect(Buffer.from(fullRes!.bytes)).toEqual(Buffer.from(origBytes));
+
+    const fallbackRes = await bioImage(rt, store, 'bio-thumb', fallbackImg.id, { size: 'thumb' });
+    expect(fallbackRes?.variant).toBe('full');
+    expect(Buffer.from(fallbackRes!.bytes)).toEqual(Buffer.from(smallFallbackBytes));
 
     // HTTP route enforces bounded concurrent reads via ConcurrencySemaphore (max 2 -> 3rd gets 503 + Retry-After).
     const sem = new ConcurrencySemaphore({ maxConcurrent: 2, maxQueue: 0, retryAfterSeconds: 2 });

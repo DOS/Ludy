@@ -27,15 +27,18 @@ CREATE INDEX IF NOT EXISTS post_media_thumb_file_idx
   WHERE thumb_file_id IS NOT NULL;
 
 -- Restate ludy_social.bio_page_file(text, uuid) with optional thumbnail variant lookup via
--- transaction-local setting ludy_social.bio_file_variant ('thumb' | 'full').
+-- transaction-local setting ludy_social.bio_file_variant ('thumb' | 'full'). Records the
+-- resolved variant ('thumb' only when a dedicated thumb_file_id matched, else 'full') in
+-- ludy_social.bio_file_resolved_variant without changing the function signature or columns.
 CREATE OR REPLACE FUNCTION ludy_social.bio_page_file(p_slug text, p_file uuid)
 RETURNS TABLE (storage_key text, generation text, sha256 text, content_type text, size_bytes bigint)
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   v_page ludy_social.bio_page;
   v_variant text;
   v_thumb_id uuid;
 BEGIN
+  PERFORM pg_catalog.set_config('ludy_social.bio_file_resolved_variant', 'full', true);
   IF p_slug IS NULL OR p_slug !~ '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$' OR p_file IS NULL THEN
     RETURN;
   END IF;
@@ -75,6 +78,7 @@ BEGIN
            AND f.content_type IN ('image/jpeg', 'image/png', 'image/webp')
            AND f.size_bytes <= 524288;
       IF FOUND THEN
+        PERFORM pg_catalog.set_config('ludy_social.bio_file_resolved_variant', 'thumb', true);
         RETURN;
       END IF;
     END IF;
