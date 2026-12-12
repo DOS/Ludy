@@ -189,6 +189,10 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   push(out, 'quoteTotal', row.total);
   push(out, 'party', row.party);
   push(out, 'partyEmail', row.email);
+  // An address the AI proposes that is not the customer's own on file is flagged, so the approver does not have to compare the two (#8200). Compared as the mail system does: trimmed, case-insensitive.
+  const to = typeof p.to === 'string' ? p.to.trim().toLowerCase() : '';
+  // Only a send by email goes to an address: by link the address is not used.
+  if (p.via === 'email' && to !== '' && to !== (row.email ?? '').trim().toLowerCase()) push(out, 'recipientMismatch', 'yes');
   return out;
 }
 
