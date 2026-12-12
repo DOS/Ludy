@@ -32562,6 +32562,7 @@ export const en = {
         seats: 'Let an AI app read the org chart\'s active seats, by id and title',
         saved_replies: 'Let an AI app read the saved replies of the inbox',
         my_proposals: 'Let an AI app read what became of its own proposals, with the reply the person left',
+        my_tasks: 'Let a member AI app list that member\'s own tasks',
         party_timeline: 'Let an AI app read the organization activity timeline of a contact',
         about: 'Show an AI app the organization name and its own connection',
         engage_reads_notify: 'Tell, once, a person who connected an AI app earlier that it now also reads the Inbox, bookings and ads',
@@ -32781,6 +32782,7 @@ export const en = {
       },
       mcp: {
         list: 'Let an AI app list the meetings with published minutes shared with the whole company',
+        my_meetings: 'Let a member AI app read that member\'s own meetings, published minutes, and action items (never transcripts)',
         minutes: 'Let an AI app read the published minutes of a meeting shared with the whole company',
         open_actions: 'Let an AI app list the open action items from the published minutes of meetings shared with the whole company',
         series_open_items: 'Let an AI app list the open action items across the recurring series of a published meeting shared with the whole company',
@@ -33122,6 +33124,7 @@ export const en = {
       },
       mcp: {
         draft_create: 'Create an AI draft note via MCP',
+        my_notes: 'Let a member AI app list metadata of that member\'s own notes (titles, notebooks, tags, and dates only; never note body)',
       },
       member_items: {
         purge: 'Remove the private notes of a member who left',

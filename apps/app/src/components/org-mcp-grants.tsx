@@ -259,7 +259,7 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
         ))}
       </ul>
       {ended.length > 0 && (
-        <DisclosureCard title={t('ended', { count: ended.length })}>
+        <DisclosureCard keepMounted title={t('ended', { count: ended.length })}>
           <ul className="divide-y">
             {ended.map((r) => (
               <li key={r.id} className="flex items-center justify-between gap-3 py-2">

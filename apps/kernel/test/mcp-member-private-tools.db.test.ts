@@ -158,8 +158,8 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     const retention = opts.retentionDate === undefined ? vnDayOffset(30) : opts.retentionDate;
     await sqlAdmin(
       `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-       VALUES ($1, $2, $5, 'vi', now() - interval '1 hour', now() - interval '30 minutes', 1800, $3, $4, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, $6::date)`,
-      [org, meetingId, users[recorder], opts.visibility, opts.title, retention],
+       VALUES ($1, $2, $5, 'vi', now() - interval '1 hour', now() - interval '30 minutes', 1800, $3, $4, 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 30)`,
+      [org, meetingId, users[recorder], opts.visibility, opts.title],
     );
     if (opts.attendee) {
       await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [org, randomUUID(), meetingId, users[opts.attendee]]);
@@ -191,6 +191,9 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     }
     if (publish) {
       await runtime.execute('meetings.result.publish', { meetingId, confirmed: true }, { actor: browser(recorder), orgId: org });
+    }
+    if (opts.retentionDate !== undefined) {
+      await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = $3::date WHERE org_id = $1 AND id = $2`, [org, meetingId, retention]);
     }
     return meetingId;
   }
@@ -557,7 +560,7 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     await sqlAdmin(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [orgA]);
     const killSwitch = await runtime.execute<{ killSwitchId: string }>(
       'kernel.agent.kill_switch.engage',
-      { scope: 'org', target: orgA, reason: 'test AI off' },
+      { scope: 'org', target: '*', reason: 'test AI off' },
       { actor: browser('owner'), orgId: orgA },
     );
     try {

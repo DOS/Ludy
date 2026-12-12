@@ -32566,6 +32566,7 @@ export const vi = {
         seats: 'Cho ứng dụng AI xem các vị trí đang hoạt động trong sơ đồ tổ chức, theo mã và tên',
         saved_replies: 'Cho ứng dụng AI xem các câu trả lời mẫu của hộp thư',
         my_proposals: 'Cho ứng dụng AI xem đề xuất của chính nó đã được xử lý ra sao, kèm lời người duyệt để lại',
+        my_tasks: 'Cho ứng dụng AI của thành viên xem danh sách việc riêng của chính họ',
         party_timeline: 'Cho ứng dụng AI xem dòng thời gian hoạt động của một liên hệ',
         about: 'Cho ứng dụng AI xem tên tổ chức và quyền kết nối của nó',
         engage_reads_notify: 'Báo một lần cho người đã kết nối ứng dụng AI từ trước rằng ứng dụng đó nay còn đọc được Hộp thư, lịch hẹn và quảng cáo',
@@ -32785,6 +32786,7 @@ export const vi = {
       },
       mcp: {
         list: 'Cho ứng dụng AI xem danh sách các cuộc họp đã công bố biên bản và chia sẻ cho cả công ty',
+        my_meetings: 'Cho ứng dụng AI của thành viên xem các cuộc họp, biên bản đã công bố và việc cần làm của chính họ (không kèm bản ghi lời nói)',
         minutes: 'Cho ứng dụng AI đọc biên bản đã công bố của một cuộc họp chia sẻ cho cả công ty',
         open_actions: 'Cho ứng dụng AI xem các việc còn mở từ biên bản đã công bố của những cuộc họp chia sẻ cho cả công ty',
         series_open_items: 'Cho ứng dụng AI xem các việc còn mở trong chuỗi các cuộc họp lặp lại của một cuộc họp đã công bố và chia sẻ cho cả công ty',
@@ -33126,6 +33128,7 @@ export const vi = {
       },
       mcp: {
         draft_create: 'Soạn bản nháp ghi chú AI qua MCP',
+        my_notes: 'Cho ứng dụng AI của thành viên xem thông tin cơ bản các ghi chú riêng của chính họ (chỉ tiêu đề, sổ tay, thẻ và ngày, không kèm nội dung)',
       },
       member_items: {
         purge: 'Xóa ghi chú riêng của thành viên đã rời tổ chức',

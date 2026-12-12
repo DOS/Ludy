@@ -1159,7 +1159,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(ticked.details.body).toMatchObject({ scopes: ['ludy.read', MEMBER_READ] });
     const access = await tokenOf(ticked);
     expect(claimsOf(access).scope.split(' ').sort()).toEqual([MEMBER_READ, 'ludy.read']);
-    expect((await admin((client) => client.query(`SELECT scopes, kind FROM ludy_kernel.agent_grant WHERE client_id = $1`, [ticked.clientId]))).rows[0]).toEqual({ scopes: ['ludy.read', MEMBER_READ], kind: 'member' });
+    expect((await admin((client) => client.query(`SELECT scopes, kind FROM ludy_kernel.agent_grant WHERE client_id = $1`, [ticked.clientId]))).rows[0]).toEqual({ scopes: [MEMBER_READ, 'ludy.read'], kind: 'member' });
     const listed = ((await mcpModern(access, 'tools/list')).body?.result?.tools ?? []) as Array<{ name: string; annotations: Record<string, boolean> }>;
     for (const name of PRIVATE_TOOLS) {
       const tool = listed.find((t) => t.name === name);

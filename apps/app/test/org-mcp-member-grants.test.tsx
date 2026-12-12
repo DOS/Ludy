@@ -29,7 +29,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { OrgMcpGrants } = await import('../src/components/org-mcp-grants.tsx');
 
 const members = [{ userId: 'u-1', displayName: 'Một', email: 'one@example.test' }];
-const grant = { id: 'g-1', userId: 'u-1', clientId: 'c', clientName: 'Claude', clientHost: 'claude.example.com', scopes: ['ludy.read'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', lastUsedAt: null, revokedAt: null, kind: 'company', mine: false };
+const grant = { id: 'g-1', userId: 'u-1', clientId: 'c', clientName: 'Claude', clientHost: 'claude.example.com', scopes: ['ludy.read'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', lastUsedAt: null as string | null, revokedAt: null as string | null, kind: 'company', mine: false };
 
 function render(role: string, locale: 'en' | 'vi' = 'en', grants: Array<typeof grant> = [grant], wakes: unknown[] = []): string {
   client.current.setQueryData(['mcp', 'grant', 'list'], grants);
