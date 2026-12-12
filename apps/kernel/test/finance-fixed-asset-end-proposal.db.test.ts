@@ -25,7 +25,7 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
-  type Org = { orgId: string; owner: string; member: string };
+  type Org = { orgId: string; owner: string; admin: string; member: string };
   let o: Org;
   let b: Org;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -54,7 +54,7 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     const create = (input: FixedAssetCreate) => run<{ assetId: string }>('finance.fixed_asset.create', input);
     const list = () => rt.query<FixedAsset[]>('finance.fixed_assets.list', {}, { actor: asUser(org.member), orgId: org.orgId });
     const end = (assetId: string, month: string, disposal?: 'disposed' | 'written_off') =>
-      run<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) });
+      run<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) }, org.admin);
     // Reverses the entry of the latest line of `assetId` for `month`.
     const reverseMonth = async (assetId: string, month: string) => {
       const row = await admin(async (c) =>
@@ -108,9 +108,9 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     const makeOrg = async (label: string): Promise<Org> => {
       const owner = await person(`${label}-owner`);
       const { orgId } = await createOrg(rt, asUser(owner), `Org ${label} ${randomUUID().slice(0, 6)}`);
-      const org = { orgId, owner, member: await person(`${label}-member`) };
-      // A second approver, so the owner may approve what the member asked for (P10, four-eyes).
+      // A second approver, so the owner may approve what the admin asked for (P10, four-eyes).
       const second = await person(`${label}-admin`);
+      const org = { orgId, owner, admin: second, member: await person(`${label}-member`) };
       for (const [user, role] of [
         [org.member, 'member'],
         [second, 'admin'],
