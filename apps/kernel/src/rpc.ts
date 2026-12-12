@@ -2767,6 +2767,8 @@ export function createRpcHandler(
         ),
         decide: os.hr.probation.decide.handler(hrCommand('hr.probation.decide')),
         list: os.hr.probation.list.handler(hrQuery('hr.probation.list')),
+        dueQueue: os.hr.probation.dueQueue.handler(hrQuery('hr.probation.due_queue')),
+        sendReminders: os.hr.probation.sendReminders.handler(hrCommand('hr.probation.reminders.send')),
       },
       addendum: {
         list: os.hr.addendum.list.handler(hrQuery('hr.addendum.list')),

@@ -530,9 +530,13 @@ import {
   zHrProbationDecideResult,
   zHrProbationDraftAsk,
   zHrProbationDraftResult,
+  zHrProbationDueQueueQuery,
+  zHrProbationDueQueueView,
   zHrProbationList,
   zHrProbationPreviewAsk,
   zHrProbationPreviewResult,
+  zHrProbationRemindersResult,
+  zHrProbationRemindersSend,
   zHrProbationReviewView,
 } from './hr-probation.ts';
 import {
@@ -1397,6 +1401,8 @@ export const hrContract = {
     draftSummary: oc.input(zHrProbationDraftAsk).output(zHrProbationDraftResult),
     decide: oc.input(zHrProbationDecide).output(zHrProbationDecideResult),
     list: oc.input(zHrProbationList).output(z.array(zHrProbationReviewView)),
+    dueQueue: oc.input(zHrProbationDueQueueQuery).output(zHrProbationDueQueueView),
+    sendReminders: oc.input(zHrProbationRemindersSend).output(zHrProbationRemindersResult),
   },
   addendum: {
     list: oc.input(zHrAddendumList).output(z.array(zHrAddendumView)),
