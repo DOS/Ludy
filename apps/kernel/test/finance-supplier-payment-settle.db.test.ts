@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { BankSupplierMatch } from '@ludy/kernel-contract';
+import type { BankSupplierMatch, BankSupplierMatches } from '@ludy/kernel-contract';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -505,5 +505,57 @@ suite('the settlement of a supplier payment by its bank line (#3113 S3c)', () =>
     expect(noted.candidates).toHaveLength(20);
     expect(noted.candidates[0]?.paymentId).toBe(omittedId);
     expect(noted.candidates[0]?.reason).toBe('amount_note');
+  });
+
+  it('batches finance.bank.supplier_matches with parity against single-line supplier_match and enforces cross-org isolation (#8170)', async () => {
+    const o = await org(true);
+    const otherOrg = await org(true);
+    await addAccount(o, NUMBER);
+    await addAccount(otherOrg, NUMBER);
+
+    const docA = await invoice(o, '250000');
+    const docB = await invoice(o, '250000');
+    const docC = await invoice(o, '400000');
+    const pA = await pay(o, docA);
+    const pB = await pay(o, docB);
+    const pC = await pay(o, docC);
+    await unguarded((c) => c.query('UPDATE ludy_finance.supplier_payment SET payable_after = NULL, hold_reason = NULL WHERE org_id = $1 AND id = ANY($2::uuid[])', [o.orgId, [pA.id, pB.id, pC.id]]));
+    await exportFile(o, [pA.id, pB.id, pC.id]);
+    const day = await fileDay(o, pA.id);
+
+    const [docBRow] = await rows<{ invoice_number: string }>('SELECT invoice_number FROM ludy_finance.purchase_document WHERE org_id = $1 AND id = $2', [o.orgId, docB]);
+    const otherDoc = await invoice(otherOrg, '250000');
+    const otherPay = await pay(otherOrg, otherDoc);
+    await unguarded((c) => c.query('UPDATE ludy_finance.supplier_payment SET payable_after = NULL, hold_reason = NULL WHERE org_id = $1 AND id = $2', [otherOrg.orgId, otherPay.id]));
+    await exportFile(otherOrg, [otherPay.id]);
+    const otherDay = await fileDay(otherOrg, otherPay.id);
+    const otherOrgLine = await bankLine(otherOrg, '-250000', otherDay, null);
+
+    const ambiguousLine = await bankLine(o, '-250000', day, null, `Thanh toan ${docBRow?.invoice_number}`);
+    const keyedLine = await bankLine(o, '-250000', day, '012345678901');
+    const singleLine = await bankLine(o, '-400000', day, null);
+    const inflowLine = await bankLine(o, '400000', day, null);
+    const nonMatchLine = await bankLine(o, '-999000', day, null);
+
+    const ids = [ambiguousLine, keyedLine, singleLine, inflowLine, nonMatchLine];
+    const singleResults = await Promise.all(
+      ids.map((id) => rt.query<BankSupplierMatch>('finance.bank.supplier_match', { bankLineId: id }, { actor: user(o.owner), orgId: o.orgId })),
+    );
+    // Include a duplicate ID (uppercase) and another org's line ID: duplicate is deduplicated, cross-org ID is omitted.
+    const batched = await rt.query<BankSupplierMatches>(
+      'finance.bank.supplier_matches',
+      { bankLineIds: [...ids, ambiguousLine.toUpperCase(), otherOrgLine] },
+      { actor: user(o.owner), orgId: o.orgId },
+    );
+
+    expect(batched.matches).toEqual(singleResults);
+    expect(batched.matches.find((m) => m.bankLineId === otherOrgLine)).toBeUndefined();
+    expect(batched.matches[0]?.ambiguous).toBe(true);
+    expect(batched.matches[0]?.candidates[0]?.paymentId).toBe(pB.id);
+    expect(batched.matches[0]?.candidates[0]?.reason).toBe('amount_note');
+    expect(batched.matches[1]?.ambiguous).toBe(false);
+    expect(batched.matches[2]?.candidates).toHaveLength(1);
+    expect(batched.matches[3]?.candidates).toEqual([]);
+    expect(batched.matches[4]?.candidates).toEqual([]);
   });
 });

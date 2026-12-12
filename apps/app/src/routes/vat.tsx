@@ -14,6 +14,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
@@ -414,15 +415,15 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
       <p className="mb-2 text-xs text-subtle-foreground">{t('hint')}</p>
       {canMark && readyToMark.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="min-h-11 sm:min-h-9"
-            data-testid="vat-mark-all-with-voucher"
+          {/* One tap marks every ready row as paid by bank, one by one: it asks first, with the count and the period (#8169). */}
+          <ConfirmDialog
             disabled={mark.isPending || markAll.isPending}
-            loading={markAll.isPending}
-            onClick={() => {
+            title={t('markAllConfirm.title', { count: String(readyToMark.length) })}
+            description={t('markAllConfirm.description', { count: String(readyToMark.length), period: data.period.period })}
+            confirm={t('markAllConfirm.yes')}
+            cancel={t('markAllConfirm.keep')}
+            render={<Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" data-testid="vat-mark-all-with-voucher" loading={markAll.isPending} />}
+            onConfirm={() => {
               mark.reset();
               markAll.mutate(
                 readyToMark.map((item) => ({
@@ -430,9 +431,10 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
                   voucherId: selectedVoucherForCheck(item, voucherFor),
                 })),
               );
-            }}>
+            }}
+          >
             {t('markAllWithVoucher', { count: String(readyToMark.length) })}
-          </Button>
+          </ConfirmDialog>
         </div>
       )}
       {
@@ -575,7 +577,7 @@ function CarryForward({ data, text, onChange }: { data: VatReport; text: string;
 // The period's return as filed (#1400): owners, admins and the entity's chief accountant (#1508) mark it filed with [22],
 // [25] and [43] as on the return, which
 // the next period's [22] starts from, and the tax calendar marks it done; or take both marks back.
-function FiledReturn({
+export function FiledReturn({
   data,
   carried,
   deduct25,
@@ -648,9 +650,17 @@ function FiledReturn({
             {filed ? t('edit') : t('mark')}
           </Button>
           {filed && (
-            <Button loading={withdraw.isPending} size="sm" variant="ghost" onClick={() => withdraw.mutate({ period, legalEntityId })}>
+            <ConfirmDialog
+              title={t('withdrawConfirm.title', { period })}
+              description={t('withdrawConfirm.description', { period })}
+              confirm={t('withdrawConfirm.yes')}
+              cancel={t('withdrawConfirm.keep')}
+              destructive
+              render={<Button loading={withdraw.isPending} size="sm" variant="ghost" />}
+              onConfirm={() => withdraw.mutate({ period, legalEntityId })}
+            >
               {t('withdraw')}
-            </Button>
+            </ConfirmDialog>
           )}
         </div>
       )}

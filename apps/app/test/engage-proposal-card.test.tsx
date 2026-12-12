@@ -351,6 +351,47 @@ describe('the Email campaign send card (#6441)', () => {
     expect(en).toContain('Delivery address (from GHN quote)');
     expect(en).toContain('Parcel weight (from GHN quote)');
   });
+
+  it('renders localized labels for crm.sales_order_deliver and crm.sales_order_cancel (#8176) in both languages', () => {
+    const deliverAsk: EngageProposalView = {
+      command: 'crm.sales_order.deliver_approved',
+      about: [
+        { label: 'order', value: 'DH-2026-0002' },
+        { label: 'party', value: 'Khach B' },
+      ],
+      fields: [
+        { key: 'orderId', value: 'o-2', long: false },
+        { key: 'lineNo', value: '1', long: false },
+        { key: 'deliveredOn', value: '2026-12-12', long: false },
+      ],
+    };
+    const cancelAsk: EngageProposalView = {
+      command: 'crm.sales_order.cancel_approved',
+      about: [
+        { label: 'order', value: 'DH-2026-0002' },
+        { label: 'party', value: 'Khach B' },
+      ],
+      fields: [
+        { key: 'orderId', value: 'o-2', long: false },
+        { key: 'version', value: '1', long: false },
+        { key: 'reason', value: 'GHN hoan hang', long: false },
+      ],
+    };
+    const viDeliver = render('vi', 'pending', deliverAsk, 'crm.sales_order_deliver');
+    expect(viDeliver).toContain('Đánh dấu dòng đơn hàng đã giao');
+    expect(viDeliver).toContain('Dòng hàng số');
+    expect(viDeliver).toContain('Ngày giao hàng');
+    const enDeliver = render('en', 'pending', deliverAsk, 'crm.sales_order_deliver');
+    expect(enDeliver).toContain('Mark a sales order line delivered');
+    expect(enDeliver).toContain('Order line number');
+    expect(enDeliver).toContain('Delivery date');
+    const viCancel = render('vi', 'pending', cancelAsk, 'crm.sales_order_cancel');
+    expect(viCancel).toContain('Hủy đơn hàng đã xác nhận');
+    expect(viCancel).toContain('Lý do hủy');
+    const enCancel = render('en', 'pending', cancelAsk, 'crm.sales_order_cancel');
+    expect(enCancel).toContain('Cancel a confirmed sales order');
+    expect(enCancel).toContain('Cancellation reason');
+  });
 });
 
 describe('the plain card a member or a viewer sees instead (L4 of #4160)', () => {

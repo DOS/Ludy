@@ -227,8 +227,11 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // The fourth is the deal grant trigger of #6624 (`mcp_deal_grant`, migration 20270504140000): it stamps `ludy_crm.deal.ai_grant_id` from the sealed context at insert and checks the grant on an edit of a deal's title, amount or day.
       // The fifth is the link-mark trigger of #8188 (`conversation_party_linked_by_stamp`): it stamps `ludy_kernel.conversation.party_linked_by` as 'grant' for every link made from the sealed context, so a thread a connected app
       // linked is never taken for one a person linked. Step 0 of the landing (as for #6624): this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact five come with the migration.
+      // Step 0 (#8175 PR 2): `ludy_kernel.conversation_intent_guard()` already exists on dev (currently user-only) and will call `ctx_mcp_engage_write()` in Step 1 so `ludy_conversation_set_intent` can set a conversation's closed-enum intent
+      // under `ludy.engage.write` (stamping `intent_set_by` = grantor); allowed here as an optional pending caller until Step 1 graduates it into the exact list.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      expect(callers.map((r) => r.n)).toEqual([
+      const pendingCallers = ['ludy_kernel.conversation_intent_guard()'];
+      expect(callers.map((r) => r.n).filter((n) => !pendingCallers.includes(n))).toEqual([
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
         'ludy_kernel.ctx_mcp_engage_write()',
         'ludy_kernel.mcp_deal_grant()',
@@ -540,6 +543,54 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         await attempt(
           `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, tracking_code, created_by)
            VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', 'FORGED', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged cod_collected_vnd',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, cod_collected_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 500000.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged status_history',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, status_history, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', '[{"status":"delivered","at":"2026-12-12T00:00:00Z"}]'::jsonb, 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged status_at',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, status_at, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now(), 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged last_polled_at',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, last_polled_at, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now(), 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged next_poll_after',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, next_poll_after, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', now() + interval '1 hour', 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
+          [orgId, randomUUID(), orderId, ghnConn, users.owner],
+        ),
+      );
+      refused(
+        'quoting shipment with forged poll_backoff_count',
+        await attempt(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, poll_backoff_count, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 3, 0.00, 500, 'Khach', '0901234567', '1 Le Loi', 1450, '20804', $5)`,
           [orgId, randomUUID(), orderId, ghnConn, users.owner],
         ),
       );

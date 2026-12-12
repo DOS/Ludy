@@ -594,7 +594,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "815ff3e756296d47c4d7dc5ecfed201985bff9e246b3352735491201e555199e"
+      "outputSchemaSha256": "8089155062f42fedb9adf288097d302ed1bf05570699fe26eaf867a9ef07ff1c"
     },
     {
       "name": "ludy_parties_list",
@@ -2335,7 +2335,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "815ff3e756296d47c4d7dc5ecfed201985bff9e246b3352735491201e555199e"
+      "outputSchemaSha256": "8089155062f42fedb9adf288097d302ed1bf05570699fe26eaf867a9ef07ff1c"
     },
     {
       "name": "ludy_parties_list",
@@ -2674,6 +2674,51 @@
       ],
       "inputSchemaSha256": "7bb272652e21d5b3940df424a525b2dd0191e5cc09ce0cf4d4b4b685135216c3",
       "outputSchemaSha256": "04d82036147e6b13530fa9c9e526aeaf885b211dd0980e1c07801138113bade0"
+    },
+    {
+      "name": "ludy_sales_order_cancel",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "orderId",
+        "reason",
+        "version"
+      ],
+      "required": [
+        "orderId",
+        "reason",
+        "version"
+      ],
+      "inputSchemaSha256": "f0e4dec79f8ae91af234747d956c9c8d6f3c0d4fdaffacdaa6c13e4d873690e6",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_sales_order_deliver",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "deliveredOn",
+        "lineNo",
+        "orderId"
+      ],
+      "required": [
+        "lineNo",
+        "orderId"
+      ],
+      "inputSchemaSha256": "c9ee8b3b8445c40a11586a69172cd7da85c8db7c49e1d5106db3b2054bde0da1",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
       "name": "ludy_sales_orders_list",
@@ -3243,7 +3288,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "815ff3e756296d47c4d7dc5ecfed201985bff9e246b3352735491201e555199e"
+      "outputSchemaSha256": "8089155062f42fedb9adf288097d302ed1bf05570699fe26eaf867a9ef07ff1c"
     },
     {
       "name": "ludy_parties_list",
@@ -3638,7 +3683,7 @@
         "orderId"
       ],
       "inputSchemaSha256": "d47fb08f58dc82be59b2e4750ae838a57384d57954e8bf1e8438beeed0b89fe0",
-      "outputSchemaSha256": "815ff3e756296d47c4d7dc5ecfed201985bff9e246b3352735491201e555199e"
+      "outputSchemaSha256": "8089155062f42fedb9adf288097d302ed1bf05570699fe26eaf867a9ef07ff1c"
     },
     {
       "name": "ludy_parties_list",

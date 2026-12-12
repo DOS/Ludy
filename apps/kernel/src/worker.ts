@@ -83,7 +83,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -2042,10 +2042,30 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       });
     });
     await boss.schedule(QUEUES.crmBookingPrep, CRM_BOOKING_PREP_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // GHN shipment tracking poll (#8176): every 2 hours between 07:00 and 21:00 Vietnam time (Asia/Ho_Chi_Minh), bounded per org and per pass.
+    await boss.work(QUEUES.crmOrderShipmentTrack, { batchSize: 1 }, async () => {
+      await deps.workerDb.connection().execute(async (db) => {
+        const { rows: lock } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('ludy.crm-order-shipment-track', 0)) AS locked`.execute(db);
+        if (!lock[0]?.locked) return;
+        try {
+          const { orgs, polled, changed } = await sweepShipmentTracking({
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            broker: deps.channels?.broker ?? null,
+            ghn: deps.channels?.shippingCarriers?.ghn ?? null,
+          });
+          if (changed > 0) console.log(`[crm-order-shipment-track] polled ${polled} shipments, updated ${changed} in ${orgs} orgs`);
+        } finally {
+          await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.crm-order-shipment-track', 0))`.execute(db);
+        }
+      });
+    });
+    await boss.schedule(QUEUES.crmOrderShipmentTrack, CRM_SHIPMENT_TRACK_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
     await dropCron(QUEUES.crmBookingPrep);
+    await dropCron(QUEUES.crmOrderShipmentTrack);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).
@@ -5621,8 +5641,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       // Doomed sign blobs from erased unsigned meeting minutes envelopes (#6129): swept in every deployment.
       await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store });
       if (crm) {
-        const { rows: pendingQuotes } = await sql<{ org_id: string; shipment_id: string }>`
-          SELECT org_id, shipment_id FROM ludy_crm.shipment_quote_pending_list(50)`.execute(deps.workerDb);
+        const pendingQuotes = await listPendingShipmentQuotes(deps.workerDb, 50);
         for (const row of pendingQuotes) {
           await boss.send(
             QUEUES.crmOrderShipmentQuote,

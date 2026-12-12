@@ -309,8 +309,8 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 24: the proposal-only twin that records a customer's acceptance of a quote was given its approval policy (#6820; two-step, finished by this follow-up, which pins 24 only: every approval since 24 landed runs under 24, so the earlier versions of this two-step are folded in with it).
     // 25: the proposal-only twin that sends a one-off Zalo ZNS booking reminder from the org's approved template within the monthly cap was given its approval policy (#6829, landed in #6998).
     // 26: the proposal-only twin that creates a GHN shipment from a sales order with the quoted fee shown on the card was given its approval policy (#6823).
-    // 27: the proposal-only twins that record sales order delivery or cancel a sales order are given their approval policy (#8176; two-step: this step accepts 26 and 27, Step 1 tightens back to 27 only).
-    expect([26, 27]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
+    // 27: the proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel a sales order were given their approval policy (#8176).
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(27);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

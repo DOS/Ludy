@@ -20,6 +20,11 @@ export const notesManifest = defineModule({
         ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at', 'actor_origin', 'ai_grant_id', 'ai_coworker', 'mcp_dedupe_key'],
         { title: 'pii', body: 'pii', tags: 'pii', search: 'pii' },
       ),
+      // The metadata of a member's live notes for the member-bound MCP grant (#7656): a copy of the note's own columns kept by a trigger, never the body. Title and tags are free text, so pii.
+      note_meta: columns(
+        ['org_id', 'id', 'author_user_id', 'notebook_id', 'pinned', 'created_at', 'updated_at', 'archived_at'],
+        { title: 'pii', tags: 'pii' },
+      ),
       // Quick note templates (#3562), private to their author or shared with the org.
       note_template: columns(
         ['org_id', 'id', 'author_user_id', 'visibility', 'revision', 'created_at', 'updated_at'],

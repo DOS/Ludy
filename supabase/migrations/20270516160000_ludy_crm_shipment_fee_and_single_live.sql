@@ -43,23 +43,37 @@ CREATE INDEX IF NOT EXISTS sales_order_shipment_pii_redact_due_idx
 -- created by crm.mcp.order_shipment_quote (R1 internal) without granting mcp_engage_write access to ludy_kernel.outbox_event.
 CREATE OR REPLACE FUNCTION ludy_crm.shipment_quote_pending_list(p_limit integer DEFAULT 50)
 RETURNS TABLE(org_id uuid, shipment_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'CRM_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
   SELECT s.org_id, s.id
   FROM ludy_crm.sales_order_shipment s
+  JOIN ludy_kernel.tenant t ON t.org_id = s.org_id AND t.status = 'active'
   WHERE s.status = 'quoting'
     AND ludy_kernel.org_app_on(s.org_id, 'crm')
   ORDER BY s.created_at ASC, s.id ASC
-  LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 100)
-$$;
-REVOKE ALL ON FUNCTION ludy_crm.shipment_quote_pending_list(integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 100);
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.shipment_quote_pending_list(integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_crm.shipment_quote_pending_list(integer) TO ludy_worker;
 
--- Worker-only definer listing orgs with unredacted recipient PII on failed, cancelled, abandoned quoted, or stuck quoting shipments (S6 keeping duty; runs even when CRM is off).
+-- Worker-only definer listing active orgs with unredacted recipient PII on failed, cancelled, abandoned quoted, or stuck quoting shipments (S6 keeping duty; runs even when CRM is off).
 CREATE OR REPLACE FUNCTION ludy_crm.shipment_pii_redact_orgs(p_quote_before timestamptz, p_limit integer DEFAULT 500)
 RETURNS TABLE(org_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'CRM_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
   SELECT DISTINCT s.org_id
   FROM ludy_crm.sales_order_shipment s
+  JOIN ludy_kernel.tenant t ON t.org_id = s.org_id AND t.status = 'active'
   WHERE s.pii_redacted_at IS NULL
     AND (
       s.status IN ('failed', 'cancelled')
@@ -67,7 +81,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
       OR (s.status = 'quoting' AND s.created_at < p_quote_before)
     )
   ORDER BY s.org_id ASC
-  LIMIT LEAST(GREATEST(COALESCE(p_limit, 500), 1), 500)
-$$;
-REVOKE ALL ON FUNCTION ludy_crm.shipment_pii_redact_orgs(timestamptz, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 500), 1), 500);
+END $$;
+REVOKE ALL ON FUNCTION ludy_crm.shipment_pii_redact_orgs(timestamptz, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_crm.shipment_pii_redact_orgs(timestamptz, integer) TO ludy_worker;

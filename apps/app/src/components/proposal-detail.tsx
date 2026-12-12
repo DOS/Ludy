@@ -18,6 +18,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
 import { EngageProposalCard, EngageProposalHiddenCard } from './engage-proposal-card.tsx';
+import { LiveShipmentFeeQuote } from './order-shipping-card.tsx';
 import { EInvoiceIssueCard } from './einvoice-issue-card.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
@@ -1273,6 +1274,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           {pending && !item.canApprove && item.approveReason === 'four_eyes' && <p className="mb-4 text-sm text-muted-foreground">{t('engageFourEyes')}</p>}
           {pending && !item.canApprove && item.approveReason === 'not_eligible' && <p className="mb-4 text-sm text-subtle-foreground">{t('engageNotEligible')}</p>}
           <EngageProposalCard engage={engage} kind={item.kind} status={item.status} client={item.requestedByMcp ?? null} slug={slug} />
+          {pending && item.kind === 'crm.order_shipment_create' && <LiveShipmentFeeQuote key={item.id} engage={engage} />}
         </div>
       )}
       {engageHidden && (

@@ -6,10 +6,12 @@
 // command in each org's system context. Logs carry ids and codes only.
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, withAiScope, type AiMeter, type InboxReader, type MeetingBriefFacts } from '@ludy/agent';
+import type { ShippingCarrierAdapter } from '@ludy/channel';
 import type { Db } from '@ludy/db';
+import type { SealedChannelCredential } from '@ludy/kernel';
 import { IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
-import { DomainError, type Runtime } from '@ludy/kernel-runtime';
-import { SHIPMENT_QUOTE_RETENTION_HOURS, type BookingPrepDue, type BookingPrepSource } from '@ludy/mod-crm';
+import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { SHIPMENT_QUOTE_RETENTION_HOURS, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -31,6 +33,13 @@ export async function sweepCrmImports(deps: { runtime: Runtime; workerDb: Db }, 
     }
   }
   return removed;
+}
+
+// Lists pending 'quoting' shipments for active CRM orgs so worker relay can enqueue GHN fee quotes (#8195).
+// Kept in crm-worker.ts so worker.ts never references the ludy_crm schema directly (tools/test/module-schemas.test.ts).
+export async function listPendingShipmentQuotes(workerDb: Db, limit = 50): Promise<Array<{ org_id: string; shipment_id: string }>> {
+  const { rows } = await sql<{ org_id: string; shipment_id: string }>`SELECT org_id, shipment_id FROM ludy_crm.shipment_quote_pending_list(${limit}::int)`.execute(workerDb);
+  return rows;
 }
 
 const SHIPMENT_PII_ACTOR = { type: 'system' as const, component: 'crm.shipment_pii' };
@@ -212,4 +221,129 @@ export async function sweepBookingPrepEnded(deps: Pick<BookingPrepDeps, 'runtime
     after = last.org_id;
   }
   return { orgs, cleared };
+}
+
+// GHN shipment tracking poll (#8176): every 2 hours between 07:00 and 21:00 Vietnam time (Asia/Ho_Chi_Minh).
+// Bounded per org and per pass; stops on final statuses (delivered/returned/cancelled/lost); backs off on HTTP 429;
+// never holds a DB transaction across the GHN HTTP call; never moves stock or posts COD.
+export const CRM_SHIPMENT_TRACK_CRON = '0 7,9,11,13,15,17,19,21 * * *';
+const TRACK_ORGS_BATCH = 50;
+const TRACK_MAX_BATCHES = 10;
+const TRACK_PER_ORG = 25;
+const TRACK_PER_PASS_MAX = 200;
+const TRACK_ACTOR = { type: 'system' as const, component: 'crm.order.shipment_track' };
+
+export interface ShipmentTrackDeps {
+  runtime: Runtime;
+  workerDb: Db;
+  broker: CredentialBroker | null;
+  ghn: ShippingCarrierAdapter | null;
+}
+
+export async function sweepShipmentTracking(deps: ShipmentTrackDeps): Promise<{ orgs: number; polled: number; changed: number }> {
+  if (!deps.broker || !deps.ghn) return { orgs: 0, polled: 0, changed: 0 };
+  let after: string | null = null;
+  let orgs = 0;
+  let polled = 0;
+  let changed = 0;
+  for (let batch = 0; batch < TRACK_MAX_BATCHES && polled < TRACK_PER_PASS_MAX; batch += 1) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.shipment_track_orgs(${after}::uuid, ${TRACK_ORGS_BATCH}::int) ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      if (polled >= TRACK_PER_PASS_MAX) break;
+      const options = { actor: TRACK_ACTOR, orgId: row.org_id };
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const remaining = TRACK_PER_PASS_MAX - polled;
+        const due = await deps.runtime.query<OrderShipmentTrackTarget[]>(
+          'crm.order.shipments_due_track',
+          { limit: Math.min(TRACK_PER_ORG, remaining) },
+          options,
+        );
+        if (due.length === 0) continue;
+        orgs += 1;
+        const tokens = new Map<string, string | null>();
+        for (const item of due) {
+          if (polled >= TRACK_PER_PASS_MAX) break;
+          polled += 1;
+          let token = tokens.get(item.channelConnectionId);
+          if (token === undefined) {
+            try {
+              const sealed = await deps.runtime.query<SealedChannelCredential>(
+                'kernel.channel.credential',
+                { connectionId: item.channelConnectionId },
+                options,
+              );
+              token = deps.broker.open(
+                { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+                { orgId: row.org_id, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+              );
+            } catch (error) {
+              token = null;
+              console.warn(`[crm-shipment-track] cred org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : 'CREDENTIAL_ERROR');
+            }
+            tokens.set(item.channelConnectionId, token);
+          }
+          if (!token) {
+            await deps.runtime.execute(
+              'crm.order.shipment_track_record',
+              { shipmentId: item.shipmentId, outcome: 'failed', errorCode: 'GHN_CREDENTIAL_ERROR' },
+              options,
+            );
+            continue;
+          }
+          const detail = await deps.ghn.getOrderDetail({
+            token,
+            shopId: item.shopId,
+            orderCode: item.trackingCode,
+          });
+          if (detail.kind === 'ok') {
+            const res = await deps.runtime.execute<{ updated: boolean; changed: boolean }>(
+              'crm.order.shipment_track_record',
+              {
+                shipmentId: item.shipmentId,
+                outcome: 'ok',
+                status: detail.status,
+                statusAt: detail.updatedAt,
+                actualFeeVnd: detail.actualFeeVnd,
+                codCollectedVnd: detail.codCollectedVnd,
+              },
+              options,
+            );
+            if (res.changed) changed += 1;
+          } else if (detail.kind === 'rate_limited') {
+            await deps.runtime.execute(
+              'crm.order.shipment_track_record',
+              {
+                shipmentId: item.shipmentId,
+                outcome: 'rate_limited',
+                retryAfterSeconds: detail.retryAfterSeconds,
+                errorCode: detail.code,
+              },
+              options,
+            );
+            // Stop polling this org's remaining shipments for this pass when GHN rate limits us.
+            break;
+          } else if (detail.kind === 'unmapped') {
+            await deps.runtime.execute(
+              'crm.order.shipment_track_record',
+              { shipmentId: item.shipmentId, outcome: 'unmapped', errorCode: detail.code },
+              options,
+            );
+          } else {
+            await deps.runtime.execute(
+              'crm.order.shipment_track_record',
+              { shipmentId: item.shipmentId, outcome: 'failed', errorCode: detail.code },
+              options,
+            );
+          }
+        }
+      } catch (error) {
+        console.warn(`[crm-shipment-track] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < TRACK_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, polled, changed };
 }

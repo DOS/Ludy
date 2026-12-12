@@ -66,6 +66,9 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return quoteAcceptAbout(trx, orgId, p);
     case 'crm.order.shipment_create_approved':
       return orderShipmentAbout(trx, orgId, p);
+    case 'crm.sales_order.deliver_approved':
+    case 'crm.sales_order.cancel_approved':
+      return salesOrderAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
@@ -268,6 +271,23 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       push(out, 'shipmentWeight', `${s.weight_grams} g`);
     }
   }
+  return out;
+}
+
+// Marking a confirmed sales order line delivered or cancelling an order (#8176): shows the order number and buyer name.
+async function salesOrderAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  if (!orderId) return [];
+  const { rows } = await sql<{ number: string | null; buyer: string | null }>`
+    SELECT o.number AS number, o.buyer_name AS buyer
+    FROM ludy_crm.sales_order o
+    WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'order', row.number);
+  push(out, 'party', row.buyer);
   return out;
 }
 

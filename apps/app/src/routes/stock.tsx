@@ -25,6 +25,7 @@ import { StockItemNames } from '../components/stock-item-names.tsx';
 import { StockLeadTime } from '../components/stock-lead-time.tsx';
 import { LowStock, SuggestBar, SuggestionChip, lineKey, useLineSuggestions, type Suggestion } from '../components/stock-ai.tsx';
 import { StockCounts } from '../components/stock-counts.tsx';
+import { DecimalInput } from '../components/decimal-input.tsx';
 import { StockCostingCard } from '../components/stock-costing.tsx';
 import { StockOpeningPanel } from '../components/stock-opening-panel.tsx';
 import { StockLotsSection } from '../components/stock-lots.tsx';
@@ -33,8 +34,10 @@ import { StockTransfersSection } from '../components/stock-transfers.tsx';
 import { StockWarehousesCard } from '../components/stock-warehouses.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { apiFetch, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { decimalToSend } from '../lib/decimal-input.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 
@@ -148,9 +151,16 @@ function ItemForm({ initial, legalEntityId, locked, onClose }: { initial: ItemFo
   );
 }
 
+// The quantity of a partial return as the server takes it (a plain decimal above zero), or '' while what is typed is empty, unclear or not above zero (#8169).
+const returnQuantity = (text: string, locale: Locale): string => {
+  const value = decimalToSend(text, locale);
+  return /^\d{1,14}(\.\d{1,6})?$/.test(value) && /[1-9]/.test(value) ? value : '';
+};
+
 function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: boolean; onClose: () => void }) {
   const t = useTranslations('stock');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const moves = useQuery(orpc.stock.moves.list.queryOptions({ input: { itemId: item.id } }));
   const reverse = useMutation({ mutationFn: (v: { moveId: string; reason: string }) => client.stock.moves.reverse(v), onSuccess: refresh });
   // A reversal cannot be taken back, so the button asks once, and asks why: the reason is required and goes to the audit trail (#2618).
@@ -192,21 +202,21 @@ function MovesPanel({ item, canWrite, onClose }: { item: StockItem; canWrite: bo
                 {canWrite && !m.reversed && m.returnable !== '0' && (
                   returning?.id === m.id ? (
                     <span className="mr-2 inline-flex items-center gap-2">
-                      <Input
-                        aria-label={t('returnQuantity', { left: m.returnable })}
-                        className="w-28"
-                        inputMode="decimal"
-                        placeholder={t('returnLeft', { left: m.returnable })}
-                        value={returning.quantity}
-                        onChange={(e) => setReturning({ id: m.id, quantity: e.target.value, key: crypto.randomUUID() })}
-                        data-testid="stock-move-return-quantity"
-                      />
+                      <span className="w-28">
+                        <DecimalInput
+                          aria-label={t('returnQuantity', { left: m.returnable })}
+                          placeholder={t('returnLeft', { left: m.returnable })}
+                          value={returning.quantity}
+                          onChange={(quantity) => setReturning({ id: m.id, quantity, key: crypto.randomUUID() })}
+                          data-testid="stock-move-return-quantity"
+                        />
+                      </span>
                       <Button
                         variant="ghost"
                         size="sm"
                         loading={giveBack.isPending}
-                        disabled={!/^\d{1,14}(\.\d{1,6})?$/.test(returning.quantity.trim()) || Number(returning.quantity) <= 0}
-                        onClick={() => giveBack.mutate({ moveId: m.id, quantity: returning.quantity.trim(), idempotencyKey: returning.key })}
+                        disabled={returnQuantity(returning.quantity, locale) === ''}
+                        onClick={() => giveBack.mutate({ moveId: m.id, quantity: returnQuantity(returning.quantity, locale), idempotencyKey: returning.key })}
                         data-testid="stock-move-return-confirm"
                       >
                         {t('returnConfirm')}

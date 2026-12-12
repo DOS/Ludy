@@ -281,11 +281,40 @@ export const zBookingSuggestion = z.object({
 });
 export type BookingSuggestion = z.infer<typeof zBookingSuggestion>;
 
-// GHN shipping from a sales order (#6823, owner decision 2026-12-06):
+// GHN shipping and shipment tracking from a sales order (#6823, #8176, owner decisions 2026-12-06 and 2026-12-12):
 // - Shop's own GHN API token is sealed in ludy_kernel.credential via kernel.channel.connect (provider = 'shipping_ghn').
-// - Money amounts are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
+// - Money amounts (quoted/actual fee, COD amount/collected) are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
 export const zShippingCarrier = z.enum(['ghn']);
-export const zSalesOrderShipmentStatus = z.enum(['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled']);
+export const SHIPMENT_TRACKING_STATUSES = [
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+] as const;
+export type ShipmentTrackingStatus = (typeof SHIPMENT_TRACKING_STATUSES)[number];
+export const SHIPMENT_POLLABLE_STATUSES = ['created', 'picking', 'in_transit', 'delivering', 'delivery_failed', 'returning'] as const;
+export const SHIPMENT_FINAL_TRACKING_STATUSES = ['delivered', 'returned', 'cancelled', 'lost'] as const;
+export const zShipmentTrackingStatus = z.enum(SHIPMENT_TRACKING_STATUSES);
+export const zSalesOrderShipmentStatus = z.enum([
+  'quoting',
+  'quoted',
+  'queued',
+  'created',
+  ...SHIPMENT_TRACKING_STATUSES,
+  'failed',
+  'unknown',
+]);
+export type SalesOrderShipmentStatus = z.infer<typeof zSalesOrderShipmentStatus>;
+export const zShipmentStatusHistoryEntry = z.strictObject({
+  status: zShipmentTrackingStatus,
+  at: z.string(),
+});
+export type ShipmentStatusHistoryEntry = z.infer<typeof zShipmentStatusHistoryEntry>;
 const zNonNegativeMoneyText = z
   .string()
   .trim()
@@ -365,9 +394,12 @@ export const zOrderShipmentView = z.strictObject({
   orderId: z.string(),
   carrier: zShippingCarrier,
   status: zSalesOrderShipmentStatus,
+  statusAt: z.string().nullable(),
+  statusHistory: z.array(zShipmentStatusHistoryEntry),
   quotedFeeVnd: z.string(),
   actualFeeVnd: z.string().nullable(),
   codAmountVnd: z.string(),
+  codCollectedVnd: z.string().nullable(),
   weightGrams: z.number().int(),
   serviceTypeId: z.number().int(),
   recipientName: z.string().nullable(),
@@ -383,6 +415,7 @@ export const zOrderShipmentView = z.strictObject({
   quotedAt: z.string().nullable(),
   settledAt: z.string().nullable(),
   piiRedactedAt: z.string().nullable(),
+  lastPolledAt: z.string().nullable(),
 });
 export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
 
@@ -391,9 +424,11 @@ export const zMcpOrderShipment = z.strictObject({
   orderId: z.string(),
   carrier: zShippingCarrier,
   status: zSalesOrderShipmentStatus,
+  statusAt: z.string().nullable(),
   quotedFeeVnd: z.string(),
   actualFeeVnd: z.string().nullable(),
   codAmountVnd: z.string(),
+  codCollectedVnd: z.string().nullable(),
   weightGrams: z.number().int(),
   trackingCode: z.string().nullable(),
   expectedDeliveryAt: z.string().nullable(),

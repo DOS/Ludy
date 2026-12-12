@@ -24,7 +24,18 @@ import { dealMeetingUpdateCommands } from './deal-meeting-update.ts';
 import { dealCommands, dealQueries } from './deals.ts';
 import { boardQueries, stageCommands } from './stages.ts';
 import { crmEngageProposalCommands } from './engage-proposals.ts';
-export { crmEngageProposalCommands, bookingCancelApproved, bookingCreateApproved, bookingMoveApproved, bookingZnsRemindApproved, orderShipmentCreateApproved, quoteAcceptApproved, quoteSendApproved } from './engage-proposals.ts';
+export {
+  crmEngageProposalCommands,
+  bookingCancelApproved,
+  bookingCreateApproved,
+  bookingMoveApproved,
+  bookingZnsRemindApproved,
+  orderShipmentCreateApproved,
+  quoteAcceptApproved,
+  quoteSendApproved,
+  salesOrderCancelApproved,
+  salesOrderDeliverApproved,
+} from './engage-proposals.ts';
 export {
   ORDER_SHIPMENT_QUEUED_EVENT,
   ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT,
@@ -33,6 +44,7 @@ export {
   SHIPMENT_QUOTE_RETENTION_HOURS,
   mcpOrderShipmentQuote,
   orderShipmentPiiRedact,
+  type OrderShipmentTrackTarget,
   type OrderShipmentWorkerPayload,
 } from './shipping.ts';
 import { eventTypeCommands, eventTypeQueries } from './event-types.ts';

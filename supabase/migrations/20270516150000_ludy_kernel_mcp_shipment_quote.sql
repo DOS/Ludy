@@ -83,6 +83,12 @@ BEGIN
         AND p_new ->> 'quoted_at' IS NULL
         AND p_new ->> 'settled_at' IS NULL
         AND p_new ->> 'pii_redacted_at' IS NULL
+        AND p_new ->> 'status_at' IS NULL
+        AND p_new -> 'status_history' = '[]'::jsonb
+        AND p_new ->> 'cod_collected_vnd' IS NULL
+        AND p_new ->> 'last_polled_at' IS NULL
+        AND p_new ->> 'next_poll_after' IS NULL
+        AND p_new ->> 'poll_backoff_count' = '0'
         AND p_new ->> 'created_by' = p_grantor::text
       ELSE false
     END;

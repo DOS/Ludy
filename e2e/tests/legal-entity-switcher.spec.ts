@@ -55,6 +55,7 @@ test('the finance screens follow the legal entity chosen in the sidebar', async 
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();
     await page.getByLabel('Tháng khóa sổ').fill('2026-09');
     await page.getByRole('button', { name: 'Khóa sổ tháng 09/2026' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Khóa sổ tháng 09/2026', exact: true }).click();
     await expect(page.getByText('Đã khóa sổ đến hết ngày 30/09/2026', { exact: false })).toBeVisible();
   });
 

@@ -8,20 +8,25 @@
 //   before GHN is called. Dy reads tracking codes via crm.mcp.order_shipments (no tokens, no recipient PII) to draft the customer message.
 // - COD accounting posting is NOT done by this module (accountant, #61).
 // - Every money value uses @ludy/l10n-vn `money()` (decimal.js) and PostgreSQL NUMERIC.
+import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  SHIPMENT_POLLABLE_STATUSES,
   zGhnConfigSet,
   zId,
   zOrderShipmentCreate,
   zOrderShipmentQuoteRequest,
+  zShipmentStatusHistoryEntry,
+  zShipmentTrackingStatus,
   type GhnConfigView,
   type McpOrderShipment,
   type OrderShipmentQuoteRequestInput,
   type OrderShipmentView,
+  type SalesOrderShipmentStatus,
+  type ShipmentStatusHistoryEntry,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
-import { sql } from 'kysely';
 
 export const ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT = 'crm.order.shipment_quote_requested';
 export const ORDER_SHIPMENT_QUEUED_EVENT = 'crm.order.shipment_queued';
@@ -47,6 +52,23 @@ function formatMoney2(value: ReturnType<typeof money>): string {
 function isoOrNull(value: Date | string | null | undefined): string | null {
   return value ? new Date(value).toISOString() : null;
 }
+
+function parseStatusHistory(raw: unknown): ShipmentStatusHistoryEntry[] {
+  const list = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
+  if (!Array.isArray(list)) return [];
+  const out: ShipmentStatusHistoryEntry[] = [];
+  for (const item of list) {
+    const parsed = zShipmentStatusHistoryEntry.safeParse(item);
+    if (parsed.success) out.push(parsed.data);
+  }
+  return out;
+}
+
+const POLLABLE_STATUS_SET = new Set<string>(SHIPMENT_POLLABLE_STATUSES);
+const SHIPMENT_HISTORY_MAX = 100;
+const TRACK_BACKOFF_BASE_SECONDS = 1800;
+const TRACK_BACKOFF_MAX_SECONDS = 86_400;
+const TRACK_RETRY_DEFAULT_SECONDS = 7_200;
 
 // Owner-only (with fresh MFA) configuration of the org's GHN shipping carrier connection and pickup defaults.
 export const shippingGhnConfigSet = defineCommand({
@@ -213,9 +235,12 @@ export const orderShipmentsList = defineQuery({
         'order_id',
         'carrier',
         'status',
+        'status_at',
+        'status_history',
         'quoted_fee_vnd',
         'actual_fee_vnd',
         'cod_amount_vnd',
+        'cod_collected_vnd',
         'weight_grams',
         'service_type_id',
         'recipient_name',
@@ -231,6 +256,7 @@ export const orderShipmentsList = defineQuery({
         'quoted_at',
         'settled_at',
         'pii_redacted_at',
+        'last_polled_at',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('order_id', '=', input.orderId.toLowerCase())
@@ -241,10 +267,13 @@ export const orderShipmentsList = defineQuery({
       id: r.id,
       orderId: r.order_id,
       carrier: r.carrier,
-      status: r.status,
+      status: r.status as SalesOrderShipmentStatus,
+      statusAt: isoOrNull(r.status_at),
+      statusHistory: parseStatusHistory(r.status_history),
       quotedFeeVnd: formatMoney2(money(r.quoted_fee_vnd)),
       actualFeeVnd: r.actual_fee_vnd === null ? null : formatMoney2(money(r.actual_fee_vnd)),
       codAmountVnd: formatMoney2(money(r.cod_amount_vnd)),
+      codCollectedVnd: r.cod_collected_vnd === null ? null : formatMoney2(money(r.cod_collected_vnd)),
       weightGrams: r.weight_grams,
       serviceTypeId: r.service_type_id,
       recipientName: r.recipient_name,
@@ -260,6 +289,7 @@ export const orderShipmentsList = defineQuery({
       quotedAt: isoOrNull(r.quoted_at),
       settledAt: isoOrNull(r.settled_at),
       piiRedactedAt: isoOrNull(r.pii_redacted_at),
+      lastPolledAt: isoOrNull(r.last_polled_at),
     }));
   },
 });
@@ -279,9 +309,11 @@ export const mcpOrderShipmentsList = defineQuery({
         'order_id',
         'carrier',
         'status',
+        'status_at',
         'quoted_fee_vnd',
         'actual_fee_vnd',
         'cod_amount_vnd',
+        'cod_collected_vnd',
         'weight_grams',
         'tracking_code',
         'expected_delivery_at',
@@ -300,10 +332,12 @@ export const mcpOrderShipmentsList = defineQuery({
         id: r.id,
         orderId: r.order_id,
         carrier: r.carrier,
-        status: r.status,
+        status: r.status as SalesOrderShipmentStatus,
+        statusAt: isoOrNull(r.status_at),
         quotedFeeVnd: formatMoney2(money(r.quoted_fee_vnd)),
         actualFeeVnd: r.actual_fee_vnd === null ? null : formatMoney2(money(r.actual_fee_vnd)),
         codAmountVnd: formatMoney2(money(r.cod_amount_vnd)),
+        codCollectedVnd: r.cod_collected_vnd === null ? null : formatMoney2(money(r.cod_collected_vnd)),
         weightGrams: r.weight_grams,
         trackingCode: r.tracking_code,
         expectedDeliveryAt: isoOrNull(r.expected_delivery_at),
@@ -374,6 +408,10 @@ async function insertShipmentQuoteRow(ctx: CommandContext, input: OrderShipmentQ
       created_by: ctx.actor.userId,
       created_at: ctx.now,
       settled_at: null,
+      status_at: null,
+      cod_collected_vnd: null,
+      last_polled_at: null,
+      next_poll_after: null,
     })
     .returning('id')
     .executeTakeFirstOrThrow();
@@ -791,6 +829,176 @@ export const orderShipmentPiiRedact = defineCommand({
   },
 });
 
+export interface OrderShipmentTrackTarget {
+  shipmentId: string;
+  orderId: string;
+  channelConnectionId: string;
+  shopId: string;
+  trackingCode: string;
+  status: SalesOrderShipmentStatus;
+}
+
+// System-only bounded read for the GHN tracking cron worker (#8176): returns active non-final GHN shipments due for polling.
+export const orderShipmentsDueTrack = defineQuery({
+  name: 'crm.order.shipments_due_track',
+  input: z.strictObject({
+    limit: z.number().int().min(1).max(50).optional(),
+  }),
+  access: 'system',
+  handler: async (ctx, input): Promise<OrderShipmentTrackTarget[]> => {
+    const limit = input.limit ?? 25;
+    const now = new Date();
+    const rows = await ctx.trx
+      .selectFrom('ludy_crm.sales_order_shipment as s')
+      .innerJoin('ludy_crm.sales_order as o', (join) => join.onRef('o.org_id', '=', 's.org_id').onRef('o.id', '=', 's.order_id'))
+      .innerJoin('ludy_crm.shipping_carrier_config as cfg', (join) => join.onRef('cfg.org_id', '=', 's.org_id').onRef('cfg.carrier', '=', 's.carrier'))
+      .innerJoin('ludy_kernel.channel_connection as cc', (join) => join.onRef('cc.org_id', '=', 's.org_id').onRef('cc.id', '=', 's.channel_connection_id'))
+      .select([
+        's.id',
+        's.order_id',
+        's.channel_connection_id',
+        's.tracking_code',
+        's.status',
+        'cfg.shop_id',
+      ])
+      .where('s.org_id', '=', ctx.orgId)
+      .where('s.carrier', '=', 'ghn')
+      .where('s.status', 'in', [...SHIPMENT_POLLABLE_STATUSES])
+      .where('s.tracking_code', 'is not', null)
+      .where(sql<boolean>`(s.next_poll_after IS NULL OR s.next_poll_after <= ${now}::timestamptz)`)
+      .where('o.status', '=', 'confirmed')
+      .where('cfg.enabled', '=', true)
+      .where('cc.status', '=', 'active')
+      .whereRef('s.channel_connection_id', '=', 'cfg.channel_connection_id')
+      .orderBy(sql`s.last_polled_at ASC NULLS FIRST`)
+      .orderBy('s.created_at', 'asc')
+      .orderBy('s.id', 'asc')
+      .limit(limit)
+      .execute();
+    return rows
+      .filter((r): r is typeof r & { tracking_code: string } => typeof r.tracking_code === 'string' && r.tracking_code.length > 0)
+      .map((r) => ({
+        shipmentId: r.id,
+        orderId: r.order_id,
+        channelConnectionId: r.channel_connection_id,
+        shopId: r.shop_id,
+        trackingCode: r.tracking_code,
+        status: r.status as SalesOrderShipmentStatus,
+      }));
+  },
+});
+
+// System-only write for recording a GHN tracking poll result (#8176): updates status, status_at, timestamped status_history,
+// actual_fee_vnd and cod_collected_vnd (NUMERIC), and 429 backoff. Never moves stock or posts COD accounting (ADR-0050 point 4).
+export const orderShipmentTrackRecord = defineCommand({
+  name: 'crm.order.shipment_track_record',
+  input: z.strictObject({
+    shipmentId: zId,
+    outcome: z.enum(['ok', 'rate_limited', 'unmapped', 'failed']),
+    status: zShipmentTrackingStatus.optional(),
+    statusAt: z.iso.datetime({ offset: true }).nullable().optional(),
+    actualFeeVnd: z.string().regex(/^\d+(?:\.\d{1,2})?$/).nullable().optional(),
+    codCollectedVnd: z.string().regex(/^\d+(?:\.\d{1,2})?$/).nullable().optional(),
+    retryAfterSeconds: z.number().int().min(1).max(TRACK_BACKOFF_MAX_SECONDS).nullable().optional(),
+    errorCode: z.string().max(64).nullable().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ updated: boolean; changed: boolean }> => {
+    const shipmentId = input.shipmentId.toLowerCase();
+    const row = await ctx.trx
+      .selectFrom('ludy_crm.sales_order_shipment as s')
+      .innerJoin('ludy_crm.sales_order as o', (join) => join.onRef('o.org_id', '=', 's.org_id').onRef('o.id', '=', 's.order_id'))
+      .select([
+        's.id',
+        's.status',
+        's.status_at',
+        's.status_history',
+        's.actual_fee_vnd',
+        's.cod_collected_vnd',
+        's.poll_backoff_count',
+        'o.party_id',
+      ])
+      .where('s.org_id', '=', ctx.orgId)
+      .where('s.id', '=', shipmentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || !POLLABLE_STATUS_SET.has(row.status)) {
+      return { updated: false, changed: false };
+    }
+
+    if (input.outcome === 'ok' && input.status) {
+      const changed = row.status !== input.status;
+      const atIso = input.statusAt ? new Date(input.statusAt).toISOString() : ctx.now.toISOString();
+      const history = parseStatusHistory(row.status_history);
+      if (changed) {
+        history.push({ status: input.status, at: atIso });
+        if (history.length > SHIPMENT_HISTORY_MAX) {
+          history.splice(0, history.length - SHIPMENT_HISTORY_MAX);
+        }
+      }
+      const nextStatusAt = changed ? new Date(atIso) : (row.status_at ?? new Date(atIso));
+      const isCancelled = input.status === 'cancelled';
+      await ctx.trx
+        .updateTable('ludy_crm.sales_order_shipment')
+        .set({
+          status: input.status,
+          status_at: nextStatusAt,
+          status_history: JSON.stringify(history),
+          actual_fee_vnd: input.actualFeeVnd ? formatMoney2(money(input.actualFeeVnd)) : row.actual_fee_vnd,
+          cod_collected_vnd: input.codCollectedVnd ? formatMoney2(money(input.codCollectedVnd)) : row.cod_collected_vnd,
+          last_polled_at: ctx.now,
+          next_poll_after: null,
+          poll_backoff_count: 0,
+          error_code: null,
+          ...(isCancelled ? { recipient_name: null, recipient_phone: null, recipient_address: null, pii_redacted_at: ctx.now } : {}),
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .execute();
+      if (changed) {
+        await ctx.activity('kernel.party', row.party_id, 'shipment.status_changed', 'Cập nhật trạng thái vận đơn GHN');
+      }
+      ctx.audit({ shipment_id: row.id, outcome: input.outcome, status: input.status, changed });
+      return { updated: true, changed };
+    }
+
+    if (input.outcome === 'rate_limited') {
+      const nextCount = Math.min(row.poll_backoff_count + 1, 8);
+      const delaySeconds = input.retryAfterSeconds
+        ? Math.min(Math.max(input.retryAfterSeconds, 60), TRACK_BACKOFF_MAX_SECONDS)
+        : Math.min(TRACK_BACKOFF_BASE_SECONDS * 2 ** (nextCount - 1), TRACK_BACKOFF_MAX_SECONDS);
+      await ctx.trx
+        .updateTable('ludy_crm.sales_order_shipment')
+        .set({
+          last_polled_at: ctx.now,
+          next_poll_after: new Date(ctx.now.getTime() + delaySeconds * 1000),
+          poll_backoff_count: nextCount,
+          error_code: input.errorCode ?? 'GHN_RATE_LIMITED',
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .execute();
+      ctx.audit({ shipment_id: row.id, outcome: input.outcome, backoff_count: nextCount, delay_seconds: delaySeconds });
+      return { updated: true, changed: false };
+    }
+
+    await ctx.trx
+      .updateTable('ludy_crm.sales_order_shipment')
+      .set({
+        last_polled_at: ctx.now,
+        next_poll_after: new Date(ctx.now.getTime() + TRACK_RETRY_DEFAULT_SECONDS * 1000),
+        error_code: input.errorCode ?? (input.outcome === 'unmapped' ? 'GHN_STATUS_UNMAPPED' : 'GHN_TRACK_FAILED'),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+    ctx.audit({ shipment_id: row.id, outcome: input.outcome, error_code: input.errorCode ?? null });
+    return { updated: true, changed: false };
+  },
+});
+
 export const shippingCommands = [
   shippingGhnConfigSet,
   shippingGhnConfigDisable,
@@ -800,6 +1008,7 @@ export const shippingCommands = [
   orderShipmentCreate,
   orderShipmentSettle,
   orderShipmentPiiRedact,
+  orderShipmentTrackRecord,
 ];
 
 export const shippingQueries = [
@@ -807,4 +1016,5 @@ export const shippingQueries = [
   orderShipmentsList,
   mcpOrderShipmentsList,
   orderShipmentSendRead,
+  orderShipmentsDueTrack,
 ];
