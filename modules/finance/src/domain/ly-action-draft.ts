@@ -3,7 +3,8 @@
 // (Wave 68a, issue #8065). Pure, side-effect-free, works 100% with AI OFF.
 // All VND amount normalization uses decimal.js via @ludy/l10n-vn (zero JS float arithmetic).
 // ZERO write tools: only returns a validated LyActionDraft for human review on existing screens.
-import { Decimal } from '@ludy/l10n-vn';
+import { vietnamToday } from '@ludy/kernel-contract';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 
 export const LY_ACTION_INTENTS = [
   'prefill_cash_voucher',
@@ -71,10 +72,10 @@ const MAX_PARTY_QUERY_CHARS = 120;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_VND_DIGITS = 15;
 
-const TEN_THOUSAND_BILLION = new Decimal('999999999999999');
-const THOUSAND = new Decimal('1000');
-const MILLION = new Decimal('1000000');
-const BILLION = new Decimal('1000000000');
+const TEN_THOUSAND_BILLION = money('999999999999999');
+const THOUSAND = money('1000');
+const MILLION = money('1000000');
+const BILLION = money('1000000000');
 
 function stripDiacritics(text: string): string {
   return text
@@ -85,6 +86,7 @@ function stripDiacritics(text: string): string {
 
 function cleanText(text: string, maxLen: number): string {
   return text
+    .normalize('NFC')
     .replace(/\p{Cc}|[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu, ' ')
     .replace(/[\u2014\u2013]/g, '-')
     .replace(/\s+/g, ' ')
@@ -94,7 +96,7 @@ function cleanText(text: string, maxLen: number): string {
 }
 
 function parseReferenceDate(todayIso?: string): { iso: string; year: number; month: number } {
-  const fallback = new Date().toISOString().slice(0, 10);
+  const fallback = vietnamToday();
   const candidate = todayIso && /^\d{4}-\d{2}-\d{2}$/.test(todayIso) ? todayIso : fallback;
   const year = Number(candidate.slice(0, 4));
   const month = Number(candidate.slice(5, 7));
@@ -104,7 +106,7 @@ function parseReferenceDate(todayIso?: string): { iso: string; year: number; mon
   return { iso: candidate, year, month };
 }
 
-function formatWholeVnd(value: InstanceType<typeof Decimal>): string | null {
+function formatWholeVnd(value: DecimalValue): string | null {
   if (!value.isFinite() || value.lte(0) || value.gt(TEN_THOUSAND_BILLION)) {
     return null;
   }
@@ -115,14 +117,90 @@ function formatWholeVnd(value: InstanceType<typeof Decimal>): string | null {
   return rounded;
 }
 
+type ScaledUnitKind = 'thousand' | 'million' | 'billion';
+
+function resolveScaledUnitKind(unit: string): ScaledUnitKind {
+  if (unit === 'ty' || unit === 'ti' || unit === 'bn' || unit === 'billion') {
+    return 'billion';
+  }
+  if (unit === 'trieu' || unit === 'tr' || unit === 'million' || unit === 'm') {
+    return 'million';
+  }
+  return 'thousand';
+}
+
+function parseScaledCoefficient(rawNum: string, scale: ScaledUnitKind): DecimalValue | null {
+  // Plain integer: "500", "1200", "5"
+  if (/^(?:0|[1-9]\d*)$/.test(rawNum)) {
+    return money(rawNum);
+  }
+
+  // Explicit Vietnamese thousands grouping with comma decimal: "1.200,5", "1.200.000,25"
+  if (/^[1-9]\d{0,2}(?:\.\d{3})+,\d{1,3}$/.test(rawNum)) {
+    return money(rawNum.replace(/\./g, '').replace(',', '.'));
+  }
+
+  // Explicit English thousands grouping with dot decimal: "1,200.5", "1,200,000.25"
+  if (/^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,3}$/.test(rawNum)) {
+    return money(rawNum.replace(/,/g, ''));
+  }
+
+  // Multi-group thousands with consistent separator (2+ groups): "1.200.000", "1,200,000"
+  if (/^[1-9]\d{0,2}(?:\.\d{3}){2,}$/.test(rawNum) || /^[1-9]\d{0,2}(?:,\d{3}){2,}$/.test(rawNum)) {
+    return money(rawNum.replace(/[.,]/g, ''));
+  }
+
+  // Single separator: "<whole><sep><frac>"
+  const single = /^(0|[1-9]\d*)([.,])(\d+)$/.exec(rawNum);
+  if (!single?.[1] || !single[3]) return null;
+  const whole = single[1];
+  const frac = single[3];
+
+  // 1 or 2 digits after a single separator is unambiguously a decimal fraction
+  // ("1,5tr", "1.5tr", "1,2tr", "2,5 triệu", "1.25tr", "1.5k").
+  if (frac.length === 1 || frac.length === 2) {
+    return money(`${whole}.${frac}`);
+  }
+
+  // Exactly 3 digits after a single separator:
+  // - Leading zero ("0.500k", "0.125 triệu") cannot be a thousands group, so it is a decimal fraction.
+  // - On thousand-scale units ("1.200k", "1,200k", "1.500 nghìn", "12.500k"), VND has no sub-dong
+  //   precision, so 1-3 leading digits + separator + 3 digits is Vietnamese thousands grouping.
+  // - On million/billion-scale units ("1.200 triệu", "12.345 triệu", "1.200 tỷ"), a single separator
+  //   followed by 3 digits is 1000x ambiguous between VN thousands grouping and EN 3-place decimal,
+  //   so fail cleanly instead of silently producing a wrong amount.
+  if (frac.length === 3) {
+    if (whole === '0') {
+      return money(`0.${frac}`);
+    }
+    if (scale === 'thousand' && whole.length <= 3) {
+      return money(`${whole}${frac}`);
+    }
+    return null;
+  }
+
+  // 4-6 digits after a single separator cannot be a thousands group; allow it only for
+  // million/billion scales where the scaled value is an exact whole VND (e.g. "0,0005 tỷ" -> "500000").
+  if (frac.length >= 4 && frac.length <= 6 && scale !== 'thousand') {
+    const candidate = money(`${whole}.${frac}`);
+    const multiplier = scale === 'billion' ? BILLION : MILLION;
+    if (candidate.times(multiplier).isInteger()) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
 /**
  * Parses a Vietnamese or English VND amount expression strictly with decimal.js.
  * Examples:
  * - "5 triệu" / "5tr" -> "5000000"
- * - "2.5tr" / "2,5 triệu" / "2tr5" -> "2500000"
+ * - "2.5tr" / "2,5 triệu" / "1,5tr" / "2tr5" -> "2500000" / "1500000"
  * - "500k" / "500 nghìn" / "500 ngàn" -> "500000"
+ * - "1.200k" / "1,200k" / "1.500 nghìn" -> "1200000" / "1500000"
  * - "1.2 tỷ" -> "1200000000"
- * - "5.000.000" / "5,000,000" / "500000đ" -> "5000000" / "500000"
+ * - "1.200.000" / "5.000.000" / "5,000,000đ" / "500000đ" -> "1200000" / "5000000" / "500000"
  */
 export function parseVndAmountToken(raw: string): string | null {
   const cleaned = raw.trim().replace(/\s+/g, ' ');
@@ -131,72 +209,118 @@ export function parseVndAmountToken(raw: string): string | null {
   const folded = stripDiacritics(cleaned).toLowerCase();
 
   // Vietnamese colloquial compact shorthand: "2tr5" => 2.5 million, "1ty2" => 1.2 billion.
-  const compactTr = /^(\d{1,6})\s*tr(?:ieu)?\s*(\d{1,3})$/.exec(folded);
+  const compactTr = /^(0|[1-9]\d{0,5})\s*tr(?:ieu)?\s*(\d{1,3})$/.exec(folded);
   if (compactTr?.[1] && compactTr[2]) {
     const decimalStr = `${compactTr[1]}.${compactTr[2]}`;
-    return formatWholeVnd(new Decimal(decimalStr).times(MILLION));
+    return formatWholeVnd(money(decimalStr).times(MILLION));
   }
 
-  const compactTy = /^(\d{1,4})\s*t[yi]\s*(\d{1,3})$/.exec(folded);
+  const compactTy = /^(0|[1-9]\d{0,3})\s*t[yi]\s*(\d{1,3})$/.exec(folded);
   if (compactTy?.[1] && compactTy[2]) {
     const decimalStr = `${compactTy[1]}.${compactTy[2]}`;
-    return formatWholeVnd(new Decimal(decimalStr).times(BILLION));
+    return formatWholeVnd(money(decimalStr).times(BILLION));
   }
 
   // Scaled units: tỷ/ty/bn/billion, triệu/tr/m/million, nghìn/ngàn/k/thousand.
   const scaled =
-    /^(\d+(?:[.,]\d{1,4})?)\s*(ty|ti|bn|billion|trieu|tr|million|m|nghin|ngan|thousand|k)(?:\s*(?:dong|vnd|d))?$/.exec(
+    /^([0-9][0-9.,]*)\s*(ty|ti|bn|billion|trieu|tr|million|m|nghin|ngan|thousand|k)(?:\s*(?:dong|vnd|d|₫))?$/.exec(
       folded,
     );
   if (scaled?.[1] && scaled[2]) {
-    const normalizedNum = scaled[1].replace(',', '.');
-    const unit = scaled[2];
-    const base = new Decimal(normalizedNum);
-    if (unit === 'ty' || unit === 'ti' || unit === 'bn' || unit === 'billion') {
+    const scale = resolveScaledUnitKind(scaled[2]);
+    const base = parseScaledCoefficient(scaled[1], scale);
+    if (!base) return null;
+    if (scale === 'billion') {
       return formatWholeVnd(base.times(BILLION));
     }
-    if (unit === 'trieu' || unit === 'tr' || unit === 'million' || unit === 'm') {
+    if (scale === 'million') {
       return formatWholeVnd(base.times(MILLION));
     }
     return formatWholeVnd(base.times(THOUSAND));
   }
 
-  // Grouped whole numbers ("5.000.000", "5,000,000") or plain digits with optional VND suffix.
-  const plainMatch = /^(\d{1,3}(?:[.,]\d{3})+|\d{4,15})(?:\s*(?:dong|vnd|d|₫))?$/.exec(folded);
+  // Grouped whole numbers with consistent separator ("1.200.000", "5,000,000") or plain digits with optional VND suffix.
+  const plainMatch =
+    /^([1-9]\d{0,2}(?:\.\d{3})+|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,14})(?:\s*(?:dong|vnd|d|₫))?$/.exec(folded);
   if (plainMatch?.[1]) {
     const digitsOnly = plainMatch[1].replace(/[.,]/g, '');
-    return formatWholeVnd(new Decimal(digitsOnly));
+    return formatWholeVnd(money(digitsOnly));
   }
 
   return null;
 }
 
-interface ExtractedAmount {
-  readonly amount: string;
-  readonly matchedText: string;
-}
+type ExtractedAmountResult =
+  | { readonly kind: 'parsed'; readonly amount: string; readonly matchedText: string }
+  | { readonly kind: 'ambiguous_or_invalid'; readonly matchedText: string }
+  | { readonly kind: 'none' };
 
-const AMOUNT_SEARCH_PATTERNS: readonly RegExp[] = [
-  // Colloquial compact: "2tr5", "1ty2"
-  /(?<![\p{L}\p{N}])\d{1,6}\s*(?:tr(?:i[eệ]u)?|t[yỷỉ])\s*\d{1,3}(?![\p{L}\p{N}])/iu,
-  // Scaled units: "5 triệu", "2.5tr", "500k", "500 nghìn", "1.2 tỷ", "2.5m"
-  /(?<![\p{L}\p{N}])\d+(?:[.,]\d{1,4})?\s*(?:t[yỷỉ]|bn|billion|tri[eệ]u|tr|million|ngh[iì]n|ng[aà]n|thousand|[km])(?:\s*(?:đ[oồ]ng|dong|vn[dđ]|đ|₫))?(?![\p{L}\p{N}])/iu,
-  // Grouped thousands: "5.000.000", "5,000,000đ"
-  /(?<![\p{L}\p{N}])\d{1,3}(?:[.,]\d{3})+(?:\s*(?:đ[oồ]ng|dong|vn[dđ]|đ|₫))?(?![\p{L}\p{N}])/iu,
-  // Plain >= 4 digits with optional currency suffix: "500000đ", "500000 vnd", "500000"
-  /(?<![\p{L}\p{N}])\d{4,15}(?:\s*(?:đ[oồ]ng|dong|vn[dđ]|đ|₫))(?![\p{L}\p{N}])/iu,
-];
+const SCALED_UNIT_PATTERN =
+  '(?:t[yỷỉi]|bn|billion|tri[eệ]u|tr|million|ngh[iì]n|ng[aà]n|thousand|[km])';
+const CURRENCY_SUFFIX_PATTERN = '(?:đ[oồ]ng|dong|vn[dđ]|đ|₫)';
 
-function extractAmountFromPrompt(prompt: string): ExtractedAmount | null {
-  for (const pattern of AMOUNT_SEARCH_PATTERNS) {
-    const match = pattern.exec(prompt);
-    if (!match?.[0]) continue;
-    const parsed = parseVndAmountToken(match[0]);
-    if (parsed) {
-      return { amount: parsed, matchedText: match[0] };
+// Captures each complete numeric expression (sign, separators, unit, currency suffix) atomically so
+// malformed or ambiguous tokens ("-500k", "1.2.3k", "1.200 triệu", "1.200,000") are never partially
+// matched as a smaller substring or silently downgraded to a wrong 1000x amount.
+const AMOUNT_CANDIDATE_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}.,-])(?:` +
+    `(?<compact>-?\\d+\\s*(?:tr(?:i[eệ]u)?|t[yỷỉi])\\s*\\d+)(?![\\p{L}\\p{N}/])(?![.,]\\d)(?![.,]{2})` +
+    `|` +
+    `(?<num>-?\\d+(?:[.,]\\d+)*)(?:\\s*(?<unit>${SCALED_UNIT_PATTERN}))?(?:\\s*(?<currency>${CURRENCY_SUFFIX_PATTERN}))?(?![\\p{L}\\p{N}])(?![.,]\\d)(?![.,]{2})` +
+    `)`,
+  'giu',
+);
+
+function extractAmountFromPrompt(prompt: string): ExtractedAmountResult {
+  const scaledCandidates: string[] = [];
+  const currencyCandidates: string[] = [];
+  const groupedCandidates: string[] = [];
+
+  for (const match of prompt.matchAll(AMOUNT_CANDIDATE_RE)) {
+    const matchedText = match[0];
+    const groups = match.groups;
+    if (!matchedText || !groups) continue;
+
+    if (groups.compact || groups.unit) {
+      scaledCandidates.push(matchedText);
+      continue;
+    }
+    if (groups.currency) {
+      currencyCandidates.push(matchedText);
+      continue;
+    }
+    if (groups.num && /[.,]/.test(groups.num)) {
+      groupedCandidates.push(matchedText);
     }
   }
-  return null;
+
+  // Evaluate only the primary scaled candidate: if it is ambiguous or malformed (e.g.
+  // "1.200 triệu, đã cọc 500k"), fail cleanly instead of substituting a secondary amount.
+  if (scaledCandidates.length > 0) {
+    const primary = scaledCandidates[0]!;
+    const parsed = parseVndAmountToken(primary);
+    return parsed
+      ? { kind: 'parsed', amount: parsed, matchedText: primary }
+      : { kind: 'ambiguous_or_invalid', matchedText: primary };
+  }
+
+  // Same fail-closed guard for explicit currency-suffixed candidates (e.g. "-500.000đ hóa đơn 1.200").
+  if (currencyCandidates.length > 0) {
+    const primary = currencyCandidates[0]!;
+    const parsed = parseVndAmountToken(primary);
+    return parsed
+      ? { kind: 'parsed', amount: parsed, matchedText: primary }
+      : { kind: 'ambiguous_or_invalid', matchedText: primary };
+  }
+
+  for (const candidate of groupedCandidates) {
+    const parsed = parseVndAmountToken(candidate);
+    if (parsed) {
+      return { kind: 'parsed', amount: parsed, matchedText: candidate };
+    }
+  }
+
+  return { kind: 'none' };
 }
 
 function parseMonthOrQuarter(
@@ -409,16 +533,18 @@ export function parseLyActionDraftDeterministic(
   const isBankCredit = /\b(?:bao\s+co|bank\s+credit)\b/.test(folded);
   const isExplicitCashReceipt = /\b(?:phieu\s+thu|thu\s+tien\s+mat|cash\s+receipt|receipt\s+voucher)\b/.test(folded);
   const isExplicitCashPayment = /\b(?:phieu\s+chi|chi\s+tien\s+mat|cash\s+payment|payment\s+voucher|expense\s+voucher)\b/.test(folded);
-  const extractedAmount = extractAmountFromPrompt(prompt);
-  const isVerbCashPayment = !isExplicitCashReceipt && !isBankCredit && /^(?:chi|tra)\s+\d/.test(folded);
-  const isVerbCashReceipt = !isExplicitCashPayment && !isBankDebit && /^thu\s+\d/.test(folded);
+  const amountResult = extractAmountFromPrompt(prompt);
+  const extractedAmount = amountResult.kind === 'parsed' ? amountResult : null;
+  const hasExplicitAmountCandidate = amountResult.kind !== 'none';
+  const isVerbCashPayment = !isExplicitCashReceipt && !isBankCredit && /^(?:chi|tra)\s+-?\d/.test(folded);
+  const isVerbCashReceipt = !isExplicitCashPayment && !isBankDebit && /^thu\s+-?\d/.test(folded);
 
   if (
     isBankDebit ||
     isBankCredit ||
     isExplicitCashReceipt ||
     isExplicitCashPayment ||
-    (extractedAmount !== null && (isVerbCashPayment || isVerbCashReceipt))
+    (hasExplicitAmountCandidate && (isVerbCashPayment || isVerbCashReceipt))
   ) {
     const voucherType: LyActionVoucherType = isBankDebit
       ? 'bank_debit'
@@ -441,7 +567,12 @@ export function parseLyActionDraftDeterministic(
       prefill,
       summaryVi: summaries.summaryVi,
       summaryEn: summaries.summaryEn,
-      confidence: extractedAmount || isExplicitCashPayment || isExplicitCashReceipt || isBankDebit || isBankCredit ? 'high' : 'medium',
+      confidence:
+        extractedAmount ||
+        (amountResult.kind !== 'ambiguous_or_invalid' &&
+          (isExplicitCashPayment || isExplicitCashReceipt || isBankDebit || isBankCredit))
+          ? 'high'
+          : 'medium',
       source: 'deterministic',
     };
   }

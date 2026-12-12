@@ -52,7 +52,20 @@ async function countManualVouchersBatch(
             AND EXISTS (
               SELECT 1 FROM ludy_finance.cash_voucher v
               WHERE v.org_id = j.org_id AND v.id = j.source_id
-                AND (v.bank_line_id IS NOT NULL OR v.counter_bank_line_id IS NOT NULL)
+                AND (
+                  v.bank_line_id IS NOT NULL
+                  OR v.counter_bank_line_id IS NOT NULL
+                  OR (
+                    v.cash_account = req.bank_account
+                    AND EXISTS (
+                      SELECT 1 FROM ludy_finance.bank_line_voucher_link bl
+                      WHERE bl.org_id = v.org_id
+                        AND bl.legal_entity_id = v.legal_entity_id
+                        AND bl.voucher_id = v.id
+                        AND bl.unlinked_at IS NULL
+                    )
+                  )
+                )
             )
           )
           AND NOT (

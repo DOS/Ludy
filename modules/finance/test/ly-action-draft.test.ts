@@ -12,26 +12,59 @@ describe('Wave 68a Tier 1 deterministic VND amount parser (decimal.js)', () => {
   it('normalizes Vietnamese and English scaled amounts accurately with zero float drift', () => {
     expect(parseVndAmountToken('5 triệu')).toBe('5000000');
     expect(parseVndAmountToken('5tr')).toBe('5000000');
+    expect(parseVndAmountToken('1,5tr')).toBe('1500000');
+    expect(parseVndAmountToken('1.5tr')).toBe('1500000');
+    expect(parseVndAmountToken('1,2tr')).toBe('1200000');
     expect(parseVndAmountToken('2.5tr')).toBe('2500000');
     expect(parseVndAmountToken('2,5 triệu')).toBe('2500000');
     expect(parseVndAmountToken('2tr5')).toBe('2500000');
+    expect(parseVndAmountToken('12tr345')).toBe('12345000');
+    expect(parseVndAmountToken('12.35 triệu')).toBe('12350000');
     expect(parseVndAmountToken('500k')).toBe('500000');
     expect(parseVndAmountToken('500 nghìn')).toBe('500000');
     expect(parseVndAmountToken('500 ngàn')).toBe('500000');
+    expect(parseVndAmountToken('1.200k')).toBe('1200000');
+    expect(parseVndAmountToken('1,200k')).toBe('1200000');
+    expect(parseVndAmountToken('1.500 nghìn')).toBe('1500000');
+    expect(parseVndAmountToken('1.500 ngàn')).toBe('1500000');
+    expect(parseVndAmountToken('1.200,5k')).toBe('1200500');
+    expect(parseVndAmountToken('1,200.5k')).toBe('1200500');
+    expect(parseVndAmountToken('1.200.000k')).toBe('1200000000');
+    expect(parseVndAmountToken('1.5k')).toBe('1500');
+    expect(parseVndAmountToken('1,5k')).toBe('1500');
+    expect(parseVndAmountToken('0.500k')).toBe('500');
     expect(parseVndAmountToken('1.2 tỷ')).toBe('1200000000');
+    expect(parseVndAmountToken('0,0005 tỷ')).toBe('500000');
+    expect(parseVndAmountToken('1.2345 triệu')).toBe('1234500');
     expect(parseVndAmountToken('1ty25')).toBe('1250000000');
+    expect(parseVndAmountToken('1ti25')).toBe('1250000000');
+    expect(parseVndAmountToken('1.200,5 triệu')).toBe('1200500000');
+    expect(parseVndAmountToken('1.200.000')).toBe('1200000');
     expect(parseVndAmountToken('5.000.000')).toBe('5000000');
     expect(parseVndAmountToken('5,000,000đ')).toBe('5000000');
     expect(parseVndAmountToken('500000 vnd')).toBe('500000');
-    expect(parseVndAmountToken('12.345 triệu')).toBe('12345000');
   });
 
-  it('rejects negative, zero, non-numeric, and overflow amounts', () => {
+  it('rejects negative, zero, non-numeric, ambiguous, malformed, and overflow amounts', () => {
     expect(parseVndAmountToken('-500k')).toBeNull();
     expect(parseVndAmountToken('0tr')).toBeNull();
     expect(parseVndAmountToken('0đ')).toBeNull();
+    expect(parseVndAmountToken('0.000k')).toBeNull();
     expect(parseVndAmountToken('abc')).toBeNull();
     expect(parseVndAmountToken('9999999999999999')).toBeNull();
+    // Ambiguous 3-digit single-separator million/billion shorthand must fail cleanly rather than guess 1000x wrong.
+    expect(parseVndAmountToken('1.200 triệu')).toBeNull();
+    expect(parseVndAmountToken('12.345 triệu')).toBeNull();
+    expect(parseVndAmountToken('1,200tr')).toBeNull();
+    expect(parseVndAmountToken('1.200 tỷ')).toBeNull();
+    // Malformed grouping, mixed separators, or sub-dong shorthand.
+    expect(parseVndAmountToken('1.2345k')).toBeNull();
+    expect(parseVndAmountToken('1234.500k')).toBeNull();
+    expect(parseVndAmountToken('1.2.3k')).toBeNull();
+    expect(parseVndAmountToken('1..5tr')).toBeNull();
+    expect(parseVndAmountToken('1.200,000')).toBeNull();
+    expect(parseVndAmountToken('1.20.000')).toBeNull();
+    expect(parseVndAmountToken('0.500')).toBeNull();
   });
 });
 
@@ -93,6 +126,75 @@ describe('Wave 68a Tier 1 deterministic Ly action draft parser', () => {
     expect(bankDebit?.intent).toBe('prefill_cash_voucher');
     expect(bankDebit?.prefill.voucherType).toBe('bank_debit');
     expect(bankDebit?.prefill.amount).toBe('1200000000');
+
+    const groupedK = parseLyActionDraftDeterministic('chi 1.200k tiền điện tháng 12', TODAY);
+    expect(groupedK?.intent).toBe('prefill_cash_voucher');
+    expect(groupedK?.prefill).toMatchObject({
+      voucherType: 'cash_payment',
+      amount: '1200000',
+      currency: 'VND',
+      memo: 'tiền điện tháng 12',
+    });
+
+    const groupedNghin = parseLyActionDraftDeterministic('tạo phiếu chi 1.500 nghìn mua văn phòng phẩm', TODAY);
+    expect(groupedNghin?.prefill.amount).toBe('1500000');
+    expect(groupedNghin?.prefill.memo).toBe('mua văn phòng phẩm');
+
+    const commaTr = parseLyActionDraftDeterministic('phiếu chi 1,5tr tiền điện', TODAY);
+    expect(commaTr?.prefill.amount).toBe('1500000');
+
+    const dotTr = parseLyActionDraftDeterministic('phiếu chi 1.5tr tiền điện', TODAY);
+    expect(dotTr?.prefill.amount).toBe('1500000');
+
+    const groupedPlain = parseLyActionDraftDeterministic('phiếu chi 1.200.000 tiền nước', TODAY);
+    expect(groupedPlain?.prefill.amount).toBe('1200000');
+
+    // Compact shorthand followed by sentence punctuation must keep full fractional part.
+    const compactComma = parseLyActionDraftDeterministic('phiếu chi 2 triệu 5, tiền thuê', TODAY);
+    expect(compactComma?.prefill.amount).toBe('2500000');
+    expect(compactComma?.prefill.memo).toBe('tiền thuê');
+
+    const compactPeriod = parseLyActionDraftDeterministic('chi 2tr5.', TODAY);
+    expect(compactPeriod?.prefill.amount).toBe('2500000');
+
+    const fourDecimalBillion = parseLyActionDraftDeterministic('phiếu chi 0,0005 tỷ tiền cọc', TODAY);
+    expect(fourDecimalBillion?.prefill.amount).toBe('500000');
+  });
+
+  it('never silently produces a wrong amount for ambiguous, negative, or malformed prompt tokens', () => {
+    const ambiguousMillion = parseLyActionDraftDeterministic('phiếu chi 1.200 triệu tiền thuê', TODAY);
+    expect(ambiguousMillion?.intent).toBe('prefill_cash_voucher');
+    expect(ambiguousMillion?.prefill.amount).toBeUndefined();
+    expect(ambiguousMillion?.confidence).toBe('medium');
+
+    // Short verb form with ambiguous primary amount still returns a deterministic draft with empty amount (no AI guessing).
+    const shortAmbiguous = parseLyActionDraftDeterministic('chi 1.200 triệu tiền thuê', TODAY);
+    expect(shortAmbiguous?.intent).toBe('prefill_cash_voucher');
+    expect(shortAmbiguous?.prefill.voucherType).toBe('cash_payment');
+    expect(shortAmbiguous?.prefill.amount).toBeUndefined();
+    expect(shortAmbiguous?.confidence).toBe('medium');
+
+    // Ambiguous primary amount followed by a secondary deposit must NOT substitute the secondary amount.
+    const ambiguousWithSecondary = parseLyActionDraftDeterministic('phiếu chi 1.200 triệu, đã cọc 500k', TODAY);
+    expect(ambiguousWithSecondary?.intent).toBe('prefill_cash_voucher');
+    expect(ambiguousWithSecondary?.prefill.amount).toBeUndefined();
+
+    // Negative explicit currency followed by a grouped number must NOT fall through to the grouped number.
+    const negativeCurrencyWithGrouped = parseLyActionDraftDeterministic('phiếu chi -500.000đ hóa đơn 1.200', TODAY);
+    expect(negativeCurrencyWithGrouped?.intent).toBe('prefill_cash_voucher');
+    expect(negativeCurrencyWithGrouped?.prefill.amount).toBeUndefined();
+
+    const malformedK = parseLyActionDraftDeterministic('phiếu chi 1.2.3k tiền ăn', TODAY);
+    expect(malformedK?.intent).toBe('prefill_cash_voucher');
+    expect(malformedK?.prefill.amount).toBeUndefined();
+
+    const negativeK = parseLyActionDraftDeterministic('phiếu chi -500k tiền ăn', TODAY);
+    expect(negativeK?.intent).toBe('prefill_cash_voucher');
+    expect(negativeK?.prefill.amount).toBeUndefined();
+
+    const mixedSep = parseLyActionDraftDeterministic('phiếu chi 1.200,000 tiền hàng', TODAY);
+    expect(mixedSep?.intent).toBe('prefill_cash_voucher');
+    expect(mixedSep?.prefill.amount).toBeUndefined();
   });
 
   it('parses payment reminders with extracted counterparty query', () => {

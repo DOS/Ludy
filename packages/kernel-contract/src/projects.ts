@@ -224,6 +224,49 @@ export const PROJECT_VISIBILITIES = ['org', 'private'] as const;
 export type ProjectVisibility = (typeof PROJECT_VISIBILITIES)[number];
 export const zProjectVisibility = z.enum(PROJECT_VISIBILITIES);
 
+export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retainer'] as const;
+export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
+export const zProjectBillingMode = z.enum(PROJECT_BILLING_MODES);
+
+export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
+export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const zProjectBudgetCurrency = z.enum(PROJECT_BUDGET_CURRENCIES);
+
+export const PROJECT_BUDGET_STATUSES = ['none', 'healthy', 'warning_80', 'over_100'] as const;
+export type ProjectBudgetStatus = (typeof PROJECT_BUDGET_STATUSES)[number];
+export const zProjectBudgetStatus = z.enum(PROJECT_BUDGET_STATUSES);
+
+export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
+export const zProjectHealthStatus = z.enum(PROJECT_HEALTH_STATUSES);
+
+export const zProjectBudgetAmount = z
+  .string()
+  .trim()
+  .regex(/^\d{1,16}(\.\d{1,2})?$/, 'non-negative decimal amount up to 2 decimal places');
+
+export const zProjectBudgetHours = z
+  .string()
+  .trim()
+  .regex(/^\d{1,8}(\.\d{1,2})?$/, 'non-negative decimal hours up to 2 decimal places');
+
+export const zProjectBudgetSummary = z.object({
+  billingMode: zProjectBillingMode.nullable(),
+  currency: zProjectBudgetCurrency,
+  budgetAmount: z.string().nullable(),
+  spentAmount: z.string(),
+  unbilledAmount: z.string(),
+  remainingAmount: z.string().nullable(),
+  burnPct: z.string().nullable(),
+  budgetHours: z.string().nullable(),
+  hoursUsed: z.string(),
+  remainingHours: z.string().nullable(),
+  hoursBurnPct: z.string().nullable(),
+  status: zProjectBudgetStatus,
+  hasBudget: z.boolean(),
+});
+export type ProjectBudgetSummary = z.infer<typeof zProjectBudgetSummary>;
+
 // Board columns are the five open/done statuses; cancelled sits behind a filter (ADR-0048 point 2).
 export const BOARD_TASK_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
 export type BoardTaskStatus = (typeof BOARD_TASK_STATUSES)[number];
@@ -390,6 +433,14 @@ export const zProjectCreate = z.strictObject({
   ownerUserId: zId.optional(),
   memberUserIds: z.array(zId).max(200).optional(),
   visibility: zProjectVisibility.optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: zProjectBudgetAmount.nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: zProjectBudgetHours.nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
 });
 export type ProjectCreateInput = z.infer<typeof zProjectCreate>;
 
@@ -404,6 +455,14 @@ export const zProjectUpdate = z.strictObject({
   cyclesEnabled: z.boolean().optional(),
   cycleDurationWeeks: zProjectCycleDurationWeeks.optional(),
   pointsEnabled: z.boolean().optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: zProjectBudgetAmount.nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: zProjectBudgetHours.nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
 });
 export type ProjectUpdateInput = z.infer<typeof zProjectUpdate>;
 
@@ -490,6 +549,14 @@ export const zProjectSummary = z.object({
   cyclesEnabled: z.boolean().optional(),
   cycleDurationWeeks: zProjectCycleDurationWeeks.optional(),
   pointsEnabled: z.boolean().optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: z.string().nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: z.string().nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.nullable().optional(),
+  targetOn: zLocalDate.nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
   memberCount: z.number().int().nonnegative(),
   openTaskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
@@ -513,6 +580,15 @@ export const zProjectDetail = z.object({
   pointsEnabled: z.boolean().optional(),
   githubEnabled: z.boolean().optional(),
   taskKeyPrefix: z.string().nullable().optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: z.string().nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: z.string().nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.nullable().optional(),
+  targetOn: zLocalDate.nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
+  budgetSummary: zProjectBudgetSummary.optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
@@ -1540,6 +1616,8 @@ export const PROJECT_TIME_DURATION_MIN = 1;
 export const PROJECT_TIME_DURATION_MAX = 14400;
 export const PROJECT_TIME_ENTRIES_PAGE_LIMIT = 50;
 export const PROJECT_TIME_EXPORT_LIMIT = 5000;
+export const PROJECT_TIME_INVOICE_REF_MAX = 120;
+export const PROJECT_TIME_BILLING_BATCH_MAX = 500;
 
 export const zProjectTimeHourlyRate = z
   .string()
@@ -1565,6 +1643,8 @@ export const zProjectTimeEntry = z.object({
   hourlyRate: zProjectTimeHourlyRate.nullable(),
   billableAmount: zProjectTimeMoneyTotal.nullable(),
   note: z.string().nullable(),
+  billedAt: z.string().nullable(),
+  invoiceRef: z.string().nullable(),
   running: z.boolean(),
   canManage: z.boolean(),
   createdAt: z.string(),
@@ -1581,6 +1661,8 @@ export const zProjectTimeTotals = z.object({
   billableHours: z.string(),
   nonBillableHours: z.string(),
   billableAmount: zProjectTimeMoneyTotal,
+  unbilledBillableMinutes: z.number().int().nonnegative(),
+  unbilledBillableAmount: zProjectTimeMoneyTotal,
 });
 export type ProjectTimeTotals = z.infer<typeof zProjectTimeTotals>;
 
@@ -1737,6 +1819,7 @@ export const zProjectTimeSummaryResult = z.object({
   entries: z.array(zProjectTimeEntry),
   totalEntries: z.number().int().nonnegative(),
   hasMore: z.boolean(),
+  budgetSummary: zProjectBudgetSummary.optional(),
 });
 export type ProjectTimeSummaryResult = z.infer<typeof zProjectTimeSummaryResult>;
 
@@ -1763,6 +1846,204 @@ export const zProjectTimeExportCsvResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectTimeExportCsvResult = z.infer<typeof zProjectTimeExportCsvResult>;
+
+// Wave 17B Slice 2 (Refs #8347, Refs #8338): 1-click unbilled time -> Finance draft sales invoice handoff.
+export const zProjectTimeInvoiceHandoffInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIME_BILLING_BATCH_MAX).optional(),
+});
+export type ProjectTimeInvoiceHandoffInput = z.infer<typeof zProjectTimeInvoiceHandoffInput>;
+
+export const zProjectTimeInvoiceHandoffResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  clientPartyId: zId.nullable(),
+  budgetCurrency: zProjectBudgetCurrency,
+  entryCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+  totalMinutes: z.number().int().nonnegative(),
+  totalHours: z.string(),
+  totalAmount: zProjectTimeMoneyTotal,
+  effectiveUnitPrice: zProjectTimeMoneyTotal,
+  lineDescription: z.string(),
+  suggestedRef: z.string(),
+  truncated: z.boolean(),
+});
+export type ProjectTimeInvoiceHandoffResult = z.infer<typeof zProjectTimeInvoiceHandoffResult>;
+
+export const zProjectTimeMarkBilledInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIME_BILLING_BATCH_MAX),
+  invoiceRef: z.string().trim().min(1).max(PROJECT_TIME_INVOICE_REF_MAX),
+});
+export type ProjectTimeMarkBilledInput = z.infer<typeof zProjectTimeMarkBilledInput>;
+
+export const zProjectTimeMarkBilledResult = z.object({
+  projectId: zId,
+  invoiceRef: z.string(),
+  billedAt: z.string(),
+  markedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+});
+export type ProjectTimeMarkBilledResult = z.infer<typeof zProjectTimeMarkBilledResult>;
+
+export const zProjectTimeUnmarkBilledInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIME_BILLING_BATCH_MAX),
+});
+export type ProjectTimeUnmarkBilledInput = z.infer<typeof zProjectTimeUnmarkBilledInput>;
+
+export const zProjectTimeUnmarkBilledResult = z.object({
+  projectId: zId,
+  unmarkedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+});
+export type ProjectTimeUnmarkBilledResult = z.infer<typeof zProjectTimeUnmarkBilledResult>;
+
+// Wave 17B Slice 3 (Refs #8348, Refs #8338): Monthly Retainer Rollover & @Vy Budget/Scope-Creep Risk Brief.
+export const PROJECT_RETAINER_ROLLOVER_MONTHS_MIN = 1;
+export const PROJECT_RETAINER_ROLLOVER_MONTHS_MAX = 12;
+export const PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT = 6;
+
+export const PROJECT_BUDGET_HEALTH_RISK_STATUSES = ['healthy', 'watch', 'over_budget'] as const;
+export type ProjectBudgetHealthRiskStatus = (typeof PROJECT_BUDGET_HEALTH_RISK_STATUSES)[number];
+
+export const PROJECT_BUDGET_HEALTH_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'refused',
+  'failed',
+] as const;
+export type ProjectBudgetHealthAiState = (typeof PROJECT_BUDGET_HEALTH_AI_STATES)[number];
+
+export const PROJECT_BUDGET_SCOPE_CREEP_REASONS = [
+  'non_billable_ratio_high',
+  'budget_burn_high',
+  'overdue_tasks',
+  'retainer_overage',
+] as const;
+export type ProjectBudgetScopeCreepReason = (typeof PROJECT_BUDGET_SCOPE_CREEP_REASONS)[number];
+
+export const zProjectRetainerRolloverInput = z.strictObject({
+  projectId: zId,
+  months: z
+    .number()
+    .int()
+    .min(PROJECT_RETAINER_ROLLOVER_MONTHS_MIN)
+    .max(PROJECT_RETAINER_ROLLOVER_MONTHS_MAX)
+    .default(PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type ProjectRetainerRolloverInput = z.input<typeof zProjectRetainerRolloverInput>;
+
+export const zProjectRetainerRolloverPeriod = z.object({
+  month: z.string().regex(/^\d{4}-\d{2}$/),
+  allocatedHours: z.string().nullable(),
+  usedBillableHours: z.string(),
+  usedNonBillableHours: z.string(),
+  carryInHours: z.string().nullable(),
+  netDeltaHours: z.string().nullable(),
+  carryOutHours: z.string().nullable(),
+  utilizationPercent: z.string().nullable(),
+  allocatedAmount: zProjectTimeMoneyTotal.nullable(),
+  usedAmount: zProjectTimeMoneyTotal,
+  carryInAmount: z.string().nullable(),
+  carryOutAmount: z.string().nullable(),
+  unbilledAmount: zProjectTimeMoneyTotal,
+  overage: z.boolean(),
+});
+export type ProjectRetainerRolloverPeriod = z.infer<typeof zProjectRetainerRolloverPeriod>;
+
+export const zProjectRetainerRolloverResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  billingMode: zProjectBillingMode.nullable(),
+  currency: zProjectBudgetCurrency,
+  timeZone: z.string(),
+  months: z.number().int().min(PROJECT_RETAINER_ROLLOVER_MONTHS_MIN).max(PROJECT_RETAINER_ROLLOVER_MONTHS_MAX),
+  monthlyQuotaHours: z.string().nullable(),
+  monthlyQuotaAmount: zProjectTimeMoneyTotal.nullable(),
+  periods: z.array(zProjectRetainerRolloverPeriod),
+  currentRolloverHours: z.string().nullable(),
+  currentRolloverAmount: z.string().nullable(),
+  overageWarning: z.boolean(),
+});
+export type ProjectRetainerRolloverResult = z.infer<typeof zProjectRetainerRolloverResult>;
+
+export const zProjectBudgetHealthInputsQueryInput = z.strictObject({
+  projectId: zId,
+  months: z
+    .number()
+    .int()
+    .min(PROJECT_RETAINER_ROLLOVER_MONTHS_MIN)
+    .max(PROJECT_RETAINER_ROLLOVER_MONTHS_MAX)
+    .default(PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+});
+export type ProjectBudgetHealthInputsQueryInput = z.input<typeof zProjectBudgetHealthInputsQueryInput>;
+
+export const zProjectBudgetHealthBriefInput = z.strictObject({
+  projectId: zId,
+  months: z
+    .number()
+    .int()
+    .min(PROJECT_RETAINER_ROLLOVER_MONTHS_MIN)
+    .max(PROJECT_RETAINER_ROLLOVER_MONTHS_MAX)
+    .default(PROJECT_RETAINER_ROLLOVER_MONTHS_DEFAULT),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  language: z.enum(['vi', 'en']).default('vi'),
+});
+export type ProjectBudgetHealthBriefInput = z.input<typeof zProjectBudgetHealthBriefInput>;
+
+export const zProjectBudgetHealthMetrics = z.object({
+  billingMode: zProjectBillingMode.nullable(),
+  currency: zProjectBudgetCurrency,
+  budgetAmount: z.string().nullable(),
+  spentAmount: zProjectTimeMoneyTotal,
+  invoicedAmount: zProjectTimeMoneyTotal,
+  unbilledAmount: zProjectTimeMoneyTotal,
+  burnPct: z.string().nullable(),
+  budgetHours: z.string().nullable(),
+  billableHours: z.string(),
+  nonBillableHours: z.string(),
+  totalHours: z.string(),
+  hoursBurnPct: z.string().nullable(),
+  nonBillableRatioPct: z.string(),
+  currentRolloverHours: z.string().nullable(),
+  currentRolloverAmount: z.string().nullable(),
+  overageWarning: z.boolean(),
+  overdueTaskCount: z.number().int().nonnegative(),
+  openTaskCount: z.number().int().nonnegative(),
+  scopeCreepSignal: z.boolean(),
+  scopeCreepReasons: z.array(z.enum(PROJECT_BUDGET_SCOPE_CREEP_REASONS)),
+});
+export type ProjectBudgetHealthMetrics = z.infer<typeof zProjectBudgetHealthMetrics>;
+
+export const zProjectBudgetHealthBriefResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  clientPartyId: zId.nullable(),
+  riskStatus: z.enum(PROJECT_BUDGET_HEALTH_RISK_STATUSES),
+  aiState: z.enum(PROJECT_BUDGET_HEALTH_AI_STATES),
+  usedAi: z.boolean(),
+  tainted: z.boolean(),
+  metrics: zProjectBudgetHealthMetrics,
+  summaryBullets: z.array(z.string().max(400)).min(3).max(3),
+  narrative: z.string().max(1500),
+  draftSuggestion: z.string().max(600).nullable(),
+  suggestedInvoiceRef: z.string().nullable(),
+  runMeta: z.object({
+    periodCount: z.number().int().nonnegative(),
+    overdueTaskCount: z.number().int().nonnegative(),
+    milestoneCount: z.number().int().nonnegative(),
+    usedAi: z.boolean(),
+  }),
+});
+export type ProjectBudgetHealthBriefResult = z.infer<typeof zProjectBudgetHealthBriefResult>;
 
 
 // Wave 8 resource planning, weekly team workload, and per-member capacity (#2602, #5461, ADR-0061).
@@ -2876,6 +3157,91 @@ export const zProjectTaskBulkUpdateResult = z.strictObject({
   taskIds: z.array(zId),
 });
 export type ProjectTaskBulkUpdateResult = z.infer<typeof zProjectTaskBulkUpdateResult>;
+
+// Wave 17E Slice 1+2 (Refs #8341): Cross-Project Portfolio Overview & Multi-Project Roadmap Gantt.
+export const zProjectPortfolioMilestone = z.object({
+  id: zId,
+  name: z.string(),
+  dueOn: zLocalDate.nullable(),
+  completedAt: z.string().nullable(),
+  status: zProjectMilestoneStatus,
+});
+export type ProjectPortfolioMilestone = z.infer<typeof zProjectPortfolioMilestone>;
+
+export const zProjectPortfolioOwnerOption = z.object({
+  userId: zId,
+  displayName: z.string().nullable(),
+  email: z.string().nullable(),
+});
+export type ProjectPortfolioOwnerOption = z.infer<typeof zProjectPortfolioOwnerOption>;
+
+export const zProjectPortfolioOwnerWorkload = z.object({
+  userId: zId,
+  displayName: z.string().nullable(),
+  email: z.string().nullable(),
+  activeTaskCount: z.number().int().nonnegative(),
+  overdueTaskCount: z.number().int().nonnegative(),
+  projectCount: z.number().int().nonnegative(),
+});
+export type ProjectPortfolioOwnerWorkload = z.infer<typeof zProjectPortfolioOwnerWorkload>;
+
+export const zProjectPortfolioItem = z.object({
+  id: zId,
+  name: z.string(),
+  description: z.string().nullable(),
+  ownerUserId: zId.nullable(),
+  ownerName: z.string().nullable(),
+  status: zProjectStatus,
+  visibility: zProjectVisibility,
+  startOn: zLocalDate.nullable(),
+  targetOn: zLocalDate.nullable(),
+  derivedStartOn: zLocalDate.nullable(),
+  derivedTargetOn: zLocalDate.nullable(),
+  healthStatus: zProjectHealthStatus.nullable(),
+  totalTasks: z.number().int().nonnegative(),
+  completedTasks: z.number().int().nonnegative(),
+  inProgressTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+  completionPct: z.number().int().min(0).max(100),
+  milestones: z.array(zProjectPortfolioMilestone),
+  budgetSummary: zProjectBudgetSummary.nullable(),
+  canManage: z.boolean(),
+  canWrite: z.boolean(),
+  updatedAt: z.string(),
+});
+export type ProjectPortfolioItem = z.infer<typeof zProjectPortfolioItem>;
+
+export const zProjectPortfolioOverviewInput = z.strictObject({
+  status: z.array(zProjectStatus).max(4).optional(),
+  includeArchived: z.boolean().optional(),
+  healthStatus: z.union([zProjectHealthStatus, z.literal('unset')]).optional(),
+  ownerUserId: zId.optional(),
+  search: z.string().trim().min(1).max(120).optional(),
+});
+export type ProjectPortfolioOverviewInput = z.infer<typeof zProjectPortfolioOverviewInput>;
+
+export const zProjectPortfolioOverviewTotals = z.object({
+  projectCount: z.number().int().nonnegative(),
+  onTrackCount: z.number().int().nonnegative(),
+  atRiskCount: z.number().int().nonnegative(),
+  offTrackCount: z.number().int().nonnegative(),
+  unsetHealthCount: z.number().int().nonnegative(),
+  totalTasks: z.number().int().nonnegative(),
+  completedTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+});
+export type ProjectPortfolioOverviewTotals = z.infer<typeof zProjectPortfolioOverviewTotals>;
+
+export const zProjectPortfolioOverviewResult = z.object({
+  asOfDate: zLocalDate,
+  projects: z.array(zProjectPortfolioItem),
+  owners: z.array(zProjectPortfolioOwnerOption),
+  workload: z.array(zProjectPortfolioOwnerWorkload),
+  totals: zProjectPortfolioOverviewTotals,
+  canWrite: z.boolean(),
+  truncated: z.boolean(),
+});
+export type ProjectPortfolioOverviewResult = z.infer<typeof zProjectPortfolioOverviewResult>;
 
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';

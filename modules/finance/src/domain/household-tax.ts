@@ -4,7 +4,7 @@
 // - splitAmount: one entry's net amount shared between trades by signed weights (the lines the entry is built from), so the parts always add up to the amount exactly: every part but the largest is
 //   rounded to the money scale, and the largest takes what is left. With no usable weight the whole amount is `unassigned`; the code never guesses a trade.
 import { HOUSEHOLD_TRADES, type HouseholdTrade } from '@ludy/kernel-contract';
-import { money, sum, toMoney } from '@ludy/l10n-vn';
+import { allocateResidual, money, sum, toMoney } from '@ludy/l10n-vn';
 
 export function taxOn(revenue: string, percent: string): string {
   const base = money(revenue);
@@ -38,13 +38,16 @@ export function splitAmount(amount: string, weights: readonly SplitWeight[]): Sp
   if (buckets.length === 0 || total.isZero()) return [{ bucket: 'unassigned', amount: toMoney(money(amount)) }];
   // Each bucket keeps its signed contribution: a mixed-sign document (goods 200000, services -100000, net 100000) gives goods 200000 and services -100000. The bucket with the largest weight in
   // absolute value takes the remainder (the first of equals in ORDER), so the parts tie to the amount to the last digit.
-  const largest = buckets.reduce((best, b) => (byBucket.get(b)!.abs().gt(byBucket.get(best)!.abs()) ? b : best), buckets[0]!);
   const whole = money(amount);
-  const parts = new Map<SplitBucket, string>();
-  for (const b of buckets) {
-    if (b === largest) continue;
-    parts.set(b, toMoney(whole.times(byBucket.get(b)!).div(total)));
-  }
-  parts.set(largest, toMoney(whole.minus(sum([...parts.values()]))));
-  return buckets.map((bucket) => ({ bucket, amount: parts.get(bucket)! }));
+  const { amounts } = allocateResidual(
+    buckets.map((b) => {
+      const weight = byBucket.get(b)!;
+      return {
+        estimate: money(toMoney(whole.times(weight).div(total))),
+        weight,
+      };
+    }),
+    money(toMoney(whole)),
+  );
+  return buckets.map((bucket, i) => ({ bucket, amount: toMoney(amounts[i]!) }));
 }

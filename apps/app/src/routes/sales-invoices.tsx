@@ -357,7 +357,7 @@ export function LateSaleNotice({ id, reason, error, onChange }: { id: string; re
   );
 }
 
-function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null }; quickRetail?: boolean; onClose: () => void }) {
+function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPrefill, quickRetail = false, onClose }: { initial: FormState; originalNumber: string | null; series: Array<{ id: string; templateNo: string; symbol: string; description: string; isDefault: boolean }>; legalEntityId: string | undefined; handoffPrefill?: { active: boolean; reference: string | null; sourceKind?: string | null }; quickRetail?: boolean; onClose: () => void }) {
   const t = useTranslations('salesInvoices');
   const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
@@ -408,9 +408,13 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       )}
       {handoffPrefill?.active && (
         <p className="mt-1 text-xs text-muted-foreground" data-testid="invoice-acceptance-prefill-note">
-          {handoffPrefill.reference
-            ? t('acceptancePrefillNote', { reference: handoffPrefill.reference })
-            : t('acceptancePrefillNoteNoRef')}
+          {handoffPrefill.sourceKind === 'projects_time'
+            ? handoffPrefill.reference
+              ? t('timeHandoffPrefillNote', { reference: handoffPrefill.reference })
+              : t('timeHandoffPrefillNoteNoRef')
+            : handoffPrefill.reference
+              ? t('acceptancePrefillNote', { reference: handoffPrefill.reference })
+              : t('acceptancePrefillNoteNoRef')}
         </p>
       )}
       {form.correction && <div className="mt-2"><CorrectionBanner correction={form.correction} originalNumber={originalNumber} /></div>}
@@ -1377,34 +1381,59 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const prefillFingerprint = prefill
     ? [
         prefillDescription,
+        prefill.quantity ?? '',
+        prefill.unit ?? '',
         prefill.unitPrice ?? '',
         prefill.vatRate ?? '',
         prefill.buyerName ?? '',
         prefill.buyerTaxCode ?? '',
+        prefill.partyId ?? '',
         prefill.sourceKind ?? '',
       ]
         .filter(Boolean)
         .join('|')
     : '';
   const activePrefillKey = prefillFingerprint ? `${slug}:${prefillFingerprint}` : null;
+  const shouldLookupParty = Boolean(prefill?.partyId) && canWrite && editing === null && prefillDismissedKey !== activePrefillKey;
+  const prefillCustomersQuery = useQuery({
+    ...orpc.parties.pick.queryOptions({
+      input: {
+        all: true,
+        ...(prefill?.partyId ? { include: [prefill.partyId] } : {}),
+      },
+    }),
+    enabled: shouldLookupParty,
+    retry: false,
+  });
+  const prefilledCustomer =
+    prefill?.partyId && prefillCustomersQuery.data?.items
+      ? (prefillCustomersQuery.data.items.find((c) => c.id.toLowerCase() === prefill.partyId?.toLowerCase()) ?? null)
+      : null;
   const prefillActive =
     editing === null &&
     canWrite &&
     activePrefillKey !== null &&
     prefillDismissedKey !== activePrefillKey &&
-    !seriesQuery.isPending;
+    !seriesQuery.isPending &&
+    !(shouldLookupParty && prefillCustomersQuery.isPending);
   const basePrefillForm = prefillActive ? blankForm(defaultSeries?.id ?? '') : null;
+  const prefillBuyerName = prefill?.buyerName || prefilledCustomer?.name || '';
+  const prefillBuyerTaxCode = prefill?.buyerTaxCode || prefilledCustomer?.taxCode || '';
+  const hasPrefillBuyer = Boolean(prefilledCustomer || prefillBuyerName || prefillBuyerTaxCode);
   const activeForm: FormState | null =
     editing ??
     (basePrefillForm
       ? {
           ...basePrefillForm,
-          ...(prefill?.buyerName || prefill?.buyerTaxCode
+          ...(hasPrefillBuyer
             ? {
                 buyer: {
                   ...basePrefillForm.buyer,
-                  ...(prefill.buyerName ? { name: prefill.buyerName } : {}),
-                  ...(prefill.buyerTaxCode ? { taxCode: prefill.buyerTaxCode } : {}),
+                  ...(prefilledCustomer ? { partyId: prefilledCustomer.id } : {}),
+                  ...(prefillBuyerName ? { name: prefillBuyerName } : {}),
+                  ...(prefillBuyerTaxCode ? { taxCode: prefillBuyerTaxCode } : {}),
+                  ...(prefilledCustomer?.address ? { address: prefilledCustomer.address } : {}),
+                  ...(prefilledCustomer?.email ? { email: prefilledCustomer.email } : {}),
                 },
               }
             : {}),
@@ -1412,6 +1441,8 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             {
               ...blankLine(),
               description: prefillDescription,
+              ...(prefill?.unit ? { unit: prefill.unit } : {}),
+              ...(prefill?.quantity ? { quantity: showDecimal(prefill.quantity, locale) } : {}),
               ...(prefill?.unitPrice ? { unitPrice: showDecimal(prefill.unitPrice, locale) } : {}),
               ...(prefill?.vatRate ? { vatRate: prefill.vatRate } : {}),
             },
@@ -1420,7 +1451,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       : null);
   const activeFormKey = editing
     ? (editing.draftId ?? (editingMode === 'quick_retail' ? 'quick-retail' : 'new'))
-    : `prefill:${activePrefillKey}:${defaultSeries?.id ?? ''}`;
+    : `prefill:${activePrefillKey}:${defaultSeries?.id ?? ''}:${prefilledCustomer?.id ?? ''}`;
 
   const openQuickRetail = () => {
     if (activePrefillKey) setPrefillDismissedKey(activePrefillKey);
@@ -1488,7 +1519,15 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
           legalEntityId={entity.legalEntityId}
           originalNumber={activeForm.correction ? (drafts.data?.find((d) => d.id === activeForm.correction?.originalDraftId)?.issuedNumber ?? null) : null}
           quickRetail={editing !== null && editingMode === 'quick_retail'}
-          {...(prefillActive ? { handoffPrefill: { active: true, reference: prefill?.reference?.trim() || null } } : {})}
+          {...(prefillActive
+            ? {
+                handoffPrefill: {
+                  active: true,
+                  reference: prefill?.reference?.trim() || null,
+                  sourceKind: prefill?.sourceKind ?? null,
+                },
+              }
+            : {})}
           onClose={() => {
             setEditing(null);
             setEditingMode('standard');

@@ -9,6 +9,7 @@ export * from './today.ts';
 export * from './today-since.ts';
 export * from './invites.ts';
 export * from './mail.ts';
+export { resolvePartyZnsConsents } from './zns-consent.ts';
 export * from './notifications.ts';
 export * from './push.ts';
 export * from './native-push.ts';
@@ -56,6 +57,7 @@ export { zMcpPartiesInput } from './mcp.ts';
 export { zMcpConversationsInput, zMcpConversationInput } from './mcp-conversations.ts';
 export { zMcpSavedRepliesInput } from './mcp-saved-replies.ts';
 export { zMcpMyProposalsInput } from './mcp-my-proposals.ts';
+export type { McpMyTasks } from './mcp-my-tasks.ts';
 export { emitProposalDecided } from './proposal-decided.ts';
 export {
   MCP_PARTY_TIMELINE_DEFAULT,
@@ -67,7 +69,7 @@ export {
   type McpPartyTimelineItem,
 } from './mcp-party-timeline.ts';
 export { zMcpSeatsInput } from './mcp-seats.ts';
-export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpPartyCreate, mcpPartyFillContact } from './mcp-write.ts';
+export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from './mcp-write.ts';
 export { MCP_PROPOSAL_NOTICE_SWEEP_MS, sweepMcpProposalNotices } from './mcp-proposal-notice.ts';
 export { MCP_ENGAGE_READS_NOTICE_SWEEP_MS, sweepMcpEngageReadsNotices } from './mcp-engage-reads-notice.ts';
 export {
@@ -147,3 +149,5 @@ export {
   type TaxLookupUpstreamErrorKind,
 } from './tax-lookup.ts';
 export { lockChartChanges } from './task-reroute.ts';
+export { type ZaloBroadcastBeginResult } from './zalo-broadcast.ts';
+export { wakeCandidateThreads } from './engage-wake.ts';

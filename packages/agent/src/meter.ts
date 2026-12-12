@@ -83,8 +83,6 @@ export const AI_FEATURES = {
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
   // number, date, name, advice or promise. Code validates the choice, resolves the period and runs the read as the asking member; a person reads the card.
   'finance.ask_books': 'finance',
-  // The finance coworker's interactive operations drawer multi-step read-only tool loop (#7934, Wave 67b): PII-masked via request-scoped PiiShield, max 4 read-only tool steps per turn, zero autonomous writes, human approves every Confirmation Action Card.
-  'finance.ly_ops_turn': 'finance',
   // The finance coworker's Tier 2 fallback natural-language action draft parser (#8065, Wave 68a): runs only when Tier 1 deterministic parser returns null; strict closed-enum Zod + PiiShield + injection guards; zero writes.
   'finance.ly_action_draft': 'finance',
   // The finance coworker's Tier 2 fallback custom Excel export template builder (#8066, Wave 68b): runs only when Tier 1 deterministic mapper matched <2 columns or left unmatched tokens; closed-catalog Zod + injection guards; zero writes.

@@ -14,7 +14,7 @@ import {
   zOverviewRange,
   zVatPeriod,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext, type UserActor } from '@ludy/kernel-runtime';
 
 export const LY_FINANCE_TOOL_NAMES = [
   'ly_finance_overview',
@@ -662,6 +662,37 @@ export async function executeLyFinanceTool(
   }
 }
 
+export async function isFinanceAiKillSwitchStopped(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  userId: string,
+): Promise<boolean> {
+  const { rows } = await sql<{ stopped: boolean }>`
+    SELECT (
+      ludy_kernel.global_kill_switch_on('ai')
+      OR EXISTS (
+        SELECT 1 FROM ludy_kernel.kill_switch k
+         WHERE k.org_id = ${ctx.orgId}::uuid
+           AND k.released_at IS NULL
+           AND (
+             k.scope = 'org'
+             OR (k.scope = 'module' AND k.target IN ('finance', 'kernel'))
+             OR (k.scope = 'agent' AND EXISTS (
+               SELECT 1 FROM ludy_kernel.agent a
+                LEFT JOIN ludy_kernel.agent_template t ON t.key = a.template_key
+                WHERE a.org_id = ${ctx.orgId}::uuid
+                  AND (
+                    (a.kind = 'member_vy' AND a.member_user_id = ${userId}::uuid)
+                    OR t.module = 'finance'
+                  )
+                  AND k.target = a.id::text
+             ))
+           )
+      )
+    ) AS stopped
+  `.execute(ctx.trx);
+  return rows[0]?.stopped === true;
+}
+
 /**
  * Read-only query checking all 4 kill-switch scopes for Ly Finance Ops:
  * deployment global ('ai'), org, module ('finance' and 'kernel'), and agent
@@ -675,31 +706,7 @@ export const financeLyOpsKillSwitchQuery = defineQuery({
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Ly Finance kill-switch check requires a user actor');
     }
-    const userId = ctx.actor.userId;
-    const { rows } = await sql<{ stopped: boolean }>`
-      SELECT (
-        ludy_kernel.global_kill_switch_on('ai')
-        OR EXISTS (
-          SELECT 1 FROM ludy_kernel.kill_switch k
-           WHERE k.org_id = ${ctx.orgId}::uuid
-             AND k.released_at IS NULL
-             AND (
-               k.scope = 'org'
-               OR (k.scope = 'module' AND k.target IN ('finance', 'kernel'))
-               OR (k.scope = 'agent' AND EXISTS (
-                 SELECT 1 FROM ludy_kernel.agent a
-                  LEFT JOIN ludy_kernel.agent_template t ON t.key = a.template_key
-                  WHERE a.org_id = ${ctx.orgId}::uuid
-                    AND (
-                      (a.kind = 'member_vy' AND a.member_user_id = ${userId}::uuid)
-                      OR t.module = 'finance'
-                    )
-                    AND k.target = a.id::text
-               ))
-             )
-        )
-      ) AS stopped
-    `.execute(ctx.trx);
-    return { stopped: rows[0]?.stopped === true };
+    const stopped = await isFinanceAiKillSwitchStopped(ctx, ctx.actor.userId);
+    return { stopped };
   },
 });

@@ -11,7 +11,7 @@ import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
 import { IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import type { BookingPrepDue, BookingPrepSource, OrderShipmentTrackTarget } from '@ludy/mod-crm';
+import { SHIPMENT_QUOTE_RETENTION_HOURS, ZNS_QUEUED_TIMEOUT_MINUTES, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -33,6 +33,63 @@ export async function sweepCrmImports(deps: { runtime: Runtime; workerDb: Db }, 
     }
   }
   return removed;
+}
+
+// Lists pending 'quoting' shipments for active CRM orgs so worker relay can enqueue GHN fee quotes (#8195).
+// Kept in crm-worker.ts so worker.ts never references the ludy_crm schema directly (tools/test/module-schemas.test.ts).
+export async function listPendingShipmentQuotes(workerDb: Db, limit = 50): Promise<Array<{ org_id: string; shipment_id: string }>> {
+  const { rows } = await sql<{ org_id: string; shipment_id: string }>`SELECT org_id, shipment_id FROM ludy_crm.shipment_quote_pending_list(${limit}::int)`.execute(workerDb);
+  return rows;
+}
+
+const SHIPMENT_PII_ACTOR = { type: 'system' as const, component: 'crm.shipment_pii' };
+
+// S6 PDPL keeping pass (#8195): redacts recipient_name/phone/address on failed, cancelled, or abandoned quoted shipments
+// across orgs (including orgs with CRM switched off). Returns total rows redacted.
+export async function sweepCrmShipmentPii(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<number> {
+  const quoteBefore = new Date(now.getTime() - SHIPMENT_QUOTE_RETENTION_HOURS * 3_600_000);
+  const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.shipment_pii_redact_orgs(${quoteBefore}::timestamptz, ${SWEEP_ORGS}::int)`.execute(deps.workerDb);
+  let redacted = 0;
+  for (const row of rows) {
+    try {
+      redacted += (await deps.runtime.execute<{ redacted: number }>('crm.order.shipment_pii_redact', {}, { actor: SHIPMENT_PII_ACTOR, orgId: row.org_id })).redacted;
+    } catch (error) {
+      console.warn(`[crm-shipment-pii-redact] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+    }
+  }
+  return redacted;
+}
+
+// Zalo ZNS sends that stayed queued (#8201, C3): every 30 minutes, the sends still queued after ZNS_QUEUED_TIMEOUT_MINUTES are settled as unknown (they keep counting toward the monthly cap).
+// The worker-only definer lists the orgs; the settling is the crm.booking.zns_stale_settle command in each org's system context, which sends nothing. Logs carry counts and org prefixes only.
+export const CRM_ZNS_STALE_CRON = '*/30 * * * *';
+const ZNS_STALE_ORGS = 200;
+const ZNS_STALE_MAX_BATCHES = 20;
+const ZNS_STALE_ACTOR = { type: 'system' as const, component: 'crm.booking.zns' };
+
+// Walks the orgs in id order by a cursor, so an org whose settling keeps failing (or whose CRM app is off) never holds the later ones back. An org with the app off is skipped: its sends are settled when it is switched on again.
+export async function sweepStaleZnsQueued(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<{ orgs: number; settled: number }> {
+  const before = new Date(now.getTime() - ZNS_QUEUED_TIMEOUT_MINUTES * 60_000);
+  let after: string | null = null;
+  let orgs = 0;
+  let settled = 0;
+  for (let batch = 0; batch < ZNS_STALE_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(${before}::timestamptz, ${after}::uuid, ${ZNS_STALE_ORGS}::int) ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ settled: number }>('crm.booking.zns_stale_settle', {}, { actor: ZNS_STALE_ACTOR, orgId: row.org_id });
+        settled += done.settled;
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-zns-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < ZNS_STALE_ORGS || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, settled };
 }
 
 // The stale-deal rule (#2381, docs/plan/crm.md): once a day, after the import sweep, on the same clock (Vietnam's day is the rule's day).

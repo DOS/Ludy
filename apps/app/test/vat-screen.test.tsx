@@ -23,7 +23,7 @@ vi.mock('../src/lib/api.ts', () => ({
   errorMessage: String,
 }));
 
-const { InvoiceTable, LateSales, PaymentChecks, ResultStrip, SupplementaryItems, selectedVoucherForCheck } = await import('../src/routes/vat.tsx');
+const { InvoiceTable, LateSales, PaymentChecks, ResultStrip, SupplementaryItems, VAT_INVOICE_PAGE_SIZE, selectedVoucherForCheck } = await import('../src/routes/vat.tsx');
 
 const invoice = {
   id: '0192f0aa-1111-7222-8333-944445555666',
@@ -53,6 +53,28 @@ describe('VAT invoice table', () => {
       expect(cells[i]?.includes('text-right'), `cell ${i}`).toBe(money);
       if (money) expect(cells[i]).toContain('tabular-nums');
     }
+    expect(html).not.toContain('data-testid="vat-invoice-pagination"');
+  });
+
+  it('paginates invoices beyond VAT_INVOICE_PAGE_SIZE with >= 44px touch targets (#8358)', () => {
+    const many = Array.from({ length: VAT_INVOICE_PAGE_SIZE + 5 }, (_, idx) => ({
+      ...invoice,
+      id: `0192f0aa-1111-7222-8333-${String(idx + 1).padStart(12, '0')}`,
+      number: String(1000 + idx),
+    }));
+    const htmlVi = render(<InvoiceTable invoices={many} partyLabel="Người bán" />, 'vi');
+    expect(htmlVi).toContain('data-testid="vat-invoice-pagination"');
+    expect(htmlVi).toContain('Trang 1 / 2');
+    expect(htmlVi).toContain('Trang trước');
+    expect(htmlVi).toContain('Trang sau');
+    expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).toContain('C26TAA-1000');
+    expect(htmlVi).not.toContain(`C26TAA-${1000 + VAT_INVOICE_PAGE_SIZE}`);
+
+    const htmlEn = render(<InvoiceTable invoices={many} partyLabel="Seller" />, 'en');
+    expect(htmlEn).toContain('Page 1 / 2');
+    expect(htmlEn).toContain('Previous page');
+    expect(htmlEn).toContain('Next page');
   });
 });
 

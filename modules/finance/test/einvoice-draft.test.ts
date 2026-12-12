@@ -3,7 +3,7 @@
 // fields.
 import { describe, expect, it } from 'vitest';
 import { enterpriseCheckDigit } from '@ludy/l10n-vn';
-import { checkDraft, computeDraft, isBuyerIdentity, isLateSale, isNationalityCode, maskBuyerIdentity, nextWorkingDay, normalizeVatRate, type DraftInput } from '../src/domain/einvoice-draft.ts';
+import { checkDraft, computeDraft, computeDraftPreview, isBuyerIdentity, isLateSale, isNationalityCode, maskBuyerIdentity, nextWorkingDay, normalizeVatRate, type DraftInput } from '../src/domain/einvoice-draft.ts';
 
 // A synthetic tax code made at run time (the repository holds no checksum-valid one): a nine digit prefix and its check digit, and the same with the check digit off by one.
 const PREFIX = '010010910';
@@ -21,7 +21,7 @@ const draft = (extra: Partial<DraftInput> = {}): DraftInput => ({
   lines: [line()],
   ...extra,
 });
-const codes = (input: DraftInput, today = '2026-11-03') => checkDraft(input, computeDraft(input.lines), today).map((i) => `${i.field}:${i.code}`);
+const codes = (input: DraftInput, today = '2026-11-03') => checkDraft(input, computeDraftPreview(input.lines), today).map((i) => `${i.field}:${i.code}`);
 
 describe('normalizeVatRate', () => {
   it('writes the allowed rates one way and refuses the rest', () => {
@@ -53,9 +53,16 @@ describe('computeDraft', () => {
     expect(tenth.subtotal).toBe('0');
   });
 
-  it('leaves a line it cannot compute at zero for the checks to report', () => {
-    const out = computeDraft([line({ quantity: 'abc' })]);
-    expect(out.lines[0]?.amount).toBe('0');
+  it('rejects malformed amounts in strict computeDraft while computeDraftPreview leaves them at zero for live checks', () => {
+    for (const bad of ['', 'abc', '1.2.3', 'NaN', 'Infinity', '-1']) {
+      expect(() => computeDraft([line({ quantity: bad })]), bad).toThrow(RangeError);
+    }
+    for (const bad of ['', 'abc', '1.2.3', 'NaN', 'Infinity']) {
+      expect(() => computeDraft([line({ unitPrice: bad })]), bad).toThrow(RangeError);
+    }
+    const preview = computeDraftPreview([line({ quantity: 'abc' })]);
+    expect(preview.lines[0]?.amount).toBe('0');
+    expect(preview.lines[0]?.vatAmount).toBe('0');
     expect(codes(draft({ lines: [line({ quantity: 'abc' })] }))).toContain('lines.1.quantity:LINE_QUANTITY_INVALID');
   });
 });

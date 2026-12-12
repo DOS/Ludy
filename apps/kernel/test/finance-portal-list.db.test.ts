@@ -1357,4 +1357,63 @@ suite('tax portal purchase list (#465)', () => {
     expect(byNumber.get('7003')).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
     expect(byNumber.get('7004')).toMatchObject({ outcome: 'amount_mismatch', differences: ['total'] });
   });
+
+  it('rejects soft-deleted files and files uploaded for another legal entity on portal_list.import (#8357)', async () => {
+    const token = await tokenFor(owner);
+    const otherEntityRes = await rpc('legalEntities/create', token, { name: 'Chi nhánh cổng thuế 8357', kind: 'company', taxCode: '0108357002', parentId: null });
+    expect(otherEntityRes.status, JSON.stringify(otherEntityRes.body)).toBe(200);
+    const otherEntityId = String(otherEntityRes.body.id);
+
+    const deletedBytes = portalListXlsx([spec('83571', '05/05/2026')]);
+    const deletedSha = sha256Hex(deletedBytes);
+    const deletedKey = fileKey(org.orgId, deletedSha);
+    const deletedGen = await store.put(deletedKey, deletedBytes);
+    const deletedFileId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes,
+           source, created_by, upload_entity_id, original_deleted_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'import', $9, NULL, pg_catalog.now())`,
+        [
+          org.orgId,
+          deletedFileId,
+          deletedSha,
+          deletedKey,
+          deletedGen,
+          'deleted-portal-8357.xlsx',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          deletedBytes.byteLength,
+          owner.userId,
+        ],
+      ),
+    );
+    const deletedImport = await rpc('portalList/import', token, { period: '2026-05', fileId: deletedFileId });
+    expect(deletedImport).toMatchObject({ status: 409, body: { code: 'FILE_ORIGINAL_DELETED' } });
+
+    const scopedBytes = portalListXlsx([spec('83572', '05/05/2026')]);
+    const scopedSha = sha256Hex(scopedBytes);
+    const scopedKey = fileKey(org.orgId, scopedSha);
+    const scopedGen = await store.put(scopedKey, scopedBytes);
+    const { fileId: scopedFileId } = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'other-entity-portal-8357.xlsx',
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sizeBytes: scopedBytes.byteLength,
+        sha256: scopedSha,
+        storageKey: scopedKey,
+        generation: scopedGen,
+        source: 'import',
+        legalEntityId: otherEntityId,
+      },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    const wrongEntityImport = await rpc('portalList/import', token, { period: '2026-05', fileId: scopedFileId });
+    expect(wrongEntityImport).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
+
+    const sameEntityImport = await rpc('portalList/import', token, { period: '2026-05', fileId: scopedFileId, legalEntityId: otherEntityId });
+    expect(sameEntityImport.status, JSON.stringify(sameEntityImport.body)).toBe(200);
+  });
 });

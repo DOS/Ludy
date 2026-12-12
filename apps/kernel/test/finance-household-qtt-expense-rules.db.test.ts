@@ -259,4 +259,73 @@ suite('household QTT Decree 68 expense rules and audited overrides (#6782)', () 
     expect(w.unmappedCosts).toBe('0');
     expect(w.holds).toEqual([]);
   });
+
+  it('formats cash and bank voucher references via voucherCode and detects paidInCash for cash_payment vouchers (#8355)', async () => {
+    const o = await org();
+    await entry(o, '2026-03-01', 'Bán hàng', [['112', 1_500_000_000, 0], ['511', 0, 1_500_000_000]]);
+
+    const postVoucher = async (input: {
+      type: 'cash_payment' | 'bank_debit';
+      date: string;
+      cashAccount: string;
+      counterAccount: string;
+      amount: string;
+      description: string;
+    }): Promise<void> => {
+      const req = await rt.execute<{ proposalId: string }>(
+        'kernel.proposal.request',
+        {
+          command: 'finance.voucher.record',
+          input: {
+            type: input.type,
+            date: input.date,
+            cashAccount: input.cashAccount,
+            partyId: null,
+            description: input.description,
+            lines: [{ account: input.counterAccount, amount: input.amount }],
+            legalEntityId: o.household,
+          },
+        },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+      const detail = await rt.query<{ revision: number }>(
+        'kernel.inbox.get',
+        { id: req.proposalId },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      );
+      await rt.execute(
+        'kernel.proposal.approve',
+        { id: req.proposalId, revision: detail.revision },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+    };
+
+    // Real cash_payment voucher >= 5M: reference must be PC00001 and flagged cash_over_5m.
+    await postVoucher({
+      type: 'cash_payment',
+      date: '2026-06-01',
+      cashAccount: '111',
+      counterAccount: '642',
+      amount: '6000000',
+      description: 'Chi mua vật tư tiền mặt',
+    });
+
+    // Real bank_debit voucher paying a fine: reference must be BN00001 (never PC-1) and flagged fines only.
+    await postVoucher({
+      type: 'bank_debit',
+      date: '2026-06-02',
+      cashAccount: '112',
+      counterAccount: '811',
+      amount: '5500000',
+      description: 'Nộp tiền phạt vi phạm hành chính',
+    });
+
+    const w = await qtt(o);
+    expect(w.flaggedExpenses).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reference: 'PC00001', reason: 'cash_over_5m', reasons: ['cash_over_5m'], amount: '6000000' }),
+        expect.objectContaining({ reference: 'BN00001', reason: 'fines', reasons: ['fines'], amount: '5500000' }),
+      ]),
+    );
+  });
 });

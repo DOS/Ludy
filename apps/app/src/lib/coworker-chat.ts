@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Client and SSE stream consumer for Ludy's authenticated coworker chat relay (#5683, Refs #5673, #5682).
 // Treats all streamed coworker text as untrusted data (ADR-0018) and surfaces kernel error codes cleanly.
-import { COWORKER_ROSTER, type CoworkerKey } from '@ludy/kernel-contract';
-import type { AiMeter } from '@ludy/kernel-contract';
+import type { AiMeter, CoworkerKey } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
 import { accessToken } from './auth.ts';
 import { ApiError, apiErrorFromResponse } from './errors.ts';
@@ -106,13 +105,6 @@ export interface CoworkerInterruptResult {
   sessionId: string;
   interrupted: boolean;
   runId?: string | undefined;
-}
-
-export interface CoworkerOption {
-  key: ChatCoworkerKey;
-  name: string;
-  status: CoworkerEntitlementStatus | 'unprovisioned';
-  active: boolean;
 }
 
 export interface CoworkerChatMessage {
@@ -665,39 +657,6 @@ export function replayEventsToChatState(events: readonly CoworkerStreamEvent[]):
     running: false,
     activeRunId: null,
   };
-}
-
-/**
- * Resolves the coworker switcher options: always includes `{gm}` first, plus enabled add-on coworkers
- * (`{finance}`, `{sales}`, `{marketing}`) using org display names with `COWORKER_ROSTER` fallback.
- */
-export function resolveAvailableCoworkers(
-  entitlements: readonly CoworkerEntitlementView[] | undefined,
-  names: Readonly<Record<ChatCoworkerKey, string>> = {
-    gm: COWORKER_ROSTER.gm,
-    finance: COWORKER_ROSTER.finance,
-    sales: COWORKER_ROSTER.sales,
-    marketing: COWORKER_ROSTER.marketing,
-  },
-): CoworkerOption[] {
-  const byKey = new Map<CoworkerKey, CoworkerEntitlementView>();
-  for (const item of entitlements ?? []) {
-    byKey.set(item.coworkerKey, item);
-  }
-  const options: CoworkerOption[] = [];
-  for (const key of CHAT_COWORKER_KEYS) {
-    const entitlement = byKey.get(key);
-    const hasProvisioned = Boolean(entitlement?.externalAgentId && entitlement?.externalGrantId);
-    const active = Boolean(entitlement && entitlement.status === 'active' && hasProvisioned);
-    if (key !== 'gm' && !active) continue;
-    options.push({
-      key,
-      name: names[key] || COWORKER_ROSTER[key],
-      status: entitlement ? entitlement.status : 'unprovisioned',
-      active,
-    });
-  }
-  return options;
 }
 
 /**

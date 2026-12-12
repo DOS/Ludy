@@ -612,4 +612,104 @@ suite('bank line to existing posted voucher linking (#8168)', () => {
       linkId: secondLink.linkId,
     });
   });
+
+  it('enforces exact +-7 day sargable window boundaries and installs composite indexes (#8360)', async () => {
+    const idxRows = await admin(async (c) => {
+      const r = await c.query<{ indexname: string; indisvalid: boolean }>(
+        `SELECT ci.relname AS indexname, i.indisvalid
+         FROM pg_catalog.pg_index i
+         JOIN pg_catalog.pg_class ci ON ci.oid = i.indexrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = ci.relnamespace
+         WHERE n.nspname = 'ludy_finance'
+           AND ci.relname IN ('cash_voucher_unlinked_bank_match_idx', 'bank_line_entity_date_idx')
+         ORDER BY ci.relname`,
+      );
+      return r.rows;
+    });
+    expect(idxRows).toEqual([
+      { indexname: 'bank_line_entity_date_idx', indisvalid: true },
+      { indexname: 'cash_voucher_unlinked_bank_match_idx', indisvalid: true },
+    ]);
+
+    // Bank line on 2026-10-15: -7d (2026-10-08) and +7d (2026-10-22) match; -8d (2026-10-07) and +8d (2026-10-23) do not.
+    const vMinus8 = await postBankVoucher({
+      type: 'bank_debit',
+      date: '2026-10-07',
+      cashAccount: '1121.VCB',
+      counterAccount: '6422',
+      amount: '7123456',
+      description: '8 days before line',
+      legalEntityId: entityA,
+    });
+    const vMinus7 = await postBankVoucher({
+      type: 'bank_debit',
+      date: '2026-10-08',
+      cashAccount: '1121.VCB',
+      counterAccount: '6422',
+      amount: '7123456',
+      description: '7 days before line',
+      legalEntityId: entityA,
+    });
+    const vPlus7 = await postBankVoucher({
+      type: 'bank_debit',
+      date: '2026-10-22',
+      cashAccount: '1121.VCB',
+      counterAccount: '6422',
+      amount: '7123456',
+      description: '7 days after line',
+      legalEntityId: entityA,
+    });
+    const vPlus8 = await postBankVoucher({
+      type: 'bank_debit',
+      date: '2026-10-23',
+      cashAccount: '1121.VCB',
+      counterAccount: '6422',
+      amount: '7123456',
+      description: '8 days after line',
+      legalEntityId: entityA,
+    });
+
+    const ids = await importRows('1121.VCB', entityA, [
+      makeRow('2026-10-15', '', '7123456', 'REF-BOUNDARY-1', 'Exact 7 day window boundary check'),
+    ]);
+    const lineId = ids['REF-BOUNDARY-1']!;
+
+    const linkable = await rt.query<BankLinkableVouchers>(
+      'finance.bank.linkable_vouchers',
+      { bankLineId: lineId },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(linkable.vouchers.map((v) => v.id)).toEqual([vMinus7.voucherId, vPlus7.voucherId]);
+    expect(linkable.vouchers.map((v) => v.daysApart)).toEqual([7, 7]);
+    expect(linkable.vouchers.map((v) => v.id)).not.toContain(vMinus8.voucherId);
+    expect(linkable.vouchers.map((v) => v.id)).not.toContain(vPlus8.voucherId);
+
+    const prepared = await rt.execute<{ payload: { checks?: Check[] } }>(
+      'finance.voucher.prepare',
+      {
+        type: 'bank_debit',
+        date: '2026-10-15',
+        cashAccount: '1121.VCB',
+        description: 'Boundary duplicate check',
+        lines: [{ account: '6422', amount: '7123456' }],
+        bankLineId: lineId,
+      },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const dupCheck = prepared.payload.checks?.find((c) => c.id === 'duplicate_bank_voucher');
+    expect(dupCheck?.status).toBe('warn');
+    expect(dupCheck?.message).toContain(vMinus7.code);
+    expect(dupCheck?.message).toContain(vPlus7.code);
+    expect(dupCheck?.message).not.toContain(vMinus8.code);
+    expect(dupCheck?.message).not.toContain(vPlus8.code);
+
+    // Exercise batched linesWithLinkableVouchers query via finance.bank.match_groups.
+    const groups = await rt.query<{ clean: unknown[]; look: unknown[]; more: boolean }>(
+      'finance.bank.match_groups',
+      { bankAccount: '1121.VCB', period: '2026-10', legalEntityId: entityA },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(Array.isArray(groups.clean)).toBe(true);
+    expect(Array.isArray(groups.look)).toBe(true);
+  });
 });

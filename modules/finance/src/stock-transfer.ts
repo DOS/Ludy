@@ -26,7 +26,7 @@ import { oppositeQuantity, plainQuantity } from './domain/stock.ts';
 import { planStockRebalancing, type ItemWarehouseBalances } from './domain/stock-transfer.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
-import { writeStockMove } from './stock.ts';
+import { writeStockMovesBatch, type StockMoveWrite } from './stock.ts';
 import { validateLotForItem } from './stock-lot.ts';
 import { resolveWarehouseId } from './stock-warehouse.ts';
 
@@ -472,25 +472,29 @@ export const stockTransferConfirm = defineCommand({
     }
 
     // Write paired out (-qty) and in (+qty) moves in the same transaction; zero GL entry under entity-wide 156 costing.
+    const pairedMoves: StockMoveWrite[] = [];
     for (const line of lines) {
       const qty = plainQuantity(line.quantity);
-      await writeStockMove(ctx, {
-        itemId: line.item_id,
-        date: transferDate,
-        quantity: oppositeQuantity(qty),
-        warehouseId: header.from_warehouse_id,
-        lotId: line.lot_id,
-        source: { type: 'transfer', transferLineId: line.id, side: 'out' },
-      });
-      await writeStockMove(ctx, {
-        itemId: line.item_id,
-        date: transferDate,
-        quantity: qty,
-        warehouseId: header.to_warehouse_id,
-        lotId: line.lot_id,
-        source: { type: 'transfer', transferLineId: line.id, side: 'in' },
-      });
+      pairedMoves.push(
+        {
+          itemId: line.item_id,
+          date: transferDate,
+          quantity: oppositeQuantity(qty),
+          warehouseId: header.from_warehouse_id,
+          lotId: line.lot_id,
+          source: { type: 'transfer', transferLineId: line.id, side: 'out' },
+        },
+        {
+          itemId: line.item_id,
+          date: transferDate,
+          quantity: qty,
+          warehouseId: header.to_warehouse_id,
+          lotId: line.lot_id,
+          source: { type: 'transfer', transferLineId: line.id, side: 'in' },
+        },
+      );
     }
+    await writeStockMovesBatch(ctx, pairedMoves);
 
     const moves = lines.length * 2;
     ctx.audit({ transferId: header.id, legalEntityId: header.legal_entity_id, moves });
@@ -626,16 +630,17 @@ export const stockTransferReverse = defineCommand({
     const today = await databaseToday(ctx.trx);
     await assertDateNotClosed(ctx, header.legal_entity_id, today);
 
-    for (const m of transferMoves) {
-      await writeStockMove(ctx, {
+    await writeStockMovesBatch(
+      ctx,
+      transferMoves.map((m) => ({
         itemId: m.item_id,
         date: today,
         quantity: oppositeQuantity(m.quantity),
         warehouseId: m.warehouse_id,
         lotId: m.lot_id,
         source: { type: 'reversal', reversesMoveId: m.id },
-      });
-    }
+      })),
+    );
 
     ctx.audit({ transferId: header.id, legalEntityId: header.legal_entity_id, moves: transferMoves.length, reasonLength: input.reason.length });
     return { id: header.id, moves: transferMoves.length };

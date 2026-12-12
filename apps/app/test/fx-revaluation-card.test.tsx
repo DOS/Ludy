@@ -273,7 +273,7 @@ describe('the year-end revaluation card (#6896, #6934)', () => {
   it('shows both required disclosures (Inbox pending check and no automatic next-period reversal) in vi and en', () => {
     const viHtml = render(READY_DATA, 'vi', { role: 'owner', entries: [] });
     expect(viHtml).toContain('data-testid="fx-inbox-disclosure"');
-    expect(viHtml).toContain('Hộp thư');
+    expect(viHtml).toContain('Chứng từ chờ duyệt');
     expect(viHtml).toContain('data-testid="fx-reversal-disclosure"');
     expect(viHtml).toContain('không tự động đảo');
 

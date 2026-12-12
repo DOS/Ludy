@@ -3,8 +3,11 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { isEngageProposalKind, markHiddenText, type EngageProposalView } from '@ludy/kernel-contract';
+import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
+import { money } from '@ludy/l10n-vn';
+import { resolvePartyZnsConsents } from './zns-consent.ts';
+import { zaloShareInfoSettingOf } from './zalo-share-info.ts';
 
 const MAX_FIELDS = 40;
 const VALUE_MAX = 8000;
@@ -51,9 +54,13 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
     case 'kernel.conversation.reply_approved':
     case 'kernel.conversation.reply_privately_approved':
     case 'kernel.conversation.hide_approved':
-      return conversationAbout(trx, orgId, p);
+      return conversationAbout(trx, orgId, p, command);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
+    case 'kernel.conversation.request_info_approved':
+      return requestInfoAbout(trx, orgId, p);
+    case 'kernel.zalo.broadcast_send_approved':
+      return zaloBroadcastAbout(trx, orgId, p);
     case 'crm.booking.create_approved':
       return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
@@ -66,12 +73,16 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return quoteAcceptAbout(trx, orgId, p);
     case 'crm.order.shipment_create_approved':
       return orderShipmentAbout(trx, orgId, p);
+    case 'crm.order.zns_notify_approved':
+      return orderZnsNotifyAbout(trx, orgId, p);
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
       return salesOrderAbout(trx, orgId, p);
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
+    case 'social.occasion.pack_apply_approved':
+      return packApplyAbout(trx, orgId, p);
     case 'email.campaign.schedule_approved':
       return campaignAbout(trx, orgId, p);
     case 'ads.launch.stop_approved':
@@ -87,13 +98,14 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
   }
 }
 
-// The thread itself: the channel, the customer's name and what the customer last wrote (or, for hiding, the comment itself).
-async function conversationAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+// The thread itself: the channel, the customer's name and what the customer last wrote (or, for hiding, the comment itself; for a private reply, the comment it answers). A reply carries the number of the last message the AI read
+// (`lastSeenSeq`); the approval refuses it when the thread has moved on (CONVERSATION_MOVED), so the card says so beforehand (#8200).
+async function conversationAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>, command = ''): Promise<About> {
   const messageId = idOf(p.messageId);
   const conversationId = idOf(p.conversationId);
   if (!messageId && !conversationId) return [];
-  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null }>`
-    SELECT cc.display_name AS channel, cc.provider AS provider, i.display_name AS contact,
+  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; last_seq: string | null }>`
+    SELECT cc.display_name AS channel, cc.provider AS provider, i.display_name AS contact, c.last_seq::text AS last_seq,
            CASE WHEN ${messageId}::uuid IS NOT NULL THEN m.body ELSE (
              SELECT lm.body FROM ludy_kernel.conversation_message lm
              WHERE lm.org_id = c.org_id AND lm.conversation_id = c.id AND lm.direction = 'in' AND lm.platform_removed_at IS NULL
@@ -109,7 +121,9 @@ async function conversationAbout(trx: Transaction<Database>, orgId: string, p: R
   const out: About = [];
   if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
   push(out, 'contact', row.contact);
-  push(out, 'customerMessage', row.said, 600);
+  // A private reply answers one comment: the comment itself, so the approver reads which one (a contact can have several threads).
+  push(out, command === 'kernel.conversation.reply_privately_approved' ? 'targetComment' : 'customerMessage', row.said, 600);
+  if (command === 'kernel.conversation.reply_approved' && typeof p.lastSeenSeq === 'number' && row.last_seq !== null && String(p.lastSeenSeq) !== row.last_seq) push(out, 'conversationMoved', 'yes');
   return out;
 }
 
@@ -123,6 +137,16 @@ async function followUpAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'assignee', rows[0]?.title);
   // A seat that is not active is said on the card (approving would fail closed with POSITION_ARCHIVED for an archived one, #4370): the state is one of the seat's own enum words, never a person's text.
   if (rows[0]?.status === 'archived' || rows[0]?.status === 'paused') push(out, 'assigneeState', rows[0].status);
+  return out;
+}
+
+// Sending the fixed Zalo OA share-info card (#8183): shows the thread context plus the org's owner-configured
+// fixed card title and subtitle read directly from ludy_kernel.conversation_setting (never AI text).
+async function requestInfoAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out = await conversationAbout(trx, orgId, p, 'kernel.conversation.request_info_approved');
+  const setting = await zaloShareInfoSettingOf({ trx, orgId });
+  push(out, 'shareInfoTitle', setting.title, 120);
+  push(out, 'shareInfoSubtitle', setting.subtitle, 320);
   return out;
 }
 
@@ -189,6 +213,10 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   push(out, 'quoteTotal', row.total);
   push(out, 'party', row.party);
   push(out, 'partyEmail', row.email);
+  // An address the AI proposes that is not the customer's own on file is flagged, so the approver does not have to compare the two (#8200). Compared as the mail system does: trimmed, case-insensitive.
+  const to = typeof p.to === 'string' ? p.to.trim().toLowerCase() : '';
+  // Only a send by email goes to an address: by link the address is not used.
+  if (p.via === 'email' && to !== '' && to !== (row.email ?? '').trim().toLowerCase()) push(out, 'recipientMismatch', 'yes');
   return out;
 }
 
@@ -199,10 +227,10 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   const quoteId = idOf(p.quoteId);
   const messageId = idOf(p.messageId);
   if (!quoteId || !messageId) return out;
-  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; by_customer: boolean | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
+  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; by_customer: boolean | null; linked_by: string | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
     SELECT cc.display_name AS channel, cc.provider AS provider, a.display_name AS contact, m.body AS said, m.direction AS direction,
            (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = c.party_id) AS same_party,
-           (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
+           (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer, c.party_linked_by AS linked_by,
            (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at AND m.received_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
     FROM ludy_crm.quote q
     LEFT JOIN ludy_kernel.conversation_message m ON m.org_id = q.org_id AND m.id = ${messageId}::uuid
@@ -220,13 +248,16 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
-  push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
+  push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : row.linked_by !== 'person' ? 'linked_by_app' : !row.after_send ? 'before_send' : 'ok');
   return out;
 }
 
-// Creating a GHN shipment from a confirmed sales order (#6823): shows the order number, buyer/customer name, carrier (GHN), and quoted fee in VND.
+// Creating a GHN shipment from a confirmed sales order (#6823, #8195): shows the order number, buyer/customer name,
+// carrier (GHN), and server-owned quoted fee with timestamp plus recipient, phone, delivery address, COD, and parcel weight
+// read directly from ludy_crm.sales_order_shipment (never from the AI's proposal payload).
 async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const orderId = idOf(p.orderId);
+  const shipmentId = idOf(p.shipmentId);
   const out: About = [];
   if (orderId) {
     const { rows } = await sql<{ number: string | null; buyer: string | null }>`
@@ -241,8 +272,78 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
     }
   }
   push(out, 'carrier', 'GHN');
-  if (typeof p.quotedFeeVnd === 'string' && p.quotedFeeVnd.trim()) {
-    push(out, 'quotedFee', `${p.quotedFeeVnd.trim()} VND`);
+  if (orderId && shipmentId) {
+    const { rows } = await sql<{
+      quoted_fee_vnd: string;
+      quoted_at: Date | string | null;
+      cod_amount_vnd: string;
+      weight_grams: number;
+      recipient_name: string | null;
+      recipient_phone: string | null;
+      recipient_address: string | null;
+    }>`
+      SELECT s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at, s.cod_amount_vnd::text AS cod_amount_vnd,
+             s.weight_grams, s.recipient_name, s.recipient_phone, s.recipient_address
+      FROM ludy_crm.sales_order_shipment s
+      WHERE s.org_id = ${orgId}::uuid AND s.id = ${shipmentId}::uuid AND s.order_id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const s = rows[0];
+    if (s) {
+      if (s.quoted_at !== null) {
+        push(out, 'quotedFee', `${s.quoted_fee_vnd} VND (${new Date(s.quoted_at).toISOString()})`);
+      }
+      push(out, 'shipmentRecipient', s.recipient_name);
+      push(out, 'shipmentPhone', s.recipient_phone);
+      push(out, 'shipmentAddress', s.recipient_address, 300);
+      push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
+      push(out, 'shipmentWeight', `${s.weight_grams} g`);
+    }
+  }
+  return out;
+}
+
+// Sending a one-off Zalo ZNS order notice (#8178): reads server-owned order number, buyer name,
+// notice type, proven PDPL consent state (with at most last 3 phone digits), and template VND cost directly from DB.
+async function orderZnsNotifyAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  const rawNoticeType = typeof p.noticeType === 'string' && (ORDER_ZNS_NOTICE_TYPES as readonly string[]).includes(p.noticeType) ? (p.noticeType as OrderZnsNoticeType) : null;
+  const out: About = [];
+  if (orderId) {
+    const { rows } = await sql<{ number: string | null; buyer: string | null; party_id: string | null; phone: string | null; erased_at: Date | string | null }>`
+      SELECT o.number AS number, o.buyer_name AS buyer, p.id AS party_id, p.phone AS phone, p.erased_at AS erased_at
+      FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_kernel.party p0 ON p0.org_id = o.org_id AND p0.id = o.party_id
+      LEFT JOIN ludy_kernel.party p ON p.org_id = p0.org_id AND p.id = coalesce(p0.duplicate_of, p0.id)
+      WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      push(out, 'order', row.number);
+      push(out, 'party', row.buyer);
+      if (row.party_id) {
+        const consents = await resolvePartyZnsConsents({ trx, orgId }, [{ id: row.party_id, phone: row.phone, erased_at: row.erased_at }]);
+        const consent = consents.get(row.party_id);
+        if (consent?.proven && consent.phoneLast3) {
+          push(out, 'znsConsent', `proven:...${consent.phoneLast3}`);
+        } else if (consent?.validPhone) {
+          push(out, 'znsConsent', 'unproven');
+        } else {
+          push(out, 'znsConsent', 'invalid_phone');
+        }
+      }
+    }
+  }
+  if (rawNoticeType) {
+    push(out, 'noticeType', rawNoticeType);
+    const tmpl = await trx
+      .selectFrom('ludy_crm.order_zns_template')
+      .select(['unit_cost_vnd'])
+      .where('org_id', '=', orgId)
+      .where('notice_type', '=', rawNoticeType)
+      .executeTakeFirst();
+    if (tmpl?.unit_cost_vnd) {
+      push(out, 'znsCost', `${tmpl.unit_cost_vnd} VND`);
+    }
   }
   return out;
 }
@@ -287,6 +388,40 @@ async function postAbout(trx: Transaction<Database>, orgId: string, p: Record<st
   const out: About = [];
   push(out, 'post', post.shown);
   push(out, 'channels', channels.map((c) => textOf(c.name ?? '').slice(0, 100)).filter(Boolean).join(', '), 700);
+  return out;
+}
+
+// An occasion campaign pack (#8177): what the one approval would do, in words. The posts that would get the pack label are read from the records now (their title or the start of their text, and whether they are still
+// open), so an approver reads what they are about to label and not ids; the calendar notes and ideas are shown as the AI wrote them (marked, bounded). Each list starts with its count. Counts and lines are bounded
+// as the payload is (20 posts, 10 notes, 10 ideas); an id the database does not know is left out of the list but still counted, because the approval will report it as skipped.
+const PACK_LINES_MAX = 20;
+async function packApplyAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out: About = [];
+  const ids = Array.isArray(p.postIds) ? p.postIds.slice(0, PACK_LINES_MAX).map(idOf).filter((v): v is string => v !== null) : [];
+  if (ids.length > 0) {
+    const { rows } = await sql<{ shown: string | null; status: string; archived: boolean }>`
+      SELECT COALESCE(NULLIF(pg_catalog.btrim(p.title), ''), NULLIF(pg_catalog.left(p.body, 80), ''), '-') AS shown, p.status AS status, p.archived_at IS NOT NULL AS archived
+      FROM ludy_social.post p
+      WHERE p.org_id = ${orgId}::uuid AND p.id = ANY(${ids}::uuid[])
+      ORDER BY p.created_at, p.id
+      LIMIT ${PACK_LINES_MAX}`.execute(trx);
+    // The state in words an approver reads (the approver's screens are Vietnamese first); a state outside the map shows as it is.
+    const STATE_VI: Record<string, string> = { draft: 'nháp', scheduled: 'đã lên lịch', publishing: 'đang đăng', published: 'đã đăng', partially_published: 'đã đăng một phần', failed: 'lỗi', cancelled: 'đã hủy' };
+    const lines = rows.map((r) => `• ${textOf(r.shown ?? '-').slice(0, 100)} [${r.archived ? 'đã lưu trữ' : (STATE_VI[r.status] ?? r.status)}]`);
+    push(out, 'packPosts', [String(ids.length), ...lines].join('\n'), 2400);
+  }
+  const notes = Array.isArray(p.notes) ? p.notes.slice(0, PACK_LINES_MAX) : [];
+  const noteLines = notes.flatMap((n) => {
+    const note = n as { on?: unknown; title?: unknown } | null;
+    return note && typeof note.on === 'string' && typeof note.title === 'string' ? [`• ${textOf(note.on).slice(0, 10)}: ${textOf(note.title).slice(0, 120)}`] : [];
+  });
+  if (noteLines.length > 0) push(out, 'packNotes', [String(noteLines.length), ...noteLines].join('\n'), 2400);
+  const ideas = Array.isArray(p.ideas) ? p.ideas.slice(0, PACK_LINES_MAX) : [];
+  const ideaLines = ideas.flatMap((i) => {
+    const idea = i as { title?: unknown; note?: unknown } | null;
+    return idea && typeof idea.title === 'string' ? [`• ${textOf(idea.title).slice(0, 200)}${typeof idea.note === 'string' ? ` (${textOf(idea.note).slice(0, 500)})` : ''}`] : [];
+  });
+  if (ideaLines.length > 0) push(out, 'packIdeas', [String(ideaLines.length), ...ideaLines].join('\n'), 4800);
   return out;
 }
 
@@ -354,5 +489,90 @@ async function launchAbout(trx: Transaction<Database>, orgId: string, command: s
   push(out, 'launchState', row.state);
   if (row.budget) push(out, 'launchBudget', [row.budget, row.currency].filter(Boolean).join(' '));
   if (command === 'ads.schedule.shorten_approved') push(out, 'launchEnds', row.ends);
+  return out;
+}
+
+// Zalo OA follower broadcast approval card (#8182): reads exact text, Social library image filename, button label & https
+// link, live eligible follower count (excluding unfollows and opt-outs), VND cost estimate, monthly cap, and cooldown status
+// directly from the database (never from AI-supplied proposal text).
+async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const broadcastId = idOf(p.broadcastId);
+  if (!broadcastId) return [];
+  const { rows } = await sql<{
+    channel: string | null;
+    body: string;
+    image_filename: string | null;
+    button_label: string | null;
+    button_url: string | null;
+    recency_days: number;
+    unit_cost_vnd: string | null;
+    monthly_cap_vnd: string | null;
+    cooldown_days: number | null;
+    eligible_count: string;
+    last_sent_at: Date | null;
+  }>`
+    SELECT cc.display_name AS channel,
+           b.body AS body,
+           f.filename AS image_filename,
+           b.button_label AS button_label,
+           b.button_url AS button_url,
+           b.recency_days AS recency_days,
+           COALESCE(cfg.unit_cost_vnd, b.unit_cost_vnd)::text AS unit_cost_vnd,
+           COALESCE(cfg.monthly_cap_vnd, 0)::text AS monthly_cap_vnd,
+           COALESCE(cfg.cooldown_days, 7) AS cooldown_days,
+           (
+             SELECT pg_catalog.count(DISTINCT ci.external_user_id)::text
+             FROM ludy_kernel.conversation c
+             INNER JOIN ludy_kernel.conversation_identity ci
+               ON ci.org_id = c.org_id AND ci.id = c.identity_id
+             WHERE c.org_id = b.org_id
+               AND c.channel_connection_id = b.channel_connection_id
+               AND c.kind = 'direct'
+               AND ci.provider = 'zalo_oa'
+               AND ci.erased_at IS NULL
+               AND ci.external_user_id <> ''
+               AND c.last_inbound_at IS NOT NULL
+               AND c.last_inbound_at >= pg_catalog.now() - pg_catalog.make_interval(days => b.recency_days)
+               AND NOT EXISTS (
+                 SELECT 1 FROM ludy_kernel.zalo_broadcast_opt_out o
+                 WHERE o.org_id = c.org_id
+                   AND o.channel_connection_id = c.channel_connection_id
+                   AND o.external_user_id_hash = ludy_kernel.mail_address_hash(
+                     'zalo_broadcast:' || c.org_id::text || ':' || c.channel_connection_id::text || ':' || ci.external_user_id
+                   )
+               )
+           ) AS eligible_count,
+           (
+             SELECT pg_catalog.max(COALESCE(b2.sent_at, b2.approved_at, b2.updated_at))
+             FROM ludy_kernel.zalo_broadcast b2
+             WHERE b2.org_id = b.org_id
+               AND b2.channel_connection_id = b.channel_connection_id
+               AND b2.id <> b.id
+               AND b2.status IN ('queued', 'sending', 'sent', 'unknown')
+           ) AS last_sent_at
+    FROM ludy_kernel.zalo_broadcast b
+    LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = b.org_id AND cc.id = b.channel_connection_id
+    LEFT JOIN ludy_kernel.zalo_broadcast_config cfg ON cfg.org_id = b.org_id AND cfg.channel_connection_id = b.channel_connection_id
+    LEFT JOIN ludy_kernel.file f ON f.org_id = b.org_id AND f.id = b.media_file_id
+    WHERE b.org_id = ${orgId}::uuid AND b.id = ${broadcastId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const count = Math.min(Number(row.eligible_count ?? 0), ZALO_BROADCAST_MAX_RECIPIENTS);
+  const unit = money(row.unit_cost_vnd ?? '0');
+  const cap = money(row.monthly_cap_vnd ?? '0');
+  const cost = unit.times(count);
+  const cooldownDays = row.cooldown_days ?? 7;
+  const nextAllowed = row.last_sent_at ? new Date(row.last_sent_at.getTime() + cooldownDays * 86_400_000) : null;
+  const cooldownActive = nextAllowed !== null && nextAllowed.getTime() > Date.now();
+  const out: About = [];
+  if (row.channel) push(out, 'channel', `zalo_oa: ${row.channel}`);
+  push(out, 'zaloBroadcastText', row.body, 2000);
+  if (row.image_filename) push(out, 'zaloBroadcastImage', row.image_filename, 200);
+  if (row.button_label && row.button_url) push(out, 'zaloBroadcastButton', `${row.button_label} (${row.button_url})`, 2150);
+  push(out, 'zaloBroadcastAudience', `${count} (${row.recency_days}d)`);
+  push(out, 'zaloBroadcastCost', `${cost.toFixed(2)} VND`);
+  push(out, 'zaloBroadcastCap', `${cap.toFixed(2)} VND`);
+  if (cooldownActive && nextAllowed) push(out, 'zaloBroadcastCooldown', nextAllowed.toISOString());
   return out;
 }

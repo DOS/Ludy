@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A CRM deal or booking written as a sentence for the finance coworker's text box on a sales invoice draft (#2721). The person sees the sentence in the box and may edit it before asking, so
 // what the coworker reads is what is on screen, and its figures are checked against that text as for any typed text. No browser or API imports, so it is unit tested.
-import type { BookingItem } from '@ludy/kernel-contract';
+import { vietnamDate, type BookingItem } from '@ludy/kernel-contract';
 
 const NOTE_MAX = 200;
 const oneLine = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
@@ -25,5 +25,5 @@ export function appendSource(typed: string, sentence: string, max: number): stri
 
 /** The date a booking starts on in Vietnam (the invoice's calendar), YYYY-MM-DD: the UTC date would be a day early for a booking between 00:00 and 07:00 Vietnam time. */
 export function bookingDay(startsAt: string): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(startsAt));
+  return vietnamDate(startsAt);
 }

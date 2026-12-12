@@ -12,7 +12,9 @@ import {
   TASK_CHECKLIST_STEPS_MAX,
   TASK_CHECKLIST_STEP_MAX,
   serializeTaskChecklist,
+  type ProjectBillingMode,
   type ProjectBoard,
+  type ProjectBudgetCurrency,
   type ProjectCandidateTask,
   type ProjectCustomField,
   type ProjectCycle,
@@ -64,6 +66,12 @@ import {
 import { ProjectTaskLabelsSelector } from './project-labels-dialog.tsx';
 import { ProjectSubIssuesSection } from './project-sub-issues.tsx';
 import { ProjectTaskAttachmentsSection } from './project-task-attachments.tsx';
+import {
+  ProjectBudgetFields,
+  isValidBudgetAmountInput,
+  isValidBudgetHoursInput,
+  type ProjectBudgetDraft,
+} from './projects/project-budget-card.tsx';
 import { TaskChecklistEditor, hasBlankChecklistStep, isTaskStaleRevision, normalizeChecklistSteps, taskRevisionPrecondition } from './task-checklist.tsx';
 import { ProjectTaskGithubLinks } from './project-task-github-links.tsx';
 import { ProjectTaskVyAssistPanel } from './project-task-vy-assist-panel.tsx';
@@ -1351,6 +1359,10 @@ export function buildProjectDetailsUpdateInput(params: {
   cyclesEnabled: boolean;
   cycleDurationWeeks: number;
   pointsEnabled: boolean;
+  billingMode?: ProjectBillingMode | null | undefined;
+  budgetAmount?: string | null | undefined;
+  budgetCurrency?: ProjectBudgetCurrency | undefined;
+  budgetHours?: string | null | undefined;
 }): ProjectUpdateInput {
   return {
     projectId: params.projectId,
@@ -1361,6 +1373,10 @@ export function buildProjectDetailsUpdateInput(params: {
     cyclesEnabled: params.cyclesEnabled,
     cycleDurationWeeks: params.cycleDurationWeeks,
     pointsEnabled: params.pointsEnabled,
+    ...(params.billingMode !== undefined ? { billingMode: params.billingMode } : {}),
+    ...(params.budgetAmount !== undefined ? { budgetAmount: params.budgetAmount } : {}),
+    ...(params.budgetCurrency !== undefined ? { budgetCurrency: params.budgetCurrency } : {}),
+    ...(params.budgetHours !== undefined ? { budgetHours: params.budgetHours } : {}),
   };
 }
 
@@ -1419,6 +1435,13 @@ function ProjectSettingsPanel({
   const tc = useTranslations('common');
   const formId = useId();
 
+  const initialHasBudget =
+    project.billingMode !== null && project.billingMode !== undefined
+      ? true
+      : project.budgetAmount !== null && project.budgetAmount !== undefined
+        ? true
+        : project.budgetHours !== null && project.budgetHours !== undefined;
+
   const initialBaseline = {
     name: project.name,
     description: project.description ?? '',
@@ -1426,6 +1449,10 @@ function ProjectSettingsPanel({
     cyclesEnabled: project.cyclesEnabled ?? false,
     cycleDurationWeeks: project.cycleDurationWeeks ?? 2,
     pointsEnabled: project.pointsEnabled ?? false,
+    billingMode: (project.billingMode ?? '') as '' | ProjectBillingMode,
+    budgetCurrency: (project.budgetCurrency ?? 'VND') as ProjectBudgetCurrency,
+    budgetAmount: project.budgetAmount ?? '',
+    budgetHours: project.budgetHours ?? '',
   };
 
   const [name, setName] = useState(initialBaseline.name);
@@ -1434,6 +1461,15 @@ function ProjectSettingsPanel({
   const [cyclesEnabled, setCyclesEnabled] = useState(initialBaseline.cyclesEnabled);
   const [cycleDurationWeeks, setCycleDurationWeeks] = useState(initialBaseline.cycleDurationWeeks);
   const [pointsEnabled, setPointsEnabled] = useState(initialBaseline.pointsEnabled);
+  const [budgetExpanded, setBudgetExpanded] = useState(initialHasBudget);
+  const [budgetDraft, setBudgetDraft] = useState<ProjectBudgetDraft>({
+    billingMode: initialBaseline.billingMode,
+    budgetCurrency: initialBaseline.budgetCurrency,
+    budgetAmount: initialBaseline.budgetAmount,
+    budgetHours: initialBaseline.budgetHours,
+  });
+  const [budgetAmountError, setBudgetAmountError] = useState(false);
+  const [budgetHoursError, setBudgetHoursError] = useState(false);
   const [baseline, setBaseline] = useState(initialBaseline);
   const [nameError, setNameError] = useState(false);
 
@@ -1456,6 +1492,11 @@ function ProjectSettingsPanel({
   const otherMutationError = setStatus.error ?? setOwner.error ?? addMember.error ?? removeMember.error ?? archive.error;
   const eligibleOwners = members.filter((m) => m.role !== 'viewer');
   const projectMemberCount = members.filter((m) => m.onProject).length;
+  const budgetDirty =
+    budgetDraft.billingMode !== baseline.billingMode ||
+    budgetDraft.budgetCurrency !== baseline.budgetCurrency ||
+    budgetDraft.budgetAmount.trim() !== baseline.budgetAmount.trim() ||
+    budgetDraft.budgetHours.trim() !== baseline.budgetHours.trim();
   const dirty =
     editable &&
     (name !== baseline.name ||
@@ -1463,7 +1504,8 @@ function ProjectSettingsPanel({
       visibility !== baseline.visibility ||
       cyclesEnabled !== baseline.cyclesEnabled ||
       cycleDurationWeeks !== baseline.cycleDurationWeeks ||
-      pointsEnabled !== baseline.pointsEnabled);
+      pointsEnabled !== baseline.pointsEnabled ||
+      budgetDirty);
 
   const saveDetails = (e: FormEvent) => {
     e.preventDefault();
@@ -1473,7 +1515,16 @@ function ProjectSettingsPanel({
       setNameError(true);
       return;
     }
+    const validAmount = isValidBudgetAmountInput(budgetDraft.budgetAmount);
+    const validHours = isValidBudgetHoursInput(budgetDraft.budgetHours);
+    setBudgetAmountError(!validAmount);
+    setBudgetHoursError(!validHours);
+    if (!validAmount || !validHours) return;
+
     const nextDesc = description.trim() ? description.trim() : null;
+    const nextBillingMode = budgetDraft.billingMode === '' ? null : budgetDraft.billingMode;
+    const nextBudgetAmount = budgetDraft.budgetAmount.trim() === '' ? null : budgetDraft.budgetAmount.trim();
+    const nextBudgetHours = budgetDraft.budgetHours.trim() === '' ? null : budgetDraft.budgetHours.trim();
     update.mutate(
       {
         ...buildProjectDetailsUpdateInput({
@@ -1485,14 +1536,30 @@ function ProjectSettingsPanel({
           cyclesEnabled,
           cycleDurationWeeks,
           pointsEnabled,
+          ...(budgetDirty
+            ? {
+                billingMode: nextBillingMode,
+                budgetCurrency: budgetDraft.budgetCurrency,
+                budgetAmount: nextBudgetAmount,
+                budgetHours: nextBudgetHours,
+              }
+            : {}),
         }),
         idempotencyKey: crypto.randomUUID(),
       },
       {
         onSuccess: () => {
           const savedDesc = nextDesc ?? '';
+          const savedAmount = nextBudgetAmount ?? '';
+          const savedHours = nextBudgetHours ?? '';
           setName(trimmed);
           setDescription(savedDesc);
+          setBudgetDraft({
+            billingMode: budgetDraft.billingMode,
+            budgetCurrency: budgetDraft.budgetCurrency,
+            budgetAmount: savedAmount,
+            budgetHours: savedHours,
+          });
           setBaseline({
             name: trimmed,
             description: savedDesc,
@@ -1500,6 +1567,10 @@ function ProjectSettingsPanel({
             cyclesEnabled,
             cycleDurationWeeks,
             pointsEnabled,
+            billingMode: budgetDraft.billingMode,
+            budgetCurrency: budgetDraft.budgetCurrency,
+            budgetAmount: savedAmount,
+            budgetHours: savedHours,
           });
         },
       },
@@ -1768,6 +1839,62 @@ function ProjectSettingsPanel({
             <span className="block text-xs text-muted-foreground">{t('cycles.enablePointsHint')}</span>
           </span>
         </label>
+      </div>
+      <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3" data-testid="settings-budget-section">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-foreground">{t('budget.sectionTitle')}</p>
+            <p className="text-xs text-muted-foreground">{t('budget.optionalHint')}</p>
+          </div>
+          {!budgetExpanded && editable && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 shrink-0 sm:min-h-9"
+              onClick={() => setBudgetExpanded(true)}
+              data-testid="settings-budget-expand-btn"
+            >
+              {t('budget.configureBtn')}
+            </Button>
+          )}
+        </div>
+        {budgetExpanded && (
+          <div className="space-y-2">
+            <ProjectBudgetFields
+              idPrefix={`settings-budget-${project.id}`}
+              draft={budgetDraft}
+              disabled={!editable || update.isPending}
+              amountError={budgetAmountError}
+              hoursError={budgetHoursError}
+              onChange={(next) => {
+                setBudgetDraft(next);
+                if (budgetAmountError && isValidBudgetAmountInput(next.budgetAmount)) setBudgetAmountError(false);
+                if (budgetHoursError && isValidBudgetHoursInput(next.budgetHours)) setBudgetHoursError(false);
+              }}
+            />
+            {editable && (budgetDraft.billingMode !== '' || budgetDraft.budgetAmount.trim() !== '' || budgetDraft.budgetHours.trim() !== '') && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11 text-xs text-destructive sm:min-h-8"
+                onClick={() => {
+                  setBudgetDraft({
+                    billingMode: '',
+                    budgetCurrency: budgetDraft.budgetCurrency,
+                    budgetAmount: '',
+                    budgetHours: '',
+                  });
+                  setBudgetAmountError(false);
+                  setBudgetHoursError(false);
+                }}
+              >
+                {t('budget.clearBtn')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
       {onOpenCustomFields && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">

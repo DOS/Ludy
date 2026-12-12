@@ -91,6 +91,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['ads', 'crm', 'email', 'social'],
     why: "the Inbox card of an Engage proposal (E4 #3863) says what the proposal is about, read as the approver: a booking and its event type (crm), a quote and its customer (crm), a post and its variants (social), an Email campaign with its audience and topic (email, #6441) and a live ad launch with its draft and account (ads). The kernel cannot import a module and the card shows the thing to be changed, so it reads those rows by plain SQL, only for the commands of the twin list, in the approver's own context (RLS applies) and only for an owner or an admin",
   },
+  'packages/kernel/src/zns-consent.ts': {
+    modules: ['crm'],
+    why: 'shared proven-consent resolver (#8178, #8197) used by kernel.mcp.parties, engage-view.ts, and CRM order ZNS commands reads ludy_crm.party_zns_consent under caller RLS; migrations always create the table and zero rows fail closed (unproven) when CRM is off',
+  },
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
     why: 'kernel.mail.queue.begin checks ludy_email.subscription when ctx.installed(\'email\') is true and the queued marketing mail carries contactPointId and topicId, suppressing pre-queued Batch 2 messages immediately after one-click or preference topic opt-out (#543)',
@@ -123,13 +127,17 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['crm', 'email', 'finance', 'hr', 'meetings', 'notes', 'projects', 'sign', 'social'],
     why: 'the personal-data registry, find and erase: an erasure reaches data an earlier install of the module left, whatever is installed now; private notes and to-dos are counted through crove_notes.private_matches (#1678); the payroll people (#2530) are registered here and their sealed columns listed; the meeting columns (#2579) are registered, and erased by deleting the meeting; project names and descriptions (#2591) are redacted in place; unsealed crove_sign.signer rows are deleted on erasure via crove_sign.personal_erase_unsealed_signers (#3427), eSign OTP emails via crove_sign.personal_erase_otp (#3323), and matching crove_sign.kyc_check findings via crove_sign.personal_data_erase_kyc_check (#4443); email opt-in tokens are revoked via ludy_email.personal_data_erase_opt_in_tokens and active subscriptions closed via append-only ludy_email.consent_event/subscription while keeping a non-liftable erasure hash in mail_suppression (#542)',
   },
+  'packages/kernel/src/proposal-resubmit.ts': {
+    modules: ['finance'],
+    why: 'kernel.proposal.resubmit checks and appends ludy_finance.recurring_expense_generation under the shared recurring_expense_generation advisory lock for expired finance.voucher.record proposals (#8255) whatever is installed now (finance.voucher.prepare itself runs only when finance is installed), preventing duplicate vouchers across resubmit and finance.recurring_expense.generate_drafts',
+  },
   'packages/kernel/src/push.ts': {
     modules: ['meetings'],
     why: 'kernel.push.targets calls the worker-only definer ludy_meetings.can_read_meeting_for_push (#4589) for meeting-scoped push kinds (meetings.summary_ready, meetings.tracker_alert) so revoked readers, demoted members, or deleted/expired meetings are not pushed; the definer also returns false when meetings is off (org_app_on)',
   },
   'packages/kernel/src/queries.ts': {
-    modules: ['sign'],
-    why: 'kernel.file.get checks crove_sign.can_read_sign_file for sign_document, sign_sealed, sign_certificate, sign_attachment and sign_deposit_qr rows (#3553, #3818, #4723) whatever is installed now, so a confidential HR contract PDF, certificate, signer attachment or org deposit QR stored by an earlier install of sign stays restricted to its allowed roles even when sign is off',
+    modules: ['finance', 'sign'],
+    why: 'kernel.file.get checks crove_sign.can_read_sign_file for sign_document, sign_sealed, sign_certificate, sign_attachment and sign_deposit_qr rows (#3553, #3818, #4723) whatever is installed now, so a confidential HR contract PDF, certificate, signer attachment or org deposit QR stored by an earlier install of sign stays restricted to its allowed roles even when sign is off; and kernel.inbox.get checks ludy_finance.recurring_expense_generation for expired finance.voucher.record proposals (#8255) whatever is installed now so superseded recurring voucher drafts never advertise canResubmit',
   },
   'apps/kernel/src/meta-deletion.ts': { modules: ['ads'], why: "Meta's one data deletion callback fans a verified request out to the Ads side (crove_ads.deletion_request) as well as to the conversations (CV6, #2305): the Ads definers are called only for a secret the deployment holds for the Ads app" },
   'apps/kernel/src/minutes-link.ts': { modules: ['meetings'], why: "the public read of published minutes by link (#4822): POST /api/minutes/view has no org and no member, so it calls the one definer ludy_meetings.minutes_link_view with the token and returns its page; it reads no table and takes no org from the caller" },

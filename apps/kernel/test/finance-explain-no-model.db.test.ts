@@ -109,6 +109,7 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
   // records the names of the queries run.
   const seen: string[] = [];
   const names = () => seen.filter((n) => n.startsWith('finance.'));
+  let readerCalls = 0;
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -141,8 +142,34 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
     const deps = { config, runtime: counting, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool };
     appOff = createHttpApp({ ...deps, aiEnabled: false });
     // A stand-in reader that refuses every note: the answer is then not `off`, and the report has been read.
-    const refuse = async () => ({ kind: 'none' as const, code: 'stand-in' });
-    const reader = { cashForecastSentence: refuse, overviewSentence: refuse, expenseVarianceNotes: refuse, unusualEntriesNotes: refuse, quarterSummaryNotes: refuse } as unknown as ConversationReader;
+    const refuse = async () => {
+      readerCalls++;
+      return { kind: 'none' as const, code: 'stand-in' };
+    };
+    const reader = {
+      cashForecastSentence: refuse,
+      overviewSentence: refuse,
+      expenseVarianceNotes: refuse,
+      unusualEntriesNotes: refuse,
+      quarterSummaryNotes: refuse,
+      monthEndSummary: async () => {
+        readerCalls++;
+        return {
+          kind: 'summary' as const,
+          summary: 'LLM summary',
+          topActions: [{ actionKey: 'lock_period' as const, reason: 'Period is clean and ready to lock.' }],
+        };
+      },
+      suggestExportTemplate: async () => {
+        readerCalls++;
+        return {
+          aiStatus: 'ok' as const,
+          sheetName: 'AI',
+          dateFormat: 'DD/MM/YYYY' as const,
+          columns: [{ header: 'Ngày', fieldKey: 'entryDate' as const }],
+        };
+      },
+    } as unknown as ConversationReader;
     appOn = createHttpApp({ ...deps, aiEnabled: false, conversationReader: reader });
 
     const a = await createOrg(ownerA, 'Công ty A');
@@ -215,14 +242,71 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
         expect(((await response.json()) as { json: unknown }).json).toEqual(endpoint.off);
       });
 
-      it('with a model reads the report once and makes no separate entity check', async () => {
+      it('with a model checks kill switch, reads the report once and makes no separate entity check', async () => {
         seen.length = 0;
         const response = await call(appOn, ownerA, endpoint.path, endpoint.body, slugA);
         const calls = names();
         expect(response.status).toBe(200);
         expect(((await response.json()) as { json: { ai: string } }).json.ai).not.toBe('off');
-        expect(calls).toEqual([endpoint.report]);
+        expect(calls).toEqual(['finance.ly_ops.kill_switch.check', endpoint.report, 'finance.ly_ops.kill_switch.check']);
       });
     });
   }
+
+  describe('AI kill-switch enforcement and Month-End report cache (#8356)', () => {
+    it('does not double-compute tax_risk_audit.period when crossAudit and summary run on load', async () => {
+      seen.length = 0;
+      const [auditRes, summaryRes] = await Promise.all([
+        call(appOn, ownerA, 'financeMonthEnd/crossAudit', { month: ENDED_MONTH }, slugA),
+        call(appOn, ownerA, 'financeMonthEnd/summary', { month: ENDED_MONTH, lang: 'vi' }, slugA),
+      ]);
+      expect(auditRes.status).toBe(200);
+      expect(summaryRes.status).toBe(200);
+      const auditCalls = names().filter((n) => n === 'finance.tax_risk_audit.period');
+      expect(auditCalls).toHaveLength(1);
+    });
+
+    it('engaging the finance kill switch stops LLM calls on explain*, financeMonthEnd.summary, and exportTemplates.suggest', async () => {
+      const stopRes = await call(
+        appOn,
+        ownerA,
+        'agents/stop',
+        { scope: 'module', target: 'finance', reason: 'kill-switch test #8356', idempotencyKey: randomUUID() },
+        slugA,
+      );
+      expect(stopRes.status).toBe(200);
+
+      seen.length = 0;
+      readerCalls = 0;
+
+      const explainRes = await call(appOn, ownerA, 'financeOverview/explain', { range: 'last_30_days' }, slugA);
+      expect(explainRes.status).toBe(200);
+      expect(((await explainRes.json()) as { json: unknown }).json).toEqual({ ai: 'off', text: null });
+      expect(names()).toEqual(['finance.ly_ops.kill_switch.check', 'finance.explain.access']);
+
+      const monthCloseRes = await call(appOn, ownerA, 'financeMonthClose/explain', { month: ENDED_MONTH, lang: 'vi' }, slugA);
+      expect(monthCloseRes.status).toBe(200);
+      expect(((await monthCloseRes.json()) as { json: unknown }).json).toEqual({ ai: 'off', text: null, order: [] });
+
+      const summaryRes = await call(appOn, ownerA, 'financeMonthEnd/summary', { month: ENDED_MONTH, lang: 'vi' }, slugA);
+      expect(summaryRes.status).toBe(200);
+      const summaryJson = ((await summaryRes.json()) as { json: { ai: string; fallback: boolean } }).json;
+      expect(summaryJson.ai).toBe('off');
+      expect(summaryJson.fallback).toBe(true);
+
+      const suggestRes = await call(
+        appOn,
+        ownerA,
+        'exportTemplates/suggest',
+        { voucherKind: 'cash', prompt: 'unknown custom columns xyz', language: 'en' },
+        slugA,
+      );
+      expect(suggestRes.status).toBe(200);
+      const suggestJson = ((await suggestRes.json()) as { json: { source: string; aiStatus: string } }).json;
+      expect(suggestJson.source).toBe('deterministic');
+      expect(suggestJson.aiStatus).toBe('off');
+
+      expect(readerCalls).toBe(0);
+    });
+  });
 });

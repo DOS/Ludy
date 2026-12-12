@@ -1,5 +1,6 @@
 import { Decimal, approxEqual, money, sum, toMoney, type Money } from './money.ts';
 import { parseTaxCode } from './tax-code.ts';
+import { pickResidualIndex } from './vat-residual.ts';
 
 // Normalized purchase invoice, produced by the e-invoice XML parser or by AI extraction.
 export interface InvoiceParty {
@@ -281,10 +282,7 @@ export function roundInvoiceToDong<T extends DongRoundable>(invoice: T): DongRou
   if (difference.abs().greaterThan(lines.filter((l) => l.nature === 'goods' || l.nature === 'discount').length)) return refused;
   let lineNo: number | null = null;
   if (!difference.isZero()) {
-    let largest = -1;
-    lines.forEach((l, i) => {
-      if (l.nature === 'goods' && (largest < 0 || money(l.amount).abs().greaterThan(money(lines[largest]!.amount).abs()))) largest = i;
-    });
+    const largest = pickResidualIndex(lines.map((l) => ({ weight: money(l.amount), eligible: l.nature === 'goods' })));
     if (largest < 0) return refused;
     const before = money(lines[largest]!.amount);
     const adjusted = before.plus(difference);

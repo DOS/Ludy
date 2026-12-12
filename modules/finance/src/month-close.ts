@@ -9,6 +9,7 @@ import { zFinanceMonthCloseInput, type FinanceMonthCloseInput, type MonthClose, 
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND } from '@ludy/kernel-contract';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
@@ -249,7 +250,7 @@ async function openStaffAdvances(ctx: QueryContext, entity: string, b: MonthBoun
       LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
-        AND l.account_code LIKE '141%'
+        AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
         AND j.entry_date <= ${b.last}::date
       GROUP BY ${kept}
     ) g

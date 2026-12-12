@@ -21,6 +21,7 @@ export const zMinutesDocxInput = z.strictObject({
     .refine((text) => [...text].length <= MINUTES_DOCX_PLACE_MAX)
     .default(''),
   language: zMeetingLanguage.optional(),
+  bilingual: z.boolean().optional(),
 });
 export type MinutesDocxInput = z.infer<typeof zMinutesDocxInput>;
 

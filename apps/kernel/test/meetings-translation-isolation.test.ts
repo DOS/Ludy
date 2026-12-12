@@ -336,6 +336,14 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_coworker_provision_retry.sql',
       // #7656 (member notes metadata): org_purge restates the full table list with ludy_notes.note_meta added before ludy_notes.note.
       'ludy_notes_note_meta.sql',
+      // #8178 (Zalo ZNS order notices): org_purge restates the full table list adding ludy_crm.party_zns_consent and ludy_crm.order_zns_template before ludy_crm.booking_zns_config.
+      'ludy_kernel_org_purge_order_zns.sql',
+      // #8182 (Zalo OA follower broadcast): org_purge restates the full table list with zalo_broadcast, zalo_broadcast_opt_out, and zalo_broadcast_config added before conversation_identity and channel_connection.
+      'ludy_kernel_org_purge_zalo_broadcast.sql',
+      // #8350 (Wave 17C Slice 2): org_purge restates the full table list adding ludy_notes.todo_filter before ludy_notes.todo_feed.
+      'ludy_notes_todo_filters.sql',
+      // #8183 (Zalo OA share-info card): org_purge restates the full table list with ludy_kernel.contact_share_consent added before conversation_note, conversation, and conversation_identity.
+      'ludy_kernel_org_purge_contact_share_consent.sql',
     ]);
   });
 });

@@ -9,7 +9,7 @@
 // Row-level security (`org_id` and `le_scope`) and the explicit `org_id` filter keep other orgs and out-of-scope rows out. The read writes nothing, calls no model and moves no money.
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { DEAL_UPDATE_ACTIVITY_KIND, plainLine, zId } from '@ludy/kernel-contract';
+import { DEAL_UPDATE_ACTIVITY_KIND, plainLine, REVIEW_ASK_ACTIVITY_KIND, zId } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
@@ -48,6 +48,7 @@ export const PARTY_TIMELINE_MCP_KINDS = [
   'order.cancelled',
   'order.delivered',
   'order.delivery_reversed',
+  REVIEW_ASK_ACTIVITY_KIND,
   'notes.note_linked',
 ] as const;
 

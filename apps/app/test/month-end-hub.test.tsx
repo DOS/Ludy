@@ -20,6 +20,8 @@ import {
   buildDeterministicMonthEndActions,
   filterManagerialPnlRows,
   pairTotalDiffAmount,
+  resolveMonthEndHashTab,
+  resolveMonthEndHubTab,
   resolveReceiptContentType,
   shortSha256,
   sortManagerialPnlRows,
@@ -27,6 +29,22 @@ import {
 } from '../src/lib/month-end-hub.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+const recordedQueries = vi.hoisted(() => [] as Array<{ queryKey: unknown; enabled: unknown; refetchInterval: unknown }>);
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useQuery: (options: Parameters<typeof actual.useQuery>[0], clientArg?: Parameters<typeof actual.useQuery>[1]) => {
+      recordedQueries.push({
+        queryKey: options.queryKey,
+        enabled: options.enabled,
+        refetchInterval: options.refetchInterval,
+      });
+      return actual.useQuery(options, clientArg);
+    },
+  };
+});
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -59,7 +77,7 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
 }));
 vi.mock('../src/lib/stream-hook.ts', () => ({
   useStreamLive: () => false,
-  pollEvery: () => false,
+  pollEvery: () => 60_000,
   SAFETY_POLL_MS: 60_000,
 }));
 
@@ -290,10 +308,13 @@ const SAMPLE_LY_AI: FinanceMonthEndSummaryOut = {
 async function renderHub(opts: {
   locale?: 'vi' | 'en';
   initialTab?: MonthEndHubTab;
+  initialEntry?: string;
   role?: 'owner' | 'admin' | 'member' | 'viewer';
   aiMeter?: Pick<AiMeter, 'aiOn' | 'state' | 'resetAt'>;
   summary?: FinanceMonthEndSummaryOut | null;
+  today?: Date | undefined;
 }): Promise<string> {
+  recordedQueries.length = 0;
   cache.current.clear();
   cache.current.setQueryData(['org', 'get'], { role: opts.role ?? 'owner' });
   cache.current.setQueryData(['financeMonthClose', 'get'], SAMPLE_CHECKLIST);
@@ -312,14 +333,14 @@ async function renderHub(opts: {
     component: () => (
       <QueryClientProvider client={cache.current}>
         <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-          <MonthEndHubView slug="demo" today={TODAY} initialTab={opts.initialTab} />
+          <MonthEndHubView slug="demo" today={opts.today ?? TODAY} initialTab={opts.initialTab} />
         </IntlProvider>
       </QueryClientProvider>
     ),
   });
   const router = createRouter({
     routeTree: root,
-    history: createMemoryHistory({ initialEntries: ['/'] }),
+    history: createMemoryHistory({ initialEntries: [opts.initialEntry ?? '/'] }),
   });
   await router.load();
   return renderToString(<RouterProvider router={router} />);
@@ -460,5 +481,153 @@ describe('MonthEndHubView rendering', () => {
     expect(viewerHtml).not.toContain('data-testid="receipt-upload-form"');
     expect(viewerHtml).toContain('data-testid="receipt-no-permission"');
     expect(viewerHtml).toContain('TB01-AC-2026-10.pdf');
+  });
+
+  it('defaults submittedOn to Asia/Ho_Chi_Minh calendar date across the 00:00-06:59 VN timezone boundary', async () => {
+    const extractSubmittedOnValue = (html: string): string | null => {
+      const match = /<input[^>]*data-testid="receipt-submitted-on"[^>]*>/i.exec(html);
+      const valueMatch = match?.[0] ? /value="([^"]+)"/.exec(match[0]) : null;
+      return valueMatch?.[1] ?? null;
+    };
+
+    // 2026-11-18T17:00:00Z is 2026-11-19 00:00:00 Asia/Ho_Chi_Minh (previous day in UTC).
+    const vnMidnight = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-18T17:00:00.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnMidnight)).toBe('2026-11-19');
+
+    // 2026-11-18T23:59:59Z is 2026-11-19 06:59:59 Asia/Ho_Chi_Minh (still previous day in UTC).
+    const vnEarlyMorning = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-18T23:59:59.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnEarlyMorning)).toBe('2026-11-19');
+
+    // 2026-11-18T16:59:59Z is 2026-11-18 23:59:59 Asia/Ho_Chi_Minh (same calendar day).
+    const vnLateNight = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-18T16:59:59.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnLateNight)).toBe('2026-11-18');
+
+    // 2026-11-19T00:00:00Z is 2026-11-19 07:00:00 Asia/Ho_Chi_Minh.
+    const vnSevenAm = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-19T00:00:00.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnSevenAm)).toBe('2026-11-19');
+  });
+
+  it('uses plain Vietnamese and consistent approval-queue and month-close copy across Accounting (#8290)', async () => {
+    const viMessages = catalog('vi') as {
+      financeMonthEndHub: Record<string, unknown>;
+      inbox: { queueRegion: string };
+      salesInvoices: { issueAwaiting: string };
+      vouchers: { form: { intro: string } };
+      stock: { closeMonth: string; closeSubmit: string; closeDirectSubmit: string };
+      financeCosting: { stockClosePendingNotice: string; stats: { stockPendingHint: string } };
+    };
+
+    const hubCopy = JSON.stringify(viMessages.financeMonthEndHub);
+    expect(hubCopy).not.toContain('Hộp duyệt');
+    expect(hubCopy).not.toContain('Hộp thư');
+    expect(hubCopy).not.toContain('Tóm tắt xác định');
+    expect(hubCopy).not.toContain('Lưu trữ bất biến');
+    expect(hubCopy).not.toContain('finance.vat.file');
+    expect(hubCopy).not.toContain('Chốt kỳ kho');
+    expect(hubCopy).not.toContain('khóa sổ kỳ');
+    expect(hubCopy.toLowerCase()).not.toContain('biên nhận nộp thuế');
+    expect(hubCopy).toContain('Chứng từ chờ duyệt');
+    expect(hubCopy).toContain('Tóm tắt tự động');
+    expect(hubCopy).toContain('Lưu trữ không thể sửa xóa');
+    expect(hubCopy).toContain('Trạng thái nộp tờ khai tháng này');
+    expect(hubCopy).toContain('đạt hoặc vượt ngưỡng');
+    expect(hubCopy).toContain('số tiền bất thường');
+    expect(hubCopy).toContain('Bút toán lương đã đảo');
+
+    expect(viMessages.inbox.queueRegion).toBe('Danh sách chứng từ chờ duyệt');
+    expect(viMessages.salesInvoices.issueAwaiting).toContain('Chứng từ chờ duyệt');
+    expect(viMessages.salesInvoices.issueAwaiting).not.toContain('Hộp thư');
+    expect(viMessages.vouchers.form.intro).toContain('Chứng từ chờ duyệt');
+    expect(viMessages.vouchers.form.intro).not.toContain('Hộp duyệt');
+
+    expect(viMessages.stock.closeMonth).toContain('Chốt sổ kho');
+    expect(viMessages.stock.closeSubmit).toContain('chốt sổ kho');
+    expect(viMessages.stock.closeDirectSubmit).toContain('Chốt sổ kho');
+    expect(viMessages.financeCosting.stockClosePendingNotice).toContain('chốt sổ kho');
+    expect(viMessages.financeCosting.stockClosePendingNotice).not.toContain('Đóng kỳ kho');
+    expect(viMessages.financeCosting.stats.stockPendingHint).toBe('Chưa chốt sổ kho');
+
+    const viHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'viewer',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(viHtml).toContain('Lưu trữ không thể sửa xóa');
+    expect(viHtml).toContain('Trạng thái nộp tờ khai tháng này');
+    expect(viHtml).not.toContain('finance.vat.file');
+    expect(viHtml).not.toContain('Tóm tắt xác định');
+  });
+
+  it('resolves #receipts hash and wires matching id, aria-controls, and aria-labelledby on tabs (#8356)', async () => {
+    expect(resolveMonthEndHashTab('#receipts')).toBe('receipts');
+    expect(resolveMonthEndHashTab('receipts')).toBe('receipts');
+    expect(resolveMonthEndHashTab('#unknown')).toBeNull();
+    expect(resolveMonthEndHubTab('?tab=cross_audit', '#receipts')).toBe('receipts');
+    expect(resolveMonthEndHubTab('?tab=managerial_pnl', '')).toBe('managerial_pnl');
+    expect(resolveMonthEndHubTab('', '')).toBe('cross_audit');
+
+    const receiptsHtml = await renderHub({
+      locale: 'vi',
+      initialEntry: '/#receipts',
+      role: 'owner',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+
+    expect(receiptsHtml).toContain('id="month-end-tab-receipts"');
+    expect(receiptsHtml).toContain('aria-controls="month-end-tabpanel-receipts"');
+    expect(receiptsHtml).toContain('id="month-end-tabpanel-receipts"');
+    expect(receiptsHtml).toContain('aria-labelledby="month-end-tab-receipts"');
+    expect(receiptsHtml).not.toContain('aria-controls="month-end-tabpanel-cross_audit"');
+  });
+
+  it('gates inactive tab queries and 60s polling on activeTab (#8356)', async () => {
+    await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+
+    const findQuery = (prefix: string[]) =>
+      recordedQueries.find((q) => {
+        const key = q.queryKey;
+        return Array.isArray(key) && prefix.every((p, idx) => key[idx] === p);
+      });
+
+    expect(findQuery(['financeMonthEnd', 'crossAudit'])).toMatchObject({ enabled: true, refetchInterval: 60_000 });
+    expect(findQuery(['financeMonthEnd', 'managerialPnl'])).toMatchObject({ enabled: false, refetchInterval: false });
+    expect(findQuery(['financeMonthEnd', 'taxFilingReceipts', 'list'])).toMatchObject({ enabled: false, refetchInterval: false });
+    expect(findQuery(['financeMonthClose', 'get'])).toMatchObject({ enabled: false, refetchInterval: false });
+
+    await renderHub({
+      locale: 'vi',
+      initialTab: 'managerial_pnl',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+
+    expect(findQuery(['financeMonthEnd', 'managerialPnl'])).toMatchObject({ enabled: true, refetchInterval: 60_000 });
+    expect(findQuery(['financeMonthEnd', 'crossAudit'])).toMatchObject({ enabled: true, refetchInterval: false });
+    expect(findQuery(['financeMonthEnd', 'taxFilingReceipts', 'list'])).toMatchObject({ enabled: false, refetchInterval: false });
+    expect(findQuery(['financeMonthClose', 'get'])).toMatchObject({ enabled: false, refetchInterval: false });
   });
 });

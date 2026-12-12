@@ -62,6 +62,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'crm.booking_feed.revoke',
       'crm.booking_feed.revoke_for_member',
       'crm.import.expire',
+      'crm.order.shipment_pii_redact',
       'crm.quote.revoke_link',
       'finance.marketplace_retention.apply',
       // Empties a list of catalogue item names a person asked for within 10 minutes (#4153), so it runs while Finance is off.
@@ -90,13 +91,13 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.report_link.revoke',
       'social.review_link.revoke',
     ].sort();
-    // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off.
-    // Step 0 of 2 (Refs #8195, S6 PDPL recipient-PII redaction): crm.order.shipment_pii_redact scrubs recipient fields on failed, cancelled, or abandoned quoted shipments even when CRM is off (a keeping duty).
+    // Step 1 of 2 (Refs #5914, ADR-0063 section 7; Refs #8344, Wave 17A Slice 2; Refs #8342, Wave 17F Slice 1): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off, notes.share_link.revoke revokes a public note share link while Notes is off (mirroring notes.todo_feed.revoke), and projects.intake_form.revoke revokes a public intake form link while Projects is off.
     // Accepted present or absent here so follow-up slices can declare runsWhenOff on them, pass this file from the base branch, and move them into current.
     const pending = new Set([
-      'crm.order.shipment_pii_redact',
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
+      'notes.share_link.revoke',
+      'projects.intake_form.revoke',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });

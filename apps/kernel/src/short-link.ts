@@ -3,14 +3,13 @@
 // the target comes from the database and never from the request, and nothing of the visitor is kept.
 import { sql } from 'kysely';
 import type { Runtime } from '@ludy/kernel-runtime';
+import { isAutomated } from './public-edge.ts';
 import { publicPageAllowed } from './public-page-gate.ts';
 
 export const SHORT_LINK_HITS_PER_MINUTE = 120;
 const CODE = /^[A-Za-z0-9]{10,16}$/;
-// Link previews and crawlers fetch a link without a person behind them: they follow it, uncounted.
-const AUTOMATED = /bot|crawl|spider|slurp|preview|facebookexternalhit|embedly|headless|zalo|whatsapp|telegram|discord|curl|wget|python|okhttp/i;
 
-export const isAutomated = (userAgent: string | undefined) => !userAgent || AUTOMATED.test(userAgent);
+export { isAutomated };
 
 // The target of a live code (an active org's link), or null; counted unless the visitor is automated.
 export async function shortLinkTarget(runtime: Runtime, code: string, userAgent: string | undefined): Promise<string | null> {

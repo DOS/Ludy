@@ -111,6 +111,12 @@ describe('personal-data registry: notes (#1874)', () => {
     expect(pending.filter((key) => !classified.includes(key))).toEqual([]);
     expect(pending.filter((key) => key in PERSONAL_DATA_COLUMNS)).toEqual([]);
   });
+
+  it('registers ludy_notes.todo_filter name and criteria as private free_text erased after notice (#8350)', () => {
+    expect(entries['ludy_notes.todo_filter.name']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
+    expect(entries['ludy_notes.todo_filter.icon']).toMatchObject({ kind: 'other', handling: 'not_personal' });
+    expect(entries['ludy_notes.todo_filter.criteria']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
+  });
 });
 
 // Meetings (ADR-0047 point 7, #2578): ludy_meetings is scanned, and every column its manifest classifies as personal data
@@ -224,7 +230,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(62);
+    expect(personal.length).toBe(63);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_feedback.author_name',
@@ -281,6 +287,7 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.roadmap_otp.email',
         'ludy_projects.roadmap_subscriber.email_sealed',
         'ludy_projects.time_entry.note',
+        'ludy_projects.time_entry.invoice_ref',
         'ludy_projects.project_triage_item.title',
         'ludy_projects.project_triage_item.description',
         'ludy_projects.project_triage_item.decline_reason',

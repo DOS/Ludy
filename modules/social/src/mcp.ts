@@ -21,7 +21,7 @@
 // (one plain line, cut at MCP_NOTE_MAX, never who wrote it or a checklist). The scope is `ludy.read`, but the endpoint lists the tool only to a grant that also holds `ludy.social.draft`, the consent that covers revising.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES, plainLine, zId } from '@ludy/kernel-contract';
+import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES, plainLine, vietnamDayOf, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { channelScope, connectionInScope, mayUse, postInScope, type ChannelScope } from './channel-access.ts';
@@ -29,8 +29,10 @@ import { BANNED_WORDS_MAX } from './domain/banned-words.ts';
 import { PROVIDERS } from './domain/channels.ts';
 import { bestTimes } from './domain/insights.ts';
 import { normalizeMediaTag } from './domain/media-tags.ts';
-import { occasionsBetween } from './domain/occasions.ts';
+import { addDays, daysBetween, isPackWakeOpen, occasionsBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 import { isValidTimeZone } from './domain/queue.ts';
+import { readLabels } from './labels.ts';
+import { readOpenSlots } from './open-slots-read.ts';
 import { withSignature } from './domain/signature.ts';
 import { LIBRARY_MEDIA_TYPES } from './library.ts';
 import { postFilterQuery } from './post-filter.ts';
@@ -888,4 +890,100 @@ export const mcpBrandContext = defineQuery({
   },
 });
 
-export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals, mcpMediaLibrary, mcpBrandContext];
+// `ludy_social_occasions` (#8177): the occasions of the campaign pack (Tết, 8/3, 20/10, Black Friday) that fall in the next `daysAhead` days (default and most 90), by day, in Vietnam's calendar: the occasion's id from a closed list, its day
+// (from the lunar and solar rules of occasions.ts, never typed), the days to go, whether its wake (`social.occasion_ahead`, three weeks ahead) is open today and the name the pack's Social label gets (`Tết 2027`). It reads no tenant row and
+// returns no text a person wrote, so nothing in it is tainted. A company grant's alone, holding the draft scope (the same rule as `social.mcp.brand_context`).
+export const MCP_OCCASIONS_DAYS_MAX = 90;
+export const zMcpOccasionsInput = z.strictObject({
+  daysAhead: z.number().int().min(1).max(MCP_OCCASIONS_DAYS_MAX).default(MCP_OCCASIONS_DAYS_MAX).describe('How many days ahead to list the campaign pack\'s occasions (1 to 90, default 90), counted from today in Vietnam.'),
+});
+export interface McpPackOccasionRow {
+  id: string;
+  date: string;
+  daysAway: number;
+  wakeOpen: boolean;
+  labelName: string;
+}
+export const mcpOccasions = defineQuery({
+  name: 'social.mcp.occasions',
+  input: zMcpOccasionsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<{ occasions: McpPackOccasionRow[]; today: string }> => {
+    requireDraftGrant(ctx);
+    // A query has no `ctx.now` (a command does): the clock is read here, as the wake reads do.
+    const today = vietnamDayOf(new Date());
+    const occasions = packOccasionsBetween(today, addDays(today, input.daysAhead)).map((o) => {
+      const daysAway = daysBetween(today, o.date);
+      return { id: o.id, date: o.date, daysAway, wakeOpen: isPackWakeOpen(daysAway), labelName: packLabelName(o.id, o.date) };
+    });
+    return { occasions, today };
+  },
+});
+
+// `ludy_social_labels_list` (#8177): the org's Social labels, so Uy sees which pack label (`Tết 2027`) already exists and what else is labelled before it proposes anything. Per label its id, plain-line name, colour,
+// campaign period and how many posts carry it; never who created it or its UTM fields. The name is text a member typed, so the answer is marked tainted. A company grant's alone, holding the draft scope.
+export const MCP_LABELS_MAX = 100;
+export const zMcpLabelsInput = z.strictObject({});
+export interface McpLabelRow {
+  id: string;
+  name: string;
+  color: string | null;
+  startsOn: string | null;
+  endsOn: string | null;
+  postCount: number;
+}
+export const mcpLabels = defineQuery({
+  name: 'social.mcp.labels',
+  input: zMcpLabelsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<{ labels: McpLabelRow[]; tainted: true }> => {
+    requireDraftGrant(ctx);
+    const rows = await readLabels(ctx);
+    const labels = rows.slice(0, MCP_LABELS_MAX).map((r) => ({
+      id: r.id,
+      name: plainLine(r.name, 50),
+      color: r.color === null ? null : plainLine(r.color, 20),
+      startsOn: r.startsOn,
+      endsOn: r.endsOn,
+      postCount: r.postCount,
+    }));
+    return { labels, tainted: true };
+  },
+});
+
+// `ludy_social_queue_slots` (#8177): the open slots of one channel's queue in the next `days` days (1 to 31, default 14): the times a scheduled post of that channel could take, with the label each is kept for. It is
+// the same answer the calendar's gaps use (`social.queue.open_slots`, the channel limits of #1081 included) cut to a time and a plain-line label name, so Uy can pick a day for a pack post. A company grant's alone,
+// holding the draft scope; the label names are typed by members, so the answer is marked tainted.
+export const MCP_QUEUE_SLOT_DAYS_DEFAULT = 14;
+export const zMcpQueueSlotsInput = z.strictObject({
+  connectionId: zId.describe('The channel (connectionId from ludy_social_channels).'),
+  days: z.number().int().min(1).max(31).default(MCP_QUEUE_SLOT_DAYS_DEFAULT).describe('How many days ahead to look (1 to 31, default 14).'),
+});
+export interface McpQueueSlotRow {
+  at: string;
+  label: string | null;
+}
+export const mcpQueueSlots = defineQuery({
+  name: 'social.mcp.queue_slots',
+  input: zMcpQueueSlotsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<{ connectionId: string; timeZone: string | null; paused: boolean; slots: McpQueueSlotRow[]; capped: boolean; tainted: true }> => {
+    requireDraftGrant(ctx);
+    const from = new Date();
+    const to = new Date(from.getTime() + input.days * 86_400_000);
+    const open = await readOpenSlots(ctx, { connectionId: input.connectionId, from: from.toISOString(), to: to.toISOString() });
+    return {
+      connectionId: input.connectionId,
+      timeZone: open.timeZone,
+      paused: open.paused,
+      slots: open.slots.map((e) => ({ at: e.at, label: e.label === null ? null : optionalLine(e.label, 50) })),
+      capped: open.capped,
+      tainted: true,
+    };
+  },
+});
+
+export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals, mcpMediaLibrary, mcpBrandContext, mcpOccasions, mcpLabels, mcpQueueSlots];

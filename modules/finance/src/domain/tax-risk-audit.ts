@@ -657,6 +657,12 @@ export interface ManagerialPnlCustomerInput {
   cogs: Money;
 }
 
+export interface ManagerialPnlOverflowInput {
+  count: number;
+  netRevenue: Money;
+  cogs: Money;
+}
+
 export interface ManagerialPnlInput {
   month: string;
   legalEntityId: string;
@@ -668,6 +674,8 @@ export interface ManagerialPnlInput {
   channels?: readonly ManagerialPnlChannelInput[];
   skus?: readonly ManagerialPnlSkuInput[];
   customers?: readonly ManagerialPnlCustomerInput[];
+  skuOverflow?: ManagerialPnlOverflowInput | null;
+  customerOverflow?: ManagerialPnlOverflowInput | null;
 }
 
 export interface ManagerialPnlSummary {
@@ -740,6 +748,8 @@ export interface ManagerialPnlReport {
   byChannel: ManagerialPnlChannelRow[];
   bySku: ManagerialPnlSkuRow[];
   byCustomer: ManagerialPnlCustomerRow[];
+  skuOverflowCount?: number;
+  customerOverflowCount?: number;
 }
 
 function pctString(numerator: DecimalValue, denominator: DecimalValue): string | null {
@@ -886,6 +896,7 @@ function buildSkuBreakdown(
   totalCogs: DecimalValue,
   skus: readonly ManagerialPnlSkuInput[],
   topLimit: number,
+  overflow?: ManagerialPnlOverflowInput | null,
 ): ManagerialPnlSkuRow[] {
   const merged = new Map<string, { itemId: string; skuCode: string; itemName: string; rev: DecimalValue; cogs: DecimalValue }>();
   for (const s of skus) {
@@ -937,9 +948,10 @@ function buildSkuBreakdown(
     });
   }
 
-  if (rest.length > 0) {
-    let otherRev = money(0);
-    let otherCogs = money(0);
+  const hasOverflow = overflow !== undefined && overflow !== null && overflow.count > 0;
+  if (rest.length > 0 || hasOverflow) {
+    let otherRev = hasOverflow ? money(overflow.netRevenue) : money(0);
+    let otherCogs = hasOverflow ? money(overflow.cogs) : money(0);
     for (const item of rest) {
       otherRev = otherRev.plus(item.rev);
       otherCogs = otherCogs.plus(item.cogs);
@@ -985,6 +997,7 @@ function buildCustomerBreakdown(
   totalCogs: DecimalValue,
   customers: readonly ManagerialPnlCustomerInput[],
   topLimit: number,
+  overflow?: ManagerialPnlOverflowInput | null,
 ): ManagerialPnlCustomerRow[] {
   // Fold duplicate_of into the canonical partyId when present.
   const merged = new Map<string, { partyId: string; customerName: string; rev: DecimalValue; cogs: DecimalValue }>();
@@ -1036,9 +1049,10 @@ function buildCustomerBreakdown(
     });
   }
 
-  if (rest.length > 0) {
-    let otherRev = money(0);
-    let otherCogs = money(0);
+  const hasOverflow = overflow !== undefined && overflow !== null && overflow.count > 0;
+  if (rest.length > 0 || hasOverflow) {
+    let otherRev = hasOverflow ? money(overflow.netRevenue) : money(0);
+    let otherCogs = hasOverflow ? money(overflow.cogs) : money(0);
     for (const cust of rest) {
       otherRev = otherRev.plus(cust.rev);
       otherCogs = otherCogs.plus(cust.cogs);
@@ -1108,6 +1122,9 @@ export function buildManagerialPnl(input: ManagerialPnlInput): ManagerialPnlRepo
     };
   }
 
+  const skuOverflowCount = input.skuOverflow && input.skuOverflow.count > 0 ? input.skuOverflow.count : 0;
+  const customerOverflowCount = input.customerOverflow && input.customerOverflow.count > 0 ? input.customerOverflow.count : 0;
+
   return {
     month: input.month,
     legalEntityId: input.legalEntityId,
@@ -1116,7 +1133,9 @@ export function buildManagerialPnl(input: ManagerialPnlInput): ManagerialPnlRepo
     summary,
     comparison,
     byChannel: buildChannelBreakdown(totalNetRevenue, totalCogs, input.channels ?? []),
-    bySku: buildSkuBreakdown(totalNetRevenue, totalCogs, input.skus ?? [], topLimit),
-    byCustomer: buildCustomerBreakdown(totalNetRevenue, totalCogs, input.customers ?? [], topLimit),
+    bySku: buildSkuBreakdown(totalNetRevenue, totalCogs, input.skus ?? [], topLimit, input.skuOverflow),
+    byCustomer: buildCustomerBreakdown(totalNetRevenue, totalCogs, input.customers ?? [], topLimit, input.customerOverflow),
+    ...(skuOverflowCount > 0 ? { skuOverflowCount } : {}),
+    ...(customerOverflowCount > 0 ? { customerOverflowCount } : {}),
   };
 }

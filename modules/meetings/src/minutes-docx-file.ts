@@ -37,6 +37,12 @@ export interface MinutesDocAction {
   owner: string | null;
   due: string | null;
 }
+export interface MinutesDocSecondary {
+  language: MeetingLanguage;
+  sections: MinutesDocSection[];
+  conclusions: string[];
+  actionTitles: string[];
+}
 export interface MinutesDoc {
   language?: MeetingLanguage;
   company: string;
@@ -50,6 +56,7 @@ export interface MinutesDoc {
   sections: MinutesDocSection[];
   conclusions: string[];
   actions: MinutesDocAction[];
+  secondary?: MinutesDocSecondary;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -172,11 +179,14 @@ export interface ParagraphStyle {
   after?: number;
   // A hanging indent for a bullet (twentieths of a point).
   bullet?: boolean;
+  // Left indent in twentieths of a point (used for bilingual sub-lines beneath bullets).
+  indent?: number;
   keepNext?: boolean;
 }
 export const paragraph = (runs: string, style: ParagraphStyle = {}): string => {
   const spacing = style.before !== undefined || style.after !== undefined ? `<w:spacing${style.before !== undefined ? ` w:before="${style.before}"` : ''}${style.after !== undefined ? ` w:after="${style.after}"` : ''}/>` : '';
-  const props = `${style.keepNext ? '<w:keepNext/>' : ''}${spacing}${style.bullet ? '<w:ind w:left="567" w:hanging="283"/>' : ''}${style.align === 'center' ? '<w:jc w:val="center"/>' : ''}`;
+  const indent = style.bullet ? '<w:ind w:left="567" w:hanging="283"/>' : style.indent !== undefined ? `<w:ind w:left="${style.indent}"/>` : '';
+  const props = `${style.keepNext ? '<w:keepNext/>' : ''}${spacing}${indent}${style.align === 'center' ? '<w:jc w:val="center"/>' : ''}`;
   return `<w:p>${props === '' ? '' : `<w:pPr>${props}</w:pPr>`}${runs}</w:p>`;
 };
 export const text = (value: string, style: RunStyle = {}, para: ParagraphStyle = {}) => paragraph(run(value, style), para);
@@ -184,7 +194,7 @@ const labelled = (label: string, value: string) => paragraph(run(`${label}: `, {
 const heading = (value: string) => text(value, { bold: true }, { before: 200, keepNext: true });
 const bullet = (value: string) => paragraph(run(`• ${value}`), { bullet: true });
 // A multi-line text: one paragraph for each line, an empty line kept as an empty paragraph.
-const block = (value: string) => cleanLines(value).map((line) => paragraph(line === '' ? '' : run(line))).join('');
+const block = (value: string, style: RunStyle = {}) => cleanLines(value).map((line) => paragraph(line === '' ? '' : run(line, style))).join('');
 
 const BORDER = (name: string) => `<w:${name} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`;
 const NO_BORDER = (name: string) => `<w:${name} w:val="nil"/>`;
@@ -229,7 +239,9 @@ const CHROME: Record<
     signChair: string;
     signHint: string;
     filenamePrefix: string;
+    bilingualPrefix: string;
     filenameFallback: string;
+    languageName: string;
   }
 > = {
   vi: {
@@ -256,7 +268,9 @@ const CHROME: Record<
     signChair: 'CHỦ TRÌ CUỘC HỌP',
     signHint: '(Ký, ghi rõ họ tên)',
     filenamePrefix: 'Biên bản họp',
+    bilingualPrefix: 'Biên bản họp song ngữ',
     filenameFallback: 'cuộc họp',
+    languageName: 'Tiếng Việt',
   },
   en: {
     heading: 'MEETING MINUTES',
@@ -282,17 +296,97 @@ const CHROME: Record<
     signChair: 'CHAIR OF THE MEETING',
     signHint: '(Signature and full name)',
     filenamePrefix: 'Meeting minutes',
+    bilingualPrefix: 'Bilingual meeting minutes',
     filenameFallback: 'meeting',
+    languageName: 'English',
   },
 };
 
 /** The word/document.xml of the minutes. */
 export function documentXml(doc: MinutesDoc): string {
   const c = CHROME[doc.language ?? 'vi'];
+  const sec = doc.secondary;
+  const c2 = sec ? CHROME[sec.language] : null;
   const from = doc.from;
   const clock = doc.to ? c.clockRange(from, doc.to) : c.clockStart(from);
+  const clock2 = c2 ? (doc.to ? c2.clockRange(from, doc.to) : c2.clockStart(from)) : null;
   const out: string[] = [];
   out.push(text(doc.company.trim().toUpperCase(), { bold: true }));
+  if (sec && c2) {
+    out.push(text(c.heading, { bold: true, size: 30 }, { align: 'center', before: 120, after: 20 }));
+    out.push(text(c2.heading, { bold: true, italic: true, size: 26 }, { align: 'center', after: 40 }));
+    out.push(text(`${c.subject(doc.title)} / ${c2.subject(doc.title)}`, { bold: true }, { align: 'center', after: 200 }));
+    out.push(labelled(`${c.timeLabel} / ${c2.timeLabel}`, `${clock} (${clock2})`));
+    out.push(labelled(`${c.placeLabel} / ${c2.placeLabel}`, doc.place.trim() === '' ? DOTS : doc.place.trim()));
+    out.push(text(`${c.attendeesLabel.replace(/:$/u, '')} / ${c2.attendeesLabel}`, { bold: true }, { keepNext: true }));
+    doc.attendees.forEach((name, i) => out.push(bullet(i === 0 ? `${name} (${c.recorder} / ${c2.recorder})` : name)));
+    if (doc.otherAttendees) out.push(labelled(`${c.otherAttendeesLabel} / ${c2.otherAttendeesLabel}`, DOTS));
+
+    out.push(heading(`${c.sectionSummary} / ${c2.sectionSummary.replace(/^I\.\s*/u, '')}`));
+    if (doc.sections.length === 0) out.push(text(c.noSummary));
+    for (const section of doc.sections) {
+      if (section.heading !== null) out.push(text(section.heading, { bold: true }, { before: 80, keepNext: true }));
+      out.push(block(section.text));
+    }
+    out.push(text(`${c2.languageName}:`, { bold: true, italic: true }, { before: 120, keepNext: true }));
+    if (sec.sections.length === 0) out.push(text(c2.noSummary, { italic: true }));
+    for (const section of sec.sections) {
+      if (section.heading !== null) out.push(text(section.heading, { bold: true, italic: true }, { before: 80, keepNext: true }));
+      out.push(block(section.text, { italic: true }));
+    }
+
+    out.push(heading(`${c.sectionDecisions} / ${c2.sectionDecisions.replace(/^II\.\s*/u, '')}`));
+    if (doc.conclusions.length === 0) {
+      out.push(text(`${c.noDecisions} / ${c2.noDecisions}`));
+    } else {
+      doc.conclusions.forEach((conclusion, i) => {
+        out.push(bullet(conclusion));
+        const translated = sec.conclusions[i]?.trim();
+        if (translated && translated !== conclusion.trim()) {
+          out.push(paragraph(run(translated, { italic: true }), { indent: 567 }));
+        }
+      });
+    }
+
+    out.push(heading(`${c.sectionActions} / ${c2.sectionActions.replace(/^III\.\s*/u, '')}`));
+    if (doc.actions.length === 0) {
+      out.push(text(`${c.noActions} / ${c2.noActions}`));
+    } else {
+      const cell = (value: string, style: RunStyle = {}, align: 'center' | 'left' = 'left') => paragraph(run(value, style), { align, after: 40 });
+      const widths = [800, CONTENT_WIDTH - 800 - 2300 - 1900, 2300, 1900];
+      const rows = [
+        [
+          cell(`${c.colNo} / ${c2.colNo}`, { bold: true }, 'center'),
+          cell(`${c.colTask} / ${c2.colTask}`, { bold: true }),
+          cell(`${c.colOwner} / ${c2.colOwner}`, { bold: true }),
+          cell(`${c.colDue} / ${c2.colDue}`, { bold: true }),
+        ],
+        ...doc.actions.map((a, i) => {
+          const translated = sec.actionTitles[i]?.trim();
+          const taskCell =
+            translated && translated !== a.title.trim()
+              ? `${cell(a.title)}${paragraph(run(translated, { italic: true }), { after: 40 })}`
+              : cell(a.title);
+          return [cell(String(i + 1), {}, 'center'), taskCell, cell(a.owner ?? CELL_DOTS), cell(a.due ?? CELL_DOTS)];
+        }),
+      ];
+      out.push(table(widths, rows, { borders: true, header: true }));
+    }
+
+    const bilingualHint = `(${c.signHint.slice(1, -1)} / ${c2.signHint.slice(1, -1)})`;
+    const sign = (title: string) =>
+      [text(title, { bold: true }, { align: 'center', before: 360, keepNext: true }), text(bilingualHint, { italic: true }, { align: 'center', after: 1600 })].join('');
+    out.push(
+      table(
+        [Math.floor(CONTENT_WIDTH / 2), CONTENT_WIDTH - Math.floor(CONTENT_WIDTH / 2)],
+        [[sign(`${c.signRecorder} / ${c2.signRecorder}`), sign(`${c.signChair} / ${c2.signChair}`)]],
+        { borders: false },
+      ),
+    );
+    out.push(paragraph(''));
+    return wordDocument(out.join(''));
+  }
+
   out.push(text(c.heading, { bold: true, size: 30 }, { align: 'center', before: 120, after: 40 }));
   out.push(text(c.subject(doc.title), { bold: true }, { align: 'center', after: 200 }));
   out.push(labelled(c.timeLabel, clock));
@@ -372,19 +466,20 @@ export const buildMinutesDocx = (doc: MinutesDoc): Uint8Array => buildDocx(docum
  * the title cut to fit and stripped of what a file name cannot hold on Windows, macOS or Linux (path separators, : * ? " < > |, controls, the invisible
  * characters), a title with nothing left named "cuộc họp" (or "meeting").
  */
-export function minutesFilename(title: string, day: string, language: MeetingLanguage = 'vi'): string {
+export function minutesFilename(title: string, day: string, language: MeetingLanguage = 'vi', bilingual = false): string {
   const c = CHROME[language];
+  const prefix = bilingual ? c.bilingualPrefix : c.filenamePrefix;
   const clean = cleanLine(title)
     .replace(/[\\/:*?"<>|]/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()
     .replace(/^[.\s]+|[.\s]+$/gu, '');
   // The budget is in UTF-16 units (what the answer's schema counts), and a character is never cut in two.
-  const budget = MINUTES_DOCX_NAME_MAX - `${c.filenamePrefix} -  - 0000-00-00`.length;
+  const budget = MINUTES_DOCX_NAME_MAX - `${prefix} -  - 0000-00-00`.length;
   let cut = '';
   for (const ch of Array.from(clean === '' ? c.filenameFallback : clean)) {
     if (cut.length + ch.length > budget) break;
     cut += ch;
   }
-  return `${c.filenamePrefix} - ${cut.trim()} - ${day}.docx`;
+  return `${prefix} - ${cut.trim()} - ${day}.docx`;
 }

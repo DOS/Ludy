@@ -63,6 +63,8 @@ export interface QuickActionPaletteStrings {
   newTask: string;
   quickCapturePalette: string;
   tasksLabel: string;
+  askNotesVy?: string | undefined;
+  askNotesVyDetail?: string | undefined;
   switchThemeAction: string;
   switchOrgAction: string;
   currentChoice: string;
@@ -82,9 +84,11 @@ export function buildQuickActionEntries({
   theme,
   canQuickCapture,
   canCreateTeamTask,
+  canAskNotesVy = false,
   strings,
   onQuickCapture,
   onNewTeamTask,
+  onAskNotesVy,
   onSwitchOrg,
   onOpenClients,
   onAddOrg,
@@ -99,9 +103,11 @@ export function buildQuickActionEntries({
   theme: ThemeSetting;
   canQuickCapture: boolean;
   canCreateTeamTask: boolean;
+  canAskNotesVy?: boolean | undefined;
   strings: QuickActionPaletteStrings;
   onQuickCapture: () => void;
   onNewTeamTask: () => void;
+  onAskNotesVy?: (() => void) | undefined;
   onSwitchOrg: (orgSlug: string) => void;
   onOpenClients: () => void;
   onAddOrg: () => void;
@@ -234,5 +240,19 @@ export function buildQuickActionEntries({
     run: onSignOut,
   };
 
-  return [...directOrgEntries, ...newTaskEntry, switchThemeEntry, switchOrgEntry, ...localeEntries, signOutEntry];
+  const askNotesVyEntry: PaletteEntry[] =
+    canAskNotesVy && strings.askNotesVy && onAskNotesVy
+      ? [
+          {
+            id: 'action:notes-ask-vy',
+            group: 'actions',
+            label: strings.askNotesVy,
+            ...(strings.askNotesVyDetail ? { detail: strings.askNotesVyDetail } : {}),
+            keywords: 'hoi vy ghi chu ask vy knowledge base qa tim kiem wiki notes',
+            run: onAskNotesVy,
+          },
+        ]
+      : [];
+
+  return [...directOrgEntries, ...newTaskEntry, ...askNotesVyEntry, switchThemeEntry, switchOrgEntry, ...localeEntries, signOutEntry];
 }

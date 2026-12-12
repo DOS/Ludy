@@ -19,6 +19,7 @@ import { loadConfig } from '../src/config.ts';
 import { runConversationIntake } from '../src/conversations-worker.ts';
 import { createHttpApp } from '../src/http.ts';
 import { conversationItems } from '../src/mcp-wake-engage.ts';
+import { WindowRateLimiter, solveProofOfWork } from '../src/public-edge.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -58,12 +59,23 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     return { orgId, owner };
   }
 
-  function makeApp(limits?: { requests?: RateLimiter; perSlug?: RateLimiter }) {
+  function makeApp(
+    limits?: {
+      requests?: RateLimiter;
+      perSlug?: RateLimiter;
+      perIpPerSlugHour?: WindowRateLimiter;
+      challengeSecret?: string;
+      challengeDifficulty?: number;
+      now?: () => number;
+    },
+    trustedProxyHops = 0,
+  ) {
     const config = loadConfig({
       DATABASE_URL: adminUrl,
       AUTH_JWT_SECRET: 'x'.repeat(32),
       AUTH_ISSUER: 'ludy-auth',
       AUTH_UPSTREAM_URL: 'http://127.0.0.1:9',
+      TRUSTED_PROXY_HOPS: String(trustedProxyHops),
     });
     return createHttpApp({
       config,
@@ -359,5 +371,191 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     );
     const wakeEvents = conversationItems(wakeRead);
     expect(wakeEvents.some((ev) => ev.type === 'engage.conversation_new' && ev.data.conversation_id === convId)).toBe(true);
+  });
+
+  it('enforces fair per-IP hourly share so one IP cannot exhaust the page cap while a second IP gets through, and triggers burst challenges (#8199)', async () => {
+    const o = await makeOrg('fair-share');
+    const slug = `fair-${randomUUID().slice(0, 8)}`;
+    await rt.execute(
+      'social.bio.save',
+      { slug, title: 'Cửa hàng Fair', buttons: [], showPosts: false, published: true, inquiryEnabled: true },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+
+    let now = 1_700_000_000_000;
+    const app = makeApp(
+      {
+        requests: new RateLimiter({ perMinute: 2, now: () => now }),
+        perSlug: new RateLimiter({ perMinute: 30, now: () => now }),
+        perIpPerSlugHour: new WindowRateLimiter({ limit: 5, windowMs: 3_600_000, now: () => now }),
+        challengeSecret: 'fair-share-test-secret',
+        challengeDifficulty: 8,
+        now: () => now,
+      },
+      1,
+    );
+
+    const postJson = (ip: string, body: Record<string, unknown>) =>
+      app.request(`/b/${slug}/inquiry`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
+        body: JSON.stringify({
+          name: 'Khách',
+          phone: '0900000100',
+          message: 'Xin tư vấn',
+          consent: true,
+          consentVersion: BIO_INQUIRY_CONSENT_VERSION,
+          ...body,
+        }),
+      });
+
+    // IP 1 sends 2 quick inquiries within its burst limit -> 202.
+    expect((await postJson('203.0.113.10', { name: 'A1' })).status).toBe(202);
+    expect((await postJson('203.0.113.10', { name: 'A2' })).status).toBe(202);
+
+    // 3rd request in the same minute trips the burst limit -> 429 problem+json with a PoW challenge.
+    const burstRes = await postJson('203.0.113.10', { name: 'A3' });
+    expect(burstRes.status).toBe(429);
+    expect(burstRes.headers.get('content-type')).toContain('application/problem+json');
+    const burstBody = (await burstRes.json()) as {
+      code: string;
+      challenge?: { kind: string; token: string; difficulty: number };
+    };
+    expect(burstBody.code).toBe('CHALLENGE_REQUIRED');
+    expect(burstBody.challenge?.kind).toBe('pow');
+
+    // Solving the PoW challenge lets request 3 pass.
+    const nonce = solveProofOfWork(burstBody.challenge!.token, burstBody.challenge!.difficulty);
+    const solvedRes = await postJson('203.0.113.10', {
+      name: 'A3',
+      challengeToken: burstBody.challenge!.token,
+      challengeNonce: nonce,
+    });
+    expect(solvedRes.status).toBe(202);
+
+    // Advance 2 minutes so burst refills; send 2 more (total 5 = IP 1's hourly fair share).
+    now += 2 * 60_000;
+    expect((await postJson('203.0.113.10', { name: 'A4' })).status).toBe(202);
+    expect((await postJson('203.0.113.10', { name: 'A5' })).status).toBe(202);
+
+    // Advance another 2 minutes so burst refills again; 6th inquiry from IP 1 is blocked by its hourly fair share.
+    now += 2 * 60_000;
+    const shareBlocked = await postJson('203.0.113.10', { name: 'A6' });
+    expect(shareBlocked.status).toBe(429);
+    expect(shareBlocked.headers.get('content-type')).toContain('application/problem+json');
+    const shareBody = (await shareBlocked.json()) as { code: string; challenge?: unknown };
+    expect(shareBody.code).toBe('RATE_LIMITED');
+    expect(shareBody.challenge).toBeUndefined();
+
+    // IP 2 still gets through cleanly to the same bio page.
+    const secondIpRes = await postJson('203.0.113.20', { name: 'Khách thật' });
+    expect(secondIpRes.status).toBe(202);
+
+    // Total stored inquiries for this page is 6 (5 from IP 1 + 1 from IP 2), far below the 30/hr DB cap.
+    const stored = await admin((c) => c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_social.bio_inquiry WHERE org_id = $1', [o.orgId]));
+    expect(stored.rows[0]?.n).toBe(6);
+  });
+
+  it('answers browser HTML form errors with re-rendered Vietnamese HTML (never JSON) for validation, challenge, rate limit, and DB 54000 cap (#8199)', async () => {
+    const o = await makeOrg('form-err');
+    const slug = `formerr-${randomUUID().slice(0, 8)}`;
+    await rt.execute(
+      'social.bio.save',
+      { slug, title: 'Tiệm Bánh Xinh', buttons: [], showPosts: false, published: true, inquiryEnabled: true },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+
+    const app = makeApp(
+      {
+        requests: new RateLimiter({ perMinute: 1 }),
+        perSlug: new RateLimiter({ perMinute: 20 }),
+        perIpPerSlugHour: new WindowRateLimiter({ limit: 5, windowMs: 3_600_000 }),
+        challengeSecret: 'html-form-test-secret',
+      },
+      1,
+    );
+
+    const postForm = (ip: string, fields: Record<string, string>) =>
+      app.request(`/b/${slug}/inquiry`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+          'x-forwarded-for': ip,
+        },
+        body: new URLSearchParams(fields).toString(),
+      });
+
+    // 1. Validation error (missing consent) -> 422 HTML with role="alert", Vietnamese message, preserved values, never JSON.
+    const valRes = await postForm('198.51.100.1', {
+      name: 'Trần Lan',
+      phone: '0900000222',
+      message: 'Hỏi bánh sinh nhật',
+      consentVersion: BIO_INQUIRY_CONSENT_VERSION,
+    });
+    expect(valRes.status).toBe(422);
+    expect(valRes.headers.get('content-type')).toContain('text/html');
+    expect(valRes.headers.get('content-security-policy')).toBe(BIO_PAGE_CSP);
+    const valHtml = await valRes.text();
+    expect(valHtml).toContain('role="alert"');
+    expect(valHtml).toContain('Vui lòng điền đầy đủ thông tin');
+    expect(valHtml).toContain('value="Trần Lan"');
+    expect(valHtml).not.toContain('<script');
+
+    // 2. Burst rate limit -> 429 HTML with zero-JS math challenge; solving it succeeds (303 redirect).
+    const burstForm = await postForm('198.51.100.1', {
+      name: 'Trần Lan',
+      phone: '0900000222',
+      message: 'Đặt 1 bánh kem',
+      consent: 'on',
+      consentVersion: BIO_INQUIRY_CONSENT_VERSION,
+    });
+    expect(burstForm.status).toBe(429);
+    expect(burstForm.headers.get('content-type')).toContain('text/html');
+    const burstHtml = await burstForm.text();
+    expect(burstHtml).toContain('role="alert"');
+    expect(burstHtml).toContain('name="challengeToken"');
+    expect(burstHtml).not.toContain('<script');
+
+    const tokenMatch = /name="challengeToken" value="([^"]+)"/.exec(burstHtml);
+    const promptMatch = /Xác minh bạn không phải máy: (\d+) \+ (\d+) = \?/.exec(burstHtml);
+    expect(tokenMatch).not.toBeNull();
+    expect(promptMatch).not.toBeNull();
+    const sum = String(Number(promptMatch![1]) + Number(promptMatch![2]));
+
+    const solvedForm = await postForm('198.51.100.1', {
+      name: 'Trần Lan',
+      phone: '0900000222',
+      message: 'Đặt 1 bánh kem',
+      consent: 'on',
+      consentVersion: BIO_INQUIRY_CONSENT_VERSION,
+      challengeToken: tokenMatch![1]!,
+      challengeAnswer: sum,
+    });
+    expect(solvedForm.status).toBe(303);
+    expect(solvedForm.headers.get('location')).toBe(`/b/${slug}?inquiry=sent`);
+
+    // 3. DB 54000 hourly page cap (30 rows in bio_inquiry) -> 429 HTML with Vietnamese message, never JSON.
+    const pageRow = await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_social.bio_page WHERE org_id = $1', [o.orgId]));
+    const pageId = pageRow.rows[0]!.id;
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_social.bio_inquiry (org_id, page_id, consent_version)
+         SELECT $1, $2, $3 FROM generate_series(1, 30)`,
+        [o.orgId, pageId, BIO_INQUIRY_CONSENT_VERSION],
+      ),
+    );
+    const capRes = await postForm('198.51.100.99', {
+      name: 'Khách 31',
+      phone: '0900000333',
+      message: 'Còn bánh không?',
+      consent: 'on',
+      consentVersion: BIO_INQUIRY_CONSENT_VERSION,
+    });
+    expect(capRes.status).toBe(429);
+    expect(capRes.headers.get('content-type')).toContain('text/html');
+    const capHtml = await capRes.text();
+    expect(capHtml).toContain('role="alert"');
+    expect(capHtml).toContain('Trang này đang nhận quá nhiều yêu cầu');
   });
 });

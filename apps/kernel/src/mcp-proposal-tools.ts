@@ -5,13 +5,14 @@
 // client and its host. A person approves it in Ludy (the Inbox); only then does the original command run, as that person, with every check it has (the reply window, the platform's limits, the caps, the kill
 // switch). The tool answers `{ proposalId, status: 'pending' }`: asked, not done. The arguments are the original command's own strict input, checked here before anything runs.
 import { z } from 'zod';
-import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { McpWriteScopeId } from '@ludy/kernel-contract';
+import type { McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
 import { emailEngageProposalCommands } from '@ludy/mod-email';
-import { postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
+import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
 const PROPOSED = {
@@ -67,6 +68,22 @@ const SPECS: readonly ToolSpec[] = [
       HOW,
   },
   {
+    command: 'kernel.zalo.broadcast_send_approved',
+    tool: 'ludy_zalo_broadcast_send',
+    title: 'Propose sending a Zalo OA follower broadcast',
+    description:
+      'Proposes sending a saved Zalo OA follower broadcast draft (broadcastId and revision from ludy_zalo_broadcast_draft_save). Refused at proposal creation, at approval, and again before delivery if the draft revision changed, broadcasts are disabled, unit cost or monthly VND cap is 0 or exceeded, the 7-day per-OA cooldown is active, or zero eligible followers remain. The approval card in Ludy reads the exact text, image, full button link, live follower count, and VND cost directly from the database so an owner or admin approves the spend before Zalo is called.' +
+      HOW,
+  },
+  {
+    command: 'kernel.conversation.request_info_approved',
+    tool: 'ludy_conversation_request_info',
+    title: 'Propose sending the Zalo OA share-info card',
+    description:
+      'Proposes sending the organization\'s fixed Zalo OA share-info card (request_user_info) in a Zalo OA direct thread (conversationId from ludy_conversations_list) so the customer can share their name, phone, and address with Decree 13 consent. Takes no custom text: the card always uses the fixed owner-configured title and subtitle stored in Ludy settings, never AI text. Only available on active Zalo OA direct threads inside the 48-hour free reply window; refused at approval otherwise.' +
+      HOW,
+  },
+  {
     command: 'crm.quote.send_approved',
     tool: 'ludy_quote_send',
     title: 'Propose sending a quote',
@@ -115,11 +132,20 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.order.zns_notify_approved',
+    tool: 'ludy_order_zns_notify',
+    title: 'Propose sending a Zalo ZNS order notice',
+    description:
+      'Proposes sending ONE Zalo ZNS order notice (orderId from ludy_sales_orders_list; noticeType: order_confirmed, order_shipped, or order_delivered; optional shipmentId from ludy_order_shipments) using the organization\'s fixed Zalo-approved template (never AI text). Check ludy_zns_status and znsNoticeConsent on ludy_sales_order or ludy_order_shipments first. Only propose when znsNoticeConsent.proven is true (confirmed by a member or matching a verified Zalo OA shared phone) and the notice type is enabled within the shared monthly VND cap; otherwise propose ludy_conversation_reply instead. The shared monthly VND cap is checked at proposal creation, at human approval, and again right before sending.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.order.shipment_create_approved',
     tool: 'ludy_order_shipment_create',
     title: 'Propose creating a GHN shipment from a sales order',
     description:
-      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order (orderId from ludy_sales_orders_list; quotedFeeVnd as a decimal string in VND from GHN fee quote; recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, weightGrams, optional codAmountVnd and shipmentId). The quoted fee is shown on the approval card and a person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
+      'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order from a fresh server-side GHN fee quote (orderId from ludy_sales_orders_list and shipmentId in status "quoted" from ludy_order_shipment_quote + ludy_order_shipments, under 30 minutes old). Takes no fee argument: the approval card reads GHN\'s quoted fee and quote time directly from the database, and any optional parcel/recipient field that differs from the quoted row is refused (SHIPMENT_QUOTE_MISMATCH). Only one live shipment per order is allowed (SHIPMENT_ALREADY_LIVE). A person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
       HOW,
     module: 'crm',
   },
@@ -155,6 +181,15 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose scheduling a post',
     description:
       'Proposes scheduling the approved channels of a post (postId; optional variantIds) at a time (`at`, an ISO time with an offset), in the next free slot of the channel\'s queue (queue: true), at one slot (slotAt) or at a time per channel (times). Only approved channels can be scheduled; the queue\'s slots are judged when a person approves.' +
+      HOW,
+    module: 'social',
+  },
+  {
+    command: 'social.occasion.pack_apply_approved',
+    tool: 'ludy_occasion_pack_apply',
+    title: 'Propose applying an occasion campaign pack',
+    description:
+      'Proposes the Social part of an occasion campaign pack (Tết, 8/3, 20/10 or Black Friday; occasion and `on`, the occasion\'s own date from ludy_social_occasions) as ONE card a person approves once: it creates the pack label and a calendar note for the day (if missing), puts the label on the posts you name (postIds: up to 20 draft or scheduled posts of the org, from ludy_social_posts_list), adds up to 10 more calendar notes (each `on` within 60 days of the occasion, a short title) and up to 10 ideas (title, optional note) to the ideas backlog. Draft the posts first (ludy_social_draft_create), then propose the pack with their ids. A post that is gone, archived or already published when the person approves is skipped and reported; the rest still applies. It sends and spends nothing; each post still needs its own approval to be scheduled (ludy_post_submit).' +
       HOW,
     module: 'social',
   },
@@ -219,7 +254,7 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
-const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
+const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, occasionPackApplyApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
 
 // The JSON Schema a tool's arguments are advertised with, from the same zod schema that checks them.
 const schemaOf = (schema: z.ZodType): Record<string, unknown> => {
@@ -257,7 +292,74 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
       outputSchema: PROPOSED,
       // Not read only; it changes nothing by itself (a proposal waits), so it is not destructive; a second call is a second proposal, so not idempotent.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-      read: async (args) => await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId }),
+      read: async (args) => {
+        if (spec.command === 'crm.order.zns_notify_approved') {
+          const noticeType = args.noticeType as OrderZnsNoticeType;
+          const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
+          if (!znsStatus.configured) {
+            throw new DomainError('ORDER_ZNS_CAP_NOT_CONFIGURED', 409, 'Hạn mức Zalo ZNS tháng chưa được thiết lập cho tổ chức');
+          }
+          if (!znsStatus.channelActive) {
+            throw new DomainError('BOOKING_ZNS_CHANNEL_INACTIVE', 409, 'Kết nối Zalo OA của thông báo ZNS không còn hoạt động');
+          }
+          const unitCost = znsStatus.orderNoticeCostsVnd[noticeType];
+          if (!znsStatus.enabledOrderNoticeTypes.includes(noticeType) || !unitCost) {
+            throw new DomainError('ORDER_ZNS_DISABLED', 409, 'Loại thông báo đơn hàng Zalo ZNS này chưa được bật cho tổ chức');
+          }
+          if (!znsStatus.monthlyCapVnd || money(znsStatus.spentVnd).plus(money(unitCost)).greaterThan(money(znsStatus.monthlyCapVnd))) {
+            throw new DomainError('BOOKING_ZNS_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu Zalo ZNS trong tháng; việc gửi tạm dừng cho đến kỳ sau hoặc khi chủ sở hữu tăng hạn mức', {
+              monthKey: znsStatus.monthKey,
+              spentVnd: znsStatus.spentVnd,
+              monthlyCapVnd: znsStatus.monthlyCapVnd,
+              unitCostVnd: unitCost,
+            });
+          }
+        }
+        if (
+          spec.command === 'kernel.zalo.broadcast_send_approved' &&
+          typeof runtime.query === 'function' &&
+          actor.mcp?.scopes?.includes('ludy.read') &&
+          typeof args.broadcastId === 'string'
+        ) {
+          const pre = await runtime.query<{
+            draftEstimate?: {
+              status: string;
+              revision: number;
+              guardErrorCode: string | null;
+            };
+          }>('kernel.mcp.zalo_audience', { broadcastId: args.broadcastId }, { actor, orgId });
+          const est = pre.draftEstimate;
+          if (est) {
+            if (est.status !== 'draft') {
+              throw new DomainError('ZALO_BROADCAST_NOT_DRAFT', 409, 'Chỉ gửi được bản nháp tin quảng bá chưa phát');
+            }
+            if (typeof args.revision === 'number' && est.revision !== args.revision) {
+              throw new DomainError('ZALO_BROADCAST_REVISION_MISMATCH', 409, 'Bản nháp tin quảng bá đã được chỉnh sửa; hãy kiểm tra lại phiên bản mới nhất');
+            }
+            if (est.guardErrorCode) {
+              switch (est.guardErrorCode) {
+                case 'ZALO_OA_INACTIVE':
+                  throw new DomainError('ZALO_OA_INACTIVE', 409, 'Kết nối Zalo OA hiện không hoạt động');
+                case 'ZALO_BROADCAST_DISABLED':
+                  throw new DomainError('ZALO_BROADCAST_DISABLED', 409, 'Tin quảng bá Zalo OA đang tắt cho tài khoản này');
+                case 'ZALO_BROADCAST_UNIT_COST_ZERO':
+                  throw new DomainError('ZALO_BROADCAST_UNIT_COST_ZERO', 409, 'Cần nhập đơn giá tin quảng bá lớn hơn 0 VND trước khi gửi');
+                case 'ZALO_BROADCAST_CAP_ZERO':
+                  throw new DomainError('ZALO_BROADCAST_CAP_ZERO', 409, 'Hạn mức chi phí tin quảng bá Zalo OA tháng này đang là 0 VND');
+                case 'ZALO_BROADCAST_COOLDOWN':
+                  throw new DomainError('ZALO_BROADCAST_COOLDOWN', 409, 'Mỗi Zalo OA chỉ gửi tối đa 1 tin quảng bá trong thời gian giãn cách');
+                case 'ZALO_BROADCAST_NO_AUDIENCE':
+                  throw new DomainError('ZALO_BROADCAST_NO_AUDIENCE', 409, 'Không có người theo dõi Zalo OA nào đủ điều kiện nhận tin');
+                case 'ZALO_BROADCAST_CAP_EXCEEDED':
+                  throw new DomainError('ZALO_BROADCAST_CAP_EXCEEDED', 409, 'Chi phí dự kiến vượt quá hạn mức tin quảng bá Zalo OA của tháng này');
+                default:
+                  throw new DomainError('ZALO_BROADCAST_CAP_EXCEEDED', 409, 'Không đủ điều kiện gửi tin quảng bá Zalo OA');
+              }
+            }
+          }
+        }
+        return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
+      },
       // A proposal reads no business data, so the daily row budget is not charged.
       rows: () => 0,
     };

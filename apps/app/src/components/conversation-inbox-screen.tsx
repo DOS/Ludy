@@ -7,9 +7,9 @@
 // Layout (#3582, #7335, DESIGN.md 3.4 and 5.3): full-bleed edge-to-edge split pane from xl with search and filters integrated at the top of the left triage column
 // and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_INTENTS } from '@ludy/kernel-contract';
+import { CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -31,7 +31,7 @@ import { isFocusLost, usePendingStatusTabFocus } from '../lib/conversation-focus
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { withSearch } from '../lib/search.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
-import { ConversationListItem, ConversationThread, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, STATUSES, useConversationPages, useMe, useVerifyOnUnpause, verifySharedRefetch } from './conversation-inbox.tsx';
+import { ConversationListItem, ConversationThread, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch } from './conversation-inbox.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
@@ -283,6 +283,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   // The Inbox's own channel filter lists the messaging-only channels too (WhatsApp never publishes, so every other list leaves it out).
   const channels = useQuery({ ...orpc.channels.list.queryOptions({ input: { includeMessaging: true } }), enabled: activated && !covered });
   const list = useConversationPages(inboxListInput(search), { enabled: activated, paused: covered });
+  const older = useOlderSearch(inboxListInput(search), activated && !covered);
   const countsOptions = orpc.conversations.counts.queryOptions({ input: inboxCountsInput(search) });
   const counts = useQuery({
     ...countsOptions,
@@ -303,7 +304,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const { canWrite } = useMe();
   const systemAiOn = getConfig().aiEnabled === true;
   // The AI coworker's suggested intents for the top of the New list (a read, never stored); the list may be ordered by them, a sort of the page only.
-  const loaded = list.items;
+  // The threads the older messages of a search matched are added after the search's own list, each once.
+  const loaded = useMemo(() => {
+    if (older.items.length === 0) return list.items;
+    const seen = new Set(list.items.map((c) => c.id));
+    return [...list.items, ...older.items.filter((c) => !seen.has(c.id) && seen.add(c.id))];
+  }, [list.items, older.items]);
   const listRefetchFailed = !list.verifying && Boolean(list.error) && !list.loadFailed;
   const listReady = activated && list.loaded && !listRefetchFailed;
   const { suggested, ai } = useIntentSuggestions(loaded, canWrite && systemAiOn && status === 'new' && !covered && listReady, canWrite && systemAiOn && activated && !covered);
@@ -769,6 +775,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 </div>
               </div>
             )}
+            {activated && !hideList && !listRefetchFailed && search.q && list.searchPartial && <SearchOlderMessages older={older} days={CONVERSATION_SEARCH_DAYS} />}
           </div>
         </section>
         )}

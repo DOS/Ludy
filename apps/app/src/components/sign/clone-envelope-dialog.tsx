@@ -26,7 +26,7 @@ import {
 import {
   canSwapWithinSignerLimit,
   matchClonedSignerId,
-  remapClonedFieldsForSignerSwap,
+  swapClonedSigner,
   validateCloneRecipients,
   type CloneRecipientValidationIssue,
   type CloneSignerOverride,
@@ -233,37 +233,40 @@ export function CloneEnvelopeDialog({
           matchedClonedIds,
         );
         if (!oldClonedSignerId) {
+          // Fail closed: an ambiguous or missing match moves no fields and the
+          // caller gets the partial clone warning (#8113).
           throw new Error('CLONE_SIGNER_MATCH_FAILED');
         }
         matchedClonedIds.add(oldClonedSignerId);
 
         const emailTrimmed = override.email.trim();
         const phoneTrimmed = override.phone.trim();
-        const added = await signApi.addSigner({
-          envelopeId: dup.envelopeId,
-          routingOrder: origSigner.routingOrder,
-          signerRole: origSigner.signerRole,
-          ...(origSigner.roleLabel ? { roleLabel: origSigner.roleLabel } : {}),
-          name: override.name.trim(),
-          ...(emailTrimmed ? { email: emailTrimmed } : {}),
-          ...(phoneTrimmed ? { phone: phoneTrimmed } : {}),
-          deliveryMode: override.deliveryMode,
-          requireEmailOtp: Boolean(emailTrimmed) && override.requireEmailOtp,
+        const dupEnvelopeId = dup.envelopeId;
+        // swapClonedSigner persists the remapped fields BEFORE removing the old
+        // signer (Postgres cascades field deletion) and rolls back the new signer
+        // when the field write fails mid-swap (#8113).
+        currentFields = await swapClonedSigner({
+          api: {
+            setFields: (targetId, nextFields) => signApi.setFields(targetId, nextFields),
+            removeSigner: (targetId, signerId) => signApi.removeSigner(targetId, signerId),
+            getEnvelope: (targetId) => signApi.getEnvelope(targetId),
+          },
+          envelopeId: dupEnvelopeId,
+          oldClonedSignerId,
+          currentFields,
+          addNewSigner: () =>
+            signApi.addSigner({
+              envelopeId: dupEnvelopeId,
+              routingOrder: origSigner.routingOrder,
+              signerRole: origSigner.signerRole,
+              ...(origSigner.roleLabel ? { roleLabel: origSigner.roleLabel } : {}),
+              name: override.name.trim(),
+              ...(emailTrimmed ? { email: emailTrimmed } : {}),
+              ...(phoneTrimmed ? { phone: phoneTrimmed } : {}),
+              deliveryMode: override.deliveryMode,
+              requireEmailOtp: Boolean(emailTrimmed) && override.requireEmailOtp,
+            }),
         });
-
-        // CRITICAL: Always remap and persist fields BEFORE removing the old signer
-        // because Postgres cascades field deletion when a signer is removed.
-        if (currentFields.some((fItem) => fItem.signerId === oldClonedSignerId)) {
-          const nextFields = remapClonedFieldsForSignerSwap(
-            currentFields,
-            oldClonedSignerId,
-            added.signerId,
-          );
-          await signApi.setFields(dup.envelopeId, nextFields);
-          currentFields = nextFields;
-        }
-
-        await signApi.removeSigner(dup.envelopeId, oldClonedSignerId);
         swappedCount += 1;
       }
 

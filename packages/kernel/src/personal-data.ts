@@ -63,6 +63,7 @@ import {
   PROJECT_SAVED_VIEW_NAME_MAX,
   PROJECT_TASK_TITLE_MAX,
   PROJECT_TEMPLATE_TASK_DESCRIPTION_MAX,
+  PROJECT_TIME_INVOICE_REF_MAX,
   PROJECT_TIME_NOTE_MAX,
   PROJECT_WEEKLY_STATUS_MAIL_SOURCE,
   ROADMAP_ANNOUNCEMENT_BODY_MAX,
@@ -146,6 +147,27 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Contact point address; cleared on PDPL erasure while keeping the keyed suppression hash in mail_suppression',
   },
+  // Zalo OA share-info card Decree 13 consent and pending contact suggestion (#8183): deleted whole (shared values and consent record) on erasure.
+  'ludy_kernel.contact_share_consent.pending_phone': {
+    kind: 'phone',
+    handling: 'erase',
+    reason: 'Phone number shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: 'Name shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_address': {
+    kind: 'address',
+    handling: 'erase',
+    reason: 'Address shared via Zalo OA share-info card pending confirmation; deleted with its consent record on contact erasure',
+  },
+  'ludy_kernel.contact_share_consent.pending_phone_status': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Closed workflow state (none, pending, accepted, dismissed) for a suggested phone change; holds no phone number',
+  },
   'ludy_email.subscription.operator_note': {
     kind: 'free_text',
     handling: 'erase',
@@ -164,6 +186,18 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'hashed',
     reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) for the per-phone monthly ZNS ceiling; never stores the raw phone number',
+  },
+  // Proven customer Zalo ZNS notice consent (#8178): org-scoped keyed hash binding consent to the verified phone, never raw phone numbers.
+  'ludy_crm.party_zns_consent.phone_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) binding proven customer Zalo notice consent to the verified phone; never stores the raw phone number',
+  },
+  // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
+  'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the Zalo follower external_user_id (ludy_kernel.mail_address_hash) so unfollows and stop requests stay excluded without holding raw follower identifiers',
   },
   // The title of the calendar event a booking holds is "<event type>: <visitor name>" (modules/crm/src/bookings.ts); the erasure puts the event type's title back when it clears the booking.
   'ludy_kernel.calendar_event.title': { kind: 'other', handling: 'erase', reason: "A booking's calendar event is titled with the event type and the visitor's name; the title goes back to the event type's alone when the booking's guest fields are cleared" },
@@ -412,9 +446,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_crm.shipping_carrier_config.from_name': { kind: 'name', handling: 'keep_org', reason: "The business's own default sender name for shipping carrier pickups" },
   'ludy_crm.shipping_carrier_config.from_phone': { kind: 'phone', handling: 'keep_org', reason: "The business's own default pickup phone number for shipping carriers" },
   'ludy_crm.shipping_carrier_config.from_address': { kind: 'address', handling: 'keep_org', reason: "The business's own default pickup address for shipping carriers" },
-  'ludy_crm.sales_order_shipment.recipient_name': { kind: 'name', handling: 'keep_record', reason: 'The recipient name on a carrier shipment linked to a confirmed sales order; kept as part of the fulfillment record and removed on org offboarding' },
-  'ludy_crm.sales_order_shipment.recipient_phone': { kind: 'phone', handling: 'keep_record', reason: 'The recipient phone on a carrier shipment linked to a confirmed sales order; kept as part of the fulfillment record and removed on org offboarding' },
-  'ludy_crm.sales_order_shipment.recipient_address': { kind: 'address', handling: 'keep_record', reason: 'The recipient delivery address on a carrier shipment linked to a confirmed sales order; kept as part of the fulfillment record and removed on org offboarding' },
+  'ludy_crm.sales_order_shipment.recipient_name': { kind: 'name', handling: 'keep_record', reason: 'The recipient name on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted immediately on settle or by crm.order.shipment_pii_redact (#8195)' },
+  'ludy_crm.sales_order_shipment.recipient_phone': { kind: 'phone', handling: 'keep_record', reason: 'The recipient phone on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted immediately on settle or by crm.order.shipment_pii_redact (#8195)' },
+  'ludy_crm.sales_order_shipment.recipient_address': { kind: 'address', handling: 'keep_record', reason: 'The recipient delivery address on a carrier shipment linked to a confirmed sales order; kept only for created/shipped fulfillment records (removed on org offboarding), while failed, cancelled, and abandoned quoted rows are redacted immediately on settle or by crm.order.shipment_pii_redact (#8195)' },
   'ludy_finance.portal_invoice_list.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.buyer_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
   'ludy_finance.portal_invoice_row.seller_tax_code': { kind: 'tax_code', handling: 'keep_legal', reason: "The tax portal's invoice list, kept like the books" },
@@ -614,6 +648,9 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_notes.todo.search': { kind: 'other', handling: 'erase', reason: "The folded search words of a to-do's title, details, tags and steps, rebuilt from them" },
   'ludy_notes.todo_list.name': { kind: 'free_text', handling: 'erase', reason: 'Name of a personal to-do list, private to its owner: counted per owner, never shown, and deleted by the erasure once the owner was told', privateRows: 'always' },
   'ludy_notes.todo_list.sections': { kind: 'free_text', handling: 'erase', reason: 'Section names of a personal to-do list, private to its owner: counted per owner, never shown, and deleted by the erasure once the owner was told', privateRows: 'always' },
+  'ludy_notes.todo_filter.name': { kind: 'free_text', handling: 'erase', reason: 'Name of a personal saved smart filter, private to its owner: counted per owner, never shown, and deleted by the erasure once the owner was told', privateRows: 'always' },
+  'ludy_notes.todo_filter.icon': { kind: 'other', handling: 'not_personal', reason: 'Strict lowercase-letter/hyphen icon slug (^[a-z][a-z-]{0,31}$, no digits or @), never holds personal data' },
+  'ludy_notes.todo_filter.criteria': { kind: 'free_text', handling: 'erase', reason: 'Search query and tag criteria of a personal saved smart filter, private to its owner: counted per owner, never shown, and deleted by the erasure once the owner was told', privateRows: 'always' },
   'ludy_notes.note_template.name': { kind: 'free_text', handling: 'erase', reason: 'A shared note template: the erasure edits the value out of its name, title, body and tags, and the template stays; a private template is counted per author and deleted once the author was told', privateRows: 'unless_shared' },
   'ludy_notes.note_template.title': { kind: 'free_text', handling: 'erase', reason: 'A shared note template: the erasure edits the value out of its name, title, body and tags, and the template stays; a private template is counted per author and deleted once the author was told', privateRows: 'unless_shared' },
   'ludy_notes.note_template.body': { kind: 'free_text', handling: 'erase', reason: 'A shared note template: the erasure edits the value out of its name, title, body and tags, and the template stays; a private template is counted per author and deleted once the author was told', privateRows: 'unless_shared' },
@@ -958,6 +995,21 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.contractor_payout.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a contractor payout (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
+  'ludy_projects.project.health_status': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Project portfolio health status enum (on_track, at_risk, off_track); describes project delivery state, not personal data',
+  },
+  'ludy_projects.project.start_on': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Optional project schedule start calendar date; describes project timeline, not personal data',
+  },
+  'ludy_projects.project.target_on': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Optional project schedule target calendar date; describes project timeline, not personal data',
+  },
   'ludy_projects.project.template_tasks': {
     kind: 'free_text',
     handling: 'erase',
@@ -1254,6 +1306,11 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'A project time entry note written by a member, which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.time_entry.invoice_ref': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Draft sales invoice reference written by a member on a billed time entry (#8347), which may name a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.project_triage_item.title': {
     kind: 'free_text',
@@ -3182,6 +3239,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.roadmap_announcement.title',
   'ludy_projects.roadmap_announcement.body_md',
   'ludy_projects.time_entry.note',
+  'ludy_projects.time_entry.invoice_ref',
   'ludy_projects.project_triage_item.title',
   'ludy_projects.project_triage_item.description',
   'ludy_projects.project_triage_item.decline_reason',
@@ -3305,6 +3363,7 @@ export const personalDataNotify = defineCommand({
       notebooks: items('notebook'),
       todos: items('todo'),
       todo_lists: items('todo_list'),
+      todo_filters: items('todo_filter'),
       meeting_key: meetingKey,
       meetings: meetingRows.map((m) => `${m.meeting_id}:${m.stamp}`),
       meetings_skipped: meetingsSkipped,
@@ -3837,6 +3896,23 @@ export const personalDataErase = defineCommand({
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);
+    }
+
+    // Zalo OA share-info consent records (#8183): erasing the contact erases both pending shared values and the Decree 13 consent record.
+    const shareConsentMatch = sql<boolean>`(
+      (${prepPartyIds.length > 0} AND party_id = ANY(${prepPartyIds}::uuid[]))
+      OR ${match('phone', 'pending_phone') ?? never}
+      OR ${match('name', 'pending_name') ?? never}
+      OR ${match('address', 'pending_address') ?? never}
+    )`;
+    const { rows: erasedShareConsents } = await sql<{ pending_phone: boolean; pending_name: boolean; pending_address: boolean }>`
+      DELETE FROM ludy_kernel.contact_share_consent
+      WHERE org_id = ${ctx.orgId}::uuid AND ${shareConsentMatch}
+      RETURNING pending_phone IS NOT NULL AS pending_phone, pending_name IS NOT NULL AS pending_name, pending_address IS NOT NULL AS pending_address`.execute(ctx.trx);
+    for (const c of erasedShareConsents) {
+      add('ludy_kernel.contact_share_consent.pending_phone', Number(c.pending_phone));
+      add('ludy_kernel.contact_share_consent.pending_name', Number(c.pending_name));
+      add('ludy_kernel.contact_share_consent.pending_address', Number(c.pending_address));
     }
 
     // Recruiting candidates matched by their email or phone: their name, email, phone, CV metadata, and notes (plus scorecard/offer notes) are cleared.
@@ -5772,19 +5848,34 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_announcement.title', roadmapAnnouncements.filter((r) => r.title).length);
       add('ludy_projects.roadmap_announcement.body_md', roadmapAnnouncements.filter((r) => r.body_md).length);
 
-      // Project time entry notes that quote the person (#2600): replace mentions in note, bounded to 500 chars.
+      // Project time entry notes and billing references that quote the person (#2600, #8347): replace mentions in place
+      // while keeping billed invoice_ref non-empty (satisfying time_entry_billed_pair_ck and time_entry_invoice_ref_ck).
       const timeEntryNote = freeTextMatch(probe, sql.ref('te.note'));
-      const { rows: timeEntries } = await sql<{ note: boolean }>`
+      const timeEntryInvoiceRef = freeTextMatch(probe, sql.ref('te.invoice_ref'));
+      const { rows: timeEntries } = await sql<{ note: boolean; invoice_ref: boolean }>`
         UPDATE ludy_projects.time_entry te
-           SET note = COALESCE(
-                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('te.note'), REDACTED_MARK)}, ${PROJECT_TIME_NOTE_MAX}::int)), ''),
-                 ${REDACTED_MARK}
-               ),
+           SET note = CASE
+                 WHEN ${timeEntryNote} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('te.note'), REDACTED_MARK)}, ${PROJECT_TIME_NOTE_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE te.note
+               END,
+               invoice_ref = CASE
+                 WHEN te.invoice_ref IS NOT NULL AND ${timeEntryInvoiceRef} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('te.invoice_ref'), REDACTED_MARK)}, ${PROJECT_TIME_INVOICE_REF_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE te.invoice_ref
+               END,
                updated_at = ${ctx.now}
           FROM ludy_projects.time_entry o
-         WHERE o.org_id = te.org_id AND o.id = te.id AND te.org_id = ${ctx.orgId}::uuid AND ${timeEntryNote}
-         RETURNING ${freeTextMatch(probe, sql.ref('o.note'))} AS note`.execute(ctx.trx);
+         WHERE o.org_id = te.org_id AND o.id = te.id AND te.org_id = ${ctx.orgId}::uuid
+           AND (${timeEntryNote} OR (te.invoice_ref IS NOT NULL AND ${timeEntryInvoiceRef}))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.note'))} AS note,
+                   (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref`.execute(ctx.trx);
       add('ludy_projects.time_entry.note', timeEntries.filter((e) => e.note).length);
+      add('ludy_projects.time_entry.invoice_ref', timeEntries.filter((e) => e.invoice_ref).length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));

@@ -97,6 +97,23 @@ export interface RuleCheck {
 }
 const statusOf = (got: Signals<unknown>): RuleStatus => (got.status === 'partial' ? 'partial' : 'unavailable');
 
+// Memoize crm.signals.open_deals within a single read-only transaction (keyed by ctx.trx) so cross-app signal rules
+// that share it (receivable_with_open_deal, conversation_unanswered, contact_attention) execute it at most once (#8385).
+type CrmOpenDealSignals = z.infer<typeof zCrmOpenDealSignals>;
+const openDealsMemo = new WeakMap<object, Promise<Signals<CrmOpenDealSignals>>>();
+
+function readOpenDealsSignals(ctx: QueryContext): Promise<Signals<CrmOpenDealSignals>> {
+  const trx = ctx.trx;
+  if (typeof trx !== 'object' || trx === null) {
+    return readSignals(ctx, CRM_OPEN_DEALS_SIGNALS_READ, zCrmOpenDealSignals);
+  }
+  const existing = openDealsMemo.get(trx);
+  if (existing) return existing;
+  const promise = readSignals(ctx, CRM_OPEN_DEALS_SIGNALS_READ, zCrmOpenDealSignals);
+  openDealsMemo.set(trx, promise);
+  return promise;
+}
+
 export async function checkDealWithoutInvoice(ctx: QueryContext, now?: () => Date): Promise<RuleCheck> {
   const deals = await readSignals(ctx, CRM_WON_DEALS_SIGNALS_READ, zCrmWonDealSignals);
   if (deals.status !== 'ok') return { items: [], status: statusOf(deals) };
@@ -148,7 +165,7 @@ export function dealWithoutInvoiceQuery(options: { now?: () => Date } = {}) {
 // parties only and lists the ones with a receivable past its due date. One flag per party (a party with several open deals is one item), the overdue total as
 // its amount, `dueAt` the oldest due date so the longest overdue comes first. It is acted on in the deal (the sale is still open), so the item is the CRM's.
 export async function checkReceivableWithOpenDeal(ctx: QueryContext, now?: () => Date): Promise<RuleCheck> {
-  const deals = await readSignals(ctx, CRM_OPEN_DEALS_SIGNALS_READ, zCrmOpenDealSignals);
+  const deals = await readOpenDealsSignals(ctx);
   if (deals.status !== 'ok') return { items: [], status: statusOf(deals) };
   if (deals.rows.length === 0) return { items: [], status: 'ok' };
   const partyIds = [...new Set(deals.rows.map((d) => d.partyId))];
@@ -280,7 +297,7 @@ export function supplierBankChangedQuery(options: { now?: () => Date; log?: Pick
 // one. A line with no answer (not registered, off, refusing, outside its contract) gives no item and a status that says it could not check.
 export async function checkConversationUnanswered(ctx: QueryContext, now?: () => Date): Promise<RuleCheck> {
   if (ctx.actor.type === 'user' && ctx.actor.mcp !== undefined) return { items: [], status: 'unavailable' };
-  const deals = await readSignals(ctx, CRM_OPEN_DEALS_SIGNALS_READ, zCrmOpenDealSignals);
+  const deals = await readOpenDealsSignals(ctx);
   if (deals.status !== 'ok') return { items: [], status: statusOf(deals) };
   if (deals.rows.length === 0) return { items: [], status: 'ok' };
   const partyIds = [...new Set(deals.rows.map((d) => d.partyId))];
@@ -347,7 +364,7 @@ export async function checkContactAttention(ctx: QueryContext, now?: () => Date)
   const [crmAttention, signOpened, openDeals] = await Promise.all([
     readSignals(ctx, CRM_ATTENTION_SIGNALS_READ, zCrmAttentionSignals),
     readSignals(ctx, SIGN_OPENED_SIGNALS_READ, zSignOpenedSignals),
-    readSignals(ctx, CRM_OPEN_DEALS_SIGNALS_READ, zCrmOpenDealSignals),
+    readOpenDealsSignals(ctx),
   ]);
 
   const candidateSet = new Set<string>();

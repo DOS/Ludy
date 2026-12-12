@@ -8,6 +8,7 @@ import {
   defineRule,
   evaluateForeignInsuranceEligibility,
   listRulesUsed,
+  money,
   sum,
   type PayBasis,
   type PayrollCalculation,
@@ -870,5 +871,55 @@ describe('non-taxable business trip expense reimbursement (#5420 Stage 8A)', () 
     expect(() => calculatePayroll(employment(), month('2026-08', { expenseReimbursement: '-1' }))).toThrow(
       /expenseReimbursement is negative/,
     );
+  });
+});
+
+describe('non-prorated offboarding leave payout and PIT-exempt severance (#8268 Stage 21)', () => {
+  it('pays full offboardingLeavePayout (PIT-taxable) and offboardingSeverance (PIT-exempt) without proration or BHXH impact', () => {
+    const baseMidExit = calculatePayroll(
+      employment({ baseWage: '26000000' }),
+      month('2026-08', { daysNotEmployed: '13' }),
+    );
+    expect('offboardingLeavePayout' in baseMidExit.breakdown.pay).toBe(false);
+    expect('offboardingSeverance' in baseMidExit.breakdown.pay).toBe(false);
+    expect('exemptOffboardingSeverance' in baseMidExit.breakdown.tax).toBe(false);
+
+    // 13 days not employed -> regular basePaid is halved (13,000,000), yet offboarding payouts are NOT prorated:
+    // +4,000,000 leave payout (taxable) + 13,000,000 severance (PIT-exempt) -> gross = 30,000,000 (+17,000,000),
+    // taxableIncome = 17,000,000 (+4,000,000 only), BHXH unchanged, gross - employeeInsurance - pit = net.
+    const settled = calculatePayroll(
+      employment({ baseWage: '26000000' }),
+      month('2026-08', {
+        daysNotEmployed: '13',
+        offboardingLeavePayout: '4000000',
+        offboardingSeverance: '13000000',
+      }),
+    );
+
+    expect(settled.gross).toBe('30000000');
+    expect(settled.employeeInsurance).toBe(baseMidExit.employeeInsurance);
+    expect(settled.employerInsurance).toBe(baseMidExit.employerInsurance);
+    expect(settled.taxableIncome).toBe('17000000');
+    expect(settled.breakdown.pay.offboardingLeavePayout).toBe('4000000');
+    expect(settled.breakdown.pay.offboardingSeverance).toBe('13000000');
+    expect(settled.breakdown.tax.exemptOffboardingSeverance).toBe('13000000');
+    expect(settled.pit).toBe('0');
+    expect(settled.net).toBe(
+      money(settled.gross).minus(settled.employeeInsurance).minus(settled.pit).toFixed(),
+    );
+
+    // Non-resident flat 20% PIT taxes leave payout only and exempts statutory severance completely.
+    const nonRes = calculatePayroll(
+      employment({ resident: false, insured: false, baseWage: '26000000' }),
+      month('2026-08', {
+        daysNotEmployed: '13',
+        offboardingLeavePayout: '5000000',
+        offboardingSeverance: '10000000',
+      }),
+    );
+    expect(nonRes.gross).toBe('28000000');
+    expect(nonRes.taxableIncome).toBe('18000000');
+    expect(nonRes.pit).toBe('3600000');
+    expect(nonRes.net).toBe('24400000');
   });
 });

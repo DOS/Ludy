@@ -78,16 +78,25 @@ import {
   type InterviewInterval,
 } from '@ludy/l10n-vn';
 import {
+  EMPLOYEE_COLUMNS,
   EMPLOYMENT,
   EMPLOYMENT_COLUMNS,
   MANAGERS,
   OWNERS,
+  assertLegalEntityAllowed,
   prepareEmploymentTerms,
   resolveDepartment,
   resolveEntity,
   userOf,
 } from './employees.ts';
 import { hrManifest } from './manifest.ts';
+import {
+  computeSuggestedProbationEndOn,
+  loadActiveDepartmentIdByName,
+  loadHandoverOffer,
+  lockHandoverPreboardingInvite,
+  syncPreboardingEmployeeForHire,
+} from './recruiting-handover.ts';
 
 const OPENING_INSERT_COLUMNS = [
   'org_id',
@@ -190,18 +199,6 @@ const CANDIDATE_EDIT_COLUMNS = [
   'agreed_wage',
   'planned_start_on',
   'notes',
-  'updated_at',
-] as const;
-
-const CANDIDATE_HIRE_EMPLOYEE_COLUMNS = [
-  'org_id',
-  'id',
-  'legal_entity_id',
-  'department_id',
-  'job_title',
-  'display_name',
-  'created_by',
-  'created_at',
   'updated_at',
 ] as const;
 
@@ -2152,14 +2149,16 @@ export const candidateHire = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
   writes: [
-    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', CANDIDATE_HIRE_EMPLOYEE_COLUMNS),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employee', EMPLOYEE_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_employment', EMPLOYMENT_COLUMNS),
     tableWrite(hrManifest.tables, 'ludy_hr', 'candidate', ['stage', 'agreed_wage', 'planned_start_on', 'hired_employee_id', 'hired_at', 'updated_at']),
     CANDIDATE_STAGE_TRANSITION_WRITE,
+    tableWrite(hrManifest.tables, 'ludy_hr', 'preboarding_invite', ['status', 'employee_id', 'reviewed_at', 'reviewed_by', 'updated_at']),
   ],
   handler: async (ctx, input): Promise<HrCandidateHireResult> => {
     const userId = userOf(ctx.actor);
     const existing = await lockCandidate(ctx, input.candidateId);
+    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
     if (existing.erased_at !== null) throw candidateErased();
     if (existing.stage === 'hired' || existing.hired_employee_id !== null) {
       throw new DomainError('HR_CANDIDATE_ALREADY_HIRED', 409, 'Ứng viên này đã được nhận việc rồi');
@@ -2175,8 +2174,22 @@ export const candidateHire = defineCommand({
           .executeTakeFirst()
       : undefined;
 
-    const effectiveFrom = input.effectiveFrom ?? isoDateNullable(existing.planned_start_on);
-    const baseWage = input.baseWage ?? existing.agreed_wage;
+    const syncOfferTerms = input.syncOfferTerms !== false;
+    const syncPreboarding = input.syncPreboarding !== false;
+
+    const offer = syncOfferTerms
+      ? await loadHandoverOffer(ctx, { legalEntityId: existing.legal_entity_id, candidateId: existing.id })
+      : null;
+    const preboardingInvite = syncPreboarding
+      ? await lockHandoverPreboardingInvite(ctx, { legalEntityId: existing.legal_entity_id, candidateId: existing.id })
+      : null;
+
+    const effectiveFrom =
+      input.effectiveFrom ??
+      offer?.start_on ??
+      preboardingInvite?.expected_start_date ??
+      isoDateNullable(existing.planned_start_on);
+    const baseWage = input.baseWage ?? offer?.offered_base_wage ?? existing.agreed_wage;
     const transition = checkCandidateTransition({
       from: existing.stage,
       to: 'hired',
@@ -2189,13 +2202,21 @@ export const candidateHire = defineCommand({
       throw new DomainError('HR_RECRUITING_TRANSITION_REFUSED', 422, transition.errors[0]?.messageVi ?? 'Cần đủ mức lương thỏa thuận và ngày bắt đầu trước khi nhận việc');
     }
 
-    const resolvedDepartmentId = input.departmentId !== undefined ? input.departmentId : (opening?.department_id ?? null);
+    const offerDepartmentId =
+      input.departmentId === undefined && !opening?.department_id && offer?.department_name
+        ? await loadActiveDepartmentIdByName(ctx, {
+            legalEntityId: existing.legal_entity_id,
+            departmentName: offer.department_name,
+          })
+        : null;
+    const resolvedDepartmentId =
+      input.departmentId !== undefined ? input.departmentId : (opening?.department_id ?? offerDepartmentId ?? null);
     const dept = resolvedDepartmentId ? await resolveDepartment(ctx, resolvedDepartmentId, existing.legal_entity_id) : null;
     const defaultPayFunction: HrPayFunction = dept?.payFunction ?? (opening?.pay_function as HrPayFunction | undefined) ?? 'admin';
-    const contractType = input.contractType ?? (opening?.contract_type as HrContractType | undefined) ?? 'indefinite';
+    const contractType = input.contractType ?? offer?.contract_type ?? (opening?.contract_type as HrContractType | undefined) ?? 'indefinite';
     const region = input.region ?? (opening?.region as HrRegion | undefined) ?? 'I';
     const payFunction = input.payFunction ?? defaultPayFunction;
-    const jobTitle = input.jobTitle !== undefined ? input.jobTitle : (opening?.title ?? null);
+    const jobTitle = input.jobTitle !== undefined ? input.jobTitle : (offer?.job_title ?? opening?.title ?? null);
 
     if (
       contractType === 'fixed_term' &&
@@ -2209,6 +2230,34 @@ export const candidateHire = defineCommand({
       );
     }
 
+    const allowOfferProbation = contractType !== 'none' && offer !== null && input.probationRoleTier !== null;
+    const probationWage =
+      input.probationWage !== undefined
+        ? input.probationWage
+        : allowOfferProbation
+          ? offer.probation_wage
+          : undefined;
+    const probationEndOn =
+      input.probationEndOn !== undefined
+        ? input.probationEndOn
+        : allowOfferProbation
+          ? computeSuggestedProbationEndOn(
+              effectiveFrom,
+              offer.probation_months,
+              input.probationRoleTier ?? 'college_or_above',
+            )
+          : undefined;
+    const offerProvidedProbation =
+      allowOfferProbation &&
+      ((probationEndOn !== undefined && probationEndOn !== null) ||
+        (input.probationWage === undefined && offer.probation_wage !== null));
+    const probationRoleTier =
+      input.probationRoleTier !== undefined
+        ? input.probationRoleTier
+        : offerProvidedProbation
+          ? 'college_or_above'
+          : undefined;
+
     const prepared = prepareEmploymentTerms(
       {
         effectiveFrom,
@@ -2220,34 +2269,58 @@ export const candidateHire = defineCommand({
         termMonths: input.termMonths,
         contractEndOn: input.contractEndOn,
         fixedTermSequence: input.fixedTermSequence,
-        probationRoleTier: input.probationRoleTier,
-        probationEndOn: input.probationEndOn,
-        probationWage: input.probationWage,
+        probationRoleTier,
+        probationEndOn,
+        probationWage,
       },
       payFunction,
     );
 
-    const employee = await ctx.trx
-      .insertInto('ludy_hr.payroll_employee')
-      .values({
-        org_id: ctx.orgId,
-        legal_entity_id: existing.legal_entity_id,
-        department_id: dept?.id ?? null,
-        job_title: jobTitle,
-        display_name: existing.display_name,
-        created_by: userId,
-        created_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
+    let employeeId: string;
+    let reusedExistingEmployee = false;
+    let syncedPreboardingInviteId: string | null = null;
+    let hasSyncedSealedPii = false;
+
+    if (preboardingInvite !== null) {
+      const synced = await syncPreboardingEmployeeForHire(ctx, {
+        invite: preboardingInvite,
+        legalEntityId: existing.legal_entity_id,
+        departmentId: dept?.id ?? null,
+        hasExplicitDepartmentId: input.departmentId !== undefined,
+        jobTitle,
+        hasExplicitJobTitle: input.jobTitle !== undefined,
+        candidateDisplayName: existing.display_name,
+        candidatePhone: existing.phone,
+        userId,
+      });
+      employeeId = synced.employeeId;
+      reusedExistingEmployee = synced.reusedExistingEmployee;
+      syncedPreboardingInviteId = preboardingInvite.id;
+      hasSyncedSealedPii = preboardingInvite.hasSealedPii;
+    } else {
+      const employee = await ctx.trx
+        .insertInto('ludy_hr.payroll_employee')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: existing.legal_entity_id,
+          department_id: dept?.id ?? null,
+          job_title: jobTitle,
+          display_name: existing.display_name,
+          created_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      employeeId = employee.id;
+    }
 
     const employment = await ctx.trx
       .insertInto('ludy_hr.payroll_employment')
       .values({
         org_id: ctx.orgId,
         legal_entity_id: existing.legal_entity_id,
-        employee_id: employee.id,
+        employee_id: employeeId,
         ...prepared,
         created_by: userId,
         created_at: ctx.now,
@@ -2261,7 +2334,7 @@ export const candidateHire = defineCommand({
         stage: 'hired',
         agreed_wage: prepared.base_wage,
         planned_start_on: prepared.effective_from,
-        hired_employee_id: employee.id,
+        hired_employee_id: employeeId,
         hired_at: ctx.now,
         updated_at: ctx.now,
       })
@@ -2277,9 +2350,11 @@ export const candidateHire = defineCommand({
       createdBy: userId,
     });
 
+    const syncedFromOfferId = offer?.id ?? null;
+
     ctx.audit({
       candidateId: existing.id,
-      employeeId: employee.id,
+      employeeId,
       employmentId: employment.id,
       legalEntityId: existing.legal_entity_id,
       departmentId: dept?.id ?? null,
@@ -2290,15 +2365,22 @@ export const candidateHire = defineCommand({
       region: prepared.region,
       payFunction: prepared.pay_function,
       baseWage: auditValue(EMPLOYMENT, 'base_wage', prepared.base_wage),
+      syncedOfferId: syncedFromOfferId,
+      syncedPreboardingInviteId,
+      hasSyncedSealedPii,
+      reusedExistingEmployee,
     });
 
     return {
       candidateId: existing.id,
-      employeeId: employee.id,
+      employeeId,
       employmentId: employment.id,
       legalEntityId: existing.legal_entity_id,
       stage: 'hired',
       hiredAt: ctx.now.toISOString(),
+      syncedFromOfferId,
+      syncedPreboardingInviteId,
+      reusedExistingEmployee,
     };
   },
 });

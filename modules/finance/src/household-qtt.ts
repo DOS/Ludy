@@ -20,6 +20,7 @@ import {
   HOUSEHOLD_EXPENSE_GROUPS,
   HOUSEHOLD_QTT_FORM,
   vietnamToday,
+  voucherCode,
   zHouseholdQtt,
   zHouseholdQttExpenseOverrideResult,
   zHouseholdQttExpenseOverrideSet,
@@ -28,6 +29,7 @@ import {
   type HouseholdQttExpenseDecision,
   type HouseholdQttExpenseOverrideResult,
   type HouseholdQttExpenseOverrideSet,
+  type VoucherType,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
@@ -67,7 +69,7 @@ interface ExpenseLineRow {
   invoice_number: string | null;
   doc_file_id: string | null;
   cash_voucher_no: number | null;
-  cash_voucher_type: string | null;
+  cash_voucher_type: VoucherType | null;
   cash_voucher_account: string | null;
   journal_voucher_no: number | null;
   has_cash_credit: boolean;
@@ -300,13 +302,13 @@ export const householdQtt = defineQuery({
       const groupRow = groupRowFor(row.account_code, mapRows, to);
       const invoiceRef = row.invoice_number && row.invoice_number.trim() !== '' ? `${row.invoice_series ? `${row.invoice_series}-` : ''}${row.invoice_number.trim()}` : null;
       const voucherRef =
-        row.cash_voucher_no !== null
-          ? `${row.cash_voucher_type === 'receipt' ? 'PT' : 'PC'}-${row.cash_voucher_no}`
+        row.cash_voucher_no !== null && row.cash_voucher_type !== null
+          ? voucherCode(row.cash_voucher_type, row.cash_voucher_no)
           : row.journal_voucher_no !== null
             ? `PKT-${row.journal_voucher_no}`
             : null;
       const hasDocument = invoiceRef !== null || row.doc_file_id !== null || row.cash_voucher_no !== null || row.journal_voucher_no !== null || SYSTEM_DOCUMENT_SOURCES.has(row.source_type);
-      const paidInCash = row.has_cash_credit || (row.cash_voucher_no !== null && row.cash_voucher_type === 'payment' && (row.cash_voucher_account ?? '').startsWith('111'));
+      const paidInCash = row.has_cash_credit || (row.cash_voucher_no !== null && row.cash_voucher_type === 'cash_payment' && (row.cash_voucher_account ?? '').startsWith('111'));
       return {
         entryId: row.entry_id,
         lineNo: row.line_no,

@@ -12,7 +12,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { approvalPolicies, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, type AgentActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -310,8 +310,21 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 25: the proposal-only twin that sends a one-off Zalo ZNS booking reminder from the org's approved template within the monthly cap was given its approval policy (#6829, landed in #6998).
     // 26: the proposal-only twin that creates a GHN shipment from a sales order with the quoted fee shown on the card was given its approval policy (#6823).
     // 27: the proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel a sales order were given their approval policy (#8176).
-    // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap is given its approval policy (#8178; two-step: this step accepts 27 and 28, Step 1 pins 28 only).
-    expect([27, 28]).toContain((approvedAudit as { policy_version?: unknown }).policy_version);
+    // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap was given its approval policy (#8178).
+    // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown was given its approval policy (#8182).
+    // 30: the proposal-only twin that sends a fixed Zalo OA share-info card inside the active 48h free reply window (`kernel.conversation.request_info_approved`) was given its approval policy (#8183).
+    // +1 (#8311): the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`).
+    // +1 (#8177): the pack-level proposal twin of the occasion campaign pack (`social.occasion.pack_apply_approved`).
+    // +1 (#8185): the proposal-only twin that sends one rebook invite email for a no-show or cancelled booking once a person approves it (`crm.booking.rebook_invite_approved`).
+    // Two-step exact pin: #8183 is now graduated at 30; derive the exact bumped version from which pending twins (#8311, #8177, #8185) are registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes regardless of merge order.
+    const registeredPolicies = approvalPolicies();
+    expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
+    const hasPartyFillContact = registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved');
+    const hasBookingRebookInvite = registeredPolicies.some((p) => p.command === 'crm.booking.rebook_invite_approved');
+    // 31: the pack-level proposal twin of the occasion campaign pack (#8177) was given its approval policy after the share-info twin (30); the pending twins (#8311 fill contact, #8185 rebook invite) add one more each only once registered.
+    const expectedPolicyVersion = 31 + Number(hasPartyFillContact) + Number(hasBookingRebookInvite);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

@@ -104,6 +104,8 @@ const zHrPayrollInputsObject = z.strictObject({
   bonus: zHrWage.default('0'),
   kpiCommission: zHrWage.optional(),
   kpiCommissionFromEntries: z.boolean().nullable().optional(),
+  offboardingLeavePayout: zHrWage.optional(),
+  offboardingSeverance: zHrWage.optional(),
   retroPay: zHrWage.default('0'),
   retroPayFromAdjustments: z.boolean().nullable().default(null),
   expenseReimbursement: zHrWage.default('0'),

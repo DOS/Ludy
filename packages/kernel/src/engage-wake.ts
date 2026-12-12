@@ -20,12 +20,16 @@ import {
   OTHER_MODULE_PROVIDER_PREFIXES,
   likePattern,
   zEngageWakeChannels,
+  zEngageWakeContactShares,
+  zEngageWakeLeads,
   zEngageWakeOffsetInput,
   zEngageWakeConversations,
   zEngageWakeConversationsInput,
   zEngageWakeRules,
   zTodayItems,
   type EngageWakeChannels,
+  type EngageWakeContactShares,
+  type EngageWakeLeads,
   type EngageWakeConversations,
   type EngageWakeRulesView,
   type TodayItem,
@@ -92,6 +96,18 @@ interface ThreadRow {
   at: Date;
 }
 
+// The new threads of an org a wake rule can look at: the ones whose last customer message is at or after `from`, and the ones with no recorded customer message time. Two branches that cannot overlap,
+// each a range on (org_id, last_inbound_at) of the partial index conversation_wake_inbound_idx (status = 'new'); the columns are the ones the rules ask of a thread.
+export function wakeCandidateThreads(orgId: string, from: Date): RawBuilder<unknown> {
+  return sql`(
+    SELECT t.id, t.org_id, t.kind, t.assignee_user_id, t.external_post_id, t.channel_connection_id
+    FROM ludy_kernel.conversation t WHERE t.org_id = ${orgId}::uuid AND t.status = 'new' AND t.last_inbound_at >= ${from}::timestamptz
+    UNION ALL
+    SELECT t.id, t.org_id, t.kind, t.assignee_user_id, t.external_post_id, t.channel_connection_id
+    FROM ludy_kernel.conversation t WHERE t.org_id = ${orgId}::uuid AND t.status = 'new' AND t.last_inbound_at IS NULL
+  )`;
+}
+
 export const wakeConversations = defineQuery({
   name: 'kernel.wake.conversations',
   input: zEngageWakeConversationsInput,
@@ -116,10 +132,11 @@ export const wakeConversations = defineQuery({
     const mine = me === null ? sql`` : sql`AND (c.assignee_user_id IS NULL OR c.assignee_user_id = ${me}::uuid)`;
     // One rule at a time, each with its own eligibility, order and bound, so threads that do not qualify for a rule can never crowd out the ones that do; a page is ENGAGE_WAKE_ROWS_MAX rows from `offset`.
     // `since` is the oldest customer message after the last message of the org's; a message the customer removed or the org hid does not wait. The cut on last_inbound_at is cheap and safe (a wait that began
-    // after the lookback means the last customer message is after it too, with a day of slack for the platform's clock).
+    // after the lookback means the last customer message is after it too, with a day of slack for the platform's clock). It is read off conversation_wake_inbound_idx as two disjoint branches (a thread
+    // with an inbound time from the cut on, and a thread with none), so no OR hides the column from the index and the lateral read runs only for the threads that can qualify (#8202).
     const waiting = (extra: RawBuilder<unknown>, order: RawBuilder<unknown>, since: Date) => sql<ThreadRow>`
       SELECT c.id, c.kind, w.since AS at
-      FROM ludy_kernel.conversation c
+      FROM ${wakeCandidateThreads(ctx.orgId, new Date(since.getTime() - DAY_MS))} c
       CROSS JOIN LATERAL (
         SELECT pg_catalog.min(m.received_at) AS since
         FROM ludy_kernel.conversation_message m
@@ -128,8 +145,7 @@ export const wakeConversations = defineQuery({
           AND m.seq > COALESCE((SELECT pg_catalog.max(o.seq) FROM ludy_kernel.conversation_message o
                                 WHERE o.org_id = c.org_id AND o.conversation_id = c.id AND o.direction = 'out' AND NOT o.is_auto_reply), 0)
       ) w
-      WHERE c.org_id = ${ctx.orgId}::uuid AND c.status = 'new' AND w.since IS NOT NULL
-        AND (c.last_inbound_at IS NULL OR c.last_inbound_at >= ${new Date(since.getTime() - DAY_MS)}::timestamptz)
+      WHERE w.since IS NOT NULL
         ${extra} ${mine}
       ORDER BY ${order}
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
@@ -253,4 +269,71 @@ export const wakeChannels = defineQuery({
   },
 });
 
-export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels];
+// kernel.wake.leads (#8175 PR 2): newly arrived open Meta Lead Ads threads (`kind = 'lead'`) in the last 24 hours,
+// returning conversation id and opened_at timestamp only (zero customer name, phone, email, or form answers).
+// Company grants alone: a person's own session, an agent without a company grant, and a member-bound grant are refused.
+export const wakeLeads = defineQuery({
+  name: 'kernel.wake.leads',
+  input: zEngageWakeOffsetInput,
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeLeads> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const freshFrom = new Date(Date.now() - ENGAGE_WAKE_FRESH_HOURS * HOUR_MS);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'opened_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('kind', '=', 'lead')
+      .where('status', 'in', ['new', 'pending'])
+      .where('opened_at', '>=', freshFrom)
+      .orderBy('opened_at', 'desc')
+      .orderBy('id', 'asc')
+      .limit(ENGAGE_WAKE_ROWS_MAX)
+      .offset(input.offset)
+      .execute();
+    return zEngageWakeLeads.parse({
+      leads: rows.map((r) => ({ id: r.id, since: new Date(r.opened_at).toISOString() })),
+    });
+  },
+});
+
+// kernel.wake.contact_shares (#8183): Zalo OA share-info submissions in the last 7 days, returning ids and timestamp
+// only (shareId, conversationId, partyId, sharedAt; zero phone, name, address, or purpose text). Company grants alone.
+export const wakeContactShares = defineQuery({
+  name: 'kernel.wake.contact_shares',
+  input: zEngageWakeOffsetInput,
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeContactShares> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.contact_share_consent')
+      .select(['id', 'conversation_id', 'party_id', 'shared_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', 'is not', null)
+      .where('shared_at', '>=', since)
+      .orderBy('shared_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(ENGAGE_WAKE_ROWS_MAX)
+      .offset(input.offset)
+      .execute();
+    return zEngageWakeContactShares.parse({
+      shares: rows
+        .filter((r): r is typeof r & { party_id: string } => r.party_id !== null)
+        .map((r) => ({
+          shareId: r.id,
+          conversationId: r.conversation_id,
+          partyId: r.party_id,
+          sharedAt: new Date(r.shared_at).toISOString(),
+        })),
+    });
+  },
+});
+
+export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels, wakeLeads, wakeContactShares];

@@ -24,8 +24,14 @@ const CANARY = 'BÍ MẬT-3860';
 // A character a person cannot see or that breaks the line, but a model reads.
 const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
+const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'marketplaceOrderNo', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
+const CONTACT_KEYS = ['address', 'displayName', 'hasShareConsent', 'idTail', 'partyId', 'partyName'];
 const MESSAGE_KEYS = ['authorKind', 'authorName', 'body', 'bodyTruncated', 'direction', 'hidden', 'id', 'images', 'removed', 'sendErrorCode', 'sendState', 'sentAt', 'seq', 'tainted'];
+
+function expectContactShape(contact: Thread['contact'], label: string): void {
+  expect(Object.keys(contact).sort(), label).toEqual(CONTACT_KEYS);
+  expect(typeof contact.hasShareConsent, label).toBe('boolean');
+}
 
 interface Thread {
   id: string;
@@ -205,7 +211,8 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
     const listed = await list('owner', 'company');
     for (const thread of listed.conversations) {
       expect(Object.keys(thread).sort(), thread.id).toEqual(THREAD_KEYS);
-      expect(Object.keys(thread.contact).sort()).toEqual(['address', 'displayName', 'idTail', 'partyId', 'partyName']);
+      expect(thread.marketplaceOrderNo, thread.id).toBeNull();
+      expectContactShape(thread.contact, thread.id);
       expect(thread.tainted).toBe(true);
       for (const text of [thread.preview, thread.contact.displayName ?? '', thread.contact.idTail]) expect(text, thread.id).not.toMatch(HIDDEN_IN_LINE);
       // The platform id leaves as its last four characters; only an email thread carries the sender's address.
@@ -230,6 +237,8 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
   it('reads one thread with its latest messages oldest first: the keys, the taint, a removed message without its text, and the notes and drafts left out', async () => {
     const detail = await get('owner', 'company', { conversationId: conv.a1c });
     expect(Object.keys(detail).sort()).toEqual(['conversation', 'earlierBefore', 'messages']);
+    expect(Object.keys(detail.conversation).sort()).toEqual(THREAD_KEYS);
+    expect(detail.conversation.marketplaceOrderNo).toBeNull();
     expect(detail.messages.map((m) => m.seq)).toEqual([1, 2, 3]);
     for (const m of detail.messages) expect(Object.keys(m).sort(), String(m.seq)).toEqual(MESSAGE_KEYS);
     const [customer, answer, removed] = detail.messages as [Message, Message, Message];
@@ -246,6 +255,7 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
     expect(json).not.toContain('u-a1c-12345678');
     expect(detail.earlierBefore).toBeNull();
     expect(detail.conversation.id).toBe(conv.a1c);
+    expectContactShape(detail.conversation.contact, detail.conversation.id);
   });
 
   it('caps the pages: more than 30 threads or more than 50 messages in one request is refused, and a message number past the database\'s range too', async () => {

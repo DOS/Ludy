@@ -18,7 +18,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { approvalCovers, approvalsInRound, effectiveContent, type BaseContent, type PostMedia } from './domain/approval.ts';
 import { COMMENT_RULES, coverOf, firstCommentOf, isProvider, linkCardThumbOf, threadPartsOf } from './domain/channels.ts';
 import { IMPORT_MEDIA_MAX } from './domain/plan-csv.ts';
-import { isValidTimeZone, nextFreeSlot, openSlots, placeQueued, retime, slotRefusal, type QueueSpec } from './domain/queue.ts';
+import { isValidTimeZone, nextFreeSlot, placeQueued, retime, slotRefusal, type QueueSpec } from './domain/queue.ts';
 import { FROZEN, IN_FLIGHT, type VariantEvent } from './domain/state.ts';
 import type { Issue } from './domain/validate.ts';
 import { activityCommands, activityQueries } from './activity.ts';
@@ -61,6 +61,9 @@ import { publishHoldCommands, publishHoldQueries } from './publish-hold.ts';
 import { chatAlertCommands, chatAlertQueries } from './chat-alerts.ts';
 import { channelSetCommands, channelSetQueries } from './channel-sets.ts';
 import { calendarNoteCommands, calendarNoteQueries } from './calendar-notes.ts';
+import { occasionPackCommands } from './occasion-pack.ts';
+import { OPEN_SLOT_DAYS, readOpenSlots } from './open-slots-read.ts';
+import { occasionPackApplyCommands } from './occasion-pack-apply.ts';
 import { calendarFeedCommands, calendarFeedQueries } from './calendar-feed.ts';
 import { CONTENT_MANAGER_TEMPLATE, preReviewTask, type PreReview } from './agent.ts';
 import { reviewLinkCommands, reviewLinkQueries } from './review-links.ts';
@@ -124,7 +127,13 @@ const zVariantIds = z.array(zId).min(1).max(MAX_CHANNELS_PER_POST);
 // A post's images, in order: files of the org uploaded for Social (JPEG, PNG or WEBP). The channel rules decide how
 // many each channel takes; 20 is the most any supported channel shows in one post.
 export const MAX_MEDIA_PER_POST = 20;
-const zMediaItem = z.strictObject({ fileId: zId, altText: z.string().trim().max(1000).nullable().optional() });
+// Stored grid thumbnails for bio pages (#8199): capped at 512 KiB so grid loads never hold 10 MiB originals.
+const BIO_THUMB_MAX_BYTES = 512 * 1024;
+const zMediaItem = z.strictObject({
+  fileId: zId,
+  altText: z.string().trim().max(1000).nullable().optional(),
+  thumbFileId: zId.nullable().optional(),
+});
 const zMedia = z
   .array(zMediaItem)
   .max(MAX_MEDIA_PER_POST)
@@ -142,35 +151,66 @@ const zChannel = z.strictObject({
 // The files a media list names, in its order, as the hash and the channel rules see them. Every file must be an image
 // or a video of the org uploaded for posts, and one the caller may attach (#1273): not archived (#1302), not another
 // channel's own media (#1081). kept: the files the post or channel already holds, which stay whatever their state.
-async function resolveMedia(ctx: CommandContext, list: z.infer<typeof zMedia>, kept: ReadonlySet<string> = new Set()): Promise<PostMedia[]> {
+const thumbsByFile = (media: readonly PostMedia[]): ReadonlyMap<string, string> =>
+  new Map(media.flatMap((m) => (m.thumbFileId ? [[m.fileId, m.thumbFileId] as const] : [])));
+
+async function resolveMedia(
+  ctx: CommandContext,
+  list: z.infer<typeof zMedia>,
+  kept: ReadonlySet<string> = new Set(),
+  existingThumbs: ReadonlyMap<string, string> = new Map(),
+): Promise<PostMedia[]> {
   if (list.length === 0) return [];
+  const effectiveThumbFor = (m: z.infer<typeof zMediaItem>): string | null =>
+    m.thumbFileId === undefined ? (existingThumbs.get(m.fileId) ?? null) : (m.thumbFileId ?? null);
+  const allIds = [...new Set(list.flatMap((m) => {
+    const t = effectiveThumbFor(m);
+    return t ? [m.fileId, t] : [m.fileId];
+  }))];
   const files = await ctx.trx
     .selectFrom('ludy_kernel.file')
     .select(['id', 'generation', 'content_type', 'size_bytes', 'source', 'duration_ms', 'image_width', 'image_height'])
     .where('org_id', '=', ctx.orgId)
-    .where(
-      'id',
-      'in',
-      list.map((m) => m.fileId),
-    )
+    .where('id', 'in', allIds)
     .execute();
   const byId = new Map(files.map((f) => [f.id, f]));
+  const thumbIds: string[] = [];
   const media = list.map((m) => {
     const f = byId.get(m.fileId);
     // Only images uploaded for posts: an accounting document of the org is never published, whatever its type.
     if (!f || f.source !== 'social') throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh này');
     if (!MEDIA_TYPES.includes(f.content_type)) throw new DomainError('MEDIA_TYPE_UNSUPPORTED', 422, 'Bài đăng chỉ nhận ảnh JPG, PNG, WEBP, video MP4, MOV và tệp PDF');
-    return { fileId: f.id, generation: f.generation, altText: m.altText || null, mime: f.content_type, sizeBytes: Number(f.size_bytes), durationMs: f.duration_ms === null ? null : Number(f.duration_ms), width: f.image_width ?? null, height: f.image_height ?? null };
+    const requestedThumb = effectiveThumbFor(m);
+    let thumbFileId: string | null = null;
+    if (requestedThumb) {
+      const tf = byId.get(requestedThumb);
+      if (!tf || tf.source !== 'social') throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh thu nhỏ này');
+      if (!SOCIAL_IMAGE_TYPES.includes(tf.content_type)) throw new DomainError('MEDIA_TYPE_UNSUPPORTED', 422, 'Ảnh thu nhỏ chỉ nhận JPG, PNG hoặc WEBP');
+      if (Number(tf.size_bytes) > BIO_THUMB_MAX_BYTES) throw new DomainError('THUMBNAIL_TOO_LARGE', 422, 'Ảnh thu nhỏ vượt quá 512 KB');
+      thumbFileId = tf.id;
+      thumbIds.push(tf.id);
+    }
+    return {
+      fileId: f.id,
+      generation: f.generation,
+      altText: m.altText || null,
+      mime: f.content_type,
+      sizeBytes: Number(f.size_bytes),
+      durationMs: f.duration_ms === null ? null : Number(f.duration_ms),
+      width: f.image_width ?? null,
+      height: f.image_height ?? null,
+      ...(thumbFileId !== null ? { thumbFileId } : {}),
+    };
   });
   await refuseUnusableMedia(
     ctx,
-    media.map((m) => m.fileId),
+    [...media.map((m) => m.fileId), ...thumbIds],
     kept,
   );
   return media;
 }
 
-const fileIdsOf = (media: readonly PostMedia[]): Set<string> => new Set(media.map((m) => m.fileId));
+const fileIdsOf = (media: readonly PostMedia[]): Set<string> => new Set(media.flatMap((m) => (m.thumbFileId ? [m.fileId, m.thumbFileId] : [m.fileId])));
 
 // A video's cover in a variant's settings (#642): a frame (a whole number of milliseconds) or an image of the org
 // uploaded for Social, JPEG or PNG, within the channel's size limit. Which channels take which kind, and whether the
@@ -194,11 +234,12 @@ export async function writePostMedia(ctx: CommandContext, postId: string, media:
   if (media.length === 0) return;
   await ctx.trx
     .insertInto('ludy_social.post_media')
-    .values(media.map((m, i) => ({ org_id: ctx.orgId, post_id: postId, file_id: m.fileId, position: i + 1, alt_text: m.altText })))
+    .values(media.map((m, i) => ({ org_id: ctx.orgId, post_id: postId, file_id: m.fileId, position: i + 1, alt_text: m.altText, thumb_file_id: m.thumbFileId ?? null })))
     .execute();
 }
 
-const sameMedia = (a: readonly PostMedia[], b: readonly PostMedia[]) => a.length === b.length && a.every((m, i) => m.fileId === b[i]?.fileId && m.altText === b[i]?.altText);
+const sameMedia = (a: readonly PostMedia[], b: readonly PostMedia[]) =>
+  a.length === b.length && a.every((m, i) => m.fileId === b[i]?.fileId && m.altText === b[i]?.altText && (m.thumbFileId ?? null) === (b[i]?.thumbFileId ?? null));
 
 // JSON with sorted keys, to compare settings whatever order jsonb returns them in.
 function canonicalJson(value: unknown): string {
@@ -684,7 +725,7 @@ async function editPost(ctx: CommandContext, post: PostRow, input: PostEdit): Pr
     link_url: input.linkUrl === undefined ? post.link_url : input.linkUrl,
     time_zone: input.timeZone ?? post.time_zone,
     scheduled_at: input.scheduledAt === undefined ? post.scheduled_at : input.scheduledAt === null ? null : new Date(Date.parse(input.scheduledAt)),
-    media: input.media === undefined ? post.media : await resolveMedia(ctx, input.media, fileIdsOf(post.media)),
+    media: input.media === undefined ? post.media : await resolveMedia(ctx, input.media, fileIdsOf(post.media), thumbsByFile(post.media)),
   };
   const mediaChanged = !sameMedia(post.media, next.media);
   const same =
@@ -763,7 +804,12 @@ async function editVariant(ctx: CommandContext, post: PostRow, v: VariantRow, in
     link_url: input.linkUrl === undefined ? v.link_url : input.linkUrl,
     settings: input.settings ?? settingsOf(v),
     // The files the channel shows now (its own, or the post's) stay attached whatever their state.
-    media: input.media === undefined ? v.media : input.media === null ? null : await resolveMedia(ctx, input.media, fileIdsOf(mediaFor(base(post), v))),
+    media:
+      input.media === undefined
+        ? v.media
+        : input.media === null
+          ? null
+          : await resolveMedia(ctx, input.media, fileIdsOf(mediaFor(base(post), v)), thumbsByFile(mediaFor(base(post), v))),
   };
   if (v.content_frozen || FROZEN.has(v.status)) step(v, { type: 'edit' });
   const columns = { body: next.body, title: next.title, link_url: next.link_url, settings: JSON.stringify(next.settings), media: next.media === null ? null : JSON.stringify(next.media) };
@@ -1644,7 +1690,7 @@ async function viewPosts(ctx: QueryContext, requested: string[], options: { bann
   const mediaRows = await ctx.trx
     .selectFrom('ludy_social.post_media as m')
     .innerJoin('ludy_kernel.file as f', (j) => j.onRef('f.org_id', '=', 'm.org_id').onRef('f.id', '=', 'm.file_id'))
-    .select(['m.post_id', 'm.file_id', 'm.alt_text', 'f.generation', 'f.content_type', 'f.size_bytes', 'f.duration_ms', 'f.image_width', 'f.image_height'])
+    .select(['m.post_id', 'm.file_id', 'm.alt_text', 'm.thumb_file_id', 'f.generation', 'f.content_type', 'f.size_bytes', 'f.duration_ms', 'f.image_width', 'f.image_height'])
     .where('m.org_id', '=', ctx.orgId)
     .where('m.post_id', 'in', postIds)
     .orderBy('m.position')
@@ -1652,7 +1698,17 @@ async function viewPosts(ctx: QueryContext, requested: string[], options: { bann
   const mediaByPost = new Map<string, PostMedia[]>();
   for (const r of mediaRows) {
     const list = mediaByPost.get(r.post_id) ?? [];
-    list.push({ fileId: r.file_id, generation: r.generation, altText: r.alt_text, mime: r.content_type, sizeBytes: Number(r.size_bytes), durationMs: r.duration_ms === null ? null : Number(r.duration_ms), width: r.image_width ?? null, height: r.image_height ?? null });
+    list.push({
+      fileId: r.file_id,
+      generation: r.generation,
+      altText: r.alt_text,
+      mime: r.content_type,
+      sizeBytes: Number(r.size_bytes),
+      durationMs: r.duration_ms === null ? null : Number(r.duration_ms),
+      width: r.image_width ?? null,
+      height: r.image_height ?? null,
+      ...(r.thumb_file_id !== null ? { thumbFileId: r.thumb_file_id } : {}),
+    });
     mediaByPost.set(r.post_id, list);
   }
   // The names of the PDFs the view shows (#1119), the post's and its channels' own, read once.
@@ -2080,13 +2136,10 @@ export const queueGet = defineQuery({
   },
 });
 
-// The most days and slots one open-slots answer covers (#1158): a month view's month.
-export const OPEN_SLOT_DAYS = 31;
-export const OPEN_SLOT_LIMIT = 500;
-
 // The open slots of a channel's queue in a range (#1158), for the calendar's gaps: its active slots after now (the
 // transaction's clock, the instant the slots taken are read at) that no post holds, each with the label it is kept for
-// (#745). At most 31 days and 500 slots (capped: more were left out). Only a channel the caller may use (#1081).
+// (#745). At most 31 days and 500 slots (capped: more were left out). Only a channel the caller may use (#1081). The read itself
+// is `readOpenSlots` (open-slots-read.ts), shared with the MCP read of the campaign pack (#8177).
 export const queueOpenSlots = defineQuery({
   name: 'social.queue.open_slots',
   input: z
@@ -2094,37 +2147,7 @@ export const queueOpenSlots = defineQuery({
     .refine((x) => Date.parse(x.from) < Date.parse(x.to), 'the range ends after it starts')
     .refine((x) => Date.parse(x.to) - Date.parse(x.from) <= OPEN_SLOT_DAYS * 86_400_000, `at most ${OPEN_SLOT_DAYS} days`),
   access: ALL,
-  handler: async (ctx, input) => {
-    if (!mayUse(await channelScope(ctx), input.connectionId)) throw channelNotAllowed([input.connectionId]);
-    const queue = await ctx.trx
-      .selectFrom('ludy_social.queue')
-      .select(['id', 'time_zone', 'paused'])
-      .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', input.connectionId)
-      .executeTakeFirst();
-    if (!queue) return { connectionId: input.connectionId, timeZone: null, paused: false, slots: [], capped: false };
-    const rows = await ctx.trx
-      .selectFrom('ludy_social.queue_slot as s')
-      .leftJoin('ludy_social.label as l', (j) => j.onRef('l.org_id', '=', 's.org_id').onRef('l.id', '=', 's.label_id'))
-      .select(['s.weekday', 's.minute', 's.label_id', 'l.name as label_name'])
-      .where('s.org_id', '=', ctx.orgId)
-      .where('s.queue_id', '=', queue.id)
-      .where('s.active', '=', true)
-      .execute();
-    const spec: QueueSpec = { timeZone: queue.time_zone, slots: rows.map((s) => ({ weekday: s.weekday, minute: s.minute, labelId: s.label_id })) };
-    const names = new Map(rows.filter((r) => r.label_id !== null).map((r) => [r.label_id as string, r.label_name]));
-    const taken = await takenSlots(ctx.trx, ctx.orgId, input.connectionId);
-    const clock = await sql<{ now: Date }>`SELECT pg_catalog.now() AS now`.execute(ctx.trx);
-    const from = Math.max(Date.parse(input.from), (clock.rows[0]?.now ?? new Date()).getTime());
-    const open = openSlots(spec, from, Date.parse(input.to), taken, OPEN_SLOT_LIMIT + 1);
-    return {
-      connectionId: input.connectionId,
-      timeZone: queue.time_zone,
-      paused: queue.paused,
-      slots: open.slice(0, OPEN_SLOT_LIMIT).map((e) => ({ at: new Date(e.at).toISOString(), labelId: e.labelId, label: e.labelId === null ? null : (names.get(e.labelId) ?? null) })),
-      capped: open.length > OPEN_SLOT_LIMIT,
-    };
-  },
+  handler: async (ctx, input) => await readOpenSlots(ctx, input),
 });
 
 // The proposal-only twins of the two Social commands an AI coworker may ask for beyond a draft (epic #3857, E4 #3863; ADR-0051 decision 10): sending variants to review and scheduling them. A grant that
@@ -2226,6 +2249,8 @@ export const socialCommands = [
   ...chatAlertCommands,
   ...channelSetCommands,
   ...calendarNoteCommands,
+  ...occasionPackCommands,
+  ...occasionPackApplyCommands,
   ...calendarFeedCommands,
   ...reviewLinkCommands,
   ...activityCommands,

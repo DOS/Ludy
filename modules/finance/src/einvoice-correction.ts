@@ -167,22 +167,24 @@ export const einvoiceStartCorrection = defineCommand({
         correction_rate_basis: proposal.basis,
       })
       .execute();
-    for (const line of lines) {
+    if (lines.length > 0) {
       await ctx.trx
         .insertInto('ludy_finance.einvoice_draft_line')
-        .values({
-          org_id: ctx.orgId,
-          legal_entity_id: original.legal_entity_id,
-          draft_id: draftId,
-          line_no: line.line_no,
-          description: line.description,
-          unit: line.unit,
-          quantity: line.quantity,
-          unit_price: line.unit_price,
-          amount: line.amount,
-          vat_rate: line.vat_rate,
-          vat_amount: line.vat_amount,
-        })
+        .values(
+          lines.map((line) => ({
+            org_id: ctx.orgId,
+            legal_entity_id: original.legal_entity_id,
+            draft_id: draftId,
+            line_no: line.line_no,
+            description: line.description,
+            unit: line.unit,
+            quantity: line.quantity,
+            unit_price: line.unit_price,
+            amount: line.amount,
+            vat_rate: line.vat_rate,
+            vat_amount: line.vat_amount,
+          })),
+        )
         .execute();
     }
     // Ids, the method and codes only: no buyer detail, no amount. `agreementBasis` names why the agreement was or was not asked, and the two answers of the person that fed it.

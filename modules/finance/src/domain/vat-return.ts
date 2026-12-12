@@ -17,7 +17,7 @@
 //   the reduction on the appendix of the decree.
 // The rules are data (the tables below), so a correction is a change to the data, not to the code.
 import { VAT_PERIOD_PATTERN, VAT_RATES } from '@ludy/kernel-contract';
-import { Decimal, money, parseVatRate, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import { Decimal, allocateResidual, money, parseVatRate, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 
 // The rate buckets of an invoice line (VAT_RATES, shared with the API contract). KCT: not subject to VAT ("không
@@ -196,18 +196,21 @@ export function documentVatByRate(doc: VatDocumentInput): DocumentBreakdown {
     vat.set(taxed[0], total);
   } else if (taxed.length > 1) {
     allocated = true;
-    let estimated = money(0);
-    for (const rate of taxed) {
-      const estimate = (taxable.get(rate) ?? money(0)).times(RATE_PERCENT[rate] ?? 0).dividedBy(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-      vat.set(rate, estimate);
-      estimated = estimated.plus(estimate);
-    }
-    // The largest taxable value (by absolute amount) takes the difference; ties go to the higher rate.
-    const largest = [...taxed].sort((a, b) => {
-      const diff = (taxable.get(b) ?? money(0)).abs().comparedTo((taxable.get(a) ?? money(0)).abs());
-      return diff !== 0 ? diff : byRateOrder({ rate: b }, { rate: a });
-    })[0];
-    if (largest) vat.set(largest, (vat.get(largest) ?? money(0)).plus(total.minus(estimated)));
+    const { amounts } = allocateResidual(
+      taxed.map((rate) => {
+        const rateTaxable = taxable.get(rate) ?? money(0);
+        const ratePercent = RATE_PERCENT[rate] ?? 0;
+        return {
+          estimate: rateTaxable.times(ratePercent).dividedBy(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP),
+          weight: rateTaxable,
+          priority: money(ratePercent),
+        };
+      }),
+      total,
+    );
+    taxed.forEach((rate, i) => {
+      vat.set(rate, amounts[i] ?? money(0));
+    });
   } else if (!total.isZero()) {
     allocated = true;
     vat.set('other', total);

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared conversation erasure helpers (#3299, #4160, #8186): the one canonical delete path for erasing
+// conversations, blanking sent answer-mail payloads, rejecting/blanking orphaned Engage proposals, and
+// sweeping orphan identities. Used by both `conversations.ts` (retention purge, customer erase, Meta
+// deletion callback, explicit channel erase) and `channels.ts` (automatic deletion on TikTok Shop
+// disconnect) without introducing circular imports.
+import { sql } from 'kysely';
+import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
+
+export const EMAIL_REPLY_SOURCE = 'kernel.conversation.reply';
+
+// Blanks, rejects (a pending one) and audits the Engage proposals that name a conversation or a message the org no longer has; run after the deletes. Answers how many.
+export async function eraseGoneProposals(ctx: CommandContext): Promise<number> {
+  const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
+  return rows[0]?.n ?? 0;
+}
+
+export async function deleteThreads(
+  ctx: CommandContext,
+  filter: ReturnType<typeof sql>,
+  prelockedYtIds?: ReadonlySet<string>,
+): Promise<{ threads: number; messages: number }> {
+  // Lock only the affected YouTube connections FIRST with FOR NO KEY UPDATE (before touching mail_message / conversation /
+  // conversation_message) so our lock order matches conversationHideRecord and ingestEvents (channel_connection -> conversation_message)
+  // while remaining compatible with ingestEvents' FOR KEY SHARE and serializing hide_uncertain_pages scrubbing.
+  let ytRows: Array<{ id: string }>;
+  if (prelockedYtIds) {
+    const affectedYt = await sql<{ id: string }>`
+      SELECT DISTINCT cc.id
+      FROM ludy_kernel.channel_connection cc
+      JOIN ludy_kernel.conversation c
+        ON c.org_id = cc.org_id AND c.channel_connection_id = cc.id
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND ${filter}`.execute(ctx.trx);
+    for (const r of affectedYt.rows) {
+      if (!prelockedYtIds.has(r.id)) {
+        throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+      }
+    }
+    ytRows = affectedYt.rows;
+  } else {
+    const lockedYt = await sql<{ id: string }>`
+      SELECT cc.id
+      FROM ludy_kernel.channel_connection cc
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'youtube'
+        AND cc.id IN (
+          SELECT DISTINCT c.channel_connection_id
+          FROM ludy_kernel.conversation c
+          WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter}
+        )
+      ORDER BY cc.id
+      FOR NO KEY UPDATE`.execute(ctx.trx);
+    ytRows = lockedYt.rows;
+  }
+  // The mails the org sent in answer on an email thread (#2439) carry the customer's address, their subject and the answer's text: all three are dropped
+  // with the thread (the keyed hash stays, so a bounce still suppresses the address). A mail still queued then fails at send time with no address.
+  await sql`
+    UPDATE ludy_kernel.mail_message mm SET to_address = NULL, subject = NULL, payload = NULL
+    WHERE mm.org_id = ${ctx.orgId}::uuid AND mm.source = ${EMAIL_REPLY_SOURCE} AND (mm.to_address IS NOT NULL OR mm.subject IS NOT NULL OR mm.payload IS NOT NULL)
+      AND mm.source_id IN (SELECT m.id FROM ludy_kernel.conversation_message m JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+                           WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND ${filter})`.execute(ctx.trx);
+  const { rows } = await sql<{ threads: string; messages: string }>`
+    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id)
+    SELECT (SELECT count(*) FROM gone)::text AS threads,
+           (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
+  const threads = Number(rows[0]?.threads ?? 0);
+  const messages = Number(rows[0]?.messages ?? 0);
+  if (threads > 0 && ytRows.length > 0) {
+    const lockedIds = ytRows.map((r) => r.id);
+    await sql`
+      UPDATE ludy_kernel.channel_connection cc
+      SET hide_uncertain_pages = pg_catalog.jsonb_strip_nulls(
+        pg_catalog.jsonb_build_object(
+          'heldPageToken', cc.hide_uncertain_pages->'heldPageToken',
+          'preferTargets', cc.hide_uncertain_pages->'preferTargets',
+          'targets', CASE
+            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object' THEN (
+              SELECT NULLIF(pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value)), '{}'::jsonb)
+              FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
+              WHERE (
+                kv.key LIKE 'thread:%'
+                AND EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation c
+                  WHERE c.org_id = cc.org_id
+                    AND c.channel_connection_id = cc.id
+                    AND c.external_thread_id = pg_catalog.substr(kv.key, 8)
+                )
+              ) OR (
+                kv.key LIKE 'video:%'
+                AND EXISTS (
+                  SELECT 1 FROM ludy_kernel.conversation_message m
+                  JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+                  WHERE m.org_id = cc.org_id
+                    AND m.channel_connection_id = cc.id
+                    AND m.hide_uncertain = true
+                    AND m.kind = 'comment_thread'
+                    AND m.direction = 'in'
+                    AND m.external_message_id = c.external_thread_id
+                    AND c.external_post_id = pg_catalog.substr(kv.key, 7)
+                )
+              )
+            )
+            ELSE NULL
+          END,
+          'deferredThreads', CASE
+            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array' THEN (
+              SELECT pg_catalog.jsonb_agg(elem)
+              FROM pg_catalog.jsonb_array_elements(cc.hide_uncertain_pages->'deferredThreads') elem
+              WHERE EXISTS (
+                SELECT 1 FROM ludy_kernel.conversation c
+                WHERE c.org_id = cc.org_id
+                  AND c.channel_connection_id = cc.id
+                  AND c.external_thread_id = elem->>'id'
+              )
+            )
+            ELSE NULL
+          END
+        )
+      )
+      WHERE cc.org_id = ${ctx.orgId}::uuid
+        AND cc.id = ANY (${lockedIds}::uuid[])
+        AND (
+          pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object'
+          OR pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array'
+        )`.execute(ctx.trx);
+  }
+  await eraseGoneProposals(ctx);
+  return { threads, messages };
+}
+
+// Identities left with no thread: nothing the org holds names them any more.
+export async function deleteOrphanIdentities(ctx: CommandContext): Promise<number> {
+  const candidates = await sql<{ id: string }>`
+    SELECT i.id FROM ludy_kernel.conversation_identity i
+    WHERE i.org_id = ${ctx.orgId}::uuid AND i.erased_at IS NULL AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = i.org_id AND c.identity_id = i.id)
+      -- A person who only replied in other customers' threads is still named by what they wrote there.
+      AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = i.org_id AND m.author_identity_id = i.id)
+    ORDER BY i.id
+    FOR UPDATE OF i SKIP LOCKED`.execute(ctx.trx);
+  if (candidates.rows.length === 0) return 0;
+  const { rows } = await sql<{ n: string }>`
+    WITH gone AS (
+      DELETE FROM ludy_kernel.conversation_identity i
+      WHERE i.org_id = ${ctx.orgId}::uuid AND i.id = ANY (${candidates.rows.map((r) => r.id)}::uuid[])
+        AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = i.org_id AND c.identity_id = i.id)
+        AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = i.org_id AND m.author_identity_id = i.id)
+      RETURNING i.id)
+    SELECT count(*)::text AS n FROM gone`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
+
+// The one path that erases a connection's conversations: every thread of the connection (with its messages, notes, read marks, drafts and
+// image rows, which go with their thread by foreign keys, and the answer mails' address, subject and body, which deleteThreads blanks), then
+// the identities left with no thread. Idempotent: a second run finds nothing and returns zeros.
+export async function eraseConnectionConversations(ctx: CommandContext, connectionId: string): Promise<{ threads: number; messages: number; identities: number }> {
+  const conn = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select('provider')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', connectionId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  const erased = await deleteThreads(ctx, sql`c.channel_connection_id = ${connectionId}::uuid`);
+  if (conn?.provider === 'youtube') {
+    await ctx.trx
+      .updateTable('ludy_kernel.channel_connection')
+      .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', connectionId)
+      .execute();
+  }
+  const identities = await deleteOrphanIdentities(ctx);
+  return { ...erased, identities };
+}

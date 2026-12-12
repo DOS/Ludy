@@ -255,7 +255,7 @@ SUITE('Dy contact signature extraction over HTTP API on PostgreSQL 17 (#6496)', 
       },
       { actor: SYSTEM, orgId: org.orgId },
     );
-    await rows('UPDATE ludy_kernel.conversation SET party_id = $2 WHERE org_id = $1 AND party_id IS NULL', [org.orgId, partyId]);
+    await rows('UPDATE ludy_kernel.conversation SET party_id = $2, party_linked_by = \'person\' WHERE org_id = $1 AND party_id IS NULL', [org.orgId, partyId]);
 
     // 1. Tier-1 suggestions work cleanly even when AI is off (`appOff`).
     const tier1Off = await rpc(appOff, 'crm/contacts/profileSuggestions', owner, { partyId });

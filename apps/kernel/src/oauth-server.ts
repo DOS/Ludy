@@ -7,8 +7,8 @@
 // session of the SPA: the provider's own cookies authorize only an interaction, never /api.
 //
 // What this file fixes, so a deployment cannot weaken it:
-//   - one resource, `PUBLIC_URL/mcp`, the scopes `ludy.read` and the write scopes `ludy.social.draft` (#3227: a Social draft for a person to review), `ludy.engage.write` and `ludy.ads.draft` (#3858,
-//     per-line scopes), each of which a person must tick on the consent page and a company grant alone can hold; any other resource is `invalid_target`, any other scope `invalid_scope`;
+//   - one resource, `PUBLIC_URL/mcp`, the scopes `ludy.read`, `ludy.member.read` (#7647: a member's own tasks, published meetings, and note metadata, member grant only), and the write scopes `ludy.social.draft` (#3227: a Social draft for a person to review), `ludy.engage.write`, `ludy.ads.draft` (#3858,
+//     per-line scopes), and `ludy.notes.draft_write` (#6826), each optional scope explicitly ticked on the consent page; any other resource is `invalid_target`, any other scope `invalid_scope`;
 //   - public clients only (no client secret, `token_endpoint_auth_method: none`), authorization code with PKCE, refresh token;
 //   - access tokens are JWTs (RFC 9068), ES256, 10 minutes, audience exactly the resource, with the grant and org of the live agent_grant
 //     as claims; the token is refused at the endpoint the moment the grant is no longer in good standing (ludy_kernel.mcp_grant_verify);
@@ -25,10 +25,14 @@ import type { Config } from './config.ts';
 import { oauthAdapterFor } from './oauth-adapter.ts';
 
 export const MCP_SCOPE = MCP_SCOPE_IDS[0];
+// The private read scope of a member-bound grant (#7647): own tasks, own published meetings/action items, and own note metadata (never note body or transcripts). Never part of a company grant and off by default unless ticked.
+export const MCP_MEMBER_READ_SCOPE = MCP_SCOPE_IDS[1];
 // The scope of the one MCP write (#3227): a draft Social post. Never part of a grant unless the person ticked it on the consent page.
 export const MCP_DRAFT_SCOPE = MCP_SCOPE_IDS[2];
-// Every scope this server offers a client: the read scope and the write scopes (each a choice the person makes on the consent page, off by default; ADR-0051 decision 11).
-export const MCP_OFFERED_SCOPES = [MCP_SCOPE, ...MCP_WRITE_SCOPE_IDS] as const;
+// Company-grant scopes only (`ludy.read` plus write scopes; never `ludy.member.read`). Used for pairing tokens and company catalog profiles.
+export const MCP_COMPANY_SCOPES = [MCP_SCOPE, ...MCP_WRITE_SCOPE_IDS] as const;
+// Every scope this server offers a client: the read scope, the member private read scope, and the write scopes (each optional scope is a choice the person makes on the consent page, off by default; ADR-0051 decision 11, #7647).
+export const MCP_OFFERED_SCOPES = [MCP_SCOPE, MCP_MEMBER_READ_SCOPE, ...MCP_WRITE_SCOPE_IDS] as const;
 export const ACCESS_TOKEN_SECONDS = 600;
 const CODE_SECONDS = 60;
 const REFRESH_SECONDS = 30 * 24 * 3600;

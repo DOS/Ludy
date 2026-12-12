@@ -34,6 +34,8 @@ export function saveDocx(file: MinutesDocx): void {
   }
 }
 
+type DocxMode = { kind: 'original' } | { kind: 'language'; language: MeetingLanguage } | { kind: 'bilingual' };
+
 export function MinutesDocxButton({
   meetingId,
   place,
@@ -50,23 +52,33 @@ export function MinutesDocxButton({
   const t = useTranslations('meetings.minutes');
   const tt = useTranslations('meetings.translationTargets');
   const [failure, setFailure] = useState<string | null>(null);
-  const [selection, setSelection] = useState<{ meetingId: string; originalLanguage: MeetingLanguage; language: MeetingLanguage } | null>(null);
+  const [selection, setSelection] = useState<{ meetingId: string; originalLanguage: MeetingLanguage; mode: DocxMode } | null>(null);
   const extraLanguages = availableLanguages.filter((lang) => lang !== originalLanguage);
-  const selectedLanguage =
+  const selectedMode =
     selection !== null && selection.meetingId === meetingId && selection.originalLanguage === originalLanguage
-      ? selection.language
+      ? selection.mode
       : null;
-  const activeLanguage: MeetingLanguage =
-    selectedLanguage !== null && selectedLanguage !== originalLanguage && extraLanguages.includes(selectedLanguage)
-      ? selectedLanguage
-      : originalLanguage;
+  const activeMode: DocxMode =
+    selectedMode === null
+      ? { kind: 'original' }
+      : selectedMode.kind === 'bilingual'
+        ? extraLanguages.length > 0
+          ? { kind: 'bilingual' }
+          : { kind: 'original' }
+        : selectedMode.kind === 'language' && extraLanguages.includes(selectedMode.language)
+          ? selectedMode
+          : { kind: 'original' };
   const languageNames: Record<MeetingLanguage, string> = { vi: tt('names.vi'), en: tt('names.en') };
   const download = useMutation({
     mutationFn: () =>
       orpc.meetings.minutesDocx.download.call({
         meetingId,
         place: place.trim(),
-        ...(activeLanguage !== originalLanguage ? { language: activeLanguage } : {}),
+        ...(activeMode.kind === 'bilingual'
+          ? { bilingual: true }
+          : activeMode.kind === 'language'
+            ? { language: activeMode.language }
+            : {}),
       }),
     onSuccess: (file) => {
       setFailure(null);
@@ -83,8 +95,8 @@ export function MinutesDocxButton({
               type="button"
               size="sm"
               className="min-h-11"
-              variant={activeLanguage === originalLanguage ? 'secondary' : 'outline'}
-              aria-pressed={activeLanguage === originalLanguage}
+              variant={activeMode.kind === 'original' ? 'secondary' : 'outline'}
+              aria-pressed={activeMode.kind === 'original'}
               disabled={download.isPending || disabled}
               onClick={() => setSelection(null)}
               data-testid="minutes-docx-lang-original"
@@ -97,16 +109,28 @@ export function MinutesDocxButton({
                 type="button"
                 size="sm"
                 className="min-h-11"
-                variant={activeLanguage === lang ? 'secondary' : 'outline'}
-                aria-pressed={activeLanguage === lang}
+                variant={activeMode.kind === 'language' && activeMode.language === lang ? 'secondary' : 'outline'}
+                aria-pressed={activeMode.kind === 'language' && activeMode.language === lang}
                 lang={lang}
                 disabled={download.isPending || disabled}
-                onClick={() => setSelection({ meetingId, originalLanguage, language: lang })}
+                onClick={() => setSelection({ meetingId, originalLanguage, mode: { kind: 'language', language: lang } })}
                 data-testid={`minutes-docx-lang-${lang}`}
               >
                 {languageNames[lang]}
               </Button>
             ))}
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11"
+              variant={activeMode.kind === 'bilingual' ? 'secondary' : 'outline'}
+              aria-pressed={activeMode.kind === 'bilingual'}
+              disabled={download.isPending || disabled}
+              onClick={() => setSelection({ meetingId, originalLanguage, mode: { kind: 'bilingual' } })}
+              data-testid="minutes-docx-lang-bilingual"
+            >
+              {t('docxBilingual')}
+            </Button>
           </div>
         )}
         <Button type="button" variant="outline" className="min-h-11" loading={download.isPending} disabled={disabled} onClick={() => download.mutate()} data-testid="minutes-docx">

@@ -41,7 +41,9 @@ export interface LudyCrmSchema {
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
@@ -259,6 +261,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.channel_access': KernelChannelAccessTable;
   'ludy_kernel.channel_connection': KernelChannelConnectionTable;
   'ludy_kernel.contact_point': KernelContactPointTable;
+  'ludy_kernel.contact_share_consent': KernelContactShareConsentTable;
   'ludy_kernel.conversation': KernelConversationTable;
   'ludy_kernel.conversation_attachment': KernelConversationAttachmentTable;
   'ludy_kernel.conversation_composing': KernelConversationComposingTable;
@@ -329,6 +332,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.tenant_member': KernelTenantMemberTable;
   'ludy_kernel.today_mail': KernelTodayMailTable;
   'ludy_kernel.usage_deferral': KernelUsageDeferralTable;
+  'ludy_kernel.zalo_broadcast': KernelZaloBroadcastTable;
+  'ludy_kernel.zalo_broadcast_config': KernelZaloBroadcastConfigTable;
+  'ludy_kernel.zalo_broadcast_opt_out': KernelZaloBroadcastOptOutTable;
 }
 
 export interface LudyMeetingsSchema {
@@ -376,6 +382,7 @@ export interface LudyNotesSchema {
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
+  'ludy_notes.todo_filter': NotesTodoFilterTable;
   'ludy_notes.todo_list': NotesTodoListTable;
 }
 
@@ -554,6 +561,7 @@ export interface AdsAdAutoboostPostTable {
   launch_id: string | null;
   amount: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  refusal: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_ads.ad_autoboost_rule */
@@ -889,9 +897,9 @@ export interface CrmBookingZnsConfigTable {
   id: Generated<string>;
   enabled: Generated<boolean>;
   channel_connection_id: string;
-  template_id: string;
-  template_name: string;
-  template_preview: string;
+  template_id: string | null;
+  template_name: string | null;
+  template_preview: string | null;
   unit_cost_vnd: string;
   monthly_cap_vnd: string;
   approved_by: string;
@@ -904,7 +912,7 @@ export interface CrmBookingZnsConfigTable {
 export interface CrmBookingZnsSendTable {
   org_id: string;
   id: Generated<string>;
-  booking_id: string;
+  booking_id: string | null;
   channel_connection_id: string;
   template_id: string;
   month_key: string;
@@ -918,6 +926,9 @@ export interface CrmBookingZnsSendTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   phone_hash: string | null;
+  order_id: string | null;
+  shipment_id: string | null;
+  notice_type: string | null;
 }
 
 /** ludy_crm.deal_next_step */
@@ -1039,6 +1050,23 @@ export interface CrmImportRowTable {
   company_party_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
+/** ludy_crm.order_zns_template */
+export interface CrmOrderZnsTemplateTable {
+  org_id: string;
+  id: Generated<string>;
+  notice_type: string;
+  enabled: Generated<boolean>;
+  template_id: string;
+  template_name: string;
+  template_preview: string;
+  param_map: ColumnType<unknown, string | undefined, string>;
+  unit_cost_vnd: string;
+  approved_by: string;
+  approved_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_crm.party_attention_seen */
 export interface CrmPartyAttentionSeenTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -1049,6 +1077,21 @@ export interface CrmPartyAttentionSeenTable {
   target_id: ColumnType<string, string, NotGranted>;
   seen_event_at: ColumnType<Date, Date | string, Date | string>;
   seen_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.party_zns_consent */
+export interface CrmPartyZnsConsentTable {
+  org_id: string;
+  id: Generated<string>;
+  party_id: string;
+  phone_hash: string;
+  consent_version: string;
+  consent_source: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  confirmed_by: string | null;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
 }
 
 /** ludy_crm.pipeline_stage */
@@ -1201,9 +1244,9 @@ export interface CrmSalesOrderShipmentTable {
   cod_amount_vnd: Generated<string>;
   weight_grams: number;
   service_type_id: Generated<number>;
-  recipient_name: string;
-  recipient_phone: string;
-  recipient_address: string;
+  recipient_name: string | null;
+  recipient_phone: string | null;
+  recipient_address: string | null;
   to_district_id: number;
   to_ward_code: string;
   tracking_code: string | null;
@@ -1220,6 +1263,8 @@ export interface CrmSalesOrderShipmentTable {
   last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   next_poll_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
   poll_backoff_count: Generated<number>;
+  quoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pii_redacted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.sales_order */
@@ -4873,6 +4918,7 @@ export interface KernelChannelConnectionTable {
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncertain_cursor: string | null;
   hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
+  place_id: string | null;
 }
 
 /** ludy_kernel.contact_point */
@@ -4886,6 +4932,29 @@ export interface KernelContactPointTable {
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.contact_share_consent */
+export interface KernelContactShareConsentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  conversation_id: ColumnType<string, string, NotGranted>;
+  identity_id: ColumnType<string, string, NotGranted>;
+  channel_connection_id: ColumnType<string, string, NotGranted>;
+  party_id: string | null;
+  source: ColumnType<string, string, NotGranted>;
+  event_key: ColumnType<string, string, NotGranted>;
+  purpose_text: ColumnType<string, string, NotGranted>;
+  shared_at: ColumnType<Date, Date | string, NotGranted>;
+  shared_fields: ColumnType<string[], string[] | undefined, NotGranted>;
+  pending_phone: string | null;
+  pending_name: string | null;
+  pending_address: string | null;
+  pending_phone_status: Generated<string>;
+  pending_resolved_by: string | null;
+  pending_resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -5007,6 +5076,7 @@ export interface KernelConversationMessageTable {
   hide_uncheckable: Generated<boolean>;
   hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
   is_auto_reply: ColumnType<boolean, boolean | undefined, NotGranted>;
+  template_kind: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -5052,6 +5122,8 @@ export interface KernelConversationSettingTable {
   away_reply_start_minute: Generated<number>;
   away_reply_end_minute: Generated<number>;
   away_reply_channels: Generated<string[]>;
+  zalo_share_info_title: string | null;
+  zalo_share_info_subtitle: string | null;
 }
 
 /** ludy_kernel.conversation */
@@ -5086,6 +5158,8 @@ export interface KernelConversationTable {
   lead_form_name: ColumnType<string | null, string | null, NotGranted>;
   lead_ad_name: ColumnType<string | null, string | null, NotGranted>;
   lead_form_id: ColumnType<string | null, string | null, NotGranted>;
+  party_linked_by: string | null;
+  marketplace_order_no: string | null;
 }
 
 /** ludy_kernel.currency */
@@ -5954,6 +6028,67 @@ export interface KernelUsageDeferralTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_kernel.zalo_broadcast_config */
+export interface KernelZaloBroadcastConfigTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  enabled: Generated<boolean>;
+  unit_cost_vnd: Generated<string>;
+  monthly_cap_vnd: Generated<string>;
+  cooldown_days: Generated<number>;
+  default_recency_days: Generated<number>;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.zalo_broadcast_opt_out */
+export interface KernelZaloBroadcastOptOutTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  external_user_id_hash: string;
+  identity_id: string | null;
+  reason: string;
+  recorded_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.zalo_broadcast */
+export interface KernelZaloBroadcastTable {
+  org_id: string;
+  id: Generated<string>;
+  channel_connection_id: string;
+  status: Generated<string>;
+  body: string;
+  media_file_id: string | null;
+  button_label: string | null;
+  button_url: string | null;
+  recency_days: Generated<number>;
+  audience_count: Generated<number>;
+  unit_cost_vnd: Generated<string>;
+  estimated_cost_vnd: Generated<string>;
+  approved_max_cost_vnd: string | null;
+  month_key: string | null;
+  origin: Generated<string>;
+  actor_origin: Generated<string>;
+  tainted: Generated<boolean>;
+  ai_grant_id: string | null;
+  revision: Generated<number>;
+  created_by: string;
+  updated_by: string;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  proposal_id: string | null;
+  external_broadcast_id: string | null;
+  sent_count: Generated<number>;
+  failed_count: Generated<number>;
+  error_code: string | null;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_meetings.action_item */
 export interface MeetingsActionItemTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -6465,6 +6600,9 @@ export interface NotesNoteTable {
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
   ai_coworker: ColumnType<string | null, string | null, NotGranted>;
   mcp_dedupe_key: ColumnType<string | null, string | null, NotGranted>;
+  editable_by_org: Generated<boolean>;
+  parent_note_id: string | null;
+  last_edited_by: string | null;
 }
 
 /** ludy_notes.note_template */
@@ -6519,6 +6657,22 @@ export interface NotesTodoFeedTable {
   token_sha256: ColumnType<string, string, NotGranted>;
   include_titles: Generated<boolean>;
   revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.todo_filter */
+export interface NotesTodoFilterTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  owner_user_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  icon: string | null;
+  color: string | null;
+  pinned: Generated<boolean>;
+  sort_order: Generated<number>;
+  criteria: ColumnType<unknown, string | undefined, string>;
+  revision: Generated<number>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -7058,6 +7212,14 @@ export interface ProjectsProjectTable {
   cycle_duration_weeks: Generated<number>;
   points_enabled: Generated<boolean>;
   visibility: Generated<string>;
+  billing_mode: string | null;
+  budget_amount: string | null;
+  budget_currency: Generated<string>;
+  budget_hours: string | null;
+  client_party_id: string | null;
+  start_on: string | null;
+  target_on: string | null;
+  health_status: string | null;
 }
 
 /** ludy_projects.project_task_field_value */
@@ -7263,6 +7425,8 @@ export interface ProjectsTimeEntryTable {
   note: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  invoice_ref: string | null;
 }
 
 /** ludy_sign.ai_analysis */
@@ -8423,6 +8587,7 @@ export interface SocialPostMediaTable {
   position: number;
   alt_text: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  thumb_file_id: string | null;
 }
 
 /** ludy_social.post */

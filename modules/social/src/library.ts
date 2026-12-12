@@ -71,7 +71,7 @@ export interface LibraryUse {
 
 // Posts of the org that show a file, as a subquery over the file row f.
 const postsUsing = sql`(
-  SELECT m.post_id FROM ludy_social.post_media m WHERE m.org_id = f.org_id AND m.file_id = f.id
+  SELECT m.post_id FROM ludy_social.post_media m WHERE m.org_id = f.org_id AND (m.file_id = f.id OR m.thumb_file_id = f.id)
   UNION
   SELECT v.post_id FROM ludy_social.post_variant v WHERE v.org_id = f.org_id AND v.media @> jsonb_build_array(jsonb_build_object('fileId', f.id::text))
 )`;
@@ -87,7 +87,7 @@ export function mediaHidden(scope: ChannelScope, alias = 'f'): RawBuilder<boolea
     sql`EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = ${org} AND v.media @> jsonb_build_array(jsonb_build_object('fileId', ${id}::text)) AND ${
       mine ? sql`v.channel_connection_id = ANY(${ids}::uuid[])` : sql`NOT (v.channel_connection_id = ANY(${ids}::uuid[]))`
     })`;
-  return sql<boolean>`(${own(false)} AND NOT EXISTS (SELECT 1 FROM ludy_social.post_media m WHERE m.org_id = ${org} AND m.file_id = ${id}) AND NOT ${own(true)})`;
+  return sql<boolean>`(${own(false)} AND NOT EXISTS (SELECT 1 FROM ludy_social.post_media m WHERE m.org_id = ${org} AND (m.file_id = ${id} OR m.thumb_file_id = ${id})) AND NOT ${own(true)})`;
 }
 
 // SQL over a file row (alias f by default): the file is archived (#1302).
@@ -232,7 +232,14 @@ export const mediaUsage = defineQuery({
       .where(postInScope(await channelScope(ctx)))
       .where((eb) =>
         eb.or([
-          eb.exists(eb.selectFrom('ludy_social.post_media as m').select('m.id').whereRef('m.org_id', '=', 'p.org_id').whereRef('m.post_id', '=', 'p.id').where('m.file_id', '=', input.fileId)),
+          eb.exists(
+            eb
+              .selectFrom('ludy_social.post_media as m')
+              .select('m.id')
+              .whereRef('m.org_id', '=', 'p.org_id')
+              .whereRef('m.post_id', '=', 'p.id')
+              .where((w) => w.or([w('m.file_id', '=', input.fileId), w('m.thumb_file_id', '=', input.fileId)])),
+          ),
           eb.exists(
             eb
               .selectFrom('ludy_social.post_variant as v')

@@ -7,7 +7,6 @@ import { Link } from '@tanstack/react-router';
 import {
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -15,12 +14,9 @@ import {
   type RefObject,
 } from 'react';
 import { useTranslations } from 'use-intl';
-import type { AiMeter as AiMeterData } from '@ludy/kernel-contract';
-import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { COWORKER_ROSTER, type AiMeter as AiMeterData } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { NavIcon } from '@ludy/ui/components/nav-icon';
-import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -37,7 +33,6 @@ import {
   listEvents,
   listThreads,
   replayEventsToChatState,
-  resolveAvailableCoworkers,
   resolveCoworkerChatStatus,
   streamMessage,
   type ChatCoworkerKey,
@@ -72,6 +67,8 @@ const PROMOTABLE_STATUS_CODES = new Set([
   'COWORKER_NOT_ACTIVE',
 ]);
 
+const VY_COWORKER_KEY: ChatCoworkerKey = 'gm';
+
 export interface CoworkerChatPanelProps {
   orgId: string;
   slug: string;
@@ -82,6 +79,7 @@ export interface CoworkerChatPanelProps {
   initialPrompt?: string | null | undefined;
   onClose?: (() => void) | undefined;
   composerRef?: RefObject<HTMLTextAreaElement | null> | undefined;
+  embedded?: boolean | undefined;
 }
 
 export function CoworkerChatPanel({
@@ -94,6 +92,7 @@ export function CoworkerChatPanel({
   initialPrompt = null,
   onClose,
   composerRef,
+  embedded = false,
 }: CoworkerChatPanelProps) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
@@ -103,7 +102,6 @@ export function CoworkerChatPanel({
   const inputId = useId();
   const statusId = useId();
 
-  const [selectedKey, setSelectedKey] = useState<ChatCoworkerKey>('gm');
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [draftNewThread, setDraftNewThread] = useState(false);
   const [draftText, setDraftText] = useState('');
@@ -115,13 +113,20 @@ export function CoworkerChatPanel({
   const streamAbortRef = useRef<AbortController | null>(null);
   const hydratedThreadRef = useRef<string | null>(null);
   const scopeVersionRef = useRef(0);
-  const activeScopeRef = useRef({ orgId, coworkerKey: selectedKey });
-  activeScopeRef.current = { orgId, coworkerKey: selectedKey };
+  const prevInitialPromptRef = useRef<string | null>(null);
+  const activeScopeRef = useRef({ orgId, coworkerKey: VY_COWORKER_KEY });
+  activeScopeRef.current = { orgId, coworkerKey: VY_COWORKER_KEY };
 
   useEffect(() => {
-    if (!initialPrompt) return;
-    setDraftText((prev) => (prev.trim() === '' ? initialPrompt : prev));
-  }, [initialPrompt]);
+    if (!initialPrompt) {
+      prevInitialPromptRef.current = null;
+      return;
+    }
+    const prevPrompt = prevInitialPromptRef.current;
+    prevInitialPromptRef.current = initialPrompt;
+    setDraftText((prev) => (prev.trim() === '' || prev === prevPrompt ? initialPrompt : prev));
+    textareaRef.current?.focus({ preventScroll: true });
+  }, [initialPrompt, textareaRef]);
 
   useEffect(() => {
     return () => {
@@ -136,7 +141,16 @@ export function CoworkerChatPanel({
       scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
+      hydratedThreadRef.current = null;
       setIsStreaming(false);
+      setTurnErrorCode(null);
+      setActionError(null);
+      setInterruptedNotice(false);
+      setChatState((prev) =>
+        prev.running || prev.streamingText !== '' || prev.streamingMessageId !== null || prev.streamError !== null
+          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamingMessageId: null, streamError: null }
+          : prev,
+      );
     }
   }, [open]);
 
@@ -146,7 +160,6 @@ export function CoworkerChatPanel({
     streamAbortRef.current = null;
     hydratedThreadRef.current = null;
     setIsStreaming(false);
-    setSelectedKey('gm');
     setActiveThreadId(null);
     setDraftNewThread(false);
     setDraftText('');
@@ -166,20 +179,9 @@ export function CoworkerChatPanel({
     retry: false,
   });
 
-  const coworkerOptions = useMemo(
-    () => resolveAvailableCoworkers(coworkersQuery.data?.coworkers, coworkerNames),
-    [coworkersQuery.data?.coworkers, coworkerNames],
-  );
-
-  useEffect(() => {
-    if (!coworkerOptions.some((opt) => opt.key === selectedKey)) {
-      setSelectedKey('gm');
-    }
-  }, [coworkerOptions, selectedKey]);
-
-  const selectedCoworker = coworkerOptions.find((opt) => opt.key === selectedKey) ?? coworkerOptions[0]!;
-  const selectedName = selectedCoworker.name;
-  const selectedEntitlement = coworkersQuery.data?.coworkers.find((c) => c.coworkerKey === selectedKey);
+  // User-facing Q&A and task dispatch is locked strictly to Vy (gm) per owner decision 2026-12-12 (#8434).
+  const selectedName = coworkerNames.gm || COWORKER_ROSTER.gm;
+  const selectedEntitlement = coworkersQuery.data?.coworkers.find((c) => c.coworkerKey === VY_COWORKER_KEY);
   const coworkersErrorCode = coworkersQuery.isError ? errorCodeOf(coworkersQuery.error) : null;
 
   const status: CoworkerChatStatus = resolveCoworkerChatStatus({
@@ -194,8 +196,8 @@ export function CoworkerChatPanel({
   const canLoadThreads = open && Boolean(orgId) && status === 'ready' && Boolean(selectedEntitlement);
 
   const threadsQuery = useQuery({
-    queryKey: ['coworker-chat', 'threads', orgId, selectedKey],
-    queryFn: ({ signal }) => listThreads({ orgId, orgSlug: slug, coworkerKey: selectedKey, limit: 20, signal }),
+    queryKey: ['coworker-chat', 'threads', orgId, VY_COWORKER_KEY],
+    queryFn: ({ signal }) => listThreads({ orgId, orgSlug: slug, coworkerKey: VY_COWORKER_KEY, limit: 20, signal }),
     enabled: canLoadThreads,
     staleTime: 10_000,
     retry: false,
@@ -210,12 +212,12 @@ export function CoworkerChatPanel({
   }, [threads, activeThreadId, draftNewThread]);
 
   const eventsQuery = useQuery({
-    queryKey: ['coworker-chat', 'events', orgId, selectedKey, activeThreadId],
+    queryKey: ['coworker-chat', 'events', orgId, VY_COWORKER_KEY, activeThreadId],
     queryFn: ({ signal }) =>
       listEvents({
         orgId,
         orgSlug: slug,
-        coworkerKey: selectedKey,
+        coworkerKey: VY_COWORKER_KEY,
         threadId: activeThreadId!,
         limit: 200,
         signal,
@@ -244,7 +246,7 @@ export function CoworkerChatPanel({
       textareaRef.current?.focus({ preventScroll: true });
     }, 0);
     return () => globalThis.clearTimeout(timer);
-  }, [open, status, coworkersQuery.data?.enabled, selectedKey, textareaRef]);
+  }, [open, status, coworkersQuery.data?.enabled, textareaRef]);
 
   const createThreadMutation = useMutation({
     mutationFn: (input: {
@@ -308,28 +310,11 @@ export function CoworkerChatPanel({
       interruptRun({
         orgId,
         orgSlug: slug,
-        coworkerKey: selectedKey,
+        coworkerKey: VY_COWORKER_KEY,
         threadId: input.threadId,
         ...(input.runId !== undefined ? { runId: input.runId } : {}),
       }),
   });
-
-  const handleSelectCoworker = (nextKey: string) => {
-    const key = nextKey as ChatCoworkerKey;
-    if (key === selectedKey) return;
-    scopeVersionRef.current += 1;
-    streamAbortRef.current?.abort();
-    streamAbortRef.current = null;
-    hydratedThreadRef.current = null;
-    setIsStreaming(false);
-    setSelectedKey(key);
-    setActiveThreadId(null);
-    setDraftNewThread(false);
-    setChatState(createInitialChatState());
-    setTurnErrorCode(null);
-    setActionError(null);
-    setInterruptedNotice(false);
-  };
 
   const handleSelectThread = (threadId: string) => {
     if (threadId === activeThreadId && !draftNewThread) return;
@@ -397,7 +382,7 @@ export function CoworkerChatPanel({
     streamAbortRef.current = controller;
     const submitScopeVersion = scopeVersionRef.current;
     const submitOrgId = orgId;
-    const submitCoworkerKey = selectedKey;
+    const submitCoworkerKey = VY_COWORKER_KEY;
 
     try {
       let threadId = activeThreadId;
@@ -511,62 +496,21 @@ export function CoworkerChatPanel({
     <section
       aria-label={t('title', { name: selectedName })}
       data-testid="coworker-chat-panel"
-      data-coworker={selectedKey}
+      data-coworker={VY_COWORKER_KEY}
       data-chat-status={status}
       className="space-y-3"
     >
-      {/* Active coworker switcher */}
-      <div className="space-y-1.5">
+      {/* Vy attribution when rendered standalone (embedded VyDrawer renders attribution in its header) */}
+      {!embedded && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CoworkerAttribution
-            coworker={selectedKey}
+            coworker={VY_COWORKER_KEY}
             name={selectedName}
-            role={t(`roles.${selectedKey}`)}
+            role={t('roles.gm')}
             badgeLabel={t('aiBadge', { name: selectedName })}
           />
         </div>
-        {coworkerOptions.length > 1 && (
-          <SegmentedControl
-            size="sm"
-            value={selectedKey}
-            onValueChange={handleSelectCoworker}
-            aria-label={t('switcherLabel')}
-            data-testid="coworker-chat-switcher"
-            className="flex-wrap"
-          >
-            {coworkerOptions.map((option) => (
-              <SegmentedControlItem
-                key={option.key}
-                value={option.key}
-                data-testid={`coworker-switch-${option.key}`}
-              >
-                {option.name}
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
-        )}
-      </div>
-
-      {/* ADR-0018 explicit AI disclaimer & human approval Inbox link */}
-      <Alert data-testid="coworker-chat-disclaimer" className="border-proposal/40 bg-proposal/5">
-        <NavIcon name="appAi" className="size-4 text-proposal" aria-hidden="true" />
-        <AlertDescription className="space-y-1.5 text-xs text-foreground">
-          <p>{t('disclaimer')}</p>
-          <Link
-            to="/o/$slug/inbox"
-            params={{ slug }}
-            onClick={onClose}
-            data-testid="coworker-chat-inbox-link"
-            className={cn(
-              'inline-flex items-center gap-1 font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
-              PHONE_TARGET,
-            )}
-          >
-            <NavIcon name="inbox" className="size-3.5" aria-hidden="true" />
-            <span>{t('openApprovalInbox')}</span>
-          </Link>
-        </AlertDescription>
-      </Alert>
+      )}
 
       {/* Calm non-blocking unavailable state */}
       {blockedMessage ? (
@@ -780,6 +724,26 @@ export function CoworkerChatPanel({
               )}
             </div>
           </form>
+
+          {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
+          <p
+            data-testid="coworker-chat-disclaimer"
+            className="text-xs leading-relaxed text-muted-foreground"
+          >
+            <span>{t('disclaimer')}</span>{' '}
+            <Link
+              to="/o/$slug/inbox"
+              params={{ slug }}
+              onClick={onClose}
+              data-testid="coworker-chat-inbox-link"
+              className={cn(
+                'inline-flex items-center font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
+                PHONE_TARGET,
+              )}
+            >
+              {t('openApprovalInbox')}
+            </Link>
+          </p>
         </div>
       )}
     </section>

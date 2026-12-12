@@ -110,6 +110,7 @@ import {
   zSocialSavedView,
   zSocialSavedViewSave,
 } from './schemas.ts';
+import { SOCIAL_PACK_OCCASIONS } from './engage-wake.ts';
 
 export const AI_DRAFT_IMAGES_MAX = 4;
 export const AI_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -507,6 +508,12 @@ export const socialContract = {
       )
       .output(z.object({ noteId: zId })),
     remove: oc.input(z.strictObject({ noteId: zId })).output(z.object({ noteId: zId, removed: z.boolean() })),
+  },
+  // The occasion campaign pack's button (#8177): the label, the calendar mark and three draft outlines for one occasion, with no AI.
+  occasionPack: {
+    create: oc
+      .input(z.strictObject({ occasion: z.enum(SOCIAL_PACK_OCCASIONS), on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }))
+      .output(z.object({ labelId: zId, noteId: zId, postIds: z.array(zId), labelName: z.string() })),
   },
   // The saved brand voice for AI drafts (#741): the org's and each channel's.
   brandVoices: {

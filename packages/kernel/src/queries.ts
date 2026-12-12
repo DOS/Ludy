@@ -64,6 +64,8 @@ import { memberProfiles } from './profiles.ts';
 import { orgOverviewQuery, RECENT_FILES, type OverviewContribution } from './overview.ts';
 import { conversationSignalsQueries } from './conversation-signals.ts';
 import { engageWakeQueries } from './engage-wake.ts';
+import { zaloBroadcastQueries } from './zalo-broadcast.ts';
+import { zaloShareInfoQueries } from './zalo-share-info.ts';
 import { contactAttentionQuery, conversationUnansweredQuery, dealWithoutInvoiceQuery, receivableWithOpenDealQuery, supplierBankChangedQuery } from './signals.ts';
 import { taxLookupQueries } from './tax-lookup.ts';
 import { todayQuery } from './today.ts';
@@ -537,12 +539,35 @@ export const inboxGet = defineQuery({
       row.status === 'expired'
         ? ((await ctx.trx.selectFrom('ludy_kernel.proposal').select('id').where('org_id', '=', ctx.orgId).where('resubmitted_from', '=', row.id).executeTakeFirst())?.id ?? null)
         : null;
+    const recurringSuperseded =
+      row.status === 'expired' && row.command === 'finance.voucher.record' && resubmittedAs === null
+        ? Boolean(
+            (
+              await sql<{ proposal_id: string }>`
+                SELECT g2.proposal_id
+                FROM ludy_finance.recurring_expense_generation g1
+                INNER JOIN ludy_finance.recurring_expense_generation g2
+                  ON g2.org_id = g1.org_id
+                 AND g2.legal_entity_id = g1.legal_entity_id
+                 AND g2.template_id = g1.template_id
+                 AND g2.period_ym = g1.period_ym
+                INNER JOIN ludy_kernel.proposal pr
+                  ON pr.org_id = g2.org_id AND pr.id = g2.proposal_id
+                WHERE g1.org_id = ${ctx.orgId}::uuid
+                  AND g1.proposal_id = ${row.id}::uuid
+                  AND g1.template_id IS NOT NULL
+                  AND pr.status IN ('pending', 'approved', 'executed')
+                LIMIT 1`.execute(ctx.trx)
+            ).rows[0],
+          )
+        : false;
     const source = resubmitSource(row);
     const canResubmit =
       row.status === 'expired' &&
       editor &&
       ctx.actor.type === 'user' &&
       resubmittedAs === null &&
+      !recurringSuperseded &&
       source !== null &&
       mayResubmit(row, ctx.actor.userId) &&
       (source === 'request' || (newest?.id === row.id && !reading));
@@ -886,5 +911,5 @@ export function kernelQueries(
           ...(options.youtubeOrgDailyBudget !== undefined ? { youtubeOrgDailyBudget: options.youtubeOrgDailyBudget } : {}),
         })
       : conversationQueries;
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...convQueries, ...engageWakeQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries, ...hrMinutesAttachQueries, ...coworkerChatQueries];
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQueries, ...channelQueries, ...extensionQueries, ...mcpQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calendarQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...usageQueries, ...aiBudgetQueries, ...memberVyQueries, ...hrMinutesAttachQueries, ...coworkerChatQueries];
 }

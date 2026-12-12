@@ -95,10 +95,10 @@ suite('conversation personal-data authorization, tenancy, and zero-PII audit inv
     );
     if (!emIdentity || !waIdentity || !fbIdentity) throw new Error('failed to seed identities');
     await rows(
-      `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_message_at, last_inbound_at)
-       VALUES ($1, $2, 'email', $3, $4, 'new', 1, now(), now()),
-              ($1, $5, 'direct', $6, $7, 'new', 1, now(), now()),
-              ($1, $8, 'direct', $9, $10, 'new', 1, now(), now())`,
+      `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, 'email', $3, $4, NULL, NULL, 'new', 1, now(), now()),
+              ($1, $5, 'direct', $6, $7, NULL, NULL, 'new', 1, now(), now()),
+              ($1, $8, 'direct', $9, $10, $11, 'person', 'new', 1, now(), now())`,
       [
         orgId,
         emCh.id,
@@ -110,6 +110,7 @@ suite('conversation personal-data authorization, tenancy, and zero-PII audit inv
         fbCh.id,
         `fb-${randomUUID().slice(0, 8)}`,
         fbIdentity.id,
+        party.id,
       ],
     );
     return { emailId: emIdentity.id, waId: waIdentity.id, linkedFbId: fbIdentity.id };

@@ -28,12 +28,15 @@ import {
   zProjectTaskReorder,
   zProjectUpdate,
   type FilterAst,
+  type ProjectBillingMode,
   type ProjectBoard,
   type ProjectBoardSnapshot,
   type ProjectBoardSnapshotsResult,
+  type ProjectBudgetCurrency,
   type ProjectCandidateTask,
   type ProjectColumn,
   type ProjectDetail,
+  type ProjectHealthStatus,
   type ProjectListResult,
   type ProjectMemberCompletedTasksResult,
   type ProjectMemberView,
@@ -73,18 +76,24 @@ import {
   WRITERS,
   assertCanManage,
   assertCanSetPrivateVisibility,
+  assertClientPartyExists,
   assertNotArchived,
   assertOrgMembers,
+  assertValidProjectDateRange,
   canManageProject,
   canWriteProject,
   countHiddenProjectTasks,
   descriptionOf,
   ensurePrivateMembers,
+  formatBudgetDecimalOutput,
   loadOrgMembers,
   loadProject,
+  loadProjectBudgetSummary,
   loadProjectSeatsAndProfiles,
   loadProjectTaskCounts,
   memberProfilesMap,
+  normalizeBudgetAmountInput,
+  normalizeBudgetHoursInput,
   ownerDisplayName,
   resolveCreateMemberIds,
   stopRunningProjectTimers,
@@ -117,6 +126,14 @@ export const projectCreate = defineCommand({
       'owner_user_id',
       'status',
       'visibility',
+      'billing_mode',
+      'budget_amount',
+      'budget_currency',
+      'budget_hours',
+      'client_party_id',
+      'start_on',
+      'target_on',
+      'health_status',
       'created_by',
       'created_at',
       'updated_at',
@@ -134,6 +151,18 @@ export const projectCreate = defineCommand({
     if (orgRoles.get(ownerUserId) === 'viewer') {
       throw new DomainError('PROJECT_OWNER_FORBIDDEN', 422, 'Người chỉ có quyền xem không thể phụ trách dự án');
     }
+    const billingMode = input.billingMode ?? null;
+    const budgetAmount = normalizeBudgetAmountInput(input.budgetAmount) ?? null;
+    const budgetCurrency: ProjectBudgetCurrency = input.budgetCurrency ?? 'VND';
+    const budgetHours = normalizeBudgetHoursInput(input.budgetHours) ?? null;
+    const clientPartyId = input.clientPartyId ?? null;
+    if (clientPartyId !== null) {
+      await assertClientPartyExists(ctx.trx, ctx.orgId, clientPartyId);
+    }
+    const startOn = input.startOn ?? null;
+    const targetOn = input.targetOn ?? null;
+    const healthStatus = input.healthStatus ?? null;
+    assertValidProjectDateRange(startOn, targetOn);
     const description = descriptionOf(input.description);
     const created = await ctx.trx
       .insertInto('ludy_projects.project')
@@ -144,6 +173,14 @@ export const projectCreate = defineCommand({
         owner_user_id: ownerUserId,
         status: 'active',
         visibility,
+        billing_mode: billingMode,
+        budget_amount: budgetAmount,
+        budget_currency: budgetCurrency,
+        budget_hours: budgetHours,
+        client_party_id: clientPartyId,
+        start_on: startOn,
+        target_on: targetOn,
+        health_status: healthStatus,
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -171,6 +208,14 @@ export const projectCreate = defineCommand({
       description: auditValue(PROJECT, 'description', description),
       ownerUserId,
       visibility,
+      billingMode,
+      budgetAmount,
+      budgetCurrency,
+      budgetHours,
+      clientPartyId,
+      startOn,
+      targetOn,
+      healthStatus,
       memberCount: memberIds.length,
     });
     await ctx.emit('projects.project.created', { projectId: created.id, ownerUserId });
@@ -193,6 +238,14 @@ export const projectUpdate = defineCommand({
       'cycles_enabled',
       'cycle_duration_weeks',
       'points_enabled',
+      'billing_mode',
+      'budget_amount',
+      'budget_currency',
+      'budget_hours',
+      'client_party_id',
+      'start_on',
+      'target_on',
+      'health_status',
       'updated_at',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_member', ['org_id', 'project_id', 'user_id', 'created_at']),
@@ -211,6 +264,22 @@ export const projectUpdate = defineCommand({
     const nextCyclesEnabled = input.cyclesEnabled ?? row.cycles_enabled;
     const nextCycleDurationWeeks = input.cycleDurationWeeks ?? row.cycle_duration_weeks;
     const nextPointsEnabled = input.pointsEnabled ?? row.points_enabled;
+    const prevBudgetAmount = formatBudgetDecimalOutput(row.budget_amount);
+    const prevBudgetHours = formatBudgetDecimalOutput(row.budget_hours);
+    const nextBillingMode = input.billingMode !== undefined ? input.billingMode : row.billing_mode;
+    const nextBudgetAmount =
+      input.budgetAmount !== undefined ? (normalizeBudgetAmountInput(input.budgetAmount) ?? null) : prevBudgetAmount;
+    const nextBudgetCurrency = input.budgetCurrency ?? row.budget_currency;
+    const nextBudgetHours =
+      input.budgetHours !== undefined ? (normalizeBudgetHoursInput(input.budgetHours) ?? null) : prevBudgetHours;
+    const nextClientPartyId = input.clientPartyId !== undefined ? input.clientPartyId : row.client_party_id;
+    if (nextClientPartyId !== null && nextClientPartyId !== row.client_party_id) {
+      await assertClientPartyExists(ctx.trx, ctx.orgId, nextClientPartyId);
+    }
+    const nextStartOn = input.startOn !== undefined ? input.startOn : row.start_on;
+    const nextTargetOn = input.targetOn !== undefined ? input.targetOn : row.target_on;
+    const nextHealthStatus = input.healthStatus !== undefined ? input.healthStatus : row.health_status;
+    assertValidProjectDateRange(nextStartOn, nextTargetOn);
     const changed = [
       ...(nextName !== row.name ? ['name'] : []),
       ...(nextDescription !== row.description ? ['description'] : []),
@@ -218,6 +287,14 @@ export const projectUpdate = defineCommand({
       ...(nextCyclesEnabled !== row.cycles_enabled ? ['cyclesEnabled'] : []),
       ...(nextCycleDurationWeeks !== row.cycle_duration_weeks ? ['cycleDurationWeeks'] : []),
       ...(nextPointsEnabled !== row.points_enabled ? ['pointsEnabled'] : []),
+      ...(nextBillingMode !== row.billing_mode ? ['billingMode'] : []),
+      ...(nextBudgetAmount !== prevBudgetAmount ? ['budgetAmount'] : []),
+      ...(nextBudgetCurrency !== row.budget_currency ? ['budgetCurrency'] : []),
+      ...(nextBudgetHours !== prevBudgetHours ? ['budgetHours'] : []),
+      ...(nextClientPartyId !== row.client_party_id ? ['clientPartyId'] : []),
+      ...(nextStartOn !== row.start_on ? ['startOn'] : []),
+      ...(nextTargetOn !== row.target_on ? ['targetOn'] : []),
+      ...(nextHealthStatus !== row.health_status ? ['healthStatus'] : []),
     ];
 
     if (changed.length > 0) {
@@ -281,6 +358,14 @@ export const projectUpdate = defineCommand({
           cycles_enabled: nextCyclesEnabled,
           cycle_duration_weeks: nextCycleDurationWeeks,
           points_enabled: nextPointsEnabled,
+          billing_mode: nextBillingMode,
+          budget_amount: nextBudgetAmount,
+          budget_currency: nextBudgetCurrency,
+          budget_hours: nextBudgetHours,
+          client_party_id: nextClientPartyId,
+          start_on: nextStartOn,
+          target_on: nextTargetOn,
+          health_status: nextHealthStatus,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -297,6 +382,14 @@ export const projectUpdate = defineCommand({
       ...(input.cyclesEnabled !== undefined ? { cyclesEnabled: nextCyclesEnabled } : {}),
       ...(input.cycleDurationWeeks !== undefined ? { cycleDurationWeeks: nextCycleDurationWeeks } : {}),
       ...(input.pointsEnabled !== undefined ? { pointsEnabled: nextPointsEnabled } : {}),
+      ...(input.billingMode !== undefined ? { billingMode: nextBillingMode } : {}),
+      ...(input.budgetAmount !== undefined ? { budgetAmount: nextBudgetAmount } : {}),
+      ...(input.budgetCurrency !== undefined ? { budgetCurrency: nextBudgetCurrency } : {}),
+      ...(input.budgetHours !== undefined ? { budgetHours: nextBudgetHours } : {}),
+      ...(input.clientPartyId !== undefined ? { clientPartyId: nextClientPartyId } : {}),
+      ...(input.startOn !== undefined ? { startOn: nextStartOn } : {}),
+      ...(input.targetOn !== undefined ? { targetOn: nextTargetOn } : {}),
+      ...(input.healthStatus !== undefined ? { healthStatus: nextHealthStatus } : {}),
     });
     if (changed.length > 0) {
       await ctx.emit('projects.project.updated', { projectId: row.id });
@@ -872,6 +965,14 @@ export const projectList = defineQuery({
         'p.cycles_enabled',
         'p.cycle_duration_weeks',
         'p.points_enabled',
+        'p.billing_mode',
+        'p.budget_amount',
+        'p.budget_currency',
+        'p.budget_hours',
+        'p.client_party_id',
+        'p.start_on',
+        'p.target_on',
+        'p.health_status',
         'p.created_at',
         'p.updated_at',
       ])
@@ -964,6 +1065,14 @@ export const projectList = defineQuery({
         cyclesEnabled: r.cycles_enabled,
         cycleDurationWeeks: r.cycle_duration_weeks,
         pointsEnabled: r.points_enabled,
+        billingMode: r.billing_mode as ProjectBillingMode | null,
+        budgetAmount: formatBudgetDecimalOutput(r.budget_amount),
+        budgetCurrency: r.budget_currency as ProjectBudgetCurrency,
+        budgetHours: formatBudgetDecimalOutput(r.budget_hours),
+        clientPartyId: r.client_party_id,
+        startOn: r.start_on,
+        targetOn: r.target_on,
+        healthStatus: r.health_status as ProjectHealthStatus | null,
         memberCount: membersByProject.get(r.id) ?? 0,
         openTaskCount: counts?.open ?? 0,
         doneTaskCount: counts?.done ?? 0,
@@ -985,7 +1094,7 @@ export const projectGet = defineQuery({
   handler: async (ctx, input): Promise<ProjectDetail> => {
     const userId = userOf(ctx.actor);
     const row = await loadProject(ctx.trx, ctx.orgId, input.id, false);
-    const [profiles, binding, goalSummary] = await Promise.all([
+    const [profiles, binding, goalSummary, budgetSummary] = await Promise.all([
       memberProfilesMap(ctx.trx, row.owner_user_id ? [row.owner_user_id] : []),
       ctx.trx
         .selectFrom('ludy_projects.github_project_binding')
@@ -994,6 +1103,7 @@ export const projectGet = defineQuery({
         .where('project_id', '=', row.id)
         .executeTakeFirst(),
       loadProjectAlignedGoalsSummary(ctx, row.id),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, row),
     ]);
     const githubEnabled = Boolean(binding?.github_enabled);
     return {
@@ -1009,6 +1119,15 @@ export const projectGet = defineQuery({
       pointsEnabled: row.points_enabled,
       githubEnabled,
       taskKeyPrefix: githubEnabled ? (binding?.task_key_prefix ?? null) : null,
+      billingMode: row.billing_mode,
+      budgetAmount: formatBudgetDecimalOutput(row.budget_amount),
+      budgetCurrency: row.budget_currency,
+      budgetHours: formatBudgetDecimalOutput(row.budget_hours),
+      clientPartyId: row.client_party_id,
+      startOn: row.start_on,
+      targetOn: row.target_on,
+      healthStatus: row.health_status,
+      budgetSummary,
       canManage: canManageProject(ctx.role, userId, row.owner_user_id),
       canWrite: canWriteProject(ctx.role, row.status),
       ...(goalSummary.goalsEnabled ? { goals: goalSummary.projectGoals } : {}),
@@ -1070,13 +1189,16 @@ export const projectBoard = defineQuery({
     });
 
     const viewerHasSeat = positionRows.some((p) => p.status !== 'archived' && p.holder_user_id === userId);
-    const hiddenByEntityCount = await countHiddenProjectTasks(ctx.trx, ctx.orgId, row.id);
-    const binding = await ctx.trx
-      .selectFrom('ludy_projects.github_project_binding')
-      .select(['github_enabled', 'task_key_prefix'])
-      .where('org_id', '=', ctx.orgId)
-      .where('project_id', '=', row.id)
-      .executeTakeFirst();
+    const [hiddenByEntityCount, binding, budgetSummary] = await Promise.all([
+      countHiddenProjectTasks(ctx.trx, ctx.orgId, row.id),
+      ctx.trx
+        .selectFrom('ludy_projects.github_project_binding')
+        .select(['github_enabled', 'task_key_prefix'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', row.id)
+        .executeTakeFirst(),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, row),
+    ]);
     const githubEnabled = Boolean(binding?.github_enabled);
     const taskKeyPrefix = githubEnabled ? (binding?.task_key_prefix ?? null) : null;
 
@@ -1093,6 +1215,15 @@ export const projectBoard = defineQuery({
       pointsEnabled: row.points_enabled,
       githubEnabled,
       taskKeyPrefix,
+      billingMode: row.billing_mode,
+      budgetAmount: formatBudgetDecimalOutput(row.budget_amount),
+      budgetCurrency: row.budget_currency,
+      budgetHours: formatBudgetDecimalOutput(row.budget_hours),
+      clientPartyId: row.client_party_id,
+      startOn: row.start_on,
+      targetOn: row.target_on,
+      healthStatus: row.health_status,
+      budgetSummary,
       canManage: canManageProject(ctx.role, userId, row.owner_user_id),
       canWrite: canWriteProject(ctx.role, row.status),
       createdAt: new Date(row.created_at).toISOString(),

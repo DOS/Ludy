@@ -289,5 +289,7 @@ export const zManagerialPnlOut = z.object({
   byChannel: z.array(zManagerialPnlChannelRow),
   bySku: z.array(zManagerialPnlSkuRow),
   byCustomer: z.array(zManagerialPnlCustomerRow),
+  skuOverflowCount: z.number().int().nonnegative().optional(),
+  customerOverflowCount: z.number().int().nonnegative().optional(),
 });
 export type ManagerialPnlOut = z.infer<typeof zManagerialPnlOut>;

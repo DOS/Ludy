@@ -106,6 +106,18 @@ and it carries JOY's authority, so a change to it is a change to agent instructi
   landing page to Vercel Production, while the `pilot` backend and
   `app.ludy.vn` (`release-branch.yml`) remain gated on owner-approved `v*`
   tags.
+- Owner decision 2026-12-12 (Platform PO chat, popup A1,
+  https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487 and
+  https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010):
+  **Vy (`gm`) is the single user-facing conversational Q&A and task-dispatch
+  interface across all Ludy apps.** Users ask Vy and can delegate tasks to Vy,
+  who coordinates and dispatches work to the appropriate hired monthly
+  operational coworker (`Ly`, `Uy`, `Dy`, `My`, `Ty`) when the org hires that
+  add-on agent. App coworkers are hired operational workers, never chatbots:
+  no product line may add `"Hỏi Ly"`, `"Hỏi Uy"`, `"Hỏi Dy"` buttons, separate
+  coworker chat drawers, or coworker chat switchers. Operational coworkers
+  perform autonomous domain work and surface results and proposals in domain
+  screens and the approval queue.
 
 ## Board
 
@@ -165,6 +177,15 @@ turn on `sprint_review` with `line_scopes`.
   (MCP endpoint, deterministic signal rules, signed wake-up webhook); Ludy
   Cloud includes one Vy by default, and the other AI coworkers are paid
   per-org add-ons.
+- Owner decision 2026-12-12 on Vy as the single Q&A and task-dispatch
+  interface (https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487,
+  https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010): across
+  every product line, Vy (`gm`) is the only conversational assistant users ask
+  or delegate tasks to (dispatching to hired monthly operational coworkers
+  `Ly`, `Uy`, `Dy`, `My`, `Ty` when hired). Domain lines never build separate
+  `"Hỏi <coworker>"` drawers or coworker chat switchers; domain coworkers do
+  operational work and surface proposals in domain screens and the approval
+  queue.
 - Owner decision 2026-11-13: slice 3d of the member-bound MCP grant (the first private tool
   and signal for member grants) is deferred, because of the risk of exposing private
   data. No private tool is built; the member catalog stays empty and the scope

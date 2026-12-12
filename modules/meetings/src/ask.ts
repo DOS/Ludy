@@ -121,11 +121,12 @@ async function customerOf(trx: QueryContext['trx'], orgId: string, target: AskTa
   if (target.kind !== 'thread') return { kind: target.kind, id: target.targetId };
   const thread = await trx
     .selectFrom('ludy_kernel.conversation as c')
-    .select(['c.party_id', 'c.kind', 'c.sender_unverified'])
+    .select(['c.party_id', 'c.party_linked_by', 'c.kind', 'c.sender_unverified'])
     .where('c.org_id', '=', orgId)
     .where('c.id', '=', target.targetId)
     .executeTakeFirst();
-  if (!thread || thread.party_id === null) return null;
+  // A link a connected app made proves nothing about whose customer this is (#8221): only a person's link leads to the customer's meetings.
+  if (!thread || thread.party_id === null || thread.party_linked_by !== 'person') return null;
   if (thread.kind === 'lead' || (thread.kind === 'email' && thread.sender_unverified !== false)) return null;
   return { kind: 'party', id: thread.party_id };
 }

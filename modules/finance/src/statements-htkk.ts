@@ -11,9 +11,8 @@ import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtim
 import { buildStatementsXml, f01Values, type BctcInput, type BctcTaxpayer } from './domain/statements-htkk-xml.ts';
 import { HtkkAmountError } from './domain/vat-01gtgt-xml.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
-import { yearTrialBalance } from './ledger-reports.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { financialStatements } from './statements.ts';
+import { loadHtkkYearStatements } from './statements.ts';
 import { closingIsStale, isClosed } from './year-closing.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -45,24 +44,23 @@ async function loadFiling(ctx: QueryContext, year: number, legalEntityId: string
     );
   }
   const statementOpts = { includeCashFlow: cashFlowMethod === 'direct' };
-  const current = await financialStatements(ctx, String(year), legalEntityId, fiscalYearEndMonth, statementOpts);
-  const previous = await financialStatements(ctx, String(year - 1), legalEntityId, fiscalYearEndMonth, statementOpts);
+  const snapshot = await loadHtkkYearStatements(ctx, year, legalEntityId, fiscalYearEndMonth, statementOpts);
   // The file is HTKK's TT133 set (form 683, B01a-DNN, B02-DNN, F01-DNN). No HTKK form for TT99 is known (#5187, #6767: none of the pages that could be read on 2026-12-06, all secondary, mention one: docs/research/htkk-tt99-statements-2026-12.md): a year booked under TT99, or straddling the change, is refused rather than written as a TT133 file with wrong lines, and the refusal says what to do instead.
-  if (current.regime === 'tt99' || previous.regime === 'tt99' || current.mixedCharts === true) {
+  if (snapshot.regime === 'tt99' || snapshot.mixedCharts || !snapshot.current || !snapshot.previous || !snapshot.trialBalance) {
     throw new DomainError(
       'STATEMENTS_HTKK_REGIME',
       422,
       'Chưa có tệp HTKK cho báo cáo tài chính theo Thông tư 99: tệp hiện chỉ có cho sổ theo Thông tư 133, còn pháp nhân này ghi sổ theo Thông tư 99 trong năm này hoặc năm trước. Báo cáo tài chính năm thường phải nộp trong 90 ngày sau ngày kết thúc kỳ kế toán năm; hạn có thể khác tùy loại doanh nghiệp, nên hãy hỏi kế toán hạn nộp và kênh nộp. Hãy xuất báo cáo ra Excel để lấy số liệu, kiểm tra với kế toán rồi nhập vào các mẫu của Thông tư 99.',
     );
   }
-  const tb = await yearTrialBalance(ctx, year, legalEntityId, fiscalYearEndMonth);
+  const { current, previous, trialBalance: tb } = snapshot;
   const { uncovered } = f01Values(tb);
   const warnings: StatementsHtkkWarning[] = [];
   if (!(await isClosed(ctx, year, legalEntityId, fiscalYearEndMonth))) warnings.push('YEAR_NOT_CLOSED');
   // A closing is in force but an entry was posted into the year after it (#6761): the result in 4212 is not the year's. A warning only, as the others: the accountant decides, the file is still written.
   else if (await closingIsStale(ctx, year, legalEntityId, fiscalYearEndMonth)) warnings.push('YEAR_CLOSING_STALE');
   if (!current.b01.balanced || !previous.b01.balanced) warnings.push('B01_UNBALANCED');
-  if ([current, previous].some((s) => s.b01.unmapped.length > 0 || s.b02.unmapped.length > 0)) warnings.push('UNMAPPED_BALANCES');
+  if ([current, previous].some((s) => s.b01.unmappedCount > 0 || s.b02.unmappedCount > 0)) warnings.push('UNMAPPED_BALANCES');
   if (uncovered.length > 0) warnings.push('F01_UNCOVERED');
   return {
     input: {

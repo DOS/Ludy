@@ -227,6 +227,12 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'email.guard_paused':
         return t('text.email_guard_paused');
+      case 'crm.zns_cap_reached':
+        return t('text.crm_zns_cap_reached', {
+          month: n.detail.monthKey ?? '',
+          spent: n.detail.spentVnd ?? '0.00',
+          cap: n.detail.monthlyCapVnd ?? '0.00',
+        });
       case 'email.domain_failing': {
         const domain = n.detail.domain ?? '';
         const reason = emailDomainFailingReason(n.detail.reason);
@@ -291,6 +297,8 @@ export function useNotificationTitle() {
         return titles('kernel_mcp_engage_reads');
       case 'email.guard_paused':
         return titles('email_guard_paused');
+      case 'crm.zns_cap_reached':
+        return titles('crm_zns_cap_reached');
       case 'email.domain_failing':
         return titles('email_domain_failing');
       case 'kernel.personal_data_notice':

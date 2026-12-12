@@ -47,7 +47,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadNoteAttachments } from './attachments.ts';
 import { canOpen, insertRecordLink, loadEnrichedLinks, NOTE_TARGET_QUERIES } from './links.ts';
-import { lockNote, lockNotebook, lockNotesEraseShared } from './locks.ts';
+import { lockNote, lockNotebook, lockNotesEraseShared, lockNotesInOrder } from './locks.ts';
 import { notesManifest } from './manifest.ts';
 import { TODO_SUMMARY_COLUMNS, loadSourceNotes, todoSummaryRow } from './todos.ts';
 
@@ -61,7 +61,7 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const NOTE = notesManifest.tables.ludy_notes.note;
 const NOTE_TEMPLATE = notesManifest.tables.ludy_notes.note_template;
 
-const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
+const SUMMARY = ['id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'title', 'tags', 'pinned', 'tainted', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at'] as const;
 export const NOTE_SUMMARY_COLUMNS = SUMMARY;
 
 interface SummaryRow {
@@ -71,6 +71,9 @@ interface SummaryRow {
   source_meeting_id: string | null;
   source_kind: string | null;
   visibility: NoteVisibility;
+  editable_by_org: boolean;
+  parent_note_id: string | null;
+  last_edited_by: string | null;
   title: string;
   tags: string[];
   pinned: boolean;
@@ -84,7 +87,24 @@ interface SummaryRow {
 
 const iso = (d: Date | string | null): string | null => (d === null ? null : new Date(d).toISOString());
 
-function summary(r: SummaryRow, userId: string): NoteSummary {
+export async function loadLastEditedByNames(
+  trx: QueryContext['trx'],
+  rows: ReadonlyArray<Pick<SummaryRow, 'last_edited_by'>>,
+): Promise<Map<string, string | null>> {
+  const ids = [...new Set(rows.map((r) => r.last_edited_by).filter((id): id is string => id !== null))];
+  const map = new Map<string, string | null>();
+  if (ids.length === 0) return map;
+  const { rows: profiles } = await sql<{ user_id: string; email: string; display_name: string | null }>`
+    SELECT user_id, email, display_name
+      FROM ludy_kernel.member_profiles(${ids}::uuid[])`.execute(trx);
+  for (const p of profiles) {
+    const name = p.display_name?.trim() || p.email?.trim() || null;
+    map.set(p.user_id, name);
+  }
+  return map;
+}
+
+function summary(r: SummaryRow, userId: string, editorNames?: ReadonlyMap<string, string | null>): NoteSummary {
   return {
     id: r.id,
     authorUserId: r.author_user_id,
@@ -96,6 +116,10 @@ function summary(r: SummaryRow, userId: string): NoteSummary {
         ? r.source_kind
         : null,
     visibility: r.visibility,
+    editableByOrg: r.editable_by_org,
+    parentNoteId: r.parent_note_id,
+    lastEditedBy: r.last_edited_by,
+    lastEditedByName: r.last_edited_by !== null ? (editorNames?.get(r.last_edited_by) ?? null) : null,
     title: r.title,
     tags: r.tags,
     pinned: r.pinned,
@@ -120,17 +144,47 @@ export async function hasWholeOrgScope(trx: QueryContext['trx']): Promise<boolea
 }
 
 const notFound = () => new DomainError('NOTE_NOT_FOUND', 404, 'Không tìm thấy ghi chú này');
+const parentNotFound = () => new DomainError('NOTE_PARENT_NOT_FOUND', 404, 'Không tìm thấy ghi chú cha này');
+const parentSelf = () => new DomainError('NOTE_PARENT_SELF', 422, 'Ghi chú không thể là trang con của chính nó');
+const parentMaxDepth = () => new DomainError('NOTE_PARENT_MAX_DEPTH', 422, 'Ghi chú chỉ hỗ trợ tối đa 2 cấp trang con');
+const parentHasChildren = () =>
+  new DomainError('NOTE_PARENT_HAS_CHILDREN', 422, 'Ghi chú này đã có trang con nên không thể đặt làm trang con của ghi chú khác');
+const sharedUnderPrivateParent = () =>
+  new DomainError('NOTE_SHARED_UNDER_PRIVATE_PARENT', 422, 'Ghi chú dùng chung không thể đặt dưới ghi chú riêng tư');
+const wikiOrgOnly = () =>
+  new DomainError('NOTE_WIKI_ORG_ONLY', 422, 'Chỉ ghi chú dùng chung với tổ chức mới bật được chế độ cả nhóm cùng sửa');
 const notebookNotFound = () => new DomainError('NOTEBOOK_NOT_FOUND', 404, 'Không tìm thấy sổ tay này');
 const sharedNotePrivateNotebook = () =>
   new DomainError('NOTES_SHARED_NOTE_PRIVATE_NOTEBOOK', 422, 'Ghi chú dùng chung không thể đặt trong sổ tay riêng; hãy chọn sổ tay dùng chung hoặc bỏ chọn sổ tay');
 
 export function rethrowNotebookConstraintError(err: unknown): never {
-  const pgErr = err as { code?: string; message?: string } | null;
+  const pgErr = err as { code?: string; message?: string; constraint?: string } | null;
   if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_SHARED_NOTE_PRIVATE_NOTEBOOK')) {
     throw sharedNotePrivateNotebook();
   }
   if (pgErr?.code === '42501' && pgErr.message?.includes('NOTES_NOTEBOOK_NOT_ACCESSIBLE')) {
     throw notebookNotFound();
+  }
+  if (pgErr?.code === '42501' && pgErr.message?.includes('NOTES_PARENT_NOT_ACCESSIBLE')) {
+    throw parentNotFound();
+  }
+  if (pgErr?.code === '42501' && pgErr.message?.includes('NOTES_PARENT_AUTHOR_ONLY')) {
+    throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú cha, quản trị viên, hoặc ghi chú Wiki mới thêm được trang con');
+  }
+  if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_PARENT_MAX_DEPTH')) {
+    throw parentMaxDepth();
+  }
+  if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_PARENT_HAS_CHILDREN')) {
+    throw parentHasChildren();
+  }
+  if (pgErr?.code === '23514' && pgErr.message?.includes('NOTES_SHARED_UNDER_PRIVATE_PARENT')) {
+    throw sharedUnderPrivateParent();
+  }
+  if (pgErr?.code === '23514' && pgErr.constraint === 'note_wiki_org_only_ck') {
+    throw wikiOrgOnly();
+  }
+  if (pgErr?.code === '23514' && pgErr.constraint === 'note_parent_not_self_ck') {
+    throw parentSelf();
   }
   throw err;
 }
@@ -168,12 +222,60 @@ export async function resolveNotebookForNote(
 
 const notebookAuditFact = (noteVisibility: NoteVisibility, notebookId: string | null) =>
   notebookId === null ? { notebookId: null } : noteVisibility === 'org' ? { notebookId } : { notebook: 'private' as const };
+const parentAuditFact = (noteVisibility: NoteVisibility, parentNoteId: string | null) =>
+  parentNoteId === null ? { parentNoteId: null } : noteVisibility === 'org' ? { parentNoteId } : { parent: 'private' as const };
+
+// Validates a parent_note_id under caller SELECT RLS (uniform 404 when missing or unreadable for zero existence oracle):
+// enforces same-org non-deleted top-level parent (max 2-level nesting, no cycles), refuses nesting a note that already
+// has non-deleted children, and enforces visibility parity (shared notes cannot sit under private parents; private notes
+// can only sit under the author's own note).
+async function validateParentForNote(
+  ctx: CommandContext,
+  parentNoteId: string,
+  childNoteId: string | null,
+  noteAuthorUserId: string,
+  noteVisibility: NoteVisibility,
+  callerUserId: string,
+): Promise<string> {
+  const normParentId = parentNoteId.toLowerCase();
+  if (childNoteId !== null && normParentId === childNoteId.toLowerCase()) {
+    throw parentSelf();
+  }
+  const parent = await ctx.trx
+    .selectFrom('ludy_notes.note')
+    .select(['id', 'author_user_id', 'visibility', 'editable_by_org', 'parent_note_id', 'deleted_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', normParentId)
+    .executeTakeFirst();
+  if (!parent || parent.deleted_at !== null) throw parentNotFound();
+  if (noteVisibility === 'private' && parent.author_user_id !== noteAuthorUserId) throw parentNotFound();
+  const isParentAuthor = parent.author_user_id === callerUserId;
+  const isParentManager = parent.visibility === 'org' && ctx.role !== null && MANAGERS.includes(ctx.role);
+  const isParentWiki = parent.visibility === 'org' && parent.editable_by_org;
+  if (!isParentAuthor && !isParentManager && !isParentWiki) {
+    throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú cha, quản trị viên, hoặc ghi chú Wiki mới thêm được trang con');
+  }
+  if (noteVisibility === 'org' && parent.visibility === 'private') throw sharedUnderPrivateParent();
+  if (parent.parent_note_id !== null) throw parentMaxDepth();
+  if (childNoteId !== null) {
+    const child = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('parent_note_id', '=', childNoteId)
+      .where('deleted_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+    if (child) throw parentHasChildren();
+  }
+  return parent.id;
+}
 
 // The note as the caller may read it (row policies), with its body, locked for a change when `lock` is set.
 // Every `lock = true` caller (loadForChange, noteUpdate, noteSetVisibility) already performed a pre-lock read
 // via `load(..., false)`, so no extra pre-lock SELECT is needed here.
-async function load(ctx: Pick<QueryContext, 'trx' | 'orgId'>, noteId: string, lock: boolean): Promise<SummaryRow & { body: string }> {
-  if (lock) await lockNote(ctx, noteId, false);
+async function load(ctx: Pick<QueryContext, 'trx' | 'orgId'>, noteId: string, lock: boolean, skipAdvisoryLock = false): Promise<SummaryRow & { body: string }> {
+  if (lock && !skipAdvisoryLock) await lockNote(ctx, noteId, false);
   let q = ctx.trx.selectFrom('ludy_notes.note').select([...SUMMARY, 'body']).where('org_id', '=', ctx.orgId).where('id', '=', noteId);
   if (lock) q = q.forUpdate();
   const row = await q.executeTakeFirst();
@@ -193,7 +295,7 @@ export function assertAuthor(row: SummaryRow, userId: string): void {
 }
 
 // The author, or for a shared note an owner or admin of the org.
-function assertMayManage(ctx: CommandContext, row: SummaryRow, userId: string): void {
+function assertMayManage(ctx: CommandContext, row: Pick<SummaryRow, 'author_user_id' | 'visibility'>, userId: string): void {
   if (row.author_user_id === userId) return;
   if (row.visibility === 'org' && ctx.role !== null && MANAGERS.includes(ctx.role)) return;
   throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới làm được việc này');
@@ -244,13 +346,14 @@ export async function recordNoteVersionSnapshot(
     tainted: boolean;
     updated_at: Date | string;
   },
+  actorUserId?: string,
 ): Promise<void> {
   await ctx.trx
     .insertInto('ludy_notes.note_version')
     .values({
       org_id: ctx.orgId,
       note_id: before.id,
-      author_user_id: before.author_user_id,
+      author_user_id: actorUserId ?? before.author_user_id,
       revision: before.revision,
       title: before.title,
       body: before.body,
@@ -270,9 +373,20 @@ export const noteCreate = defineCommand({
   access: WRITERS,
   handler: async (ctx, input): Promise<NoteWritten> => {
     const userId = userOf(ctx.actor);
+    const editableByOrg = input.editableByOrg ?? false;
+    if (editableByOrg && input.visibility !== 'org') {
+      throw wikiOrgOnly();
+    }
     const notebookId = input.notebookId ?? null;
     if (notebookId !== null) {
       await resolveNotebookForNote(ctx, notebookId, userId, input.visibility);
+    }
+    const rawParentId = input.parentNoteId ?? null;
+    let parentNoteId: string | null = null;
+    if (rawParentId !== null) {
+      if (notebookId === null) await lockNotesEraseShared(ctx);
+      await lockNote(ctx, rawParentId, true);
+      parentNoteId = await validateParentForNote(ctx, rawParentId, null, userId, input.visibility, userId);
     }
     let row: { id: string; visibility: NoteVisibility; revision: number };
     try {
@@ -283,6 +397,8 @@ export const noteCreate = defineCommand({
           author_user_id: userId,
           notebook_id: notebookId,
           visibility: input.visibility,
+          editable_by_org: editableByOrg,
+          parent_note_id: parentNoteId,
           title: input.title,
           body: input.body,
           tags: input.tags,
@@ -301,7 +417,9 @@ export const noteCreate = defineCommand({
       visibility: row.visibility,
       title: auditValue(NOTE, 'title', input.title),
       tags: auditValue(NOTE, 'tags', input.tags.length > 0 ? input.tags : null),
+      ...(editableByOrg ? { editableByOrg: true } : {}),
       ...(notebookId !== null ? notebookAuditFact(row.visibility, notebookId) : {}),
+      ...(parentNoteId !== null ? parentAuditFact(row.visibility, parentNoteId) : {}),
       ...(input.tainted !== undefined ? { tainted: input.tainted } : {}),
       ...(input.link ? { linkId, ...linkTargetFact(row.visibility, input.link.targetType, input.link.targetId) } : {}),
     });
@@ -375,21 +493,61 @@ export const noteUpdate = defineCommand({
   target,
   handler: async (ctx, input): Promise<NoteWritten> => {
     const userId = userOf(ctx.actor);
+    const wholeOrg = await hasWholeOrgScope(ctx.trx);
     const editsText = input.title !== undefined || input.body !== undefined || input.tags !== undefined;
-    const peek = await load(ctx, input.noteId, false);
-    if (editsText) assertAuthor(peek, userId);
-    else assertMayManage(ctx, peek, userId);
-    assertNotInTrash(peek);
+    const editsNotebook = input.notebookId !== undefined;
+    const editsParent = input.parentNoteId !== undefined;
+    const togglesWiki = input.editableByOrg !== undefined;
 
-    // Acquire shared notebook advisory lock before locking note FOR UPDATE (canonical notebook -> note lock order).
+    const assertUpdateAllowed = (row: SummaryRow): void => {
+      const isAuthor = row.author_user_id === userId;
+      const isOrgManager = row.visibility === 'org' && wholeOrg && ctx.role !== null && MANAGERS.includes(ctx.role);
+      const isOrgWikiWriter = row.visibility === 'org' && row.editable_by_org && wholeOrg && ctx.role !== null && WRITERS.includes(ctx.role);
+      if (togglesWiki) {
+        if (!isAuthor && !isOrgManager) {
+          throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới bật hoặc tắt chế độ cùng sửa');
+        }
+        if (input.editableByOrg === true && row.visibility !== 'org') {
+          throw wikiOrgOnly();
+        }
+      }
+      if (editsNotebook || editsParent) {
+        if (!isAuthor && !isOrgManager) {
+          throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới làm được việc này');
+        }
+      }
+      if (editsText) {
+        if (!isAuthor && !isOrgWikiWriter) assertAuthor(row, userId);
+      }
+      if (!togglesWiki && !editsNotebook && !editsParent && !editsText) {
+        if (!isAuthor && !isOrgManager && !isOrgWikiWriter) assertMayManage(ctx, row, userId);
+      }
+    };
+
+    const peek = await load(ctx, input.noteId, false);
+    assertUpdateAllowed(peek);
+    assertNotInTrash(peek);
+    if (input.parentNoteId !== undefined && input.parentNoteId !== null && input.parentNoteId.toLowerCase() === input.noteId.toLowerCase()) {
+      throw parentSelf();
+    }
+
+    // Acquire shared notebook advisory lock before locking note(s) (canonical erase -> notebook -> note lock order).
     const resolvedNotebook =
       input.notebookId !== undefined && input.notebookId !== null
         ? await resolveNotebookForNote(ctx, input.notebookId, peek.author_user_id, peek.visibility)
         : null;
+    if (resolvedNotebook === null && input.parentNoteId !== undefined && input.parentNoteId !== null) {
+      await lockNotesEraseShared(ctx);
+    }
 
-    const before = await load(ctx, input.noteId, true);
-    if (editsText) assertAuthor(before, userId);
-    else assertMayManage(ctx, before, userId);
+    let before: SummaryRow & { body: string };
+    if (input.parentNoteId !== undefined && input.parentNoteId !== null) {
+      await lockNotesInOrder(ctx, [input.noteId, input.parentNoteId]);
+      before = await load(ctx, input.noteId, true, true);
+    } else {
+      before = await load(ctx, input.noteId, true);
+    }
+    assertUpdateAllowed(before);
     assertNotInTrash(before);
     if (before.revision !== input.revision) {
       throw new DomainError('NOTE_REVISION_CONFLICT', 409, 'Ghi chú vừa được sửa ở nơi khác; hãy tải lại trước khi lưu', { revision: before.revision });
@@ -397,24 +555,35 @@ export const noteUpdate = defineCommand({
     if (resolvedNotebook !== null && resolvedNotebook.visibility === 'private' && before.visibility === 'org') {
       throw sharedNotePrivateNotebook();
     }
+    const resolvedParentId =
+      input.parentNoteId !== undefined
+        ? input.parentNoteId === null
+          ? null
+          : await validateParentForNote(ctx, input.parentNoteId, before.id, before.author_user_id, before.visibility, userId)
+        : before.parent_note_id;
 
     const nextTitle = input.title ?? before.title;
     const nextBody = input.body ?? before.body;
     const nextTags = input.tags ?? before.tags;
     const nextNotebookId = input.notebookId !== undefined ? input.notebookId : before.notebook_id;
+    const nextEditableByOrg = input.editableByOrg !== undefined ? input.editableByOrg : before.editable_by_org;
+    const nextParentNoteId = resolvedParentId;
 
     const contentEdited = before.title !== nextTitle || before.body !== nextBody;
     const tagsChanged = before.tags.join('\u0000') !== nextTags.join('\u0000');
-    const clearTaint = before.tainted && contentEdited;
+    // Only the author clears tainted (enforced by note_taint_guard trigger in DB).
+    const clearTaint = before.tainted && contentEdited && before.author_user_id === userId;
     const changed = [
       ...(before.title !== nextTitle ? ['title'] : []),
       ...(before.body !== nextBody ? ['body'] : []),
       ...(tagsChanged ? ['tags'] : []),
       ...(before.notebook_id !== nextNotebookId ? ['notebookId'] : []),
+      ...(before.editable_by_org !== nextEditableByOrg ? ['editableByOrg'] : []),
+      ...(before.parent_note_id !== nextParentNoteId ? ['parentNoteId'] : []),
       ...(clearTaint ? ['tainted'] : []),
     ];
     if (contentEdited || tagsChanged) {
-      await recordNoteVersionSnapshot(ctx, before);
+      await recordNoteVersionSnapshot(ctx, before, userId);
     }
     let row: { id: string; revision: number };
     try {
@@ -425,7 +594,10 @@ export const noteUpdate = defineCommand({
           ...(input.body !== undefined ? { body: nextBody } : {}),
           ...(input.tags !== undefined ? { tags: nextTags } : {}),
           ...(input.notebookId !== undefined ? { notebook_id: nextNotebookId } : {}),
+          ...(input.editableByOrg !== undefined ? { editable_by_org: nextEditableByOrg } : {}),
+          ...(input.parentNoteId !== undefined ? { parent_note_id: nextParentNoteId } : {}),
           ...(clearTaint ? { tainted: false } : {}),
+          last_edited_by: userId,
           revision: before.revision + 1,
           updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
         })
@@ -441,6 +613,7 @@ export const noteUpdate = defineCommand({
       revision: row.revision,
       changed,
       ...(before.notebook_id !== nextNotebookId ? notebookAuditFact(before.visibility, nextNotebookId) : {}),
+      ...(before.parent_note_id !== nextParentNoteId ? parentAuditFact(before.visibility, nextParentNoteId) : {}),
     });
     return written(row);
   },
@@ -596,6 +769,7 @@ export const noteRefreshFromMeetingSummary = defineCommand({
         title: nextTitle,
         body: nextBody,
         tainted: true,
+        last_edited_by: userId,
         revision: before.revision + 1,
         updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
       })
@@ -734,11 +908,39 @@ export const noteSetVisibility = defineCommand({
         revision: before.revision,
       });
     }
+    let nextParentId = before.parent_note_id;
+    if (input.visibility === 'private' && before.parent_note_id !== null) {
+      const parent = await ctx.trx
+        .selectFrom('ludy_notes.note')
+        .select(['visibility', 'author_user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', before.parent_note_id)
+        .executeTakeFirst();
+      if (!parent || parent.visibility === 'org' || parent.author_user_id !== before.author_user_id) {
+        nextParentId = null;
+      }
+    } else if (input.visibility === 'org' && before.parent_note_id !== null) {
+      const parent = await ctx.trx
+        .selectFrom('ludy_notes.note')
+        .select(['visibility'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', before.parent_note_id)
+        .executeTakeFirst();
+      if (!parent || parent.visibility === 'private') {
+        throw sharedUnderPrivateParent();
+      }
+    }
     let row: { id: string; revision: number };
     try {
       row = await ctx.trx
         .updateTable('ludy_notes.note')
-        .set({ visibility: input.visibility, revision: before.revision + 1, updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})` })
+        .set({
+          visibility: input.visibility,
+          ...(input.visibility === 'private' ? { editable_by_org: false } : {}),
+          ...(nextParentId !== before.parent_note_id ? { parent_note_id: nextParentId } : {}),
+          revision: before.revision + 1,
+          updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.noteId)
         .returning(['id', 'revision'])
@@ -746,7 +948,13 @@ export const noteSetVisibility = defineCommand({
     } catch (err) {
       rethrowNotebookConstraintError(err);
     }
-    ctx.audit({ noteId: row.id, visibility: input.visibility, previousVisibility: before.visibility });
+    ctx.audit({
+      noteId: row.id,
+      visibility: input.visibility,
+      previousVisibility: before.visibility,
+      ...(input.visibility === 'private' && before.editable_by_org ? { editableByOrg: false } : {}),
+      ...(nextParentId !== before.parent_note_id ? { parentNoteId: null } : {}),
+    });
     return written(row);
   },
 });
@@ -767,7 +975,7 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
       const sourceMeta = isRestore
         ? await ctx.trx
             .selectFrom('ludy_notes.note')
-            .select(['author_user_id', 'source_meeting_id', 'source_kind', 'deleted_at'])
+            .select(['author_user_id', 'visibility', 'parent_note_id', 'source_meeting_id', 'source_kind', 'deleted_at'])
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', input.noteId)
             .executeTakeFirst()
@@ -776,6 +984,10 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
         await lockNotesEraseShared(ctx);
         const summaryLockKey = `notes.summary_note:${ctx.orgId.toLowerCase()}:${sourceMeta.author_user_id.toLowerCase()}:${sourceMeta.source_meeting_id.toLowerCase()}`;
         await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${summaryLockKey}, 0))`.execute(ctx.trx);
+      }
+      if (isRestore && sourceMeta && sourceMeta.deleted_at !== null && sourceMeta.parent_note_id !== null) {
+        assertMayManage(ctx, sourceMeta, userId);
+        await lockNotesInOrder(ctx, [input.noteId, sourceMeta.parent_note_id]);
       }
       const before = await loadForChange(ctx, input.noteId, (row) => assertMayManage(ctx, row, userId));
       if (!allowInTrash) assertNotInTrash(before);
@@ -939,7 +1151,8 @@ export const noteList = defineQuery({
       );
     }
     const rows = await q.orderBy('n.pinned', 'desc').orderBy('n.updated_at', 'desc').orderBy('n.id').limit(input.limit).execute();
-    return rows.map((r) => summary(r, userId));
+    const editorNames = await loadLastEditedByNames(ctx.trx, rows);
+    return rows.map((r) => summary(r, userId, editorNames));
   },
 });
 
@@ -981,11 +1194,12 @@ export const noteGet = defineQuery({
       .where('id', '=', input.noteId)
       .executeTakeFirst();
     if (!row) throw notFound();
-    const [shown, attachments] = await Promise.all([
+    const [shown, attachments, editorNames] = await Promise.all([
       loadEnrichedLinks(ctx, { kind: 'note', id: input.noteId }),
       loadNoteAttachments(ctx, input.noteId),
+      loadLastEditedByNames(ctx.trx, [row]),
     ]);
-    return { ...summary(row, userId), body: row.body, links: shown, attachments };
+    return { ...summary(row, userId, editorNames), body: row.body, links: shown, attachments };
   },
 });
 
@@ -1014,7 +1228,8 @@ export const noteSearch = defineQuery({
       .orderBy('id')
       .limit(input.limit)
       .execute();
-    return rows.map((r) => summary(r, userId));
+    const editorNames = await loadLastEditedByNames(ctx.trx, rows);
+    return rows.map((r) => summary(r, userId, editorNames));
   },
 });
 
@@ -1063,10 +1278,11 @@ export const recordPanel = defineQuery({
       .limit(PANEL_TODOS)
       .execute();
     const sourceNotes = await loadSourceNotes(ctx, todoRows);
+    const editorNames = await loadLastEditedByNames(ctx.trx, [...pinned, ...latest]);
     const now = new Date();
     return {
-      pinned: pinned.map((r) => summary(r, userId)),
-      latest: latest.map((r) => summary(r, userId)),
+      pinned: pinned.map((r) => summary(r, userId, editorNames)),
+      latest: latest.map((r) => summary(r, userId, editorNames)),
       todos: todoRows.map((r) => todoSummaryRow(r, now, sourceNotes)),
     };
   },
@@ -1173,6 +1389,7 @@ export const noteRestoreVersion = defineCommand({
         body: version.body,
         tags: version.tags,
         tainted: nextTainted,
+        last_edited_by: userId,
         revision: before.revision + 1,
         updated_at: sql<Date>`GREATEST(updated_at, ${ctx.now})`,
       })

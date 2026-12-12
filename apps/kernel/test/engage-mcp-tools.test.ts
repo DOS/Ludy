@@ -31,6 +31,7 @@ const ENGAGE: Record<string, string> = {
   ludy_ads_attribution: 'ads.mcp.attribution',
   ludy_bookings_list: 'crm.mcp.bookings',
   ludy_booking_slots: 'crm.mcp.booking_slots',
+  ludy_zns_status: 'crm.mcp.zns_status',
   ludy_projects_roadmap_ideas: 'projects.mcp.roadmap_ideas',
   ludy_projects_roadmap_demand_summary: 'projects.mcp.roadmap_demand_summary',
   ludy_projects_triage_summary: 'projects.mcp.triage_summary',
@@ -73,6 +74,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(module('ludy_sales_order')).toBe('crm');
     expect(module('ludy_bookings_list')).toBe('crm');
     expect(module('ludy_booking_slots')).toBe('crm');
+    expect(module('ludy_zns_status')).toBe('crm');
     expect(module('ludy_ads_spend')).toBe('ads');
     expect(module('ludy_social_metrics_totals')).toBe('social');
     // The inbox belongs to the kernel, which is never switched off.
@@ -133,6 +135,7 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(rows('ludy_deal', {})).toBe(1);
     expect(rows('ludy_bookings_list', { bookings: some(2), truncated: false })).toBe(2);
     expect(rows('ludy_booking_slots', { eventTypes: some(3), truncated: false })).toBe(3);
+    expect(rows('ludy_zns_status', {})).toBe(1);
     expect(rows('ludy_conversations_list', { conversations: some(5), more: false, next: null })).toBe(5);
     expect(rows('ludy_conversation', { messages: some(30) })).toBe(31);
     expect(rows('ludy_social_metrics_summary', { rows: some(6), truncated: false })).toBe(6);
@@ -183,5 +186,57 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(brandTool?.argsSchema.safeParse({ timeZone: 'Not/A_Zone' }).success).toBe(false);
     expect(brandTool?.argsSchema.safeParse({}).data).toMatchObject({ daysAhead: 30, timeZone: 'Asia/Ho_Chi_Minh' });
     expect(brandTool?.rows({ brandVoices: [{}], bannedWords: [{}, {}], ideas: [{}], occasions: [{}], bestSlots: [] })).toBe(5);
+  });
+
+  it('gates ludy_social_occasions to company grants with ludy.social.draft, read only, with a bounded window (#8177)', () => {
+    const draftGrant: UserActor = {
+      type: 'user',
+      userId: 'u1',
+      aal: 'aal1',
+      mcp: { grantId: 'g4', clientId: 'c', clientName: 'Test', scopes: ['ludy.read', 'ludy.social.draft'], kind: 'company' },
+    };
+    const name = 'ludy_social_occasions';
+    expect(visibleTools(listed(company), company).map((t) => t.name)).not.toContain(name);
+    expect(visibleTools(listed(member), member).map((t) => t.name)).not.toContain(name);
+    expect(visibleTools(listed(draftGrant), draftGrant).map((t) => t.name)).toContain(name);
+    const tool = listed(draftGrant).find((t) => t.name === name);
+    expect(tool?.module).toBe('social');
+    expect(tool?.writeScope).toBe('ludy.social.draft');
+    expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(tool?.description).toMatch(/Read only/);
+    expect(tool?.argsSchema.safeParse({ smuggled: 1 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ daysAhead: 91 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({ daysAhead: 0 }).success).toBe(false);
+    expect(tool?.argsSchema.safeParse({}).data).toMatchObject({ daysAhead: 90 });
+    // An empty list still counts as one row of the grant's read allowance.
+    expect(tool?.rows({ today: '2027-01-16', occasions: [] })).toBe(1);
+    expect(tool?.rows({ today: '2027-01-16', occasions: [{}, {}] })).toBe(2);
+  });
+
+  it('gates ludy_social_labels_list and ludy_social_queue_slots to company grants with ludy.social.draft, read only (#8177)', () => {
+    const draftGrant: UserActor = {
+      type: 'user',
+      userId: 'u1',
+      aal: 'aal1',
+      mcp: { grantId: 'g4', clientId: 'c', clientName: 'Test', scopes: ['ludy.read', 'ludy.social.draft'], kind: 'company' },
+    };
+    for (const name of ['ludy_social_labels_list', 'ludy_social_queue_slots']) {
+      expect(visibleTools(listed(company), company).map((t) => t.name)).not.toContain(name);
+      expect(visibleTools(listed(member), member).map((t) => t.name)).not.toContain(name);
+      expect(visibleTools(listed(draftGrant), draftGrant).map((t) => t.name)).toContain(name);
+      const tool = listed(draftGrant).find((t) => t.name === name);
+      expect(tool?.module).toBe('social');
+      expect(tool?.writeScope).toBe('ludy.social.draft');
+      expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+      expect(tool?.description).toMatch(/Read-only/);
+      expect(tool?.argsSchema.safeParse({ connectionId: '00000000-0000-4000-8000-000000000001', smuggled: 1 }).success).toBe(false);
+    }
+    const slots = listed(draftGrant).find((t) => t.name === 'ludy_social_queue_slots');
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(slots?.argsSchema.safeParse({ connectionId: id, days: 32 }).success).toBe(false);
+    expect(slots?.argsSchema.safeParse({ connectionId: id }).data).toMatchObject({ days: 14 });
+    expect(slots?.argsSchema.safeParse({}).success).toBe(false);
+    expect(slots?.rows({ slots: [] })).toBe(1);
+    expect(listed(draftGrant).find((t) => t.name === 'ludy_social_labels_list')?.rows({ labels: [{}, {}] })).toBe(2);
   });
 });

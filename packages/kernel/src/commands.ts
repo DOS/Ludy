@@ -43,6 +43,8 @@ import { conversationProposalCommands } from './engage-proposals.ts';
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
+import { zaloBroadcastCommands } from './zalo-broadcast.ts';
+import { zaloShareInfoCommands } from './zalo-share-info.ts';
 import {
   actorRef,
   addAuthor,
@@ -1381,6 +1383,7 @@ const otherKernelCommands = [
   ...conversationProposalCommands,
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
+  ...zaloBroadcastCommands,
   setTaxCode,
   setVatFilingPeriod,
   setApprovalPreset,
@@ -1442,6 +1445,7 @@ export function buildKernelCommands(
       ? inviteCreateCommand(options.inviteLimits, { messageIdDomain: options.messageIdDomain })
       : createInvite,
     ...otherKernelCommands,
+  ...zaloShareInfoCommands,
     ...(options.youtubeOrgDailyBudget !== undefined ? buildConversationCommands({ youtubeOrgDailyBudget: options.youtubeOrgDailyBudget }) : conversationCommands),
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),

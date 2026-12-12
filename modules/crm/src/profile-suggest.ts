@@ -2,7 +2,8 @@
 // Contact profile suggestions (#6494 Phase 1a, #6496 Phase 1c of #6362):
 // - Tier-1 deterministic read-only extraction of missing email, phone, website, and (for organizations)
 //   tax code from verified channel identities, confirmed bookings, and inbound conversation messages
-//   already visible to the caller under RLS. Writes nothing, audits nothing, works with AI off.
+//   already visible to the caller under RLS. Writes nothing, audits nothing, works with AI off. Only threads whose customer link a person made count as sources (#8221): a link a connected app made
+//   (conversation.party_linked_by = 'grant') proves nothing about whose email, phone or words a stranger's message holds until a person confirms it in the Inbox.
 // - Tier-2 source query (`crm.contact.profile_extract_source`) and counts-only audit command
 //   (`crm.contact.profile_extract.audit`) for explicit on-demand Dy signature extraction.
 import { sql } from 'kysely';
@@ -633,6 +634,7 @@ export const contactProfileSuggestions = defineQuery({
       LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.party_id = ${party.id}::uuid
+        AND c.party_linked_by = 'person'
       ORDER BY ${orderConversations}
       LIMIT 40
     `.execute(ctx.trx);
@@ -670,6 +672,7 @@ export const contactProfileSuggestions = defineQuery({
       JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.party_id = ${party.id}::uuid
+        AND c.party_linked_by = 'person'
         AND m.direction = 'in'
         AND m.platform_removed_at IS NULL
       ORDER BY ${orderMessages}
@@ -831,6 +834,7 @@ export const contactProfileExtractSource = defineQuery({
       LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.party_id = ${currentParty.id}::uuid
+        AND c.party_linked_by = 'person'
       ORDER BY ${orderConversations}
       LIMIT 40
     `.execute(ctx.trx);
@@ -866,6 +870,7 @@ export const contactProfileExtractSource = defineQuery({
       JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.party_id = ${currentParty.id}::uuid
+        AND c.party_linked_by = 'person'
         AND m.direction = 'in'
         AND m.platform_removed_at IS NULL
         AND m.hidden_at IS NULL

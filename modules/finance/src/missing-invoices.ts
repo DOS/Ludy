@@ -14,7 +14,7 @@
 // worker). The client company is the org itself: Ludy keeps one org per company the firm keeps books for.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { zId, zVatPeriod } from '@ludy/kernel-contract';
+import { vietnamMonth, vietnamToday, zId, zVatPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
@@ -42,7 +42,6 @@ export const REQUEST_COOLDOWN_MS = 60 * 60 * 1000;
 // The reminder covers the periods that ended within this many days.
 export const REMINDER_LOOKBACK_DAYS = 366;
 export const REMINDER_DAY_MAX = 28;
-const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 const zItem = z.object({
   sellerName: z.string().max(500),
@@ -166,12 +165,7 @@ export async function collectMissing(
 
 // The start of the current month in Vietnam, as an instant.
 function vnMonthStart(now: Date): Date {
-  const local = new Date(now.getTime() + VN_OFFSET_MS);
-  return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) - VN_OFFSET_MS);
-}
-
-function vnToday(now: Date): string {
-  return new Date(now.getTime() + VN_OFFSET_MS).toISOString().slice(0, 10);
+  return new Date(`${vietnamMonth(now)}-01T00:00:00+07:00`);
 }
 
 interface Queued {
@@ -308,7 +302,7 @@ export const missingInvoicesRemind = defineCommand({
       .executeTakeFirst();
     if (sent || ran) return { action: 'already' };
     if (!tenant.contact_email) return { action: 'no_contact' };
-    const today = vnToday(ctx.now);
+    const today = vietnamToday(ctx.now);
     const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - REMINDER_LOOKBACK_DAYS * 86_400_000).toISOString().slice(0, 10);
     // The purchase lists of every legal entity (#1280, #2158): the mail goes to the company, and lists what each entity still lacks.
     const listed = await ctx.trx

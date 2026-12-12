@@ -35,6 +35,7 @@ import { BankMatchGroups } from '../components/bank-match-groups.tsx';
 import { BankPayrollLine } from '../components/bank-payroll-line.tsx';
 import { BankSignDepositLine } from '../components/bank-sign-deposit-line.tsx';
 import { BankSupplierLine } from '../components/bank-supplier-line.tsx';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { SkippedStatementRowsAlert } from '../components/skipped-statement-rows-alert.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
@@ -511,17 +512,28 @@ function LineState({
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant="success">{line.state.code}</Badge>
         {canEnter && linkId ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="pointer-coarse:min-h-11"
-            loading={unlinking}
-            aria-label={t('unlinkVoucherFor', { code: line.state.code })}
-            onClick={() => void handleUnlink(linkId)}
+          <ConfirmDialog
+            destructive
+            disabled={unlinking}
+            title={t('unlinkConfirmTitle')}
+            description={t('unlinkConfirmDesc', { code: line.state.code })}
+            confirm={t('unlinkConfirmBtn')}
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                loading={unlinking}
+                aria-label={t('unlinkVoucherFor', { code: line.state.code })}
+              />
+            }
+            onConfirm={() => {
+              if (!unlinking) void handleUnlink(linkId);
+            }}
           >
             {t('unlinkVoucher')}
-          </Button>
+          </ConfirmDialog>
         ) : null}
         {unlinkError !== null && <ErrorText>{errorMessage(unlinkError)}</ErrorText>}
       </div>
@@ -530,7 +542,11 @@ function LineState({
   if (line.state.status === 'proposed') {
     return (
       // The proposal waiting for a person, in its chip (DESIGN.md §4.4, #2000); the chip is the link that opens it.
-      <Badge variant="proposal" className="hover:underline" render={<Link to="/o/$slug/inbox/$id" params={{ slug, id: line.state.proposalId }} />}>
+      <Badge
+        variant="proposal"
+        className="hover:underline max-md:h-auto max-md:min-h-11 pointer-coarse:h-auto pointer-coarse:min-h-11"
+        render={<Link to="/o/$slug/inbox/$id" params={{ slug, id: line.state.proposalId }} />}
+      >
         {t('state.proposed')}
       </Badge>
     );
@@ -757,12 +773,12 @@ export function BankPage() {
         info={t('subtitleInfo')}
         actions={
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-            <Link to="/o/$slug/bank/matched" params={{ slug }} className="text-link hover:underline">
+            <Link to="/o/$slug/bank/matched" params={{ slug }} className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
               {t('matchedLink')}
             </Link>
             {/* The numbers that let a statement file find its account live in Settings (#3589). */}
             {canManageAccounts && (
-              <Link to="/o/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className="text-link hover:underline">
+              <Link to="/o/$slug/settings/connections" params={{ slug }} hash="bank-account-numbers" className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
                 {t('accountNumbersLink')}
               </Link>
             )}

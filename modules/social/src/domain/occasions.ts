@@ -4,6 +4,8 @@
 // computed at UTC+7, after Hồ Ngọc Đức's published algorithm (astronomical new moons and solar terms), so no date is
 // typed by hand. The names live in the app's strings, by id.
 
+import { SOCIAL_PACK_OCCASIONS, type SocialPackOccasion } from '@ludy/kernel-contract';
+
 export type OccasionKind = 'holiday' | 'shopping' | 'lunar';
 
 export interface OccasionRule {
@@ -189,4 +191,46 @@ export function occasionsBetween(from: string, to: string, rules: readonly Occas
     for (const o of rules) for (const date of datesIn(y, o)) if (date >= from && date <= to) out.push({ id: o.id, kind: o.kind, date });
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+}
+
+// ---- The occasion campaign pack (#8177) ----
+// The four days a Vietnamese shop sells most around. Uy is woken PACK_LEAD_DAYS before each one; a sweep that is late still wakes it for PACK_CATCHUP_DAYS more days (the wake's seen-key is the occasion and its day, so
+// it is raised once). The pack's label is named after the occasion and the year of its day, so a Tết of the lunar year 2027 that falls on 2027-02-06 is `Tết 2027`.
+export const PACK_OCCASIONS = SOCIAL_PACK_OCCASIONS;
+export type PackOccasionId = SocialPackOccasion;
+export const PACK_LEAD_DAYS = 21;
+export const PACK_CATCHUP_DAYS = 7;
+const PACK_LABEL_STEM: Readonly<Record<PackOccasionId, string>> = { tet: 'Tết', women_day: '8/3', vietnam_women_day: '20/10', black_friday: 'Black Friday' };
+const PACK_RULES: readonly OccasionRule[] = OCCASIONS.filter((o) => (PACK_OCCASIONS as readonly string[]).includes(o.id));
+
+export const isPackOccasion = (id: string): id is PackOccasionId => (PACK_OCCASIONS as readonly string[]).includes(id);
+
+// A calendar day (YYYY-MM-DD) moved by whole days.
+export function addDays(day: string, days: number): string {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  const at = new Date(Date.UTC(y, m - 1, d + days));
+  return ymd(at.getUTCFullYear(), at.getUTCMonth() + 1, at.getUTCDate());
+}
+
+// Whole days from `from` to `to` (negative when `to` is earlier).
+export function daysBetween(from: string, to: string): number {
+  const [fy, fm, fd] = from.split('-').map(Number) as [number, number, number];
+  const [ty, tm, td] = to.split('-').map(Number) as [number, number, number];
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86_400_000);
+}
+
+// The label of an occasion's pack: its name and the year of its day (at most 50 characters, which is a label's limit).
+export const packLabelName = (id: PackOccasionId, on: string): string => `${PACK_LABEL_STEM[id]} ${on.slice(0, 4)}`;
+
+// The pack's occasions from `from` to `to` (YYYY-MM-DD, both included), by date.
+export function packOccasionsBetween(from: string, to: string): Array<Occasion & { id: PackOccasionId }> {
+  return occasionsBetween(from, to, PACK_RULES).filter((o): o is Occasion & { id: PackOccasionId } => isPackOccasion(o.id));
+}
+
+// Whether the wake of an occasion `daysAway` days off is open: PACK_LEAD_DAYS away, or less by up to PACK_CATCHUP_DAYS days.
+export const isPackWakeOpen = (daysAway: number): boolean => daysAway <= PACK_LEAD_DAYS && daysAway >= PACK_LEAD_DAYS - PACK_CATCHUP_DAYS;
+
+// The pack's occasions whose wake is open on `today` (Vietnam's calendar day): the day is PACK_LEAD_DAYS away, or less by up to PACK_CATCHUP_DAYS days.
+export function packOccasionsDue(today: string): Array<Occasion & { id: PackOccasionId }> {
+  return packOccasionsBetween(addDays(today, PACK_LEAD_DAYS - PACK_CATCHUP_DAYS), addDays(today, PACK_LEAD_DAYS));
 }

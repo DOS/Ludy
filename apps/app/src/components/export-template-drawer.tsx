@@ -24,6 +24,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { createSuggestGuard } from '../lib/export-template-suggest-guard.ts';
@@ -158,6 +159,9 @@ export function ExportTemplateDrawer({
       },
     }),
   );
+
+  const newTemplateButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedDeleteRef = useRef(false);
 
   const remove = useMutation(
     orpc.exportTemplates.delete.mutationOptions({
@@ -619,6 +623,7 @@ export function ExportTemplateDrawer({
                   <p className="text-xs font-medium text-muted-foreground">{t('customHeading')}</p>
                   {canManage && (
                     <Button
+                      ref={newTemplateButtonRef}
                       type="button"
                       size="sm"
                       variant="outline"
@@ -658,15 +663,35 @@ export function ExportTemplateDrawer({
                               <Button type="button" size="sm" variant="ghost" onClick={() => startEdit(template)}>
                                 {t('editTemplate')}
                               </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                loading={remove.isPending}
-                                onClick={() => remove.mutate({ id: template.id })}
+                              <ConfirmDialog
+                                destructive
+                                disabled={remove.isPending}
+                                onOpenChange={(nextOpen) => {
+                                  if (nextOpen) confirmedDeleteRef.current = false;
+                                }}
+                                finalFocus={() => (confirmedDeleteRef.current ? (newTemplateButtonRef.current ?? true) : true)}
+                                title={t('deleteConfirmTitle')}
+                                description={t('deleteConfirmDesc', { name: template.name })}
+                                confirm={t('deleteConfirmBtn')}
+                                render={
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="max-md:min-h-11 pointer-coarse:min-h-11"
+                                    loading={remove.isPending && remove.variables?.id === template.id}
+                                    aria-label={t('deleteTemplateOf', { name: template.name })}
+                                  />
+                                }
+                                onConfirm={() => {
+                                  if (!remove.isPending) {
+                                    confirmedDeleteRef.current = true;
+                                    remove.mutate({ id: template.id });
+                                  }
+                                }}
                               >
                                 {t('deleteTemplate')}
-                              </Button>
+                              </ConfirmDialog>
                             </>
                           )}
                         </div>

@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
@@ -83,7 +83,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepShipmentTracking } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking, sweepStaleZnsQueued } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -208,7 +208,7 @@ import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } 
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
-import { failUndraftable, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
+import { failUndraftable, failUnsendableZaloBroadcast, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, sweepStaleZaloBroadcasts, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
 import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
@@ -336,7 +336,21 @@ interface BookingRemindJob {
 interface BookingZnsRemindJob {
   orgId: string;
   sendId: string;
+  noticeType?: string;
 }
+
+type OrderZnsAutoJob =
+  | {
+      kind?: 'order_notice';
+      orgId: string;
+      orderId: string;
+      noticeType: 'order_confirmed' | 'order_shipped' | 'order_delivered';
+      shipmentId?: string | null;
+    }
+  | {
+      kind: 'cap_check';
+      orgId: string;
+    };
 
 // The reminders before a booking (#1319): how long before it each goes out.
 const BOOKING_REMINDERS: ReadonlyArray<{ lead: BookingRemindJob['lead']; ms: number }> = [
@@ -953,6 +967,8 @@ export interface WorkerDeps {
     youtubeHistory?: boolean;
     // Poll Google Maps reviews of connected Google Business Profile locations (CHANNEL_GOOGLE_BUSINESS_HISTORY, #6827).
     googleBusinessHistory?: boolean;
+    // Poll TikTok Shop buyer chat threads for active `tiktok_shop` connections (CHANNEL_TIKTOK_SHOP_HISTORY, #8186).
+    tiktokShopHistory?: boolean;
     // The media hosts a customer's image may be fetched from, by provider (CHANNEL_ZALO_MEDIA_HOSTS): unset, the provider's own list.
     conversationMediaHosts?: readonly string[];
     // The deployment's own media hosts of a provider whose list is its own (CHANNEL_WHATSAPP_MEDIA_HOSTS, #3131); an empty list is the provider's built-in one.
@@ -1826,28 +1842,84 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const { orgId, ...input } = job.data;
       await deps.runtime.execute('crm.booking.remind', input, { actor: { type: 'system', component: 'crm.booking' }, orgId });
     });
-    // Zalo ZNS booking reminders (#6829): sends one fixed Zalo-approved template using the org's sealed Zalo OA token.
+    // Zero-egress evaluator for automatic Zalo ZNS order notices and cap-reached owner notifications (#8178):
+    // runs crm.order.zns_auto_queue (R2 external) or crm.zns.cap_reached_notify (system) outside R1/user commands.
+    await boss.work<OrderZnsAutoJob>(QUEUES.crmOrderZnsAuto, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      if (job.data.kind === 'cap_check') {
+        await deps.runtime.execute(
+          'crm.zns.cap_reached_notify',
+          {},
+          { actor: { type: 'system', component: 'crm.order.zns' }, orgId: job.data.orgId },
+        );
+        return;
+      }
+      const { orgId, orderId, noticeType, shipmentId } = job.data;
+      await deps.runtime.execute(
+        'crm.order.zns_auto_queue',
+        { orderId, noticeType, ...(shipmentId ? { shipmentId } : {}) },
+        { actor: { type: 'system', component: 'crm.order.zns' }, orgId },
+      );
+    });
+    // Zalo ZNS booking reminders and order notices (#6829, #8178): sends one fixed Zalo-approved template using the org's sealed Zalo OA token.
     // Never retried blindly (retryLimit: 0): unclear provider responses settle as 'unknown' and still count toward the monthly cap.
     await boss.work<BookingZnsRemindJob>(QUEUES.crmBookingZnsRemind, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
-      const { orgId, sendId } = job.data;
-      const actor = { type: 'system' as const, component: 'crm.booking.zns' };
-      const payload = await deps.runtime.query<{
-        sendId: string;
-        channelConnectionId: string;
-        templateId: string;
-        phone: string;
-        customerName: string;
-        bookingTitle: string;
-        startsAt: string;
-        timeZone: string;
-        businessName: string;
-        location: string | null;
-      } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
-      if (!payload) {
-        // Release any queued monthly cap reservation cleanly when ZNS was disabled, booking cancelled/passed, or consent/phone removed before send.
-        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
-        return;
+      const { orgId, sendId, noticeType } = job.data;
+      const actor = { type: 'system' as const, component: noticeType ? 'crm.order.zns' : 'crm.booking.zns' };
+      let channelConnectionId: string;
+      let templateId: string;
+      let phone: string;
+      let templateData: Record<string, string>;
+      if (noticeType) {
+        const orderPayload = await deps.runtime.query<{
+          sendId: string;
+          channelConnectionId: string;
+          templateId: string;
+          phone: string;
+          templateData: Record<string, string>;
+        } | null>('crm.order.zns_send_read', { sendId }, { actor, orgId });
+        if (!orderPayload) {
+          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+          return;
+        }
+        channelConnectionId = orderPayload.channelConnectionId;
+        templateId = orderPayload.templateId;
+        phone = orderPayload.phone;
+        templateData = orderPayload.templateData;
+      } else {
+        const payload = await deps.runtime.query<{
+          sendId: string;
+          channelConnectionId: string;
+          templateId: string;
+          phone: string;
+          customerName: string;
+          bookingTitle: string;
+          startsAt: string;
+          timeZone: string;
+          businessName: string;
+          location: string | null;
+        } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
+        if (!payload) {
+          // Release any queued monthly cap reservation cleanly when ZNS was disabled, booking cancelled/passed, or consent/phone removed before send.
+          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+          return;
+        }
+        const formattedTime = new Intl.DateTimeFormat('vi-VN', {
+          timeZone: payload.timeZone || 'Asia/Ho_Chi_Minh',
+          dateStyle: 'short',
+          timeStyle: 'short',
+        }).format(new Date(payload.startsAt));
+        channelConnectionId = payload.channelConnectionId;
+        templateId = payload.templateId;
+        phone = payload.phone;
+        templateData = {
+          customer_name: payload.customerName,
+          booking_title: payload.bookingTitle,
+          booking_time: formattedTime,
+          business_name: payload.businessName,
+          ...(payload.location ? { booking_location: payload.location } : {}),
+        };
       }
       const broker = deps.channels?.broker;
       const publisher = deps.channels?.publishers?.zalo_oa;
@@ -1857,29 +1929,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
       let secret: string;
       try {
-        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: channelConnectionId }, { actor, orgId });
         secret = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
         const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
         await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
         return;
       }
-      const formattedTime = new Intl.DateTimeFormat('vi-VN', {
-        timeZone: payload.timeZone || 'Asia/Ho_Chi_Minh',
-        dateStyle: 'short',
-        timeStyle: 'short',
-      }).format(new Date(payload.startsAt));
       const result = await publisher.sendZnsTemplate({
         secret,
-        phone: payload.phone,
-        templateId: payload.templateId,
-        templateData: {
-          customer_name: payload.customerName,
-          booking_title: payload.bookingTitle,
-          booking_time: formattedTime,
-          business_name: payload.businessName,
-          ...(payload.location ? { booking_location: payload.location } : {}),
-        },
+        phone,
+        templateId,
+        templateData,
         trackingId: sendId,
       });
       await deps.runtime.execute(
@@ -2009,10 +2070,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
-    // Contact import (#2251): once a day, the staged rows past their 7 days in orgs that never imported again.
+    // Contact import (#2251) and S6 shipment recipient PII redaction (#8195): once a day, clear expired staged imports and scrub failed/cancelled/abandoned quoted shipment PII.
     await boss.work(QUEUES.crmImportExpire, { batchSize: 1 }, async () => {
       const removed = await sweepCrmImports({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (removed > 0) console.log(`[crm-import-expire] removed ${removed} staged rows`);
+      const redacted = await sweepCrmShipmentPii({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (redacted > 0) console.log(`[crm-shipment-pii-redact] redacted ${redacted} shipment rows`);
     });
     await boss.schedule(QUEUES.crmImportExpire, CRM_IMPORT_EXPIRE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // Stale deals (#2381): once a day, a next step for the open deals nobody touched for N days or past their expected close.
@@ -2059,11 +2122,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       });
     });
     await boss.schedule(QUEUES.crmOrderShipmentTrack, CRM_SHIPMENT_TRACK_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // Zalo ZNS sends that stayed queued (#8201): every 30 minutes, the ones past their timeout are settled as unknown so the monthly cap and the booking's reminder state stay true.
+    await boss.work(QUEUES.crmZnsStale, { batchSize: 1 }, async () => {
+      const { orgs, settled } = await sweepStaleZnsQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (settled > 0) console.log(`[crm-zns-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+    });
+    await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
     await dropCron(QUEUES.crmBookingPrep);
     await dropCron(QUEUES.crmOrderShipmentTrack);
+    await dropCron(QUEUES.crmZnsStale);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).
@@ -3244,6 +3314,119 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
 
   if (conversationPublishers && conversationBroker) {
+    // Zalo OA follower broadcast delivery (#8182): re-checks enabled, monthly VND cap, cooldown, and live audience under
+    // lock in kernel.zalo.broadcast_send_begin right before calling channels.publishers.zalo_oa. Never retried blindly (retryLimit: 0).
+    await boss.work<{ orgId: string; broadcastId: string }>(QUEUES.zaloBroadcastSend, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, broadcastId } = job.data;
+      const actor = { type: 'system' as const, component: 'kernel.zalo.broadcast' };
+      const begin = await deps.runtime.execute<ZaloBroadcastBeginResult>('kernel.zalo.broadcast_send_begin', { broadcastId }, { actor, orgId });
+      if (!begin.proceed) return;
+      const publisher = conversationPublishers.zalo_oa;
+      if (!publisher?.sendBroadcast) {
+        await deps.runtime.execute(
+          'kernel.zalo.broadcast_send_settle',
+          { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: 'ZALO_BROADCAST_NOT_CONFIGURED' },
+          { actor, orgId },
+        );
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: begin.channelConnectionId }, { actor, orgId });
+        secret = conversationBroker.open(
+          { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+          { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+        );
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
+        await deps.runtime.execute(
+          'kernel.zalo.broadcast_send_settle',
+          { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: code.slice(0, 64) },
+          { actor, orgId },
+        );
+        return;
+      }
+      const mediaRef = begin.mediaFile
+        ? { key: begin.mediaFile.storageKey, generation: begin.mediaFile.generation, sha256: begin.mediaFile.sha256 }
+        : null;
+      const presignBroadcastImage = async (): Promise<string | null> => {
+        if (!begin.mediaFile || !mediaRef) return null;
+        if (!deps.store.fetchUrls) return null;
+        return deps.store.fetchUrls
+          .presign(mediaRef, { filename: begin.mediaFile.filename, contentType: begin.mediaFile.contentType }, { orgId })
+          .catch(() => null);
+      };
+      let imageUrl: string | null = null;
+      let imageSignedAt = 0;
+      if (begin.mediaFile !== null) {
+        const presigned = await presignBroadcastImage();
+        if (!presigned || !presigned.startsWith('https://')) {
+          await deps.runtime.execute(
+            'kernel.zalo.broadcast_send_settle',
+            { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: 'ZALO_BROADCAST_MEDIA_URL_UNAVAILABLE' },
+            { actor, orgId },
+          );
+          return;
+        }
+        imageUrl = presigned;
+        imageSignedAt = Date.now();
+      }
+      let result: Awaited<ReturnType<NonNullable<typeof publisher.sendBroadcast>>>;
+      try {
+        result = await publisher.sendBroadcast({
+          secret,
+          recipientUserIds: begin.recipientUserIds,
+          body: begin.body,
+          imageUrl,
+          button: begin.buttonLabel && begin.buttonUrl ? { label: begin.buttonLabel, url: begin.buttonUrl } : null,
+          beforeBatch: async (batchUserIds) => {
+            const gate = await deps.runtime.execute<{ allow: boolean; optedOutUserIds: string[] }>(
+              'kernel.zalo.broadcast_send_batch_check',
+              { channelConnectionId: begin.channelConnectionId, userIds: [...batchUserIds] },
+              { actor, orgId },
+            );
+            if (!gate.allow) {
+              return { allow: false, code: 'ZALO_BROADCAST_DISABLED' };
+            }
+            let nextImageUrl: string | null | undefined;
+            if (begin.mediaFile !== null && Date.now() - imageSignedAt >= 40_000) {
+              const refreshed = await presignBroadcastImage();
+              if (!refreshed || !refreshed.startsWith('https://')) {
+                return { allow: false, code: 'ZALO_BROADCAST_MEDIA_URL_UNAVAILABLE' };
+              }
+              imageUrl = refreshed;
+              imageSignedAt = Date.now();
+              nextImageUrl = refreshed;
+            }
+            return {
+              allow: true,
+              ...(gate.optedOutUserIds.length > 0 ? { skipUserIds: new Set(gate.optedOutUserIds) } : {}),
+              ...(nextImageUrl !== undefined ? { imageUrl: nextImageUrl } : {}),
+            };
+          },
+        });
+      } catch {
+        result = {
+          kind: 'unknown',
+          code: 'ZALO_BROADCAST_WORKER_ERROR',
+          sentCount: 0,
+          failedCount: begin.audienceCount,
+        };
+      }
+      await deps.runtime.execute(
+        'kernel.zalo.broadcast_send_settle',
+        {
+          broadcastId,
+          status: result.kind,
+          externalBroadcastId: result.kind === 'sent' ? result.externalBroadcastId : null,
+          sentCount: result.sentCount,
+          failedCount: result.failedCount,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        { actor, orgId },
+      );
+    });
     await boss.work<ConversationJob | ConversationSyncJob | ConversationAttachmentJob | ConversationChatJob>(QUEUES.conversationsReply, { batchSize: 1, includeMetadata: true }, async ([job]) => {
       if (!job) return;
       // Telegram bot chats switched on or off (#3132): the webhook is set or deleted with the bot token only this worker opens; ids only in the job. The
@@ -4966,6 +5149,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   await failUnsendable(deps.runtime, { ...job, ...(action === 'hide' ? { hideEventId: row.event_id } : {}) });
                 }
               }
+              if (row.type === 'kernel.zalo.broadcast_queued') {
+                const broadcastId = String(row.payload.broadcastId ?? row.payload.broadcast_id ?? '');
+                if (!broadcastId) return null;
+                if (deps.channels?.publishers && deps.channels.broker) {
+                  return boss.send(QUEUES.zaloBroadcastSend, { orgId: row.org_id, broadcastId }, {
+                    singletonKey: jobKey(row.org_id, QUEUES.zaloBroadcastSend, broadcastId),
+                    retryLimit: 0,
+                  });
+                }
+                await failUnsendableZaloBroadcast(deps.runtime, row.org_id, broadcastId);
+                return null;
+              }
               // A visitor's booking (#1318): the worker confirms or refuses it as the system.
               if (crm && row.type === 'crm.booking.requested') {
                 const bookingId = String(row.payload.booking_id);
@@ -5032,13 +5227,49 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   ),
                 );
               }
+              if (crm && row.type === 'crm.order.zns_auto_trigger') {
+                const orderId = String(row.payload.order_id ?? row.payload.orderId ?? '');
+                const noticeType = String(row.payload.notice_type ?? row.payload.noticeType ?? '');
+                const shipmentId = row.payload.shipment_id ?? row.payload.shipmentId;
+                if (!orderId || (noticeType !== 'order_confirmed' && noticeType !== 'order_shipped' && noticeType !== 'order_delivered')) return null;
+                return boss.send(
+                  QUEUES.crmOrderZnsAuto,
+                  {
+                    orgId: row.org_id,
+                    orderId,
+                    noticeType,
+                    ...(typeof shipmentId === 'string' && shipmentId ? { shipmentId } : {}),
+                  } satisfies OrderZnsAutoJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmOrderZnsAuto, `${orderId}:${noticeType}`),
+                    retryLimit: 2,
+                  },
+                );
+              }
+              if (crm && row.type === 'crm.zns.cap_reached_check') {
+                const monthKey = String(row.payload.month_key ?? row.payload.monthKey ?? '');
+                if (!/^\d{4}-\d{2}$/.test(monthKey)) return null;
+                return boss.send(
+                  QUEUES.crmOrderZnsAuto,
+                  { kind: 'cap_check', orgId: row.org_id } satisfies OrderZnsAutoJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmOrderZnsAuto, `cap:${monthKey}`),
+                    retryLimit: 2,
+                  },
+                );
+              }
               if (crm && row.type === 'crm.booking.zns_remind_queued') {
                 const sendId = String(row.payload.send_id ?? row.payload.sendId ?? '');
                 if (!sendId) return null;
-                return boss.send(QUEUES.crmBookingZnsRemind, { orgId: row.org_id, sendId } satisfies BookingZnsRemindJob, {
-                  singletonKey: jobKey(row.org_id, QUEUES.crmBookingZnsRemind, sendId),
-                  retryLimit: 0,
-                });
+                const noticeType = row.payload.notice_type ?? row.payload.noticeType;
+                return boss.send(
+                  QUEUES.crmBookingZnsRemind,
+                  { orgId: row.org_id, sendId, ...(typeof noticeType === 'string' && noticeType ? { noticeType } : {}) } satisfies BookingZnsRemindJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmBookingZnsRemind, sendId),
+                    retryLimit: 0,
+                  },
+                );
               }
               if (crm && row.type === 'crm.order.shipment_quote_requested') {
                 const shipmentId = String(row.payload.shipment_id ?? row.payload.shipmentId ?? '');
@@ -5595,25 +5826,44 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await runConversationDeletions({ runtime: deps.runtime, workerDb: deps.workerDb });
       await sweepStaleReplies({ workerDb: deps.workerDb, runtime: deps.runtime });
       await sweepStaleHides({ workerDb: deps.workerDb, runtime: deps.runtime });
+      await sweepStaleZaloBroadcasts({ workerDb: deps.workerDb, runtime: deps.runtime });
       await reconcileTelegramDisplacements({ workerDb: deps.workerDb, runtime: deps.runtime });
       // What the webhook did not bring (CV5b, #2329): the recent history of an account that is due (the first read of a new or
       // reconnected one, then hourly) and the name of a customer who has none yet, for the providers whose adapters can read them. The
       // history read only runs where the deployment has turned it on, once its live check has settled the platform's shapes.
       if (conversationPublishers && conversationBroker) {
-        const withMethod = (method: 'history' | 'profile') =>
-          Object.entries(conversationPublishers)
-            .filter(([id, p]) => {
-              if (typeof p.conversations?.[method] !== 'function') return false;
-              if (method !== 'history') return true;
+        const withMethod = (method: 'history' | 'profile') => {
+          const matched = new Set<string>();
+          for (const [id, p] of Object.entries(conversationPublishers)) {
+            if (typeof p.conversations?.[method] !== 'function') continue;
+            if (method === 'history') {
               if (id === 'facebook_page' || id === 'instagram') {
-                return Boolean(deps.channels?.facebookHistory ?? deps.channels?.conversationHistory);
+                if (!(deps.channels?.facebookHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'threads') {
+                if (!(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'youtube') {
+                if (!(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'google_business') {
+                if (!(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (!deps.channels?.conversationHistory) {
+                continue;
               }
-              if (id === 'threads') return Boolean(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory);
-              if (id === 'youtube') return Boolean(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory);
-              if (id === 'google_business') return Boolean(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory);
-              return Boolean(deps.channels?.conversationHistory);
-            })
-            .map(([id]) => id);
+            }
+            matched.add(id);
+          }
+          for (const [id, adapter] of Object.entries(deps.channels?.conversationAdapters ?? {})) {
+            if (typeof adapter?.[method] !== 'function') continue;
+            if (method === 'history') {
+              if (id === 'tiktok_shop') {
+                if (!(deps.channels?.tiktokShopHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (!deps.channels?.conversationHistory) {
+                continue;
+              }
+            }
+            matched.add(id);
+          }
+          return [...matched];
+        };
         const due = await dueConversationSync(deps.workerDb, { history: withMethod('history'), profile: withMethod('profile') });
         await requestConversationSync(deps.runtime, due);
         // The images customers sent that wait to be fetched (CV5c, #2357); images that will never be fetched are dropped in the same call.
@@ -5638,6 +5888,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepProjectTaskAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
       // Doomed sign blobs from erased unsigned meeting minutes envelopes (#6129): swept in every deployment.
       await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store });
+      if (crm) {
+        const pendingQuotes = await listPendingShipmentQuotes(deps.workerDb, 50);
+        for (const row of pendingQuotes) {
+          await boss.send(
+            QUEUES.crmOrderShipmentQuote,
+            { orgId: row.org_id, shipmentId: row.shipment_id },
+            { singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentQuote, row.shipment_id), singletonSeconds: 60, retryLimit: 1 },
+          );
+        }
+      }
       if (projects && (await hasGithubWebhookWork(deps.workerDb))) {
         await boss.send(
           QUEUES.projectsGithubWebhook,

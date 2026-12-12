@@ -11,6 +11,7 @@ import {
   getBrandedCtaAttributes,
   SignBrandedFooter,
   SignBrandedHeader,
+  SignPublicHeaderActions,
 } from '../components/sign/sign-public-branding.tsx';
 import { ListSkeleton, ScreenTitle } from '../components/ui.tsx';
 import {
@@ -120,11 +121,12 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
   const [otpSessionToken, setOtpSessionToken] = useState<string | null>(null);
   const [viewState, setViewState] = useState<PublicDirectSignViewState | null>(null);
   const [loadingView, setLoadingView] = useState(false);
-  const [viewError, setViewError] = useState<string | null>(null);
+  // Load failures are flags shown as t('unavailableHint') at render, so they follow the language switch (#8406).
+  const [viewError, setViewError] = useState(false);
 
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
-  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(0.95);
 
@@ -154,10 +156,10 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
     setOtpSessionToken(null);
     setViewState(null);
     setLoadingView(false);
-    setViewError(null);
+    setViewError(false);
     setPdfBytes(null);
     setLoadingPdf(false);
-    setPdfError(null);
+    setPdfError(false);
     setPageNumber(1);
     setOtpEmail('');
     setOtpCode('');
@@ -221,8 +223,8 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
       const reqId = ++itemGenRef.current;
       const session = itemSessionRef.current;
       setLoadingView(true);
-      setViewError(null);
-      setPdfError(null);
+      setViewError(false);
+      setPdfError(false);
       setPdfBytes(null);
       try {
         const view = await publicHubSignApi.view(slug, templateId, activeClaim);
@@ -254,7 +256,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
                 requireEmailOtp: true,
               });
             } else {
-              setPdfError(t('unavailableHint'));
+              setPdfError(true);
             }
           } finally {
             if (itemGenRef.current === reqId && itemSessionRef.current === session) {
@@ -264,7 +266,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         }
       } catch {
         if (itemGenRef.current !== reqId || itemSessionRef.current !== session) return;
-        setViewError(t('unavailableHint'));
+        setViewError(true);
         setViewState(null);
       } finally {
         if (itemGenRef.current === reqId && itemSessionRef.current === session) {
@@ -272,7 +274,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         }
       }
     },
-    [t],
+    [],
   );
 
   const handleSelectTemplate = (templateId: string) => {
@@ -304,7 +306,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
     } catch (error) {
       if (itemSessionRef.current !== session) return;
       if (error instanceof PublicSignError && error.status === 404) {
-        setViewError(t('unavailableHint'));
+        setViewError(true);
         setViewState(null);
         return;
       }
@@ -351,7 +353,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
     } catch (error) {
       if (itemSessionRef.current !== session) return;
       if (error instanceof PublicSignError && error.status === 404) {
-        setViewError(t('unavailableHint'));
+        setViewError(true);
         setViewState(null);
         return;
       }
@@ -417,7 +419,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
         return;
       }
       if (error instanceof PublicSignError && error.status === 404) {
-        setViewError(t('unavailableHint'));
+        setViewError(true);
         setViewState(null);
         return;
       }
@@ -438,7 +440,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
       <SignBrandedHeader
         branding={activeBranding}
         orgName={viewState?.orgName ?? hub?.orgName}
-        rightContent={<span className="text-xs leading-relaxed text-muted-foreground">{t('securityNote')}</span>}
+        rightContent={<SignPublicHeaderActions note={t('securityNote')} />}
       />
 
       <main className="mx-auto w-full max-w-3xl flex-1 px-3 py-5 pb-20 sm:px-6">
@@ -481,7 +483,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
               <Card data-testid="sign-public-hub-item-unavailable">
                 <CardHeader>
                   <CardTitle>{t('unavailableTitle')}</CardTitle>
-                  <CardDescription>{viewError}</CardDescription>
+                  <CardDescription>{t('unavailableHint')}</CardDescription>
                 </CardHeader>
               </Card>
             ) : loadingView ? (
@@ -519,7 +521,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
                 startError={startError}
                 pdfBytes={pdfBytes}
                 loadingPdf={loadingPdf}
-                pdfError={pdfError}
+                pdfError={pdfError ? t('unavailableHint') : null}
                 pageNumber={pageNumber}
                 scale={scale}
                 onNameChange={(value) => {

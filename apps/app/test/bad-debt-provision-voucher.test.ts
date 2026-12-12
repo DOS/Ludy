@@ -79,11 +79,16 @@ describe('postedBadDebtProvision', () => {
   it('finds a standing voucher with the key and a 2293 line', () => {
     expect(postedBadDebtProvision([entry()], '2026-12-31')?.id).toBe('e1');
   });
-  it('ignores another date, a reversal, a reversed entry, another source and a voucher with no 2293 line', () => {
+  it('ignores another date, a reversal, a reversed entry on/before asOf, another source and a voucher with no 2293 line', () => {
     expect(postedBadDebtProvision([entry()], '2025-12-31')).toBeNull();
     expect(postedBadDebtProvision([entry({ reverses: { id: 'x' } })], '2026-12-31')).toBeNull();
     expect(postedBadDebtProvision([entry({ reversedBy: { id: 'x' } })], '2026-12-31')).toBeNull();
+    expect(postedBadDebtProvision([entry({ reversedBy: { id: 'x', entryDate: '2026-12-31' } })], '2026-12-31')).toBeNull();
+    expect(postedBadDebtProvision([entry({ reversedBy: { id: 'x', entryDate: '2026-12-30' } })], '2026-12-31')).toBeNull();
     expect(postedBadDebtProvision([entry({ sourceType: 'finance.cash_voucher' })], '2026-12-31')).toBeNull();
     expect(postedBadDebtProvision([entry({ lines: [{ accountCode: '1111' }] })], '2026-12-31')).toBeNull();
+  });
+  it('treats an entry reversed AFTER asOf as still standing in the books of asOf (matches server guard)', () => {
+    expect(postedBadDebtProvision([entry({ reversedBy: { id: 'x', entryDate: '2027-01-01' } })], '2026-12-31')?.id).toBe('e1');
   });
 });

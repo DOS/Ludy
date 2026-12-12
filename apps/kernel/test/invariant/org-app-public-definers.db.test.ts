@@ -46,7 +46,85 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_notes.note_share_link_view(text)',
+    app: 'notes',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'notes-share-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 public read-only note share link view definer gated via publicPageAllowed in notes-share-link.ts)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_notes.note_share_link_open(text,text)',
+    app: 'notes',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'notes-share-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 OTP-verified note share link open definer gated via publicPageAllowed in notes-share-link.ts)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_notes.note_share_otp_request(text,text,text,text,text)',
+    app: 'notes',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'notes-share-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 public note share link OTP request definer gated via publicPageAllowed in notes-share-link.ts)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_notes.note_share_otp_verify(text,text,text,text)',
+    app: 'notes',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'notes-share-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 public note share link OTP verify definer gated via publicPageAllowed in notes-share-link.ts)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_projects.project_intake_form_view(text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-intake-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #8342 (Wave 17F Slice 1 public intake form view definer gated via publicPageAllowed in projects-intake-link.ts)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-intake-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #8342 (Wave 17F Slice 1 public intake form submit definer writing tainted project_triage_item rows, gated via publicPageAllowed in projects-intake-link.ts)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_projects.portal_deliverable_download(text,uuid,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: 'Two-step pre-registration for #8342 (Wave 17F Slice 2 curated Client Portal deliverable attachment download definer enforcing opt-in allowlist and optional OTP email_hash, gated via publicPageAllowed in projects-portal.ts)',
+    expires: '2027-01-31',
+  },
+];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -58,6 +136,22 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
+  ],
+  [
+    'ludy_notes.personal_erase_note_share_machinery(text)',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    {
+      reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 PDPL erasure definer for MACHINERY table ludy_notes.note_share_otp)',
+      expires: '2027-01-31',
+    },
+  ],
+  [
+    'ludy_projects.personal_data_erase_comms_scheduled(text,text)',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    {
+      reason: 'Two-step pre-registration for #8340 (Wave 17D Slice 2 PDPL erasure definer for other members pending unpublished scheduled Comms drafts matching ludy_projects.personal_data_erase_github_notice)',
+      expires: '2027-01-31',
+    },
   ],
 ];
 
@@ -188,6 +282,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
 const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_ads.account_history_delete(uuid,boolean,date)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_ads.autoboost_committed(uuid,date,date)', 'sealed-context helper summing the ledger commitments of one automated Boost rule (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)'],
+  ['ludy_ads.autoboost_release_posts(uuid)', 'sealed-context release of one automated Boost rule\'s inert post rows (refused, or launched with a launch a switch-off cancelled): needs ctx_org_id, a user actor who approved the rule in this very transaction (approved_at is not before the transaction start) and the caller\'s legal-entity scope; reached only inside the Runtime-gated ads.autoboost.enable execution'],
   ['ludy_ads.autoboost_standing_now(uuid)', 'sealed-context helper answering whether a rule still has its standing approval (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)'],
   ['ludy_ads.autoboost_within_cap(uuid,numeric,date,date)', 'sealed-context helper judging one boost against the monthly cap under the org lock (requires ctx_org_id; reached only inside the Runtime-gated ads.autoboost.run_one)'],
   ['ludy_ads.deletion_request_enqueue(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],

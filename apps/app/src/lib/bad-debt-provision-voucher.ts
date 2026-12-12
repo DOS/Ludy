@@ -74,11 +74,18 @@ export interface BadDebtEntryLike {
   sourceType: string;
   lines: ReadonlyArray<{ accountCode: string }>;
   reverses: unknown;
-  reversedBy: unknown;
+  reversedBy: { id: string; entryDate?: string } | null;
+}
+
+function reversedAsOf(reversedBy: BadDebtEntryLike['reversedBy'], asOf: string): boolean {
+  if (!reversedBy) return false;
+  // Match server standingBadDebtEntries: only a reversal dated on or before `asOf` takes the entry out of the books of that date.
+  if (typeof reversedBy.entryDate !== 'string') return true;
+  return reversedBy.entryDate.slice(0, 10) <= asOf;
 }
 
 export function postedBadDebtProvision<T extends BadDebtEntryLike>(entries: readonly T[], asOf: string): T | null {
-  // As the server counts it: a journal voucher with the key and a line on 2293 (or a sub-account), not a reversal and not reversed.
+  // As the server counts it: a journal voucher with the key and a line on 2293 (or a sub-account), not a reversal and not reversed on or before `asOf`.
   const provision = (e: BadDebtEntryLike) => e.lines.some((l) => PROVISION_ACCOUNT.test(l.accountCode));
-  return entries.find((e) => e.sourceType === BAD_DEBT_SOURCE_TYPE && !e.reverses && !e.reversedBy && parseBadDebtKey(e.description) === asOf && provision(e)) ?? null;
+  return entries.find((e) => e.sourceType === BAD_DEBT_SOURCE_TYPE && !e.reverses && !reversedAsOf(e.reversedBy, asOf) && parseBadDebtKey(e.description) === asOf && provision(e)) ?? null;
 }

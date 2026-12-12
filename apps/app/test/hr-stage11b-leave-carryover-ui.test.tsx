@@ -199,6 +199,16 @@ describe('HR Stage 11B Leave Carry-Over & Settlement UI (#6514)', () => {
         severanceAmount: '0',
         totalEstimatedSettlementAmount: '5000000',
       },
+      preExitReadiness: {
+        unreturnedAssetsCount: 0,
+        pendingLeaveRequestsCount: 0,
+        pendingAttendanceCorrectionsCount: 0,
+        unconfirmedTimesheetsCount: 0,
+        openSalaryAdvancesCount: 0,
+        openSalaryAdvanceAmount: '0',
+        blockingItemsCount: 0,
+        draftPayroll: null,
+      },
       readyToCompleteTermination: true,
     };
 

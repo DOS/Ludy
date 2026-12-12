@@ -161,3 +161,126 @@ export function parseZaloNotice(body: Uint8Array): ConversationNotice {
   };
   return { accountId: oa, events: [event] };
 }
+
+interface ZaloUnfollowPayload {
+  event_name?: unknown;
+  timestamp?: unknown;
+  oa_id?: unknown;
+  follower?: { id?: unknown };
+  sender?: { id?: unknown };
+  recipient?: { id?: unknown };
+}
+
+interface ZaloUnfollowEvent {
+  accountId: string;
+  userId: string;
+  at: string;
+}
+
+// Parses a Zalo OA webhook `unfollow` notice [S] so follower broadcasts stop targeting unfollowed users (#8182).
+export function parseZaloUnfollowEvent(body: Uint8Array): ZaloUnfollowEvent | null {
+  if (body.byteLength === 0 || body.byteLength > ZALO_MAX_NOTICE_BYTES) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(body).toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const e = parsed as ZaloUnfollowPayload;
+  if (e.event_name !== 'unfollow') return null;
+  const accountId = idOf(e.oa_id) ?? idOf(e.recipient?.id);
+  const userId = idOf(e.follower?.id) ?? idOf(e.sender?.id);
+  const at = atOf(e.timestamp) ?? new Date().toISOString();
+  if (!accountId || !userId || accountId.length > ID_MAX || userId.length > ID_MAX) return null;
+  return { accountId, userId, at };
+}
+
+const ZALO_BROADCAST_STOP_PHRASES = new Set([
+  'stop',
+  'unsubscribe',
+  'huy dang ky',
+  'ngung nhan tin',
+  'huy nhan tin',
+  'tat thong bao',
+]);
+
+// Matches explicit standalone follower opt-out replies (e.g., "STOP", "Hủy đăng ký", "Ngừng nhận tin") for #8182.
+export function isZaloBroadcastStopText(text: string): boolean {
+  const normalized = text
+    .normalize('NFD')
+    .replaceAll(/[\u0300-\u036f]/g, '')
+    .replaceAll('\u0111', 'd')
+    .replaceAll('\u0110', 'd')
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9\s]/g, ' ')
+    .replaceAll(/\s+/g, ' ')
+    .trim();
+  return ZALO_BROADCAST_STOP_PHRASES.has(normalized);
+}
+
+interface ZaloShareInfoPayload {
+  event_name?: unknown;
+  timestamp?: unknown;
+  oa_id?: unknown;
+  sender?: { id?: unknown };
+  recipient?: { id?: unknown };
+  info?: {
+    name?: unknown;
+    phone?: unknown;
+    address?: unknown;
+    ward?: unknown;
+    district?: unknown;
+    city?: unknown;
+  };
+}
+
+export interface ZaloShareInfoEvent {
+  accountId: string;
+  userId: string;
+  at: string;
+  eventKey: string;
+  name: string | null;
+  phone: string | null;
+  address: string | null;
+}
+
+const cleanOptionalText = (value: unknown, max: number): string | null => {
+  const raw = typeof value === 'string' ? value : typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : null;
+  if (raw === null) return null;
+  const trimmed = clean(raw).trim().slice(0, max);
+  return trimmed === '' ? null : trimmed;
+};
+
+// Parses a signed Zalo OA `user_submit_info` webhook event [S] (#8183): customer tapped Ludy's share-info card
+// and consented in Zalo to share their name, phone, and/or address. Returns null for any other event or empty info.
+export function parseZaloShareInfoEvent(body: Uint8Array): ZaloShareInfoEvent | null {
+  if (body.byteLength === 0 || body.byteLength > ZALO_MAX_NOTICE_BYTES) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(body).toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const e = parsed as ZaloShareInfoPayload;
+  if (e.event_name !== 'user_submit_info') return null;
+  const accountId = idOf(e.oa_id) ?? idOf(e.recipient?.id);
+  const userId = idOf(e.sender?.id);
+  const rawTs = idOf(e.timestamp);
+  const at = atOf(e.timestamp);
+  if (!accountId || !userId || !rawTs || !at || accountId.length > ID_MAX || userId.length > ID_MAX) return null;
+  const info = e.info;
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return null;
+  const name = cleanOptionalText(info.name, 300);
+  const phone = cleanOptionalText(info.phone, 40);
+  const addressParts: string[] = [];
+  for (const part of [info.address, info.ward, info.district, info.city]) {
+    const cleanedPart = cleanOptionalText(part, 200);
+    if (cleanedPart !== null && !addressParts.includes(cleanedPart)) addressParts.push(cleanedPart);
+  }
+  const address = addressParts.length > 0 ? addressParts.join(', ').slice(0, 500) : null;
+  if (name === null && phone === null && address === null) return null;
+  const eventKey = `zalo_submit:${userId}:${rawTs}`.slice(0, 300);
+  return { accountId, userId, at, eventKey, name, phone, address };
+}

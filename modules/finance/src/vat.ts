@@ -34,6 +34,7 @@ import {
   zVatPeriod,
   zVatReturnMark,
   type DocumentDirection,
+  type EInvoiceRateBasis,
   type VatLedgerTie,
   type VatSuggestedVoucher,
   type VoucherType,
@@ -61,6 +62,7 @@ import {
 import { legalEntityNotAllowed, resolveLegalEntity } from './legal-entity.ts';
 import { vatLedgerTie } from './vat-ledger-tie.ts';
 import { findPaymentChecks, needsPaymentCheck, nonCashThreshold, paymentMethodKind, type PaymentCheckReason, type PaymentMethodKind } from './domain/non-cash-payment.ts';
+import { correctionRateDate } from './domain/einvoice-correction-rate.ts';
 import { HtkkAmountError, form01XmlValues } from './domain/vat-01gtgt-xml.ts';
 import { salesNumberGaps, type SalesNumberGaps } from './domain/number-gaps.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -198,6 +200,8 @@ function invoiceView(
     correctionKind: 'replacement' | 'adjustment' | null;
     correctedSeries: string | null;
     correctedNumber: string | null;
+    originalInvoiceDate: string | null;
+    correctionRateBasis: EInvoiceRateBasis | null;
   },
   direction: DocumentDirection,
   lines: Array<{ amount: string; vatRate: string | null }>,
@@ -210,7 +214,13 @@ function invoiceView(
   const otherRateField = otherCause ? { otherRate: otherCause } : {};
   if (breakdown.allocated) warnings.push('rate_split');
   // The rate that applies is the one of the day of the sale (#3535), which is the issue date unless the invoice has a sale date of its own.
-  if (breakdown.rates.some((r) => r.rate === '8') && !reducedRateApplies(doc.saleDate ?? doc.issueDate)) warnings.push('reduced_rate_outside_period');
+  // For an adjustment or replacement invoice (#8358), judge 8% validity on the original invoice date when keeping the original rate basis
+  // (matching domain/einvoice-correction-rate.ts), so valid Jan 2027 returns/discounts of Dec 2026 8% invoices are not falsely flagged.
+  const rateCheckDate =
+    doc.correctionKind !== null
+      ? (correctionRateDate(doc.correctionRateBasis, doc.originalInvoiceDate, doc.issueDate) ?? doc.saleDate ?? doc.issueDate)
+      : (doc.saleDate ?? doc.issueDate);
+  if (breakdown.rates.some((r) => r.rate === '8') && !reducedRateApplies(rateCheckDate)) warnings.push('reduced_rate_outside_period');
   const linesTaxable = lines.reduce((acc, l) => acc.plus(money(l.amount)), money(0));
   if (!linesTaxable.equals(money(doc.subtotal))) warnings.push('lines_mismatch');
   if (vatMismatch({ vatAmount: doc.vatAmount, lines })) warnings.push('vat_mismatch');
@@ -276,6 +286,8 @@ interface VatDocumentRow {
   correction_kind: string | null;
   corrected_series: string | null;
   corrected_number: string | null;
+  original_invoice_date?: string | null;
+  correction_rate_basis?: string | null;
 }
 
 type VatLineTuple = [documentId: string, amount: string, vatRate: string | null];
@@ -392,6 +404,8 @@ function buildPeriodInvoices(
         correctionKind: d.correction_kind === 'replacement' || d.correction_kind === 'adjustment' ? d.correction_kind : null,
         correctedSeries: d.corrected_series,
         correctedNumber: d.corrected_number,
+        originalInvoiceDate: d.original_invoice_date ?? null,
+        correctionRateBasis: d.correction_rate_basis === 'original' || d.correction_rate_basis === 'correction_date' ? d.correction_rate_basis : null,
       },
       direction,
       byDocument.get(d.id) ?? [],
@@ -445,12 +459,13 @@ function paymentChecks(
   vat24: Money,
 ): VatPaymentChecks {
   const flagged = findPaymentChecks(
-    input.map(({ view, paymentMethod }) => ({
+    input.map(({ view, partyId, paymentMethod }) => ({
       id: view.id,
       issueDate: view.issueDate,
       total: view.total,
       paymentMethod,
       sellerTaxCode: view.partyTaxCode,
+      ...(partyId ? { partyId } : {}),
     })),
   );
   const items: VatPaymentCheck[] = [];
@@ -584,6 +599,16 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
       .limit(1)
       .as('v');
 
+  // Original invoice date for an adjustment/replacement via corrects_document_id (#8358), pinned as a PK probe.
+  const correctedDocLateral = () =>
+    ctx.trx
+      .selectFrom('ludy_finance.purchase_document as orig')
+      .select('orig.invoice_date as original_invoice_date')
+      .where('orig.org_id', '=', sql.ref<string>('d.org_id'))
+      .where('orig.id', '=', sql.ref<string>('d.corrects_document_id'))
+      .limit(1)
+      .as('orig');
+
   // The number an issued e-invoice draft carries, as a sales document names it: digits without their leading zeros, anything else upper-cased. `document` is the alias of the sales document.
   const draftNumberIs = (document: string) =>
     sql<boolean>`CASE WHEN pg_catalog.btrim(e.issued_number) ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.btrim(e.issued_number), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.btrim(e.issued_number)) END = ${sql.ref(`${document}.invoice_number`)}`;
@@ -599,7 +624,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
           eb
             .selectFrom('ludy_finance.einvoice_draft as e')
             .innerJoin('ludy_finance.einvoice_series as es', (join) => join.onRef('es.org_id', '=', 'e.org_id').onRef('es.id', '=', 'e.series_id'))
-            .select('e.sale_date')
+            .select(['e.sale_date', 'e.correction_rate_basis'])
             .whereRef('e.org_id', '=', 'd.org_id')
             .whereRef('e.legal_entity_id', '=', 'd.legal_entity_id')
             .where('e.state', '=', 'issued')
@@ -635,8 +660,10 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
           'doc.payment_method',
           'doc.created_at',
           'doc.correction_kind',
+          'doc.corrects_document_id',
           'doc.corrected_series',
           'doc.corrected_number',
+          'doc.corrected_date',
         ])
         .whereRef('doc.org_id', '=', 'j.org_id')
         .whereRef('doc.id', '=', 'j.source_id')
@@ -645,6 +672,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
     )
     .crossJoinLateral(partyLateral())
     .leftJoinLateral(voidLateral(), (join) => join.onTrue())
+    .leftJoinLateral(correctedDocLateral(), (join) => join.onTrue())
     .select([
       'd.id',
       'd.party_id',
@@ -662,6 +690,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
       'd.correction_kind',
       'd.corrected_series',
       'd.corrected_number',
+      sql<string | null>`COALESCE(orig.original_invoice_date, d.corrected_date)`.as('original_invoice_date'),
     ])
     .where('j.org_id', '=', ctx.orgId)
     .where('j.source_type', '=', 'finance.purchase_document')
@@ -705,10 +734,12 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
     )
     .crossJoinLateral(partyLateral())
     .leftJoinLateral(voidLateral(), (join) => join.onTrue())
+    .leftJoinLateral(correctedDocLateral(), (join) => join.onTrue())
     .select([
       'd.id',
       'd.invoice_date',
       'sd.sale_date',
+      'sd.correction_rate_basis',
       'j.entry_date',
       'd.invoice_series',
       'd.invoice_number',
@@ -722,6 +753,7 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
       'd.correction_kind',
       'd.corrected_series',
       'd.corrected_number',
+      sql<string | null>`COALESCE(orig.original_invoice_date, d.corrected_date)`.as('original_invoice_date'),
     ])
     .where(sql<boolean>`(SELECT pg_catalog.count(*) FROM purchase_docs) <= ${VAT_PERIOD_LIMIT}`)
     // The documents that can be in the period, read through the invoice-date index instead of every sales document of the entity (#5314); the period test below decides, unchanged. The period date of a
@@ -861,7 +893,8 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
               'tax_code', d.tax_code,
               'correction_kind', d.correction_kind,
               'corrected_series', d.corrected_series,
-              'corrected_number', d.corrected_number
+              'corrected_number', d.corrected_number,
+              'original_invoice_date', d.original_invoice_date::text
             )
             ORDER BY d.entry_date, d.invoice_date, d.invoice_series, d.invoice_number, d.id
           ),
@@ -993,7 +1026,9 @@ export async function loadVatReport(ctx: QueryContext, periodText: string, legal
               'tax_code', d.tax_code,
               'correction_kind', d.correction_kind,
               'corrected_series', d.corrected_series,
-              'corrected_number', d.corrected_number
+              'corrected_number', d.corrected_number,
+              'original_invoice_date', d.original_invoice_date::text,
+              'correction_rate_basis', d.correction_rate_basis
             )
             ORDER BY COALESCE(d.sale_date, d.invoice_date), d.invoice_date, d.invoice_series, d.invoice_number, d.id
           ),
@@ -1172,16 +1207,167 @@ export const vatPeriodQuery = defineQuery({
   },
 });
 
-// The working against the ledger's 133 and 3331 (#6766). A read of its own, not a field of finance.vat.period: the working is read in one statement (#613) and the ledger in the next, so the tie-out must not
-// ride on the report that the declaration, the exports and the snapshot guarantee compare as one. The working's two VAT totals are the report's own, the ledger's turnover is summed from the entries in force.
+// Lightweight SQL VAT totals for finance.vat.ledger_tie (#8358): computes the exact same input and output working VAT
+// totals as loadVatReport (excluding voided invoices, using latest journal entry revision for purchases, and excluding
+// supplementary late sales recorded after the period was filed or locked) without loading lines, tax tables, parties,
+// payment marks, suggested vouchers, or materializing up to 10,000 invoice rows in JS.
+export async function loadVatWorkingTotals(
+  ctx: QueryContext,
+  periodText: string,
+  legalEntityId: string,
+): Promise<{ period: VatPeriod; input: string; output: string }> {
+  const period = vatPeriod(periodText);
+  const declaring = declaringPeriods(period);
+  const draftNumberIs = (document: string) =>
+    sql<boolean>`CASE WHEN pg_catalog.btrim(e.issued_number) ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.btrim(e.issued_number), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.btrim(e.issued_number)) END = ${sql.ref(`${document}.invoice_number`)}`;
+  const saleCandidates = sql<boolean>`d.id IN (
+    SELECT a.id FROM ludy_finance.purchase_document AS a
+    WHERE a.org_id = ${ctx.orgId} AND a.legal_entity_id = ${legalEntityId} AND a.direction = 'sale' AND a.invoice_date >= ${period.from}
+    UNION ALL
+    SELECT c.id FROM ludy_finance.einvoice_draft AS e
+    INNER JOIN ludy_finance.einvoice_series AS es ON es.org_id = e.org_id AND es.id = e.series_id
+    INNER JOIN ludy_finance.purchase_document AS c ON c.org_id = e.org_id AND c.legal_entity_id = e.legal_entity_id AND c.direction = 'sale' AND c.invoice_series = es.symbol AND ${draftNumberIs('c')}
+    WHERE e.org_id = ${ctx.orgId} AND e.legal_entity_id = ${legalEntityId} AND e.state = 'issued'
+      AND e.sale_date >= ${period.from} AND e.sale_date <= ${period.to} AND c.invoice_date < ${period.from}
+  )`;
+
+  const { rows } = await sql<{ input_vat: string; output_vat: string }>`
+    WITH
+      closed_at AS MATERIALIZED (
+        SELECT LEAST(
+          (
+            SELECT f.created_at
+            FROM (
+              SELECT DISTINCT ON (r.period) r.period, r.status, r.source, r.created_at
+              FROM ludy_finance.vat_return_filed r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.legal_entity_id = ${legalEntityId}::uuid
+                AND r.period = ANY(${declaring}::text[])
+              ORDER BY r.period, r.created_at DESC, r.id DESC
+            ) f
+            WHERE f.status = 'filed' AND f.source IN ('entered', 'computed')
+            ORDER BY pg_catalog.array_position(${declaring}::text[], f.period)
+            LIMIT 1
+          ),
+          (
+            SELECT CASE
+              WHEN pl.locked_through IS NULL OR pl.locked_through < ${period.to}::date THEN NULL::timestamptz
+              ELSE COALESCE(
+                (
+                  SELECT pg_catalog.max(e.occurred_at)
+                  FROM ludy_kernel.audit_event e
+                  WHERE e.org_id = ${ctx.orgId}::uuid
+                    AND e.command = 'finance.period.lock'
+                    AND e.outcome = 'ok'
+                    AND e.occurred_at >= ${period.from}::date
+                    AND e.detail ->> 'month' = ${period.to.slice(0, 7)}
+                    AND e.detail ->> 'legalEntityId' = ${legalEntityId}::uuid::text
+                ),
+                pl.updated_at
+              )
+            END
+            FROM ludy_finance.period_lock pl
+            WHERE pl.org_id = ${ctx.orgId}::uuid
+              AND pl.legal_entity_id = ${legalEntityId}::uuid
+            LIMIT 1
+          )
+        ) AS at
+      )
+    SELECT
+      (
+        SELECT coalesce(pg_catalog.sum(d.vat_amount), 0)::text
+        FROM ludy_finance.journal_entry j
+        CROSS JOIN LATERAL (
+          SELECT doc.id, doc.org_id, doc.legal_entity_id, doc.direction, doc.vat_amount
+          FROM ludy_finance.purchase_document doc
+          WHERE doc.org_id = j.org_id AND doc.id = j.source_id
+          LIMIT 1
+        ) d
+        LEFT JOIN LATERAL (
+          SELECT 1 AS voided
+          FROM ludy_finance.purchase_document_void pv
+          WHERE pv.org_id = d.org_id AND pv.document_id = d.id
+          LIMIT 1
+        ) v ON true
+        WHERE j.org_id = ${ctx.orgId}::uuid
+          AND j.source_type = 'finance.purchase_document'
+          AND j.entry_date >= ${period.from}::date
+          AND j.entry_date <= ${period.to}::date
+          AND d.legal_entity_id = ${legalEntityId}::uuid
+          AND d.direction = 'purchase'
+          AND j.source_revision = (
+            SELECT later.source_revision
+            FROM ludy_finance.journal_entry later
+            WHERE later.org_id = j.org_id AND later.source_type = j.source_type AND later.source_id = j.source_id
+            ORDER BY later.source_revision DESC
+            LIMIT 1
+          )
+          AND v.voided IS NULL
+      ) AS input_vat,
+      (
+        SELECT coalesce(pg_catalog.sum(d.vat_amount), 0)::text
+        FROM ludy_finance.purchase_document d
+        LEFT JOIN LATERAL (
+          SELECT e.sale_date
+          FROM ludy_finance.einvoice_draft e
+          INNER JOIN ludy_finance.einvoice_series es ON es.org_id = e.org_id AND es.id = e.series_id
+          WHERE e.org_id = d.org_id
+            AND e.legal_entity_id = d.legal_entity_id
+            AND e.state = 'issued'
+            AND es.symbol = d.invoice_series
+            AND ${draftNumberIs('d')}
+          ORDER BY e.issued_at, e.id
+          LIMIT 1
+        ) sd ON true
+        CROSS JOIN LATERAL (
+          SELECT je.entry_date
+          FROM ludy_finance.journal_entry je
+          WHERE je.org_id = d.org_id
+            AND je.source_type = 'finance.purchase_document'
+            AND je.source_id = d.id
+          ORDER BY je.source_revision DESC
+          LIMIT 1
+        ) j
+        LEFT JOIN LATERAL (
+          SELECT 1 AS voided
+          FROM ludy_finance.purchase_document_void pv
+          WHERE pv.org_id = d.org_id AND pv.document_id = d.id
+          LIMIT 1
+        ) v ON true
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.legal_entity_id = ${legalEntityId}::uuid
+          AND d.direction = 'sale'
+          AND ${saleCandidates}
+          AND COALESCE(sd.sale_date, d.invoice_date) >= ${period.from}::date
+          AND COALESCE(sd.sale_date, d.invoice_date) <= ${period.to}::date
+          AND v.voided IS NULL
+          AND NOT (
+            sd.sale_date IS NOT NULL
+            AND d.invoice_date > ${period.to}::date
+            AND (SELECT at FROM closed_at) IS NOT NULL
+            AND pg_catalog.date_trunc('milliseconds', d.created_at) > pg_catalog.date_trunc('milliseconds', (SELECT at FROM closed_at))
+          )
+      ) AS output_vat
+  `.execute(ctx.trx);
+
+  const row = rows[0];
+  return {
+    period,
+    input: money(row?.input_vat ?? '0').toFixed(),
+    output: money(row?.output_vat ?? '0').toFixed(),
+  };
+}
+
+// The working against the ledger's 133 and 3331 (#6766, #8358). A read of its own, not a field of finance.vat.period: the working is read in one statement (#613) and the ledger in the next, so the tie-out must not
+// ride on the report that the declaration, the exports and the snapshot guarantee compare as one. The working's two VAT totals are summed directly in SQL via loadVatWorkingTotals, the ledger's turnover from the entries in force.
 export const vatLedgerTieQuery = defineQuery({
   name: 'finance.vat.ledger_tie',
   input: zVatPeriodInput,
   access: ALL,
   handler: async (ctx, input): Promise<VatLedgerTie> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const report = await loadVatReport(ctx, input.period, legalEntityId);
-    return vatLedgerTie(ctx, legalEntityId, report.period, { input: report.input.totals.vat, output: report.output.totals.vat });
+    const totals = await loadVatWorkingTotals(ctx, input.period, legalEntityId);
+    return vatLedgerTie(ctx, legalEntityId, totals.period, { input: totals.input, output: totals.output });
   },
 });
 
@@ -1342,7 +1528,7 @@ export const vatPaymentMark = defineCommand({
     const doc = await ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
       .leftJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
-      .select(['d.id', 'd.direction', 'd.invoice_date', 'd.total', 'd.payment_method', 'd.legal_entity_id', 'p.tax_code'])
+      .select(['d.id', 'd.party_id', 'd.direction', 'd.invoice_date', 'd.total', 'd.payment_method', 'd.legal_entity_id', 'p.tax_code'])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.id', '=', input.documentId)
       .where(({ not, exists, selectFrom }) =>
@@ -1357,24 +1543,27 @@ export const vatPaymentMark = defineCommand({
     let flagged = needsPaymentCheck({ issueDate: doc.invoice_date, total: doc.total, paymentMethod: doc.payment_method });
     if (!flagged && paymentMethodKind(doc.payment_method) !== 'bank') {
       const sellerTaxCode = doc.tax_code?.trim() ?? '';
-      if (sellerTaxCode.length > 0) {
-        const siblings = await ctx.trx
+      if (sellerTaxCode.length > 0 || doc.party_id) {
+        let siblingQuery = ctx.trx
           .selectFrom('ludy_finance.purchase_document as s')
-          .innerJoin('ludy_kernel.party as sp', (join) => join.onRef('sp.org_id', '=', 's.org_id').onRef('sp.id', '=', 's.party_id'))
-          .select(['s.id', 's.invoice_date', 's.total', 's.payment_method', 'sp.tax_code'])
+          .leftJoin('ludy_kernel.party as sp', (join) => join.onRef('sp.org_id', '=', 's.org_id').onRef('sp.id', '=', 's.party_id'))
+          .select(['s.id', 's.party_id', 's.invoice_date', 's.total', 's.payment_method', 'sp.tax_code'])
           .where('s.org_id', '=', ctx.orgId)
           .where('s.legal_entity_id', '=', doc.legal_entity_id)
           .where('s.direction', '=', 'purchase')
           .where('s.invoice_date', '=', doc.invoice_date)
-          .where(sql<boolean>`pg_catalog.btrim(sp.tax_code) = ${sellerTaxCode}`)
           .where(({ not, exists, selectFrom }) =>
             not(
               exists(
                 selectFrom('ludy_finance.purchase_document_void as v').select('v.document_id').whereRef('v.org_id', '=', 's.org_id').whereRef('v.document_id', '=', 's.id'),
               ),
             ),
-          )
-          .execute();
+          );
+        siblingQuery =
+          sellerTaxCode.length > 0
+            ? siblingQuery.where(sql<boolean>`pg_catalog.btrim(sp.tax_code) = ${sellerTaxCode}`)
+            : siblingQuery.where('s.party_id', '=', doc.party_id).where(sql<boolean>`(sp.tax_code IS NULL OR pg_catalog.btrim(sp.tax_code) = '')`);
+        const siblings = await siblingQuery.execute();
         flagged = findPaymentChecks(
           siblings.map((s) => ({
             id: s.id,
@@ -1382,6 +1571,7 @@ export const vatPaymentMark = defineCommand({
             total: s.total,
             paymentMethod: s.payment_method,
             sellerTaxCode: s.tax_code,
+            partyId: s.party_id,
           })),
         ).has(doc.id);
       }

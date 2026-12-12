@@ -166,7 +166,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
     );
 
-    await rt.execute(
+    const rentTemplate = await rt.execute<{ id: string }>(
       'finance.recurring_expense_template.set',
       {
         label: 'Thuê văn phòng',
@@ -236,7 +236,8 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
     );
     expect(recDrafts.created.length).toBe(1);
 
-    // Checklist now blocks duplicate proposal creation and shows pending depreciation proposal ID
+    // Checklist now blocks duplicate proposal creation and shows pending depreciation proposal ID,
+    // while keeping recurring_expenses action_needed until the draft is actually executed/posted.
     const afterPrep = await rt.query<FinancePeriodicChecklist>(
       'finance.periodic.checklist',
       { month },
@@ -246,7 +247,12 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
     expect(afterPrep.canPrepareDepreciation).toBe(false);
     expect(afterPrep.canGenerateRecurring).toBe(false);
     expect(afterPrep.canRunBatch).toBe(false);
-    expect(afterPrep.steps[2]?.status).toBe('done');
+    expect(afterPrep.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '15000000',
+    });
 
     // Safety invariant: ZERO journal entries or cash vouchers were posted automatically
     const ledgerCounts = await admin(async (c) => {
@@ -255,5 +261,353 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       return { journalEntries: Number(je.rows[0]?.n ?? 0), cashVouchers: Number(cv.rows[0]?.n ?? 0) };
     });
     expect(ledgerCounts).toEqual({ journalEntries: 0, cashVouchers: 0 });
+
+    // Editing the template amount to 18M for future months must keep the pending 15M draft amount on this month's checklist.
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: rentTemplate.id,
+        label: 'Thuê văn phòng',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '18000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 25,
+      },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterTemplateEdit = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterTemplateEdit.canGenerateRecurring).toBe(false);
+    expect(afterTemplateEdit.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '15000000',
+    });
+
+    // Rejecting the recurring draft re-enables generation using the updated template amount (18M) and never marks done.
+    const firstProposalId = recDrafts.created[0]?.proposalId as string;
+    await rt.execute(
+      'kernel.proposal.reject',
+      { id: firstProposalId, reason: 'Cần cập nhật lại hóa đơn thuê' },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterReject = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterReject.canGenerateRecurring).toBe(true);
+    expect(afterReject.canRunBatch).toBe(true);
+    expect(afterReject.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '18000000',
+    });
+
+    // Regenerate -> simulate 'failed' -> still action_needed and regeneratable.
+    const secondDrafts = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, legalEntityId: org1.entity },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(secondDrafts.created).toHaveLength(1);
+    const failedProposalId = secondDrafts.created[0]?.proposalId as string;
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'failed' WHERE org_id = $1 AND id = $2`, [org1.orgId, failedProposalId]),
+    );
+    const afterFail = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterFail.canGenerateRecurring).toBe(true);
+    expect(afterFail.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '18000000',
+    });
+
+    // Regenerate a third time and approve -> DB status 'executed' -> recurring_expenses becomes done with count=1 (no fan-out).
+    const thirdDrafts = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, legalEntityId: org1.entity },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(thirdDrafts.created).toHaveLength(1);
+    const finalProposalId = thirdDrafts.created[0]?.proposalId as string;
+    const finalDetail = await rt.query<{ revision: number }>(
+      'kernel.inbox.get',
+      { id: finalProposalId },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: finalProposalId, revision: finalDetail.revision },
+      { actor: asUser(org1.owner), orgId: org1.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const afterExecute = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org1.owner), orgId: org1.orgId },
+    );
+    expect(afterExecute.canGenerateRecurring).toBe(false);
+    expect(afterExecute.steps[2]).toEqual({
+      key: 'recurring_expenses',
+      status: 'done',
+      count: 1,
+      estimatedAmount: null,
+    });
+  });
+
+  it('aggregates >500 fixed assets and prepaid costs without truncation, handles remainder, brought-forward, reversals, and isolation (#8258)', async () => {
+    const org = await makeOrg();
+    const otherOrg = await makeOrg();
+    const month = '2026-08';
+    const monthStart = '2026-08-01';
+
+    const postedEntryId = randomUUID();
+    const reversedEntryId = randomUUID();
+    const reversalEntryId = randomUUID();
+    const tailEntryId = randomUUID();
+
+    const unpostedFixedIds = [
+      'ffffffff-ffff-4fff-8fff-000000000001',
+      'ffffffff-ffff-4fff-8fff-000000000002',
+      'ffffffff-ffff-4fff-8fff-000000000003',
+      'ffffffff-ffff-4fff-8fff-000000000004',
+      'ffffffff-ffff-4fff-8fff-000000000005',
+    ] as const;
+    const prepaidIds = [
+      'ffffffff-ffff-4fff-8fff-000000000101',
+      'ffffffff-ffff-4fff-8fff-000000000102',
+      'ffffffff-ffff-4fff-8fff-000000000103',
+    ] as const;
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+
+      // 1. Live journal entry for the first 500 fixed assets + 2 prepaid costs.
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-08-31', 'Khấu hao T08 (500 TSCĐ)', 'finance.depreciation', $3, $4)`,
+        [org.orgId, postedEntryId, randomUUID(), org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 501000000, 0, $3), ($1, $2, 2, '2141', 0, 501000000, $3)`,
+        [org.orgId, postedEntryId, org.entity],
+      );
+
+      // 2. Journal entry that gets reversed (for prepaidIds[2], so it remains unposted).
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-08-31', 'Phân bổ T08 bị đảo', 'finance.depreciation', $3, $4)`,
+        [org.orgId, reversedEntryId, randomUUID(), org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 500000, 0, $3), ($1, $2, 2, '242', 0, 500000, $3)`,
+        [org.orgId, reversedEntryId, org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id, reverses_entry_id)
+         VALUES ($1, $2, '2026-08-31', 'Đảo phân bổ T08', 'finance.journal_voucher', $3, $4, $5)`,
+        [org.orgId, reversalEntryId, randomUUID(), org.entity, reversedEntryId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 0, 500000, $3), ($1, $2, 2, '242', 500000, 0, $3)`,
+        [org.orgId, reversalEntryId, org.entity],
+      );
+
+      // 3. Seed 500 lowest-ID fixed assets (12,000,000 / 12 = 1,000,000/mo each = 500,000,000 total) and post all 500.
+      await c.query(
+        `INSERT INTO ludy_finance.fixed_asset (
+           org_id, id, kind, name, cost, asset_account, accumulated_account, expense_account,
+           start_month, months, legal_entity_id
+         )
+         SELECT
+           $1,
+           ('00000000-0000-4000-8000-' || pg_catalog.lpad(gs::text, 12, '0'))::uuid,
+           'fixed_asset',
+           'TSCĐ #' || gs::text,
+           12000000,
+           '2111',
+           '2141',
+           '6422',
+           '2026-01-01'::date,
+           12,
+           $2
+         FROM pg_catalog.generate_series(1, 500) AS gs`,
+        [org.orgId, org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.depreciation_line (org_id, asset_id, month, amount, entry_id, legal_entity_id)
+         SELECT
+           $1,
+           ('00000000-0000-4000-8000-' || pg_catalog.lpad(gs::text, 12, '0'))::uuid,
+           $2::date,
+           1000000,
+           $3,
+           $4
+         FROM pg_catalog.generate_series(1, 500) AS gs`,
+        [org.orgId, monthStart, postedEntryId, org.entity],
+      );
+
+      // 4. Seed 5 unposted fixed assets with higher UUIDs (beyond the former 500-row cap):
+      //    - 4 assets in their last month (10,000,000 / 3 -> remainder month = 3,333,334 each = 13,333,336)
+      //    - 1 brought-forward asset ((10,000,000 - 2,500,000) / (10 - 4) = 1,250,000, distinct from naive 10,000,000 / 10 = 1,000,000)
+      await c.query(
+        `INSERT INTO ludy_finance.fixed_asset (
+           org_id, id, kind, name, cost, asset_account, accumulated_account, expense_account,
+           start_month, months, legal_entity_id, brought_forward_amount, brought_forward_months
+         ) VALUES
+           ($1, $3, 'fixed_asset', 'TSCĐ dư #1', 10000000, '2111', '2141', '6422', '2026-06-01', 3, $2, 0, 0),
+           ($1, $4, 'fixed_asset', 'TSCĐ dư #2', 10000000, '2111', '2141', '6422', '2026-06-01', 3, $2, 0, 0),
+           ($1, $5, 'fixed_asset', 'TSCĐ dư #3', 10000000, '2111', '2141', '6422', '2026-06-01', 3, $2, 0, 0),
+           ($1, $6, 'fixed_asset', 'TSCĐ dư #4', 10000000, '2111', '2141', '6422', '2026-06-01', 3, $2, 0, 0),
+           ($1, $7, 'fixed_asset', 'TSCĐ đầu kỳ', 10000000, '2111', '2141', '6422', '2026-01-01', 10, $2, 2500000, 4)`,
+        [org.orgId, org.entity, ...unpostedFixedIds],
+      );
+
+      // 5. Seed 3 prepaid costs (6,000,000 / 12 = 500,000/mo each = 1,500,000 total):
+      //    2 posted live + 1 posted then reversed (must still count as unposted).
+      await c.query(
+        `INSERT INTO ludy_finance.fixed_asset (
+           org_id, id, kind, name, cost, asset_account, accumulated_account, expense_account,
+           start_month, months, legal_entity_id
+         ) VALUES
+           ($1, $3, 'prepaid_cost', 'CCDC #1', 6000000, '242', NULL, '6422', '2026-01-01', 12, $2),
+           ($1, $4, 'prepaid_cost', 'CCDC #2', 6000000, '242', NULL, '6422', '2026-01-01', 12, $2),
+           ($1, $5, 'prepaid_cost', 'CCDC #3 đảo', 6000000, '242', NULL, '6422', '2026-01-01', 12, $2)`,
+        [org.orgId, org.entity, ...prepaidIds],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.depreciation_line (org_id, asset_id, month, amount, entry_id, legal_entity_id) VALUES
+           ($1, $4, $2::date, 500000, $3, $7),
+           ($1, $5, $2::date, 500000, $3, $7),
+           ($1, $6, $2::date, 500000, $8, $7)`,
+        [org.orgId, monthStart, postedEntryId, prepaidIds[0], prepaidIds[1], prepaidIds[2], org.entity, reversedEntryId],
+      );
+
+      // 6. Seed excluded assets (ended before month, expired schedule, fully brought-forward with months = brought_forward_months)
+      //    plus assets in secondEntity and otherOrg to verify isolation and zero division-by-zero.
+      await c.query(
+        `INSERT INTO ludy_finance.fixed_asset (
+           org_id, id, kind, name, cost, asset_account, accumulated_account, expense_account,
+           start_month, months, legal_entity_id, ended_month, end_reason, ended_by, brought_forward_amount, brought_forward_months
+         ) VALUES
+           ($1, 'ffffffff-ffff-4fff-8fff-000000000201', 'fixed_asset', 'Đã thanh lý', 12000000, '2111', '2141', '6422', '2026-01-01', 12, $2, '2026-07-01', 'Thanh lý', $3, 0, 0),
+           ($1, 'ffffffff-ffff-4fff-8fff-000000000202', 'fixed_asset', 'Hết khấu hao', 12000000, '2111', '2141', '6422', '2024-01-01', 12, $2, NULL, NULL, NULL, 0, 0),
+           ($1, 'ffffffff-ffff-4fff-8fff-000000000203', 'fixed_asset', 'Đã khấu hao đủ đầu kỳ', 12000000, '2111', '2141', '6422', '2026-01-01', 12, $2, NULL, NULL, NULL, 12000000, 12),
+           ($1, 'ffffffff-ffff-4fff-8fff-000000000204', 'fixed_asset', 'Chi nhánh khác', 12000000, '2111', '2141', '6422', '2026-01-01', 12, $4, NULL, NULL, NULL, 0, 0),
+           ($5, 'ffffffff-ffff-4fff-8fff-000000000205', 'fixed_asset', 'Tổ chức khác', 12000000, '2111', '2141', '6422', '2026-01-01', 12, $6, NULL, NULL, NULL, 0, 0)`,
+        [org.orgId, org.entity, org.owner, org.secondEntity, otherOrg.orgId, otherOrg.entity],
+      );
+
+      await c.query('COMMIT');
+    });
+
+    // Under the former 500-row cap, the 500 posted lowest-ID assets would have falsely marked depreciation "done"
+    // with estimatedAmount = 500000000 and hidden all 5 unposted fixed assets + 3 prepaid costs.
+    const partial = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org.viewer), orgId: org.orgId },
+    );
+    expect(partial.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'action_needed',
+      count: 5,
+      estimatedAmount: '514583336',
+    });
+    expect(partial.steps[1]).toEqual({
+      key: 'allocation_prepaid_tools',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '1500000',
+    });
+    expect(partial.canPrepareDepreciation).toBe(true);
+    expect(partial.canRunBatch).toBe(true);
+
+    // Post the remaining 5 fixed assets + generation 2 for the reversed prepaid cost -> both steps become done with full totals.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-08-31', 'Khấu hao phần còn lại T08', 'finance.depreciation', $3, $4)`,
+        [org.orgId, tailEntryId, randomUUID(), org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 15083336, 0, $3), ($1, $2, 2, '2141', 0, 15083336, $3)`,
+        [org.orgId, tailEntryId, org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.depreciation_line (org_id, asset_id, month, amount, entry_id, legal_entity_id, generation) VALUES
+           ($1, $4, $2::date, 3333334, $3, $10, 1),
+           ($1, $5, $2::date, 3333334, $3, $10, 1),
+           ($1, $6, $2::date, 3333334, $3, $10, 1),
+           ($1, $7, $2::date, 3333334, $3, $10, 1),
+           ($1, $8, $2::date, 1250000, $3, $10, 1),
+           ($1, $9, $2::date, 500000, $3, $10, 2)`,
+        [org.orgId, monthStart, tailEntryId, ...unpostedFixedIds, prepaidIds[2], org.entity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const complete = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(org.viewer), orgId: org.orgId },
+    );
+    expect(complete.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'done',
+      count: 505,
+      estimatedAmount: '514583336',
+    });
+    expect(complete.steps[1]).toEqual({
+      key: 'allocation_prepaid_tools',
+      status: 'done',
+      count: 3,
+      estimatedAmount: '1500000',
+    });
+    expect(complete.canPrepareDepreciation).toBe(false);
+    expect(complete.canRunBatch).toBe(false);
+
+    // Confirm secondEntity and otherOrg see only their own single fixed asset.
+    const branchChecklist = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month, legalEntityId: org.secondEntity },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(branchChecklist.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '1000000',
+    });
+
+    const otherOrgChecklist = await rt.query<FinancePeriodicChecklist>(
+      'finance.periodic.checklist',
+      { month },
+      { actor: asUser(otherOrg.owner), orgId: otherOrg.orgId },
+    );
+    expect(otherOrgChecklist.steps[0]).toEqual({
+      key: 'depreciation_fixed_assets',
+      status: 'action_needed',
+      count: 1,
+      estimatedAmount: '1000000',
+    });
   });
 });

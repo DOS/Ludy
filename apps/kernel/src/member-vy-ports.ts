@@ -42,12 +42,13 @@ import {
   DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
-  NoteOrganizeError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
-  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, deterministicNoteSelectionTransform, noKnowledge,
+  NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
+  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
-  revealPrivateText, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
-  type BoundPorts, type CheckedAnswer, type MemberRef, type MemoryEntry, type MemoryPort,
+  type BoundPorts, type CheckedAnswer, type DailyReviewAiInput, type DailyReviewCompletedInput, type DailyReviewUnfinishedInput,
+  type DailyReviewUpcomingInput, type MemberRef, type MemoryEntry, type MemoryPort,
   type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports,
   type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles,
   CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote,
@@ -76,8 +77,11 @@ import {
   type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
   type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
   type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
-  type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
+  NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT,
+  type Note, type NoteKnowledgeCitation, type NoteKnowledgeQaInput, type NoteKnowledgeQaResult,
+  type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
   type NoteSelectionTransformInput, type NoteSelectionTransformResult,
+  type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
   type ProjectTasksFromNoteInput, type ProjectTasksFromNoteResult, type ProjectTasksFromNoteStatus,
@@ -349,6 +353,7 @@ function codeOf(error: unknown): string {
   if (error instanceof TodoPlanError) return error.code;
   if (error instanceof NoteOrganizeError) return error.code;
   if (error instanceof NoteSelectionAiError) return error.code;
+  if (error instanceof NoteKnowledgeQaError) return error.code;
   if (error instanceof NoteAiModelError) return error.kind === 'timeout' ? 'NOTE_AI_TIMEOUT' : 'NOTE_AI_FAILED';
   return 'SUMMARY_FAILED';
 }
@@ -585,8 +590,8 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
       const segments = transcript.segments.map((s) => ({ startSeconds: s.startSeconds, endSeconds: s.endSeconds, speakerLabel: s.speakerLabel, text: s.text }));
       // The people of the meeting, by display name, as the recorder reads them: the summary may suggest which of them a speaker is (#3502). Only the summary asks; the notes run does not.
       const attendees = kind === 'summary' ? (await deps.runtime.query<{ names: string[] }>('meetings.summary.attendees', { meetingId }, as)).names : [];
-      // The organization's glossary (#4043): recorder-only read for summary runs (notes enhance does not take a glossary).
-      const glossary = kind === 'summary' ? (await deps.runtime.query<{ terms: string[] }>('meetings.glossary.for_meeting', { meetingId }, as)).terms : [];
+      // The organization's glossary (#4043, #8321): recorder-only read for summary and notes-enhance runs (own note lines stay verbatim; only Vy's added lines use glossary spelling).
+      const glossary = (await deps.runtime.query<{ terms: string[] }>('meetings.glossary.for_meeting', { meetingId }, as)).terms;
       // 3. The one call, outside any transaction, in the scope of this run.
       const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
       const bound = bindPorts({ orgId, memberUserId: actor.userId }, ports);
@@ -596,7 +601,7 @@ async function runRecorderVy(deps: MeetingSummaryDeps, orgId: string, actor: Use
           withAiScope({ orgId, memberRunId: runId, meter }, async () => ({
             body: (
               kind === 'notes'
-                ? await enhanceNotes({ segments, language: meeting.language, template, notes }, bound, { signal })
+                ? await enhanceNotes({ segments, language: meeting.language, template, notes, glossary }, bound, { signal })
                 : await summarizeMeeting({ segments, language: meeting.language, template, attendees, glossary }, bound, { signal })
             ).body,
           })),
@@ -4312,6 +4317,392 @@ export async function runNotesTransformSelection(
       actionItems: result.parsed.actionItems,
       tainted: true,
     };
+  } finally {
+    ticket.release();
+  }
+}
+
+// Member-scoped @Vy Knowledge Base Q&A for Notes (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049 stage A):
+// queries ONLY caller-readable private + shared org notes via notes.vy.knowledge_search under caller RLS,
+// enforces vy.use, runs pure model outside any DB transaction, strictly validates every returned citation
+// against the caller-retrieved note set, stores counts-only JSON in member_vy_result (zero question text
+// or note content), and always falls back to deterministic keyword-snippet answers when AI is off or over budget.
+export async function runNotesKnowledgeQa(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: NoteKnowledgeQaInput,
+): Promise<NoteKnowledgeQaResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+  const limit = input.limit ?? NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT;
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+
+  const sources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+    'notes.vy.knowledge_search',
+    { question: input.question, limit },
+    as,
+  );
+
+  const fallback = (
+    ai: 'off' | 'budget' | 'unavailable',
+    currentSources: readonly NoteKnowledgeCitation[] = sources,
+  ): NoteKnowledgeQaResult => {
+    const det = deterministicKnowledgeQaAnswer(input.question, currentSources, language);
+    return {
+      ai,
+      answer: det.answer,
+      citations: det.citations,
+      matchedCount: currentSources.length,
+      tainted: false,
+    };
+  };
+
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return fallback('budget');
+    return fallback('off');
+  }
+
+  if (sources.length === 0) {
+    const det = deterministicKnowledgeQaAnswer(input.question, [], language);
+    return {
+      ai: 'no_matches',
+      answer: det.answer,
+      citations: [],
+      matchedCount: 0,
+      tainted: false,
+    };
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return fallback('budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.organize', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return fallback('budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof runNoteKnowledgeQa>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          runNoteKnowledgeQa({ question: input.question, sources, language }, ports),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-knowledge-qa] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-knowledge-qa] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return fallback('budget');
+      }
+      return fallback('unavailable');
+    }
+
+    // Re-verify caller readability under RLS after model generation (guards TOCTOU privacy/trash changes mid-run).
+    let latestSources: NoteKnowledgeCitation[];
+    try {
+      latestSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+        'notes.vy.knowledge_search',
+        { question: input.question, limit },
+        as,
+      );
+    } catch (error: unknown) {
+      const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-knowledge-qa] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      throw error;
+    }
+
+    // Fail closed if any source fed to the model was revoked, unshared, or trashed mid-run:
+    // never return model text synthesized from a no-longer-readable note.
+    const latestIds = new Set(latestSources.map((s) => s.noteId));
+    const anySourceRevoked = sources.some((s) => !latestIds.has(s.noteId));
+
+    // Strict deterministic allowlist: map cited noteIds ONLY against caller-retrieved notes still readable now.
+    const initialIds = new Set(sources.map((s) => s.noteId));
+    const liveById = new Map(latestSources.filter((s) => initialIds.has(s.noteId)).map((s) => [s.noteId, s]));
+    const validatedCitations: NoteKnowledgeCitation[] = [];
+    for (const citedId of result.parsed.citedNoteIds) {
+      const matched = liveById.get(citedId);
+      if (matched) validatedCitations.push(matched);
+    }
+
+    // Store counts only in member_vy_result (ADR-0049: zero question text, zero note titles or excerpts).
+    const countsJson = JSON.stringify({
+      ...result.counts,
+      citationCount: anySourceRevoked ? 0 : validatedCitations.length,
+      droppedCitations:
+        result.counts.droppedCitations + (result.parsed.citedNoteIds.length - validatedCitations.length),
+    });
+    // Note: 3rd argument is `logPrefix` only; `kernel.member_vy.result.store` keys by `runId` (feature 'notes.organize').
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-knowledge-qa', runId, countsJson, 1);
+    if (stoppedCode !== null) {
+      return fallback('off', latestSources);
+    }
+    if (anySourceRevoked) {
+      return fallback('unavailable', latestSources);
+    }
+
+    return {
+      ai: 'used',
+      answer: result.parsed.answer,
+      citations: validatedCitations,
+      matchedCount: latestSources.length,
+      tainted: true,
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+interface DailyReviewQuerySnapshot {
+  today: string;
+  tomorrow: string;
+  completedToday: DailyReviewCompletedInput[];
+  unfinishedTodayAndOverdue: DailyReviewUnfinishedInput[];
+  upcomingCandidates: DailyReviewUpcomingInput[];
+  counts: {
+    completedToday: number;
+    completedTodosToday: number;
+    completedTasksToday: number;
+    unfinishedToday: number;
+    overdue: number;
+  };
+}
+
+function hydrateDailyReviewResult(
+  snapshot: DailyReviewQuerySnapshot,
+  parsed: ReturnType<typeof buildDeterministicDailyReview>,
+  meta: { ai: DailyReviewResult['ai']; tainted: boolean; runId: string | null },
+): DailyReviewResult {
+  const rolloverById = new Map(parsed.rollovers.map((r) => [r.id, r]));
+  const unfinished: DailyReviewUnfinishedItem[] = snapshot.unfinishedTodayAndOverdue.map((item) => {
+    const r = rolloverById.get(item.id);
+    return {
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      priority: item.priority,
+      dueOn: item.dueOn,
+      overdue: item.overdue,
+      tags: [...item.tags],
+      revision: item.revision,
+      projectName: item.projectName,
+      suggestedDueOn: r ? r.suggestedDueOn : snapshot.tomorrow,
+      reason: r ? r.reason : '',
+    };
+  });
+
+  const candidateById = new Map<
+    string,
+    { id: string; kind: 'todo' | 'task'; title: string; priority: 1 | 2 | 3 | 4 | null; dueOn: string | null }
+  >();
+  for (const item of snapshot.unfinishedTodayAndOverdue) {
+    candidateById.set(item.id, item);
+  }
+  for (const item of snapshot.upcomingCandidates) {
+    if (!candidateById.has(item.id)) candidateById.set(item.id, item);
+  }
+
+  const tomorrowTop3: DailyReviewTopPriority[] = [];
+  for (const top of parsed.tomorrowTop3) {
+    const live = candidateById.get(top.id);
+    if (!live) continue;
+    tomorrowTop3.push({
+      id: live.id,
+      kind: live.kind,
+      title: live.title,
+      priority: live.priority,
+      dueOn: live.dueOn,
+      reason: top.reason,
+    });
+  }
+
+  return {
+    ai: meta.ai,
+    tainted: meta.tainted,
+    runId: meta.runId,
+    today: snapshot.today,
+    tomorrow: snapshot.tomorrow,
+    counts: snapshot.counts,
+    summary: parsed.summary,
+    completedToday: snapshot.completedToday.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      priority: item.priority,
+      tags: [...item.tags],
+      projectName: item.projectName,
+      completedAt: item.completedAt,
+    })),
+    unfinished,
+    tomorrowTop3,
+    standupDraft: parsed.standupDraft,
+  };
+}
+
+// Member-scoped Vy End-of-Day Shutdown Ritual & Daily Review (Wave 17C Slice 3, #8351, ADR-0037, ADR-0049):
+// reads ONLY caller's own personal to-dos and assigned team tasks via notes.vy.daily_review_inputs, always builds
+// deterministic counts/rollover/Top-3/standup fallback so the ritual works 100% with AI off, meters Vy calls
+// under notes.todo_plan outside any transaction, stores counts-only JSON in member_vy_result, and never mutates data.
+export async function runNotesDailyReview(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: DailyReviewInput,
+): Promise<DailyReviewResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+  const reviewQuery = {
+    ...(input.timeZone !== undefined ? { timeZone: input.timeZone } : {}),
+    ...(input.date !== undefined ? { date: input.date } : {}),
+  };
+
+  const initial = await deps.runtime.query<DailyReviewQuerySnapshot>('notes.vy.daily_review_inputs', reviewQuery, as);
+
+  const toAiInput = (snapshot: DailyReviewQuerySnapshot): DailyReviewAiInput => ({
+    today: snapshot.today,
+    tomorrow: snapshot.tomorrow,
+    language,
+    completedToday: snapshot.completedToday,
+    unfinishedTodayAndOverdue: snapshot.unfinishedTodayAndOverdue,
+    upcomingCandidates: snapshot.upcomingCandidates,
+    counts: snapshot.counts,
+  });
+
+  const fallback = (
+    snapshot: DailyReviewQuerySnapshot,
+    ai: 'off' | 'budget' | 'unavailable',
+  ): DailyReviewResult => {
+    const det = buildDeterministicDailyReview(toAiInput(snapshot));
+    return hydrateDailyReviewResult(snapshot, det, { ai, tainted: false, runId: null });
+  };
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return fallback(initial, 'budget');
+    return fallback(initial, 'off');
+  }
+
+  const hasItems =
+    initial.completedToday.length > 0 ||
+    initial.unfinishedTodayAndOverdue.length > 0 ||
+    initial.upcomingCandidates.length > 0;
+  if (!hasItems) {
+    return fallback(initial, 'off');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return fallback(initial, 'budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.todo_plan', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return fallback(initial, 'budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof reviewDayWithVy>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () => reviewDayWithVy(toAiInput(initial), ports)),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-daily-review] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-daily-review] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return fallback(initial, 'budget');
+      }
+      return fallback(initial, 'unavailable');
+    }
+
+    // Re-read caller's items after model call so revisions and list membership stay fresh (guards TOCTOU).
+    let latest: DailyReviewQuerySnapshot;
+    try {
+      latest = await deps.runtime.query<DailyReviewQuerySnapshot>('notes.vy.daily_review_inputs', reviewQuery, as);
+    } catch (error: unknown) {
+      const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-daily-review] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      throw error;
+    }
+
+    // Store counts only in member_vy_result (ADR-0049: zero private titles or standup copy persisted).
+    const countsJson = JSON.stringify(result.counts);
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-daily-review', runId, countsJson, 1);
+    if (stoppedCode !== null) {
+      return fallback(latest, 'off');
+    }
+
+    return hydrateDailyReviewResult(latest, result.parsed, { ai: 'used', tainted: true, runId });
   } finally {
     ticket.release();
   }

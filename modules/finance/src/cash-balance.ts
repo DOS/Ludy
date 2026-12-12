@@ -3,6 +3,7 @@
 // per account and day with an entry, debits less credits, entries and their reversals both counted as the ledger holds them; the rules over it are pure (domain/cash-balance.ts).
 import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import type { DailyCash } from './domain/cash-balance.ts';
 
 const CASH_ACCOUNT = '111';
@@ -20,7 +21,10 @@ export async function dailyCashNets(ctx: QueryContext, legalEntityId: string, op
     .groupBy(['l.account_code', 'j.entry_date'])
     .orderBy('l.account_code')
     .orderBy('j.entry_date');
-  query = opts.account !== undefined ? query.where('l.account_code', '=', opts.account) : query.where('l.account_code', 'like', `${CASH_ACCOUNT}%`);
+  query =
+    opts.account !== undefined
+      ? query.where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic = ${opts.account}`)
+      : query.where(prefixConditionSql(sql.ref('l.account_code'), CASH_ACCOUNT));
   if (opts.upTo !== undefined) query = query.where('j.entry_date', '<=', opts.upTo);
   const rows = await query.execute();
   return rows.map((r) => ({ account: r.account_code, day: r.day, net: r.net }));

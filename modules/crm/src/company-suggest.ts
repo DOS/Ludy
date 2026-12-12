@@ -76,7 +76,7 @@ export const companyCandidates = defineQuery({
       SELECT pg_catalog.left(m.body, 2000) AS body
       FROM ludy_kernel.conversation_message m
       JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
-      WHERE c.org_id = ${ctx.orgId}::uuid AND c.party_id = ${input.partyId}::uuid AND m.direction = 'in' AND m.platform_removed_at IS NULL
+      WHERE c.org_id = ${ctx.orgId}::uuid AND c.party_id = ${input.partyId}::uuid AND c.party_linked_by = 'person' AND m.direction = 'in' AND m.platform_removed_at IS NULL
       ORDER BY m.id DESC LIMIT 40`.execute(ctx.trx);
     const codes: string[] = [];
     for (const { body } of written.rows) for (const code of taxCodesIn(body)) if (!codes.includes(code) && codes.length < TAX_CODES_MAX) codes.push(code);

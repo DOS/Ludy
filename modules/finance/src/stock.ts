@@ -24,6 +24,8 @@ import { loadWarehouseForRead, resolveWarehouseId } from './stock-warehouse.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const BATCH_CHUNK_SIZE = 500;
 
 const pgCode = (error: unknown) => (error as { code?: string } | null)?.code;
 const pgMessage = (error: unknown) => String((error as { message?: unknown } | null)?.message ?? '');
@@ -56,74 +58,116 @@ export interface StockMoveWrite {
     | { type: 'transfer'; transferLineId: string; side: 'out' | 'in' };
 }
 
-// The date a move is written with. A month the entity has closed takes no move (the database refuses one, 20261124020000), and a non-count move dated on or before an item's latest
+// The date each move is written with. A month the entity has closed takes no move (the database refuses one, 20261124020000), and a non-count move dated on or before an item's latest
 // confirmed stock count would count stock twice (the database refuses one, 20270328240000), so a move before that floor is written on today (or refused when the count itself is dated
 // today, rather than pushing a move into the future), whatever its source: a correction is a move of the open month after the count, never back-dated, and a reversal never precedes the
-// move it reverses. The entity's lock is taken shared first, so this read cannot miss a close or a count confirmation that is running.
-async function openMoveDate(ctx: CommandContext, itemId: string, date: string, source: StockMoveWrite['source']): Promise<string> {
-  const item = await ctx.trx.selectFrom('ludy_finance.stock_item').select('legal_entity_id').where('org_id', '=', ctx.orgId).where('id', '=', itemId).executeTakeFirst();
-  // An item that is not there is refused by the insert, with the foreign key's own error.
-  if (!item) return date;
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${stockMoveLockKey(ctx.orgId, item.legal_entity_id)}, 0))`.execute(ctx.trx);
-  const reversesId = source.type === 'reversal' ? source.reversesMoveId : null;
-  const { rows } = await sql<{ first_open: string | null; after_count: string | null; reversed_date: string | null }>`
-    SELECT
-      (SELECT (pg_catalog.max(p.period_month) + interval '1 month')::date::text
-       FROM ludy_finance.stock_period p
-       WHERE p.org_id = ${ctx.orgId}::uuid AND p.legal_entity_id = ${item.legal_entity_id}::uuid) AS first_open,
-      CASE WHEN ${source.type}::text = 'count' THEN NULL ELSE (
-        SELECT (pg_catalog.max(c.count_date) + 1)::date::text
-        FROM ludy_finance.stock_count_line l
-        JOIN ludy_finance.stock_count c ON c.org_id = l.org_id AND c.id = l.count_id
-        WHERE l.org_id = ${ctx.orgId}::uuid
-          AND l.legal_entity_id = ${item.legal_entity_id}::uuid
-          AND l.item_id = ${itemId}::uuid
-          AND c.legal_entity_id = ${item.legal_entity_id}::uuid
-          AND c.status = 'confirmed'
-      ) END AS after_count,
-      CASE WHEN ${reversesId}::uuid IS NULL THEN NULL ELSE (
-        SELECT m.move_date::text
-        FROM ludy_finance.stock_move m
-        WHERE m.org_id = ${ctx.orgId}::uuid AND m.id = ${reversesId}::uuid
-      ) END AS reversed_date`.execute(ctx.trx);
-  const firstOpen = rows[0]?.first_open ?? null;
-  const afterCount = rows[0]?.after_count ?? null;
-  const reversedDate = rows[0]?.reversed_date ?? null;
-  const floor = [firstOpen, afterCount, reversedDate].filter((v): v is string => v !== null).sort().at(-1) ?? null;
-  if (floor === null || date >= floor) return date;
-  const today = await databaseToday(ctx.trx);
-  if (afterCount !== null && today < afterCount) {
-    throw new DomainError(
-      'STOCK_COUNT_MOVE_DATE',
-      409,
-      'Mặt hàng này đã kiểm kê xác nhận đến ngày hôm nay nên chưa thể ghi biến động cùng ngày; hãy ghi vào ngày sau kiểm kê',
-    );
-  }
-  return today >= floor ? today : floor;
-}
-
-export async function writeStockMove(ctx: CommandContext, move: StockMoveWrite): Promise<string> {
+// move it reverses. Each entity's lock is taken shared first (in sorted entity order), so these reads cannot miss a close or a count confirmation that is running.
+export async function writeStockMovesBatch(ctx: CommandContext, moves: readonly StockMoveWrite[]): Promise<string[]> {
+  if (moves.length === 0) return [];
   const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-  const date = await openMoveDate(ctx, move.itemId, move.date, move.source);
+
+  const uniqueItemIds = [...new Set(moves.map((m) => m.itemId))];
+  const itemRows = await ctx.trx
+    .selectFrom('ludy_finance.stock_item')
+    .select(['id', 'legal_entity_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', uniqueItemIds)
+    .execute();
+  const entityByItem = new Map<string, string>(itemRows.map((r) => [r.id, r.legal_entity_id]));
+
+  const entityIds = [...new Set(itemRows.map((r) => r.legal_entity_id))].sort();
+  for (const entityId of entityIds) {
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended(${stockMoveLockKey(ctx.orgId, entityId)}, 0))`.execute(ctx.trx);
+  }
+
+  const firstOpenByEntity = new Map<string, string>();
+  if (entityIds.length > 0) {
+    const { rows } = await sql<{ legal_entity_id: string; first_open: string }>`
+      SELECT p.legal_entity_id::text AS legal_entity_id, (pg_catalog.max(p.period_month) + interval '1 month')::date::text AS first_open
+      FROM ludy_finance.stock_period p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.legal_entity_id = ANY (${entityIds}::uuid[])
+      GROUP BY p.legal_entity_id`.execute(ctx.trx);
+    for (const r of rows) {
+      if (r.first_open) firstOpenByEntity.set(r.legal_entity_id, r.first_open);
+    }
+  }
+
+  const nonCountItemIds = [...new Set(moves.filter((m) => m.source.type !== 'count' && entityByItem.has(m.itemId)).map((m) => m.itemId))];
+  const afterCountByItem = new Map<string, string>();
+  if (nonCountItemIds.length > 0 && entityIds.length > 0) {
+    const { rows } = await sql<{ item_id: string; after_count: string }>`
+      SELECT l.item_id::text AS item_id, (pg_catalog.max(c.count_date) + 1)::date::text AS after_count
+      FROM ludy_finance.stock_count_line l
+      JOIN ludy_finance.stock_count c ON c.org_id = l.org_id AND c.id = l.count_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ANY (${entityIds}::uuid[])
+        AND l.item_id = ANY (${nonCountItemIds}::uuid[])
+        AND c.legal_entity_id = l.legal_entity_id
+        AND c.status = 'confirmed'
+      GROUP BY l.item_id`.execute(ctx.trx);
+    for (const r of rows) {
+      if (r.after_count) afterCountByItem.set(r.item_id, r.after_count);
+    }
+  }
+
+  const reversesIds = [...new Set(moves.flatMap((m) => (m.source.type === 'reversal' ? [m.source.reversesMoveId] : [])))];
+  const reversedDateById = new Map<string, string>();
+  if (reversesIds.length > 0) {
+    const { rows } = await sql<{ id: string; move_date: string }>`
+      SELECT m.id::text AS id, m.move_date::text AS move_date
+      FROM ludy_finance.stock_move m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.id = ANY (${reversesIds}::uuid[])`.execute(ctx.trx);
+    for (const r of rows) reversedDateById.set(r.id, r.move_date);
+  }
+
   // The try of a line: one more than the moves it already made (the database accepts it only when the one before was reversed, and keeps two writers from taking the same).
-  const attempt =
-    move.source.type === 'document_line'
-      ? Number(
-          (
-            await ctx.trx
-              .selectFrom('ludy_finance.stock_move')
-              .select(sql<string>`coalesce(max(line_attempt), 0) + 1`.as('n'))
-              .where('org_id', '=', ctx.orgId)
-              .where('document_id', '=', move.source.documentId)
-              .where('line_no', '=', move.source.lineNo)
-              .where('source_type', '=', 'document_line')
-              .executeTakeFirstOrThrow()
-          ).n,
-        )
-      : null;
-  const row = await ctx.trx
-    .insertInto('ludy_finance.stock_move')
-    .values({
+  const docIds = [...new Set(moves.flatMap((m) => (m.source.type === 'document_line' ? [m.source.documentId] : [])))];
+  const maxAttemptByDocLine = new Map<string, number>();
+  if (docIds.length > 0) {
+    const { rows } = await sql<{ document_id: string; line_no: number; max_attempt: number }>`
+      SELECT m.document_id::text AS document_id, m.line_no, pg_catalog.max(m.line_attempt)::int AS max_attempt
+      FROM ludy_finance.stock_move m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.source_type = 'document_line'
+        AND m.document_id = ANY (${docIds}::uuid[])
+      GROUP BY m.document_id, m.line_no`.execute(ctx.trx);
+    for (const r of rows) maxAttemptByDocLine.set(`${r.document_id}:${r.line_no}`, Number(r.max_attempt));
+  }
+
+  let today: string | null = null;
+  const rowsToInsert = [];
+  for (const move of moves) {
+    const entityId = entityByItem.get(move.itemId);
+    let date = move.date;
+    // An item that is not there is refused by the insert, with the foreign key's own error.
+    if (entityId !== undefined) {
+      const firstOpen = firstOpenByEntity.get(entityId) ?? null;
+      const afterCount = move.source.type === 'count' ? null : (afterCountByItem.get(move.itemId) ?? null);
+      const reversedDate = move.source.type === 'reversal' ? (reversedDateById.get(move.source.reversesMoveId) ?? null) : null;
+      const floor = [firstOpen, afterCount, reversedDate].filter((v): v is string => v !== null).sort().at(-1) ?? null;
+      if (floor !== null && date < floor) {
+        if (today === null) today = await databaseToday(ctx.trx);
+        if (afterCount !== null && today < afterCount) {
+          throw new DomainError(
+            'STOCK_COUNT_MOVE_DATE',
+            409,
+            'Mặt hàng này đã kiểm kê xác nhận đến ngày hôm nay nên chưa thể ghi biến động cùng ngày; hãy ghi vào ngày sau kiểm kê',
+          );
+        }
+        date = today >= floor ? today : floor;
+      }
+    }
+
+    let attempt: number | null = null;
+    if (move.source.type === 'document_line') {
+      const key = `${move.source.documentId}:${move.source.lineNo}`;
+      attempt = (maxAttemptByDocLine.get(key) ?? 0) + 1;
+      maxAttemptByDocLine.set(key, attempt);
+    }
+
+    rowsToInsert.push({
       org_id: ctx.orgId,
       item_id: move.itemId,
       move_date: date,
@@ -147,10 +191,21 @@ export async function writeStockMove(ctx: CommandContext, move: StockMoveWrite):
       transfer_line_id: move.source.type === 'transfer' ? move.source.transferLineId : null,
       transfer_side: move.source.type === 'transfer' ? move.source.side : null,
       created_by: userId,
-    })
-    .returning('id')
-    .executeTakeFirstOrThrow();
-  return row.id;
+    });
+  }
+
+  const ids: string[] = [];
+  for (let start = 0; start < rowsToInsert.length; start += BATCH_CHUNK_SIZE) {
+    const chunk = rowsToInsert.slice(start, start + BATCH_CHUNK_SIZE);
+    const inserted = await ctx.trx.insertInto('ludy_finance.stock_move').values(chunk).returning('id').execute();
+    for (const r of inserted) ids.push(r.id);
+  }
+  return ids;
+}
+
+export async function writeStockMove(ctx: CommandContext, move: StockMoveWrite): Promise<string> {
+  const [id] = await writeStockMovesBatch(ctx, [move]);
+  return id as string;
 }
 
 type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
@@ -349,9 +404,9 @@ export const stockAliasList = defineQuery({
 export const stockMoveRecord = defineCommand({
   name: 'finance.stock_move.record',
   input: zStockMoveRecord,
-  risk: 'R1',
+  risk: 'R2',
   sideEffect: 'internal',
-  access: EDITORS,
+  access: MANAGERS,
   target: (input) => ({ type: 'finance.stock_item', id: input.itemId }),
   handler: async (ctx, input): Promise<{ id: string }> => {
     const item = await loadItem(ctx, input.itemId);
@@ -432,30 +487,59 @@ export const stockMoveReverse = defineCommand({
 
 export const stockItemList = defineQuery({
   name: 'finance.stock_item.list',
-  input: z.strictObject({ legalEntityId: zId.optional(), includeInactive: z.boolean().optional() }),
+  input: z.strictObject({
+    legalEntityId: zId.optional(),
+    includeInactive: z.boolean().optional(),
+    search: z.string().trim().max(120).optional(),
+    limit: z.number().int().min(1).max(1000).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
+  }),
   access: ALL,
   handler: async (ctx, input): Promise<StockItem[]> => {
+    const moveAgg = ctx.trx
+      .selectFrom('ludy_finance.stock_move as m')
+      .select(['m.org_id', 'm.item_id'])
+      .select(sql<string>`coalesce(pg_catalog.sum(m.quantity), 0)::text`.as('on_hand'))
+      .select(sql<number>`pg_catalog.count(*)::int`.as('moves'))
+      .where('m.org_id', '=', ctx.orgId)
+      .$if(Boolean(input.legalEntityId), (qb) => qb.where('m.legal_entity_id', '=', input.legalEntityId as string))
+      .groupBy(['m.org_id', 'm.item_id'])
+      .as('agg');
+
     let query = ctx.trx
       .selectFrom('ludy_finance.stock_item as i')
-      .select(['i.id', 'i.legal_entity_id', 'i.code', 'i.name', 'i.unit', 'i.kind', 'i.stock_account', 'i.trade', 'i.active', 'i.track_lots'])
-      .select((eb) => [
-        eb
-          .selectFrom('ludy_finance.stock_move as m')
-          .select(sql<string>`coalesce(sum(m.quantity), 0)::text`.as('s'))
-          .whereRef('m.org_id', '=', 'i.org_id')
-          .whereRef('m.item_id', '=', 'i.id')
-          .as('on_hand'),
-        eb
-          .selectFrom('ludy_finance.stock_move as m')
-          .select(sql<number>`count(*)::int`.as('n'))
-          .whereRef('m.org_id', '=', 'i.org_id')
-          .whereRef('m.item_id', '=', 'i.id')
-          .as('moves'),
+      .leftJoin(moveAgg, (join) => join.onRef('agg.org_id', '=', 'i.org_id').onRef('agg.item_id', '=', 'i.id'))
+      .select([
+        'i.id',
+        'i.legal_entity_id',
+        'i.code',
+        'i.name',
+        'i.unit',
+        'i.kind',
+        'i.stock_account',
+        'i.trade',
+        'i.active',
+        'i.track_lots',
+        'agg.on_hand',
+        'agg.moves',
       ])
       .where('i.org_id', '=', ctx.orgId);
     if (input.legalEntityId) query = query.where('i.legal_entity_id', '=', input.legalEntityId);
     if (!input.includeInactive) query = query.where('i.active', '=', true);
-    const rows = await query.orderBy('i.code').execute();
+    if (input.search) {
+      const escaped = input.search.replace(/[\\%_]/g, '\\$&');
+      const pattern = `%${escaped}%`;
+      query = query.where((eb) =>
+        eb.or([
+          sql<boolean>`i.code ILIKE ${pattern} ESCAPE '\\'`,
+          sql<boolean>`i.name ILIKE ${pattern} ESCAPE '\\'`,
+        ]),
+      );
+    }
+    query = query.orderBy('i.code').orderBy('i.id');
+    if (input.limit !== undefined) query = query.limit(input.limit);
+    if (input.offset !== undefined) query = query.offset(input.offset);
+    const rows = await query.execute();
     return rows.map((r) => ({
       id: r.id,
       legalEntityId: r.legal_entity_id,
@@ -509,7 +593,17 @@ export async function reverseLiveReturns(ctx: CommandContext, moveId: string, da
   await lockSaleReturns(ctx, moveId);
   const live = await liveReturnsOf(ctx, moveId);
   // An undo is never dated before the return it undoes (a void dated in October of a sale returned in November would leave October with a move that cancels nothing there).
-  for (const back of live) await writeStockMove(ctx, { itemId: back.itemId, date: back.date > date ? back.date : date, quantity: oppositeQuantity(back.quantity), warehouseId: back.warehouseId, lotId: back.lotId, source: { type: 'reversal', reversesMoveId: back.id } });
+  await writeStockMovesBatch(
+    ctx,
+    live.map((back) => ({
+      itemId: back.itemId,
+      date: back.date > date ? back.date : date,
+      quantity: oppositeQuantity(back.quantity),
+      warehouseId: back.warehouseId,
+      lotId: back.lotId,
+      source: { type: 'reversal', reversesMoveId: back.id },
+    })),
+  );
   return live.length;
 }
 

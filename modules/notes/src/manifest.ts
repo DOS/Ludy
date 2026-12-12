@@ -17,7 +17,7 @@ export const notesManifest = defineModule({
       attachment_blob_doomed: columns(['storage_key', 'queued_at', 'not_before', 'claimed_until', 'attempts']),
       link: columns(['org_id', 'id', 'note_id', 'todo_id', 'target_type', 'target_id', 'party_id', 'file_id', 'task_id', 'created_by', 'created_at']),
       note: columns(
-        ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at', 'actor_origin', 'ai_grant_id', 'ai_coworker', 'mcp_dedupe_key'],
+        ['org_id', 'id', 'author_user_id', 'notebook_id', 'source_meeting_id', 'source_kind', 'visibility', 'editable_by_org', 'parent_note_id', 'last_edited_by', 'pinned', 'tainted', 'summary_run_ids', 'revision', 'created_at', 'updated_at', 'archived_at', 'deleted_at', 'actor_origin', 'ai_grant_id', 'ai_coworker', 'mcp_dedupe_key'],
         { title: 'pii', body: 'pii', tags: 'pii', search: 'pii' },
       ),
       // The metadata of a member's live notes for the member-bound MCP grant (#7656): a copy of the note's own columns kept by a trigger, never the body. Title and tags are free text, so pii.
@@ -50,6 +50,11 @@ export const notesManifest = defineModule({
       ),
       // Per-member revocable personal to-do ICS feed (#6752, ADR-0067): SHA-256 token hash only.
       todo_feed: columns(['org_id', 'id', 'owner_user_id', 'token_sha256', 'include_titles', 'revoked_at', 'created_at', 'updated_at']),
+      // Author-only saved smart filters on My Work (#8350, ADR-0037): name and criteria free text are private to the owner, so pii.
+      todo_filter: columns(
+        ['org_id', 'id', 'owner_user_id', 'icon', 'color', 'pinned', 'sort_order', 'revision', 'created_at', 'updated_at'],
+        { name: 'pii', criteria: 'pii' },
+      ),
       // A member's own to-do list (#3558), always private: its name and section names are free text, so pii.
       todo_list: columns(
         ['org_id', 'id', 'owner_user_id', 'color', 'sort_key', 'revision', 'created_at', 'updated_at', 'deleted_at'],
@@ -67,6 +72,7 @@ export const notesManifest = defineModule({
     { type: 'notes.notebook', table: 'notebook', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.template', table: 'note_template', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.todo', table: 'todo', legalEntityScoped: false, audit: 'command' },
+    { type: 'notes.todo_filter', table: 'todo_filter', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.todo_list', table: 'todo_list', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.

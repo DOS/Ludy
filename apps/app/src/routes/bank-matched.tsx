@@ -15,6 +15,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useMatchText } from '../components/bank-match-text.ts';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
@@ -105,17 +106,28 @@ function Unlink({ linkId, code }: { linkId: string; code: string }) {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="pointer-coarse:min-h-11"
-        loading={sending}
-        aria-label={t('unlinkFor', { code })}
-        onClick={() => void send()}
+      <ConfirmDialog
+        destructive
+        disabled={sending}
+        title={t('unlinkConfirmTitle')}
+        description={t('unlinkConfirmDesc', { code })}
+        confirm={t('unlinkConfirmBtn')}
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:min-h-11 pointer-coarse:min-h-11"
+            loading={sending}
+            aria-label={t('unlinkFor', { code })}
+          />
+        }
+        onConfirm={() => {
+          if (!sending) void send();
+        }}
       >
         {t('unlink')}
-      </Button>
+      </ConfirmDialog>
       {error !== null && <ErrorText>{errorMessage(error)}</ErrorText>}
     </div>
   );
@@ -147,7 +159,7 @@ export function BankMatchedPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <Link to="/o/$slug/bank" params={{ slug }} className="text-sm text-link hover:underline">
+          <Link to="/o/$slug/bank" params={{ slug }} className="inline-flex items-center text-sm text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
             {t('back')}
           </Link>
         }
@@ -193,7 +205,7 @@ export function BankMatchedPage() {
                     {item.approvedBy?.name ?? t('noApprover')}
                     {item.approvedAt ? <span className="block text-subtle-foreground">{f.date(item.approvedAt.slice(0, 10))}</span> : null}
                     {item.proposalId ? (
-                      <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.proposalId }} className="block text-link hover:underline">
+                      <Link to="/o/$slug/inbox/$id" params={{ slug, id: item.proposalId }} className="flex w-fit items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
                         {t('openProposal')}
                       </Link>
                     ) : null}

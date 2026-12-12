@@ -17,6 +17,8 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.vacantSeat', params: {} },
   { key: 'projects.waitingStuck', params: { days: 3 } },
   { key: 'projects.blockingTasks', params: { count: 2 } },
+  { key: 'projects.budgetWarning', params: { pct: 85 } },
+  { key: 'projects.budgetExceeded', params: { pct: 112 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 

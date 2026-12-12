@@ -403,6 +403,25 @@ export type ChannelConnectionStatus = (typeof CHANNEL_CONNECTION_STATUSES)[numbe
 // no Kysely type: only the credential_* definers reach it.
 export type ChannelConnectionTable = Refine<G.KernelChannelConnectionTable, { status: Generated<ChannelConnectionStatus> }>;
 
+// Zalo OA follower broadcast (#8182): drafts, per-OA monthly cap and cooldown settings, and keyed-hash opt-outs.
+export const ZALO_BROADCAST_STATUSES = ['draft', 'queued', 'sending', 'sent', 'failed', 'unknown', 'cancelled'] as const;
+type ZaloBroadcastStatus = (typeof ZALO_BROADCAST_STATUSES)[number];
+export const ZALO_BROADCAST_ORIGINS = ['human', 'ai'] as const;
+type ZaloBroadcastOrigin = (typeof ZALO_BROADCAST_ORIGINS)[number];
+export const ZALO_BROADCAST_OPT_OUT_REASONS = ['unfollow', 'stop_request', 'manual'] as const;
+type ZaloBroadcastOptOutReason = (typeof ZALO_BROADCAST_OPT_OUT_REASONS)[number];
+
+type ZaloBroadcastConfigTable = G.KernelZaloBroadcastConfigTable;
+type ZaloBroadcastOptOutTable = Refine<G.KernelZaloBroadcastOptOutTable, { reason: ZaloBroadcastOptOutReason }>;
+type ZaloBroadcastTable = Refine<
+  G.KernelZaloBroadcastTable,
+  {
+    status: Generated<ZaloBroadcastStatus>;
+    origin: Generated<ZaloBroadcastOrigin>;
+    actor_origin: Generated<ActorOrigin>;
+  }
+>;
+
 // The ledger of visible calls to outside services (Social plan §3.4): a call is recorded as started before it is made.
 export const EXTERNAL_CALL_STATES = ['started', 'succeeded', 'failed', 'ambiguous'] as const;
 export type ExternalCallState = (typeof EXTERNAL_CALL_STATES)[number];
@@ -1356,15 +1375,32 @@ export type CrmImportRowTable = Refine<
 // while the customer has not, resolved when a person closes it; an outbound message is queued, sending, sent, failed or unknown.
 export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
+// Who linked a thread to its customer (#8188): a person, or a connected AI app (a 'grant'); stamped by the database, null exactly when the thread has no customer.
+export const CONVERSATION_PARTY_LINKED_BYS = ['person', 'grant'] as const;
 // The intent a person applies to a conversation (CV3, #2306); what the AI coworker suggests is never stored, only this decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
 export const MESSAGE_HIDE_REQUESTS = ['hide', 'unhide'] as const;
+export const MESSAGE_TEMPLATE_KINDS = ['zalo_share_info'] as const;
+export const CONTACT_SHARE_CONSENT_SOURCES = ['zalo_share_info'] as const;
+export const CONTACT_SHARE_PENDING_PHONE_STATUSES = ['none', 'pending', 'accepted', 'dismissed'] as const;
+export type ContactShareConsentTable = Refine<
+  G.KernelContactShareConsentTable,
+  {
+    source: ColumnType<(typeof CONTACT_SHARE_CONSENT_SOURCES)[number], (typeof CONTACT_SHARE_CONSENT_SOURCES)[number], G.NotGranted>;
+    pending_phone_status: Generated<(typeof CONTACT_SHARE_PENDING_PHONE_STATUSES)[number]>;
+  }
+>;
 export type ConversationTable = Refine<
   G.KernelConversationTable,
-  { kind: (typeof CONVERSATION_KINDS)[number]; status: Generated<(typeof CONVERSATION_STATUSES)[number]>; intent: (typeof CONVERSATION_INTENTS)[number] | null }
+  {
+    kind: (typeof CONVERSATION_KINDS)[number];
+    status: Generated<(typeof CONVERSATION_STATUSES)[number]>;
+    intent: (typeof CONVERSATION_INTENTS)[number] | null;
+    party_linked_by: (typeof CONVERSATION_PARTY_LINKED_BYS)[number] | null;
+  }
 >;
 export type ConversationMessageTable = Refine<
   G.KernelConversationMessageTable,
@@ -1374,6 +1410,7 @@ export type ConversationMessageTable = Refine<
     author_kind: (typeof MESSAGE_AUTHOR_KINDS)[number];
     send_state: (typeof MESSAGE_SEND_STATES)[number] | null;
     hide_request: (typeof MESSAGE_HIDE_REQUESTS)[number] | null;
+    template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
   }
 >;
 // A customer's image of a message (#2357): pending while only the platform's address is known, stored once its bytes are.
@@ -1418,9 +1455,11 @@ export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
 // How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
 export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
-// Zalo ZNS booking reminders (#6829, #8197): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
+// Zalo ZNS booking reminders and order notices (#6829, #8197, #8178): PDPL consent sources, notice types, and send lead/status on the shared monthly cap ledger.
 export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'page_unverified', 'zalo_share_info', 'manual'] as const;
-export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off'] as const;
+export const PARTY_ZNS_CONSENT_SOURCES = ['manual', 'zalo_share_info'] as const;
+export const ORDER_ZNS_NOTICE_TYPES = ['order_confirmed', 'order_shipped', 'order_delivered'] as const;
+export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off', 'auto'] as const;
 export const BOOKING_ZNS_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
 export type CrmBookingTable = Refine<
   G.CrmBookingTable,
@@ -1437,8 +1476,21 @@ export type CrmBookingTable = Refine<
 export type CrmBookingZnsSendTable = Refine<
   G.CrmBookingZnsSendTable,
   {
+    notice_type: (typeof ORDER_ZNS_NOTICE_TYPES)[number] | null;
     lead: (typeof BOOKING_ZNS_SEND_LEADS)[number];
     status: Generated<(typeof BOOKING_ZNS_SEND_STATUSES)[number]>;
+  }
+>;
+export type CrmOrderZnsTemplateTable = Refine<
+  G.CrmOrderZnsTemplateTable,
+  {
+    notice_type: (typeof ORDER_ZNS_NOTICE_TYPES)[number];
+  }
+>;
+export type CrmPartyZnsConsentTable = Refine<
+  G.CrmPartyZnsConsentTable,
+  {
+    consent_source: (typeof PARTY_ZNS_CONSENT_SOURCES)[number];
   }
 >;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
@@ -1504,6 +1556,10 @@ export const TODO_STATUSES = ['open', 'done', 'handed_over', 'cancelled'] as con
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 export type NotesTodoTable = Refine<G.NotesTodoTable, { status: Generated<TodoStatus> }>;
 export type NotesTodoFeedTable = G.NotesTodoFeedTable;
+// Author-only saved smart filters on My Work (#8350, ADR-0037).
+export const TODO_FILTER_COLORS = ['slate', 'blue', 'emerald', 'amber', 'rose', 'violet'] as const;
+export type TodoFilterColor = (typeof TODO_FILTER_COLORS)[number];
+export type NotesTodoFilterTable = Refine<G.NotesTodoFilterTable, { color: TodoFilterColor | null }>;
 
 // The ads module (#2217, ADR-0040): the level of a row of daily figures (the account, or one of its campaigns), how a sync
 // of an ad account ended, and how it failed (the channel layer's typed errors).
@@ -1642,7 +1698,7 @@ export type AdsAdCampaignRequestTable = Refine<
 // An automatic Boost rule (#6511, W6): the values an approval froze, and the posts the rule dealt with. The database's guards hold who writes them
 // (ludy_ads.autoboost_rule_guard, ludy_ads.autoboost_post_guard).
 export const AD_AUTOBOOST_AUDIENCES = ['vn_all', 'vn_young', 'vn_women', 'hcm_hn'] as const;
-export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval'] as const;
+export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval', 'refused'] as const;
 export type AdsAdAutoboostRuleTable = Refine<
   G.AdsAdAutoboostRuleTable,
   {
@@ -2661,6 +2717,12 @@ export const PROJECT_STATUSES = ['active', 'on_hold', 'done', 'archived'] as con
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 export const PROJECT_VISIBILITIES = ['org', 'private'] as const;
 export type ProjectVisibility = (typeof PROJECT_VISIBILITIES)[number];
+export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retainer'] as const;
+export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
+export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
+export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
 export type ProjectColumnStatus = (typeof PROJECT_COLUMN_STATUSES)[number];
 export const PROJECT_COLUMN_COLORS = ['neutral', 'primary', 'warning', 'proposal', 'success', 'destructive'] as const;
@@ -2680,6 +2742,9 @@ export type ProjectsProjectTable = Refine<
   {
     status: Generated<ProjectStatus>;
     visibility: Generated<ProjectVisibility>;
+    billing_mode: ProjectBillingMode | null;
+    budget_currency: Generated<ProjectBudgetCurrency>;
+    health_status: ProjectHealthStatus | null;
   }
 >;
 
@@ -3380,7 +3445,9 @@ type Refined = Tables<{
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;
@@ -3480,6 +3547,7 @@ type Refined = Tables<{
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
+  'ludy_notes.todo_filter': NotesTodoFilterTable;
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
@@ -3559,6 +3627,7 @@ type Refined = Tables<{
   'ludy_kernel.audit_event': AuditEventTable;
   'ludy_kernel.party': PartyTable;
   'ludy_kernel.contact_point': ContactPointTable;
+  'ludy_kernel.contact_share_consent': ContactShareConsentTable;
   'ludy_kernel.file': FileTable;
   'ludy_kernel.file_upload': FileUploadTable;
   'ludy_kernel.extraction': ExtractionTable;
@@ -3604,6 +3673,9 @@ type Refined = Tables<{
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
+  'ludy_kernel.zalo_broadcast': ZaloBroadcastTable;
+  'ludy_kernel.zalo_broadcast_config': ZaloBroadcastConfigTable;
+  'ludy_kernel.zalo_broadcast_opt_out': ZaloBroadcastOptOutTable;
   'ludy_finance.purchase_document': PurchaseDocumentTable;
   'ludy_finance.journal_entry': JournalEntryTable;
   'ludy_finance.org_account': OrgAccountTable;

@@ -11,6 +11,7 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
+import { projectsPortfolioOverview } from './portfolio.ts';
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
 import {
   tasksFromSourceConfirm,
@@ -19,6 +20,14 @@ import {
   tasksFromSourceStatus,
 } from './tasks-from-source.ts';
 import { projectWeeklyStatusSendMail, projectWeeklyStatusShareNote, projectWeeklyStatusSource } from './weekly-status.ts';
+import {
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
+} from './budget-health.ts';
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -138,10 +147,13 @@ import {
 import {
   projectTimeDelete,
   projectTimeExportCsv,
+  projectTimeInvoiceHandoff,
   projectTimeLog,
+  projectTimeMarkBilled,
   projectTimeStart,
   projectTimeStop,
   projectTimeSummary,
+  projectTimeUnmarkBilled,
   projectTimeUpdate,
 } from './time.ts';
 import {
@@ -199,10 +211,13 @@ export {
   projectTimeCsvCell,
   projectTimeDelete,
   projectTimeExportCsv,
+  projectTimeInvoiceHandoff,
   projectTimeLog,
+  projectTimeMarkBilled,
   projectTimeStart,
   projectTimeStop,
   projectTimeSummary,
+  projectTimeUnmarkBilled,
   projectTimeUpdate,
   resolveLogTimestamps,
   resolveUpdatedCompletedTimestamps,
@@ -536,6 +551,12 @@ export {
   projectTaskAttachmentDownloadMeta,
   projectTaskAttachmentList,
   type ProjectTaskAttachmentDownloadMeta,
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
 };
 export {
   projectArchive,
@@ -600,6 +621,8 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeLog,
   projectTimeUpdate,
   projectTimeDelete,
+  projectTimeMarkBilled,
+  projectTimeUnmarkBilled,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
   ...projectAutomationCommands,
@@ -615,6 +638,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectUnassignedTasks,
   projectTaskProjects,
   projectsToday,
+  projectsPortfolioOverview,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
   tasksFromNoteSeats,
@@ -642,6 +666,9 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectGithubQueries,
   projectTimeSummary,
   projectTimeExportCsv,
+  projectTimeInvoiceHandoff,
+  projectBudgetRetainerRollover,
+  projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
   ...projectDeliveryAnalyticsQueries,

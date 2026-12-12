@@ -6,14 +6,15 @@ import { zId } from './schemas.ts';
 
 // The scopes an MCP grant may hold. @ludy/kernel-runtime keeps the list the runtime enforces (MCP_SCOPES) and
 // ludy_kernel.agent_grant's CHECK the same one; a test pins the two lists.
-// `ludy.member.read` is the private scope of a member grant (design note on #2975, slice 3): it ships dark. The database accepts it on a member grant, but the runtime's own
-// list (MCP_SCOPES) does not have it yet, so no query can declare it, and no screen asks for it; it joins that list with the first query that declares it (step 3d).
+// `ludy.member.read` is the private scope of a member grant (design note on #2975, slice 3; #7647): offered only on a member grant as an explicit unticked opt-in,
+// never on a company grant, and backs `ludy_my_tasks`, `ludy_my_meetings` (published minutes and action items only, unexpired text retention), and `ludy_my_notes` (metadata only from `ludy_notes.note_meta`).
 // The write scopes are a company grant's alone and each comes with `ludy.read` (ADR-0051 decision 11, #3858): `ludy.social.draft` (#3227: the one command that creates a draft Social post for a person to
 // review), per line `ludy.engage.write` (Hộp thư and CRM) and `ludy.ads.draft` (ads drafts), and `ludy.notes.draft_write` (#6826: create-only unpublished AI draft notes for a person to review). A write scope lets a call reach a command that declares it; an R2 or R3 command that declares it only
 // ever becomes a proposal a person approves (decision 10, a later slice).
 export const MCP_SCOPE_IDS = ['ludy.read', 'ludy.member.read', 'ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] as const;
 // The write scopes among them, in the order the consent page lists them.
 export const MCP_WRITE_SCOPE_IDS = ['ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] as const;
+export const MCP_MEMBER_READ_SCOPE_ID = 'ludy.member.read' as const;
 export type McpWriteScopeId = (typeof MCP_WRITE_SCOPE_IDS)[number];
 export type McpScopeId = (typeof MCP_SCOPE_IDS)[number];
 export const zMcpScope = z.enum(MCP_SCOPE_IDS);
@@ -120,3 +121,56 @@ export const zMcpWakeWithSecret = zMcpWakeView.extend({ secret: z.string().nulla
 export type McpWakeWithSecret = z.infer<typeof zMcpWakeWithSecret>;
 export const zMcpWakeTested = z.strictObject({ grantId: zId, eventId: zId, queued: z.literal(true) });
 export const zMcpWakeCleared = z.strictObject({ grantId: zId, cleared: z.literal(true) });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Member-private MCP read tools (#7647, ADR-0049, ADR-0051 decision 2; scope `ludy.member.read`, member-bound grants only)
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+export const MCP_MY_TASKS_STATES = ['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled'] as const;
+export const MCP_MY_TASKS_OPEN_STATES = ['todo', 'in_progress', 'waiting', 'in_review'] as const;
+export const MCP_MY_TASKS_DEFAULT = 25;
+export const MCP_MY_TASKS_MAX = 50;
+export const zMcpMyTasksInput = z.strictObject({
+  status: z
+    .enum(['open', ...MCP_MY_TASKS_STATES])
+    .default('open')
+    .describe('Filter tasks by status: "open" (default: todo, in_progress, waiting, in_review) or one specific state.'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MCP_MY_TASKS_MAX)
+    .default(MCP_MY_TASKS_DEFAULT)
+    .describe(`How many tasks to return (1 to ${MCP_MY_TASKS_MAX}, default ${MCP_MY_TASKS_DEFAULT}).`),
+});
+export type McpMyTasksInput = z.infer<typeof zMcpMyTasksInput>;
+
+export const MCP_MY_MEETINGS_DEFAULT = 10;
+export const MCP_MY_MEETINGS_MAX = 25;
+export const zMcpMyMeetingsInput = z.strictObject({
+  from: z.iso.datetime({ offset: true }).optional().describe('Only meetings that started at or after this time (ISO 8601 with an offset).'),
+  to: z.iso.datetime({ offset: true }).optional().describe('Only meetings that started before this time (ISO 8601 with an offset).'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MCP_MY_MEETINGS_MAX)
+    .default(MCP_MY_MEETINGS_DEFAULT)
+    .describe(`How many meetings to return (1 to ${MCP_MY_MEETINGS_MAX}, default ${MCP_MY_MEETINGS_DEFAULT}).`),
+});
+export type McpMyMeetingsInput = z.infer<typeof zMcpMyMeetingsInput>;
+
+export const MCP_MY_NOTES_DEFAULT = 25;
+export const MCP_MY_NOTES_MAX = 50;
+export const zMcpMyNotesInput = z.strictObject({
+  notebookId: zId.optional().describe('Only notes inside this notebook id.'),
+  tag: z.string().trim().min(1).max(60).optional().describe('Only notes carrying this exact tag.'),
+  includeArchived: z.boolean().default(false).describe('Include archived notes (default false).'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MCP_MY_NOTES_MAX)
+    .default(MCP_MY_NOTES_DEFAULT)
+    .describe(`How many note metadata records to return (1 to ${MCP_MY_NOTES_MAX}, default ${MCP_MY_NOTES_DEFAULT}).`),
+});
+export type McpMyNotesInput = z.infer<typeof zMcpMyNotesInput>;

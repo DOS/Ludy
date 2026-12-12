@@ -13,7 +13,7 @@ import { parseTiktokSecret, tiktokShops, type TiktokCaller } from './marketplace
 import { createTiktokToken } from './marketplace-tiktok-token.ts';
 
 // TikTok's consent page for a seller outside the US: `https://services.tiktokshop.com/open/authorize?service_id=...` (Partner Center, "Seller authorization guide"). The state comes back unchanged with the
-// code on the return address; the address itself is registered on the app, so it is not sent.
+// code on the return address; the address itself is registered on the app, so it is not sent. Customer-service buyer chat (#8186) reuses this same partner app authorization once `seller.cs.read` and `seller.cs.write` scopes are approved on the app in Partner Center.
 export const TIKTOK_AUTHORIZE_HOST = 'services.tiktokshop.com';
 export function tiktokAuthorizeUrl(input: { appKey: string; redirectUri: string; state: string }): string {
   // `appKey` is the port's name for the public id the consent page needs: for TikTok that is the Service ID.

@@ -29,7 +29,7 @@ vi.mock('../src/lib/api.ts', async () => {
 const { OrgMcpGrants } = await import('../src/components/org-mcp-grants.tsx');
 
 const members = [{ userId: 'u-1', displayName: 'Một', email: 'one@example.test' }];
-const grant = { id: 'g-1', userId: 'u-1', clientId: 'c', clientName: 'Claude', clientHost: 'claude.example.com', scopes: ['ludy.read'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', lastUsedAt: null, revokedAt: null, kind: 'company', mine: false };
+const grant = { id: 'g-1', userId: 'u-1', clientId: 'c', clientName: 'Claude', clientHost: 'claude.example.com', scopes: ['ludy.read'], createdAt: '2026-11-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', lastUsedAt: null as string | null, revokedAt: null as string | null, kind: 'company', mine: false };
 
 function render(role: string, locale: 'en' | 'vi' = 'en', grants: Array<typeof grant> = [grant], wakes: unknown[] = []): string {
   client.current.setQueryData(['mcp', 'grant', 'list'], grants);
@@ -91,6 +91,26 @@ describe('OrgMcpGrants by role', () => {
     expect(render('admin', 'en', [other], [])).not.toContain('org-mcp-wake-host');
     // Their own member-bound connection has the panel.
     expect(render('admin', 'en', [{ ...other, mine: true }])).toContain('org-mcp-wake');
+  });
+
+  it('highlights grants that hold the private member read scope in Settings and in ended history (#7647)', () => {
+    const withPrivate = { ...grant, id: 'g-priv', kind: 'member' as const, mine: true, scopes: ['ludy.read', 'ludy.member.read'] };
+    const enHtml = render('member', 'en', [withPrivate]);
+    expect(enHtml).toContain('data-testid="org-mcp-grant-private-scope"');
+    expect(enHtml).toContain(en.orgMcpGrants.memberKind);
+    expect(enHtml).toContain(en.orgMcpGrants.scope.ludy_member_read);
+    const viHtml = render('member', 'vi', [withPrivate]);
+    expect(viHtml).toContain('data-testid="org-mcp-grant-private-scope"');
+    expect(viHtml).toContain(viMessages.orgMcpGrants.memberKind);
+    expect(viHtml).toContain(viMessages.orgMcpGrants.scope.ludy_member_read);
+    // Plain member grant without ludy.member.read does not carry the private badge.
+    const plain = { ...grant, id: 'g-plain', kind: 'member' as const, mine: true, scopes: ['ludy.read'] };
+    expect(render('member', 'en', [plain])).not.toContain('data-testid="org-mcp-grant-private-scope"');
+    // Revoked private grant still shows its private scope badge in ended history.
+    const endedPrivate = { ...withPrivate, id: 'g-priv-ended', revokedAt: '2026-11-02T00:00:00.000Z' };
+    const endedHtml = render('owner', 'en', [endedPrivate]);
+    expect(endedHtml).toContain('data-testid="org-mcp-grant-private-scope"');
+    expect(endedHtml).toContain(en.orgMcpGrants.scope.ludy_member_read);
   });
 
   it('speaks Vietnamese with the same keys as English, for the new strings too', () => {

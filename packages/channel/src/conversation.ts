@@ -50,6 +50,8 @@ export interface InboundConversationEvent {
   referralAdId?: string | undefined;
   // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
   fromBot?: boolean | undefined;
+  // Read-only marketplace order reference when a buyer chat thread concerns a TikTok Shop order (#8186): validated order id only, zero buyer PII.
+  marketplaceOrderNo?: string | undefined;
 }
 
 // A change in a business account's connection to a bot (Telegram Business, #3191), as the platform told it. The id is the platform's
@@ -117,6 +119,8 @@ export interface ConversationReplyInput {
   callKey: string;
   // Whether this outbound message is an automated away reply (#6830): enforces strict standard window (never HUMAN_AGENT).
   isAutoReply?: boolean | undefined;
+  // Fixed Zalo OA share-info card payload (#8183): owner-configured title/subtitle (never AI text), sent via request_user_info template inside the active free window.
+  shareInfoCard?: { title: string; subtitle: string } | undefined;
 }
 
 export interface ConversationHideInput {

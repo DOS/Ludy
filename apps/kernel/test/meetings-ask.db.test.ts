@@ -641,9 +641,9 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
     }
     const id = randomUUID();
     await sqlAdmin(
-      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, status, last_seq, sender_unverified)
-       VALUES ($1, $2, $3, $4, $5, $6, 'new', 0, $7)`,
-      [orgId, id, connectionId, kind, `t-${id}`, partyId, senderUnverified],
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, party_id, party_linked_by, status, last_seq, sender_unverified)
+       VALUES ($1, $2, $3, $4, $5, $6, $8, 'new', 0, $7)`,
+      [orgId, id, connectionId, kind, `t-${id}`, partyId, senderUnverified, partyId === null ? null : 'person'],
     );
     return id;
   };
@@ -724,6 +724,25 @@ suite("the member's Vy answering across meetings (A3, #3161)", () => {
       expect(ok.sentences.map((s) => s.text)).toEqual(['Khách chốt hợp đồng giá 90 triệu.']);
       expect(ok.dropped).toBe(1);
       expect((await read(verified)).lines.map((l) => l.text)).toContain('Spoofask khách chốt hợp đồng SPOOF-SECRET-6620 giá 90 triệu');
+    } finally {
+      await setDirectRead('attendee', false);
+    }
+  });
+
+  it('a thread a connected app linked to a customer resolves to no customer until a person confirms the link (#8221)', async () => {
+    const victim = await newParty('Khách bị gắn nhầm');
+    const m = await meeting('recorder', 'Họp riêng của khách', 'attendees', ['attendee'], '2026-11-13T05:31:00Z');
+    await linkTo(m, 'party', victim);
+    await line(m, 'Gắnnhầm khách chốt hợp đồng GRANT-SECRET-8221', 'published', 1);
+    const thread = await newThread('email', victim, false);
+    await sqlAdmin("UPDATE ludy_kernel.conversation SET party_linked_by = 'grant' WHERE org_id = $1 AND id = $2", [orgId, thread]);
+    await setDirectRead('attendee', true);
+    try {
+      const read = () =>
+        runtime.query<{ lines: Array<{ text: string }> }>('meetings.ask.lines', { question: 'Gắnnhầm chốt hợp đồng?', target: { kind: 'thread', targetId: thread } }, { actor: asUser('attendee'), orgId });
+      expect((await read()).lines).toEqual([]);
+      await sqlAdmin("UPDATE ludy_kernel.conversation SET party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [orgId, thread]);
+      expect((await read()).lines.map((l) => l.text)).toContain('Gắnnhầm khách chốt hợp đồng GRANT-SECRET-8221');
     } finally {
       await setDirectRead('attendee', false);
     }

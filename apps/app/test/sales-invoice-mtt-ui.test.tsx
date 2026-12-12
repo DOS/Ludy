@@ -3,7 +3,7 @@
 // Circular 94/2026 notice on K series, Circular 91 Art. 10(1)(c) note and replace-only guard on M series,
 // "Ban le nhanh (MTT)" quick-draft preset defaults, >= 44 px touch targets, Ly coworker availability, and 100% AI-off save flow.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { computeLineTotals, sumLineTotals } from '@ludy/l10n-vn';
+import { normalizeVatRate, sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 import { vietnamToday, type EInvoiceDraftCheck, type EInvoiceDraftForm, type EInvoiceDraftSave, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSuggestInput, type EInvoiceSuggested } from '@ludy/kernel-contract';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,11 +46,12 @@ vi.mock('../src/lib/api.ts', async () => {
                 queryKey: [...path, opts?.input],
                 queryFn: async (): Promise<EInvoiceDraftCheck> => {
                   const computed = form.lines.map((line, idx) => {
-                    const totals = computeLineTotals({
-                      quantity: line.quantity,
-                      unitPrice: line.unitPrice,
-                      vatRate: line.vatRate,
-                    });
+                    const totals =
+                      tryComputeLineTotals({
+                        quantity: line.quantity,
+                        unitPrice: line.unitPrice,
+                        vatRate: line.vatRate,
+                      }) ?? { vatRate: normalizeVatRate(line.vatRate) ?? line.vatRate, amount: '0', vatAmount: '0' };
                     return {
                       lineNo: idx + 1,
                       description: line.description,

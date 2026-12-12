@@ -5,24 +5,34 @@
 import { sql } from 'kysely';
 import {
   auditValue,
+  buildHrDeepLinkPath,
   tableWrite,
+  validateHrChatSummaryMeta,
   vietnamToday,
   zHrProbationAiStatusAsk,
   zHrProbationBriefAudit,
   zHrProbationDecide,
+  zHrProbationDueQueueQuery,
   zHrProbationList,
   zHrProbationPreviewAsk,
+  zHrProbationRemindersSend,
   type HrProbationAttendanceSummary,
   type HrProbationDecideResult,
   type HrProbationDecision,
+  type HrProbationDueQueueItem,
+  type HrProbationDueQueueView,
+  type HrProbationMilestone,
   type HrProbationPreviewResult,
+  type HrProbationReminderDispatchItem,
+  type HrProbationRemindersResult,
   type HrProbationReviewView,
   type HrProbationTaskFact,
   type ProjectMemberCompletedTasksResult,
 } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { addCalendarDaysIso, diffCalendarDays, money, parseIsoCalendarDate } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { MANAGERS, lockEmployeeErasure, userOf } from './employees.ts';
+import { defaultEmployeeCode } from './contract-pdf.ts';
+import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, lockEmployeeErasure, userOf } from './employees.ts';
 import { assertNotSelfApprover } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
@@ -515,5 +525,548 @@ export const probationList = defineQuery({
   },
 });
 
-export const hrProbationCommands = [probationBriefAudit, probationDecide];
-export const hrProbationQueries = [probationPreview, probationBriefRead, probationAiStatus, probationList];
+const PROBATION_QUEUE_MAX = 100;
+const PROBATION_MILESTONE_ORDER: Readonly<Record<HrProbationMilestone, number>> = {
+  due_or_overdue: 0,
+  end_7d_warning: 1,
+  day_30_checkin: 2,
+};
+
+interface EvaluatedProbationQueueItem {
+  item: HrProbationDueQueueItem;
+  managerChannelId: string | null;
+}
+
+interface ProbationDueQueueBundle {
+  dateVn: string;
+  view: HrProbationDueQueueView;
+  evaluatedItems: EvaluatedProbationQueueItem[];
+  orgAdminChannelId: string | null;
+  tenantSlug: string | null;
+}
+
+function buildProbationReminderMeta(item: HrProbationDueQueueItem): Record<string, string | number | null> {
+  const title =
+    item.milestone === 'day_30_checkin'
+      ? `Ludy HR: Nhac check-in thu viec 30 ngay (${item.employeeCode})`
+      : item.milestone === 'end_7d_warning'
+        ? `Ludy HR: Nhan su sap ket thuc thu viec (${item.employeeCode})`
+        : `Ludy HR: Den han danh gia ket thuc thu viec (${item.employeeCode})`;
+  const status = item.daysRemaining < 0 ? 'overdue' : item.daysRemaining === 0 ? 'due_today' : 'upcoming';
+  const checked = validateHrChatSummaryMeta({
+    event: 'probation_milestone_reminder',
+    kind: item.milestone,
+    date: item.milestoneDate,
+    title,
+    count: 1,
+    status,
+  });
+  if (!checked.ok) {
+    throw new DomainError(checked.code, 422, checked.message);
+  }
+  return checked.value;
+}
+
+async function loadProbationDueQueue(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  args: {
+    legalEntityId?: string;
+    milestone?: HrProbationMilestone;
+    horizonDays: number;
+    employeeIds?: readonly string[];
+    now: Date;
+  },
+): Promise<ProbationDueQueueBundle> {
+  if (args.legalEntityId !== undefined) {
+    const entity = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', args.legalEntityId)
+      .executeTakeFirst();
+    if (!entity) {
+      throw new DomainError('HR_LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
+    }
+    await assertLegalEntityAllowed(ctx, entity.id);
+  }
+
+  const dateVn = vietnamToday(args.now);
+  const todayCal = parseIsoCalendarDate(dateVn);
+  const day30WindowStart = addCalendarDaysIso(dateVn, -Math.min(7, args.horizonDays));
+  const horizonEnd = addCalendarDaysIso(dateVn, args.horizonDays);
+  if (!todayCal || !day30WindowStart || !horizonEnd) {
+    throw new DomainError('INTERNAL', 500, 'Lỗi xử lý ngày hệ thống');
+  }
+
+  let empQuery = ctx.trx
+    .selectFrom('ludy_hr.payroll_employee as e')
+    .leftJoin('ludy_hr.department as d', (j) =>
+      j.onRef('d.org_id', '=', 'e.org_id').onRef('d.id', '=', 'e.department_id'),
+    )
+    .select([
+      'e.id',
+      'e.display_name',
+      'e.legal_entity_id',
+      'e.department_id',
+      'd.name as department_name',
+      'd.manager_user_id',
+      'd.archived_at as department_archived_at',
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.status', '=', 'active')
+    .where('e.erased_at', 'is', null)
+    .where(legalEntityScopeSql('e.legal_entity_id'));
+  if (args.legalEntityId !== undefined) {
+    empQuery = empQuery.where('e.legal_entity_id', '=', args.legalEntityId);
+  }
+  if (args.employeeIds !== undefined && args.employeeIds.length > 0) {
+    empQuery = empQuery.where('e.id', 'in', [...new Set(args.employeeIds)]);
+  }
+
+  const [
+    tenantRow,
+    employees,
+    employeeEntities,
+    latestEmployments,
+    latestReviews,
+    memberRows,
+    roleAssignments,
+    chatChannels,
+    chatLinks,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['slug'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
+    empQuery.execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['user_id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', 'is not', null)
+      .where('status', '=', 'active')
+      .where('erased_at', 'is', null)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employment')
+      .distinctOn('employee_id')
+      .select(['id', 'employee_id', 'effective_from', 'probation_end_on'])
+      .where('org_id', '=', ctx.orgId)
+      .where('effective_from', '<=', dateVn)
+      .orderBy('employee_id', 'asc')
+      .orderBy('effective_from', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.probation_review')
+      .distinctOn('employee_id')
+      .select(['employee_id', 'decision', 'extended_until'])
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('employee_id', 'asc')
+      .orderBy('decided_at', 'desc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select(['user_id', 'role'])
+      .where('org_id', '=', ctx.orgId)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.role_assignment')
+      .select(['user_id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.chat_channel')
+      .select(['id', 'kind', 'saved_by', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('enabled', '=', true)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.member_chat_link')
+      .select(['user_id', 'channel_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('kind', 'in', ['telegram', 'zalo_oa'])
+      .where('revoked_at', 'is', null)
+      .where('consent_given_at', 'is not', null)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .execute(),
+  ]);
+
+  const roleByUserId = new Map<string, string>();
+  for (const m of memberRows) {
+    roleByUserId.set(m.user_id, m.role);
+  }
+  const assignmentsByUser = new Map<string, Array<string | null>>();
+  for (const ra of roleAssignments) {
+    const arr = assignmentsByUser.get(ra.user_id) ?? [];
+    arr.push(ra.legal_entity_id);
+    assignmentsByUser.set(ra.user_id, arr);
+  }
+  const employeeEntityIdsByUser = new Map<string, Set<string>>();
+  for (const row of employeeEntities) {
+    if (row.user_id === null) continue;
+    const set = employeeEntityIdsByUser.get(row.user_id) ?? new Set<string>();
+    set.add(row.legal_entity_id);
+    employeeEntityIdsByUser.set(row.user_id, set);
+  }
+  const inLeScope = (userId: string, legalEntityId: string): boolean => {
+    const role = roleByUserId.get(userId);
+    if (!role) return false;
+    if (role === 'owner') return true;
+    const raList = assignmentsByUser.get(userId);
+    if (raList && raList.length > 0) {
+      return raList.includes(null) || raList.includes(legalEntityId);
+    }
+    if (role === 'admin') return true;
+    return employeeEntityIdsByUser.get(userId)?.has(legalEntityId) ?? false;
+  };
+
+  const standingChannels = chatChannels.filter((c) => {
+    const saverRole = roleByUserId.get(c.saved_by);
+    return saverRole === 'owner' || saverRole === 'admin';
+  });
+  const standingPersonalIds = new Set(
+    standingChannels.filter((c) => c.kind === 'telegram' || c.kind === 'zalo_oa').map((c) => c.id),
+  );
+  const orgAdminChannel =
+    standingChannels.find((c) => c.kind === 'slack') ??
+    standingChannels.find((c) => c.kind === 'telegram') ??
+    null;
+
+  const personalChannelByUser = new Map<string, string>();
+  for (const link of chatLinks) {
+    if (!standingPersonalIds.has(link.channel_id)) continue;
+    const role = roleByUserId.get(link.user_id);
+    if (role !== 'owner' && role !== 'admin' && role !== 'member') continue;
+    if (!personalChannelByUser.has(link.user_id)) {
+      personalChannelByUser.set(link.user_id, link.channel_id);
+    }
+  }
+
+  const termByEmp = new Map(latestEmployments.map((t) => [t.employee_id, t]));
+  const reviewByEmp = new Map(latestReviews.map((r) => [r.employee_id, r]));
+
+  const evaluatedAll: EvaluatedProbationQueueItem[] = [];
+  let day30Count = 0;
+  let endWarningCount = 0;
+  let overdueCount = 0;
+
+  for (const emp of employees) {
+    const term = termByEmp.get(emp.id);
+    if (!term || term.probation_end_on === null) continue;
+
+    const latestReview = reviewByEmp.get(emp.id);
+    if (latestReview && (latestReview.decision === 'pass' || latestReview.decision === 'terminate')) {
+      continue;
+    }
+
+    const effectiveFrom = iso(term.effective_from);
+    const effectiveEndOn =
+      latestReview?.decision === 'extend' && latestReview.extended_until
+        ? iso(latestReview.extended_until)
+        : iso(term.probation_end_on);
+
+    const startCal = parseIsoCalendarDate(effectiveFrom);
+    const endCal = parseIsoCalendarDate(effectiveEndOn);
+    if (!startCal || !endCal) continue;
+
+    const daysToEnd = diffCalendarDays(todayCal, endCal);
+    const probationSpanDays = diffCalendarDays(startCal, endCal);
+
+    let milestone: HrProbationMilestone | null = null;
+    let milestoneDate = effectiveEndOn;
+    let daysRemaining = daysToEnd;
+
+    if (daysToEnd <= 0) {
+      milestone = 'due_or_overdue';
+      overdueCount += 1;
+    } else if (daysToEnd <= args.horizonDays) {
+      milestone = 'end_7d_warning';
+      endWarningCount += 1;
+    } else if (!latestReview && probationSpanDays > 35) {
+      const day30Date = addCalendarDaysIso(effectiveFrom, 30);
+      const day30Cal = day30Date ? parseIsoCalendarDate(day30Date) : null;
+      if (day30Date && day30Cal && day30Date >= day30WindowStart && day30Date <= horizonEnd) {
+        milestone = 'day_30_checkin';
+        milestoneDate = day30Date;
+        daysRemaining = diffCalendarDays(todayCal, day30Cal);
+        day30Count += 1;
+      }
+    }
+
+    if (milestone === null) continue;
+
+    const activeManagerUserId =
+      emp.department_archived_at === null ? (emp.manager_user_id ?? null) : null;
+    let managerChannelId: string | null = null;
+    if (activeManagerUserId !== null) {
+      const mgrRole = roleByUserId.get(activeManagerUserId);
+      if (
+        (mgrRole === 'owner' || mgrRole === 'admin' || mgrRole === 'member') &&
+        inLeScope(activeManagerUserId, emp.legal_entity_id)
+      ) {
+        managerChannelId = personalChannelByUser.get(activeManagerUserId) ?? null;
+      }
+    }
+
+    evaluatedAll.push({
+      managerChannelId,
+      item: {
+        employeeId: emp.id,
+        employmentId: term.id,
+        employeeCode: defaultEmployeeCode(emp.id) ?? emp.id.slice(0, 8).toUpperCase(),
+        displayName: emp.display_name,
+        departmentId: emp.department_id,
+        departmentName: emp.department_name ?? null,
+        legalEntityId: emp.legal_entity_id,
+        effectiveFrom,
+        probationEndOn: effectiveEndOn,
+        milestone,
+        milestoneDate,
+        daysRemaining,
+        managerUserId: activeManagerUserId,
+        hasManagerChatOptIn: managerChannelId !== null,
+      },
+    });
+  }
+
+  evaluatedAll.sort((a, b) => {
+    const rankDiff = PROBATION_MILESTONE_ORDER[a.item.milestone] - PROBATION_MILESTONE_ORDER[b.item.milestone];
+    if (rankDiff !== 0) return rankDiff;
+    const dateDiff = a.item.milestoneDate.localeCompare(b.item.milestoneDate);
+    if (dateDiff !== 0) return dateDiff;
+    const nameDiff = a.item.displayName.localeCompare(b.item.displayName, 'vi');
+    if (nameDiff !== 0) return nameDiff;
+    return a.item.employeeId.localeCompare(b.item.employeeId);
+  });
+
+  const filtered =
+    args.milestone !== undefined
+      ? evaluatedAll.filter((entry) => entry.item.milestone === args.milestone)
+      : evaluatedAll;
+  const bounded = filtered.slice(0, PROBATION_QUEUE_MAX);
+
+  return {
+    dateVn,
+    tenantSlug: tenantRow?.slug ?? null,
+    orgAdminChannelId: orgAdminChannel?.id ?? null,
+    evaluatedItems: bounded,
+    view: {
+      totalPending: evaluatedAll.length,
+      day30Count,
+      endWarningCount,
+      overdueCount,
+      adminChannelReady: orgAdminChannel !== null,
+      items: bounded.map((entry) => entry.item),
+    },
+  };
+}
+
+export const probationDueQueue = defineQuery({
+  name: 'hr.probation.due_queue',
+  input: zHrProbationDueQueueQuery,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) =>
+    input.legalEntityId !== undefined ? { type: 'kernel.legal_entity', id: input.legalEntityId } : null,
+  auditDetail: (input) => ({
+    ...(input.milestone !== undefined ? { milestone: input.milestone } : {}),
+    horizon_days: `days_${input.horizonDays ?? 14}`,
+  }),
+  handler: async (ctx, input): Promise<HrProbationDueQueueView> => {
+    userOf(ctx.actor);
+    const parsed = zHrProbationDueQueueQuery.parse(input);
+    const bundle = await loadProbationDueQueue(ctx, {
+      ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
+      ...(parsed.milestone !== undefined ? { milestone: parsed.milestone } : {}),
+      horizonDays: parsed.horizonDays,
+      now: new Date(),
+    });
+    return bundle.view;
+  },
+});
+
+export const probationRemindersSend = defineCommand({
+  name: 'hr.probation.reminders.send',
+  input: zHrProbationRemindersSend,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MANAGERS,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'chat_delivery', [
+      'org_id',
+      'channel_id',
+      'recipient_user_id',
+      'kind',
+      'dedupe_key',
+      'deep_link_path',
+      'summary_meta',
+      'status',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<HrProbationRemindersResult> => {
+    userOf(ctx.actor);
+    const parsed = zHrProbationRemindersSend.parse(input);
+    const bundle = await loadProbationDueQueue(ctx, {
+      ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
+      ...(parsed.employeeIds !== undefined ? { employeeIds: parsed.employeeIds } : {}),
+      horizonDays: parsed.horizonDays,
+      now: ctx.now,
+    });
+
+    interface PlannedDelivery {
+      employeeId: string;
+      milestone: HrProbationMilestone;
+      milestoneDate: string;
+      channelId: string;
+      recipientUserId: string | null;
+      dedupeKey: string;
+      deepLinkPath: string;
+      summaryMetaJson: string;
+    }
+
+    const planned: PlannedDelivery[] = [];
+    const skippedItems: HrProbationReminderDispatchItem[] = [];
+
+    for (const entry of bundle.evaluatedItems) {
+      const { item, managerChannelId } = entry;
+      const targetChannelId = managerChannelId ?? bundle.orgAdminChannelId;
+      const recipientUserId = managerChannelId !== null ? item.managerUserId : null;
+
+      if (!targetChannelId) {
+        skippedItems.push({
+          employeeId: item.employeeId,
+          milestone: item.milestone,
+          milestoneDate: item.milestoneDate,
+          queuedChannels: 0,
+          deduplicated: false,
+          skippedNoChannel: true,
+        });
+        continue;
+      }
+
+      const deepLinkPath = buildHrDeepLinkPath(
+        bundle.tenantSlug,
+        `/hr/employees?employeeId=${item.employeeId}&tab=probation`,
+      );
+      if (!deepLinkPath) {
+        throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+      }
+
+      const dedupeKey = `prob_rem:${item.employeeId}:${item.milestone}:${item.milestoneDate}`;
+      const summaryMeta = buildProbationReminderMeta(item);
+
+      planned.push({
+        employeeId: item.employeeId,
+        milestone: item.milestone,
+        milestoneDate: item.milestoneDate,
+        channelId: targetChannelId,
+        recipientUserId,
+        dedupeKey,
+        deepLinkPath,
+        summaryMetaJson: JSON.stringify(summaryMeta),
+      });
+    }
+
+    const queuedKeys = new Set<string>();
+    const existingKeys = new Set<string>();
+
+    if (planned.length > 0) {
+      if (parsed.dryRun) {
+        const existingRows = await ctx.trx
+          .selectFrom('ludy_hr.chat_delivery')
+          .select(['dedupe_key'])
+          .where('org_id', '=', ctx.orgId)
+          .where(
+            'dedupe_key',
+            'in',
+            planned.map((p) => p.dedupeKey),
+          )
+          .execute();
+        for (const r of existingRows) {
+          existingKeys.add(r.dedupe_key);
+        }
+      } else {
+        const insertedRows = await ctx.trx
+          .insertInto('ludy_hr.chat_delivery')
+          .values(
+            planned.map((p) => ({
+              org_id: ctx.orgId,
+              channel_id: p.channelId,
+              recipient_user_id: p.recipientUserId,
+              kind: 'probation_milestone_reminder',
+              dedupe_key: p.dedupeKey,
+              deep_link_path: p.deepLinkPath,
+              summary_meta: p.summaryMetaJson,
+              status: 'queued' as const,
+            })),
+          )
+          .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
+          .returning(['dedupe_key'])
+          .execute();
+        for (const r of insertedRows) {
+          queuedKeys.add(r.dedupe_key);
+        }
+      }
+    }
+
+    const itemKey = (employeeId: string, milestone: HrProbationMilestone, milestoneDate: string) =>
+      `${employeeId}:${milestone}:${milestoneDate}`;
+    const resultByItem = new Map<string, HrProbationReminderDispatchItem>();
+    let queuedCount = 0;
+    let deduplicatedCount = 0;
+
+    for (const p of planned) {
+      const wasQueued = !parsed.dryRun && queuedKeys.has(p.dedupeKey);
+      const isDeduplicated = parsed.dryRun ? existingKeys.has(p.dedupeKey) : !wasQueued;
+      if (wasQueued) queuedCount += 1;
+      if (isDeduplicated) deduplicatedCount += 1;
+      resultByItem.set(itemKey(p.employeeId, p.milestone, p.milestoneDate), {
+        employeeId: p.employeeId,
+        milestone: p.milestone,
+        milestoneDate: p.milestoneDate,
+        queuedChannels: wasQueued ? 1 : 0,
+        deduplicated: isDeduplicated,
+        skippedNoChannel: false,
+      });
+    }
+    for (const s of skippedItems) {
+      resultByItem.set(itemKey(s.employeeId, s.milestone, s.milestoneDate), s);
+    }
+
+    const items = bundle.evaluatedItems.map(
+      (entry) => resultByItem.get(itemKey(entry.item.employeeId, entry.item.milestone, entry.item.milestoneDate))!,
+    );
+
+    ctx.audit({
+      dateVn: bundle.dateVn,
+      dryRun: parsed.dryRun,
+      horizonDays: parsed.horizonDays,
+      ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
+      candidatesCount: bundle.evaluatedItems.length,
+      queuedCount,
+      deduplicatedCount,
+      skippedNoChannelCount: skippedItems.length,
+    });
+
+    return {
+      dryRun: parsed.dryRun,
+      dateVn: bundle.dateVn,
+      candidatesCount: bundle.evaluatedItems.length,
+      queuedCount,
+      deduplicatedCount,
+      skippedNoChannelCount: skippedItems.length,
+      items,
+    };
+  },
+});
+
+export const hrProbationCommands = [probationBriefAudit, probationDecide, probationRemindersSend];
+export const hrProbationQueries = [probationPreview, probationBriefRead, probationAiStatus, probationList, probationDueQueue];

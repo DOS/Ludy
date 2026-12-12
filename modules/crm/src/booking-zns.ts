@@ -10,7 +10,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { mailAddressHash } from '@ludy/kernel';
+import { mailAddressHash, notifyMembers, orgOwners } from '@ludy/kernel';
 import {
   BOOKING_ZNS_CONSENT_VERSION,
   BOOKING_ZNS_PER_PHONE_MONTHLY_MAX,
@@ -88,11 +88,11 @@ export async function isBookingZnsConsentProven(
   return (await verifiedZaloSharedPhones(ctx, [normalized])).has(normalized);
 }
 
-async function znsPhoneHash(ctx: Pick<CommandContext, 'trx' | 'orgId'>, normalizedPhone: string): Promise<string> {
+export async function znsPhoneHash(ctx: Pick<CommandContext, 'trx' | 'orgId'>, normalizedPhone: string): Promise<string> {
   return mailAddressHash(ctx, `zns:${ctx.orgId}:${normalizedPhone}`);
 }
 
-async function monthPhoneSendCount(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKey: string, phoneHash: string): Promise<number> {
+export async function monthPhoneSendCount(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKey: string, phoneHash: string): Promise<number> {
   const { rows } = await sql<{ n: number }>`
     SELECT COUNT(*)::int AS n
     FROM ludy_crm.booking_zns_send
@@ -103,7 +103,7 @@ async function monthPhoneSendCount(ctx: Pick<CommandContext, 'trx' | 'orgId'>, m
   return rows[0]?.n ?? 0;
 }
 
-function formatMoney2(value: ReturnType<typeof money>): string {
+export function formatMoney2(value: ReturnType<typeof money>): string {
   return value.toDecimalPlaces(2).toFixed(2);
 }
 
@@ -114,11 +114,11 @@ export function znsMonthKey(now: Date): string {
   return `${year}-${month}`;
 }
 
-async function lockOrgZnsCap(ctx: Pick<CommandContext, 'trx' | 'orgId'>): Promise<void> {
+export async function lockOrgZnsCap(ctx: Pick<CommandContext, 'trx' | 'orgId'>): Promise<void> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`crm.booking.zns_cap:${ctx.orgId}`}, 0))`.execute(ctx.trx);
 }
 
-async function monthSpentVnd(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKey: string): Promise<{ spent: string; sent: number; queued: number; failed: number }> {
+export async function monthSpentVnd(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKey: string): Promise<{ spent: string; sent: number; queued: number; failed: number }> {
   const { rows } = await sql<{ spent: string; sent: number; queued: number; failed: number }>`
     SELECT
       COALESCE(SUM(CASE WHEN status IN ('queued', 'sent', 'unknown') THEN cost_vnd ELSE 0 END), 0)::text AS spent,
@@ -134,6 +134,24 @@ async function monthSpentVnd(ctx: Pick<CommandContext, 'trx' | 'orgId'>, monthKe
     queued: r?.queued ?? 0,
     failed: r?.failed ?? 0,
   };
+}
+
+// Notifies org owners once per month (deduped by monthKey in ludy_kernel.notification) when the shared ZNS monthly VND cap is reached (#8178).
+export async function notifyZnsCapReached(
+  ctx: CommandContext,
+  monthKey: string,
+  spentVnd: string,
+  monthlyCapVnd: string,
+): Promise<number> {
+  const owners = await orgOwners(ctx);
+  if (owners.length === 0) return 0;
+  return notifyMembers(ctx, {
+    kind: 'crm.zns_cap_reached',
+    users: owners,
+    key: `crm.zns_cap_reached:${monthKey}`,
+    detail: { monthKey, spentVnd, monthlyCapVnd },
+    required: true,
+  });
 }
 
 // Owner-only (with fresh MFA) approval of the Zalo ZNS booking reminder template and monthly VND cap.
@@ -331,7 +349,7 @@ export const bookingZnsRemind = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst();
-    if (!config || !config.enabled) {
+    if (!config || !config.enabled || !config.template_id) {
       throw new DomainError('BOOKING_ZNS_DISABLED', 409, 'Nhắc lịch hẹn qua Zalo ZNS chưa được bật cho tổ chức');
     }
     const conn = await ctx.trx
@@ -514,7 +532,7 @@ export async function maybeQueueAutoZnsReminder(
     .selectAll()
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
-  if (!config || !config.enabled) return 'skipped_disabled';
+  if (!config || !config.enabled || !config.template_id) return 'skipped_disabled';
   const conn = await ctx.trx
     .selectFrom('ludy_kernel.channel_connection')
     .select(['id', 'provider', 'status'])
@@ -537,7 +555,10 @@ export async function maybeQueueAutoZnsReminder(
   const usage = await monthSpentVnd(ctx, monthKey);
   const unit = money(config.unit_cost_vnd);
   const cap = money(config.monthly_cap_vnd);
-  if (money(usage.spent).plus(unit).greaterThan(cap)) return 'skipped_cap';
+  if (money(usage.spent).plus(unit).greaterThan(cap)) {
+    await notifyZnsCapReached(ctx, monthKey, usage.spent, formatMoney2(cap));
+    return 'skipped_cap';
+  }
   const costVnd = formatMoney2(unit);
   const inserted = await ctx.trx
     .insertInto('ludy_crm.booking_zns_send')
@@ -612,6 +633,23 @@ export const bookingZnsSendRead = defineQuery({
     const phone = normalizeVietnamZnsPhone(row.phone);
     if (!phone) return null;
     if (!(await isBookingZnsConsentProven(ctx, row))) return null;
+    // Re-check shared monthly VND cap at send time in case the owner lowered the cap after queueing (#8178).
+    const capRow = await ctx.trx
+      .selectFrom('ludy_crm.booking_zns_config')
+      .select('monthly_cap_vnd')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const sendRow = await ctx.trx
+      .selectFrom('ludy_crm.booking_zns_send')
+      .select('month_key')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.send_id)
+      .executeTakeFirst();
+    if (!capRow || !sendRow) return null;
+    const currentMonthKey = znsMonthKey(new Date());
+    if (sendRow.month_key !== currentMonthKey) return null;
+    const usage = await monthSpentVnd(ctx, currentMonthKey);
+    if (money(usage.spent).greaterThan(money(capRow.monthly_cap_vnd))) return null;
     return {
       sendId: row.send_id,
       channelConnectionId: row.channel_connection_id,
@@ -657,5 +695,44 @@ export const bookingZnsSendSettle = defineCommand({
   },
 });
 
-export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingConfirmZnsConsent, bookingZnsSendSettle];
+// How long a send may stay `queued`: the delivery job runs within seconds of the queueing and never retries, so a row still queued after this long lost its job, threw before settling or failed to settle.
+export const ZNS_QUEUED_TIMEOUT_MINUTES = 30;
+const ZNS_STALE_BATCH = 500;
+
+// Settles the sends that stayed queued past the timeout as `unknown` (#8201, C3). Whether Zalo got the message is not known, so the row keeps counting toward the monthly cap and the per-phone ceiling
+// exactly as an unclear provider answer does, and the automatic reminder of its booking is not sent a second time. It frees nothing and sends nothing; a one-off notice is a fresh proposal that
+// a person approves. The worker's own settle only moves a row that is still queued, so a delivery job that wakes up late finds the row settled and changes nothing. Writes an audit row only when it settled some.
+export const bookingZnsStaleSettle = defineCommand({
+  name: 'crm.booking.zns_stale_settle',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx): Promise<{ settled: number }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    const cutoff = new Date(ctx.now.getTime() - ZNS_QUEUED_TIMEOUT_MINUTES * 60_000);
+    // A bounded batch, oldest first: an org that piled up many after a worker outage is settled over a few sweeps (it stays in the worker's list until none is left), never in one long transaction.
+    const batch = ctx.trx
+      .selectFrom('ludy_crm.booking_zns_send')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'queued')
+      .where('created_at', '<', cutoff)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(ZNS_STALE_BATCH);
+    const rows = await ctx.trx
+      .updateTable('ludy_crm.booking_zns_send')
+      .set({ status: 'unknown', error_code: 'STALE_QUEUED', settled_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'queued')
+      .where('id', 'in', batch)
+      .returning('id')
+      .execute();
+    if (rows.length > 0) ctx.audit({ settled: rows.length, status: 'unknown', errorCode: 'STALE_QUEUED', sendIds: rows.slice(0, 50).map((r) => r.id) });
+    return { settled: rows.length };
+  },
+});
+
+export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingConfirmZnsConsent, bookingZnsSendSettle, bookingZnsStaleSettle];
 export const bookingZnsQueries = [bookingZnsConfigGet, bookingZnsSendRead];

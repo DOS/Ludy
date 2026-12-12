@@ -568,20 +568,45 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     // Query parameter open-redirect attempts are ignored; redirect strictly returns recorded URL + security headers.
     const firstToken = clickMatches[0]![1]!;
     const secondToken = clickMatches[1]![1]!;
-    const res1 = await app.request(`/-/c/${firstToken}?url=https://evil.example/phish&redirect=https://evil.example`);
+    const humanHeaders = {
+      'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    };
+    const zaloInAppHeaders = {
+      'user-agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36 Zalo android/240501 ZaloTheme/light',
+    };
+    const res1 = await app.request(`/-/c/${firstToken}?url=https://evil.example/phish&redirect=https://evil.example`, {
+      headers: humanHeaders,
+    });
     expect(res1.status).toBe(302);
     expect(res1.headers.get('location')).toBe(primaryUrl);
     for (const [k, v] of Object.entries(EMAIL_CLICK_HEADERS)) {
       expect(res1.headers.get(k)).toBe(v);
     }
 
-    const res2 = await app.request(`/-/c/${firstToken}`);
+    const res2 = await app.request(`/-/c/${firstToken}`, { headers: zaloInAppHeaders });
     expect(res2.status).toBe(302);
     expect(res2.headers.get('location')).toBe(primaryUrl);
 
-    const resPromo = await app.request(`/-/c/${secondToken}`);
+    const resPromo = await app.request(`/-/c/${secondToken}`, { headers: humanHeaders });
     expect(resPromo.status).toBe(302);
     expect(resPromo.headers.get('location')).toBe(promoUrl);
+
+    // Mail scanners, preview fetchers, and missing UA still receive a safe 302 redirect, without inflating click counts (#8199, C5).
+    for (const botUa of [
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/110.0.0.0 Edg/110.0.1587.63 SafeLinks',
+      'Microsoft Office/16.0 (Windows NT 10.0; Microsoft Outlook 16.0.14326; Pro)',
+      'Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)',
+      'facebookexternalhit/1.1',
+      'Zalo-Bot/1.0',
+      undefined,
+    ]) {
+      const botRes = await app.request(
+        `/-/c/${firstToken}`,
+        botUa !== undefined ? { headers: { 'user-agent': botUa } } : undefined,
+      );
+      expect(botRes.status).toBe(302);
+      expect(botRes.headers.get('location')).toBe(primaryUrl);
+    }
 
     // MAC-tampered, non-canonical trailing Base64URL, garbage, unsubscribe token on /-/c/, unknown linkId, and forged arbitrary URL token -> 404.
     const midChar = firstToken.charAt(130);
@@ -655,7 +680,7 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     // Key rotation overlap: turning click tracking back on and rotating key still resolves old link and increments count.
     await api.execute('email.marketing_setting.update', { clickTrackingEnabled: true }, { actor: asUser(owner.userId), orgId: owner.orgId });
     const { app: rotatedApp } = buildHttpAndKeyRing({ key: nextKey, prevKey: currentKey });
-    const rotatedRes = await rotatedApp.request(`/-/c/${firstToken}`);
+    const rotatedRes = await rotatedApp.request(`/-/c/${firstToken}`, { headers: humanHeaders });
     expect(rotatedRes.status).toBe(302);
     expect(rotatedRes.headers.get('location')).toBe(primaryUrl);
 
@@ -771,7 +796,7 @@ SUITE('email campaign analytics and opt-in click tracking E8 (#545)', () => {
     const revMatch = /href="https:\/\/api\.ludy-test\.example\/-\/c\/([A-Za-z0-9_-]{162})"/.exec(revMails[0]!.html);
     expect(revMatch).not.toBeNull();
     expect(revMails[0]!.text).toContain(`https://api.ludy-test.example/-/c/${revMatch![1]!}`);
-    const revClickRes = await rotatedApp.request(`/-/c/${revMatch![1]!}`);
+    const revClickRes = await rotatedApp.request(`/-/c/${revMatch![1]!}`, { headers: humanHeaders });
     expect(revClickRes.status).toBe(302);
     expect(revClickRes.headers.get('location')).toBe(revUrl);
     const revAnalytics = await api.query<EmailCampaignAnalytics>('email.campaign.analytics', { id: revCamp.id }, { actor: asUser(queuedToggleOrg.userId), orgId: queuedToggleOrg.orgId });

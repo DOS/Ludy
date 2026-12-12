@@ -4,6 +4,7 @@
 // reads (ExtractedPortalList), so checkPortalList and finance.portal_list.record treat both the same way.
 import { z } from 'zod';
 import { EXTRACT_LIMITS, zExtractedPortalList, type ExtractedPortalList, type PortalListSkipReason } from '@ludy/extract-contract';
+import { vietnamToday } from '@ludy/kernel-contract';
 import { parseTaxCode } from '@ludy/l10n-vn';
 
 // What the person reads for PORTAL_LIST_TOO_LARGE, whichever cap stopped the list (#1938): the portal client's (rows,
@@ -101,11 +102,10 @@ function taxCode(value: unknown): string | null {
   return parseTaxCode(padded)?.normalized ?? null;
 }
 
-const VN_OFFSET_MS = 7 * 3_600_000;
 // The invoice date in Vietnam's calendar: the portal sends an instant (epoch milliseconds, or ISO with a zone), a local
 // ISO date-time, or dd/mm/yyyy.
 export function portalDate(value: unknown): string | null {
-  const vnDate = (ms: number) => (Number.isFinite(ms) ? new Date(ms + VN_OFFSET_MS).toISOString().slice(0, 10) : null);
+  const vnDate = (ms: number) => (Number.isFinite(ms) ? vietnamToday(new Date(ms)) : null);
   const raw = text(value);
   if (raw === null) return null;
   if (/^\d{10,14}$/.test(raw)) return vnDate(Number(raw));

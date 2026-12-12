@@ -74,7 +74,8 @@ export async function findLinkableVouchersForLine(ctx: QueryContext, line: Store
       AND v.amount = ${absAmount.toFixed(0)}::numeric
       AND v.bank_line_id IS NULL
       AND v.counter_bank_line_id IS NULL
-      AND pg_catalog.abs(v.voucher_date - ${line.date}::date) <= ${BANK_VOUCHER_LINK_WINDOW_DAYS}
+      AND v.voucher_date BETWEEN (${line.date}::date - ${BANK_VOUCHER_LINK_WINDOW_DAYS}::int)
+                             AND (${line.date}::date + ${BANK_VOUCHER_LINK_WINDOW_DAYS}::int)
       AND NOT EXISTS (
         SELECT 1 FROM ludy_finance.journal_entry r
         WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
@@ -135,7 +136,8 @@ export async function linesWithLinkableVouchers(ctx: QueryContext, lines: readon
           AND v.amount = t.amount
           AND v.bank_line_id IS NULL
           AND v.counter_bank_line_id IS NULL
-          AND pg_catalog.abs(v.voucher_date - t.value_date) <= ${BANK_VOUCHER_LINK_WINDOW_DAYS}
+          AND v.voucher_date BETWEEN (t.value_date - ${BANK_VOUCHER_LINK_WINDOW_DAYS}::int)
+                                 AND (t.value_date + ${BANK_VOUCHER_LINK_WINDOW_DAYS}::int)
           AND NOT EXISTS (
             SELECT 1 FROM ludy_finance.journal_entry r
             WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
@@ -173,7 +175,8 @@ export async function duplicateBankVoucherCheck(
       AND v.amount = ${input.amount}::numeric
       AND v.bank_line_id IS NULL
       AND v.counter_bank_line_id IS NULL
-      AND pg_catalog.abs(v.voucher_date - ${input.date}::date) <= ${BANK_VOUCHER_LINK_WINDOW_DAYS}
+      AND v.voucher_date BETWEEN (${input.date}::date - ${BANK_VOUCHER_LINK_WINDOW_DAYS}::int)
+                             AND (${input.date}::date + ${BANK_VOUCHER_LINK_WINDOW_DAYS}::int)
       AND NOT EXISTS (
         SELECT 1 FROM ludy_finance.journal_entry r
         WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id

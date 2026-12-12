@@ -51,10 +51,15 @@ suite('The published minutes as a Word file (#4774)', () => {
   const asUser = (who: string) => ({ type: 'user' as const, userId: users[who] as string, aal: 'aal1' as const });
   const exec = <O = unknown>(who: string, name: string, input: unknown) => runtime.execute<O>(name, input, { actor: asUser(who), orgId });
   const query = <O = unknown>(who: string, name: string, input: unknown) => runtime.query<O>(name, input, { actor: asUser(who), orgId });
-  const download = (who: string, meetingId: string, place?: string, language?: 'vi' | 'en') =>
+  const download = (who: string, meetingId: string, place?: string, language?: 'vi' | 'en', bilingual?: boolean) =>
     runtime.query<MinutesDocx>(
       'meetings.minutes_docx.download',
-      { meetingId, ...(place === undefined ? {} : { place }), ...(language === undefined ? {} : { language }) },
+      {
+        meetingId,
+        ...(place === undefined ? {} : { place }),
+        ...(language === undefined ? {} : { language }),
+        ...(bilingual === undefined ? {} : { bilingual }),
+      },
       { actor: asUser(who), orgId },
     );
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -380,5 +385,92 @@ suite('The published minutes as a Word file (#4774)', () => {
     expect(enText).toEqual(expect.arrayContaining(['• Keep the old price for customer A', 'Send the quote to customer A']));
     expect(enText).not.toContain('No decisions were recorded.');
     expect(enText).not.toContain('No action items were assigned.');
+  });
+
+  it('downloads a combined bilingual VI/EN .docx from published minutes + published minutes_version, fails closed when missing/incomplete/unpublished, and audits without text (#8272)', async () => {
+    const id = await meeting({ title: 'Họp song ngữ Word', readers: ['lan'] });
+    await result(id, 'published', 'Chốt báo giá 1.250.000 cho khách A.', ['Giữ giá cũ cho khách A']);
+    await item(id, 'Gửi báo giá cho khách A', 'published', 'lan', '2026-11-20');
+    await item(id, 'Việc nháp bí mật', 'draft', 'rec', '2026-11-21');
+
+    // Missing version fails closed; non-readers get 404 MEETING_NOT_FOUND.
+    await expect(download('lan', id, undefined, undefined, true)).rejects.toMatchObject({ code: 'MINUTES_VERSION_NOT_FOUND' });
+    for (const who of ['other', 'adm', 'owner']) {
+      await expect(download(who, id, undefined, undefined, true), who).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+    }
+
+    // Draft-only meeting fails closed with MINUTES_NOT_PUBLISHED.
+    const draftOnly = await meeting({ title: 'Nháp Word song ngữ', readers: ['lan'] });
+    await result(draftOnly, 'draft', 'Chỉ có nháp', []);
+    await expect(download('rec', draftOnly, undefined, undefined, true)).rejects.toMatchObject({ code: 'MINUTES_NOT_PUBLISHED' });
+
+    // Incomplete planted version fails closed with MINUTES_VERSION_INCOMPLETE.
+    const src = await query<TranslationSource>('rec', 'meetings.translation.source', { meetingId: id, stage: 'published', to: 'en' });
+    const itemSeg = src.segments.find((s) => s.key.startsWith('item:'));
+    expect(itemSeg).toBeDefined();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.minutes_version (org_id, meeting_id, language, source_hash, body, published_by) VALUES ($1, $2, 'en', $3, $4::jsonb, $5)`,
+      [orgId, id, src.hash, JSON.stringify([{ key: 'summary', text: 'Quote agreed.' }]), users.rec],
+    );
+    await expect(download('lan', id, undefined, undefined, true)).rejects.toMatchObject({ code: 'MINUTES_VERSION_INCOMPLETE' });
+
+    // Publish full EN version -> both recorder and reader download combined bilingual VI/EN .docx.
+    await exec('rec', 'meetings.minutes_version.publish', {
+      meetingId: id,
+      language: 'en',
+      hash: src.hash,
+      segments: [
+        { key: 'summary', text: 'Quote of 1,250,000 agreed for customer A.' },
+        { key: 'decision:0', text: 'Keep the old price for customer A' },
+        { key: itemSeg!.key, text: 'Send the quote to customer A' },
+      ],
+    });
+    for (const who of ['rec', 'lan']) {
+      const biFile = await download(who, id, 'Phòng họp tầng 3', undefined, true);
+      expect(biFile.mimeType).toBe(MINUTES_DOCX_MIME);
+      expect(biFile.filename).toBe('Biên bản họp song ngữ - Họp song ngữ Word - 2026-11-14.docx');
+      const text = wordText(biFile);
+      expect(text).toEqual(
+        expect.arrayContaining([
+          'BIÊN BẢN CUỘC HỌP',
+          'MEETING MINUTES',
+          'Chốt báo giá 1.250.000 cho khách A.',
+          'Quote of 1,250,000 agreed for customer A.',
+          '• Giữ giá cũ cho khách A',
+          'Keep the old price for customer A',
+          'Gửi báo giá cho khách A',
+          'Send the quote to customer A',
+          'Chị Lan Đọc',
+          '20/11/2026',
+        ]),
+      );
+      const joined = text.join('\n');
+      for (const secret of ['Việc nháp', 'bí mật', '@docx.test']) expect(joined, `${who} ${secret}`).not.toContain(secret);
+    }
+
+    // Audit row recorded for the sensitive read without leaking minutes text.
+    const audit = await sqlAdmin<{ row: string }>(
+      `SELECT audit_event::text AS row FROM ludy_kernel.audit_event WHERE org_id = $1 AND audit_event::text LIKE '%meetings.minutes_docx.download%' AND audit_event::text LIKE $2`,
+      [orgId, `%${id}%`],
+    );
+    expect(audit.rows.length).toBeGreaterThan(0);
+    expect(audit.rows.map((r) => r.row).join('\n')).not.toContain('Quote of 1,250,000');
+
+    // English original meeting + published Vietnamese version also downloads as bilingual .docx.
+    const enMeeting = await meeting({ title: 'Board Review', readers: ['lan'], language: 'en' });
+    await result(enMeeting, 'published', 'Approved Q3 roadmap.', ['Launch bilingual export']);
+    const viSrc = await query<TranslationSource>('rec', 'meetings.translation.source', { meetingId: enMeeting, stage: 'published', to: 'vi' });
+    await exec('rec', 'meetings.minutes_version.publish', {
+      meetingId: enMeeting,
+      language: 'vi',
+      hash: viSrc.hash,
+      segments: [
+        { key: 'summary', text: 'Đã duyệt lộ trình quý 3.' },
+        { key: 'decision:0', text: 'Ra mắt xuất song ngữ' },
+      ],
+    });
+    const enBi = await download('lan', enMeeting, undefined, undefined, true);
+    expect(enBi.filename).toBe('Bilingual meeting minutes - Board Review - 2026-11-14.docx');
+    expect(wordText(enBi)).toEqual(expect.arrayContaining(['MEETING MINUTES', 'BIÊN BẢN CUỘC HỌP', 'Approved Q3 roadmap.', 'Đã duyệt lộ trình quý 3.', '• Launch bilingual export', 'Ra mắt xuất song ngữ']));
   });
 });

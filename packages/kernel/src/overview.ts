@@ -20,8 +20,7 @@ import { z } from 'zod';
 import { nextVatDeadline, vietnamToday, type TaxDueView, type VatDeadline, type VatFilingPeriod } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { fileStatuses } from './file-status.ts';
-import { offAppsOf, proposalOfApp } from './org-apps.ts';
+import { countRecentFailedFiles } from './file-status.ts';
 import { sessionOrgs } from './commands.ts';
 import { taxDuesOf } from './tax-calendar.ts';
 import type { OrgSummary } from './identity.ts';
@@ -75,35 +74,49 @@ export function orgOverviewQuery(options: { now?: () => Date; contributions?: re
     input: z.object({}),
     access: ALL,
     handler: async (ctx): Promise<OrgOverview> => {
-      const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('vat_filing_period').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
-      // Not the proposals of an app the org turned off: the Inbox does not list them, and this count links to it (ADR-0053, slice e).
-      const off = await offAppsOf(ctx.trx, ctx.orgId);
-      let pendingQuery = ctx.trx
-        .selectFrom('ludy_kernel.proposal')
-        .select(sql<string>`count(*)`.as('n'))
-        .where('org_id', '=', ctx.orgId)
-        .where('status', '=', 'pending');
-      if (off.length > 0) pendingQuery = pendingQuery.where(sql<boolean>`NOT (${proposalOfApp(off)})`);
-      const pending = await pendingQuery.executeTakeFirstOrThrow();
-      const files = await fileStatuses(ctx, { recent: RECENT_FILES });
-      const last = await ctx.trx
-        .selectFrom('ludy_kernel.activity')
-        .select(sql<Date | null>`max(occurred_at)`.as('at'))
-        .where('org_id', '=', ctx.orgId)
+      // Read tenant metadata (vat_filing_period, apps_off), pending proposal count (excluding apps turned off, ADR-0053
+      // slice e), and last activity timestamp in one round-trip under the caller's own transaction and RLS context (#8385).
+      const summary = await ctx.trx
+        .selectFrom('ludy_kernel.tenant as t')
+        .select([
+          't.vat_filing_period',
+          't.apps_off',
+          sql<string>`(
+            SELECT count(*)
+            FROM ludy_kernel.proposal p
+            WHERE p.org_id = t.org_id
+              AND p.status = 'pending'
+              AND (coalesce(pg_catalog.cardinality(t.apps_off), 0) = 0 OR NOT (pg_catalog.split_part(p.command, '.', 1) = ANY (t.apps_off)))
+          )`.as('pending_n'),
+          sql<Date | null>`(
+            SELECT max(a.occurred_at)
+            FROM ludy_kernel.activity a
+            WHERE a.org_id = t.org_id
+          )`.as('last_at'),
+        ])
+        .where('t.org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow();
-      const period = tenant.vat_filing_period;
+
+      const period = summary.vat_filing_period;
+      const today = vietnamToday(now());
+      const offSet = new Set(summary.apps_off ?? []);
+
+      // Run remaining reads sequentially on ctx.trx so any DB error fails fast with its original code (no 25P02 masking).
+      const failedFiles = await countRecentFailedFiles(ctx, RECENT_FILES);
       const modules: Record<string, unknown> = {};
       for (const c of contributions) {
+        if (offSet.has(c.module) || (typeof ctx.installed === 'function' && !ctx.installed(c.module))) continue;
         const answer = await ctx.query<unknown>(c.query, {});
         if (answer.status === 'ok') modules[c.module] = answer.value;
       }
+
       return {
-        pendingProposals: Number(pending.n),
-        failedFiles: files.filter((f) => f.status.status === 'failed').length,
-        lastActivityAt: last.at ? new Date(last.at).toISOString() : null,
+        pendingProposals: Number(summary.pending_n),
+        failedFiles,
+        lastActivityAt: summary.last_at ? new Date(summary.last_at).toISOString() : null,
         vatFilingPeriod: period,
-        vatDeadline: period ? nextVatDeadline(period, vietnamToday(now())) : null,
-        taxDues: await taxDuesOf(ctx, period, vietnamToday(now())),
+        vatDeadline: period ? nextVatDeadline(period, today) : null,
+        taxDues: await taxDuesOf(ctx, period, today),
         modules,
       };
     },

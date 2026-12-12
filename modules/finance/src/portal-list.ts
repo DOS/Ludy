@@ -39,6 +39,7 @@ import {
   type PortalThreeWayReconciliation,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
+import { readAccessibleOrgFile } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { isCalendarDate, money, normalizeNumber, parseTaxCode, toMoney, type TaxCodeInfo } from '@ludy/l10n-vn';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -101,20 +102,17 @@ export const portalListImport = defineCommand({
   handler: async (ctx, input) => {
     vatPeriod(input.period);
     const direction: PortalListDirection = input.direction ?? 'purchase';
-    const file = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type', 'size_bytes', 'source'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.fileId)
-      .executeTakeFirst();
-    if (!file) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp đã tải lên');
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const file = await readAccessibleOrgFile(ctx, input.fileId);
+    if (file.upload_entity_id !== null && file.upload_entity_id.toLowerCase() !== legalEntityId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Tệp đã tải lên thuộc pháp nhân khác với kỳ đối chiếu cổng thuế');
+    }
     // Only a workbook uploaded for an import (purpose 'import': a ZIP container recorded as .xlsx, never sent to
     // extraction). An uploaded or emailed document, even a ZIP, is not a portal list (#506).
     if (file.source !== 'import' || file.content_type !== XLSX_CONTENT_TYPE) {
       throw new DomainError('UNSUPPORTED_TYPE', 415, 'Danh sách hóa đơn phải là tệp Excel .xlsx tải lên ở màn hình đối chiếu với cổng thuế');
     }
     if (Number(file.size_bytes) > MAX_IMPORT_BYTES) throw new DomainError('TOO_LARGE', 413, 'Tệp danh sách vượt quá 10 MB');
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     // A portal list is told apart from another company's or the other direction's list by the entity's own tax code (checkPortalList).
     const ownTaxCode = parseTaxCode(ownTaxCodeForEntity(legalEntityId, await loadOwnTaxCodes(ctx)))?.normalized ?? null;
     if (!ownTaxCode) {

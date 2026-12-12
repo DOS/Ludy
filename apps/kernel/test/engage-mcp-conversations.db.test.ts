@@ -21,7 +21,7 @@ const CANARY = 'BÍ MẬT-3860';
 // A character a person cannot see or that breaks the line, but a model reads.
 const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
+const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'marketplaceOrderNo', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
 const MESSAGE_KEYS = ['authorKind', 'authorName', 'body', 'bodyTruncated', 'direction', 'hidden', 'id', 'images', 'removed', 'sendErrorCode', 'sendState', 'sentAt', 'seq', 'tainted'];
 
 interface Thread {
@@ -201,7 +201,7 @@ suite('the Hộp thư MCP reads (#3860)', () => {
     const listed = await list('owner', 'company');
     for (const thread of listed.conversations) {
       expect(Object.keys(thread).sort(), thread.id).toEqual(THREAD_KEYS);
-      expect(Object.keys(thread.contact).sort()).toEqual(['address', 'displayName', 'idTail', 'partyId', 'partyName']);
+      expect(Object.keys(thread.contact).sort()).toEqual(['address', 'displayName', 'hasShareConsent', 'idTail', 'partyId', 'partyName']);
       expect(thread.tainted).toBe(true);
       for (const text of [thread.preview, thread.contact.displayName ?? '', thread.contact.idTail]) expect(text, thread.id).not.toMatch(HIDDEN_IN_LINE);
       // The platform id leaves as its last four characters; only an email thread carries the sender's address.

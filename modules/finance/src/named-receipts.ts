@@ -6,6 +6,7 @@
 import { sql } from 'kysely';
 import type { QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, RECEIVABLE_ACCOUNT, money, type DecimalValue } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { extractLdyInvoiceTags, matchesInvoiceTransferTag } from './domain/vietqr-collection.ts';
 import { voucherActiveAsOfSql } from './fx-settlement.ts';
@@ -81,7 +82,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
            AND e.source_id = cv.id
            AND e.reverses_entry_id IS NULL
            AND ${latestRevision('e')}
-           AND l.account_code LIKE ${`${RECEIVABLE_ACCOUNT}%`}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
       ) x
      WHERE d.org_id = ${ctx.orgId}::uuid
        AND d.id = ANY(${sql.val(ids)}::uuid[])
@@ -139,7 +140,7 @@ export async function namedReceiptsByDocument(ctx: QueryContext, documentIds: re
            AND e.source_id = cv.id
            AND e.reverses_entry_id IS NULL
            AND ${latestRevision('e')}
-           AND l.account_code LIKE ${`${RECEIVABLE_ACCOUNT}%`}
+           AND ${prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT)}
       ) x
      WHERE d.org_id = ${ctx.orgId}::uuid
        AND d.id = ANY(${sql.val(ids)}::uuid[])

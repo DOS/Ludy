@@ -97,11 +97,13 @@ export interface ZaloZnsTemplateData {
   booking_location?: string;
 }
 
+type ZaloZnsTemplateParams = ZaloZnsTemplateData | Readonly<Record<string, string>>;
+
 export interface ZaloZnsSendInput {
   secret: string;
   phone: string;
   templateId: string;
-  templateData: ZaloZnsTemplateData;
+  templateData: ZaloZnsTemplateParams;
   trackingId: string;
 }
 
@@ -109,6 +111,66 @@ export type ZaloZnsSendResult =
   | { kind: 'sent'; msgId: string }
   | { kind: 'failed'; code: string; message?: string }
   | { kind: 'unknown'; code: string; message?: string };
+
+// Zalo OA follower promotion/broadcast message (#8182, owner decision 2026-12-12).
+// Shapes follow Zalo OA API v3.0 oa/message/promotion [S]/[U]; live OA verification tracked in #236 before Production launch.
+interface ZaloBroadcastBatchGate {
+  allow: boolean;
+  code?: string;
+  skipUserIds?: ReadonlySet<string>;
+  imageUrl?: string | null;
+}
+
+export interface ZaloBroadcastSendInput {
+  secret: string;
+  recipientUserIds: readonly string[];
+  body: string;
+  imageUrl?: string | null;
+  button?: { label: string; url: string } | null;
+  // Optional bounded batch gate invoked before each batch (20 recipients) so the worker can re-check
+  // OA enabled state, skip followers who opted out mid-send, and refresh expiring presigned image URLs.
+  beforeBatch?: (batchUserIds: readonly string[]) => Promise<ZaloBroadcastBatchGate>;
+}
+
+const ZALO_BROADCAST_BATCH_SIZE = 20;
+
+export type ZaloBroadcastSendResult =
+  | { kind: 'sent'; externalBroadcastId: string; sentCount: number; failedCount: number }
+  | { kind: 'failed'; code: string; message?: string; sentCount: number; failedCount: number }
+  | { kind: 'unknown'; code: string; message?: string; sentCount: number; failedCount: number };
+
+const ZALO_USER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ZALO_BROADCAST_BODY_MAX = 2000;
+const ZALO_BROADCAST_BUTTON_LABEL_MAX = 100;
+const ZALO_BROADCAST_PER_USER_ERRORS = new Set([-213, -232, -201]);
+
+function zaloBroadcastErrorInfo(error: unknown): { fatal: boolean; ambiguous: boolean; code: string; message?: string } {
+  if (error instanceof ZaloError) {
+    const message = error.message.slice(0, 300);
+    if (error.code !== undefined) {
+      if (TOKEN_ERRORS.has(error.code)) return { fatal: true, ambiguous: false, code: 'ZALO_TOKEN_REFUSED', message };
+      if (error.code === -223) return { fatal: true, ambiguous: false, code: 'ZALO_BROADCAST_QUOTA', message };
+      if (error.code === RATE_LIMITED) return { fatal: true, ambiguous: false, code: 'ZALO_BROADCAST_RATE_LIMITED', message };
+      if (ACCESS_ERRORS.has(error.code)) return { fatal: true, ambiguous: false, code: 'ZALO_BROADCAST_ACCESS_DENIED', message };
+      if (ZALO_BROADCAST_PER_USER_ERRORS.has(error.code)) {
+        const code = error.code === -213 ? 'ZALO_NOT_FOLLOWER' : error.code === -232 ? 'ZALO_BLOCKED' : 'ZALO_BAD_RECIPIENT';
+        return { fatal: false, ambiguous: false, code, message };
+      }
+    }
+    if (error.status === 401) return { fatal: true, ambiguous: false, code: 'ZALO_TOKEN_REFUSED', message };
+    if (error.status === 429) return { fatal: true, ambiguous: false, code: 'ZALO_BROADCAST_RATE_LIMITED', message };
+    if (error.status >= 500 || (error.code === undefined && (error.status < 400 || error.status === 408))) {
+      return { fatal: true, ambiguous: true, code: `HTTP_${error.status}`, message };
+    }
+    return { fatal: true, ambiguous: false, code: error.code !== undefined ? `ZALO_BROADCAST_${error.code}` : `HTTP_${error.status}`, message };
+  }
+  return {
+    fatal: true,
+    ambiguous: true,
+    code: 'ZALO_BROADCAST_NETWORK',
+    message: error instanceof Error ? error.message.slice(0, 300) : 'network error',
+  };
+}
 
 interface ZnsSendAnswer {
   msg_id?: unknown;
@@ -509,6 +571,35 @@ export class ZaloConversations implements ConversationAdapter {
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'ZALO_NO_TOKEN' };
     // Zalo has no comment API we found: only a private chat is answered here.
     if (input.kind !== 'direct') return { kind: 'rejected', error: 'bad_request', code: 'ZALO_DIRECT_ONLY' };
+    if (input.shareInfoCard) {
+      const title = input.shareInfoCard.title.trim();
+      const subtitle = input.shareInfoCard.subtitle.trim();
+      if (title.length === 0 || title.length > 100 || subtitle.length === 0 || subtitle.length > 300) {
+        return { kind: 'rejected', error: 'bad_request', code: 'ZALO_SHARE_INFO_INVALID' };
+      }
+      try {
+        const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
+          base: API_V3,
+          json: {
+            recipient: { user_id: input.contactId },
+            message: {
+              attachment: {
+                type: 'template',
+                payload: {
+                  template_type: 'request_user_info',
+                  elements: [{ title, subtitle }],
+                },
+              },
+            },
+          },
+          timeoutMs: 15_000,
+        });
+        const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
+        return id ? { kind: 'accepted', externalId: id } : { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
+      } catch (error) {
+        return conversationError(error);
+      }
+    }
     if (input.text.length === 0 || input.text.length > ZALO_REPLY_MAX) return { kind: 'rejected', error: 'bad_request', code: 'ZALO_TEXT_LENGTH' };
     try {
       const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
@@ -1023,20 +1114,36 @@ export class ZaloOaPublisher implements Publisher {
     }
   }
 
-  // Sends one fixed Zalo-approved ZNS booking reminder template (#6829). Never accepts free-form AI text:
-  // only structured booking fields bound to the approved template_id, through the host-allowlisted ZaloClient.
+  // Sends one fixed Zalo-approved ZNS template (#6829 booking reminders, #8178 order notices). Never accepts free-form
+  // AI text: only structured server-owned fields bound to the approved template_id, through the host-allowlisted ZaloClient.
   async sendZnsTemplate(input: ZaloZnsSendInput): Promise<ZaloZnsSendResult> {
     const s = zaloSecretOf(input.secret);
     if (!s) return { kind: 'failed', code: 'NO_ACCESS_TOKEN' };
     if (!ZNS_PHONE_RE.test(input.phone)) return { kind: 'failed', code: 'ZALO_ZNS_PHONE_INVALID' };
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.templateId)) return { kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' };
-    const templateData: Record<string, string> = {
-      customer_name: input.templateData.customer_name.slice(0, 100),
-      booking_title: input.templateData.booking_title.slice(0, 120),
-      booking_time: input.templateData.booking_time.slice(0, 64),
-      business_name: input.templateData.business_name.slice(0, 100),
-      ...(input.templateData.booking_location ? { booking_location: input.templateData.booking_location.slice(0, 200) } : {}),
-    };
+    const templateData: Record<string, string> = {};
+    const raw = input.templateData as Readonly<Record<string, string | undefined>>;
+    if (
+      typeof raw.customer_name === 'string' &&
+      typeof raw.booking_title === 'string' &&
+      typeof raw.booking_time === 'string' &&
+      typeof raw.business_name === 'string'
+    ) {
+      templateData.customer_name = raw.customer_name.slice(0, 100);
+      templateData.booking_title = raw.booking_title.slice(0, 120);
+      templateData.booking_time = raw.booking_time.slice(0, 64);
+      templateData.business_name = raw.business_name.slice(0, 100);
+      if (raw.booking_location) templateData.booking_location = raw.booking_location.slice(0, 200);
+    } else {
+      let count = 0;
+      for (const [key, val] of Object.entries(raw)) {
+        if (typeof val !== 'string' || !/^[A-Za-z0-9_]{1,40}$/.test(key)) continue;
+        if (count >= 12) break;
+        templateData[key] = val.slice(0, 200);
+        count += 1;
+      }
+      if (count === 0) return { kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' };
+    }
     try {
       const answer = await this.client.api<ZnsSendAnswer>('POST', 'message/template', s.accessToken, {
         base: API_ZNS,
@@ -1052,5 +1159,155 @@ export class ZaloOaPublisher implements Publisher {
     } catch (error) {
       return zaloZnsErrorResult(error);
     }
+  }
+
+  // Sends one approved Zalo OA follower broadcast via Zalo OA API v3.0 oa/message/promotion [S]/[U] (#8182).
+  // Live OA verification is tracked in #236 before Production launch. Never retried blindly because sends cost VND.
+  async sendBroadcast(input: ZaloBroadcastSendInput): Promise<ZaloBroadcastSendResult> {
+    const s = zaloSecretOf(input.secret);
+    if (!s) return { kind: 'failed', code: 'NO_ACCESS_TOKEN', sentCount: 0, failedCount: 0 };
+    const body = input.body.trim();
+    if (body.length === 0 || body.length > ZALO_BROADCAST_BODY_MAX) {
+      return { kind: 'failed', code: 'ZALO_BROADCAST_BODY_INVALID', sentCount: 0, failedCount: 0 };
+    }
+    if (input.imageUrl !== undefined && input.imageUrl !== null && !input.imageUrl.startsWith('https://')) {
+      return { kind: 'failed', code: 'ZALO_BROADCAST_IMAGE_INVALID', sentCount: 0, failedCount: 0 };
+    }
+    if (input.button !== undefined && input.button !== null) {
+      const label = input.button.label.trim();
+      if (label.length === 0 || label.length > ZALO_BROADCAST_BUTTON_LABEL_MAX || !input.button.url.startsWith('https://')) {
+        return { kind: 'failed', code: 'ZALO_BROADCAST_BUTTON_INVALID', sentCount: 0, failedCount: 0 };
+      }
+    }
+    const recipients = [...new Set(input.recipientUserIds.map((id) => id.trim()).filter((id) => ZALO_USER_ID_RE.test(id)))];
+    if (recipients.length === 0) {
+      return { kind: 'failed', code: 'ZALO_BROADCAST_NO_AUDIENCE', sentCount: 0, failedCount: 0 };
+    }
+    const buildPayload = (currentImageUrl: string | null | undefined): Record<string, unknown> => {
+      const elements: Array<Record<string, unknown>> = [];
+      if (currentImageUrl) {
+        elements.push({ type: 'banner', image_url: currentImageUrl });
+      }
+      elements.push({ type: 'text', align: 'left', content: body });
+      return {
+        template_type: 'promotion',
+        elements,
+        ...(input.button
+          ? {
+              buttons: [
+                {
+                  title: input.button.label.trim(),
+                  type: 'oa.open.url',
+                  payload: { url: input.button.url },
+                },
+              ],
+            }
+          : {}),
+      };
+    };
+    let currentImageUrl: string | null | undefined = input.imageUrl;
+    let payload = buildPayload(currentImageUrl);
+    let sentCount = 0;
+    let failedCount = 0;
+    let firstMsgId: string | null = null;
+    let lastErrorCode: string | null = null;
+    let lastErrorMessage: string | undefined;
+    for (let offset = 0; offset < recipients.length; offset += ZALO_BROADCAST_BATCH_SIZE) {
+      const batch = recipients.slice(offset, offset + ZALO_BROADCAST_BATCH_SIZE);
+      let skipUserIds: ReadonlySet<string> | undefined;
+      if (input.beforeBatch) {
+        const gate = await input.beforeBatch(batch);
+        if (!gate.allow) {
+          const remaining = recipients.length - sentCount;
+          const code = gate.code ?? (sentCount > 0 ? 'ZALO_BROADCAST_ABORTED' : 'ZALO_BROADCAST_DISABLED');
+          return {
+            kind: sentCount > 0 ? 'unknown' : 'failed',
+            code,
+            sentCount,
+            failedCount: remaining,
+          };
+        }
+        skipUserIds = gate.skipUserIds;
+        if (gate.imageUrl !== undefined) {
+          if (gate.imageUrl !== null && !gate.imageUrl.startsWith('https://')) {
+            const remaining = recipients.length - sentCount;
+            return {
+              kind: sentCount > 0 ? 'unknown' : 'failed',
+              code: 'ZALO_BROADCAST_IMAGE_INVALID',
+              sentCount,
+              failedCount: remaining,
+            };
+          }
+          if (gate.imageUrl !== currentImageUrl) {
+            currentImageUrl = gate.imageUrl;
+            payload = buildPayload(currentImageUrl);
+          }
+        }
+      }
+      for (const userId of batch) {
+        if (skipUserIds?.has(userId)) {
+          failedCount += 1;
+          continue;
+        }
+        try {
+          const answer = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/promotion', s.accessToken, {
+            base: API_V3,
+            json: {
+              recipient: { user_id: userId },
+              message: {
+                attachment: {
+                  type: 'template',
+                  payload,
+                },
+              },
+            },
+            timeoutMs: 15_000,
+          });
+          const rawId = answer && typeof answer === 'object' ? (answer as { message_id?: unknown }).message_id : undefined;
+          const msgId = typeof rawId === 'string' || typeof rawId === 'number' ? String(rawId).trim() : '';
+          if (!msgId) {
+            return {
+              kind: 'unknown',
+              code: 'ZALO_BROADCAST_NO_MSG_ID',
+              sentCount,
+              failedCount: recipients.length - sentCount,
+            };
+          }
+          sentCount += 1;
+          if (firstMsgId === null) firstMsgId = msgId;
+        } catch (error) {
+          const info = zaloBroadcastErrorInfo(error);
+          lastErrorCode = info.code;
+          lastErrorMessage = info.message;
+          if (info.fatal) {
+            const remaining = recipients.length - sentCount;
+            const kind = info.ambiguous || sentCount > 0 ? 'unknown' : 'failed';
+            return {
+              kind,
+              code: info.code,
+              ...(info.message ? { message: info.message } : {}),
+              sentCount,
+              failedCount: remaining,
+            };
+          }
+          failedCount += 1;
+        }
+      }
+    }
+    if (sentCount > 0 && firstMsgId !== null) {
+      return {
+        kind: 'sent',
+        externalBroadcastId: firstMsgId,
+        sentCount,
+        failedCount,
+      };
+    }
+    return {
+      kind: 'failed',
+      code: lastErrorCode ?? 'ZALO_BROADCAST_NO_DELIVERY',
+      ...(lastErrorMessage ? { message: lastErrorMessage } : {}),
+      sentCount: 0,
+      failedCount,
+    };
   }
 }

@@ -1,6 +1,8 @@
 # Interactive Finance Coworker (Ly): Operations Drawer, Tool-Trace Chips, Confirmation Action Cards, and PII Privacy Shield
 
-- **Status:** Proposed design (Wave 67, [#7896](https://github.com/DOS/Ludy/issues/7896))
+> **Superseded (Owner Decision 2026-12-12, [#1210](https://github.com/DOS/Ludy/issues/1210)):** Only **Vy** (`gm`) is conversational across Ludy. The "Hỏi Ly" / "Ask Ly" trigger and "Trao đổi với Ly" / `LyOpsDrawer` interactive chat drawer described in this document were removed in [#8430](https://github.com/DOS/Ludy/issues/8430). Ly continues to perform concrete in-screen operational accounting workflows only.
+
+- **Status:** Superseded (originally Wave 67, [#7896](https://github.com/DOS/Ludy/issues/7896))
 - **Area:** Finance (`modules/finance`, `packages/agent`, `apps/kernel`, `apps/app`)
 - **License & deployment:** Clean-room AGPL-3.0-only design. Runs with `docker compose up` against any configured OpenAI-compatible endpoint with zero DOS-only service dependency, and degrades cleanly when AI is off or out of budget.
 - **Terminology note (`DESIGN.md` section 1.1):** **Ly** is the Finance **coworker** (roster key `finance`, dynamically read via `useCoworkerNames` / `{finance}`). Only **Vy** (`gm`) is both a coworker and an assistant ("trợ lý"); Ly is never called an assistant in UI copy or documentation.

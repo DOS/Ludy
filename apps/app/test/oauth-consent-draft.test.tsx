@@ -110,3 +110,33 @@ describe('the consent page and the per-line write scopes (ADR-0051 decision 11, 
     expect(viMessages.oauthConsent.scope.engage).toMatch(/đề xuất/);
   });
 });
+
+describe('the consent page and the member private scope (#7647)', () => {
+  it('offers the private items checkbox unticked to a member when the client asked for it, in both languages, with a read-only connection badge until ticked', () => {
+    const enHtml = render(details(['ludy.read', 'ludy.member.read'], 'member'), 'en');
+    expect(enHtml).toContain('data-testid="oauth-consent-member-read"');
+    expect(enHtml).toContain(en.oauthConsent.memberReadOption);
+    expect(enHtml).toContain(en.oauthConsent.memberReadHint);
+    expect(enHtml).toContain('data-testid="oauth-consent-badges"');
+    expect(enHtml).not.toContain('data-testid="oauth-consent-private-badge"');
+    expect(enHtml).not.toMatch(/<input[^>]*type="checkbox"[^>]*checked/);
+    const viHtml = render(details(['ludy.read', 'ludy.member.read'], 'member'), 'vi');
+    expect(viHtml).toContain('data-testid="oauth-consent-member-read"');
+    expect(viHtml).toContain(viMessages.oauthConsent.memberReadOption);
+    expect(viHtml).toContain(viMessages.oauthConsent.memberReadHint);
+    expect(viHtml).not.toContain('data-testid="oauth-consent-private-badge"');
+  });
+
+  it('never offers the private items checkbox when the client did not ask for it or on a company grant', () => {
+    const notAsked = render(details(['ludy.read'], 'member'));
+    expect(notAsked).not.toContain('data-testid="oauth-consent-member-read"');
+    expect(notAsked).not.toContain('data-testid="oauth-consent-member-read-member-only"');
+    // An owner starts on the company grant radio: the checkbox is hidden and the member-only hint is shown instead.
+    const asCompany = render(details(['ludy.read', 'ludy.member.read'], 'owner'));
+    expect(asCompany).not.toContain('data-testid="oauth-consent-member-read"');
+    expect(asCompany).toContain('data-testid="oauth-consent-member-read-member-only"');
+    expect(asCompany).toContain(en.oauthConsent.memberReadMemberOnly);
+    expect(asCompany).not.toContain('data-testid="oauth-consent-private-badge"');
+    expect(render(details(['ludy.read', 'ludy.member.read'], 'admin'), 'vi')).toContain(viMessages.oauthConsent.memberReadMemberOnly);
+  });
+});

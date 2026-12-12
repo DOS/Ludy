@@ -101,7 +101,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -305,6 +305,7 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
+import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -359,16 +360,17 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
-import { explainOrOff } from './finance-explain-guard.ts';
+import { explainOrOff, withKillSwitchOff } from './finance-explain-guard.ts';
+import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
@@ -643,7 +645,7 @@ function discordFailure(code: string | undefined): DomainError | null {
   if (code === 'DISCORD_WEBHOOK_REFUSED') return new DomainError('DISCORD_WEBHOOK_REFUSED', 422, 'Discord không nhận webhook này, có thể nó đã bị xóa; hãy tạo webhook mới');
   return null;
 }
-const PROVIDER_LABELS: Record<string, string> = { sandbox: 'test channel', facebook_page: 'Facebook Page', instagram: 'Instagram', zalo_oa: 'Zalo Official Account (article)', tiktok: 'TikTok', youtube: 'YouTube', threads: 'Threads', linkedin: 'LinkedIn', x: 'X', bluesky: 'Bluesky', google_business: 'Google Business Profile', telegram: 'Telegram', mastodon: 'Mastodon', pinterest: 'Pinterest', discord: 'Discord', wordpress: 'WordPress (blog post)', linkedin_page: 'LinkedIn Page', whatsapp: 'WhatsApp' };
+const PROVIDER_LABELS: Record<string, string> = { sandbox: 'test channel', facebook_page: 'Facebook Page', instagram: 'Instagram', zalo_oa: 'Zalo Official Account (article)', tiktok: 'TikTok', tiktok_shop: 'TikTok Shop', youtube: 'YouTube', threads: 'Threads', linkedin: 'LinkedIn', x: 'X', bluesky: 'Bluesky', google_business: 'Google Business Profile', telegram: 'Telegram', mastodon: 'Mastodon', pinterest: 'Pinterest', discord: 'Discord', wordpress: 'WordPress (blog post)', linkedin_page: 'LinkedIn Page', whatsapp: 'WhatsApp' };
 
 export interface RpcChannels {
   // Seals tokens before kernel.channel.connect stores them; never opens one in the API (a minutes channel's address included, B4: its worker job opens it).
@@ -936,6 +938,7 @@ export function createRpcHandler(
   // Notes v2 (#3563): independent budgets for Vy daily planner and unfiled inbox organizer.
   const noteTodoPlanBudget = draftBucket(6, 30);
   const noteOrganizeBudget = draftBucket(6, 30);
+  const noteKnowledgeQaBudget = draftBucket(10, 40);
   const emailDrafts = draftBucket();
   const suggestionBudget = () => draftBucket(12, 60);
   const conversationAi: ConversationAi = { reader: conversationReader ?? null, intentBudget: suggestionBudget(), contactBudget: suggestionBudget(), cache: new IntentCache() };
@@ -946,6 +949,7 @@ export function createRpcHandler(
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
+  const monthEndReportCache = new MonthEndReportCache();
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): the same reader and model, a budget of its own; told strictly non-PII worksheet facts.
@@ -1333,6 +1337,12 @@ export function createRpcHandler(
   // (never reading notes), then one metered model call outside it; refused when any number outside input appears.
   const projectWeeklyStatusCoworker = projectWeeklyStatusAi(
     conversationReader?.projectWeeklyStatus ? { projectWeeklyStatus: conversationReader.projectWeeklyStatus.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const projectBudgetHealthCoworker = projectBudgetHealthAi(
+    conversationReader?.projectBudgetHealthBrief
+      ? { projectBudgetHealthBrief: conversationReader.projectBudgetHealthBrief.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
   const projectGoalCheckinCoworker = projectGoalCheckinAi(
@@ -2767,6 +2777,8 @@ export function createRpcHandler(
         ),
         decide: os.hr.probation.decide.handler(hrCommand('hr.probation.decide')),
         list: os.hr.probation.list.handler(hrQuery('hr.probation.list')),
+        dueQueue: os.hr.probation.dueQueue.handler(hrQuery('hr.probation.due_queue')),
+        sendReminders: os.hr.probation.sendReminders.handler(hrCommand('hr.probation.reminders.send')),
       },
       addendum: {
         list: os.hr.addendum.list.handler(hrQuery('hr.addendum.list')),
@@ -3128,6 +3140,8 @@ export function createRpcHandler(
         revokeAccess: os.hr.offboarding.revokeAccess.handler(hrCommand('hr.offboarding.revoke_access')),
         completeTermination: os.hr.offboarding.completeTermination.handler(hrCommand('hr.offboarding.complete_termination')),
         pdf: os.hr.offboarding.pdf.handler(hrQuery('hr.offboarding.pdf')),
+        clearanceRemind: os.hr.offboarding.clearanceRemind.handler(hrCommand('hr.offboarding.clearance_remind')),
+        syncFinalSettlement: os.hr.offboarding.syncFinalSettlement.handler(hrCommand('hr.offboarding.sync_final_settlement')),
       },
       oneOnOne: {
         list: os.hr.oneOnOne.list.handler(hrQuery('hr.one_on_one.list')),
@@ -3183,6 +3197,7 @@ export function createRpcHandler(
           moveStage: os.hr.recruiting.candidates.moveStage.handler(hrCommand('hr.recruiting.candidate.move_stage')),
           scheduleInterview: os.hr.recruiting.candidates.scheduleInterview.handler(hrCommand('hr.recruiting.candidate.schedule_interview')),
           cancelInterview: os.hr.recruiting.candidates.cancelInterview.handler(hrCommand('hr.recruiting.candidate.cancel_interview')),
+          hirePreview: os.hr.recruiting.candidates.hirePreview.handler(hrQuery('hr.recruiting.candidate.hire_preview')),
           hire: os.hr.recruiting.candidates.hire.handler(hrCommand('hr.recruiting.candidate.hire')),
           erase: os.hr.recruiting.candidates.erase.handler(({ context, input }) =>
             inHr(context, async (orgId, actor): Promise<HrCandidateEraseResult> => {
@@ -3249,6 +3264,11 @@ export function createRpcHandler(
           inHr(context, (orgId, actor) =>
             generateHrJdDraft(hrStage7fAi, hrJdDraftPorts(orgId, actor), orgId, actor.userId, input),
           ),
+        ),
+        jdTemplates: os.hr.recruiting.jdTemplates.handler(hrQuery('hr.recruiting.jd_templates')),
+        followUpQueue: os.hr.recruiting.followUpQueue.handler(hrQuery('hr.recruiting.follow_up_queue')),
+        sendFollowUpReminders: os.hr.recruiting.sendFollowUpReminders.handler(
+          hrCommand('hr.recruiting.reminders.send'),
         ),
         interviewers: {
           list: os.hr.recruiting.interviewers.list.handler(({ context }) =>
@@ -3498,6 +3518,16 @@ export function createRpcHandler(
           runNotesTransformSelection({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
       ),
+      knowledgeQa: os.notes.knowledgeQa.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesKnowledgeQa({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteKnowledgeQaBudget }, orgId, actor, input),
+        ),
+      ),
+      dailyReview: os.notes.dailyReview.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesDailyReview({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTodoPlanBudget }, orgId, actor, input),
+        ),
+      ),
       vyResults: os.notes.vyResults.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => readNotesVyResults({ runtime }, orgId, actor, input.noteId)),
       ),
@@ -3543,6 +3573,12 @@ export function createRpcHandler(
           create: os.notes.todos.lists.create.handler(notesCommand('notes.todo_list.create')),
           update: os.notes.todos.lists.update.handler(notesCommand('notes.todo_list.update')),
           delete: os.notes.todos.lists.delete.handler(notesCommand('notes.todo_list.delete')),
+        },
+        filters: {
+          list: os.notes.todos.filters.list.handler(notesQuery('notes.todo_filter.list')),
+          create: os.notes.todos.filters.create.handler(notesCommand('notes.todo_filter.create')),
+          update: os.notes.todos.filters.update.handler(notesCommand('notes.todo_filter.update')),
+          delete: os.notes.todos.filters.delete.handler(notesCommand('notes.todo_filter.delete')),
         },
       },
     },
@@ -4164,6 +4200,11 @@ export function createRpcHandler(
           }),
         ),
       },
+      reviewAsks: {
+        list: os.crm.reviewAsks.list.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.review_asks.list', input, { actor, orgId })),
+        ),
+      },
       dealSetting: {
         get: os.crm.dealSetting.get.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.deal_setting.get', {}, { actor, orgId }))),
         set: os.crm.dealSetting.set.handler(crmCommand('crm.deal_setting.set')),
@@ -4260,6 +4301,26 @@ export function createRpcHandler(
         shipments: os.crm.salesOrders.shipments.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.shipments', input, { actor, orgId }))),
         requestShipmentQuote: os.crm.salesOrders.requestShipmentQuote.handler(crmCommand('crm.order.shipment_quote_request')),
         createShipment: os.crm.salesOrders.createShipment.handler(crmCommand('crm.order.shipment_create')),
+        // Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829).
+        znsTemplates: os.crm.salesOrders.znsTemplates.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.zns_templates', {}, { actor, orgId }))),
+        setZnsCap: os.crm.salesOrders.setZnsCap.handler(crmCommand('crm.zns.cap_set')),
+        setZnsTemplate: os.crm.salesOrders.setZnsTemplate.handler(crmCommand('crm.order.zns_template_set')),
+        disableZnsTemplate: os.crm.salesOrders.disableZnsTemplate.handler(crmCommand('crm.order.zns_template_disable')),
+        znsPanel: os.crm.salesOrders.znsPanel.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.zns_panel', input, { actor, orgId }))),
+        sendZnsNotice: os.crm.salesOrders.sendZnsNotice.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            try {
+              return await runtime.execute('crm.order.zns_notify', input, { actor, orgId });
+            } catch (error) {
+              if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED') {
+                await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+          }),
+        ),
+        confirmPartyZnsConsent: os.crm.salesOrders.confirmPartyZnsConsent.handler(crmCommand('crm.party.confirm_zns_consent')),
+        revokePartyZnsConsent: os.crm.salesOrders.revokePartyZnsConsent.handler(crmCommand('crm.party.revoke_zns_consent')),
       },
       eventTypes: {
         list: os.crm.eventTypes.list.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.event_type.list', {}, { actor, orgId }))),
@@ -4345,7 +4406,18 @@ export function createRpcHandler(
         znsConfig: os.crm.bookings.znsConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.zns_config', {}, { actor, orgId }))),
         setZnsConfig: os.crm.bookings.setZnsConfig.handler(crmCommand('crm.booking.zns_config_set')),
         disableZnsConfig: os.crm.bookings.disableZnsConfig.handler(crmCommand('crm.booking.zns_config_disable')),
-        znsRemind: os.crm.bookings.znsRemind.handler(crmCommand('crm.booking.zns_remind')),
+        znsRemind: os.crm.bookings.znsRemind.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            try {
+              return await runtime.execute('crm.booking.zns_remind', input, { actor, orgId });
+            } catch (error) {
+              if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED') {
+                await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+          }),
+        ),
         confirmContact: os.crm.bookings.confirmContact.handler(crmCommand('crm.booking.confirm_contact')),
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
@@ -4752,6 +4824,9 @@ export function createRpcHandler(
         list: os.social.calendarNotes.list.handler(socialQuery('social.calendar_note.list')),
         save: os.social.calendarNotes.save.handler(socialCommand('social.calendar_note.save')),
         remove: os.social.calendarNotes.remove.handler(socialCommand('social.calendar_note.remove')),
+      },
+      occasionPack: {
+        create: os.social.occasionPack.create.handler(socialCommand('social.occasion.pack_create')),
       },
       ideas: {
         list: os.social.ideas.list.handler(socialQuery('social.idea.list')),
@@ -5301,6 +5376,7 @@ export function createRpcHandler(
               expiresAt: account.expiresAt?.toISOString() ?? null,
               credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
               ...(account.grantedByHash ? { grantedByHash: account.grantedByHash } : {}),
+              ...(account.placeId ? { placeId: account.placeId } : {}),
             };
             try {
               const done = await runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, { actor, orgId });
@@ -5671,9 +5747,16 @@ export function createRpcHandler(
       originals: os.inbox.originals.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.inbox.originals', {}, { actor, orgId }))),
       dismissOriginal: os.inbox.dismissOriginal.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.inbox.original_dismiss', input, { actor, orgId }))),
       approve: os.inbox.approve.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => {
+        inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute('kernel.proposal.approve', rest, { actor, orgId, idempotencyKey });
+          try {
+            return await runtime.execute('kernel.proposal.approve', rest, { actor, orgId, idempotencyKey });
+          } catch (error) {
+            if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED' && runtime.installed('crm')) {
+              await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
+            }
+            throw error;
+          }
         }),
       ),
       approveMany: os.inbox.approveMany.handler(({ context, input }) =>
@@ -6024,6 +6107,15 @@ export function createRpcHandler(
       createSavedReply: os.conversations.createSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_create', input, { actor, orgId }))),
       updateSavedReply: os.conversations.updateSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_update', input, { actor, orgId }))),
       deleteSavedReply: os.conversations.deleteSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_delete', input, { actor, orgId }))),
+      requestInfo: os.conversations.requestInfo.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.request_info', input, { actor, orgId }))),
+      zaloShareInfoSetting: os.conversations.zaloShareInfoSetting.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.zalo_share_info_setting', {}, { actor, orgId }))),
+      setZaloShareInfoSetting: os.conversations.setZaloShareInfoSetting.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.zalo_share_info_setting_set', input, { actor, orgId }))),
+      resolveSharePhone: os.conversations.resolveSharePhone.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.share_phone_resolve', input, { actor, orgId }))),
+      zaloBroadcastOverview: os.conversations.zaloBroadcastOverview.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.zalo.broadcast_overview', input, { actor, orgId }))),
+      zaloBroadcastConfigSet: os.conversations.zaloBroadcastConfigSet.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_config_set', input, { actor, orgId }))),
+      zaloBroadcastDraftSave: os.conversations.zaloBroadcastDraftSave.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_draft_save', input, { actor, orgId }))),
+      zaloBroadcastSend: os.conversations.zaloBroadcastSend.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_send', input, { actor, orgId }))),
+      zaloBroadcastOptOutAdd: os.conversations.zaloBroadcastOptOutAdd.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_opt_out_add', input, { actor, orgId }))),
       sandboxComment: os.conversations.sandboxComment.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           if (!channels?.sandbox) throw new DomainError('CHANNEL_PROVIDER_DISABLED', 404, 'Kênh thử nghiệm (sandbox) chưa được bật');
@@ -6106,11 +6198,14 @@ export function createRpcHandler(
       misaAmisBlockerNotes: os.vouchers.misaAmisBlockerNotes.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const preview = await misaAmisPreview((name, query) => runtime.query(name, query, { actor, orgId }), ask);
+          const [preview, connections] = await Promise.all([
+            misaAmisPreview((name, query) => runtime.query(name, query, { actor, orgId }), ask),
+            ask.legalEntityId === undefined ? Promise.resolve([] as MisaAmisConnection[]) : runtime.query<MisaAmisConnection[]>('finance.misa_amis_connection.list', {}, { actor, orgId }),
+          ]);
           // The wording follows the product of the connection of the entity the ask names (MISA ASP's catalogue cannot be changed from Ludy, so the fix reads differently, #4114); an ask that names none reads as AMIS.
-          const connections = ask.legalEntityId === undefined ? [] : await runtime.query<MisaAmisConnection[]>('finance.misa_amis_connection.list', {}, { actor, orgId });
           const product = connections.find((c) => c.legalEntityId.toLowerCase() === ask.legalEntityId?.toLowerCase())?.product ?? 'amis';
-          return explainMisaAmisBlockers(financeMisaAmisBlockerNotesAi, orgId, actor.userId, preview, lang ?? 'vi', product);
+          const blockerAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMisaAmisBlockerNotesAi);
+          return explainMisaAmisBlockers(blockerAi, orgId, actor.userId, preview, lang ?? 'vi', product);
         }),
       ),
       // What MISA's import will refuse or cut in one of the seven exports (#3848): a read over the rows the file is built from, in the caller's own context. The export is unchanged and never waits for it.
@@ -6122,7 +6217,8 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
           const check = await misaCheck((name, query) => runtime.query(name, query, { actor, orgId }), ask);
-          return explainMisaCheckLine(financeMisaCheckLineAi, orgId, actor.userId, check, lang ?? 'vi');
+          const checkLineAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMisaCheckLineAi);
+          return explainMisaCheckLine(checkLineAi, orgId, actor.userId, check, lang ?? 'vi');
         }),
       ),
     },
@@ -6148,7 +6244,8 @@ export function createRpcHandler(
             { ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}), partyId: input.partyId, accountCode: input.accountCode },
             { actor, orgId },
           );
-          return draftOpeningInvoices(financeOpeningInvoiceDraftAi, orgId, actor.userId, source, input.statementText);
+          const openingInvoiceAi = await withKillSwitchOff(runtime, { actor, orgId }, financeOpeningInvoiceDraftAi);
+          return draftOpeningInvoices(openingInvoiceAi, orgId, actor.userId, source, input.statementText);
         }),
       ),
       carryOverPreview: os.openingInvoice.carryOverPreview.handler(({ context, input }) =>
@@ -6270,10 +6367,15 @@ export function createRpcHandler(
       explain: os.financeMonthClose.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          // With no model there is nothing to ask, so the checklist is not counted a second time for a note that cannot come.
-          if (!financeMonthCloseAi.reader) return { ai: 'off' as const, text: null, order: [] };
-          const checklist = await runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId });
-          return explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeMonthCloseAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null, order: [] },
+            read: () => runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId }),
+            explain: (checklist) => explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi'),
+          });
         }),
       ),
     },
@@ -6292,24 +6394,43 @@ export function createRpcHandler(
     financeMonthEnd: {
       crossAudit: os.financeMonthEnd.crossAudit.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
-          runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', input, { actor, orgId }),
+          monthEndReportCache.getOrCompute(
+            { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: input.legalEntityId, month: input.month },
+            () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', input, { actor, orgId }),
+            () => runtime.query('finance.explain.access', input.legalEntityId === undefined ? {} : { legalEntityId: input.legalEntityId }, { actor, orgId }),
+          ),
         ),
       ),
       managerialPnl: os.financeMonthEnd.managerialPnl.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
-          runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', input, { actor, orgId }),
+          monthEndReportCache.getOrCompute(
+            { kind: 'managerial_pnl', orgId, userId: actor.userId, legalEntityId: input.legalEntityId, month: input.month, topLimit: input.topLimit },
+            () => runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', input, { actor, orgId }),
+            () => runtime.query('finance.explain.access', input.legalEntityId === undefined ? {} : { legalEntityId: input.legalEntityId }, { actor, orgId }),
+          ),
         ),
       ),
       summary: os.financeMonthEnd.summary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, month, legalEntityId } = input;
+          const verifyAccess = () =>
+            runtime.query('finance.explain.access', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
           const [audit, pnl, receipts] = await Promise.all([
-            runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId }, { actor, orgId }),
-            runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', { month, legalEntityId }, { actor, orgId }),
+            monthEndReportCache.getOrCompute(
+              { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId, month },
+              () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId }, { actor, orgId }),
+              verifyAccess,
+            ),
+            monthEndReportCache.getOrCompute(
+              { kind: 'managerial_pnl', orgId, userId: actor.userId, legalEntityId, month },
+              () => runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', { month, legalEntityId }, { actor, orgId }),
+              verifyAccess,
+            ),
             runtime.query<TaxFilingReceiptListResult>('finance.tax_filing_receipt.list', { period: month, legalEntityId }, { actor, orgId }),
           ]);
+          const summaryAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMonthEndSummaryAi);
           return explainMonthEndSummary(
-            financeMonthEndSummaryAi,
+            summaryAi,
             orgId,
             actor.userId,
             audit,
@@ -6401,20 +6522,26 @@ export function createRpcHandler(
       explain: os.financeYearEnd.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          // With no model there is nothing to ask, so the checklist is not read a second time for a note that cannot come.
-          if (!financeYearEndAi.reader) return { ai: 'off' as const, text: null, order: [] };
-          const checklist = await runtime.query<YearEnd>('finance.year_end', ask, { actor, orgId });
-          return explainYearEnd(financeYearEndAi, orgId, actor.userId, checklist, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeYearEndAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null, order: [] },
+            read: () => runtime.query<YearEnd>('finance.year_end', ask, { actor, orgId }),
+            explain: (checklist) => explainYearEnd(financeYearEndAi, orgId, actor.userId, checklist, lang ?? 'vi'),
+          });
         }),
       ),
     },
     // "Ask the books in plain words" (#5181): the coworker only chooses a report and a kind of period; the report is then read as the asking member, in their own transaction, so the read's own role list, scope and refusal apply unchanged.
     financeAskBooks: {
       ask: os.financeAskBooks.ask.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => {
+        inFinance(context, async (orgId, actor) => {
           const askQuery: AskBooksQuery = <T>(name: string, ask: Record<string, unknown>) => runtime.query<T>(name, ask, { actor, orgId });
+          const askAi = input.pick ? financeAskBooksAi : await withKillSwitchOff(runtime, { actor, orgId }, financeAskBooksAi);
           return askBooks(
-            financeAskBooksAi,
+            askAi,
             askQuery,
             orgId,
             actor.userId,
@@ -6452,7 +6579,8 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
           const budgets = await runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId });
-          return explainBudgetAlert(financeBudgetAlertAi, orgId, actor.userId, budgets, lang ?? 'vi');
+          const budgetAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBudgetAlertAi);
+          return explainBudgetAlert(budgetAi, orgId, actor.userId, budgets, lang ?? 'vi');
         }),
       ),
       set: os.financeExpenseBudgets.set.handler(({ context, input }) =>
@@ -6529,7 +6657,8 @@ export function createRpcHandler(
             },
             { actor, orgId },
           );
-          return proposeAdvanceSettle(financeAdvanceSettleAi, orgId, actor.userId, source, input.language);
+          const advanceSettle = await withKillSwitchOff(runtime, { actor, orgId }, financeAdvanceSettleAi);
+          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language);
         }),
       ),
     },
@@ -6568,18 +6697,28 @@ export function createRpcHandler(
             language: language ?? 'vi',
           });
           if (aiRes.aiStatus === 'ok' && aiRes.targetKind && aiRes.reason) {
-            const updated = await runtime.execute<IntakeItemContract>(
-              'finance.intake.item_apply_ai',
-              {
-                itemId: added.item.id,
-                targetKind: aiRes.targetKind,
-                direction: aiRes.direction,
-                confidenceTier: aiRes.confidenceTier,
-                reason: aiRes.reason,
-              },
-              { actor, orgId },
-            );
-            return { item: updated, aiStatus: 'ok' as const };
+            const applyPayload = {
+              itemId: added.item.id,
+              targetKind: aiRes.targetKind,
+              direction: aiRes.direction,
+              confidenceTier: aiRes.confidenceTier,
+              reason: aiRes.reason,
+            };
+            try {
+              const updated = await withIntakeAiApplyAuth(
+                { orgId, userId: actor.userId, ...applyPayload },
+                () => runtime.execute<IntakeItemContract>('finance.intake.item_apply_ai', applyPayload, { actor, orgId }),
+              );
+              return { item: updated, aiStatus: 'ok' as const };
+            } catch (err) {
+              if (err instanceof DomainError && err.code === 'FORBIDDEN' && err.details?.reason === 'kill_switch') {
+                return { item: added.item, aiStatus: 'off' as const };
+              }
+              if (err instanceof DomainError && err.code === 'INVALID') {
+                return { item: added.item, aiStatus: 'failed' as const };
+              }
+              throw err;
+            }
           }
           return { item: added.item, aiStatus: aiRes.aiStatus };
         }),
@@ -6666,9 +6805,15 @@ export function createRpcHandler(
       explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          if (!financeCitEstimateAi.reader) return { ai: 'off' as const, text: null };
-          const estimate = await runtime.query<FinanceCitEstimate>('finance.cit.estimate', ask, { actor, orgId });
-          return explainCitEstimate(financeCitEstimateAi, orgId, actor.userId, estimate, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeCitEstimateAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<FinanceCitEstimate>('finance.cit.estimate', ask, { actor, orgId }),
+            explain: (estimate) => explainCitEstimate(financeCitEstimateAi, orgId, actor.userId, estimate, lang ?? 'vi'),
+          });
         }),
       ),
     },
@@ -6692,7 +6837,8 @@ export function createRpcHandler(
       payableLine: os.supplierPayment.payableLine.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const list = await runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId });
-          return explainSupplierPayableLine(financeSupplierPayableLineAi, orgId, actor.userId, list, input.lang ?? 'vi');
+          const payableAi = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierPayableLineAi);
+          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi');
         }),
       ),
       list: os.supplierPayment.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.list', input, { actor, orgId }))),
@@ -6782,8 +6928,9 @@ export function createRpcHandler(
             },
             { actor, orgId },
           );
+          const wordingAi = await withKillSwitchOff(runtime, { actor, orgId }, reminderAi);
           return wordReminder(
-            reminderAi,
+            wordingAi,
             orgId,
             actor.userId,
             {
@@ -6822,9 +6969,15 @@ export function createRpcHandler(
       qttExplain: os.household.qttExplain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          if (!financeHouseholdQttAi.reader) return { ai: 'off' as const, text: null };
-          const sheet = await runtime.query<HouseholdQtt>('finance.household.qtt', ask, { actor, orgId });
-          return explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, ask.legalEntityId, sheet, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeHouseholdQttAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<HouseholdQtt>('finance.household.qtt', ask, { actor, orgId }),
+            explain: (sheet) => explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, ask.legalEntityId, sheet, lang ?? 'vi'),
+          });
         }),
       ),
       s2a: os.household.s2a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2a', input, { actor, orgId }))),
@@ -6944,14 +7097,16 @@ export function createRpcHandler(
         correctionRate: os.einvoice.drafts.correctionRate.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const proposal = await runtime.query<EInvoiceCorrectionRate>('finance.einvoice.correction_rate', input, { actor, orgId });
-            return explainCorrectionRate(einvoiceRateCoworker, orgId, actor.userId, proposal);
+            const rateAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceRateCoworker);
+            return explainCorrectionRate(rateAi, orgId, actor.userId, proposal);
           }),
         ),
         // The coworker's proposal of the reason code (#3690): the source is read in the member's own transaction, the model is asked outside any transaction; the note typed is not stored.
         suggestReason: os.einvoice.drafts.suggestReason.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<EInvoiceReasonSource>('finance.einvoice.reason_source', { originalDraftId: input.originalDraftId }, { actor, orgId });
-            return suggestCorrectionReason(einvoiceReasonCoworker, orgId, actor.userId, source, input);
+            const reasonAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceReasonCoworker);
+            return suggestCorrectionReason(reasonAi, orgId, actor.userId, source, input);
           }),
         ),
         correctionOptions: os.einvoice.drafts.correctionOptions.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice.correction_options', input, { actor, orgId }))),
@@ -6965,7 +7120,8 @@ export function createRpcHandler(
         suggest: os.einvoice.drafts.suggest.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<EInvoiceSuggestSource>('finance.einvoice_draft.suggest_source', input, { actor, orgId });
-            return suggestEInvoiceDraft(einvoiceCoworker, orgId, actor.userId, source, input);
+            const draftAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceCoworker);
+            return suggestEInvoiceDraft(draftAi, orgId, actor.userId, source, input);
           }),
         ),
       },
@@ -6975,7 +7131,9 @@ export function createRpcHandler(
       explain: os.originals.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const facts = await runtime.query<OriginalsFacts | null>('finance.original.difference', { proposalId: input.proposalId }, { actor, orgId });
-          return facts === null ? null : explainOriginals(financeOriginalDifferenceAi, orgId, actor.userId, facts, input.lang ?? 'vi');
+          if (facts === null) return null;
+          const originalsAi = await withKillSwitchOff(runtime, { actor, orgId }, financeOriginalDifferenceAi);
+          return explainOriginals(originalsAi, orgId, actor.userId, facts, input.lang ?? 'vi');
         }),
       ),
       // What a person may do about an original that differs or is not verified (#2376 B2): read again here in the caller's own context, from the stored rows, and only a read: each step it names is a command a person presses.
@@ -7258,8 +7416,9 @@ export function createRpcHandler(
                   { actor, orgId },
                 )
               : null;
+            const anomalyAi = await withKillSwitchOff(runtime, { actor, orgId }, marketplaceStockAnomalyCoworker);
             return summarizeMarketplaceStockAnomalyWithLy(
-              marketplaceStockAnomalyCoworker,
+              anomalyAi,
               orgId,
               actor.userId,
               preview,
@@ -7297,7 +7456,8 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, legalEntityId } = input;
           const facts = await runtime.query<MarketplaceFacts>('finance.marketplace.facts', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
-          return explainMarketplaceLine(financeMarketplaceLineAi, orgId, actor.userId, facts, lang ?? 'vi');
+          const lineAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceLineAi);
+          return explainMarketplaceLine(lineAi, orgId, actor.userId, facts, lang ?? 'vi');
         }),
       ),
       // The balance is loaded again here in the caller's own transaction, so what the model is told comes from the books, never from the caller; the notes are a read and post nothing.
@@ -7305,14 +7465,17 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, legalEntityId } = input;
           const balance = await runtime.query<MarketplaceBalance>('finance.marketplace.balance', legalEntityId === undefined ? {} : { legalEntityId }, { actor, orgId });
-          return explainMarketplaceFees(financeMarketplaceFeeNoteAi, orgId, actor.userId, balance, MARKETPLACE_FEE_CYCLE_DAYS, lang ?? 'vi');
+          const feeNotesAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceFeeNoteAi);
+          return explainMarketplaceFees(feeNotesAi, orgId, actor.userId, balance, MARKETPLACE_FEE_CYCLE_DAYS, lang ?? 'vi');
         }),
       ),
       // The stored proposal is read again here in the caller's own context (the Inbox's visibility: another org or an entity outside the caller's scope is not found), so what the model is told comes from the books, never from the caller; the note is a read and posts nothing.
       proposalNote: os.marketplace.proposalNote.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const facts = await runtime.query<MarketplaceProposalFacts | null>('finance.marketplace.proposal_facts', { proposalId: input.proposalId }, { actor, orgId });
-          return facts === null ? null : explainMarketplaceProposal(financeMarketplaceProposalNoteAi, orgId, actor.userId, facts, input.lang ?? 'vi');
+          if (facts === null) return null;
+          const proposalAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceProposalNoteAi);
+          return explainMarketplaceProposal(proposalAi, orgId, actor.userId, facts, input.lang ?? 'vi');
         }),
       ),
       // The columns of a report no platform profile fits (#4036, slice 1c of #3850). The file is read by the worker through the extract sandbox, which the API cannot reach: a check is a request row and a job.
@@ -7328,7 +7491,8 @@ export function createRpcHandler(
       columnsProposal: os.marketplace.columnsProposal.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const status = await runtime.query<MarketplaceColumnsStatus>('finance.marketplace.columns', { fileId: input.fileId }, { actor, orgId });
-          return proposeMarketplaceColumns(financeMarketplaceColumnsAi, orgId, actor.userId, status.sheet, input.lang ?? 'vi');
+          const columnsAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceColumnsAi);
+          return proposeMarketplaceColumns(columnsAi, orgId, actor.userId, status.sheet, input.lang ?? 'vi');
         }),
       ),
       // Saves the mapping of a passed check (#4037): the command re-reads the file's check in its own transaction and refuses anything that is not the same file, platform and mapping the person saw checked.
@@ -7365,7 +7529,8 @@ export function createRpcHandler(
       suggest: os.marketplace.suggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<MarketplaceSuggestSource>('finance.marketplace.suggest_source', input, { actor, orgId });
-          return suggestMarketplaceItems(stockCoworker, orgId, actor.userId, source, input.lang ?? 'vi');
+          const stockAiEffective = await withKillSwitchOff(runtime, { actor, orgId }, stockCoworker);
+          return suggestMarketplaceItems(stockAiEffective, orgId, actor.userId, source, input.lang ?? 'vi');
         }),
       ),
       unassign: os.marketplace.unassign.handler(({ context, input }) =>
@@ -7561,7 +7726,8 @@ export function createRpcHandler(
       suggest: os.stock.suggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<SuggestSource>('finance.stock.suggest_source', input, { actor, orgId });
-          return suggestItems(stockCoworker, orgId, actor.userId, source, input.lang ?? 'vi');
+          const stockAiEffective = await withKillSwitchOff(runtime, { actor, orgId }, stockCoworker);
+          return suggestItems(stockAiEffective, orgId, actor.userId, source, input.lang ?? 'vi');
         }),
       ),
       low: os.stock.low.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock.low', input ?? {}, { actor, orgId }))),
@@ -7579,7 +7745,8 @@ export function createRpcHandler(
               { ...(input?.legalEntityId ? { legalEntityId: input.legalEntityId } : {}), ...(input?.fiscalYear ? { fiscalYear: input.fiscalYear } : {}) },
               { actor, orgId },
             );
-            return explainStockCosting(stockCostingCoworker, orgId, actor.userId, view, input?.method, input?.lang ?? 'vi');
+            const costingAi = await withKillSwitchOff(runtime, { actor, orgId }, stockCostingCoworker);
+            return explainStockCosting(costingAi, orgId, actor.userId, view, input?.method, input?.lang ?? 'vi');
           }),
         ),
       },
@@ -7599,7 +7766,8 @@ export function createRpcHandler(
         suggest: os.stock.transfers.suggest.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<StockTransferSuggestSource>('finance.stock_transfer.suggest_source', input ?? {}, { actor, orgId });
-            return suggestStockTransferWithLy(stockTransferCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
+            const transferAi = await withKillSwitchOff(runtime, { actor, orgId }, stockTransferCoworker);
+            return suggestStockTransferWithLy(transferAi, orgId, actor.userId, source, input?.lang ?? 'vi');
           }),
         ),
       },
@@ -7619,14 +7787,16 @@ export function createRpcHandler(
               },
               { actor, orgId },
             );
-            return summarizeStockExpiryWithLy(stockExpiryCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
+            const expiryAi = await withKillSwitchOff(runtime, { actor, orgId }, stockExpiryCoworker);
+            return summarizeStockExpiryWithLy(expiryAi, orgId, actor.userId, source, input?.lang ?? 'vi');
           }),
         ),
       },
       reorderDraft: os.stock.reorderDraft.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<ReorderSource>('finance.stock.reorder_source', input, { actor, orgId });
-          return draftReorder(stockCoworker, orgId, actor.userId, source, input.lang ?? 'vi', input.hint);
+          const stockAiEffective = await withKillSwitchOff(runtime, { actor, orgId }, stockCoworker);
+          return draftReorder(stockAiEffective, orgId, actor.userId, source, input.lang ?? 'vi', input.hint);
         }),
       ),
       counts: {
@@ -7635,7 +7805,8 @@ export function createRpcHandler(
         surplusNote: os.stock.counts.surplusNote.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<StockSurplusSource>('finance.stock_count.surplus_source', { countId: input.countId }, { actor, orgId });
-            return explainSurplus(stockSurplusCoworker, orgId, actor.userId, source, input.lang ?? 'vi');
+            const surplusAi = await withKillSwitchOff(runtime, { actor, orgId }, stockSurplusCoworker);
+            return explainSurplus(surplusAi, orgId, actor.userId, source, input.lang ?? 'vi');
           }),
         ),
         preview: os.stock.counts.preview.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock_count.preview', input, { actor, orgId }))),
@@ -7679,16 +7850,23 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
           const report = await runtime.query<VatLateSource>('finance.vat.period', ask, { actor, orgId });
-          return explainVatLate(financeVatLateAi, orgId, actor.userId, report, lang ?? 'vi');
+          const vatLateAi = await withKillSwitchOff(runtime, { actor, orgId }, financeVatLateAi);
+          return explainVatLate(vatLateAi, orgId, actor.userId, report, lang ?? 'vi');
         }),
       ),
-      // The note is asked of the model outside any transaction, from the closed facts derived from the working read in the member's own one (their legal entities only); no model answers `off` before any read.
+      // The note is asked of the model outside any transaction, from the closed facts derived from the working read in the member's own one (their legal entities only); no model or engaged kill switch answers `off` before any read.
       workingExplain: os.vat.workingExplain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, deduct, carryEdited, ...ask } = input;
-          if (!financeVatWorkingAi.reader) return { ai: 'off' as const, text: null };
-          const report = await runtime.query<VatWorkingSource>('finance.vat.period', ask, { actor, orgId });
-          return explainVatWorking(financeVatWorkingAi, orgId, actor.userId, ask.legalEntityId, report, { deduct, carryEdited }, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeVatWorkingAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<VatWorkingSource>('finance.vat.period', ask, { actor, orgId }),
+            explain: (report) => explainVatWorking(financeVatWorkingAi, orgId, actor.userId, ask.legalEntityId, report, { deduct, carryEdited }, lang ?? 'vi'),
+          });
         }),
       ),
       salesNumberGaps: os.vat.salesNumberGaps.handler(({ context, input }) =>
@@ -7899,7 +8077,8 @@ export function createRpcHandler(
           const { lang, runId, kind, bankLineId } = input;
           const match = await runtime.query<BankPayrollMatch>('finance.bank.payroll_match', { bankLineId }, { actor, orgId });
           const candidate = match.candidates.find((c) => c.runId.toLowerCase() === runId.toLowerCase() && c.kind === kind) ?? null;
-          return explainPayrollMatch(financePayrollMatchAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
+          const payrollAi = await withKillSwitchOff(runtime, { actor, orgId }, financePayrollMatchAi);
+          return explainPayrollMatch(payrollAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
         }),
       ),
       signDepositExplain: os.bank.signDepositExplain.handler(({ context, input }) =>
@@ -7907,7 +8086,8 @@ export function createRpcHandler(
           const { lang, envelopeId, bankLineId } = input;
           const match = await runtime.query<BankSignDepositMatch>('finance.bank.sign_deposit_match', { bankLineId }, { actor, orgId });
           const candidate = match.candidates.find((c) => c.envelopeId.toLowerCase() === envelopeId.toLowerCase()) ?? null;
-          return explainSignDepositMatch(financeSignDepositMatchAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
+          const signDepositAi = await withKillSwitchOff(runtime, { actor, orgId }, financeSignDepositMatchAi);
+          return explainSignDepositMatch(signDepositAi, orgId, actor.userId, candidate, match.date, lang ?? 'vi');
         }),
       ),
       // The line and its candidates are read again here in the caller's own transaction, so the facts the model is told come from the matcher and the books, never from the caller; the sentence is a read and picks nothing.
@@ -7915,14 +8095,16 @@ export function createRpcHandler(
         inFinance(context, async (orgId, actor) => {
           const { lang, bankLineId } = input;
           const read = await runtime.query<BankLineVoucher>('finance.bank.line_voucher', { bankLineId }, { actor, orgId });
-          return explainBankCandidatesLine(financeBankCandidatesLineAi, orgId, actor.userId, read, lang ?? 'vi');
+          const candidatesAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBankCandidatesLineAi);
+          return explainBankCandidatesLine(candidatesAi, orgId, actor.userId, read, lang ?? 'vi');
         }),
       ),
       // The options are read here in the caller's own transaction (code decides: the line is open, names no party, and the entity's chart has the accounts); the model, if asked, only picks one of them and the person enters the voucher as before.
       accountSuggest: os.bank.accountSuggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const read = await runtime.query<BankAccountSuggestRead>('finance.bank.account_suggestion', { bankLineId: input.bankLineId }, { actor, orgId });
-          return suggestBankLineAccount(financeBankLineAccountAi, orgId, actor.userId, read);
+          const accountSuggestAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBankLineAccountAi);
+          return suggestBankLineAccount(accountSuggestAi, orgId, actor.userId, read);
         }),
       ),
       suggestions: os.bank.suggestions.handler(({ context, input }) =>
@@ -8100,7 +8282,8 @@ export function createRpcHandler(
       suggest: os.exportTemplates.suggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
-          return suggestExportTemplateDraft(financeExportTemplateSuggestAi, orgId, actor.userId, input);
+          const suggestAi = await withKillSwitchOff(runtime, { actor, orgId }, financeExportTemplateSuggestAi);
+          return suggestExportTemplateDraft(suggestAi, orgId, actor.userId, input);
         }),
       ),
     },
@@ -8775,6 +8958,7 @@ export function createRpcHandler(
     },
     projects: {
       list: os.projects.list.handler(projectsQuery('projects.project.list')),
+      portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
@@ -9191,6 +9375,26 @@ export function createRpcHandler(
       deleteTimeEntry: os.projects.deleteTimeEntry.handler(projectsCommand('projects.time.delete')),
       timeSummary: os.projects.timeSummary.handler(projectsQuery('projects.time.summary')),
       exportTimeCsv: os.projects.exportTimeCsv.handler(projectsQuery('projects.time.export_csv')),
+      timeInvoiceHandoff: os.projects.timeInvoiceHandoff.handler(projectsQuery('projects.time.invoice_handoff')),
+      markTimeBilled: os.projects.markTimeBilled.handler(projectsCommand('projects.time.mark_billed')),
+      unmarkTimeBilled: os.projects.unmarkTimeBilled.handler(projectsCommand('projects.time.unmark_billed')),
+      retainerRollover: os.projects.retainerRollover.handler(projectsQuery('projects.budget.retainer_rollover')),
+      budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectBudgetHealthInputsSource>(
+            'projects.budget.health_inputs',
+            { projectId: input.projectId, months: input.months, timeZone: input.timeZone },
+            { actor, orgId },
+          );
+          return prepareProjectBudgetHealthBrief(
+            projectBudgetHealthCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
       triage: {
         create: os.projects.triage.create.handler(projectsCommand('projects.triage.create')),
         list: os.projects.triage.list.handler(projectsQuery('projects.triage.list')),

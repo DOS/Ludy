@@ -23,11 +23,20 @@ export function clampDayToMonth(periodYm: string, dayOfMonth: number): string {
   return `${periodYm}-${String(clamped).padStart(2, '0')}`;
 }
 
+/** Proposal statuses that hold an active or posted draft for the period and block regeneration. */
+export const RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES = ['pending', 'approved', 'executed'] as const;
+
+/** Proposal statuses representing an unposted draft awaiting approval or execution. */
+export const RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES = ['pending', 'approved'] as const;
+
+/** Proposal statuses that count as posted/completed for the period. */
+export const RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES = ['executed'] as const;
+
 /** Maps a linked proposal's status (or absence of one) to the template's monthly generation status. */
 export function mapProposalStatusToGenerationStatus(proposalStatus: string | null | undefined): RecurringExpenseGenerationStatus {
   if (!proposalStatus) return 'not_generated';
   if (proposalStatus === 'pending') return 'pending_approval';
-  if (proposalStatus === 'approved') return 'approved';
+  if (proposalStatus === 'approved' || proposalStatus === 'executed') return 'approved';
   return 'rejected';
 }
 

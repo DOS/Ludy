@@ -4,11 +4,13 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  MAX_UPLOAD_BYTES,
   zFinanceWorkbenchSummaryInput,
   type FinanceWorkbenchSummary,
   type FinanceWorkbenchSummaryInput,
 } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { INTAKE_ALLOWED_FILE_SOURCES } from './domain/intake-classifier.ts';
 import { buildWorkbenchSummary } from './domain/workbench.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -23,12 +25,24 @@ export const financeWorkbenchSummaryQuery = defineQuery({
 
     const intakeResult = await sql<{ purchase_count: string; sale_count: string }>`
       SELECT
-        pg_catalog.count(*) FILTER (WHERE direction = 'purchase')::text AS purchase_count,
-        pg_catalog.count(*) FILTER (WHERE direction = 'sale')::text AS sale_count
-      FROM ludy_finance.intake_item
-      WHERE org_id = ${ctx.orgId}
-        AND legal_entity_id = ${legalEntityId}
-        AND status IN ('pending', 'classified')
+        pg_catalog.count(*) FILTER (WHERE i.direction = 'purchase')::text AS purchase_count,
+        pg_catalog.count(*) FILTER (WHERE i.direction = 'sale')::text AS sale_count
+      FROM ludy_finance.intake_item i
+      INNER JOIN ludy_kernel.file f
+        ON f.org_id = i.org_id
+       AND f.id = i.file_id
+      WHERE i.org_id = ${ctx.orgId}
+        AND i.legal_entity_id = ${legalEntityId}
+        AND i.status IN ('pending', 'classified')
+        AND f.source = ANY(${[...INTAKE_ALLOWED_FILE_SOURCES]}::text[])
+        AND f.created_by IS NOT NULL
+        AND f.created_by = i.created_by
+        AND f.original_deleted_at IS NULL
+        AND f.size_bytes > 0
+        AND f.size_bytes <= ${MAX_UPLOAD_BYTES}
+        AND f.sha256 ~ '^[0-9a-fA-F]{64}$'
+        AND f.storage_key = 'org/' || lower(i.org_id::text) || '/' || lower(f.sha256)
+        AND (f.upload_entity_id IS NULL OR f.upload_entity_id = i.legal_entity_id)
     `.execute(ctx.trx);
 
     const proposalResult = await sql<{ purchase_count: string; sale_count: string }>`

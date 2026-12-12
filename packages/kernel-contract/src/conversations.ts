@@ -39,6 +39,11 @@ export const CONVERSATION_WHATSAPP_CLOCK_SKEW_MS = 10 * 60_000;
 export const CONVERSATION_THREADS_REPLY_MAX = 500;
 // Google Business Profile (Google Maps) review reply limit (#6827, plan docs/plan/conversations-channels.md section 4.7).
 export const CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX = 4_096;
+// TikTok Shop buyer chat text reply limit (#8186, plan docs/plan/conversations-channels.md section 4.6).
+export const CONVERSATION_TIKTOK_SHOP_REPLY_MAX = 2_000;
+export const TIKTOK_SHOP_CS_READ_SCOPE = 'seller.cs.read';
+export const TIKTOK_SHOP_CS_WRITE_SCOPE = 'seller.cs.write';
+export const TIKTOK_SHOP_RETENTION_DAYS = 90;
 export const CONVERSATION_NOTE_MAX = 5_000;
 export const CONVERSATION_EVENTS_MAX = 1_000;
 export const CONVERSATION_LIST_MAX = 100;
@@ -100,6 +105,9 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // Google Business Profile (Google Maps) reviews per location (#6827, plan docs/plan/conversations-channels.md section 4.7): public review threads,
   // no reply window, and no hide (Google Maps reviews cannot be hidden by the business).
   google_business: { kinds: ['comment_thread'], replyMax: CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX, canHide: false, windowHours: null },
+  // TikTok Shop buyer chat (#8186, plan docs/plan/conversations-channels.md section 4.6): direct buyer chats, text replies only,
+  // 90-day retention default, automatic deletion on disconnect, read-only order reference.
+  tiktok_shop: { kinds: ['direct'], replyMax: CONVERSATION_TIKTOK_SHOP_REPLY_MAX, canHide: false, windowHours: null },
   // An email reply is as long as any other reply the core takes (CONVERSATION_REPLY_MAX), so the input, the box and the channel agree.
   email: { kinds: ['email'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
   // Bio page inquiry form (#6828): direct inquiry from the public link-in-bio page. No external platform behind it,
@@ -155,6 +163,8 @@ export const zConversationEventImage = z.union([zConversationEventImageUrl, zCon
 
 // Opaque Meta Click-to-Message referral ad id (#6825): trimmed ASCII alphanumeric, underscore, or hyphen, capped at 64 chars.
 export const REFERRAL_AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+// Read-only marketplace order reference linked to a TikTok Shop buyer chat thread (#8186): 1..64 safe identifier chars, zero buyer PII.
+export const MARKETPLACE_ORDER_NO = /^[A-Za-z0-9._-]{1,64}$/;
 
 // One thing a notice told us, in the core's own words. `contact` is the customer of the thread (the commenter, or the
 // person writing to the page, also when the event is the page's own message seen as an echo); `direction` out is the
@@ -200,6 +210,8 @@ export const zConversationEvent = z.strictObject({
   referralAdId: z.string().regex(REFERRAL_AD_ID).optional(),
   // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
   fromBot: z.boolean().optional(),
+  // Read-only marketplace order reference when a buyer chat thread concerns a TikTok Shop order (#8186): validated order id only, zero buyer PII.
+  marketplaceOrderNo: z.string().regex(MARKETPLACE_ORDER_NO).optional(),
 });
 export type ConversationEvent = z.infer<typeof zConversationEvent>;
 
@@ -385,6 +397,9 @@ export const zConversationContact = z.strictObject({
   idTail: z.string(),
   partyId: zId.nullable(),
   partyName: z.string().nullable(),
+  // Who linked the thread to that customer (#8188): a person, or a connected AI app (a grant). A link of an AI app is shown so a person can confirm it; only a person's link lets a
+  // customer's message stand as their acceptance of a quote. Absent when the thread has no customer.
+  partyLinkedBy: z.enum(['person', 'grant']).optional(),
   // An email thread's sender address (#2439), shown beside the name, which the sender chose: null for every other kind.
   address: z.string().nullable().optional(),
 });
@@ -420,6 +435,8 @@ export const zConversationSummary = z.strictObject({
       formId: z.string().nullable(),
     })
     .optional(),
+  // Read-only marketplace order reference for a linked TikTok Shop buyer chat thread (#8186); null or absent otherwise.
+  marketplaceOrderNo: z.string().nullable().optional(),
 });
 export type ConversationSummary = z.infer<typeof zConversationSummary>;
 
@@ -453,6 +470,8 @@ export const zConversationMessage = z.strictObject({
   hideUncertain: z.boolean().optional(),
   hideRejected: z.boolean().optional(),
   removed: z.boolean(),
+  // Fixed Zalo OA share-info card template marker (#8183) when this outbound message is a share-info card.
+  templateKind: z.enum(['zalo_share_info']).nullable().optional(),
   // The private-reply conversation started from this comment (CV4, #2308), when the reader may see it.
   privateReplyConversationId: zId.nullable().optional(),
 });
@@ -564,6 +583,71 @@ export const zConversationOther = z.strictObject({
 });
 export type ConversationOther = z.infer<typeof zConversationOther>;
 
+// Zalo OA share-info card (#8183, owner decision 2026-12-12): fixed Ludy template with owner-editable title & subtitle (never AI text),
+// sent inside the active Zalo OA 48-hour free reply window; customer submission records Decree 13 consent and fills empty fields only.
+export const ZALO_SHARE_INFO_DEFAULT_TITLE = 'Chia sẻ thông tin liên hệ';
+export const ZALO_SHARE_INFO_DEFAULT_SUBTITLE = 'Chia sẻ thông tin để shop giao hàng và chăm sóc';
+export const ZALO_SHARE_INFO_TITLE_MAX = 100;
+export const ZALO_SHARE_INFO_SUBTITLE_MAX = 300;
+export const ZALO_SHARE_INFO_FIELDS = ['name', 'phone', 'address'] as const;
+export const ZALO_SHARE_INFO_PENDING_STATUSES = ['none', 'pending', 'accepted', 'dismissed'] as const;
+
+export const zConversationRequestInfo = z.strictObject({ conversationId: zId });
+export const zConversationRequestInfoResult = z.strictObject({ messageId: zId, seq: z.number().int() });
+export type ConversationRequestInfoResult = z.infer<typeof zConversationRequestInfoResult>;
+
+export const zZaloShareInfoSetting = z.strictObject({
+  title: z.string(),
+  subtitle: z.string(),
+  isDefault: z.boolean(),
+});
+export type ZaloShareInfoSetting = z.infer<typeof zZaloShareInfoSetting>;
+
+export const zZaloShareInfoSettingSet = z.strictObject({
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(ZALO_SHARE_INFO_TITLE_MAX)
+    .refine(noNul, 'NUL character')
+    .refine((s) => !s.includes('\n') && !s.includes('\r'), 'Title must be a single line')
+    .nullable(),
+  subtitle: z.string().trim().min(1).max(ZALO_SHARE_INFO_SUBTITLE_MAX).refine(noNul, 'NUL character').nullable(),
+});
+
+export const zZaloShareInfoIngest = z.strictObject({
+  connectionId: zId,
+  userId: z.string().min(1).max(200).refine(noNul, 'NUL character'),
+  eventKey: z.string().min(1).max(300).refine(noNul, 'NUL character'),
+  sharedAt: z.iso.datetime({ offset: true }),
+  name: z.string().trim().min(1).max(300).refine(noNul, 'NUL character').nullable(),
+  phone: z.string().trim().min(1).max(40).refine(noNul, 'NUL character').nullable(),
+  address: z.string().trim().min(1).max(500).refine(noNul, 'NUL character').nullable(),
+});
+
+export const zConversationShareConsentView = z.strictObject({
+  id: zId,
+  source: z.literal('zalo_share_info'),
+  sharedAt: z.iso.datetime({ offset: true }),
+  purposeText: z.string(),
+  sharedFields: z.array(z.enum(ZALO_SHARE_INFO_FIELDS)),
+  pendingPhone: z.string().nullable(),
+  pendingPhoneStatus: z.enum(ZALO_SHARE_INFO_PENDING_STATUSES),
+});
+export type ConversationShareConsentView = z.infer<typeof zConversationShareConsentView>;
+
+export const zConversationSharePhoneResolve = z.strictObject({
+  consentId: zId,
+  action: z.enum(['accept', 'dismiss']),
+});
+
+export const zConversationSharePhoneResolved = z.strictObject({
+  consentId: zId,
+  status: z.enum(['accepted', 'dismissed']),
+  partyId: zId.nullable(),
+});
+export type ConversationSharePhoneResolved = z.infer<typeof zConversationSharePhoneResolved>;
+
 export const zConversationDetail = z.strictObject({
   conversation: zConversationSummary,
   messages: z.array(zConversationMessage),
@@ -575,6 +659,10 @@ export const zConversationDetail = z.strictObject({
   // Whether the platform lets the channel hide a comment of this thread now: the provider's rule, and for YouTube (#3808) a grant that holds the comment
   // scope. Absent from an older answer: the screen then falls back to the provider's rule.
   hideAllowed: z.boolean().optional(),
+  // Whether the fixed Zalo OA share-info card can be sent right now (Zalo OA direct thread inside the active free reply window, #8183).
+  shareInfoAllowed: z.boolean().optional(),
+  // Latest Decree 13 Zalo OA share-info consent record (and any pending suggested phone change) for this thread (#8183).
+  shareConsent: zConversationShareConsentView.nullable().optional(),
   // Events of this channel may be missing between these two times (the platform's history could not be read back far enough to fill
   // them): shown on a thread that was active after `from`.
   gap: z.strictObject({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) }).nullable(),
@@ -586,6 +674,19 @@ export const zConversationDetail = z.strictObject({
 });
 export type ConversationDetail = z.infer<typeof zConversationDetail>;
 
+// What a search looks through (#8202): the threads active in the last CONVERSATION_SEARCH_DAYS days that the caller may read, the newest CONVERSATION_SEARCH_THREADS of them, and in each the
+// newest CONVERSATION_SEARCH_PER_THREAD messages, so a search costs about the same on a small inbox and on one with years of history. The rows read are bounded before row security runs on a
+// message (a member who reads few threads gets no thread to read, not a walk of every message), and each thread's newest messages come straight off conversation_message_recent_idx.
+// A search of messages says so (searchPartial) and the Inbox tells the person that older ones were not searched.
+export const CONVERSATION_SEARCH_THREADS = 500;
+export const CONVERSATION_SEARCH_PER_THREAD = 20;
+export const CONVERSATION_SEARCH_DAYS = 90;
+// "Search older messages" (#8202): each press n (1..CONVERSATION_SEARCH_OLDER_PAGES) reads, in the same kind of threads, the next CONVERSATION_SEARCH_PER_THREAD messages of each thread (ranks
+// n x PER_THREAD to (n + 1) x PER_THREAD), in the newest CONVERSATION_SEARCH_OLDER_THREADS threads, so the search reaches the CONVERSATION_SEARCH_DEPTH_MAX newest messages of a thread and
+// no further. A press costs at most OLDER_THREADS x (n + 1) x PER_THREAD message index rows, row security on each, and stops there.
+export const CONVERSATION_SEARCH_OLDER_PAGES = 4;
+export const CONVERSATION_SEARCH_OLDER_THREADS = 100;
+export const CONVERSATION_SEARCH_DEPTH_MAX = CONVERSATION_SEARCH_PER_THREAD * (CONVERSATION_SEARCH_OLDER_PAGES + 1);
 export const zConversationList = z.strictObject({
   status: zConversationStatus.optional(),
   kind: zConversationKind.optional(),
@@ -597,11 +698,13 @@ export const zConversationList = z.strictObject({
   intent: z.union([zConversationIntent, z.literal('none')]).optional(),
   // A search over the customer's name, the contact's name and the words of the thread, ignoring case, Vietnamese marks and punctuation (CV3).
   q: z.string().trim().min(1).max(CONVERSATION_SEARCH_MAX).refine(noNul, 'NUL character').optional(),
+  // With q: the threads the next older messages (see CONVERSATION_SEARCH_OLDER_PAGES) match, and no other (the first read has the names and the newest messages).
+  olderPage: z.number().int().min(1).max(CONVERSATION_SEARCH_OLDER_PAGES).optional(),
   limit: z.number().int().min(1).max(CONVERSATION_LIST_MAX).default(50),
   // The last thread of the previous page: lastMessageAt (null for none) and id.
   before: z.strictObject({ at: z.iso.datetime({ offset: true }).nullable(), id: zId }).optional(),
 });
-export const zConversationListed = z.strictObject({ conversations: z.array(zConversationSummary), more: z.boolean() });
+export const zConversationListed = z.strictObject({ conversations: z.array(zConversationSummary), more: z.boolean(), searchPartial: z.boolean().optional() });
 export type ConversationListed = z.infer<typeof zConversationListed>;
 
 export const zConversationCounts = z.strictObject({

@@ -258,4 +258,308 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     expect(r3.skipped).toHaveLength(2);
     expect(r3.skipped.every((s) => s.reason === 'already_generated' && s.proposalId !== null)).toBe(true);
   });
+
+  it('shows executed drafts as approved, blocks duplicate posting, and regenerates rejected or failed drafts (Issue #8255)', async () => {
+    const o = await makeOrg();
+    const month = '2026-11';
+
+    const rent = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê văn phòng tháng 11',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '25000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const internet = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Internet cáp quang',
+        category: 'utilities',
+        voucherType: 'cash_payment',
+        amount: '900000',
+        expenseAccount: '6422',
+        cashAccount: '1111',
+        dayOfMonth: 10,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const saas = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Phần mềm hóa đơn điện tử',
+        category: 'saas_software',
+        voucherType: 'cash_payment',
+        amount: '1200000',
+        expenseAccount: '6422',
+        cashAccount: '1111',
+        dayOfMonth: 12,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const inFlight = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Phí bảo trì máy in',
+        category: 'office_other',
+        voucherType: 'cash_payment',
+        amount: '600000',
+        expenseAccount: '6422',
+        cashAccount: '1111',
+        dayOfMonth: 15,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const initial = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(initial.created).toHaveLength(4);
+    const proposalOf = (templateId: string) => {
+      const item = initial.created.find((c) => c.templateId === templateId);
+      if (!item) throw new Error(`missing proposal for ${templateId}`);
+      return item.proposalId;
+    };
+
+    const rentProposalId = proposalOf(rent.id);
+    const internetProposalId = proposalOf(internet.id);
+    const saasProposalId = proposalOf(saas.id);
+    const inFlightProposalId = proposalOf(inFlight.id);
+
+    // 1. Approve rent proposal -> DB status becomes 'executed' and posts voucher + journal entry.
+    const rentDetail = await rt.query<{ revision: number }>(
+      'kernel.inbox.get',
+      { id: rentProposalId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: rentProposalId, revision: rentDetail.revision },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 2. Reject internet proposal via kernel command -> DB status becomes 'rejected'.
+    await rt.execute(
+      'kernel.proposal.reject',
+      { id: internetProposalId, reason: 'Sai số tiền hợp đồng mới' },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // 3. Simulate a 'failed' proposal on saas and an in-flight 'approved' proposal on inFlight.
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.proposal SET status = 'failed' WHERE org_id = $1 AND id = $2`, [o.orgId, saasProposalId]);
+      await c.query(`UPDATE ludy_kernel.proposal SET status = 'approved' WHERE org_id = $1 AND id = $2`, [o.orgId, inFlightProposalId]);
+    });
+
+    // Confirm real DB proposal status on rent is 'executed' (never 'approved').
+    const rentDbStatus = await admin(
+      async (c) => (await c.query<{ status: string }>('SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [o.orgId, rentProposalId])).rows[0]?.status,
+    );
+    expect(rentDbStatus).toBe('executed');
+
+    // List must map 'executed' and 'approved' -> 'approved' (never 'rejected'), and 'rejected'/'failed' -> 'rejected'.
+    const listedBeforeRetry = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(listedBeforeRetry.templates).toHaveLength(4);
+    const beforeById = new Map(listedBeforeRetry.templates.map((t) => [t.id, t]));
+    expect(beforeById.get(rent.id)?.generationStatus).toBe('approved');
+    expect(beforeById.get(inFlight.id)?.generationStatus).toBe('approved');
+    expect(beforeById.get(internet.id)?.generationStatus).toBe('rejected');
+    expect(beforeById.get(saas.id)?.generationStatus).toBe('rejected');
+
+    // Regenerate: only rejected (internet) and failed (saas) must be recreated; executed (rent) and approved (inFlight) must be skipped.
+    const retried = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(retried.failed).toHaveLength(0);
+    expect(retried.created.map((c) => c.templateId).sort()).toEqual([internet.id, saas.id].sort());
+    expect(retried.skipped).toEqual(
+      expect.arrayContaining([
+        { templateId: rent.id, reason: 'already_generated', proposalId: rentProposalId },
+        { templateId: inFlight.id, reason: 'already_generated', proposalId: inFlightProposalId },
+      ]),
+    );
+    expect(retried.skipped).toHaveLength(2);
+
+    const newInternetProposalId = retried.created.find((c) => c.templateId === internet.id)?.proposalId as string;
+    const newSaasProposalId = retried.created.find((c) => c.templateId === saas.id)?.proposalId as string;
+    expect(newInternetProposalId).not.toBe(internetProposalId);
+    expect(newSaasProposalId).not.toBe(saasProposalId);
+
+    // List must still return exactly 4 rows (no row duplication from append-only retry log) with latest proposalId + status.
+    const listedAfterRetry = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(listedAfterRetry.templates).toHaveLength(4);
+    const afterById = new Map(listedAfterRetry.templates.map((t) => [t.id, t]));
+    expect(afterById.get(rent.id)?.generationStatus).toBe('approved');
+    expect(afterById.get(rent.id)?.proposalId).toBe(rentProposalId);
+    expect(afterById.get(internet.id)?.generationStatus).toBe('pending_approval');
+    expect(afterById.get(internet.id)?.proposalId).toBe(newInternetProposalId);
+    expect(afterById.get(saas.id)?.generationStatus).toBe('pending_approval');
+    expect(afterById.get(saas.id)?.proposalId).toBe(newSaasProposalId);
+
+    // Approving the regenerated internet draft posts it and blocks any subsequent regeneration.
+    const internetDetail = await rt.query<{ revision: number }>(
+      'kernel.inbox.get',
+      { id: newInternetProposalId },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: newInternetProposalId, revision: internetDetail.revision },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const afterApproveRetry = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(afterApproveRetry.created).toHaveLength(0);
+    expect(afterApproveRetry.skipped).toHaveLength(4);
+
+    // Exactly 2 posted vouchers/entries total (rent + regenerated internet), zero duplicates.
+    const postedCounts = await admin(async (c) => {
+      const je = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [o.orgId]);
+      const cv = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.cash_voucher WHERE org_id = $1', [o.orgId]);
+      return { je: Number(je.rows[0]?.n ?? 0), cv: Number(cv.rows[0]?.n ?? 0) };
+    });
+    expect(postedCounts).toEqual({ je: 2, cv: 2 });
+  });
+
+  it('prevents duplicate drafts across kernel.proposal.resubmit and generate_drafts in both orders (Issue #8255)', async () => {
+    const o = await makeOrg();
+    const month = '2026-12';
+
+    const tResubmitFirst = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê kho gửi lại trước',
+        category: 'rent',
+        voucherType: 'bank_debit',
+        amount: '10000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 5,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const tGenerateFirst = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê xe tạo nháp lại trước',
+        category: 'logistics',
+        voucherType: 'bank_debit',
+        amount: '8000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 6,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const firstRun = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(firstRun.created).toHaveLength(2);
+    const pResubmitFirst = firstRun.created.find((c) => c.templateId === tResubmitFirst.id)?.proposalId as string;
+    const pGenerateFirst = firstRun.created.find((c) => c.templateId === tGenerateFirst.id)?.proposalId as string;
+
+    // Expire both initial proposals (proposal_status_guard requires decided_at IS NOT NULL for expired sources).
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
+        o.orgId,
+        [pResubmitFirst, pGenerateFirst],
+      ]);
+    });
+
+    // Order A: Resubmit from Inbox first -> registers new proposal in generation log -> generate_drafts must skip it.
+    const resubmitted = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.resubmit',
+      { id: pResubmitFirst },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(resubmitted.proposalId).not.toBe(pResubmitFirst);
+
+    const afterResubmitGen = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, templateIds: [tResubmitFirst.id] },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(afterResubmitGen.created).toHaveLength(0);
+    expect(afterResubmitGen.skipped).toEqual([
+      { templateId: tResubmitFirst.id, reason: 'already_generated', proposalId: resubmitted.proposalId },
+    ]);
+
+    const listAfterOrderA = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const aRow = listAfterOrderA.templates.find((t) => t.id === tResubmitFirst.id);
+    expect(aRow?.generationStatus).toBe('pending_approval');
+    expect(aRow?.proposalId).toBe(resubmitted.proposalId);
+
+    // Order B: Regenerate via generate_drafts first -> Inbox canResubmit becomes false and kernel.proposal.resubmit refuses 409.
+    const regenerated = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month, templateIds: [tGenerateFirst.id] },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(regenerated.created).toHaveLength(1);
+    const regeneratedProposalId = regenerated.created[0]?.proposalId as string;
+
+    const expiredDetail = await rt.query<{ canResubmit: boolean }>(
+      'kernel.inbox.get',
+      { id: pGenerateFirst },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(expiredDetail.canResubmit).toBe(false);
+
+    await expect(
+      rt.execute(
+        'kernel.proposal.resubmit',
+        { id: pGenerateFirst },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'PROPOSAL_SUPERSEDED', status: 409 });
+
+    // Approving both active proposals posts exactly 2 vouchers total.
+    for (const proposalId of [resubmitted.proposalId, regeneratedProposalId]) {
+      const d = await rt.query<{ revision: number }>(
+        'kernel.inbox.get',
+        { id: proposalId },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      );
+      await rt.execute(
+        'kernel.proposal.approve',
+        { id: proposalId, revision: d.revision },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      );
+    }
+
+    const finalCounts = await admin(async (c) => {
+      const je = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [o.orgId]);
+      const cv = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.cash_voucher WHERE org_id = $1', [o.orgId]);
+      return { je: Number(je.rows[0]?.n ?? 0), cv: Number(cv.rows[0]?.n ?? 0) };
+    });
+    expect(finalCounts).toEqual({ je: 2, cv: 2 });
+  });
 });

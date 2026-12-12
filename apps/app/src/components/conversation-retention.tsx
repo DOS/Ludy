@@ -88,6 +88,9 @@ export function ConversationRetentionCard() {
         <option value="keep">{t('retention.keep')}</option>
       </NativeSelect>
       <p className="text-xs text-muted-foreground">{t('retention.hint')}</p>
+      <p className="text-xs text-muted-foreground" data-testid="conversation-retention-tiktok-shop">
+        {t('retention.tiktokShopRule')}
+      </p>
       {asking !== undefined && asking !== null && (
         <div
           role="alertdialog"

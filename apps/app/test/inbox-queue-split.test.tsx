@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   viewport: 'xl' as ViewportMode,
   modules: ['finance', 'social'] as string[],
   search: {} as { status?: string },
+  handlers: {} as Record<string, unknown>,
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -104,6 +105,12 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
   useChosenEntity: () => ({ ready: true, legalEntityId: null }),
   useLegalEntity: () => ({ entities: [{ id: 'le1', name: 'Cty Demo', isDefault: true }], settled: true }),
 }));
+
+vi.mock('../src/lib/review-shortcuts.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/lib/review-shortcuts.ts')>();
+  // Records the handlers the page gave the A, E, R, J and K keys on its latest render (server rendering runs no effect, so the real listener never attaches).
+  return { ...real, useReviewShortcuts: (handlers: Record<string, unknown>) => void (state.handlers = handlers) };
+});
 
 vi.mock('../src/components/ai-meter.tsx', () => ({
   AiMeter: () => null,
@@ -728,5 +735,45 @@ describe('ProposalDetail and InboxDetailPage', () => {
     const sameVersionEn = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
     expect(sameVersionEn).not.toContain('data-testid="last-run-failed"');
     expect(sameVersionEn).not.toContain('data-slot="spinner"');
+  });
+});
+
+describe('a reply proposal on a thread that has moved on (#8200)', () => {
+  const engageDetail = (moved: boolean) => ({
+    ...pendingDetail('p1', 'NCC Alpha'),
+    kind: 'kernel.conversation_reply',
+    payload: null,
+    canEdit: false,
+    engage: {
+      command: 'kernel.conversation.reply_approved',
+      about: [{ label: 'contact', value: 'Trần Thị Khách' }, ...(moved ? [{ label: 'conversationMoved', value: 'yes' }] : [])],
+      fields: [{ key: 'body', value: 'Dạ còn ạ', long: false }],
+    },
+  });
+  const approveButton = (html: string) => /<button[^>]*>(?:(?!<\/button>).)*Gửi trả lời(?:(?!<\/button>).)*<\/button>/s.exec(html)?.[0] ?? '';
+
+  it('turns the approve button and the A key off, and points the button at the note that says why', () => {
+    seedInboxBase();
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], engageDetail(true));
+    state.handlers = {};
+    const html = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    const button = approveButton(html);
+    expect(button).toContain('disabled=""');
+    expect(button).toContain('aria-describedby="engage-conversation-moved-note"');
+    expect(html).toContain('id="engage-conversation-moved-note"');
+    expect(state.handlers.approve).toBeUndefined();
+    // R still rejects: only the approval is off.
+    expect(state.handlers.reject).toBeTypeOf('function');
+  });
+
+  it('keeps both on for the same reply when the thread has not moved', () => {
+    seedInboxBase();
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], engageDetail(false));
+    state.handlers = {};
+    const html = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    const button = approveButton(html);
+    expect(button).not.toContain('disabled=""');
+    expect(button).not.toContain('aria-describedby');
+    expect(state.handlers.approve).toBeTypeOf('function');
   });
 });

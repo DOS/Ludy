@@ -1,3 +1,4 @@
+import { isCalendarDate } from './invoice.ts';
 import { money } from './money.ts';
 
 type Decimal = ReturnType<typeof money>;
@@ -46,6 +47,7 @@ export const REDUCED_RATE_PERIODS: ReadonlyArray<{ from: string; to: string; sou
 ];
 
 export function reducedRateApplies(date: string): boolean {
+  if (!isCalendarDate(date)) return false;
   return REDUCED_RATE_PERIODS.some((p) => date >= p.from && date <= p.to);
 }
 
@@ -56,6 +58,7 @@ const dayAfter = (date: string): string => new Date(Date.parse(`${date}T00:00:00
  * REDUCED_RATE_PERIODS, so a period added or corrected there moves it; nothing else holds the end date.
  */
 export function reducedRateRunEnd(date: string): string | null {
+  if (!isCalendarDate(date)) return null;
   const first = REDUCED_RATE_PERIODS.find((p) => date >= p.from && date <= p.to);
   if (!first) return null;
   let end = first.to;

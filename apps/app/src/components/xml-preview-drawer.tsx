@@ -23,9 +23,14 @@ import {
   parseEInvoiceXmlPreview,
   type EInvoiceXmlPreview,
 } from '../lib/einvoice-xml-preview.ts';
-import { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines } from '../lib/xml-preview-helpers.ts';
+import {
+  XML_PREVIEW_MAX_BYTES,
+  capXmlForDisplay,
+  filterXmlLines,
+  resolvePreviewFileTypeBadgeKey,
+} from '../lib/xml-preview-helpers.ts';
 
-export { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines };
+export { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines, resolvePreviewFileTypeBadgeKey };
 
 export interface XmlPreviewDrawerProps {
   open: boolean;
@@ -56,6 +61,7 @@ export function XmlPreviewDrawer({
   const [searchQuery, setSearchQuery] = useState('');
 
   const isXml = isXmlInvoiceFile({ filename, contentType });
+  const fileTypeKey = resolvePreviewFileTypeBadgeKey({ isXml, contentType, filename });
 
   useEffect(() => {
     if (!open || !fileId || !isXml) {
@@ -150,7 +156,9 @@ export function XmlPreviewDrawer({
       data-testid="xml-preview-drawer"
       badges={
         <>
-          {isXml ? <Badge variant="secondary">ND123 XML</Badge> : <Badge variant="outline">{contentType}</Badge>}
+          <Badge variant={isXml ? 'secondary' : 'outline'} data-testid="xml-preview-file-type-badge">
+            {t(`drawer.fileTypes.${fileTypeKey}`)}
+          </Badge>
           {relatedInvoice?.kind === 'replacement' ? (
             <Badge variant="warning">{t('drawer.badgeReplacement')}</Badge>
           ) : relatedInvoice?.kind === 'adjustment' ? (

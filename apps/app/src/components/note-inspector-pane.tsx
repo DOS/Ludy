@@ -215,11 +215,11 @@ export function NoteInspectorPane({
         <NoteLinks
           links={note.links}
           slug={slug}
-          onRemove={editable && !locked ? onRemoveLink : undefined}
+          onRemove={note.mine && editable && !locked ? onRemoveLink : undefined}
           removingId={removingLinkId}
         />
         {linkRemoveError ? <ErrorText>{errorMessage(linkRemoveError)}</ErrorText> : null}
-        {editable && !locked && (
+        {note.mine && editable && !locked && (
           <RecordLinkAdder
             existingLinks={note.links}
             onAdd={onAddLink}
@@ -247,7 +247,7 @@ export function NoteInspectorPane({
                 currentTitle={effectiveTitle}
                 currentBody={effectiveBody}
                 currentTags={effectiveTags}
-                canRestore={editable && !locked && !saveConflictOrError}
+                canRestore={note.mine && editable && !locked && !saveConflictOrError}
                 disabled={blocked}
                 beforeOpen={beforeOpenHistory}
                 prepareRestore={beforeAction}

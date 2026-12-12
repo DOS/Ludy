@@ -6,6 +6,9 @@ import { zId, zLocalDate } from './schemas.ts';
 export const HR_PROBATION_DECISIONS = ['pass', 'extend', 'terminate'] as const;
 export type HrProbationDecision = (typeof HR_PROBATION_DECISIONS)[number];
 
+export const HR_PROBATION_MILESTONES = ['day_30_checkin', 'end_7d_warning', 'due_or_overdue'] as const;
+export type HrProbationMilestone = (typeof HR_PROBATION_MILESTONES)[number];
+
 export const HR_PROBATION_AI_STATES = ['used', 'off', 'busy', 'budget', 'failed', 'no_data'] as const;
 export type HrProbationAiState = (typeof HR_PROBATION_AI_STATES)[number];
 
@@ -157,3 +160,67 @@ export const zHrProbationReviewView = z.object({
   createdAt: z.string(),
 });
 export type HrProbationReviewView = z.infer<typeof zHrProbationReviewView>;
+
+export const zHrProbationDueQueueQuery = z.strictObject({
+  legalEntityId: zId.optional(),
+  milestone: z.enum(HR_PROBATION_MILESTONES).optional(),
+  horizonDays: z.number().int().min(1).max(60).default(14),
+});
+export type HrProbationDueQueueQuery = z.input<typeof zHrProbationDueQueueQuery>;
+
+export const zHrProbationDueQueueItem = z.object({
+  employeeId: zId,
+  employmentId: zId,
+  employeeCode: z.string(),
+  displayName: z.string(),
+  departmentId: zId.nullable(),
+  departmentName: z.string().nullable(),
+  legalEntityId: zId,
+  effectiveFrom: z.string(),
+  probationEndOn: z.string(),
+  milestone: z.enum(HR_PROBATION_MILESTONES),
+  milestoneDate: z.string(),
+  daysRemaining: z.number().int(),
+  managerUserId: zId.nullable(),
+  hasManagerChatOptIn: z.boolean(),
+});
+export type HrProbationDueQueueItem = z.infer<typeof zHrProbationDueQueueItem>;
+
+export const zHrProbationDueQueueView = z.object({
+  totalPending: z.number().int().nonnegative(),
+  day30Count: z.number().int().nonnegative(),
+  endWarningCount: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  adminChannelReady: z.boolean(),
+  items: z.array(zHrProbationDueQueueItem),
+});
+export type HrProbationDueQueueView = z.infer<typeof zHrProbationDueQueueView>;
+
+export const zHrProbationRemindersSend = z.strictObject({
+  legalEntityId: zId.optional(),
+  employeeIds: z.array(zId).min(1).max(100).optional(),
+  horizonDays: z.number().int().min(1).max(60).default(14),
+  dryRun: z.boolean().default(false),
+});
+export type HrProbationRemindersSend = z.input<typeof zHrProbationRemindersSend>;
+
+export const zHrProbationReminderDispatchItem = z.object({
+  employeeId: zId,
+  milestone: z.enum(HR_PROBATION_MILESTONES),
+  milestoneDate: z.string(),
+  queuedChannels: z.number().int().nonnegative(),
+  deduplicated: z.boolean(),
+  skippedNoChannel: z.boolean(),
+});
+export type HrProbationReminderDispatchItem = z.infer<typeof zHrProbationReminderDispatchItem>;
+
+export const zHrProbationRemindersResult = z.object({
+  dryRun: z.boolean(),
+  dateVn: z.string(),
+  candidatesCount: z.number().int().nonnegative(),
+  queuedCount: z.number().int().nonnegative(),
+  deduplicatedCount: z.number().int().nonnegative(),
+  skippedNoChannelCount: z.number().int().nonnegative(),
+  items: z.array(zHrProbationReminderDispatchItem),
+});
+export type HrProbationRemindersResult = z.infer<typeof zHrProbationRemindersResult>;

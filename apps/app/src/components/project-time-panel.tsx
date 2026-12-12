@@ -25,6 +25,8 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
+import { ProjectTimeBillingHandoffDialog } from './projects/project-time-billing-handoff-dialog.tsx';
 import { ErrorText, RowsSkeleton, focusFirstInvalid } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -63,6 +65,10 @@ import { taskTitleText } from '../lib/task-title.ts';
 
 function refreshTimeQueries() {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.timeSummary.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.retainerRollover.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetHealthBrief.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.get.key() });
   void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
 }
 
@@ -645,13 +651,19 @@ function ProjectTimeEntryForm({
 function TimeEntryRow({
   entry,
   allowActions = true,
+  canUnmarkBilled = false,
+  unmarking = false,
   onEdit,
   onDelete,
+  onUnmarkBilled,
 }: {
   entry: ProjectTimeEntry;
   allowActions?: boolean;
+  canUnmarkBilled?: boolean;
+  unmarking?: boolean;
   onEdit: (entry: ProjectTimeEntry) => void;
   onDelete: (entry: ProjectTimeEntry) => void;
+  onUnmarkBilled?: ((entry: ProjectTimeEntry) => void) | undefined;
 }) {
   const t = useTranslations('projects.time');
   const f = useFormat();
@@ -664,6 +676,7 @@ function TimeEntryRow({
           minutes: entry.durationMinutes,
           hours: formatMinutesAsHours(entry.durationMinutes, locale),
         });
+  const isBilled = entry.billedAt !== null;
 
   return (
     <li
@@ -684,6 +697,17 @@ function TimeEntryRow({
               {t('nonBillableBadge')}
             </Badge>
           )}
+          {entry.billable && !entry.running && (
+            isBilled && entry.invoiceRef ? (
+              <Badge variant="brand" className="h-5 px-1.5 text-xs" data-testid="time-entry-billed-badge">
+                {t('billedBadge', { ref: entry.invoiceRef })}
+              </Badge>
+            ) : (
+              <Badge variant="outline" className="h-5 px-1.5 text-xs" data-testid="time-entry-unbilled-badge">
+                {t('unbilledBadge')}
+              </Badge>
+            )
+          )}
           {entry.billableAmount !== null && (
             <span className="font-semibold text-foreground tabular-nums">
               {formatDecimalMoney(entry.billableAmount, locale)} {t('currencyUnit')}
@@ -700,27 +724,43 @@ function TimeEntryRow({
         {entry.note && <p className="text-xs text-foreground">{entry.note}</p>}
       </div>
 
-      {allowActions && entry.canManage && (
-        <div className="flex shrink-0 items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            className="min-h-11 px-3 text-xs"
-            onClick={() => onEdit(entry)}
-            data-testid={`edit-time-entry-${entry.id}`}
-          >
-            <ProjectIcon name="edit" className="size-3.5" />
-            <span>{t('editEntryBtn')}</span>
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            className="min-h-11 px-3 text-xs text-destructive hover:text-destructive"
-            onClick={() => onDelete(entry)}
-            data-testid={`delete-time-entry-${entry.id}`}
-          >
-            {t('deleteEntryBtn')}
-          </Button>
+      {allowActions && (entry.canManage || (isBilled && canUnmarkBilled)) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {isBilled && canUnmarkBilled && onUnmarkBilled && (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 px-3 text-xs"
+              loading={unmarking}
+              onClick={() => onUnmarkBilled(entry)}
+              data-testid={`unmark-billed-${entry.id}`}
+            >
+              {t('unmarkBilledBtn')}
+            </Button>
+          )}
+          {entry.canManage && (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 px-3 text-xs"
+              onClick={() => onEdit(entry)}
+              data-testid={`edit-time-entry-${entry.id}`}
+            >
+              <ProjectIcon name="edit" className="size-3.5" />
+              <span>{t('editEntryBtn')}</span>
+            </Button>
+          )}
+          {entry.canManage && !isBilled && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-11 px-3 text-xs text-destructive hover:text-destructive"
+              onClick={() => onDelete(entry)}
+              data-testid={`delete-time-entry-${entry.id}`}
+            >
+              {t('deleteEntryBtn')}
+            </Button>
+          )}
         </div>
       )}
     </li>
@@ -1062,6 +1102,7 @@ export function TaskTimeTrackingPanel({
 
 /** Full project-level time tracking, summary cards, breakdowns, and CSV export tab (#2600). */
 export function ProjectTimeTab({
+  slug,
   projectId,
   canWrite,
   tasks,
@@ -1071,7 +1112,7 @@ export function ProjectTimeTab({
   filters,
   onFiltersChange,
 }: {
-  slug?: string;
+  slug?: string | undefined;
   projectId: string;
   canWrite: boolean;
   tasks: readonly ProjectTaskCard[];
@@ -1104,6 +1145,8 @@ export function ProjectTimeTab({
   const [pendingSwitch, setPendingSwitch] = useState<PendingTimerSwitch | null>(null);
   const [exportStatus, setExportStatus] = useState<{ count: number; truncated: boolean } | null>(null);
   const [clampedNotice, setClampedNotice] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [unmarkingId, setUnmarkingId] = useState<string | null>(null);
 
   const filterInput = {
     projectId,
@@ -1134,6 +1177,8 @@ export function ProjectTimeTab({
     setPendingSwitch(null);
     setExportStatus(null);
     setClampedNotice(false);
+    setHandoffOpen(false);
+    setUnmarkingId(null);
   }, [projectId]);
 
   useEffect(() => {
@@ -1199,6 +1244,22 @@ export function ProjectTimeTab({
       },
     }),
   );
+
+  const unmarkBilled = useMutation(
+    orpc.projects.unmarkTimeBilled.mutationOptions({
+      onSuccess: () => {
+        setUnmarkingId(null);
+        pagination.reset();
+        refreshTimeQueries();
+      },
+      onError: () => {
+        setUnmarkingId(null);
+      },
+    }),
+  );
+
+  const canManageBilling = effectiveCanWrite && (summary?.canManageProject ?? false);
+  const hasUnbilledBillable = (summary?.totals.unbilledBillableMinutes ?? 0) > 0;
 
   const activeTimer = summary?.activeTimer ?? null;
   const runningInCurrentProject = activeTimer?.entry.projectId === projectId;
@@ -1292,6 +1353,19 @@ export function ProjectTimeTab({
                 {formSession !== null && formSession.editingEntry === null ? t('hideFormBtn') : t('logManualBtn')}
               </Button>
             </>
+          )}
+
+          {canManageBilling && (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11 gap-1.5"
+              disabled={!hasUnbilledBillable}
+              onClick={() => setHandoffOpen(true)}
+              data-testid="project-time-create-invoice-draft"
+            >
+              <span>{t('createDraftInvoiceBtn')}</span>
+            </Button>
           )}
 
           <Button
@@ -1392,6 +1466,7 @@ export function ProjectTimeTab({
       {startTimer.error && !isTimerConflictError(startTimer.error) && <ErrorText>{errorMessage(startTimer.error)}</ErrorText>}
       {stopTimer.error && <ErrorText>{errorMessage(stopTimer.error)}</ErrorText>}
       {deleteEntry.error && <ErrorText>{errorMessage(deleteEntry.error)}</ErrorText>}
+      {unmarkBilled.error && <ErrorText>{errorMessage(unmarkBilled.error)}</ErrorText>}
       {exportCsv.error && <ErrorText>{errorMessage(exportCsv.error)}</ErrorText>}
 
       {effectiveCanWrite && formSession !== null && (
@@ -1505,15 +1580,23 @@ export function ProjectTimeTab({
         <RowsSkeleton rows={3} />
       ) : summary ? (
         <>
+          <ProjectBudgetSection
+            projectId={projectId}
+            slug={slug}
+            timeZone={timeZone}
+            summary={summary.budgetSummary}
+            canManage={effectiveCanWrite && summary.canManageProject}
+          />
+
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="project-time-summary-cards">
             <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryTotalHours')}</dt>
               <dd className="mt-1 text-xl font-semibold text-foreground tabular-nums">
                 {formatDecimalHours(summary.totals.totalHours, locale)} h
               </dd>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <dd className="mt-0.5 text-xs text-muted-foreground">
                 {t('summaryEntryCount', { count: summary.totals.entryCount })}
-              </p>
+              </dd>
             </Card>
             <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryBillableHours')}</dt>
@@ -1531,6 +1614,13 @@ export function ProjectTimeTab({
               <dt className="text-xs text-subtle-foreground">{t('summaryBillableAmount')}</dt>
               <dd className="mt-1 text-xl font-semibold text-primary tabular-nums">
                 {formatDecimalMoney(summary.totals.billableAmount, locale)} {t('currencyUnit')}
+              </dd>
+              <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums" data-testid="project-time-unbilled-summary">
+                {t('summaryUnbilledLine', {
+                  hours: formatMinutesAsHours(summary.totals.unbilledBillableMinutes, locale),
+                  amount: formatDecimalMoney(summary.totals.unbilledBillableAmount, locale),
+                  currency: t('currencyUnit'),
+                })}
               </dd>
             </Card>
           </dl>
@@ -1592,6 +1682,8 @@ export function ProjectTimeTab({
                     key={entry.id}
                     entry={entry}
                     allowActions={effectiveCanWrite}
+                    canUnmarkBilled={canManageBilling}
+                    unmarking={unmarkingId === entry.id && unmarkBilled.isPending}
                     onEdit={(target) => {
                       if (!effectiveCanWrite) return;
                       setFormSession({ id: ++nextFormSessionIdRef.current, editingEntry: target });
@@ -1599,6 +1691,15 @@ export function ProjectTimeTab({
                     onDelete={(target) => {
                       if (!effectiveCanWrite) return;
                       setDeletingEntry(target);
+                    }}
+                    onUnmarkBilled={(target) => {
+                      if (!canManageBilling) return;
+                      setUnmarkingId(target.id);
+                      unmarkBilled.mutate({
+                        projectId,
+                        entryIds: [target.id],
+                        idempotencyKey: crypto.randomUUID(),
+                      });
                     }}
                   />
                 ))}
@@ -1653,6 +1754,16 @@ export function ProjectTimeTab({
           });
         }}
       />
+
+      {canManageBilling && handoffOpen && (
+        <ProjectTimeBillingHandoffDialog
+          open={handoffOpen}
+          onOpenChange={setHandoffOpen}
+          slug={slug}
+          projectId={projectId}
+          onMarked={pagination.reset}
+        />
+      )}
     </div>
   );
 }

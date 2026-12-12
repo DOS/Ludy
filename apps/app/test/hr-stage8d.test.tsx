@@ -45,6 +45,8 @@ vi.mock('../src/lib/api.ts', async () => {
           revokeAccess: vi.fn(),
           completeTermination: vi.fn(),
           pdf: vi.fn(),
+          clearanceRemind: vi.fn(),
+          syncFinalSettlement: vi.fn(),
         },
         oneOnOne: {
           create: vi.fn(),
@@ -137,6 +139,16 @@ describe('HR Stage 8D UI panels (#5425)', () => {
         severanceReason: 'eligible',
         severanceAmount: '9000000',
         totalEstimatedSettlementAmount: '12461538',
+      },
+      preExitReadiness: {
+        unreturnedAssetsCount: 1,
+        pendingLeaveRequestsCount: 0,
+        pendingAttendanceCorrectionsCount: 0,
+        unconfirmedTimesheetsCount: 0,
+        openSalaryAdvancesCount: 0,
+        openSalaryAdvanceAmount: '0',
+        blockingItemsCount: 1,
+        draftPayroll: null,
       },
       readyToCompleteTermination: false,
     };

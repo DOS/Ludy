@@ -2,7 +2,7 @@
 // headers, so any bank's file can be imported without a preset. Cells go to the kernel as text (number cells as
 // stored, amounts typed as text made plain by normalizeStatementAmount); the finance module decides every rule. The
 // header detection and the CSV reading are shared with the sandbox that reads a statement sent by email (#2142).
-import { BANK_IMPORT_MAX_ROWS, statementAmountText, type BankStatementRow, type SkippedStatementRow } from '@ludy/kernel-contract';
+import { BANK_IMPORT_MAX_ROWS, statementAmountText, vietnamMonth, type BankStatementRow, type SkippedStatementRow } from '@ludy/kernel-contract';
 import { parseCsv, readStatementSheet, type StatementCell, type StatementGrid, type StatementMapping } from '@ludy/l10n-vn';
 import { readFirstSheet, type SheetRows } from './xlsx.ts';
 
@@ -77,8 +77,6 @@ export async function readStatementFile(bytes: Uint8Array, name: string): Promis
 
 // 'YYYY-MM' of the last full month in Vietnam (UTC+7), the month a statement is usually imported for (#3602): in November, 2026-10; in January, December of the year before.
 export function lastFullMonth(now: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit' }).formatToParts(now);
-  const year = Number(parts.find((p) => p.type === 'year')?.value);
-  const month = Number(parts.find((p) => p.type === 'month')?.value);
+  const [year, month] = vietnamMonth(now).split('-').map(Number) as [number, number];
   return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`;
 }

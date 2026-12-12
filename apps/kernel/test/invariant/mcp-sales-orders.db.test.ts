@@ -57,13 +57,11 @@ const ORDER_SUMMARY_KEYS = [
   'version',
 ].sort();
 
-const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines'].sort();
-// Step 0 (#8178): `znsNoticeConsent` (`{ proven, validPhone, phoneLast3 }`, never full phone digits) joins `crm.mcp.sales_order` in Step 1. Optional here before Step 1 registers it; when present, its exact 3 keys, boolean flags, and <=3-digit phoneLast3 are enforced immediately. Step 1 graduates it into ORDER_FULL_KEYS.
-const ORDER_FULL_KEYS_PENDING = ['znsNoticeConsent'];
+const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines', 'znsNoticeConsent'].sort();
 const ZNS_CONSENT_KEYS = ['phoneLast3', 'proven', 'validPhone'].sort();
-function expectPendingZnsConsent(full: McpSalesOrderFull): void {
+function expectZnsConsent(full: McpSalesOrderFull): void {
   const raw = (full as unknown as Record<string, unknown>).znsNoticeConsent;
-  if (raw === undefined) return;
+  expect(raw).not.toBeUndefined();
   expect(raw).not.toBeNull();
   expect(typeof raw).toBe('object');
   const consent = raw as Record<string, unknown>;
@@ -486,10 +484,8 @@ suite('the CRM sales order MCP reads (#6707)', () => {
   describe('crm.mcp.sales_order', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
-      const keys = Object.keys(full);
-      expect(keys.filter((k) => !ORDER_FULL_KEYS_PENDING.includes(k)).sort()).toEqual(ORDER_FULL_KEYS);
-      expect(keys.filter((k) => !ORDER_FULL_KEYS.includes(k) && !ORDER_FULL_KEYS_PENDING.includes(k))).toEqual([]);
-      expectPendingZnsConsent(full);
+      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expectZnsConsent(full);
       expect(full.tainted).toBe(true);
       expect(full).toMatchObject({
         id: order.o1,
@@ -552,10 +548,8 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
-      const keys = Object.keys(full);
-      expect(keys.filter((k) => !ORDER_FULL_KEYS_PENDING.includes(k)).sort()).toEqual(ORDER_FULL_KEYS);
-      expect(keys.filter((k) => !ORDER_FULL_KEYS.includes(k) && !ORDER_FULL_KEYS_PENDING.includes(k))).toEqual([]);
-      expectPendingZnsConsent(full);
+      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      expectZnsConsent(full);
       expect(full).toMatchObject({
         id: order.o2,
         status: 'cancelled',

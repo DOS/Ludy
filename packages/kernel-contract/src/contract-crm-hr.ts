@@ -106,6 +106,18 @@ import {
   zHrPayrollVarianceView,
 } from './hr-stage20.ts';
 import {
+  zHrRecruitingFollowUpQueueQuery,
+  zHrRecruitingFollowUpQueueView,
+  zHrRecruitingRemindersResult,
+  zHrRecruitingRemindersSend,
+  zHrSmeJdTemplatesAsk,
+  zHrSmeJdTemplatesResult,
+} from './hr-stage22.ts';
+import {
+  zHrCandidateHirePreviewAsk,
+  zHrCandidateHirePreviewResult,
+} from './hr-stage22-handover.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -150,6 +162,7 @@ import {
   zPartyAttentionSeen,
   zQuietCustomersList,
 } from './crm-attention.ts';
+import { zReviewAsksList, zReviewAsksListInput } from './engage-wake.ts';
 import { zFollowupDraftInput, zFollowupDrafted } from './crm-followup.ts';
 import { zBookingPrep, zBookingPrepInput, zBookingPrepSettings, zBookingPrepSettingsInput } from './crm-booking-prep.ts';
 import { zMeetingBrief, zMeetingBriefInput } from './crm-meeting-brief.ts';
@@ -225,6 +238,13 @@ import {
   zOrderShipmentCreate,
   zOrderShipmentQuoteRequest,
   zOrderShipmentView,
+  zOrderZnsNotify,
+  zOrderZnsPanelView,
+  zOrderZnsTemplateDisable,
+  zOrderZnsTemplateSet,
+  zOrderZnsTemplatesConfigView,
+  zPartyZnsConsentAction,
+  zZnsSharedCapSet,
   zBookingZnsConfigView,
   zBookingZnsRemind,
   zEventType,
@@ -329,12 +349,16 @@ import {
   zHrOffboardingBootstrapResult,
   zHrOffboardingChecklistAsk,
   zHrOffboardingChecklistView,
+  zHrOffboardingClearanceRemind,
+  zHrOffboardingClearanceRemindResult,
   zHrOffboardingCompleteTermination,
   zHrOffboardingCompleteTerminationResult,
   zHrOffboardingPdfAsk,
   zHrOffboardingPdfResult,
   zHrOffboardingRevokeAccess,
   zHrOffboardingRevokeAccessResult,
+  zHrOffboardingSyncSettlement,
+  zHrOffboardingSyncSettlementResult,
   zHrOffboardingTaskAdd,
   zHrOffboardingTaskUpdate,
   zHrOffboardingTaskWriteResult,
@@ -526,9 +550,13 @@ import {
   zHrProbationDecideResult,
   zHrProbationDraftAsk,
   zHrProbationDraftResult,
+  zHrProbationDueQueueQuery,
+  zHrProbationDueQueueView,
   zHrProbationList,
   zHrProbationPreviewAsk,
   zHrProbationPreviewResult,
+  zHrProbationRemindersResult,
+  zHrProbationRemindersSend,
   zHrProbationReviewView,
 } from './hr-probation.ts';
 import {
@@ -1028,6 +1056,10 @@ export const crmContract = {
     // Quiet past customers (won deal, no contact for 60+ days, email or Telegram thread, not opted out; #6831): works with AI off.
     quietCustomers: oc.input(z.strictObject({})).output(zQuietCustomersList),
   },
+  // Customers due for a Google review ask after full delivery or an attended booking (works with AI off, #8180).
+  reviewAsks: {
+    list: oc.input(zReviewAsksListInput).output(zReviewAsksList),
+  },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {
     get: oc.input(z.strictObject({})).output(zDealSetting),
@@ -1077,6 +1109,15 @@ export const crmContract = {
     shipments: oc.input(zSalesOrderRef).output(z.array(zOrderShipmentView)),
     requestShipmentQuote: oc.input(zOrderShipmentQuoteRequest).output(z.strictObject({ shipmentId: z.string(), status: z.literal('quoting') })),
     createShipment: oc.input(zOrderShipmentCreate).output(z.strictObject({ shipmentId: z.string(), status: z.literal('queued'), quotedFeeVnd: z.string() })),
+    // Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829; owner decision 2026-12-12).
+    znsTemplates: oc.input(z.strictObject({})).output(zOrderZnsTemplatesConfigView),
+    setZnsCap: oc.input(zZnsSharedCapSet).output(z.strictObject({ id: z.string(), monthlyCapVnd: z.string() })),
+    setZnsTemplate: oc.input(zOrderZnsTemplateSet).output(z.strictObject({ id: z.string(), noticeType: z.enum(['order_confirmed', 'order_shipped', 'order_delivered']), enabled: z.boolean() })),
+    disableZnsTemplate: oc.input(zOrderZnsTemplateDisable).output(z.strictObject({ noticeType: z.enum(['order_confirmed', 'order_shipped', 'order_delivered']), enabled: z.literal(false) })),
+    znsPanel: oc.input(zSalesOrderRef).output(zOrderZnsPanelView),
+    sendZnsNotice: oc.input(zOrderZnsNotify).output(z.strictObject({ sendId: z.string(), status: z.literal('queued'), costVnd: z.string(), monthKey: z.string() })),
+    confirmPartyZnsConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), consentProven: z.literal(true), consentSource: z.literal('manual') })),
+    revokePartyZnsConsent: oc.input(zPartyZnsConsentAction).output(z.strictObject({ partyId: z.string(), revoked: z.literal(true) })),
   },
   // A member's bookings as a feed for Google Calendar or Outlook (#1382): each host makes, replaces and revokes their
   // own address; the token is in the create answer only.
@@ -1393,6 +1434,8 @@ export const hrContract = {
     draftSummary: oc.input(zHrProbationDraftAsk).output(zHrProbationDraftResult),
     decide: oc.input(zHrProbationDecide).output(zHrProbationDecideResult),
     list: oc.input(zHrProbationList).output(z.array(zHrProbationReviewView)),
+    dueQueue: oc.input(zHrProbationDueQueueQuery).output(zHrProbationDueQueueView),
+    sendReminders: oc.input(zHrProbationRemindersSend).output(zHrProbationRemindersResult),
   },
   addendum: {
     list: oc.input(zHrAddendumList).output(z.array(zHrAddendumView)),
@@ -1618,6 +1661,8 @@ export const hrContract = {
     revokeAccess: oc.input(zHrOffboardingRevokeAccess).output(zHrOffboardingRevokeAccessResult),
     completeTermination: oc.input(zHrOffboardingCompleteTermination).output(zHrOffboardingCompleteTerminationResult),
     pdf: oc.input(zHrOffboardingPdfAsk).output(zHrOffboardingPdfResult),
+    clearanceRemind: oc.input(zHrOffboardingClearanceRemind).output(zHrOffboardingClearanceRemindResult),
+    syncFinalSettlement: oc.input(zHrOffboardingSyncSettlement).output(zHrOffboardingSyncSettlementResult),
   },
   oneOnOne: {
     list: oc.input(zHrOneOnOneListAsk).output(zHrOneOnOneListResult),
@@ -1649,6 +1694,7 @@ export const hrContract = {
       moveStage: oc.input(zHrCandidateMoveStage).output(zHrCandidateWritten),
       scheduleInterview: oc.input(zHrCandidateScheduleInterview).output(zHrCandidateInterviewScheduled),
       cancelInterview: oc.input(zHrCandidateRef).output(zHrCandidateInterviewCancelled),
+      hirePreview: oc.input(zHrCandidateHirePreviewAsk).output(zHrCandidateHirePreviewResult),
       hire: oc.input(zHrCandidateHire).output(zHrCandidateHireResult),
       erase: oc.input(zHrCandidateRef).output(zHrCandidateEraseResult),
       cvDownload: oc.input(zHrCandidateRef).output(zHrCandidateCvResult),
@@ -1674,6 +1720,9 @@ export const hrContract = {
       pdf: oc.input(zHrJobOfferPdfAsk).output(zHrJobOfferPdfResult),
     },
     jdDraft: oc.input(zHrJdDraftAsk).output(zHrJdDraftResult),
+    jdTemplates: oc.input(zHrSmeJdTemplatesAsk).output(zHrSmeJdTemplatesResult),
+    followUpQueue: oc.input(zHrRecruitingFollowUpQueueQuery).output(zHrRecruitingFollowUpQueueView),
+    sendFollowUpReminders: oc.input(zHrRecruitingRemindersSend).output(zHrRecruitingRemindersResult),
     interviewers: {
       list: oc.output(z.array(zHrInterviewerOption)),
     },

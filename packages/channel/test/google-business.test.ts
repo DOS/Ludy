@@ -1,6 +1,6 @@
 // Google Business Profile against recorded answers (shapes from Google's Business Profile APIs docs); no live call.
 import { describe, expect, it } from 'vitest';
-import { GoogleBusinessConnector, GoogleBusinessPublisher, GoogleBusinessRefresher, gbpSettingsOf, type EditInput, type Fetch, type PublishInput } from '../src/index.ts';
+import { GoogleBusinessConnector, GoogleBusinessPublisher, GoogleBusinessRefresher, gbpSettingsOf, googlePlaceIdOf, googleReviewWriteUrl, type EditInput, type Fetch, type PublishInput } from '../src/index.ts';
 
 const APP = { clientId: '123456789-testclientid0001.apps.googleusercontent.com', clientSecret: 'test-google-secret-not-real' };
 const SECRET = JSON.stringify({ accessToken: 'ya29.token-1', refreshToken: '1//refresh-1' });
@@ -40,8 +40,8 @@ describe('GoogleBusinessConnector', () => {
       'POST oauth2.googleapis.com/token': [{ body: { access_token: 'ya29.token-1', refresh_token: '1//refresh-1', expires_in: 3599, scope: 'https://www.googleapis.com/auth/business.manage' } }],
       'GET mybusinessaccountmanagement.googleapis.com/v1/accounts': [{ body: { accounts: [{ name: 'accounts/1001' }, { name: 'not-an-account' }] } }],
       'GET mybusinessbusinessinformation.googleapis.com/v1/accounts/1001/locations': [
-        { body: { locations: [{ name: 'locations/2002', title: 'Tiệm Bánh Quận 1' }], nextPageToken: 'page-2' } },
-        { body: { locations: [{ name: 'locations/2003', title: 'Tiệm Bánh Thủ Đức' }] } },
+        { body: { locations: [{ name: 'locations/2002', title: 'Tiệm Bánh Quận 1', metadata: { placeId: 'ChIJN1t_tDeuEmsRUsoyG83frY4' } }], nextPageToken: 'page-2' } },
+        { body: { locations: [{ name: 'locations/2003', title: 'Tiệm Bánh Thủ Đức', metadata: { placeId: 'bad/place?id=1' } }] } },
       ],
     });
     const connector = new GoogleBusinessConnector(APP, fetchImpl);
@@ -53,12 +53,23 @@ describe('GoogleBusinessConnector', () => {
       ['accounts/1001/locations/2002', 'Tiệm Bánh Quận 1'],
       ['accounts/1001/locations/2003', 'Tiệm Bánh Thủ Đức'],
     ]);
-    expect(accounts[0]).toMatchObject({ provider: 'google_business', secret: SECRET, expiresAt: new Date(1_000_000 + 3_599_000) });
+    expect(accounts[0]).toMatchObject({ provider: 'google_business', secret: SECRET, expiresAt: new Date(1_000_000 + 3_599_000), placeId: 'ChIJN1t_tDeuEmsRUsoyG83frY4' });
+    expect(accounts[1]?.placeId).toBeUndefined();
     expect(calls[0]?.body).toMatchObject({ grant_type: 'authorization_code', code: 'c', code_verifier: 'v' });
     expect(calls[2]?.auth).toBe('Bearer ya29.token-1');
+    expect(calls[2]?.query.get('readMask')).toBe('name,title,metadata');
     expect(calls[2]?.query.get('pageToken')).toBeNull();
     expect(calls[3]?.query.get('pageToken')).toBe('page-2');
     expect(calls).toHaveLength(4);
+  });
+
+  it('validates Google Place IDs strictly and builds official Google Maps write-review links (#8180)', () => {
+    expect(googlePlaceIdOf('ChIJN1t_tDeuEmsRUsoyG83frY4')).toBe('ChIJN1t_tDeuEmsRUsoyG83frY4');
+    expect(googleReviewWriteUrl('ChIJN1t_tDeuEmsRUsoyG83frY4')).toBe('https://search.google.com/local/writereview?placeid=ChIJN1t_tDeuEmsRUsoyG83frY4');
+    for (const bad of ['', 'short', 'ChIJ?evil=1', 'ChIJ#frag', 'ChIJ/path', 'ChIJ with space', 'ChIJ\nnewline', null, 123]) {
+      expect(googlePlaceIdOf(bad), String(bad)).toBeNull();
+    }
+    expect(() => googleReviewWriteUrl('ChIJ?evil=1')).toThrow();
   });
 
   it('refuses a grant without the permission, an account with no location, and a project Google has not approved', async () => {

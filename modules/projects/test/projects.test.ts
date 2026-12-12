@@ -120,6 +120,8 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.time_entry.note).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.time_entry.hourly_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billable).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.billed_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.invoice_ref).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.title).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.decline_reason).toBe('pii');
@@ -161,7 +163,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 135 commands and 72 queries with consistent module prefix', () => {
+  it('exports all 137 commands and 74 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.automation.dispatch',
       'projects.automation.proposal.approve',
@@ -296,8 +298,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.template.create',
       'projects.time.delete',
       'projects.time.log',
+      'projects.time.mark_billed',
       'projects.time.start',
       'projects.time.stop',
+      'projects.time.unmark_billed',
       'projects.time.update',
       'projects.triage.accept',
       'projects.triage.create',
@@ -319,6 +323,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',
+      'projects.budget.health_inputs',
+      'projects.budget.retainer_rollover',
       'projects.comms.ai_digest_source',
       'projects.comms.channel.list',
       'projects.comms.inbox.list',
@@ -354,6 +360,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
+      'projects.portfolio.overview',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
       'projects.project.get',
@@ -381,6 +388,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.tasks_from_source.status',
       'projects.template.list',
       'projects.time.export_csv',
+      'projects.time.invoice_handoff',
       'projects.time.summary',
       'projects.timeline',
       'projects.today',

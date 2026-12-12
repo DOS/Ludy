@@ -243,5 +243,9 @@ export function validateRecurringTemplateDraft(
 export function eligibleTemplatesForDraftGeneration(
   templates: readonly RecurringExpenseTemplateView[],
 ): RecurringExpenseTemplateView[] {
-  return templates.filter((item) => item.active && item.generationStatus === 'not_generated');
+  return templates.filter(
+    (item) =>
+      item.active &&
+      (item.generationStatus === 'not_generated' || item.generationStatus === 'rejected'),
+  );
 }

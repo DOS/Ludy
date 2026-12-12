@@ -461,7 +461,9 @@ suite('ledger reports per month, quarter or year (#321)', () => {
   it('exports the statements to Excel and records the export first, for a viewer too', async () => {
     const response = await statementsFile(await tokenFor(viewer), '2026-09');
     expect(response.status).toBe(200);
-    expect(response.headers.get('content-disposition')).toBe(`attachment; filename="ludy-bao-cao-tai-chinh-2026-09-${org.slug}.xlsx"`);
+    expect(response.headers.get('content-disposition')).toBe(
+      `attachment; filename="ludy-bao-cao-tai-chinh-2026-09-${org.slug}.xlsx"; filename*=UTF-8''ludy-bao-cao-tai-chinh-2026-09-${org.slug}.xlsx`,
+    );
     expect(response.headers.get('content-type')).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     // The workbook's content is checked in modules/finance/test/statements-export.test.ts.
@@ -858,5 +860,18 @@ suite('ledger reports per month, quarter or year (#321)', () => {
       closingCredit: '10000000',
     });
     expect(stmt.b09.equity.total).toEqual({ opening: '90000000', increase: '0', decrease: '0', closing: '90000000' });
+  });
+
+  it('rejects an unknown or unauthorized legalEntityId on finance.ledger.export (#8441)', async () => {
+    const bogusEntityId = randomUUID();
+    const before = (await exportAudits()).length;
+    await expect(
+      runtime.execute(
+        'finance.ledger.export',
+        { period: '2026-09', lines: 0, legalEntityId: bogusEntityId },
+        { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow();
+    expect(await exportAudits()).toHaveLength(before);
   });
 });

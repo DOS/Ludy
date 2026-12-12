@@ -64,7 +64,38 @@ suite('the keyless bank line reference index', () => {
 
   it('is the index the planner takes for the keyless branch of the conflict lookup', async () => {
     const plan = await admin(async (c) => {
-      // The table is empty here, so the sequential scan is switched off: the question is which index fits the lookup, not what a tiny table costs.
+      // Seed realistic account history (500 keyed lines + 1 keyless ambiguous conflict) and ANALYZE so the planner
+      // compares real table statistics rather than empty 0-page indexes (where a non-partial (org_id, legal_entity_id,
+      // value_date) index can tie with a 2-element IN (...) partial index lookup).
+      const orgId = '00000000-0000-7000-8000-000000000001';
+      const entityId = '00000000-0000-7000-8000-000000000002';
+      const importId = '00000000-0000-7000-8000-000000000003';
+      await c.query('BEGIN');
+      await c.query(`SET LOCAL session_replication_role = replica`);
+      const owner = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.user_account (issuer, subject, email) VALUES ('bank-keyless', 'sub-1', 'owner@bank-keyless.test') RETURNING id`,
+        )
+      ).rows[0]!.id;
+      await c.query(`INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by) VALUES ($1, 'bank-keyless', 'Bank Keyless', $2)`, [orgId, owner]);
+      await c.query(`INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, is_default, created_by) VALUES ($1, $2, 'Default', 'company', true, $3)`, [
+        orgId,
+        entityId,
+        owner,
+      ]);
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         SELECT $1, $2, '1121', $3, g, DATE '2026-01-01' + (g % 365), 'Historical line ' || g, 100000, 'HIST-' || g, 'ref:HIST-' || g, false
+         FROM pg_catalog.generate_series(1, 500) AS g`,
+        [orgId, entityId, importId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, dedupe_key, ambiguous)
+         VALUES ($1, $2, '1121', $3, 501, DATE '2026-10-15', 'Keyless conflict', 100000, 'REF-A', NULL, true)`,
+        [orgId, entityId, importId],
+      );
+      await c.query('COMMIT');
+      await c.query('ANALYZE ludy_finance.bank_line');
       await c.query('SET enable_seqscan = off');
       const { rows } = await c.query<{ 'QUERY PLAN': string }>(
         `EXPLAIN SELECT dedupe_key, bank_ref, value_date, amount FROM ludy_finance.bank_line

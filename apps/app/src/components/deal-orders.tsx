@@ -9,7 +9,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type SalesOrder, type SalesOrderHandoff, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, ORDER_LINE_INVOICE_ORDERS_MAX, QUOTE_ACCEPTED_VIA, SALES_ORDER_REASON_MAX, vietnamToday, type QuoteAcceptedVia, type QuoteSummary, type ReviewAskCandidate, type ReviewLinkItem, type SalesOrder, type SalesOrderHandoff, type SalesOrderSummary, type SignEnvelopeBySourceItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -19,6 +19,7 @@ import { refreshQuoteQueries } from './quote-send.tsx';
 import { signEnvelopePollMs, useSignAppEnabled } from './quote-sign-handoff.tsx';
 import { OrderSignHandoff } from './order-sign-handoff.tsx';
 import { OrderShippingPanel } from './order-shipping-card.tsx';
+import { OrderZnsPanel } from './order-zns-card.tsx';
 import { ErrorText, Field } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { keyFor, type KeyHolder } from '../lib/ads.ts';
@@ -27,6 +28,7 @@ import { ApiError } from '../lib/errors.ts';
 import { allDiscounted, invoiceInput, invoicePlan, lineStateOf, nothingLeft } from '../lib/order-handoff.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { installedModules } from '../lib/org-modules.ts';
+import { ReviewAskButton } from './review-ask-button.tsx';
 
 // Kế toán's commands exist only where its module runs; a business without it sees the order screen as before, with no invoice or stock button.
 const financeInstalled = () => installedModules().includes('finance');
@@ -543,6 +545,8 @@ function OrderRow({
   signEnabled,
   signEnvelope,
   signEnvelopeLoading,
+  reviewAsk,
+  reviewLinks,
 }: {
   order: SalesOrderSummary;
   canEdit: boolean;
@@ -550,12 +554,16 @@ function OrderRow({
   signEnabled: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
   signEnvelopeLoading: boolean;
+  reviewAsk: ReviewAskCandidate | null;
+  reviewLinks: readonly ReviewLinkItem[];
 }) {
   const t = useTranslations('quotes.orders');
   const { locale } = useLocaleSetting();
+  const { slug } = useParams({ strict: false }) as { slug: string };
   const [cancelling, setCancelling] = useState(false);
   const [delivering, setDelivering] = useState(false);
   const [shippingOpen, setShippingOpen] = useState(false);
+  const [znsOpen, setZnsOpen] = useState(false);
   const confirmed = order.status === 'confirmed';
   const withFinance = financeInstalled();
   const draft = useInvoiceDraft(order, confirmed && withFinance && canEdit, held);
@@ -584,6 +592,24 @@ function OrderRow({
         {confirmed && (
           <Button size="sm" variant="outline" onClick={() => setShippingOpen((v) => !v)} aria-expanded={shippingOpen} data-testid="order-shipping-open">
             {t('shipping.open')}
+          </Button>
+        )}
+        {confirmed && canEdit && reviewAsk && reviewLinks.length > 0 && (
+          <ReviewAskButton
+            slug={slug}
+            conversationId={reviewAsk.conversationId}
+            reviewLinks={reviewLinks}
+            draftForUrl={(url) => t('reviewAskDraft', { url })}
+            label={t('reviewAsk')}
+            ariaLabel={t('reviewAskOf', { number: order.number })}
+            locationLabel={t('reviewAskLocation')}
+            handoffError={t('reviewAskHandoffError')}
+            testId="order-review-ask"
+          />
+        )}
+        {confirmed && (
+          <Button size="sm" variant="outline" className="min-h-11" onClick={() => setZnsOpen((v) => !v)} aria-expanded={znsOpen} data-testid="order-zns-open">
+            {t('zns.open')}
           </Button>
         )}
         {confirmed && (
@@ -619,6 +645,7 @@ function OrderRow({
       )}
       {delivering && confirmed && <DeliveryPanel orderId={order.id} canEdit={canEdit} />}
       {shippingOpen && confirmed && <OrderShippingPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
+      {znsOpen && confirmed && <OrderZnsPanel orderId={order.id} orderNumber={order.number} canEdit={canEdit} />}
       {cancelling && confirmed && canEdit && !cancelBlocked && <CancelPanel order={order} onDone={() => setCancelling(false)} />}
     </li>
   );
@@ -656,6 +683,14 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
     return new Map((states.data.orders.find((x) => x.orderId === orderId)?.lines ?? []).map((l) => [l.lineNo, l.state] as const));
   };
   const signLoading = signEnabled && confirmedIds.length > 0 && Boolean(signEnvelopes?.isPending || signEnvelopes?.isError);
+  const reviewOrderIds = (orders.data ?? []).filter((o) => o.status === 'confirmed').map((o) => o.id).slice(0, ENGAGE_WAKE_ROWS_MAX);
+  const reviewAsks = useQuery({
+    ...orpc.crm.reviewAsks.list.queryOptions({ input: { source: 'order', sourceIds: reviewOrderIds } }),
+    enabled: canEdit && reviewOrderIds.length > 0,
+    retry: false,
+  });
+  const reviewAskByOrderId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'order').map((r) => [r.sourceId, r] as const));
+  const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
   return (
     <section className="space-y-2" aria-label={t('title')} data-testid="deal-orders">
       <h4 className="text-sm font-medium text-foreground">{t('title')}</h4>
@@ -674,6 +709,8 @@ export function DealOrders({ dealId, canEdit }: { dealId: string; canEdit: boole
               signEnabled={signEnabled && asked.has(o.id)}
               signEnvelope={asked.has(o.id) ? (signByOrderId.get(o.id) ?? null) : null}
               signEnvelopeLoading={asked.has(o.id) ? signLoading : true}
+              reviewAsk={reviewAskByOrderId.get(o.id) ?? null}
+              reviewLinks={reviewLinks}
             />
           ))}
         </ul>

@@ -16,15 +16,23 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { AiEfficiencyStrip } from '../components/ai-efficiency-strip.tsx';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CodeText, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { XmlPreviewDrawer } from '../components/xml-preview-drawer.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient, uploadDocument } from '../lib/api.ts';
+import {
+  FINANCE_INTAKE_UPLOAD_CONCURRENCY,
+  uploadIntakeFilesWithConcurrency,
+  type IntakeUploadProgress,
+} from '../lib/finance-intake-upload.ts';
 import { toast } from '../lib/toast.ts';
 
 const UNIVERSAL_ACCEPT =
   '.xml,.pdf,.zip,.xlsx,.csv,.png,.jpg,.jpeg,.webp,application/xml,text/xml,application/pdf,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,image/png,image/jpeg,image/webp';
+
+const MAX_APPROVE_BATCH_ITEMS = 100;
 
 const TARGET_KINDS: readonly IntakeRuleTargetKindContract[] = [
   'purchase_invoice',
@@ -34,6 +42,18 @@ const TARGET_KINDS: readonly IntakeRuleTargetKindContract[] = [
   'portal_list',
   'supporting_doc',
 ];
+
+function isForbiddenError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: unknown; code?: unknown };
+  return e.status === 403 || e.code === 'FORBIDDEN';
+}
+
+class DuplicateIntakeUploadError extends Error {
+  constructor() {
+    super('duplicate_intake_upload');
+  }
+}
 
 function confidenceBadgeVariant(tier: IntakeItemContract['confidenceTier']): 'success' | 'secondary' | 'outline' {
   if (tier === 'high') return 'success';
@@ -45,14 +65,17 @@ export function IntakePage() {
   const t = useTranslations('financeIntake');
   const chosenEntity = useChosenEntity();
   const legalEntityId = chosenEntity.legalEntityId ?? undefined;
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const canManageRules = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   const ai = useAiAvailability('finance');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const uploadingRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
-  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadProgress, setUploadProgress] = useState<IntakeUploadProgress | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [approveSnapshotIds, setApproveSnapshotIds] = useState<string[] | null>(null);
 
   // Slide-over XML preview drawer state
   const [previewItem, setPreviewItem] = useState<IntakeItemContract | null>(null);
@@ -97,9 +120,7 @@ export function IntakePage() {
       if (files.length === 0 || uploadingRef.current) return;
       uploadingRef.current = true;
       setUploadError(null);
-      setUploadingCount(files.length);
-      let uploaded = 0;
-      const failed: string[] = [];
+      setUploadProgress({ completed: 0, total: files.length });
       try {
         let batchId = selectedBatchId;
         if (!batchId) {
@@ -111,18 +132,30 @@ export function IntakePage() {
           setActiveBatchId(created.id);
         }
 
-        for (const file of files) {
-          try {
+        const targetBatchId = batchId;
+        const { uploaded, failed } = await uploadIntakeFilesWithConcurrency({
+          files,
+          concurrency: FINANCE_INTAKE_UPLOAD_CONCURRENCY,
+          onProgress: (progress) => setUploadProgress(progress),
+          uploadOne: async (file) => {
             const ingested = await uploadDocument(file, legalEntityId);
-            await client.financeIntake.itemAdd({
-              batchId,
-              fileId: ingested.fileId,
-            });
-            uploaded += 1;
-          } catch (err) {
-            failed.push(`${file.name}: ${errorMessage(err)}`);
-          }
-        }
+            try {
+              await client.financeIntake.itemAdd({
+                batchId: targetBatchId,
+                fileId: ingested.fileId,
+              });
+            } catch (err) {
+              if (ingested.duplicate && isForbiddenError(err)) {
+                throw new DuplicateIntakeUploadError();
+              }
+              throw err;
+            }
+          },
+          formatError: (file, err) => {
+            const msg = err instanceof DuplicateIntakeUploadError ? t('uploadDuplicate') : errorMessage(err);
+            return `${file.name}: ${msg}`;
+          },
+        });
         if (uploaded > 0) {
           toast(t('uploadSuccess', { count: String(uploaded) }), 'success');
         }
@@ -134,7 +167,7 @@ export function IntakePage() {
         setUploadError(errorMessage(err));
       } finally {
         uploadingRef.current = false;
-        setUploadingCount(0);
+        setUploadProgress(null);
       }
     },
     [selectedBatchId, legalEntityId, refreshIntake, t],
@@ -150,9 +183,22 @@ export function IntakePage() {
     [handleFiles],
   );
 
+  const createBatchMutation = useMutation({
+    mutationFn: async (entityId: string | undefined) => client.financeIntake.batchCreate({ legalEntityId: entityId }),
+    onSuccess: async (created) => {
+      setActiveBatchId(created.id);
+      await refreshIntake();
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
+
   const approveBatchMutation = useMutation({
-    mutationFn: async (batchId: string) => client.financeIntake.approveBatch({ batchId }),
+    mutationFn: async (input: { batchId: string; itemIds: string[] }) =>
+      client.financeIntake.approveBatch({ batchId: input.batchId, itemIds: input.itemIds }),
     onSuccess: async (res) => {
+      setApproveSnapshotIds(null);
       toast(t('approveSuccess', { count: String(res.approvedIds.length) }), 'success');
       await refreshIntake();
     },
@@ -190,6 +236,11 @@ export function IntakePage() {
 
   const items = batchDetailQuery.data?.items ?? [];
   const cleanHighCount = batchDetailQuery.data?.cleanHighCount ?? 0;
+  const cleanHighIds = items
+    .filter((item) => item.cleanHighConfidence)
+    .slice(0, MAX_APPROVE_BATCH_ITEMS)
+    .map((item) => item.id);
+  const confirmApproveCount = approveSnapshotIds?.length ?? Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS);
 
   return (
     <div className="space-y-6">
@@ -205,13 +256,12 @@ export function IntakePage() {
               type="button"
               variant="outline"
               className="min-h-11"
-              onClick={async () => {
-                try {
-                  const created = await client.financeIntake.batchCreate({ legalEntityId });
-                  setActiveBatchId(created.id);
-                  await refreshIntake();
-                } catch (err) {
-                  toast(errorMessage(err), 'error');
+              loading={createBatchMutation.isPending}
+              disabled={createBatchMutation.isPending}
+              data-testid="new-batch-btn"
+              onClick={() => {
+                if (!createBatchMutation.isPending) {
+                  createBatchMutation.mutate(legalEntityId);
                 }
               }}
             >
@@ -261,9 +311,15 @@ export function IntakePage() {
                 void handleFiles(picked);
               }}
             />
-            {uploadingCount > 0 ? (
-              <div className="flex items-center gap-2 text-sm text-foreground">
-                <Spinner /> <span>{t('uploadingFiles', { count: String(uploadingCount) })}</span>
+            {uploadProgress ? (
+              <div className="flex items-center gap-2 text-sm text-foreground" aria-hidden="true">
+                <Spinner />{' '}
+                <span>
+                  {t('uploadingFiles', {
+                    completed: String(uploadProgress.completed),
+                    total: String(uploadProgress.total),
+                  })}
+                </span>
               </div>
             ) : (
               <div className="space-y-1">
@@ -272,6 +328,14 @@ export function IntakePage() {
               </div>
             )}
           </div>
+          {uploadProgress ? (
+            <div role="status" aria-live="polite" className="sr-only">
+              {t('uploadingFiles', {
+                completed: String(uploadProgress.completed),
+                total: String(uploadProgress.total),
+              })}
+            </div>
+          ) : null}
           {uploadError ? (
             <div className="mt-3">
               <ErrorText>{uploadError}</ErrorText>
@@ -289,15 +353,32 @@ export function IntakePage() {
               </p>
               <p className="text-xs text-subtle-foreground">{t('cleanGroupHint')}</p>
             </div>
-            <Button
-              type="button"
-              className="min-h-11"
-              disabled={approveBatchMutation.isPending}
-              data-testid="approve-clean-batch-btn"
-              onClick={() => approveBatchMutation.mutate(selectedBatchId)}
+            <ConfirmDialog
+              disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
+              onOpenChange={(nextOpen) => {
+                setApproveSnapshotIds(nextOpen ? cleanHighIds : null);
+              }}
+              title={t('approveConfirmTitle', { count: String(confirmApproveCount) })}
+              description={t('approveConfirmDesc', { count: String(confirmApproveCount) })}
+              confirm={t('approveConfirmBtn', { count: String(confirmApproveCount) })}
+              render={
+                <Button
+                  type="button"
+                  className="min-h-11"
+                  loading={approveBatchMutation.isPending}
+                  disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
+                  data-testid="approve-clean-batch-btn"
+                />
+              }
+              onConfirm={() => {
+                const ids = approveSnapshotIds ?? cleanHighIds;
+                if (!approveBatchMutation.isPending && ids.length > 0) {
+                  approveBatchMutation.mutate({ batchId: selectedBatchId, itemIds: ids });
+                }
+              }}
             >
-              {t('approveCleanGroup', { count: String(cleanHighCount) })}
-            </Button>
+              {t('approveCleanGroup', { count: String(Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS)) })}
+            </ConfirmDialog>
           </CardContent>
         </Card>
       ) : null}
@@ -350,38 +431,43 @@ export function IntakePage() {
                                   </NativeSelectOption>
                                 ))}
                               </NativeSelect>
-                              <label className="flex items-center gap-2 text-xs text-foreground">
-                                <Checkbox
-                                  checked={teachRule}
-                                  onCheckedChange={(checked) => setTeachRule(checked === true)}
-                                />
-                                <span>{t('teachRuleLabel')}</span>
-                              </label>
-                              {teachRule ? (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <NativeSelect
-                                    aria-label={t('colMatchKind')}
-                                    value={teachMatchKind}
-                                    onChange={(e) => setTeachMatchKind(e.target.value as IntakeRuleMatchKindContract)}
-                                    className="min-h-11 w-40"
-                                  >
-                                    <NativeSelectOption value="filename_keyword">
-                                      {t('matchKinds.filename_keyword')}
-                                    </NativeSelectOption>
-                                    <NativeSelectOption value="header_keyword">
-                                      {t('matchKinds.header_keyword')}
-                                    </NativeSelectOption>
-                                    <NativeSelectOption value="tax_code">
-                                      {t('matchKinds.tax_code')}
-                                    </NativeSelectOption>
-                                  </NativeSelect>
-                                  <Input
-                                    value={teachMatchText}
-                                    onChange={(e) => setTeachMatchText(e.target.value)}
-                                    placeholder={t('teachMatchPlaceholder')}
-                                    className="min-h-11 w-44"
-                                  />
-                                </div>
+                              {canManageRules ? (
+                                <>
+                                  <label className="flex min-h-11 items-center gap-2 text-xs text-foreground">
+                                    <Checkbox
+                                      checked={teachRule}
+                                      onCheckedChange={(checked) => setTeachRule(checked === true)}
+                                    />
+                                    <span>{t('teachRuleLabel')}</span>
+                                  </label>
+                                  {teachRule ? (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <NativeSelect
+                                        aria-label={t('colMatchKind')}
+                                        value={teachMatchKind}
+                                        onChange={(e) => setTeachMatchKind(e.target.value as IntakeRuleMatchKindContract)}
+                                        className="min-h-11 w-40"
+                                      >
+                                        <NativeSelectOption value="filename_keyword">
+                                          {t('matchKinds.filename_keyword')}
+                                        </NativeSelectOption>
+                                        <NativeSelectOption value="header_keyword">
+                                          {t('matchKinds.header_keyword')}
+                                        </NativeSelectOption>
+                                        <NativeSelectOption value="tax_code">
+                                          {t('matchKinds.tax_code')}
+                                        </NativeSelectOption>
+                                      </NativeSelect>
+                                      <Input
+                                        aria-label={t('teachMatchPlaceholder')}
+                                        value={teachMatchText}
+                                        onChange={(e) => setTeachMatchText(e.target.value)}
+                                        placeholder={t('teachMatchPlaceholder')}
+                                        className="min-h-11 w-44"
+                                      />
+                                    </div>
+                                  ) : null}
+                                </>
                               ) : null}
                               <div className="flex gap-2">
                                 <Button
@@ -393,7 +479,7 @@ export function IntakePage() {
                                     reclassifyMutation.mutate({
                                       itemId: item.id,
                                       targetKind: editTargetKind,
-                                      ...(teachRule && teachMatchText.trim()
+                                      ...(canManageRules && teachRule && teachMatchText.trim()
                                         ? { teachRule: { matchKind: teachMatchKind, matchText: teachMatchText.trim() } }
                                         : {}),
                                     })
@@ -486,7 +572,7 @@ export function IntakePage() {
                     <TableHead>{t('colMatchKind')}</TableHead>
                     <TableHead>{t('colMatchText')}</TableHead>
                     <TableHead>{t('colTargetKind')}</TableHead>
-                    <TableHead className="text-right">{t('colActions')}</TableHead>
+                    {canManageRules ? <TableHead className="text-right">{t('colActions')}</TableHead> : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -497,18 +583,35 @@ export function IntakePage() {
                         <CodeText>{rule.matchText}</CodeText>
                       </TableCell>
                       <TableCell>{t(`targetKinds.${rule.targetKind}`)}</TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-11"
-                          disabled={deleteRuleMutation.isPending}
-                          onClick={() => deleteRuleMutation.mutate(rule.id)}
-                        >
-                          {t('deleteRuleBtn')}
-                        </Button>
-                      </TableCell>
+                      {canManageRules ? (
+                        <TableCell className="text-right">
+                          <ConfirmDialog
+                            destructive
+                            disabled={deleteRuleMutation.isPending}
+                            title={t('deleteRuleConfirmTitle')}
+                            description={t('deleteRuleConfirmDesc', { matchText: rule.matchText })}
+                            confirm={t('deleteRuleConfirmBtn')}
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11"
+                                loading={deleteRuleMutation.isPending && deleteRuleMutation.variables === rule.id}
+                                disabled={deleteRuleMutation.isPending}
+                                data-testid={`delete-rule-btn-${rule.id}`}
+                              />
+                            }
+                            onConfirm={() => {
+                              if (!deleteRuleMutation.isPending) {
+                                deleteRuleMutation.mutate(rule.id);
+                              }
+                            }}
+                          >
+                            {t('deleteRuleBtn')}
+                          </ConfirmDialog>
+                        </TableCell>
+                      ) : null}
                     </TableRow>
                   ))}
                 </TableBody>

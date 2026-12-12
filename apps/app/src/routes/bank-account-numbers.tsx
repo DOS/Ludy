@@ -6,7 +6,7 @@
 // org) and the screen shows its reason. Recording a number, or replacing its bank, needs a fresh second factor (#6816): the
 // kernel answers STEP_UP_REQUIRED, the screen asks for a code and repeats the same request (the same idempotency key).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { BankAccountNumberView, LegalEntity } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -14,6 +14,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { ErrorText, Field, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
@@ -233,6 +234,8 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
   const clear = useMutation(orpc.bankAccountNumbers.clear.mutationOptions({ onSuccess: () => refresh() }));
   const [adding, setAdding] = useState(false);
   const [changing, setChanging] = useState<BankAccountNumberView | null>(null);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedRemoveRef = useRef(false);
   // Recording a number is the owners' and admins'; nobody else is told anything about it.
   if (!canManage) return null;
   // With several legal entities the same bank account code may carry numbers in each: the row says which entity.
@@ -260,26 +263,45 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
                     {entityNames.size > 1 && <span className="text-subtle-foreground"> · {entityNames.get(n.legalEntityId) ?? ''}</span>}
                   </p>
                   <span className="text-subtle-foreground">{n.bankCode ? (bankLabelOf(n.bankCode) ?? n.bankCode) : t('noBank')}</span>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setChanging(n)} aria-label={t('changeBankOf', { number: n.accountNumber })}>
+                  <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={() => setChanging(n)} aria-label={t('changeBankOf', { number: n.accountNumber })}>
                     {t('changeBank')}
                   </Button>
-                  <Button
-                    loading={clear.isPending && clear.variables?.id === n.id}
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => clear.mutate({ id: n.id, idempotencyKey: crypto.randomUUID() })}
-                    aria-label={t('removeOf', { number: n.accountNumber })}
+                  <ConfirmDialog
+                    destructive
+                    disabled={clear.isPending}
+                    onOpenChange={(open) => {
+                      if (open) confirmedRemoveRef.current = false;
+                    }}
+                    finalFocus={() => (confirmedRemoveRef.current ? (addButtonRef.current ?? true) : true)}
+                    title={t('removeConfirmTitle')}
+                    description={t('removeConfirmDesc', { number: n.accountNumber })}
+                    confirm={t('removeConfirmBtn')}
+                    render={
+                      <Button
+                        loading={clear.isPending && clear.variables?.id === n.id}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="max-md:min-h-11 pointer-coarse:min-h-11"
+                        aria-label={t('removeOf', { number: n.accountNumber })}
+                      />
+                    }
+                    onConfirm={() => {
+                      if (!clear.isPending) {
+                        confirmedRemoveRef.current = true;
+                        clear.mutate({ id: n.id, idempotencyKey: crypto.randomUUID() });
+                      }
+                    }}
                   >
                     {t('remove')}
-                  </Button>
+                  </ConfirmDialog>
                 </li>
               ))}
             </ul>
           )}
           {clear.error && <ErrorText>{errorMessage(clear.error)}</ErrorText>}
           <div className="mt-4">
-            <Button type="button" variant="outline" size="sm" onClick={() => setAdding(true)}>
+            <Button ref={addButtonRef} type="button" variant="outline" size="sm" onClick={() => setAdding(true)}>
               {t('addTitle')}
             </Button>
           </div>

@@ -17,6 +17,8 @@ import { formatMoney } from '../lib/format.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 
+const NON_LIVE_STATUSES = new Set(['quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost']);
+
 type BadgeVariant = 'success' | 'warning' | 'destructive' | 'brand' | 'secondary';
 
 function shipmentStatusVariant(status: SalesOrderShipmentStatus): BadgeVariant {
@@ -69,7 +71,8 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const [toWardCode, setToWardCode] = useState('');
   const [weightGrams, setWeightGrams] = useState('500');
   const [codAmountVnd, setCodAmountVnd] = useState('0');
-  const [quotedFeeVnd, setQuotedFeeVnd] = useState('');
+  const [weightDirty, setWeightDirty] = useState(false);
+  const [codDirty, setCodDirty] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [confirmingOff, setConfirmingOff] = useState(false);
@@ -147,8 +150,9 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   });
 
   const cfg = configQuery.data;
-  const latestQuoted = shipments.find((s) => s.status === 'quoted');
-  const effectiveQuotedFee = quotedFeeVnd.trim() || latestQuoted?.quotedFeeVnd || '';
+  const latestQuoted = shipments.find((s) => s.status === 'quoted' && s.quotedAt !== null && s.piiRedactedAt === null);
+  const hasLiveShipment = shipments.some((s) => !NON_LIVE_STATUSES.has(s.status));
+  const hasFormInputs = Boolean(recipientName.trim() || recipientPhone.trim() || recipientAddress.trim() || toDistrictId.trim() || toWardCode.trim());
   const orderDetail = orderDetailQuery.data;
   // A line with any delivery row (including a reversed one, which crm.sales_order.deliver refuses to re-deliver) is not eligible.
   const recordedDeliveryLineNos = new Set((orderDetail?.deliveries ?? []).map((d) => d.lineNo));
@@ -278,33 +282,59 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
             </label>
             <label className="space-y-1 text-xs">
               <span>{t('weightGrams')}</span>
-              <Input value={weightGrams} onChange={(e) => setWeightGrams(e.target.value)} inputMode="numeric" />
+              <Input
+                value={weightGrams}
+                onChange={(e) => {
+                  setWeightGrams(e.target.value);
+                  setWeightDirty(true);
+                }}
+                inputMode="numeric"
+              />
             </label>
             <label className="space-y-1 text-xs">
               <span>{t('codAmountVnd')}</span>
-              <Input value={codAmountVnd} onChange={(e) => setCodAmountVnd(e.target.value)} inputMode="decimal" />
-            </label>
-            <label className="space-y-1 text-xs sm:col-span-2">
-              <span>{t('quotedFeeVnd')}</span>
-              <Input value={effectiveQuotedFee} onChange={(e) => setQuotedFeeVnd(e.target.value)} inputMode="decimal" placeholder="0.00" />
+              <Input
+                value={codAmountVnd}
+                onChange={(e) => {
+                  setCodAmountVnd(e.target.value);
+                  setCodDirty(true);
+                }}
+                inputMode="decimal"
+              />
             </label>
           </div>
+          {latestQuoted ? (
+            <p className="text-xs text-foreground" data-testid="ghn-quoted-summary">
+              {t('quotedSummary', {
+                fee: formatMoney(latestQuoted.quotedFeeVnd, locale, 'VND'),
+                at: latestQuoted.quotedAt ? fmt.dateTime(latestQuoted.quotedAt) : '',
+              })}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t('quoteRequired')}</p>
+          )}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" className="min-h-11" loading={quoteMut.isPending} onClick={() => quoteMut.mutate(buildPayload())}>
+            <Button size="sm" variant="outline" className="min-h-11" loading={quoteMut.isPending} disabled={hasLiveShipment} onClick={() => quoteMut.mutate(buildPayload())}>
               {t('quoteFee')}
             </Button>
             <Button
               size="sm"
               className="min-h-11"
               loading={createMut.isPending}
-              disabled={!effectiveQuotedFee}
-              onClick={() =>
-                createMut.mutate({
-                  ...buildPayload(),
-                  ...(latestQuoted ? { shipmentId: latestQuoted.id } : {}),
-                  quotedFeeVnd: effectiveQuotedFee,
-                })
-              }
+              disabled={!latestQuoted || hasLiveShipment}
+              onClick={() => {
+                if (!latestQuoted) return;
+                createMut.mutate(
+                  hasFormInputs
+                    ? { ...buildPayload(), shipmentId: latestQuoted.id }
+                    : {
+                        orderId,
+                        shipmentId: latestQuoted.id,
+                        ...(weightDirty ? { weightGrams: Number.parseInt(weightGrams, 10) } : {}),
+                        ...(codDirty ? { codAmountVnd: codAmountVnd.trim() || '0' } : {}),
+                      },
+                );
+              }}
             >
               {t('createShipment')}
             </Button>
@@ -378,6 +408,7 @@ export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView })
 
   const fieldOf = (key: string) => engage.fields.find((f) => f.key === key)?.value ?? '';
   const orderId = fieldOf('orderId');
+  const shipmentId = fieldOf('shipmentId');
   const recipientName = fieldOf('recipientName');
   const recipientPhone = fieldOf('recipientPhone');
   const recipientAddress = fieldOf('recipientAddress');
@@ -421,10 +452,12 @@ export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView })
   const requestedOnce = useRef(false);
   const shipments = shipmentsQuery.data ?? [];
   const quoting = shipments.find((s) => s.status === 'quoting');
-  const latestQuoted = shipments.find((s) => s.status === 'quoted');
+  const latestQuoted =
+    (shipmentId ? shipments.find((s) => s.id === shipmentId && s.status === 'quoted' && s.piiRedactedAt === null) : undefined) ??
+    shipments.find((s) => s.status === 'quoted' && s.piiRedactedAt === null);
   const isFresh =
     Boolean(quoting) ||
-    (latestQuoted !== undefined && Date.now() - Date.parse(latestQuoted.createdAt) < LIVE_QUOTE_FRESH_MS);
+    (latestQuoted !== undefined && Date.now() - Date.parse(latestQuoted.quotedAt ?? latestQuoted.createdAt) < LIVE_QUOTE_FRESH_MS);
 
   const triggerQuote = () => {
     if (!canQuote || quoteMut.isPending) return;

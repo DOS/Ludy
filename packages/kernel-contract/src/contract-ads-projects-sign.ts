@@ -63,6 +63,8 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectPortfolioOverviewInput,
+  zProjectPortfolioOverviewResult,
   zProjectMemberMutate,
   zProjectSetOwner,
   zProjectSetStatus,
@@ -147,7 +149,11 @@ import {
   zProjectTimeDeleteResult,
   zProjectTimeExportCsvInput,
   zProjectTimeExportCsvResult,
+  zProjectTimeInvoiceHandoffInput,
+  zProjectTimeInvoiceHandoffResult,
   zProjectTimeLogFields,
+  zProjectTimeMarkBilledInput,
+  zProjectTimeMarkBilledResult,
   zProjectTimeMutateResult,
   zProjectTimeStartInput,
   zProjectTimeStartResult,
@@ -155,6 +161,12 @@ import {
   zProjectTimeStopResult,
   zProjectTimeSummaryInput,
   zProjectTimeSummaryResult,
+  zProjectTimeUnmarkBilledInput,
+  zProjectTimeUnmarkBilledResult,
+  zProjectRetainerRolloverInput,
+  zProjectRetainerRolloverResult,
+  zProjectBudgetHealthBriefInput,
+  zProjectBudgetHealthBriefResult,
   zProjectTimeUpdateFields,
   validTimeLogRange,
   validTimeUpdateRange,
@@ -999,6 +1011,7 @@ export const adsContract = {
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
 export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
+  portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),
@@ -1349,6 +1362,15 @@ export const projectsContract = {
     .output(zProjectTimeDeleteResult),
   timeSummary: oc.input(zProjectTimeSummaryInput).output(zProjectTimeSummaryResult),
   exportTimeCsv: oc.input(zProjectTimeExportCsvInput).output(zProjectTimeExportCsvResult),
+  timeInvoiceHandoff: oc.input(zProjectTimeInvoiceHandoffInput).output(zProjectTimeInvoiceHandoffResult),
+  markTimeBilled: oc
+    .input(zProjectTimeMarkBilledInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTimeMarkBilledResult),
+  unmarkTimeBilled: oc
+    .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
+    .output(zProjectTimeUnmarkBilledResult),
+  retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
+  budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   triage: {
     create: oc
       .input(

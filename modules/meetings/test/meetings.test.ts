@@ -375,6 +375,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.mcp.decisions',
       'meetings.mcp.search',
       'meetings.mcp.visible_ids',
+      'meetings.mcp.my_meetings',
       'meetings.transcript.download',
       'meetings.speaking_style.get',
       'meetings.sample.status',

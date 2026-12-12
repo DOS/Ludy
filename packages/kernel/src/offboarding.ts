@@ -88,6 +88,12 @@ export const EXPORT_TABLES = {
   'kernel.conversation_draft': { from: 'ludy_kernel.conversation_draft', omit: [] },
   'kernel.saved_reply': { from: 'ludy_kernel.saved_reply', omit: [] },
   'kernel.conversation_note': { from: 'ludy_kernel.conversation_note', omit: [] },
+  // Zalo OA share-info Decree 13 consent records (#8183): exported with conversation history, deleted on contact erasure and org purge.
+  'kernel.contact_share_consent': { from: 'ludy_kernel.contact_share_consent', omit: [] },
+  // Zalo OA follower broadcasts (#8182): per-OA cap/cooldown settings, broadcast drafts and sent ledger, and opt-out records (omitting deployment-keyed external_user_id_hash).
+  'kernel.zalo_broadcast_config': { from: 'ludy_kernel.zalo_broadcast_config', omit: [] },
+  'kernel.zalo_broadcast': { from: 'ludy_kernel.zalo_broadcast', omit: [] },
+  'kernel.zalo_broadcast_opt_out': { from: 'ludy_kernel.zalo_broadcast_opt_out', omit: ['external_user_id_hash'] },
   // The mail sources left out below (MAIL_SOURCES_LEFT_OUT: the follow-up, weekly, summary-ready and morning meeting mails and the tracked-word alert, #4873) are treated alike in the three tables.
   // Outbound mail (#538): the mail log, its delivery events (#539) and the org's suppression list. The address hashes
   // are keyed by the deployment. Left-out meeting mails (MAIL_SOURCES_LEFT_OUT, #4533, #4967, #5018, #4873) stay out: follow-up mails hold the meeting's summary/decisions/items and recorder-typed subject, weekly mails hold the member's own counts of attendees-only meetings and decisions they read, summary-ready mails link an address to an attendees-only or deleted meeting, morning mails hold a member's private daily calendar count, and tracked-word alert mails count the words of a member's list found in a meeting. The mail log drops the payload 30 days after a mail reaches a final
@@ -233,6 +239,8 @@ export const EXPORT_TABLES = {
   'crm.booking': { from: 'ludy_crm.booking', omit: ['request_token_sha256'] },
   'crm.booking_zns_config': { from: 'ludy_crm.booking_zns_config', omit: [] },
   'crm.booking_zns_send': { from: 'ludy_crm.booking_zns_send', omit: [] },
+  'crm.order_zns_template': { from: 'ludy_crm.order_zns_template', omit: [] },
+  'crm.party_zns_consent': { from: 'ludy_crm.party_zns_consent', omit: [] },
   // The sales side of the crm module (#3367): the pipeline and its deals with their next steps, the quotes with their lines and settings, the sales orders with their lines and
   // deliveries, and the contact imports with their rows. The hash of a quote's public link token is the visitor's credential and stays out.
   'crm.pipeline_stage': { from: 'ludy_crm.pipeline_stage', omit: [] },

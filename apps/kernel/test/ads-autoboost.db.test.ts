@@ -468,6 +468,113 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(await due()).toEqual([]);
   });
 
+  it('records a refused plan once as a handled post with its reason, so it is not offered again, and a new approval makes it eligible again (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    // A traffic boost needs the post's own link: without one the plan rules refuse it.
+    expect(await runOne(o, ruleId, post, { linkUrl: null })).toEqual({ outcome: 'skipped', reason: 'plan_refused' });
+    const [refused] = await rows<{ outcome: string; refusal: string | null; launch_id: string | null; draft_id: string | null }>('SELECT outcome, refusal, launch_id, draft_id FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post]);
+    expect(refused).toEqual({ outcome: 'refused', refusal: 'link_needed', launch_id: null, draft_id: null });
+    // Handled: the second run does not try again, and the sweep's list of handled posts holds it, so the candidate slot goes to a post that can be boosted.
+    expect(await runOne(o, ruleId, post, { linkUrl: null })).toEqual({ outcome: 'skipped', reason: 'already_handled' });
+    const due = await worker.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, { actor: SYSTEM, orgId: o.orgId });
+    expect(due[0]?.handledPostIds).toContain(post);
+    // The rule's history says it, with the reason.
+    expect((await stateOf(o, o.owner))[0]?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'refused', refusal: 'link_needed' })]);
+    // A new approval of the rule releases the refusal: the post is eligible again, once per rule version.
+    const again = await request(o, o.owner, { monthlyCap: '2000000' });
+    await approve(o, o.admin, again.proposalId);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post])).toHaveLength(0);
+    expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('does not record a refusal that is the account’s and not the post’s: a cap too low stops the rule’s pass and the next run asks again (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    // The org's daily cap is below one boost's daily budget: every plan is refused for the cap, whatever the post.
+    await rows("UPDATE ludy_ads.ad_spend_cap SET amount = '50000' WHERE org_id = $1 AND period = 'daily'", [o.orgId]);
+    expect(await runOne(o, ruleId, post)).toEqual({ outcome: 'skipped', reason: 'account_cap' });
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+    // The owner raises the cap: the same post goes out, with no new approval of the rule.
+    await rows("UPDATE ludy_ads.ad_spend_cap SET amount = '1000000' WHERE org_id = $1 AND period = 'daily'", [o.orgId]);
+    expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('a re-approval releases the posts whose queued launches it cancelled, and so does an approval after a switch-off, so they are boosted again (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const [a, b] = [randomUUID(), randomUUID()];
+    expect(await runOne(o, ruleId, a)).toMatchObject({ outcome: 'launched' });
+    // The owner raises the cap: the new approval cancels the queued launch, and its post must not stay handled.
+    const raised = await request(o, o.owner, { monthlyCap: '2000000' });
+    await approve(o, o.admin, raised.proposalId);
+    expect((await launchesOf(o)).map((l) => l.state)).toEqual(['cancelled']);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, a])).toHaveLength(0);
+    expect(await runOne(o, ruleId, a)).toMatchObject({ outcome: 'launched' });
+    // A switch-off cancels the queued launch of the second post and leaves its row; the next approval releases it as well.
+    expect(await runOne(o, ruleId, b)).toMatchObject({ outcome: 'launched' });
+    expect(await disable(o, o.owner)).toMatchObject({ launchesCancelled: 2 });
+    const back = await request(o, o.owner, { monthlyCap: '3000000' });
+    await approve(o, o.admin, back.proposalId);
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+    expect(await runOne(o, ruleId, b)).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('releases nothing unless this very transaction approved the rule again, by the caller, and then only that rule’s inert rows (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    // One live queued launch (never released) and one refused row (the inert one).
+    expect(await runOne(o, ruleId, randomUUID())).toMatchObject({ outcome: 'launched' });
+    await rows(
+      "INSERT INTO ludy_ads.ad_autoboost_post (org_id, rule_id, ad_account_id, post_id, outcome, refusal, amount) VALUES ($1, $2, $3, $4, 'refused', 'link_needed', 1)",
+      [o.orgId, ruleId, o.accountId, randomUUID()],
+    );
+    const key = process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '';
+    type Who = 'nobody' | 'system' | string;
+    // Calls the definer in a transaction that is rolled back; `freshBy` makes that transaction the one that approved the rule (the rule's own guard is off for the test only, as its stamp is the Runtime's).
+    const release = (who: Who, over: { freshBy?: string; rule?: string } = {}) =>
+      admin(async (c) => {
+        await c.query('BEGIN');
+        try {
+          if (over.freshBy) {
+            await c.query('ALTER TABLE ludy_ads.ad_autoboost_rule DISABLE TRIGGER autoboost_rule_guard');
+            await c.query('UPDATE ludy_ads.ad_autoboost_rule SET approved_by = $3, approved_at = pg_catalog.clock_timestamp() WHERE org_id = $1 AND id = $2', [o.orgId, ruleId, over.freshBy]);
+          }
+          if (who === 'system') await c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [o.orgId]);
+          else if (who !== 'nobody') {
+            const token = mintContextToken(key, { userId: who, orgId: o.orgId, sessionId: null, aal: 'aal1', mfaAt: null });
+            await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [o.orgId, token]);
+          }
+          const { rows: got } = await c.query<{ n: number }>('SELECT ludy_ads.autoboost_release_posts($1::uuid) AS n', [over.rule ?? ruleId]);
+          const { rows: left } = await c.query<{ outcome: string }>('SELECT outcome FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 ORDER BY outcome', [o.orgId]);
+          return { n: got[0]?.n, left: left.map((r) => r.outcome) };
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+        }
+      });
+    const untouched = { n: 0, left: ['launched', 'refused'] };
+    // No sealed context, a system actor, or an approval from an earlier transaction (the one that enabled the rule): nothing.
+    expect(await release('nobody')).toEqual(untouched);
+    expect(await release('system', { freshBy: o.admin })).toEqual(untouched);
+    expect(await release(o.admin)).toEqual(untouched);
+    // This transaction approved it, but another person is the caller: nothing.
+    expect(await release(o.owner, { freshBy: o.admin })).toEqual(untouched);
+    // This transaction approved it, by the caller, but for another rule's id: nothing.
+    expect(await release(o.admin, { freshBy: o.admin, rule: randomUUID() })).toEqual(untouched);
+    // The right person in the approving transaction: the refused row goes and the live launch's row stays.
+    expect(await release(o.admin, { freshBy: o.admin })).toEqual({ n: 1, left: ['launched'] });
+    // Who is granted EXECUTE directly: the tenant role alone (not PUBLIC, not the app or worker login). The app login reaches it only through the tenant role it inherits, and with no sealed context it does nothing.
+    const direct = await rows<{ grantee: string }>(
+      `SELECT DISTINCT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS grantee
+       FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+       WHERE p.oid = 'ludy_ads.autoboost_release_posts(uuid)'::regprocedure AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner`,
+    );
+    expect(direct).toEqual([{ grantee: 'ludy_tenant' }]);
+    expect((await pool.query<{ n: number }>('SELECT ludy_ads.autoboost_release_posts($1::uuid) AS n', [ruleId])).rows).toEqual([{ n: 0 }]);
+  });
+
   it('stops at the kill switch, at blocked launches and at an expired approval, and an approval is renewed by approving the same rule again', async () => {
     const o = await org();
     const ruleId = await enable(o);

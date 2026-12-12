@@ -33,6 +33,7 @@ import type { MemberRole } from '@ludy/db';
 import { Decimal, money, sumLineTotals } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { z } from 'zod';
+import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -204,6 +205,8 @@ export const quoteAccept = defineCommand({
       .execute();
     ctx.audit({ quoteId: quote.id, orderId, dealId: quote.deal_id, partyId: quote.party_id, lines: lines.length });
     await ctx.activity('kernel.party', quote.party_id, 'quote.accepted', 'Ghi nhận khách chấp nhận báo giá');
+    // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
+    await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
     return { quoteId: quote.id, status: 'accepted', orderId, orderNumber: number };
   },
 });
@@ -558,6 +561,20 @@ export const salesOrderDeliver = defineCommand({
       .execute();
     ctx.audit({ orderId: input.orderId, lineNo: input.lineNo, partyId: order.party_id });
     await ctx.activity('kernel.party', order.party_id, 'order.delivered', 'Giao hàng một dòng đơn hàng');
+    const [deliverableLines, deliveries] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_crm.sales_order_line')
+        .select('line_no')
+        .where('org_id', '=', ctx.orgId)
+        .where('order_id', '=', input.orderId)
+        .where('kind', '=', 'item')
+        .execute(),
+      loadDeliveries(ctx, input.orderId),
+    ]);
+    const deliveredCount = deliveries.filter((d) => !d.reversed).length;
+    if (deliverableLines.length > 0 && deliveredCount >= deliverableLines.length) {
+      await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId: input.orderId, noticeType: 'order_delivered' });
+    }
     return { orderId: input.orderId, lineNo: input.lineNo, delivery: { lineNo: input.lineNo, deliveredOn, reversed: false } };
   },
 });

@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BookingItem } from '@ludy/kernel-contract';
+import { ENGAGE_WAKE_ROWS_MAX, type BookingItem, type ReviewAskCandidate, type ReviewLinkItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
@@ -28,6 +28,7 @@ import { DataTable, Empty, ErrorText, PageHeader, TableSkeleton } from '../compo
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { visitorTimeZone } from '../lib/booking.ts';
+import { ReviewAskButton } from '../components/review-ask-button.tsx';
 import { SlotPicker, whenOf } from './booking-page.tsx';
 
 type Period = 'upcoming' | 'past';
@@ -131,6 +132,8 @@ function BookingRow({
   now,
   nameOf,
   editor,
+  reviewAsk,
+  reviewLinks,
 }: {
   b: BookingItem;
   slug: string;
@@ -139,6 +142,8 @@ function BookingRow({
   now: number;
   nameOf: (userId: string) => string | null;
   editor: boolean;
+  reviewAsk: ReviewAskCandidate | null;
+  reviewLinks: readonly ReviewLinkItem[];
 }) {
   const t = useTranslations('bookings');
   const tn = useTranslations('notes');
@@ -259,6 +264,19 @@ function BookingRow({
         <TableCell>
           <div className="flex flex-wrap items-start gap-1">
             {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} when={when} />}
+            {editor && b.status === 'confirmed' && reviewAsk && reviewLinks.length > 0 && (
+              <ReviewAskButton
+                slug={slug}
+                conversationId={reviewAsk.conversationId}
+                reviewLinks={reviewLinks}
+                draftForUrl={(url) => t('reviewAskDraft', { url })}
+                label={t('reviewAsk')}
+                ariaLabel={t('reviewAskOf', { name: rowLabel })}
+                locationLabel={t('reviewAskLocation')}
+                handoffError={t('reviewAskHandoffError')}
+                testId="booking-review-ask"
+              />
+            )}
             {/* "Ghi lại cuộc họp này" (L1, #2587): opens the new-meeting screen prefilled and linked to this booking's contact and calendar event. It creates nothing
                 by itself: the recorder still confirms the recording notice there. Offered to the host whose calendar holds the booking (a link only takes the caller's own event). */}
             {meetingsInstalled() && b.status === 'confirmed' && b.hostUserId === userId && (
@@ -330,6 +348,14 @@ export function BookingsPage() {
   const nameOf = (userId: string) => names.get(userId) ?? null;
   // A viewer changes no bookings and no event types: no link, no settings.
   const editor = org.data !== undefined && org.data.role !== 'viewer';
+  const reviewBookingIds = (bookings.data ?? []).filter((b) => b.status === 'confirmed').map((b) => b.id).slice(0, ENGAGE_WAKE_ROWS_MAX);
+  const reviewAsks = useQuery({
+    ...orpc.crm.reviewAsks.list.queryOptions({ input: { source: 'booking', sourceIds: reviewBookingIds } }),
+    enabled: period === 'past' && editor && reviewBookingIds.length > 0,
+    retry: false,
+  });
+  const reviewAskByBookingId = new Map((reviewAsks.data?.items ?? []).filter((r) => r.source === 'booking').map((r) => [r.sourceId, r] as const));
+  const reviewLinks = reviewAsks.data?.reviewLinks ?? [];
   const link = useBookingLink(slug, editor);
   // Owners and admins can create bookings for any active event type; members only for active types they host.
   const selectableTypes = manager ? link.types : link.types.filter((e) => e.hostUserId === userId);
@@ -452,7 +478,18 @@ export function BookingsPage() {
       ) : (
         <DataTable stacked head={[t('colWhen'), t('colType'), t('colVisitor'), t('colStatus'), '']}>
           {bookings.data.map((b) => (
-            <BookingRow key={b.id} b={b} slug={slug} zone={zone} locale={locale} now={now} nameOf={nameOf} editor={editor} />
+            <BookingRow
+              key={b.id}
+              b={b}
+              slug={slug}
+              zone={zone}
+              locale={locale}
+              now={now}
+              nameOf={nameOf}
+              editor={editor}
+              reviewAsk={reviewAskByBookingId.get(b.id) ?? null}
+              reviewLinks={reviewLinks}
+            />
           ))}
         </DataTable>
       )}

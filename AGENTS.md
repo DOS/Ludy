@@ -8,7 +8,7 @@ Ludy is for one-person companies and SMEs in Vietnam. Every issue, plan and PR m
 - **Fit:** it serves a task a small business does at least monthly. Enterprise models (several entities, SSO, agency consoles and the like) go to the Icebox. When fit is unclear, the owner decides.
 - **Smallest slice:** one person can use it with the defaults and no setup.
 - **AI part named:** the acceptance says what the AI coworker does in that screen. Model calls go through the AI budget meter, the core works with AI off, and a person approves money, messages and spend.
-- **AI is a coworker; Vy is also an assistant:** Vy leads across the apps and is both a coworker and an assistant (trợ lý); each app has its own coworker, never called an assistant (DESIGN.md 1.1, owner 2026-11-10).
+- **AI is a coworker; Vy is the single Q&A and task-dispatch interface:** Vy (`gm`) leads across every app, is both a coworker and an assistant (trợ lý), and is the ONLY user-facing conversational Q&A and task-dispatch interface across all Ludy apps: users ask Vy and can delegate tasks to Vy to coordinate and dispatch to hired operational coworkers when the org hires them. App coworkers (`Ly`, `Uy`, `Dy`, `My`, `Ty`) are hired monthly operational workers, never called assistants and never chatbots: no app may add `"Hỏi <name>"` buttons, separate coworker chat drawers, or coworker chat switchers; they perform autonomous domain work and surface results and proposals in domain screens and the approval queue (DESIGN.md 1.1, owner 2026-11-10 and 2026-12-12: [#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487), [#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010)).
 
 ## Rules
 

@@ -15,11 +15,11 @@
 // `kernel.conversation.follow_up` has no R1 tool: its task is an event and wakes the assignee's agent, which the sealed write context does not allow; `ludy_conversation_follow_up` asks for it as a proposal (E4, #4148).
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
-import type { McpWriteScopeId } from '@ludy/kernel-contract';
+import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
+import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -147,6 +147,22 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       project: threadOut,
     }),
     tool({
+      name: 'ludy_conversation_set_intent',
+      scope: ENGAGE,
+      title: 'Set the intent label of an inbox thread',
+      description: `Sets ONE closed-enum intent label on an inbox thread (question, order_or_price, complaint, invoice_request, or spam) or clears it (null). Stored under the name of the person who connected this app; nothing is routed, assigned, resolved, or hidden by it. ${LIMIT}${NEVER}`,
+      command: mcpConversationSetIntent,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          conversationId: ID,
+          intent: { enum: [...CONVERSATION_INTENTS, null] },
+        },
+        required: ['conversationId', 'intent'],
+      },
+      project: (v) => pick(v, ['conversationId', 'intent']),
+    }),
+    tool({
       name: 'ludy_party_create',
       scope: ENGAGE,
       title: 'Create a contact',
@@ -159,7 +175,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       name: 'ludy_party_fill_contact',
       scope: ENGAGE,
       title: 'Fill a contact email or phone from a conversation',
-      description: `Fills a missing email and/or phone number on ONE existing contact (partyId) using details from an Inbox conversation (conversationId from ludy_conversations_list; the thread must be unlinked or already linked to that same contact). Never overwrites an existing email or phone (returns an error if the field is already filled), validates email and phone format deterministically, and refuses erased (forgotten) or merged duplicate contacts. ${TAINT}${LIMIT}${NEVER}`,
+      description: `Fills a missing email and/or phone number on ONE existing contact (partyId) using details from an Inbox conversation (conversationId from ludy_conversations_list; the thread must be unlinked, or already linked to that same contact by a person: a link a connected app made is refused until a person confirms it in the Inbox). Never overwrites an existing email or phone (returns an error if the field is already filled), validates email and phone format deterministically, and refuses erased (forgotten) or merged duplicate contacts. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpPartyFillContact,
       outputSchema: {
         type: 'object',
@@ -246,6 +262,20 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       command: mcpNextStepSnooze,
       outputSchema: stepsSchema,
       project: steps,
+    }),
+    tool({
+      name: 'ludy_order_shipment_quote',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Request a GHN shipping fee quote for a sales order',
+      description: `Requests a live server-side GHN (Giao Hang Nhanh) shipping fee quote for a confirmed sales order (orderId from ludy_sales_orders_list; parcel weightGrams, recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, optional codAmountVnd as decimal string and serviceTypeId). Returns { shipmentId, status: "quoting" }; poll ludy_order_shipments until status is "quoted" to read the server-owned GHN quotedFeeVnd and quotedAt, then pass that shipmentId to ludy_order_shipment_create within 30 minutes. It does NOT create a carrier shipment or spend money. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpOrderShipmentQuote,
+      outputSchema: {
+        type: 'object',
+        properties: { shipmentId: ID, status: { enum: ['quoting'] } },
+        required: ['shipmentId', 'status'],
+      },
+      project: (v) => pick(v, ['shipmentId', 'status']),
     }),
     tool({
       name: 'ludy_ads_campaign_draft_save',

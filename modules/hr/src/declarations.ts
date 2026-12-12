@@ -141,6 +141,7 @@ export interface DeclarationBreakdown {
     exemptOtherAllowances?: string;
     exemptOvertime: string;
     exemptNightWork: string;
+    exemptOffboardingSeverance?: string;
     personalDeduction: string;
     dependentDeduction: string;
     pensionDeduction: string;
@@ -252,7 +253,8 @@ const exemptOf = (b: DeclarationBreakdown | null): DecimalValue =>
     : money(b.tax.exemptMealCash)
         .plus(b.tax.exemptOtherAllowances ?? 0)
         .plus(b.tax.exemptOvertime)
-        .plus(b.tax.exemptNightWork);
+        .plus(b.tax.exemptNightWork)
+        .plus(b.tax.exemptOffboardingSeverance ?? 0);
 const deductionsOf = (b: DeclarationBreakdown | null): DecimalValue => (b === null ? zero() : money(b.tax.personalDeduction).plus(b.tax.dependentDeduction).plus(b.tax.pensionDeduction));
 const fundWage = (b: DeclarationBreakdown | null, fund: InsuranceFundKey): DecimalValue => money(b?.insurance.funds.find((f) => f.fund === fund)?.wage);
 

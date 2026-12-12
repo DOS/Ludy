@@ -99,5 +99,5 @@ export interface AdsAutoboostRuleView {
   // What the rule's boosts commit this calendar month of the account, and what is left of the cap (decimal strings; never negative).
   committedThisMonth: string;
   roomThisMonth: string;
-  posts: Array<{ postId: string; outcome: 'launched' | 'needs_approval'; amount: string; at: string }>;
+  posts: Array<{ postId: string; outcome: 'launched' | 'needs_approval' | 'refused'; refusal: string | null; amount: string; at: string }>;
 }
