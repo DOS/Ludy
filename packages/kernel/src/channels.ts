@@ -12,10 +12,24 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { AD_PROVIDERS, isAdProviderId, isAdWriteProviderId, likePattern, OTHER_MODULE_PROVIDER_PREFIXES, zId } from '@ludy/kernel-contract';
+import {
+  AD_PROVIDERS,
+  GOOGLE_PLACE_ID_RE,
+  googleReviewLinkOf,
+  isAdProviderId,
+  isAdWriteProviderId,
+  likePattern,
+  OTHER_MODULE_PROVIDER_PREFIXES,
+  plainLine,
+  zId,
+  zMcpReviewLinks,
+  type McpReviewLinks,
+  type ReviewLinkItem,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireChannelLocks, acquireChannelLocksForStoredRow } from './advisory-lock.ts';
+import { eraseConnectionConversations } from './conversation-erase.ts';
 import { notifyMembers, ownersAndAdmins, TELEGRAM_CHAT_DISPLACED } from './notifications.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -63,18 +77,25 @@ function channelLegalEntityId(provider: string, externalAccountId: string): stri
   return null;
 }
 
-export const zChannelConnect = z.strictObject({
-  provider: zProvider,
-  // Trimmed before the checks so surrounding whitespace never reaches `channel_connection.external_account_id` and every pod
-  // derives the same advisoryLockKey for the account (#5091); a blank value fails `min(1)` after the trim.
-  externalAccountId: z.string().trim().min(1, 'External account id must not be blank').max(200),
-  displayName: z.string().trim().min(1).max(200),
-  scopes: z.array(z.string().min(1).max(200)).max(100),
-  expiresAt: z.iso.datetime({ offset: true }).nullable(),
-  credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
-  // Keyed hash of the platform user who granted the connection (CV6 #2305, CV2 #2307: Meta's data-deletion callback).
-  grantedByHash: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
-});
+export const zChannelConnect = z
+  .strictObject({
+    provider: zProvider,
+    // Trimmed before the checks so surrounding whitespace never reaches `channel_connection.external_account_id` and every pod
+    // derives the same advisoryLockKey for the account (#5091); a blank value fails `min(1)` after the trim.
+    externalAccountId: z.string().trim().min(1, 'External account id must not be blank').max(200),
+    displayName: z.string().trim().min(1).max(200),
+    scopes: z.array(z.string().min(1).max(200)).max(100),
+    expiresAt: z.iso.datetime({ offset: true }).nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+    // Keyed hash of the platform user who granted the connection (CV6 #2305, CV2 #2307: Meta's data-deletion callback).
+    grantedByHash: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
+    // Public Google Maps Place ID returned by Google Business Profile location metadata (#8180).
+    placeId: z.string().regex(GOOGLE_PLACE_ID_RE).nullable().optional(),
+  })
+  .refine((v) => v.placeId === undefined || v.placeId === null || v.provider === 'google_business', {
+    path: ['placeId'],
+    message: 'placeId is only allowed for google_business connections',
+  });
 export type ChannelConnectInput = z.infer<typeof zChannelConnect>;
 
 async function readPostLockTimestamp(trx: CommandContext['trx']): Promise<Date> {
@@ -155,7 +176,17 @@ export const channelConnect = defineCommand({
     };
     let id: string;
     if (existing) {
-      await ctx.trx.updateTable('ludy_kernel.channel_connection').set(values).where('org_id', '=', ctx.orgId).where('id', '=', existing.id).execute();
+      await ctx.trx
+        .updateTable('ludy_kernel.channel_connection')
+        .set({
+          ...values,
+          // On a google_business reconnect, overwrite place_id (including null) so a stale Place ID
+          // is cleared if Google no longer returns a valid metadata.placeId (#8180).
+          ...(input.provider === 'google_business' ? { place_id: input.placeId ?? null } : {}),
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
       id = existing.id;
       // A Telegram connection that answers chats gets a new hook, and so a new secret, with its new token (#3132): the webhook is set again by a job,
       // with the token that was just sealed, and the old hook stays valid until then. A connection being turned off stays as it is.
@@ -171,7 +202,13 @@ export const channelConnect = defineCommand({
     } else {
       const row = await ctx.trx
         .insertInto('ludy_kernel.channel_connection')
-        .values({ org_id: ctx.orgId, provider: input.provider, external_account_id: input.externalAccountId, ...values })
+        .values({
+          org_id: ctx.orgId,
+          provider: input.provider,
+          external_account_id: input.externalAccountId,
+          ...values,
+          place_id: input.provider === 'google_business' ? (input.placeId ?? null) : null,
+        })
         .returning('id')
         .executeTakeFirstOrThrow()
         .catch((error: unknown) => {
@@ -270,6 +307,11 @@ export const channelDisconnect = defineCommand({
     }
     // Forget the tokens even when the row was already revoked: a disconnect leaves nothing to decrypt.
     await sql`SELECT ludy_kernel.credential_drop(${input.connectionId}::uuid)`.execute(ctx.trx).catch(credentialError);
+    // TikTok Shop buyer chat (#8186): platform buyer-data rule mandates automatic deletion of all threads, messages, and orphan buyer identities on disconnect.
+    if (row.provider === 'tiktok_shop') {
+      const erased = await eraseConnectionConversations(ctx, input.connectionId);
+      ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
+    }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
 });
@@ -356,6 +398,10 @@ export const channelRevokeByPlatform = defineCommand({
       await ctx.emit('kernel.channel.disconnected', { connection_id: input.connectionId, provider: row.provider });
     }
     await sql`SELECT ludy_kernel.credential_drop(${input.connectionId}::uuid)`.execute(ctx.trx).catch(credentialError);
+    if (row.provider === 'tiktok_shop') {
+      const erased = await eraseConnectionConversations(ctx, input.connectionId);
+      ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
+    }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
 });
@@ -766,10 +812,11 @@ export const channelsList = defineQuery({
       // Nor the Inbox's email connection (#2439): it is made by the first customer mail and is not a place to publish. The screen that limits which
       // channels a member may read (includeEmail) lists it, since reading email is one of those channels.
       .where('provider', input.includeEmail ? 'is not' : '<>', input.includeEmail ? null : 'email')
-      // Nor a messaging-only channel's (WhatsApp #3131, bio inquiry #6828), which never publishes: the composer and every Social picker would offer a channel nothing can post to.
+      // Nor a messaging-only channel's (WhatsApp #3131, bio inquiry #6828, TikTok Shop buyer chat #8186), which never publishes: the composer and every Social picker would offer a channel nothing can post to.
       // The Channels screen and the Inbox ask for it (includeMessaging), and a member's channel access list (includeEmail) has it with the rest.
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'whatsapp')
-      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'bio_inquiry');
+      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'bio_inquiry')
+      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'tiktok_shop');
     if (!input.includeRevoked) q = q.where('status', '<>', 'revoked');
     const rows = await q.orderBy(sql`status = 'revoked'`).orderBy('connected_at', 'desc').limit(500).execute();
     const seesBusiness = ctx.actor.type === 'user' && (ctx.role === 'owner' || ctx.role === 'admin');
@@ -1457,5 +1504,129 @@ export const channelTelegramBusinessKnown = defineQuery({
   },
 });
 
-export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow];
-export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown];
+const REVIEW_LINKS_MAX = 50;
+
+// Active Google Business Profile locations with a verified Place ID for building review write links (#8180).
+// Projects only connectionId, scrubbed displayName, and `https://search.google.com/local/writereview?placeid=<id>`:
+// never external_account_id, credentials, tokens, connected_by, or inactive connections.
+export async function activeGoogleReviewLinks(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<ReviewLinkItem[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'display_name', 'place_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('provider', '=', 'google_business')
+    .where('status', '=', 'active')
+    .where('place_id', 'is not', null)
+    .orderBy('connected_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(REVIEW_LINKS_MAX)
+    .execute();
+  const out: ReviewLinkItem[] = [];
+  for (const row of rows) {
+    if (!row.place_id || !GOOGLE_PLACE_ID_RE.test(row.place_id)) continue;
+    const label = plainLine(row.display_name, 120) || 'Google Business';
+    out.push({
+      connectionId: row.id,
+      displayName: label,
+      reviewUrl: googleReviewLinkOf(row.place_id),
+    });
+  }
+  return out;
+}
+
+// Company-grant MCP read of the org's active Google Business Profile review links (`ludy_review_link`, #8180).
+// Owner/admin company grants only: refuses member-bound grants and browser sessions.
+// Returns only connectionId, plainLine displayName, reviewUrl, and tainted: true; zero tokens, external_account_id, or customer PII.
+const mcpReviewLinks = defineQuery({
+  name: 'kernel.mcp.review_links',
+  input: z.strictObject({}),
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<McpReviewLinks> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const locations = await activeGoogleReviewLinks(ctx);
+    return zMcpReviewLinks.parse({ locations, tainted: true });
+  },
+});
+
+// System-only sync of a TikTok Shop buyer-chat channel (#8186) from an authorized `marketplace_tiktok_shop` connection.
+// Runs inside `finance.marketplace_connection.authorize_complete` so seller authorization activates Hộp thư without a second OAuth flow,
+// inheriting `connected_by` from the authorized marketplace connection so member removal / demotion revokes both together.
+const channelSyncMarketplaceChat = defineCommand({
+  name: 'kernel.channel.sync_marketplace_chat',
+  input: z.strictObject({
+    sourceConnectionId: zId,
+    provider: z.literal('tiktok_shop'),
+    externalAccountId: z.string().min(1).max(200),
+    displayName: z.string().min(1).max(200),
+    scopes: z.array(z.string().min(1).max(120)).max(20),
+    expiresAt: z.iso.datetime({ offset: true }).nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.sourceConnectionId }),
+  handler: async (ctx, input): Promise<{ connectionId: string; reconnected: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    const source = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'status', 'connected_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.sourceConnectionId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!source || source.provider !== 'marketplace_tiktok_shop' || source.status !== 'active') {
+      throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kết nối sàn TikTok Shop đang hoạt động');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', input.provider)
+      .where('external_account_id', '=', input.externalAccountId)
+      .where('status', '<>', 'revoked')
+      .forUpdate()
+      .executeTakeFirst();
+    const values = {
+      display_name: input.displayName,
+      scopes: input.scopes,
+      status: 'active' as const,
+      status_reason: null,
+      connected_by: source.connected_by,
+      expires_at: input.expiresAt ? new Date(input.expiresAt) : null,
+      connected_at: ctx.now,
+      updated_at: ctx.now,
+      refresh_last_error: null,
+      refresh_failures: 0,
+      refresh_next_at: null,
+    };
+    let id: string;
+    if (existing) {
+      id = existing.id;
+      await ctx.trx
+        .updateTable('ludy_kernel.channel_connection')
+        .set(values)
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', id)
+        .execute();
+    } else {
+      const inserted = await ctx.trx
+        .insertInto('ludy_kernel.channel_connection')
+        .values({ org_id: ctx.orgId, provider: input.provider, external_account_id: input.externalAccountId, ...values })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      id = inserted.id;
+    }
+    await sql`SELECT ludy_kernel.credential_put(${id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`
+      .execute(ctx.trx)
+      .catch(credentialError);
+    ctx.audit({ connection_id: id, source_connection_id: input.sourceConnectionId, provider: input.provider, reconnected: Boolean(existing) });
+    return { connectionId: id, reconnected: Boolean(existing) };
+  },
+});
+
+export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow];
+export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks];

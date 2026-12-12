@@ -346,7 +346,8 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         modules={['kernel']}
       />,
     );
-    expect(ready).toContain('data-testid="vy-drawer-ready"');
+    expect(ready).not.toContain('data-testid="vy-drawer-ready"');
+    expect(ready).not.toContain('data-testid="vy-drawer-status"');
     expect(ready).toContain('data-testid="vy-drawer-today-summary"');
 
     const loading = render(

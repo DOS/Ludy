@@ -7,7 +7,7 @@
 // and the table deletes it the moment it is stored. A verified notice with no message in it (a follow, a delivery or a seen mark) is
 // answered 200 and not parked, so Zalo stops sending it and the queue holds messages only.
 import { sql } from 'kysely';
-import { ConversationNoticeError, parseZaloNotice, zaloSignatureOk } from '@ludy/channel';
+import { ConversationNoticeError, parseZaloNotice, parseZaloUnfollowEvent, zaloSignatureOk } from '@ludy/channel';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
 
 export const ZALO_WEBHOOK_PATH = '/api/channels/zalo/webhook';
@@ -72,12 +72,21 @@ export async function acceptZaloWebhook(runtime: Runtime, config: ZaloWebhookCon
     if (error instanceof ConversationNoticeError) return { status: 400, code: 'WEBHOOK_MALFORMED' };
     throw error;
   }
-  if (notice.events.length === 0) return { status: 200, parked: false };
-  // The id of the event: the OA, the platform's message id and which way it went. A replay inside the window is answered, not parked.
-  const event = notice.events[0];
-  if (event && (config.now ?? Date.now)() - Date.parse(event.at) > ZALO_NOTICE_MAX_AGE_MS) return { status: 200, parked: false };
-  const key = event ? `${notice.accountId}:${event.direction}:${event.messageId}` : null;
-  if (key && replays?.has(key)) return { status: 200, parked: false };
+  let key: string | null = null;
+  if (notice.events.length === 0) {
+    // Also park signed Zalo OA unfollow notices (#8182) so the worker records keyed-hash broadcast opt-outs.
+    const unfollow = parseZaloUnfollowEvent(request.body);
+    if (unfollow === null) return { status: 200, parked: false };
+    if ((config.now ?? Date.now)() - Date.parse(unfollow.at) > ZALO_NOTICE_MAX_AGE_MS) return { status: 200, parked: false };
+    key = `${unfollow.accountId}:unfollow:${unfollow.userId}:${unfollow.at}`;
+    if (replays?.has(key)) return { status: 200, parked: false };
+  } else {
+    // The id of the event: the OA, the platform's message id and which way it went. A replay inside the window is answered, not parked.
+    const event = notice.events[0];
+    if (event && (config.now ?? Date.now)() - Date.parse(event.at) > ZALO_NOTICE_MAX_AGE_MS) return { status: 200, parked: false };
+    key = event ? `${notice.accountId}:${event.direction}:${event.messageId}` : null;
+    if (key && replays?.has(key)) return { status: 200, parked: false };
+  }
   try {
     await runtime.orgless(async (db) => {
       await sql`SELECT ludy_kernel.conversation_inbound_enqueue('zalo_oa', ${Buffer.from(request.body)}::bytea)`.execute(db);

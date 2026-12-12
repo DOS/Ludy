@@ -43,6 +43,7 @@ import { conversationProposalCommands } from './engage-proposals.ts';
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
+import { zaloBroadcastCommands } from './zalo-broadcast.ts';
 import {
   actorRef,
   addAuthor,
@@ -1381,6 +1382,7 @@ const otherKernelCommands = [
   ...conversationProposalCommands,
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
+  ...zaloBroadcastCommands,
   setTaxCode,
   setVatFilingPeriod,
   setApprovalPreset,

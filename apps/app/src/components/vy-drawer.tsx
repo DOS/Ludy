@@ -8,7 +8,7 @@ import { useTranslations } from 'use-intl';
 import { todayCount, type AiMeter as AiMeterData, type TodayItem } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import type { Role } from '../lib/members.ts';
@@ -138,33 +138,31 @@ export function VyDrawerBody({
           aiMeter={aiMeter}
           initialPrompt={prompt}
           onClose={onClose}
+          embedded
         />
       ) : null}
-      <ProposalSurface proposed={false} className="space-y-2 p-3" data-testid="vy-drawer-status">
-        {status === 'noPermission' ? (
-          <p className="text-sm text-muted-foreground" data-testid="vy-drawer-no-permission">
-            {t('noPermission', { name: gmName })}
-          </p>
-        ) : status === 'aiOff' ? (
-          <p className="text-sm text-muted-foreground" data-testid="vy-drawer-ai-off">
-            {t('aiOff')}
-          </p>
-        ) : status === 'budgetStop' ? (
-          <>
-            <p className="text-sm text-destructive" data-testid="vy-drawer-budget-stop">
-              {t('budgetStop', { name: gmName })}
+      {status !== 'ready' ? (
+        <ProposalSurface proposed={false} className="space-y-2 p-3" data-testid="vy-drawer-status">
+          {status === 'noPermission' ? (
+            <p className="text-sm text-muted-foreground" data-testid="vy-drawer-no-permission">
+              {t('noPermission', { name: gmName })}
             </p>
-            {open && <AiMeter />}
-          </>
-        ) : (
-          <>
-            <p className="text-sm text-foreground" data-testid="vy-drawer-ready">
-              {t('readyHint', { name: gmName })}
+          ) : status === 'aiOff' ? (
+            <p className="text-sm text-muted-foreground" data-testid="vy-drawer-ai-off">
+              {t('aiOff')}
             </p>
-            {open && <AiMeter />}
-          </>
-        )}
-      </ProposalSurface>
+          ) : (
+            <>
+              <p className="text-sm text-destructive" data-testid="vy-drawer-budget-stop">
+                {t('budgetStop', { name: gmName })}
+              </p>
+              {open && <AiMeter />}
+            </>
+          )}
+        </ProposalSurface>
+      ) : (
+        open && <AiMeter />
+      )}
 
       <section className="space-y-2 rounded-xl border bg-card p-3" aria-label={t('todayHeading')}>
         <h3 className="text-sm font-semibold text-foreground">{t('todayHeading')}</h3>
@@ -260,9 +258,27 @@ export function VyDrawer({
   const t = useTranslations('nav.vyDrawer');
   const tc = useTranslations('common');
   const isDesktop = useIsDesktopLg();
+  const [renderContent, setRenderContent] = useState(open);
+  const showContent = open || renderContent;
   const asideRef = useRef<HTMLElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const close = () => onOpenChange(false);
+
+  useEffect(() => {
+    if (!isDesktop) {
+      setRenderContent(open);
+      return;
+    }
+    if (open) {
+      setRenderContent(true);
+      return;
+    }
+    if (!renderContent) return;
+    const timer = globalThis.setTimeout(() => {
+      setRenderContent(false);
+    }, 250);
+    return () => globalThis.clearTimeout(timer);
+  }, [open, isDesktop, renderContent]);
 
   useEffect(() => {
     if (open && isDesktop && typeof document !== 'undefined') {
@@ -291,56 +307,69 @@ export function VyDrawer({
   };
 
   if (isDesktop) {
-    if (!open) return null;
     return (
       <aside
         ref={asideRef}
         data-testid="vy-drawer"
         data-mode="docked"
+        data-state={open ? 'open' : 'closed'}
         aria-label={t('title', { name: gmName })}
+        aria-hidden={!open}
+        inert={!open}
         onKeyDown={(event) => {
-          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          if (open && event.key === 'Escape' && !event.nativeEvent.isComposing) {
             event.stopPropagation();
             closeDocked();
           }
         }}
-        className="sticky top-12 flex h-[calc(100dvh-3rem)] w-[380px] shrink-0 flex-col border-l border-border bg-card xl:w-[420px] print:hidden"
+        onTransitionEnd={(event) => {
+          if (!open && event.target === asideRef.current && event.propertyName === 'width') {
+            setRenderContent(false);
+          }
+        }}
+        className={cn(
+          'sticky top-12 h-[calc(100dvh-3rem)] shrink-0 overflow-hidden bg-card transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none print:hidden',
+          open
+            ? 'w-[380px] xl:w-[420px] opacity-100 border-l border-border'
+            : 'w-0 opacity-0 border-l-0 pointer-events-none',
+        )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
-          <div className="flex min-w-0 flex-col gap-1">
-            <CoworkerAttribution coworker="gm" name={gmName} showRole />
-            <h2 className="text-base leading-snug font-medium text-foreground">{t('title', { name: gmName })}</h2>
-            <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+        {showContent ? (
+          <div className="flex h-full w-[380px] flex-col bg-card xl:w-[420px]">
+            <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+              <h2 className="sr-only">{t('title', { name: gmName })}</h2>
+              <CoworkerAttribution coworker="gm" name={gmName} showRole className="min-w-0" />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={closeDocked}
+                aria-label={tc('close')}
+                data-testid="vy-drawer-close"
+                className="min-h-11 min-w-11 shrink-0"
+              >
+                <NavIcon name="close" className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+            <VyDrawerBody
+              orgId={orgId}
+              slug={slug}
+              open={open}
+              gmName={gmName}
+              canUseVy={canUseVy}
+              permissionsLoaded={permissionsLoaded}
+              canViewAiBudgets={canViewAiBudgets}
+              aiMeter={aiMeter}
+              todayItems={todayItems}
+              todayLoading={todayLoading}
+              todayError={todayError}
+              role={role}
+              modules={modules}
+              prompt={prompt}
+              canApproveFinance={canApproveFinance}
+            />
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={closeDocked}
-            aria-label={tc('close')}
-            data-testid="vy-drawer-close"
-            className="min-h-11 min-w-11 shrink-0"
-          >
-            <NavIcon name="close" className="size-4" aria-hidden="true" />
-          </Button>
-        </div>
-        <VyDrawerBody
-          orgId={orgId}
-          slug={slug}
-          open={open}
-          gmName={gmName}
-          canUseVy={canUseVy}
-          permissionsLoaded={permissionsLoaded}
-          canViewAiBudgets={canViewAiBudgets}
-          aiMeter={aiMeter}
-          todayItems={todayItems}
-          todayLoading={todayLoading}
-          todayError={todayError}
-          role={role}
-          modules={modules}
-          prompt={prompt}
-          canApproveFinance={canApproveFinance}
-        />
+        ) : null}
       </aside>
     );
   }
@@ -348,10 +377,9 @@ export function VyDrawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent closeLabel={tc('close')} className="sm:max-w-lg" data-testid="vy-drawer" data-mode="sheet">
-        <SheetHeader>
+        <SheetHeader className="py-3">
+          <SheetTitle className="sr-only">{t('title', { name: gmName })}</SheetTitle>
           <CoworkerAttribution coworker="gm" name={gmName} showRole />
-          <SheetTitle>{t('title', { name: gmName })}</SheetTitle>
-          <SheetDescription>{t('subtitle')}</SheetDescription>
         </SheetHeader>
         <VyDrawerBody
           orgId={orgId}

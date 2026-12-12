@@ -174,7 +174,7 @@ export function HrProbationQueuePanel({
             type="button"
             size="sm"
             variant="default"
-            className={PHONE_TARGET}
+            className={`${PHONE_TARGET} max-w-full max-sm:h-auto max-sm:whitespace-normal max-sm:py-2 max-sm:text-left`}
             loading={sendReminders.isPending}
             disabled={!data || data.totalPending === 0 || sendReminders.isPending}
             onClick={() => sendReminders.mutate()}

@@ -169,6 +169,8 @@ vi.mock('@tanstack/react-query', () => ({
       refetch: vi.fn(),
     });
   },
+  // The Inbox's "search older messages" reads (#8202): none until a press, and a search with no depth asks none.
+  useQueries: () => [],
   useMutation: (opts: { mutationFn: (...args: unknown[]) => unknown; onSuccess?: (data?: unknown, vars?: unknown) => unknown }) => {
     state.mutations.push(opts);
     const fnText = String(opts.mutationFn);
