@@ -41,7 +41,7 @@ export interface AutoboostCandidate {
   publishedAt: string;
 }
 
-// How many posts without a link of their own are reported back for a link goal, so a Page full of them cannot flood the sweep's log.
+// How many posts without a link of their own are reported back for a link goal (within the limit), so a Page full of them cannot flood the sweep's log.
 const SKIPPED_REPORTED = 5;
 
 // How many of the Page's latest published posts are weighed: the window's posts and the history the oldest of them is set against.
@@ -127,9 +127,10 @@ export const autoboostCandidates = defineQuery({
     });
     // The best first, then the newest; at most `limit`.
     found.sort((a, b) => b.value - a.value || b.publishedAt.localeCompare(a.publishedAt));
-    // Posts a link goal cannot use follow the ones that may launch (never in their place), newest first, at most SKIPPED_REPORTED.
+    // Posts a link goal cannot use follow the ones that may launch, newest first, in what room is left under `limit` (at most SKIPPED_REPORTED): the answer never exceeds the limit asked for.
     const launchable = found.slice(0, input.limit).map(({ value: _value, ...candidate }) => candidate);
-    return [...launchable, ...noLink.slice(0, SKIPPED_REPORTED)];
+    noLink.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+    return [...launchable, ...noLink.slice(0, Math.min(SKIPPED_REPORTED, input.limit - launchable.length))];
   },
 });
 
