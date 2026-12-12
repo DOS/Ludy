@@ -795,10 +795,17 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
     // 7. Closed/approved payroll run blocks sync (HR_RUN_NOT_DRAFT 409 when targeted, skippedConflictCount in batch).
     const runOpened = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-08' });
     const runSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOpened.runId });
+    const hourlyLine = runSheet.lines.find((l) => l.employeeId === hourlyEmpId);
+    expect(hourlyLine).toBeDefined();
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: hourlyLine!.id,
+      inputs: { workedHours: '160' },
+    });
+    const updatedRunSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: runOpened.runId });
     await o.exec(
       o.owner,
       'hr.payroll.run.approve',
-      { runId: runOpened.runId, fingerprint: runSheet.fingerprint, acceptFlags: true },
+      { runId: runOpened.runId, fingerprint: updatedRunSheet.fingerprint, acceptFlags: true },
       asMfa(o.owner),
     );
 
