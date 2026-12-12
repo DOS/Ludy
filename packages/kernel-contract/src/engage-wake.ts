@@ -159,6 +159,13 @@ export const zEngageWakeChannels = z.strictObject({
 });
 export type EngageWakeChannels = z.infer<typeof zEngageWakeChannels>;
 
+// kernel.wake.leads (#8175 PR 2): newly arrived open Meta Lead Ads threads (`kind = 'lead'`) in the last 24 hours,
+// returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone.
+export const zEngageWakeLeads = z.strictObject({
+  leads: z.array(z.strictObject({ id: zId, since: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeLeads = z.infer<typeof zEngageWakeLeads>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -179,6 +186,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.channel_broken', scope: 'ludy.engage.write' },
   { type: 'engage.shipment_update', scope: 'ludy.engage.write' },
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
+  { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },

@@ -146,6 +146,9 @@ const REACHABLE = [
   'crm.wake.shipments:ludy.read',
   'social.wake.facts:ludy.read',
   'kernel.wake.channels:ludy.read',
+  // Meta Lead Ads wake read for Dy (#8175 PR 2, graduated from Step 0 #8246): newly arrived open `kind = 'lead'` threads in the last 24 hours,
+  // returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone; pinned in test/invariant/mcp-wake-lead-new.db.test.ts.
+  'kernel.wake.leads:ludy.read',
   // The four eSign read-only projections for a company grant (#4438 / #4441, Slice 5c): non-confidential envelopes, single envelope progress with confirmed obligations,
   // upcoming renewals, and reusable templates. Never returns hr_contract or meeting_minutes envelopes, signing tokens, OTPs, counterparty names, or signer emails/phones;
   // pinned in test/invariant/mcp-sign-company.db.test.ts.
@@ -238,10 +241,9 @@ const CRM_READS: readonly string[] = [
   'crm.mcp.zns_status:ludy.read',
 ];
 
-// #8175 (Meta Lead Ads PR 2, step 0): `kernel.wake.leads:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.lead_new` (conversation id and timestamp only; never customer name, phone, email, or form answers). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `kernel.wake.leads:ludy.read` graduated into REACHABLE in #8175 PR 2 Step 1 (step 0 was #8246).
 // #8183 (Zalo OA share-info card, step 0): `kernel.wake.contact_shares:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.contact_shared` (shareId, conversationId, partyId, and sharedAt only; never phone, name, address, or purpose text), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [
-  'kernel.wake.leads:ludy.read',
   'kernel.wake.contact_shares:ludy.read',
 ];
 
@@ -263,6 +265,8 @@ const ENGAGE_WRITES: readonly string[] = [
   'kernel.mcp.conversation_reopen:ludy.engage.write',
   'kernel.mcp.conversation_note:ludy.engage.write',
   'kernel.mcp.conversation_link_contact:ludy.engage.write',
+  // Meta Lead Ads intent tagging (#8175 PR 2, graduated from Step 0 #8246): sets or clears closed-enum intent in the grantor's name inside the sealed engage write context; pinned in mcp-engage-write.db.test.ts and mcp-wake-lead-new.db.test.ts.
+  'kernel.mcp.conversation_set_intent:ludy.engage.write',
   'kernel.mcp.party_create:ludy.engage.write',
   'kernel.mcp.party_fill_contact:ludy.engage.write',
   'crm.mcp.deal_create:ludy.engage.write',
@@ -285,13 +289,8 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Step 0 two-step allowance (#8175 PR 2):
-// - `kernel.mcp.conversation_set_intent`: R1 internal twin under `ludy.engage.write` that updates a conversation's closed-enum `intent`, `intent_set_by`, `intent_set_at` (guarded in `mcp_write_row_ok`) so Dy can classify a lead's intent.
-// Optional before Step 1 registers it; graduates into ENGAGE_WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
-// (`crm.mcp.order_shipment_quote:ludy.engage.write` graduated into ENGAGE_WRITES in #8195 Step 1.)
-const ENGAGE_WRITES_PENDING: readonly string[] = [
-  'kernel.mcp.conversation_set_intent:ludy.engage.write',
-];
+// Graduated into ENGAGE_WRITES in #8195 Step 1 (`crm.mcp.order_shipment_quote`) and #8175 PR 2 Step 1 (`kernel.mcp.conversation_set_intent`); the list stays, empty, as the other graduated lists do.
+const ENGAGE_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
 

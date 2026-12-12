@@ -21,6 +21,7 @@ import {
 } from '../../lib/sign-starter-bundles.ts';
 import { base64ToPdfBytes, buildOfflineStarterContractPdfBytes } from '../../lib/sign-starter-pdf.ts';
 import { toast } from '../../lib/toast.ts';
+import { SignBundleComposerDialog } from './sign-bundle-composer-dialog.tsx';
 
 interface SignBundleStarterGalleryProps {
   /** Only writers (owner/admin/member) can create bundle templates or drafts. Defaults to true. */
@@ -116,9 +117,11 @@ export function SignBundleStarterGallery({
   testId = 'sign-bundle-starter-gallery',
 }: SignBundleStarterGalleryProps) {
   const t = useTranslations('sign.bundleStarters');
+  const tComposer = useTranslations('sign.bundleComposer');
   const locale = useLocale();
   const isVi = locale.toLowerCase().startsWith('vi');
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const [composerOpen, setComposerOpen] = useState(false);
   const [activeAction, setActiveAction] = useState<{
     bundleId: SignStarterBundleId;
     mode: BundleActionMode;
@@ -283,19 +286,35 @@ export function SignBundleStarterGallery({
           <Badge variant="secondary">{t('countBadge', { count: String(SIGN_STARTER_BUNDLES.length) })}</Badge>
         </div>
 
-        {collapsible ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="min-h-11 shrink-0 md:min-h-0"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((prev) => !prev)}
-            data-testid={`${testId}-toggle`}
-          >
-            {expanded ? t('collapseButton') : t('expandButton')}
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {canWrite && (!collapsible || expanded) ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 shrink-0"
+              disabled={isBusy}
+              onClick={() => setComposerOpen(true)}
+              data-testid="bundle-composer-open-btn"
+            >
+              {tComposer('openButton')}
+            </Button>
+          ) : null}
+
+          {collapsible ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 shrink-0 md:min-h-0"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((prev) => !prev)}
+              data-testid={`${testId}-toggle`}
+            >
+              {expanded ? t('collapseButton') : t('expandButton')}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {actionError ? (
@@ -382,6 +401,21 @@ export function SignBundleStarterGallery({
             );
           })}
         </div>
+      ) : null}
+
+      {canWrite ? (
+        <SignBundleComposerDialog
+          open={composerOpen}
+          onOpenChange={setComposerOpen}
+          canWrite={canWrite}
+          orgName={orgName}
+          onTemplateCreated={async (templateId) => {
+            await onTemplateCreated?.(templateId, 'service_nda');
+          }}
+          onDraftCreated={async (envelopeId) => {
+            await onDraftCreated?.(envelopeId, 'service_nda');
+          }}
+        />
       ) : null}
     </section>
   );
