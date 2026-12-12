@@ -33136,6 +33136,9 @@ export const vi = {
         record: 'Ghi kết quả phân tích AI cho hồ sơ ký (hệ thống)',
         source: 'Đọc thông tin khung trang và vai trò người ký để AI phân tích',
       },
+      analytics: {
+        summary: 'Xem phân tích tỷ lệ hoàn tất và thời gian ký theo nhân sự và mẫu tài liệu',
+      },
       api_key: {
         create: 'Tạo khóa API giới hạn quyền cho tích hợp Ký kết',
         list: 'Xem danh sách khóa API tích hợp Ký kết của tổ chức',

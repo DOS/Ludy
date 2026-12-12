@@ -234,7 +234,7 @@ describe('SignAnalyticsDrawerView SSR rendering, deterministic insights, and i18
   it('renders window buttons, KPIs, truncation notice, staff table, and template table in SSR', () => {
     const renderView = (activeTab: 'staff' | 'template') =>
       renderToStaticMarkup(
-        <IntlProvider locale="vi" messages={catalog.vi}>
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
           <SignAnalyticsDrawerView
             open
             onOpenChange={() => {}}

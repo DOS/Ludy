@@ -119,7 +119,7 @@ suite('eSign Slice 62 completion rate & turnaround analytics on PostgreSQL 17 (#
       `INSERT INTO ludy_sign.template (
          org_id, id, title, routing_mode, source_file_id, source_storage_key,
          source_generation, source_sha256, inspect_status, page_count, status, created_by
-       ) VALUES ($1, $2, $3, 'parallel', $4, $5, $6, $7, 'ready', 1, 'active', $8)`,
+       ) VALUES ($1, $2, $3, 'parallel', $4, $5, $6, $7, 'passed', 1, 'active', $8)`,
       [orgId, tplId, title, pdf.fileId, pdf.storageKey, pdf.generation, pdf.sha256, actorUserId],
     );
     return tplId;

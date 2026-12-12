@@ -33132,6 +33132,9 @@ export const en = {
         record: 'Record AI analysis results on a signing envelope (system)',
         source: 'Read draft envelope layout and signer roles for AI analysis',
       },
+      analytics: {
+        summary: 'Read signing completion rate and turnaround analytics by staff member and template',
+      },
       api_key: {
         create: 'Create a scoped eSign integration API key',
         list: 'List organization eSign integration API keys',
