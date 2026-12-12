@@ -362,6 +362,34 @@ suite('the quote acceptance twin (#6820)', () => {
     expect(await linkedBy(viaPerson.conversation)).toEqual({ party_id: null, party_linked_by: null });
   });
 
+  it('folding a person-linked customer thread into another identity\'s thread never lets that stranger cite a quote acceptance (#8309)', async () => {
+    const quote = await sentQuote();
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    // Stranger opens an unlinked comment thread; real customer opens another thread on the same post and a person links it to partyId.
+    const stranger = await strangerThread('Tôi đồng ý báo giá, chốt đơn luôn');
+    const customer = await strangerThread('Bên mình đã nhận báo giá');
+    await exec('kernel.conversation.link_contact', { conversationId: customer.conversation, partyId });
+    expect(await linkedBy(customer.conversation)).toEqual({ party_id: partyId, party_linked_by: 'person' });
+
+    // Folding customer's thread into stranger's thread must leave stranger's thread unlinked.
+    await h.system('conversations', 'kernel.conversation.merge', { sourceConversationId: customer.conversation, targetConversationId: stranger.conversation });
+    expect(await linkedBy(stranger.conversation)).toEqual({ party_id: null, party_linked_by: null });
+    const unlinkedProposal = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: stranger.messageId });
+    await expect(h.approve(unlinkedProposal.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_WRONG_THREAD' });
+    expect(await orders(quote.id)).toBe(0);
+
+    // Even if the MCP twin first grant-linked stranger's thread to partyId, folding a second person-linked customer thread into it must keep 'grant' and refuse approval.
+    await h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: stranger.conversation, partyId }, { actor, orgId: h.orgId });
+    expect(await linkedBy(stranger.conversation)).toEqual({ party_id: partyId, party_linked_by: 'grant' });
+    const customer2 = await strangerThread('Cho mình xem thêm chi tiết');
+    await exec('kernel.conversation.link_contact', { conversationId: customer2.conversation, partyId });
+    await h.system('conversations', 'kernel.conversation.merge', { sourceConversationId: customer2.conversation, targetConversationId: stranger.conversation });
+    expect(await linkedBy(stranger.conversation)).toEqual({ party_id: partyId, party_linked_by: 'grant' });
+    const grantProposal = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: stranger.messageId });
+    await expect(h.approve(grantProposal.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+    expect(await orders(quote.id)).toBe(0);
+  });
+
   it('the backfill keeps existing links a person\'s unless the audit trail shows the AI app\'s twin made them (#8188)', async () => {
     const { actor } = await h.grant([ENGAGE_SCOPE]);
     const byPerson = await strangerThread('của người');
