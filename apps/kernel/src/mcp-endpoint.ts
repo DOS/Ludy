@@ -1852,7 +1852,7 @@ const CONVERSATION_SCHEMA = {
   type: 'object',
   properties: {
     id: { type: 'string' },
-    kind: { enum: ['comment_thread', 'direct', 'email'] },
+    kind: { enum: ['comment_thread', 'direct', 'email', 'lead'] },
     status: { enum: ['new', 'pending', 'resolved'] },
     channel: { type: 'object', properties: { connectionId: { type: 'string' }, provider: { type: 'string' }, displayName: { type: 'string' } }, required: ['connectionId', 'provider', 'displayName'] },
     postId: NS,

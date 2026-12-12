@@ -6,10 +6,11 @@ import { CONVERSATION_KINDS } from '@ludy/kernel-contract';
 import { appendQuoteMessage, canInsertQuoteLink } from '../src/lib/quote-reply.ts';
 
 describe('canInsertQuoteLink', () => {
-  it('offers the link in a direct message and an email thread, never in a comment thread', () => {
+  it('offers the link in a direct message and an email thread, never in a comment thread or lead form', () => {
     expect(canInsertQuoteLink('direct')).toBe(true);
     expect(canInsertQuoteLink('email')).toBe(true);
     expect(canInsertQuoteLink('comment_thread')).toBe(false);
+    expect(canInsertQuoteLink('lead')).toBe(false);
   });
 
   it('decides every kind of conversation: exactly these are allowed, so a new kind has to be classified here', () => {
