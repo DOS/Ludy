@@ -17,6 +17,7 @@ import {
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
   lintEmailContent,
   tableWrite,
+  vietnamToday,
   zEmailBlock,
   zEmailCampaignAiPersistDraftCall,
   zEmailCampaignAiPersistRewriteCall,
@@ -60,11 +61,12 @@ import { resolveFrom, type SenderDomainState } from './domain.ts';
 import {
   campaignContentHash,
   evaluateMarketingGuardRates,
+  evaluateWarmupScale,
   extractCampaignOutboundLinks,
   extractEmailDomain,
   lintEmailCampaign,
-  nextWarmupCap,
   normalizeCampaignSubject,
+  warmupYesterdayWindow,
   withoutRemoteImages,
 } from './domain/campaigns.ts';
 import { renderEmailTemplate, sampleMergeFields, type MarketingFooterContext } from './domain/index.ts';
@@ -81,7 +83,6 @@ const MAX_OPEN_AI_DRAFTS_PER_ORG = 50;
 const DEFAULT_BATCH_LIMIT = 25;
 const DEFAULT_PER_DOMAIN_BATCH = 20;
 const MAX_SCHEDULE_AHEAD_MS = 90 * 86_400_000;
-const VIETNAM_OFFSET_MS = 7 * 3600_000;
 
 const addressOf = (sender: string): string => /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(sender)?.[1] ?? sender.trim();
 
@@ -97,10 +98,6 @@ function actorIdentifier(ctx: Pick<CommandContext, 'actor' | 'memberVy'>): strin
   if (ctx.actor.type === 'user') return ctx.actor.userId;
   if (ctx.actor.type === 'agent') return ctx.memberVy?.memberUserId ?? ctx.actor.agentId;
   return '00000000-0000-0000-0000-000000000000';
-}
-
-function vietnamDateIso(at: Date): string {
-  return new Date(at.getTime() + VIETNAM_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 function parseBlocks(raw: unknown): EmailBlock[] {
@@ -455,7 +452,7 @@ async function computeGuardMetrics(
        AND e.occurred_at >= ${windowStart}
        AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
 
-  const todayStr = vietnamDateIso(now);
+  const todayStr = vietnamToday(now);
   const { rows: todayRows } = await sql<{ today_cnt: string }>`
     SELECT pg_catalog.count(*)::text AS today_cnt
       FROM ludy_kernel.mail_message m
@@ -1990,7 +1987,7 @@ export const emailCampaignDispatch = defineCommand({
       campaign.status === 'paused' &&
       campaign.pause_reason === 'daily_cap' &&
       campaign.paused_at &&
-      vietnamDateIso(campaign.paused_at) < vietnamDateIso(ctx.now)
+      vietnamToday(campaign.paused_at) < vietnamToday(ctx.now)
     ) {
       await ctx.trx
         .updateTable('ludy_email.campaign')
@@ -2045,26 +2042,46 @@ export const emailCampaignDispatch = defineCommand({
       return { action: 'paused_domain', queued: 0, skipped: 0 };
     }
 
-    // Progress warm-up daily cap cleanly across Vietnam business days when clean.
+    // Progress warm-up daily cap across Vietnam calendar days only when yesterday reached at least half
+    // of the cap and stayed strictly under the hard-bounce and complaint pause thresholds (#8208).
     const settingRow = await ensureMarketingSettingForWrite(ctx);
-    const todayStr = vietnamDateIso(ctx.now);
+    const todayStr = vietnamToday(ctx.now);
     const lastScaled =
       settingRow.warmup_last_scaled_on instanceof Date
         ? settingRow.warmup_last_scaled_on.toISOString().slice(0, 10)
         : settingRow.warmup_last_scaled_on;
     let effectiveWarmupCap = settingRow.warmup_daily_cap;
     if (lastScaled && lastScaled < todayStr && settingRow.warmup_daily_cap < settingRow.max_daily_cap) {
-      const yesterdayStart = new Date(ctx.now.getTime() - 2 * 86_400_000);
-      const { rows: prevRows } = await sql<{ cnt: string }>`
-        SELECT pg_catalog.count(*)::text AS cnt
-          FROM ludy_kernel.mail_message
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND stream = 'marketing'
-           AND source = 'email.campaign'
-           AND status IN ('sent', 'delivered')
-           AND created_at >= ${yesterdayStart}`.execute(ctx.trx);
-      if (Number(prevRows[0]?.cnt ?? '0') > 0) {
-        effectiveWarmupCap = nextWarmupCap(settingRow.warmup_daily_cap, settingRow.max_daily_cap);
+      const { start: yesterdayStart, end: todayStart } = warmupYesterdayWindow(ctx.now);
+      const { rows: prevRows } = await sql<{
+        sent_cnt: string;
+        complaints: string;
+        hard_bounces: string;
+      }>`
+        SELECT
+          pg_catalog.count(DISTINCT m.id)::text AS sent_cnt,
+          pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' OR m.status = 'complained' THEN m.id END)::text AS complaints,
+          pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' OR m.status = 'bounced' THEN m.id END)::text AS hard_bounces
+          FROM ludy_kernel.mail_message m
+          LEFT JOIN ludy_kernel.mail_event e
+            ON e.org_id = m.org_id
+           AND e.message_id = m.id
+           AND e.kind IN ('complaint', 'bounce_hard')
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.stream = 'marketing'
+           AND m.source = 'email.campaign'
+           AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
+           AND COALESCE(m.sent_at, m.created_at) >= ${yesterdayStart}
+           AND COALESCE(m.sent_at, m.created_at) < ${todayStart}`.execute(ctx.trx);
+      const decision = evaluateWarmupScale({
+        currentWarmupCap: settingRow.warmup_daily_cap,
+        maxDailyCap: settingRow.max_daily_cap,
+        yesterdaySentCount: Number(prevRows[0]?.sent_cnt ?? '0'),
+        yesterdayHardBounceCount: Number(prevRows[0]?.hard_bounces ?? '0'),
+        yesterdayComplaintCount: Number(prevRows[0]?.complaints ?? '0'),
+      });
+      if (decision.shouldScale) {
+        effectiveWarmupCap = decision.nextCap;
         await ctx.trx
           .updateTable('ludy_email.marketing_setting')
           .set({

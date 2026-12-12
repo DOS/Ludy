@@ -6,6 +6,8 @@ import {
   EMAIL_GUARD_MAX_COMPLAINT_RATE,
   EMAIL_GUARD_MAX_HARD_BOUNCE_RATE,
   lintEmailCampaignContent,
+  vietnamDayBounds,
+  vietnamYesterday,
   type EmailBlock,
   type EmailGuardPauseReason,
   type EmailTemplateLintIssue,
@@ -67,6 +69,54 @@ export function nextWarmupCap(currentWarmupCap: number, maxDailyCap: number): nu
   const safeCurrent = Math.max(50, Math.floor(currentWarmupCap));
   const safeMax = Math.max(safeCurrent, Math.floor(maxDailyCap));
   return Math.min(safeMax, safeCurrent * 2);
+}
+
+export interface WarmupScaleInput {
+  currentWarmupCap: number;
+  maxDailyCap: number;
+  yesterdaySentCount: number;
+  yesterdayHardBounceCount: number;
+  yesterdayComplaintCount: number;
+}
+
+export interface WarmupScaleDecision {
+  shouldScale: boolean;
+  nextCap: number;
+  minRequiredSent: number;
+  complaintRate: number;
+  hardBounceRate: number;
+}
+
+// Warm-up scales only after a Vietnam calendar day whose sent volume reached at least half of
+// yesterday's cap and whose bounce and complaint rates stayed strictly under the pause thresholds.
+export function evaluateWarmupScale(input: WarmupScaleInput): WarmupScaleDecision {
+  const safeCurrent = Math.max(1, Math.floor(input.currentWarmupCap));
+  const safeMax = Math.max(safeCurrent, Math.floor(input.maxDailyCap));
+  const minRequiredSent = Math.ceil(safeCurrent / 2);
+  const sent = Math.max(0, Math.floor(input.yesterdaySentCount));
+  const guard = evaluateMarketingGuardRates({
+    sentCount: sent,
+    complaintCount: Math.max(0, Math.floor(input.yesterdayComplaintCount)),
+    hardBounceCount: Math.max(0, Math.floor(input.yesterdayHardBounceCount)),
+  });
+  const ratesClean =
+    guard.complaintRate < EMAIL_GUARD_MAX_COMPLAINT_RATE &&
+    guard.hardBounceRate < EMAIL_GUARD_MAX_HARD_BOUNCE_RATE;
+  const shouldScale = safeCurrent < safeMax && sent >= minRequiredSent && ratesClean;
+  return {
+    shouldScale,
+    nextCap: shouldScale ? Math.min(safeMax, nextWarmupCap(safeCurrent, safeMax)) : safeCurrent,
+    minRequiredSent,
+    complaintRate: guard.complaintRate,
+    hardBounceRate: guard.hardBounceRate,
+  };
+}
+
+// Exact UTC [start, end) window for the previous Vietnam calendar day (UTC+7).
+export function warmupYesterdayWindow(now: Date): { yesterday: string; start: Date; end: Date } {
+  const yesterday = vietnamYesterday(now);
+  const { start, end } = vietnamDayBounds(yesterday);
+  return { yesterday, start, end };
 }
 
 export interface GuardEvaluation {

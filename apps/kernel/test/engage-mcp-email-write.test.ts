@@ -3,9 +3,11 @@
 // descriptors over `email.mcp.campaign_draft_save` and `email.mcp.template_draft_save`, say the text is data and that nothing is sent, and answer ids, state, the AI mark and lint codes only. The database test
 // (engage-mcp-email-write.db.test.ts) runs the command behind it.
 import { describe, expect, it } from 'vitest';
+import { secondsUntilVietnamMidnight } from '@ludy/kernel-contract';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { toolsFor } from '../src/mcp-endpoint.ts';
+import { MCP_DAILY_DRAFT_LIMIT_MESSAGE } from '../src/mcp-engage-write.ts';
 import { McpWriteBudget } from '../src/mcp-write-limit.ts';
 
 const NAME = 'ludy_email_campaign_draft_save';
@@ -77,10 +79,18 @@ describe('the Email campaign draft tool (#6441)', () => {
   it('charges the daily draft cap before the command and refuses, running nothing, when it is used up', async () => {
     calls.length = 0;
     charges.length = 0;
-    wait = 3600;
+    // Fixed clock at 06:00 Vietnam time (2026-12-12T23:00:00Z): 18h (64800s) remain until 00:00 Vietnam time.
+    wait = secondsUntilVietnamMidnight(new Date('2026-12-12T23:00:00Z'));
+    expect(wait).toBe(64_800);
     const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === NAME)!;
     const err = await tool.read({ name: 'n', topicId: 't', audienceId: 'a', subject: 's', blocks: [{ type: 'text', text: 't' }] }).catch((e: unknown) => e);
-    expect(err).toMatchObject({ code: 'RATE_LIMITED', status: 429, details: { retryAfterSeconds: 3600, what: 'daily_drafts' } });
+    expect(err).toMatchObject({
+      code: 'RATE_LIMITED',
+      status: 429,
+      message: MCP_DAILY_DRAFT_LIMIT_MESSAGE,
+      details: { retryAfterSeconds: 64_800, what: 'daily_drafts' },
+    });
+    expect(MCP_DAILY_DRAFT_LIMIT_MESSAGE).toBe('Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ sáng');
     expect(charges).toEqual(['charged']);
     expect(calls).toEqual([]);
     wait = 0;

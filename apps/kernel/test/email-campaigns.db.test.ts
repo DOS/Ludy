@@ -14,16 +14,19 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  EmailAudience,
-  EmailAudienceDetail,
-  EmailCampaign,
-  EmailCampaignDetail,
-  EmailCampaignTestSendResult,
-  EmailContact,
-  EmailMarketingStatus,
-  EmailSenderDomain,
-  EmailTopic,
+import {
+  vietnamDayBounds,
+  vietnamToday,
+  vietnamYesterday,
+  type EmailAudience,
+  type EmailAudienceDetail,
+  type EmailCampaign,
+  type EmailCampaignDetail,
+  type EmailCampaignTestSendResult,
+  type EmailContact,
+  type EmailMarketingStatus,
+  type EmailSenderDomain,
+  type EmailTopic,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -991,5 +994,127 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     // Non-worker role (ludy_app) and unsealed ludy_worker without system context cannot call predicate.
     await expect(pool.query('SELECT ludy_email.campaign_has_independent_approver($1)', [camp.id])).rejects.toThrow();
     await expect(workerPool.query('SELECT ludy_email.campaign_has_independent_approver($1)', [camp.id])).rejects.toThrow(/NO_CONTEXT/);
+  });
+
+  it('scales warm-up cap only when yesterday (Vietnam day) reached half cap cleanly, never on a single send or dirty bounce rate (#8208)', async () => {
+    const now = new Date();
+    const todayVn = vietnamToday(now);
+    const yesterdayVn = vietnamYesterday(now);
+    const { start: yesterdayStart } = vietnamDayBounds(yesterdayVn);
+    const yesterdayNoon = new Date(yesterdayStart.getTime() + 12 * 3_600_000);
+    const threeDaysAgo = new Date(yesterdayStart.getTime() - 2 * 86_400_000 + 12 * 3_600_000);
+
+    async function setupWarmupOrg(tag: string) {
+      const owner = await seedOrg(`Warmup${tag}`);
+      await verifyDomain(owner.orgId, owner.userId, `warmup-${tag.toLowerCase()}.example.com`);
+      const topic = await api.execute<EmailTopic>(
+        'email.topic.create',
+        { name: `Tin ${tag}`, preferenceText: `Tin ${tag}`, isDefault: true },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      const contact = await api.execute<EmailContact>(
+        'email.contact.create',
+        { email: `sub-${tag.toLowerCase()}@example.test`, name: 'Sub', topicIds: [topic.id], consentBasis: 'in_person' },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      const list = await api.execute<EmailAudience>(
+        'email.audience.create',
+        { kind: 'list', name: `List ${tag}` },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      await api.execute(
+        'email.audience.members.add',
+        { audienceId: list.id, contactPointIds: [contact.id] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      const camp = await api.execute<EmailCampaign>(
+        'email.campaign.create',
+        {
+          name: `Camp ${tag}`,
+          topicId: topic.id,
+          audienceId: list.id,
+          locale: 'vi',
+          fromLocalPart: 'news',
+          subject: `Warmup ${tag}`,
+          preheader: '',
+          blocks: [{ type: 'text', text: 'Xin chào' }],
+        },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      await api.execute('email.campaign.submit', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      await api.execute('email.campaign.decide', { id: camp.id, decision: 'approved' }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      await api.execute('email.campaign.schedule', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      await admin(
+        `INSERT INTO ludy_email.marketing_setting (org_id, warmup_daily_cap, warmup_last_scaled_on)
+         VALUES ($1, 50, $2::date)
+         ON CONFLICT (org_id) DO UPDATE SET warmup_daily_cap = 50, warmup_last_scaled_on = $2::date`,
+        [owner.orgId, yesterdayVn],
+      );
+      return { owner, camp };
+    }
+
+    async function seedSentMessages(orgId: string, count: number, sentAt: Date, hardBounces = 0) {
+      const ids = Array.from({ length: count }, () => randomUUID());
+      const hashes = ids.map((id) => sha256Hex(`${orgId}-${id}`));
+      const headers = ids.map((id) => `<${id}@example.test>`);
+      const bounceIds = ids.slice(0, hardBounces);
+      // Step through mail_message_guard's valid state transitions (sending -> sent -> delivered/bounced).
+      await admin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at)
+         SELECT $1::uuid, u.id, 'marketing', 'email.campaign', 'email.campaign', u.to_hash, u.header, 'sending', $5::timestamptz, $5::timestamptz
+           FROM pg_catalog.unnest($2::uuid[], $3::text[], $4::text[]) AS u(id, to_hash, header)`,
+        [orgId, ids, hashes, headers, sentAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent', sent_at = $3::timestamptz, updated_at = $3::timestamptz
+          WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+        [orgId, ids, sentAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = CASE WHEN id = ANY($3::uuid[]) THEN 'bounced' ELSE 'delivered' END,
+                updated_at = $4::timestamptz
+          WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+        [orgId, ids, bounceIds, sentAt],
+      );
+      if (hardBounces > 0) {
+        const eventIds = bounceIds.map((id) => `ev-${id}`);
+        await admin(
+          `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at)
+           SELECT $1::uuid, u.msg_id, 'resend', u.ev_id, 'bounce_hard', $4::timestamptz
+             FROM pg_catalog.unnest($2::uuid[], $3::text[]) AS u(msg_id, ev_id)`,
+          [orgId, bounceIds, eventIds, sentAt],
+        );
+      }
+    }
+
+    // 1) Under half cap (1 test send yesterday out of cap 50): cap stays 50.
+    const low = await setupWarmupOrg('Low');
+    await seedSentMessages(low.owner.orgId, 1, yesterdayNoon);
+    await worker.execute('email.campaign.dispatch', { campaignId: low.camp.id }, { actor: SYSTEM, orgId: low.owner.orgId });
+    const lowStatus = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(low.owner.userId), orgId: low.owner.orgId });
+    expect(lowStatus.setting.warmupDailyCap).toBe(50);
+
+    // 2) Full clean day (25 clean sends = half of cap 50): cap doubles to 100 and last_scaled_on advances to today VN.
+    const clean = await setupWarmupOrg('Clean');
+    await seedSentMessages(clean.owner.orgId, 25, yesterdayNoon);
+    await worker.execute('email.campaign.dispatch', { campaignId: clean.camp.id }, { actor: SYSTEM, orgId: clean.owner.orgId });
+    const cleanStatus = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(clean.owner.userId), orgId: clean.owner.orgId });
+    expect(cleanStatus.setting.warmupDailyCap).toBe(100);
+    const cleanRow = await admin<{ last_scaled: string }>(
+      `SELECT warmup_last_scaled_on::text AS last_scaled FROM ludy_email.marketing_setting WHERE org_id = $1`,
+      [clean.owner.orgId],
+    );
+    expect(cleanRow[0]?.last_scaled).toBe(todayVn);
+
+    // 3) Dirty yesterday (50 sends with 3 hard bounces = 6% >= 5%), even while 7-day rolling rate is kept < 5% by prior clean sends: cap stays 50.
+    const dirty = await setupWarmupOrg('Dirty');
+    await seedSentMessages(dirty.owner.orgId, 100, threeDaysAgo, 0);
+    await seedSentMessages(dirty.owner.orgId, 50, yesterdayNoon, 3);
+    await worker.execute('email.campaign.dispatch', { campaignId: dirty.camp.id }, { actor: SYSTEM, orgId: dirty.owner.orgId });
+    const dirtyStatus = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(dirty.owner.userId), orgId: dirty.owner.orgId });
+    expect(dirtyStatus.setting.guardPausedAt).toBeNull();
+    expect(dirtyStatus.setting.warmupDailyCap).toBe(50);
   });
 });

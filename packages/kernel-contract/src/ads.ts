@@ -638,7 +638,7 @@ export type AdsWeeklyNote = z.infer<typeof zAdsWeeklyNote>;
 export const zAdsAttributionInput = z.strictObject({
   adAccountId: zId.optional().describe('Optional Meta ad account id (from `ludy_ads_spend`) to filter campaigns by.'),
   from: zLocalDate.optional().describe('First day (YYYY-MM-DD, Vietnam calendar day, inclusive). Default: 29 days before `to`.'),
-  to: zLocalDate.optional().describe('Last day (YYYY-MM-DD, Vietnam calendar day, inclusive). Default: today in UTC.'),
+  to: zLocalDate.optional().describe('Last day (YYYY-MM-DD, Vietnam calendar day, inclusive). Default: today in Vietnam (Asia/Ho_Chi_Minh).'),
   limit: z.number().int().min(1).max(ADS_ATTRIBUTION_CAMPAIGNS_MAX).default(ADS_ATTRIBUTION_CAMPAIGNS_DEFAULT),
 });
 export type AdsAttributionInput = z.infer<typeof zAdsAttributionInput>;

@@ -32,7 +32,7 @@ import { zMcpBrandContextInput, zMcpChangeRequestsInput, zMcpChannelsInput, zMcp
 import { zMcpRoadmapDemandSummaryInput, zMcpRoadmapIdeasInput, zMcpTriageSummaryInput } from '@ludy/mod-projects';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { engageProposalTools } from './mcp-proposal-tools.ts';
-import { engageWriteTools } from './mcp-engage-write.ts';
+import { engageWriteTools, MCP_DAILY_DRAFT_LIMIT_MESSAGE } from './mcp-engage-write.ts';
 import { marketingReportTools } from './mcp-engage-month-summary.ts';
 import { McpWriteBudget } from './mcp-write-limit.ts';
 import type { AuthUser } from './auth.ts';
@@ -839,7 +839,7 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
           if (error instanceof DomainError && error.status === 429) {
             const wait = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
             if (typeof wait === 'number' && (error.details as { what?: unknown } | undefined)?.what === 'daily_drafts') {
-              return { code: RPC_INTERNAL, message: `The daily limit of drafts this connection, or this organization's connections together, may make is used up; it starts again at midnight UTC (in ${Math.max(1, Math.ceil(wait))} seconds)` };
+              return { code: RPC_INTERNAL, message: `The daily limit of drafts this connection, or this organization's connections together, may make is used up; it starts again at midnight Vietnam time (UTC+7, in ${Math.max(1, Math.ceil(wait))} seconds)` };
             }
             if (typeof wait === 'number') {
               const writes = (error.details as { what?: unknown } | undefined)?.what === 'writes';
@@ -3809,7 +3809,7 @@ function memberPrivateTools(runtime: Runtime, actor: UserActor, orgId: string): 
   ];
 }
 
-// Charges one draft against the grant's and the org's daily caps (`ludy_kernel.mcp_drafts_charge`) and answers 0, or the seconds to the next midnight UTC when a cap is used up. A grant that is no longer
+// Charges one draft against the grant's and the org's daily caps (`ludy_kernel.mcp_drafts_charge`) and answers 0, or the seconds to the next midnight Vietnam time (Asia/Ho_Chi_Minh) when a cap is used up. A grant that is no longer
 // valid (revoked between the token check and now) is answered as the rest of the endpoint answers it, 401.
 async function chargeDailyDraft(runtime: Runtime, orgId: string, grantId: string, caps: DraftDailyCaps): Promise<number> {
   return await runtime.orgless(async (db) => {
@@ -3833,7 +3833,7 @@ function draftTool(runtime: Runtime, actor: UserActor, orgId: string, draftBudge
     writeScope: MCP_DRAFT_SCOPE,
     title: 'Create a Social draft for review',
     description:
-      'Creates ONE draft Social post in the organization, for a person to review: the text, optionally a title, a link, a time zone and a proposed time (only a suggestion: nothing is scheduled), optional mediaIds (up to 20 non-archived library media file IDs from ludy_social_media_library; required for media-required channels such as Instagram, TikTok, Zalo OA, YouTube and Pinterest or the call fails with MEDIA_REQUIRED), and 1 to 20 channels (connectionId: the id of a channel, which ludy_social_channels_list lists; each channel may have its own text and title). Drafts containing any org banned word (block level) or foreign/archived media IDs are refused. The draft is marked as written by an AI app and as not trusted. It stays a draft: nobody is notified, and a person must send it to review and approve every channel in Ludy before anything is published. This tool cannot approve, schedule, publish, edit or delete anything, upload media, or connect a channel. Every successful call makes a new draft, so do not repeat one that succeeded. A few drafts a minute at most, and a limited number a day; over either the answer says how long to wait (the daily limit starts again at midnight UTC).',
+      'Creates ONE draft Social post in the organization, for a person to review: the text, optionally a title, a link, a time zone and a proposed time (only a suggestion: nothing is scheduled), optional mediaIds (up to 20 non-archived library media file IDs from ludy_social_media_library; required for media-required channels such as Instagram, TikTok, Zalo OA, YouTube and Pinterest or the call fails with MEDIA_REQUIRED), and 1 to 20 channels (connectionId: the id of a channel, which ludy_social_channels_list lists; each channel may have its own text and title). Drafts containing any org banned word (block level) or foreign/archived media IDs are refused. The draft is marked as written by an AI app and as not trusted. It stays a draft: nobody is notified, and a person must send it to review and approve every channel in Ludy before anything is published. This tool cannot approve, schedule, publish, edit or delete anything, upload media, or connect a channel. Every successful call makes a new draft, so do not repeat one that succeeded. A few drafts a minute at most, and a limited number a day; over either the answer says how long to wait (the daily limit starts again at midnight Vietnam time, 00:00 UTC+7).',
     inputSchema: schemaOf(zMcpDraftCreate),
     argsSchema: zMcpDraftCreate,
     outputSchema: {
@@ -3852,11 +3852,11 @@ function draftTool(runtime: Runtime, actor: UserActor, orgId: string, draftBudge
       if (!ticket.allowed) throw new DomainError('RATE_LIMITED', 429, 'Quá nhiều bản nháp trong một lúc, hãy thử lại sau', { retryAfterSeconds: ticket.retryAfterSeconds });
       try {
         // The daily cap (#3253), in the database so it holds across API instances and restarts: one draft charged to the grant and the org before the command runs (the draft's own transaction may write
-        // nothing but the draft). Used up: the seconds to midnight UTC, refused as rate limited, which the endpoint audits as such; the minute budget's one-at-a-time slot is released by the `finally` below (its token stays spent).
+        // nothing but the draft). Used up: the seconds to midnight Vietnam time (Asia/Ho_Chi_Minh), refused as rate limited, which the endpoint audits as such; the minute budget's one-at-a-time slot is released by the `finally` below (its token stays spent).
         const grantId = actor.mcp?.grantId;
         if (grantId === undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được công cụ này');
         const wait = await chargeDailyDraft(runtime, orgId, grantId, caps);
-        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ UTC', { retryAfterSeconds: wait, what: 'daily_drafts' });
+        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, MCP_DAILY_DRAFT_LIMIT_MESSAGE, { retryAfterSeconds: wait, what: 'daily_drafts' });
         const made = await runtime.execute<{ postId: string; revision: number; variants: Array<{ variantId: string; connectionId: string }> }>('social.mcp.draft_create', args, { actor, orgId });
         // Only what a client needs to find the draft again: the ids, never the stored rows.
         return { postId: made.postId, revision: made.revision, status: 'draft', variants: made.variants.map((v) => ({ variantId: v.variantId, connectionId: v.connectionId })) };
@@ -3902,7 +3902,7 @@ function zaloBroadcastDraftTool(runtime: Runtime, actor: UserActor, orgId: strin
         const grantId = actor.mcp?.grantId;
         if (grantId === undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được công cụ này');
         const wait = await chargeDailyDraft(runtime, orgId, grantId, caps);
-        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ UTC', { retryAfterSeconds: wait, what: 'daily_drafts' });
+        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, MCP_DAILY_DRAFT_LIMIT_MESSAGE, { retryAfterSeconds: wait, what: 'daily_drafts' });
         const saved = await runtime.execute<{
           broadcastId: string;
           channelConnectionId: string;
@@ -3966,7 +3966,7 @@ function reviseTool(runtime: Runtime, actor: UserActor, orgId: string, draftBudg
         const grantId = actor.mcp?.grantId;
         if (grantId === undefined) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được công cụ này');
         const wait = await chargeDailyDraft(runtime, orgId, grantId, caps);
-        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ UTC', { retryAfterSeconds: wait, what: 'daily_drafts' });
+        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, MCP_DAILY_DRAFT_LIMIT_MESSAGE, { retryAfterSeconds: wait, what: 'daily_drafts' });
         const made = await runtime.execute<{ postId: string; revision: number; variants: Array<{ variantId: string; connectionId: string; revision: number }> }>('social.mcp.draft_revise', args, { actor, orgId });
         return { postId: made.postId, revision: made.revision, status: 'draft', variants: made.variants.map((v) => ({ variantId: v.variantId, connectionId: v.connectionId, revision: v.revision })) };
       } finally {

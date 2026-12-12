@@ -25,7 +25,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, zAdsAttributionInput, zId, zLocalDate, type AdsAttributionReport, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
+import { ADS_CAMPAIGN_LAUNCH_COMMAND, plainLine, vietnamToday, zAdsAttributionInput, zId, zLocalDate, type AdsAttributionReport, type AdsFlag, type AdsSummary, type TodayItem } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { loadMetaAttribution } from './attribution.ts';
 import { contextBase, planOf, rows, type ContextBase } from './campaign-draft.ts';
@@ -51,7 +51,7 @@ export const MCP_ADS_FLAGS_MAX = 200;
 export const zMcpAdsSpendInput = z.strictObject({
   adAccountId: zId.optional().describe('The ad account to summarize (an id from this tool\'s `accounts`). Leave out to only list the accounts.'),
   from: zLocalDate.optional().describe('First day (YYYY-MM-DD, in the account\'s time zone). Default: 29 days before `to`.'),
-  to: zLocalDate.optional().describe('Last day (YYYY-MM-DD). Default: today in UTC.'),
+  to: zLocalDate.optional().describe('Last day (YYYY-MM-DD). Default: today in Vietnam (Asia/Ho_Chi_Minh).'),
 });
 export const zMcpAdsFlagsInput = z.strictObject({});
 export const zMcpAdsTodayInput = z.strictObject({});
@@ -107,6 +107,19 @@ function plainDeep<T>(value: T): T {
   return value;
 }
 
+// Resolves the inclusive MCP spend date range, defaulting `to` to today in Vietnam (UTC+7).
+export function resolveMcpAdsSpendRange(
+  input: Pick<z.infer<typeof zMcpAdsSpendInput>, 'from' | 'to'>,
+  now: Date = new Date(),
+): { from: string; to: string } {
+  const to = input.to ?? vietnamToday(now);
+  const from = input.from ?? addDays(to, -29);
+  if (from <= to && (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 >= MCP_ADS_MAX_DAYS) {
+    throw new DomainError('ADS_RANGE_INVALID', 422, `Chỉ xem được tối đa ${MCP_ADS_MAX_DAYS} ngày một lần`);
+  }
+  return { from, to };
+}
+
 // `ludy_ads_spend`: the org's ad accounts, and for the chosen one its spend over the stretch.
 export const mcpAdsSpend = defineQuery({
   name: 'ads.mcp.spend',
@@ -125,9 +138,7 @@ export const mcpAdsSpend = defineQuery({
       .execute();
     const accounts = rows.slice(0, MCP_ADS_ACCOUNTS).map((a): McpAdsAccount => ({ id: a.id, name: nameLine(a.name), currency: a.currency, timeZone: a.time_zone, resultKind: a.result_kind, syncedThrough: day(a.synced_through) }));
     if (!input.adAccountId) return { accounts, accountsTruncated: rows.length > accounts.length, summary: null };
-    const to = input.to ?? new Date().toISOString().slice(0, 10);
-    const from = input.from ?? addDays(to, -29);
-    if (from <= to && (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 >= MCP_ADS_MAX_DAYS) throw new DomainError('ADS_RANGE_INVALID', 422, `Chỉ xem được tối đa ${MCP_ADS_MAX_DAYS} ngày một lần`);
+    const { from, to } = resolveMcpAdsSpendRange(input);
     const summary = await loadSpendSummary(ctx, { adAccountId: input.adAccountId, from, to }, MCP_ADS_CAMPAIGNS);
     return { accounts, accountsTruncated: rows.length > accounts.length, summary: { ...summary, campaigns: summary.campaigns.map((c) => ({ ...c, externalObjectId: plainLine(c.externalObjectId, NAME_MAX), name: plainLine(c.name, NAME_MAX) })) } };
   },

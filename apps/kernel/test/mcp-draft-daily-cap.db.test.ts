@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The database-backed daily cap on the drafts an MCP grant makes (#3253, follow-up of #3227): `ludy_kernel.mcp_drafts_charge` and the `ludy_social_draft_create` tool that takes it. A grant may make
-// only so many drafts a UTC day, and all the grants of an org together only so many, however slowly it asks and however many API instances it asks; a refusal says it starts again at midnight UTC.
+// The database-backed daily cap on the drafts an MCP grant makes (#3253, follow-up of #3227, Vietnam day #8208): `ludy_kernel.mcp_drafts_charge` and the `ludy_social_draft_create` tool that takes it. A grant may make
+// only so many drafts a Vietnam calendar day (Asia/Ho_Chi_Minh, UTC+7), and all the grants of an org together only so many, however slowly it asks and however many API instances it asks; a refusal says it starts again at 00:00 Vietnam time.
 // This test pins the cap, the new day, the org's sum (a revoked grant still counts, so connecting the app again does not start the day over), a revoked grant, and that calls at once cannot pass the
 // caps. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { secondsUntilVietnamMidnight } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -96,7 +97,7 @@ suite('the daily cap on MCP drafts (#3253)', () => {
 
   const drafts = async (orgId: string) => Number((await admin((c) => c.query(`SELECT count(*) AS n FROM ludy_social.post WHERE org_id = $1 AND actor_origin = 'mcp'`, [orgId]))).rows[0].n);
   const counter = async (orgId: string, grantId: string) =>
-    (await admin((c) => c.query(`SELECT drafts_day::text AS day, drafts_used AS used, (now() AT TIME ZONE 'UTC')::date::text AS today FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, grantId]))).rows[0] as {
+    (await admin((c) => c.query(`SELECT drafts_day::text AS day, drafts_used AS used, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS today FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, grantId]))).rows[0] as {
       day: string | null;
       used: number;
       today: string;
@@ -131,17 +132,26 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     await root.end();
   });
 
-  it('makes drafts up to the grant\'s cap, then refuses as rate limited with the seconds to midnight UTC and makes no more', async () => {
+  it('makes drafts up to the grant\'s cap, then refuses as rate limited with the seconds to midnight Vietnam time and makes no more', async () => {
     const { orgId, connectionId } = await freshOrg('Cap grant');
     const grantId = await grantOf(orgId);
     const make = draftTool(orgId, grantId, { perGrant: 3, perOrg: 100 });
     for (let i = 0; i < 3; i += 1) await make(connectionId);
     expect(await drafts(orgId)).toBe(3);
+    const expectedBefore = secondsUntilVietnamMidnight(new Date());
     const refused = await refusal(make(connectionId));
-    expect(refused).toMatchObject({ code: 'RATE_LIMITED', status: 429, details: { what: 'daily_drafts' } });
+    expect(refused).toMatchObject({
+      code: 'RATE_LIMITED',
+      status: 429,
+      message: 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ sáng',
+      details: { what: 'daily_drafts' },
+    });
     const wait = (refused.details as { retryAfterSeconds: number }).retryAfterSeconds;
     expect(wait).toBeGreaterThanOrEqual(1);
     expect(wait).toBeLessThanOrEqual(86_400);
+    // Wait matches midnight in Asia/Ho_Chi_Minh (not UTC), allowing small clock/query skew.
+    const skew = Math.min(Math.abs(wait - expectedBefore), 86_400 - Math.abs(wait - expectedBefore));
+    expect(skew).toBeLessThanOrEqual(15);
     // Still refused, and nothing was made, however often it asks.
     await refusal(make(connectionId));
     expect(await drafts(orgId)).toBe(3);
@@ -149,7 +159,7 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     expect(c).toMatchObject({ used: 3, day: c.today });
   });
 
-  it('charges a revision of a sent-back draft like a new draft, refuses it over the cap with the seconds to midnight UTC, and lists the tool only with the draft scope', async () => {
+  it('charges a revision of a sent-back draft like a new draft, refuses it over the cap with the seconds to midnight Vietnam time, and lists the tool only with the draft scope', async () => {
     const { orgId, connectionId } = await freshOrg('Cap revise');
     const grantId = await grantOf(orgId);
     const caps = { perGrant: 3, perOrg: 100 };
@@ -186,11 +196,11 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     expect(await drafts(orgId)).toBe(2);
   });
 
-  it('starts a new UTC day at zero', async () => {
+  it('starts a new Vietnam calendar day at zero', async () => {
     const { orgId, connectionId } = await freshOrg('Cap new day');
     const grantId = await grantOf(orgId);
     const make = draftTool(orgId, grantId, { perGrant: 2, perOrg: 100 });
-    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET drafts_day = (now() AT TIME ZONE 'UTC')::date - 1, drafts_used = 2 WHERE org_id = $1 AND id = $2`, [orgId, grantId]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET drafts_day = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1, drafts_used = 2 WHERE org_id = $1 AND id = $2`, [orgId, grantId]));
     await make(connectionId);
     const c = await counter(orgId, grantId);
     expect(c).toMatchObject({ used: 1, day: c.today });
@@ -206,7 +216,7 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     const second = await grantOf(orgId);
     // A grant that made its drafts on an earlier day is left out of today's sum.
     const old = await grantOf(orgId);
-    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET drafts_day = (now() AT TIME ZONE 'UTC')::date - 1, drafts_used = 50 WHERE org_id = $1 AND id = $2`, [orgId, old]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET drafts_day = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1, drafts_used = 50 WHERE org_id = $1 AND id = $2`, [orgId, old]));
     await draftTool(orgId, first, { perGrant: 10, perOrg: 3 })(connectionId);
     await draftTool(orgId, first, { perGrant: 10, perOrg: 3 })(connectionId);
     // Disconnecting the app and connecting it again does not start the day over: the revoked grant's two drafts still count.
@@ -290,10 +300,10 @@ suite('the daily cap on MCP drafts (#3253)', () => {
     const { orgId } = await freshOrg('Cap stale day');
     const grantId = await grantOf(orgId);
     const second = await grantOf(orgId);
-    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET drafts_day = (now() AT TIME ZONE 'UTC')::date + 1, drafts_used = 1 WHERE org_id = $1 AND id = $2`, [orgId, grantId]));
+    await admin((c) => c.query(`UPDATE ludy_kernel.agent_grant SET drafts_day = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1, drafts_used = 1 WHERE org_id = $1 AND id = $2`, [orgId, grantId]));
     const charge = async (id: string, grantCap: number) => Number((await admin((c) => c.query('SELECT ludy_kernel.mcp_drafts_charge($1, $2, $3, 100) AS wait', [id, orgId, grantCap]))).rows[0].wait);
     const ahead = async (id: string) =>
-      (await admin((c) => c.query(`SELECT drafts_day::text AS day, drafts_used AS used, ((now() AT TIME ZONE 'UTC')::date + 1)::text AS tomorrow FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, id]))).rows[0] as {
+      (await admin((c) => c.query(`SELECT drafts_day::text AS day, drafts_used AS used, ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1)::text AS tomorrow FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgId, id]))).rows[0] as {
         day: string | null;
         used: number;
         tomorrow: string;
