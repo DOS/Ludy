@@ -30,6 +30,19 @@ export interface MatchParty {
   taxCode: string | null;
 }
 
+export interface PreparedMatchParty extends MatchParty {
+  readonly normalizedTaxCode: string | null;
+  readonly computedNameKey: readonly string[] | null;
+  readonly nameSpaced: string | null;
+  readonly nameCompact: string | null;
+}
+
+export interface PreparedMatchParties {
+  readonly parties: readonly PreparedMatchParty[];
+  readonly known: ReadonlySet<string>;
+  readonly byTaxCode: ReadonlyMap<string, ReadonlyArray<{ idx: number; id: string }>>;
+}
+
 export interface MatchInvoice {
   partyId: string;
   series: string;
@@ -162,23 +175,43 @@ export function nameKey(name: string): string[] | null {
   return core.join('').length >= 4 ? core : null;
 }
 
-// Whether the description writes the name's distinctive words in order, as words or run together ("ABC TRADING" or
-// "ABCTRADING"). Run together, the name must have at least six letters, so a short name inside a longer word does not
-// count.
-function namedIn(key: string[], descriptionWords: string[], compact: string): boolean {
-  const text = ` ${descriptionWords.join(' ')} `;
-  if (text.includes(` ${key.join(' ')} `)) return true;
-  const joined = key.join('');
-  return joined.length >= 6 && compact.includes(joined);
+// Precomputes party lookup sets, normalized tax codes, and name keys once per request so multi-line matching
+// never recomputes nameKey() per party per bank line (#8170).
+export function prepareMatchParties(parties: readonly MatchParty[]): PreparedMatchParties {
+  const prepared: PreparedMatchParty[] = [];
+  const known = new Set<string>();
+  const byTaxCode = new Map<string, Array<{ idx: number; id: string }>>();
+  for (let idx = 0; idx < parties.length; idx++) {
+    const party = parties[idx] as MatchParty;
+    known.add(party.id);
+    const normalizedTaxCode = party.taxCode ? party.taxCode.replace(/\s/g, '') : null;
+    if (normalizedTaxCode) {
+      const list = byTaxCode.get(normalizedTaxCode);
+      if (list) list.push({ idx, id: party.id });
+      else byTaxCode.set(normalizedTaxCode, [{ idx, id: party.id }]);
+    }
+    const key = nameKey(party.name);
+    const joined = key ? key.join('') : null;
+    prepared.push({
+      ...party,
+      normalizedTaxCode,
+      computedNameKey: key,
+      nameSpaced: key ? ` ${key.join(' ')} ` : null,
+      nameCompact: joined && joined.length >= 6 ? joined : null,
+    });
+  }
+  return { parties: prepared, known, byTaxCode };
 }
 
-const sameTaxCode = (a: string, b: string) => a.replace(/\s/g, '') === b.replace(/\s/g, '');
+function isPreparedMatchParties(value: readonly MatchParty[] | PreparedMatchParties): value is PreparedMatchParties {
+  return !Array.isArray(value);
+}
 
 // Ranks the parties a line may be about. amount: the line's amount without its sign; invoices: invoices of the line's
 // direction for exactly that amount; balances: parties whose open balance on the line's side equals it.
 export function matchLine(
   line: { description: string; amount: string },
-  parties: readonly MatchParty[],
+  parties: readonly MatchParty[] | PreparedMatchParties,
   invoices: readonly MatchInvoice[],
   balances: readonly MatchBalance[],
   // The parties whose learned rule the line's text hits (bank-rules.ts, same org and legal entity as the line).
@@ -190,8 +223,9 @@ export function matchLine(
   // The parties whose payment reminder's transfer note the line's text writes (#6709, reminder-memo.ts remindedParties, same org and legal entity as the line).
   reminded: readonly string[] = [],
 ): LineMatch {
+  const prepared = isPreparedMatchParties(parties) ? parties : prepareMatchParties(parties);
   const amount = new Decimal(line.amount).abs();
-  const known = new Set(parties.map((p) => p.id));
+  const known = prepared.known;
   const byReason = new Map<BankMatchReason, MatchCandidate[]>(BANK_MATCH_REASONS.map((r) => [r, []]));
   const seen = new Set<string>();
   const add = (candidate: MatchCandidate) => {
@@ -203,8 +237,19 @@ export function matchLine(
   // A note that is the code of a reminder really sent to the party names it: the strongest reason, added first so a party found by it keeps it.
   for (const partyId of reminded) add({ partyId, reason: 'reminder' });
   const codes = taxCodesIn(line.description);
-  for (const party of parties) {
-    if (party.taxCode && codes.some((c) => sameTaxCode(c, party.taxCode as string))) add({ partyId: party.id, reason: 'tax_code' });
+  if (codes.length === 1) {
+    const hits = prepared.byTaxCode.get((codes[0] as string).replace(/\s/g, ''));
+    if (hits) {
+      for (const hit of hits) add({ partyId: hit.id, reason: 'tax_code' });
+    }
+  } else if (codes.length > 1) {
+    const hits: Array<{ idx: number; id: string }> = [];
+    for (const c of codes) {
+      const list = prepared.byTaxCode.get(c.replace(/\s/g, ''));
+      if (list) hits.push(...list);
+    }
+    hits.sort((a, b) => a.idx - b.idx);
+    for (const hit of hits) add({ partyId: hit.id, reason: 'tax_code' });
   }
   // An account that several parties were matched to (a payment gateway's settlement account, a shared account) points at none of them.
   const accountParties = [...new Set(accounts)];
@@ -232,10 +277,12 @@ export function matchLine(
   if (knownAccountParty !== undefined) add({ partyId: knownAccountParty, reason: 'account' });
   for (const partyId of learned) add({ partyId, reason: 'learned' });
   const descriptionWords = words(line.description);
+  const descriptionText = ` ${descriptionWords.join(' ')} `;
   const compact = descriptionWords.join('');
-  for (const party of parties) {
-    const key = nameKey(party.name);
-    if (key && namedIn(key, descriptionWords, compact)) add({ partyId: party.id, reason: 'name' });
+  for (const party of prepared.parties) {
+    if (party.nameSpaced !== null && (descriptionText.includes(party.nameSpaced) || (party.nameCompact !== null && compact.includes(party.nameCompact)))) {
+      add({ partyId: party.id, reason: 'name' });
+    }
   }
   for (const b of balances) {
     if (new Decimal(b.balance).equals(amount)) add({ partyId: b.partyId, reason: 'balance' });

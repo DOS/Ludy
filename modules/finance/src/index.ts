@@ -25,7 +25,7 @@ import { openingBalancePost, openingBalancePreview } from './opening-balance.ts'
 import { openingInvoiceCommands, openingInvoiceQueries } from './opening-invoice.ts';
 import { openingInvoiceDraftQueries } from './opening-invoice-draft.ts';
 import { fileForExtraction, purchaseLookup } from './extract.ts';
-import { accountsList, documentGet, documentsList, journalExport, journalGet, journalList, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
+import { accountsList, documentGet, documentsList, journalCount, journalExport, journalGet, journalList, partiesPick, purchaseVouchers, salesVouchers, vendorsList, voidedProposals } from './queries.ts';
 import { salesNumberGapsQuery, vatDeclarationQuery, vatExport, vatLedgerTieQuery, vatPaymentMark, vatPeriodQuery, vatReturnMark } from './vat.ts';
 import { vatOffsetCheckQuery } from './vat-offset.ts';
 import { ledgerAccountQuery, ledgerBookQuery, ledgerExport, ledgerPeriodQuery } from './ledger-reports.ts';
@@ -37,7 +37,7 @@ import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-acco
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
 import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
 import { bankAccountSuggestion } from './bank-account-suggest.ts';
-import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
+import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankPayrollMatches, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
 import { bankGroupQueries } from './bank-groups.ts';
 import { bankAccountRuleCommands, bankAccountRuleQueries } from './bank-account-rules.ts';
 import { bankPartyRuleCommands, bankPartyRuleQueries } from './bank-rules.ts';
@@ -493,11 +493,13 @@ export const financeQueries: FinanceQueryList = [
   fileForExtraction,
   purchaseLookup,
   vendorsList,
+  partiesPick,
   customersList,
   documentsList,
   documentGet,
   documentExports,
   journalList,
+  journalCount,
   journalGet,
   accountsList,
   voidedProposals,
@@ -561,6 +563,7 @@ export const financeQueries: FinanceQueryList = [
   bankAccountSuggestion,
   bankSuggestions,
   bankPayrollMatch,
+  bankPayrollMatches,
   bankSignDepositMatch,
   bankSignDepositMatches,
   bankInternalTransferMatches,

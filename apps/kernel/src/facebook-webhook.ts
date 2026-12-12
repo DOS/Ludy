@@ -218,6 +218,11 @@ export async function acceptFacebookWebhook(
       const key = eventReplayKey(notice.accountId, event);
       if (!replays?.has(key)) freshKeys.push(key);
     }
+    for (const lead of notice.leads ?? []) {
+      if (now - Date.parse(lead.createdAt) > FACEBOOK_NOTICE_MAX_AGE_MS) continue;
+      const key = `${notice.accountId}:lead:${lead.leadgenId}`;
+      if (!replays?.has(key)) freshKeys.push(key);
+    }
   }
   if (freshKeys.length === 0) return { status: 200, parked: false };
   try {

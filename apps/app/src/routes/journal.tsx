@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -36,6 +36,9 @@ interface Entry {
 }
 
 // Asks for a reversal (#165): a proposal that an owner or admin approves like any posting (R3, four-eyes, fresh MFA).
+// How many entries of the journal the page loads at a time (#8172).
+const JOURNAL_PAGE = 100;
+
 function ReversalForm({ entry, slug, onClose }: { entry: Entry; slug: string; onClose: () => void }) {
   const root = useTranslations();
   const locale = useLocale();
@@ -187,7 +190,19 @@ export function JournalPage() {
   const range = { ...(from ? { from } : {}), ...(to ? { to } : {}) };
   // The journal of the entity chosen in the shell (#1280); the exports follow it.
   const entity = useChosenEntity();
-  const journal = useQuery({ ...orpc.journal.list.queryOptions({ input: { ...range, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  // The journal comes JOURNAL_PAGE entries at a time, newest first (#8172), with the number the same filters match for "N of M". The exports below are the server's own, over the whole range.
+  const pages = useInfiniteQuery({
+    ...orpc.journal.list.infiniteOptions({
+      input: (before: string | undefined) => ({ ...range, legalEntityId: entity.legalEntityId, limit: JOURNAL_PAGE, ...(before ? { before } : {}) }),
+      initialPageParam: undefined as string | undefined,
+      getNextPageParam: (last) => (last.length === JOURNAL_PAGE ? last[last.length - 1]?.id : undefined),
+    }),
+    enabled: entity.ready,
+  });
+  const total = useQuery({ ...orpc.journal.count.queryOptions({ input: { ...range, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const loaded = pages.data?.pages.flat();
+  // A failed read of a later page keeps the entries already loaded on screen: the error replaces the list only when there is nothing to show.
+  const journal = { data: loaded, isPending: pages.isPending, isSuccess: pages.isSuccess, error: pages.data ? null : pages.error, refetch: pages.refetch, isFetching: pages.isFetching };
   const org = useQuery(orpc.org.get.queryOptions());
   const notes = notesInstalled();
 
@@ -454,6 +469,16 @@ export function JournalPage() {
               {notes && <EntryNotes entry={entry} slug={slug} />}
             </Card>
           ))}
+          <div className="flex flex-wrap items-center gap-3" data-testid="journal-paging">
+            <p className="text-sm text-subtle-foreground" role="status" data-testid="journal-shown">
+              {total.data ? t('shown', { shown: String(journal.data?.length ?? 0), total: String(total.data.total) }) : t('shownCount', { shown: String(journal.data?.length ?? 0) })}
+            </p>
+            {pages.hasNextPage && (total.data === undefined || (journal.data?.length ?? 0) < total.data.total) && (
+              <Button type="button" variant="outline" className="min-h-11" loading={pages.isFetchingNextPage} onClick={() => void pages.fetchNextPage()} data-testid="journal-more">
+                {t('showMore')}
+              </Button>
+            )}
+          </div>
         </div>
       )}
     </PageCanvas>

@@ -1,23 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// GHN shipping panel on a confirmed sales order (#6823, owner decision 2026-12-06):
+// GHN shipping panel on a confirmed sales order (#6823, #8176, owner decisions 2026-12-06 and 2026-12-12):
 // - Works with AI off: owner connects shop's own GHN API token (sealed server-side), requests a live GHN fee quote,
-//   and creates a GHN shipment from the order screen.
-// - Shows quoted/actual fee in VND (decimal strings), shipment status, tracking code, and a ready Vietnamese
-//   "đã gửi hàng, mã vận đơn ..." copyable message for the customer.
-// - Explicitly notes that COD accounting posting is not done here (accountant, #61).
-import { useRef, useState } from 'react';
+//   creates a GHN shipment from the order screen, tracks status + timestamped history, and clicks pre-filled
+//   "Danh dau da giao" when GHN reports delivered (recording delivery ONLY, zero stock moves / zero COD postings).
+// - LiveShipmentFeeQuote fetches a live GHN fee quote when a pending crm.order_shipment_create approval card opens (GAP 2).
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
+import { vietnamDayOf, vietnamToday, type EngageProposalView, type SalesOrderShipmentStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
-import { useLocaleSetting } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { formatMoney } from '../lib/format.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 
+type BadgeVariant = 'success' | 'warning' | 'destructive' | 'brand' | 'secondary';
+
+function shipmentStatusVariant(status: SalesOrderShipmentStatus): BadgeVariant {
+  if (status === 'delivered' || status === 'created') return 'success';
+  if (status === 'delivery_failed' || status === 'failed' || status === 'lost' || status === 'returned' || status === 'cancelled') return 'destructive';
+  if (status === 'returning' || status === 'unknown') return 'warning';
+  if (status === 'picking' || status === 'in_transit' || status === 'delivering') return 'brand';
+  return 'secondary';
+}
+
+function clampDeliveryDay(statusAt: string | null, orderDate: string): string {
+  const today = vietnamToday();
+  const candidate = statusAt ? vietnamDayOf(statusAt) : today;
+  if (candidate > today) return today;
+  if (candidate < orderDate) return orderDate;
+  return candidate;
+}
+
+const LIVE_QUOTE_FRESH_MS = 15 * 60_000;
+
 export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId: string; orderNumber: string; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.shipping');
+  const fmt = useFormat();
   const { locale } = useLocaleSetting();
   const { role } = useOrgPermissions();
   const canManage = role === 'owner' || role === 'admin';
@@ -28,6 +50,13 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const shipmentsQuery = useQuery({
     ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }),
     refetchInterval: (query) => (query.state.data?.some((s) => s.status === 'quoting' || s.status === 'queued') ? 5000 : false),
+  });
+  const shipments = shipmentsQuery.data ?? [];
+  const deliveredShipment = shipments.find((s) => s.status === 'delivered');
+  const orderDetailQuery = useQuery({
+    ...orpc.crm.salesOrders.get.queryOptions({ input: { orderId } }),
+    enabled: Boolean(deliveredShipment) && canEdit,
+    retry: false,
   });
 
   const [showConfig, setShowConfig] = useState(false);
@@ -49,6 +78,7 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.ghnConfig.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.shipments.key({ input: { orderId } }) });
+    void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.get.key({ input: { orderId } }) });
   };
 
   const connectMut = useMutation(
@@ -101,10 +131,31 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
     }),
   );
 
+  // Marks all undelivered goods lines delivered on a person's click when GHN reports delivered (#8176).
+  // Calls crm.sales_order.deliver ONLY: never moves stock and never posts COD (ADR-0050 point 4).
+  const markDeliveredMut = useMutation({
+    mutationFn: async ({ lineNos, deliveredOn }: { lineNos: number[]; deliveredOn: string }) => {
+      for (const lineNo of lineNos) {
+        await orpc.crm.salesOrders.deliver.call({ orderId, lineNo, deliveredOn });
+      }
+    },
+    onSuccess: () => {
+      setErrorText(null);
+      invalidate();
+    },
+    onError: (err) => setErrorText(errorMessage(err)),
+  });
+
   const cfg = configQuery.data;
-  const shipments = shipmentsQuery.data ?? [];
   const latestQuoted = shipments.find((s) => s.status === 'quoted');
   const effectiveQuotedFee = quotedFeeVnd.trim() || latestQuoted?.quotedFeeVnd || '';
+  const orderDetail = orderDetailQuery.data;
+  // A line with any delivery row (including a reversed one, which crm.sales_order.deliver refuses to re-deliver) is not eligible.
+  const recordedDeliveryLineNos = new Set((orderDetail?.deliveries ?? []).map((d) => d.lineNo));
+  const undeliveredLineNos = (orderDetail?.lines ?? [])
+    .filter((l) => l.kind === 'item' && !recordedDeliveryLineNos.has(l.lineNo))
+    .map((l) => l.lineNo);
+  const prefilledDeliveryDay = deliveredShipment && orderDetail ? clampDeliveryDay(deliveredShipment.statusAt, orderDetail.orderDate) : null;
 
   const buildPayload = () => ({
     orderId,
@@ -264,25 +315,166 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
       {shipments.length > 0 && (
         <ul className="space-y-2">
           {shipments.map((s) => (
-            <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs">
-              <div className="space-y-0.5">
-                <p className="font-medium text-foreground">
-                  GHN <Badge variant={s.status === 'created' ? 'success' : s.status === 'failed' ? 'destructive' : 'secondary'}>{t(`status.${s.status}`)}</Badge>
-                </p>
-                <p className="text-muted-foreground">
-                  {t('feeLine', { fee: formatMoney(s.actualFeeVnd ?? s.quotedFeeVnd, locale, 'VND') })}
-                  {s.trackingCode ? ` · ${s.trackingCode}` : ''}
-                </p>
+            <li key={s.id} className="space-y-2 rounded-md border border-border bg-background px-3 py-2 text-xs" data-testid={`shipment-item-${s.id}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                    <span>GHN</span>
+                    <Badge variant={shipmentStatusVariant(s.status)}>{t(`status.${s.status}`)}</Badge>
+                    {s.statusAt && <span className="font-normal text-muted-foreground">{fmt.dateTime(s.statusAt)}</span>}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {t('feeLine', { fee: formatMoney(s.actualFeeVnd ?? s.quotedFeeVnd, locale, 'VND') })}
+                    {s.codCollectedVnd !== null ? ` · ${t('codCollectedLine', { cod: formatMoney(s.codCollectedVnd, locale, 'VND') })}` : ''}
+                    {s.trackingCode ? ` · ${s.trackingCode}` : ''}
+                  </p>
+                </div>
+                {s.trackingCode && (
+                  <Button size="sm" variant="outline" className="min-h-11" onClick={() => void copyTrackingMessage(s.id, s.trackingCode!)}>
+                    {copiedId === s.id ? t('copied') : t('copyTrackingMessage')}
+                  </Button>
+                )}
               </div>
-              {s.trackingCode && (
-                <Button size="sm" variant="outline" className="min-h-11" onClick={() => void copyTrackingMessage(s.id, s.trackingCode!)}>
-                  {copiedId === s.id ? t('copied') : t('copyTrackingMessage')}
-                </Button>
+              {s.statusHistory.length > 0 && (
+                <ol className="space-y-1 border-t border-border pt-2 text-muted-foreground" aria-label={t('historyLabel')} data-testid={`shipment-history-${s.id}`}>
+                  {s.statusHistory.map((entry, idx) => (
+                    <li key={`${entry.status}-${entry.at}-${idx}`} className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-foreground">{t(`status.${entry.status}`)}</span>
+                      <span>{fmt.dateTime(entry.at)}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {s.status === 'delivered' && canEdit && undeliveredLineNos.length > 0 && prefilledDeliveryDay && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2" data-testid="shipment-mark-delivered-box">
+                  <p className="text-muted-foreground">{t('deliveredHint', { date: prefilledDeliveryDay })}</p>
+                  <Button
+                    size="sm"
+                    className="min-h-11"
+                    loading={markDeliveredMut.isPending}
+                    onClick={() => markDeliveredMut.mutate({ lineNos: undeliveredLineNos, deliveredOn: prefilledDeliveryDay })}
+                    data-testid="shipment-mark-delivered"
+                  >
+                    {t('markDelivered')}
+                  </Button>
+                </div>
               )}
             </li>
           ))}
         </ul>
       )}
     </div>
+  );
+}
+
+// Live GHN fee quote widget for the Inbox shipment approval card (#8176 GAP 2):
+// Runs via the worker queue (orpc.crm.salesOrders.requestShipmentQuote) so sealed GHN tokens stay worker-only.
+export function LiveShipmentFeeQuote({ engage }: { engage: EngageProposalView }) {
+  const t = useTranslations('quotes.orders.shipping');
+  const { locale } = useLocaleSetting();
+  const { role } = useOrgPermissions();
+  const canManage = role === 'owner' || role === 'admin';
+  const queryClient = useQueryClient();
+
+  const fieldOf = (key: string) => engage.fields.find((f) => f.key === key)?.value ?? '';
+  const orderId = fieldOf('orderId');
+  const recipientName = fieldOf('recipientName');
+  const recipientPhone = fieldOf('recipientPhone');
+  const recipientAddress = fieldOf('recipientAddress');
+  const toDistrictId = Number.parseInt(fieldOf('toDistrictId'), 10);
+  const toWardCode = fieldOf('toWardCode');
+  const weightGrams = Number.parseInt(fieldOf('weightGrams'), 10);
+  const codAmountVnd = fieldOf('codAmountVnd') || '0';
+  const serviceTypeRaw = fieldOf('serviceTypeId');
+  const serviceTypeId = serviceTypeRaw ? Number.parseInt(serviceTypeRaw, 10) : undefined;
+
+  const canQuote =
+    canManage &&
+    Boolean(orderId) &&
+    Boolean(recipientName) &&
+    Boolean(recipientPhone) &&
+    Boolean(recipientAddress) &&
+    Number.isInteger(toDistrictId) &&
+    toDistrictId > 0 &&
+    Boolean(toWardCode) &&
+    Number.isInteger(weightGrams) &&
+    weightGrams > 0;
+
+  const shipmentsQuery = useQuery({
+    ...orpc.crm.salesOrders.shipments.queryOptions({ input: { orderId } }),
+    enabled: Boolean(orderId) && canManage,
+    refetchInterval: (query) => (query.state.data?.some((s) => s.status === 'quoting') ? 3000 : false),
+    retry: false,
+  });
+
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const quoteMut = useMutation(
+    orpc.crm.salesOrders.requestShipmentQuote.mutationOptions({
+      onSuccess: () => {
+        setQuoteError(null);
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.salesOrders.shipments.key({ input: { orderId } }) });
+      },
+      onError: (err) => setQuoteError(errorMessage(err)),
+    }),
+  );
+
+  const requestedOnce = useRef(false);
+  const shipments = shipmentsQuery.data ?? [];
+  const quoting = shipments.find((s) => s.status === 'quoting');
+  const latestQuoted = shipments.find((s) => s.status === 'quoted');
+  const isFresh =
+    Boolean(quoting) ||
+    (latestQuoted !== undefined && Date.now() - Date.parse(latestQuoted.createdAt) < LIVE_QUOTE_FRESH_MS);
+
+  const triggerQuote = () => {
+    if (!canQuote || quoteMut.isPending) return;
+    quoteMut.mutate({
+      orderId,
+      recipientName,
+      recipientPhone,
+      recipientAddress,
+      toDistrictId,
+      toWardCode,
+      weightGrams,
+      codAmountVnd,
+      ...(serviceTypeId && Number.isInteger(serviceTypeId) && serviceTypeId > 0 ? { serviceTypeId } : {}),
+    });
+  };
+
+  useEffect(() => {
+    if (requestedOnce.current || !canQuote || !shipmentsQuery.isSuccess || isFresh) return;
+    requestedOnce.current = true;
+    triggerQuote();
+  }, [canQuote, isFresh, shipmentsQuery.isSuccess]);
+
+  if (!canManage || !orderId) return null;
+
+  return (
+    <Card className="mt-3 block space-y-2 p-3 text-sm" data-testid="live-shipment-fee-quote">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="font-medium text-foreground">{t('liveFeeTitle')}</p>
+        {canQuote && (
+          <Button size="sm" variant="outline" className="min-h-11" loading={quoteMut.isPending || Boolean(quoting)} onClick={triggerQuote}>
+            {t('liveFeeRefresh')}
+          </Button>
+        )}
+      </div>
+      {quoting ? (
+        <p className="text-xs text-muted-foreground" role="status">
+          {t('liveFeeLoading')}
+        </p>
+      ) : latestQuoted ? (
+        <p className="text-sm text-foreground" data-testid="live-shipment-fee-value">
+          {t('liveFeeValue', { fee: formatMoney(latestQuoted.quotedFeeVnd, locale, 'VND') })}
+        </p>
+      ) : (
+        <p className="text-xs text-muted-foreground">{t('liveFeeUnavailable')}</p>
+      )}
+      {quoteError && (
+        <p className="text-xs text-destructive" role="alert">
+          {quoteError}
+        </p>
+      )}
+    </Card>
   );
 }

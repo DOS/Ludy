@@ -267,6 +267,8 @@ import {
 } from './supplier-bank.ts';
 import {
   zBankSupplierMatch,
+  zBankSupplierMatches,
+  zBankSupplierMatchesInput,
   zSupplierPayableLine,
   zSupplierPayableLineAsk,
   zSupplierPayableList,
@@ -516,6 +518,8 @@ import {
   zBankPayrollExplainAsk,
   zBankPayrollExplanation,
   zBankPayrollMatch,
+  zBankPayrollMatches,
+  zBankPayrollMatchesInput,
   zBankPlatformLines,
   zBankSignDepositExplainAsk,
   zBankSignDepositExplanation,
@@ -531,7 +535,12 @@ import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
 export const financeContractParts = {
   journal: {
-    list: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.array(zJournalEntry)),
+    // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
+    list: oc
+      .input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional(), limit: z.number().int().min(1).max(1000).optional(), before: zId.optional() }))
+      .output(z.array(zJournalEntry)),
+    // How many entries the same filters match, for "N of M" (#8172). JOURNAL_CURSOR_NOT_FOUND (404) when `before` names no entry of the org.
+    count: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.object({ total: z.number().int().nonnegative() })),
     // One entry, for example the one a reversal proposal names.
     get: oc.input(z.object({ id: zId })).output(zJournalEntry),
   },
@@ -1309,7 +1318,8 @@ export const financeContractParts = {
   // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.
   ledger: {
     period: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zLedgerReport),
-    account: oc.input(z.object({ period: zLedgerPeriod, accountCode: zAccountCode, legalEntityId: zId.optional() })).output(zAccountLedger),
+    // offset and limit (1 to 500) ask for a window of the account's lines (#8172); without a limit every line comes back. total is the number of lines of the whole account, the figures are those of the whole account.
+    account: oc.input(z.object({ period: zLedgerPeriod, accountCode: zAccountCode, legalEntityId: zId.optional(), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(500).optional() })).output(zAccountLedger),
     // Issue #154: the DRAFT B01-DNN at the period's last day and B02-DNN for the period. The Excel workbook is
     // GET /api/export/statements.xlsx?period=<period>.
     statements: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zFinancialStatements),
@@ -1391,8 +1401,12 @@ export const financeContractParts = {
     lineVoucher: oc.input(z.object({ bankLineId: zId })).output(zBankLineVoucher),
     // The payroll payments a money-out line may be, by amount (#2532); owners and admins.
     payrollMatch: oc.input(z.object({ bankLineId: zId })).output(zBankPayrollMatch),
+    // Batched lookup of payroll payments across up to 100 open money-out bank lines (#8170); owners and admins.
+    payrollMatches: oc.input(zBankPayrollMatchesInput).output(zBankPayrollMatches),
     // The approved supplier payments a money-out line may be, by amount and the rules of the payment (#3700 S3c); owners and admins. The settlement is asked for with inbox.request.
     supplierMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSupplierMatch),
+    // Batched lookup of approved supplier payments across up to 100 open money-out bank lines (#8170); owners and admins.
+    supplierMatches: oc.input(zBankSupplierMatchesInput).output(zBankSupplierMatches),
     // Completed non-confidential eSign envelopes whose frozen deposit amount and CK-<CODE> memo match an open money-in bank line (#4723). Read-only prefill hint, zero auto-posting.
     signDepositMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSignDepositMatch),
     // Batched lookup of post-sign VietQR deposit matches across up to 50 open money-in bank lines (#4837).

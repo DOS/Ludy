@@ -234,6 +234,8 @@ const makeBooking = (over: Partial<BookingItem> = {}): BookingItem => ({
   timeZone: 'Asia/Ho_Chi_Minh',
   visitor: { name: 'Nguyễn Văn An', email: 'an@example.test', phone: null, note: null },
   partyId: '00000000-0000-4000-8000-0000000000c1',
+  partyUnverified: false,
+  znsConsent: { recorded: false, proven: false, source: null },
   calendarEventId: '00000000-0000-4000-8000-0000000000e1',
   meeting: { state: 'none', url: null },
   deal: null,

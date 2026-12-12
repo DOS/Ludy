@@ -957,6 +957,14 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayrollVarianceDigest: async () => ({
+      output: {
+        summary: 'Kỳ 2026-03 so với 2026-02 có tổng thực nhận tăng 7.000.000 đồng (+13,5%) và tổng thu nhập tăng 8.000.000 đồng (+13,3%).',
+        highlights: ['D1 tăng thực nhận +7.000.000 đồng (+25,0%).', 'E1 (D1) tăng thực nhận +5.700.000 đồng (+36,1%).'],
+        nextActions: ['Nhân sự và chủ doanh nghiệp kiểm tra biến động E1 trước khi duyệt kỳ lương.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

@@ -38,7 +38,7 @@ const DEAL_KEYS = ['amount', 'closedAt', 'createdAt', 'currency', 'expectedClose
 const QUOTE_KEYS = ['createdAt', 'dealId', 'dealTitle', 'expired', 'firstViewedAt', 'id', 'lineCount', 'number', 'partyId', 'partyName', 'revision', 'sentAt', 'sentVia', 'status', 'subtotal', 'tainted', 'total', 'updatedAt', 'validUntil', 'vatAmount', 'version'].sort();
 const QUOTE_FULL_KEYS = [...QUOTE_KEYS, 'buyer', 'lines', 'notes', 'terms'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'];
-const BOOKING_KEYS = ['deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'partyId', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone'].sort();
+const BOOKING_KEYS = ['consentProven', 'contactVerified', 'deal', 'endsAt', 'eventType', 'guest', 'id', 'meetingState', 'partyId', 'sourceTrust', 'startsAt', 'status', 'tainted', 'timeZone'].sort();
 
 interface McpDeal {
   id: string;
@@ -677,10 +677,38 @@ suite('the CRM MCP reads (#3860)', () => {
         expect(b.eventType).toMatchObject({ slug: 'tu-van', title: 'Tư vấn' });
       }
       const up1 = listed.bookings.find((b) => b.id === booking.up1) as Booking;
-      expect(up1).toMatchObject({ partyId: party.a1, meetingState: 'ready', timeZone: 'Asia/Ho_Chi_Minh', guest: { email: 'khach-up1@example.test', phone: '0901234567' } });
+      expect(up1).toMatchObject({ partyId: party.a1, contactVerified: true, consentProven: false, meetingState: 'ready', timeZone: 'Asia/Ho_Chi_Minh', guest: { email: 'khach-up1@example.test', phone: '0901234567' } });
       expect(up1.deal).toEqual({ id: deal.d1, title: 'Gói kế toán năm', stage: expect.any(String), status: 'open' });
-      expect(listed.bookings.find((b) => b.id === booking.up2)).toMatchObject({ partyId: null, deal: null, meetingState: 'none', guest: { note: null } });
-      expect(listed.bookings.find((b) => b.id === booking.cancelled)).toMatchObject({ status: 'cancelled', deal: { id: deal.d2 } });
+      expect(listed.bookings.find((b) => b.id === booking.up2)).toMatchObject({ partyId: null, contactVerified: false, consentProven: false, deal: null, meetingState: 'none', guest: { note: null } });
+      expect(listed.bookings.find((b) => b.id === booking.cancelled)).toMatchObject({ status: 'cancelled', contactVerified: false, consentProven: false, deal: { id: deal.d2 } });
+    });
+
+    it('reports consentProven and contactVerified accurately for unproven vs confirmed bookings (#8197)', async () => {
+      await sqlAdmin(
+        `UPDATE ludy_crm.booking
+         SET party_unverified = true, zns_consent_at = now(), zns_consent_version = '2026-12-zns-booking-v1', zns_consent_source = 'page_unverified'
+         WHERE org_id = $1 AND id = $2`,
+        [orgA, booking.up1],
+      );
+      try {
+        const unproven = (await bookings('owner', 'company')).bookings.find((b) => b.id === booking.up1) as Booking;
+        expect(unproven).toMatchObject({ partyId: party.a1, contactVerified: false, consentProven: false });
+        await sqlAdmin(
+          `UPDATE ludy_crm.booking
+           SET party_unverified = false, zns_consent_source = 'manual'
+           WHERE org_id = $1 AND id = $2`,
+          [orgA, booking.up1],
+        );
+        const proven = (await bookings('owner', 'company')).bookings.find((b) => b.id === booking.up1) as Booking;
+        expect(proven).toMatchObject({ partyId: party.a1, contactVerified: true, consentProven: true });
+      } finally {
+        await sqlAdmin(
+          `UPDATE ludy_crm.booking
+           SET party_unverified = false, zns_consent_at = NULL, zns_consent_version = NULL, zns_consent_source = NULL
+           WHERE org_id = $1 AND id = $2`,
+          [orgA, booking.up1],
+        );
+      }
     });
 
     it('sends the guest\'s name and note as one plain line, and never the meeting\'s join link, the host or the calendar event', async () => {

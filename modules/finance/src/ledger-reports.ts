@@ -16,6 +16,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import {
   PAYABLE_ACCOUNT,
   RECEIVABLE_ACCOUNT,
+  Chart,
   accountLedger,
   ledgerPeriod,
   partyLedger,
@@ -35,6 +36,8 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 // More journal lines than this in one period is refused rather than cut short: a partial ledger is wrong.
 export const LEDGER_LINE_LIMIT = 50_000;
+// The most lines of one account an answer carries when a window is asked for (#8172).
+export const LEDGER_ACCOUNT_PAGE_MAX = 500;
 
 // The books of one legal entity (#1280): legalEntityId as in zLegalEntityChoice.
 export const zLedgerPeriodInput = z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() });
@@ -81,14 +84,22 @@ interface LedgerDataRow {
   parties: Array<{ id: string; name: string; tax_code: string | null }>;
 }
 
-const periodTooLarge = () => new DomainError('PERIOD_TOO_LARGE', 422, `Kỳ này có hơn ${LEDGER_LINE_LIMIT} dòng bút toán; hãy chọn kỳ ngắn hơn`);
+// The one account's view reads every line of each entry that touches the account, so that is what it counts, and the message says so (#8172).
+const periodTooLarge = (accountView = false) =>
+  new DomainError(
+    'PERIOD_TOO_LARGE',
+    422,
+    accountView
+      ? `Các bút toán có phát sinh trên tài khoản này trong kỳ có hơn ${LEDGER_LINE_LIMIT} dòng (tính cả các dòng của tài khoản khác trong cùng bút toán); hãy chọn kỳ ngắn hơn`
+      : `Kỳ này có hơn ${LEDGER_LINE_LIMIT} dòng bút toán; hãy chọn kỳ ngắn hơn`,
+  );
 
 // The chart, the opening balance, the period's lines and their parties in ONE statement (#365): a statement sees one
 // snapshot even in the query's READ COMMITTED transaction, so an entry posted while the report reads is in all of it or
 // in none (four statements could show a reversal in the period without the entry it undoes in the opening balance).
 // The parts are typed Kysely queries; the statement around them only aggregates each into a JSON array. The lines are
 // those of one legal entity (#1280); the chart and the parties are the org's.
-async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number): Promise<LedgerData> {
+async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntityId: string, fiscalYearEndMonth?: number, accounts?: readonly string[]): Promise<LedgerData> {
   const period = ledgerPeriod(periodText, fiscalYearEndMonth ?? (await fiscalYearEndMonthForPeriod(ctx, periodText, legalEntityId)));
   // The org's whole chart (#319): the TT133 accounts and the org's sub-accounts, inactive ones included (posted lines
   // may name them). A sub-account's parent is its parent_code, so it rolls up into its parent like a TT133 account.
@@ -109,6 +120,8 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
     .where('j.entry_date', '<', period.from)
+    // One account's ledger (#8172): only the balances of that account and its sub-accounts are summed.
+    .$if(accounts !== undefined, (qb) => qb.where('l.account_code', 'in', accounts as string[]))
     .groupBy(['l.account_code', kept]);
 
   // The period's lines in posting order; the purchase invoice an entry records gives its reference. The aggregate
@@ -138,11 +151,21 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
     .where('j.legal_entity_id', '=', legalEntityId)
     .where('j.entry_date', '>=', period.from)
     .where('j.entry_date', '<=', period.to)
+    // One account's ledger (#8172): only the entries that have a line on the account or a sub-account, every line of each, so the counter accounts come out as they do from the whole period.
+    .$if(accounts !== undefined, (qb) => qb.where(sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line AS f WHERE f.org_id = j.org_id AND f.entry_id = j.id AND f.account_code IN (${sql.join(accounts ?? [])}))`))
     .orderBy('j.entry_date')
     .orderBy('j.created_at')
     .orderBy('j.id')
     .orderBy('l.line_no')
     .limit(LEDGER_LINE_LIMIT + 1);
+
+  // The same entry filter for the probe, which counts the lines the statement would read. For one account that is every line of each entry touching it, not only the account's own lines: the counter-account
+  // column of a line is the set of accounts on the other side of its entry, so those lines are what the answer is built from and what the limit must bound (#8172). Counting only the account's own lines
+  // would let any number of other lines through.
+  const accountEntries =
+    accounts === undefined
+      ? sql``
+      : sql`AND EXISTS (SELECT 1 FROM ludy_finance.journal_line AS f WHERE f.org_id = j.org_id AND f.entry_id = j.id AND f.account_code IN (${sql.join(accounts)}))`;
 
   // The parties the opening balance and the lines name.
   const parties = ctx.trx
@@ -161,6 +184,7 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
         SELECT 1 FROM ludy_finance.journal_entry AS j
         INNER JOIN ludy_finance.journal_line AS l ON l.org_id = j.org_id AND l.entry_id = j.id
         WHERE j.org_id = ${ctx.orgId} AND j.legal_entity_id = ${legalEntityId} AND j.entry_date >= ${period.from} AND j.entry_date <= ${period.to}
+          ${accountEntries}
         LIMIT ${LEDGER_LINE_LIMIT + 1}
       ) AS counted
     ),
@@ -186,7 +210,7 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
   if (!data) throw new Error('the ledger statement returned no row');
   // The count on the loaded lines stays as it was: the probe and the lines are one statement, so it cannot disagree, but it is the check the rest of the code was written against.
   if (data.too_large || data.lines.length > LEDGER_LINE_LIMIT) {
-    throw periodTooLarge();
+    throw periodTooLarge(accounts !== undefined);
   }
 
   const chart = [...mergeChart(data.tt133, data.own).values()]
@@ -319,16 +343,56 @@ export const ledgerPeriodQuery = defineQuery({
   handler: async (ctx, input): Promise<LedgerReport> => report(await loadLedgerData(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId))),
 });
 
+// The general ledger of one account as the account tab shows it (#8172): `lines` is the window asked for (every line when no `limit` is given, as before), `total` the number of lines of the whole account. The opening
+// balance, the turnover, the closing balance and each line's running balance are worked out on the whole account before the window is cut, so a window shows the figures the full list showed.
+export interface AccountLedgerPage extends AccountLedgerView {
+  total: number;
+  offset: number;
+}
+
+const unknownAccount = (accountCode: string) => new DomainError('UNKNOWN_ACCOUNT', 422, `Tài khoản ${accountCode} không có trong hệ thống tài khoản của tổ chức`);
+
+// The codes a ledger of `accountCode` covers: the account and its sub-accounts at any depth, by the chart, or null when the chart has no such account.
+function accountCodesWithin(chart: readonly ChartAccount[], accountCode: string): string[] | null {
+  if (!chart.some((a) => a.code === accountCode)) return null;
+  const tree = new Chart(chart);
+  return chart.filter((a) => tree.within(a.code, accountCode)).map((a) => a.code).sort();
+}
+
+// The org's chart as loadLedgerData reads it (the TT133 accounts and the org's sub-accounts, inactive ones included), read on its own to find which accounts the ledger of one account covers.
+async function chartOf(ctx: QueryContext): Promise<ChartAccount[]> {
+  const tt133 = await ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']).execute();
+  const own = await ctx.trx.selectFrom('ludy_finance.org_account').select(['code', 'name', 'parent_code', 'root_code', 'active']).where('org_id', '=', ctx.orgId).execute();
+  return [...mergeChart(tt133, own).values()].map((a) => ({ code: a.code, name: a.name, parentCode: a.parentCode })).sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+}
+
+const sameCodes = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((code, i) => code === b[i]);
+
+// The period's data for one account: only its balances and the entries that touch it are read, so a click on an account tab no longer loads every account's lines. The chart is read first to know the account set and
+// the statement returns the chart again; if the two differ (an account was added between them) the read is repeated with the set the statement saw, so the figures are never those of a stale set. After three
+// tries it falls back to the whole period, which is always right.
+async function loadAccountData(ctx: QueryContext, period: string, legalEntityId: string, accountCode: string): Promise<LedgerData> {
+  let codes = accountCodesWithin(await chartOf(ctx), accountCode);
+  if (codes === null) throw unknownAccount(accountCode);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const data = await loadLedgerData(ctx, period, legalEntityId, undefined, codes);
+    const seen = accountCodesWithin(data.chart, accountCode);
+    if (seen === null) throw unknownAccount(accountCode);
+    if (sameCodes(seen, codes)) return data;
+    codes = seen;
+  }
+  return loadLedgerData(ctx, period, legalEntityId);
+}
+
 export const ledgerAccountQuery = defineQuery({
   name: 'finance.ledger.account',
-  input: zLedgerPeriodInput.extend({ accountCode: zAccountCode }),
+  input: zLedgerPeriodInput.extend({ accountCode: zAccountCode, offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(LEDGER_ACCOUNT_PAGE_MAX).optional() }),
   access: ALL,
-  handler: async (ctx, input): Promise<AccountLedgerView> => {
-    const data = await loadLedgerData(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId));
-    if (!data.chart.some((a) => a.code === input.accountCode)) {
-      throw new DomainError('UNKNOWN_ACCOUNT', 422, `Tài khoản ${input.accountCode} không có trong hệ thống tài khoản của tổ chức`);
-    }
-    return ledgerView(data, input.accountCode);
+  handler: async (ctx, input): Promise<AccountLedgerPage> => {
+    const data = await loadAccountData(ctx, input.period, await resolveLegalEntity(ctx, input.legalEntityId), input.accountCode);
+    const view = ledgerView(data, input.accountCode);
+    const offset = input.offset ?? 0;
+    return { ...view, total: view.lines.length, offset, lines: view.lines.slice(offset, input.limit === undefined ? undefined : offset + input.limit) };
   },
 });
 

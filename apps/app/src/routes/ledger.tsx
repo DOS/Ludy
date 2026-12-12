@@ -3,7 +3,7 @@
 // lock (#329) and the year archive have their own Kết thúc kỳ tab (#3602). The financial statements tab (issue #154) shows the DRAFT B01-DNN and B02-DNN
 // of the same period, with a workbook of its own.
 import { Fragment, useState, type ReactNode } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { Alert } from '@ludy/ui/components/alert';
@@ -187,16 +187,31 @@ function PartyTable({
   );
 }
 
+// How many lines of an account the tab loads at a time (#8172).
+const ACCOUNT_PAGE = 200;
+
 function AccountLedger({ period, accountCode }: { period: string; accountCode: string }) {
   const t = useTranslations('ledger');
   const f = useFormat();
   const entity = useChosenEntity();
-  const query = useQuery({ ...orpc.ledger.account.queryOptions({ input: { period, accountCode, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  // The account's lines come ACCOUNT_PAGE at a time (#8172): the server works out the opening balance, the turnover, the closing balance and every running balance on the whole account, so the figures do not
+  // depend on how many pages are loaded.
+  const query = useInfiniteQuery({
+    ...orpc.ledger.account.infiniteOptions({
+      input: (offset: number) => ({ period, accountCode, legalEntityId: entity.legalEntityId, offset, limit: ACCOUNT_PAGE }),
+      initialPageParam: 0,
+      getNextPageParam: (last) => (last.offset + last.lines.length < last.total ? last.offset + last.lines.length : undefined),
+    }),
+    enabled: entity.ready,
+  });
   if (query.isPending) return <TableSkeleton columns={4} />;
   if (query.error) return <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />;
-  const ledger = query.data;
-  if (!ledger) return null;
+  const pages = query.data?.pages ?? [];
+  const first = pages[0];
+  if (!first) return null;
+  const ledger = { ...first, lines: pages.flatMap((page) => page.lines) };
   return (
+    <>
     <DataTable
       stickyFirstCol
       numeric={[6, 7, 8]}
@@ -269,6 +284,19 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
         </TableRow>
       )}
     </DataTable>
+      {ledger.total > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-3" data-testid="ledger-account-paging">
+          <p className="text-sm text-subtle-foreground" role="status" data-testid="ledger-account-shown">
+            {t('shown', { shown: String(ledger.lines.length), total: String(ledger.total) })}
+          </p>
+          {query.hasNextPage && (
+            <Button type="button" variant="outline" className="min-h-11" loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} data-testid="ledger-account-more">
+              {t('showMore')}
+            </Button>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 

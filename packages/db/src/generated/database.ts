@@ -369,6 +369,7 @@ export interface LudyNotesSchema {
   'ludy_notes.attachment': NotesAttachmentTable;
   'ludy_notes.link': NotesLinkTable;
   'ludy_notes.note': NotesNoteTable;
+  'ludy_notes.note_meta': NotesNoteMetaTable;
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
@@ -874,6 +875,11 @@ export interface CrmBookingTable {
   zns_consent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   zns_consent_version: string | null;
   zns_consent_source: string | null;
+  zns_consent_confirmed_by: string | null;
+  zns_consent_confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  party_unverified: Generated<boolean>;
+  party_verified_by: string | null;
+  party_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -910,6 +916,7 @@ export interface CrmBookingZnsSendTable {
   requested_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  phone_hash: string | null;
 }
 
 /** ludy_crm.deal_next_step */
@@ -961,6 +968,7 @@ export interface CrmDealTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  source_conversation_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.event_type */
@@ -1205,6 +1213,12 @@ export interface CrmSalesOrderShipmentTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status_history: ColumnType<unknown, string | undefined, string>;
+  cod_collected_vnd: string | null;
+  last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  next_poll_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  poll_backoff_count: Generated<number>;
 }
 
 /** ludy_crm.sales_order */
@@ -5055,6 +5069,9 @@ export interface KernelConversationTable {
   sender_unverified: Generated<boolean>;
   referral_ad_id: string | null;
   away_reply_last_day: string | null;
+  lead_form_name: ColumnType<string | null, string | null, NotGranted>;
+  lead_ad_name: ColumnType<string | null, string | null, NotGranted>;
+  lead_form_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.currency */
@@ -6393,6 +6410,20 @@ export interface NotesLinkTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   todo_id: ColumnType<string | null, string | null, NotGranted>;
   task_id: ColumnType<string | null, string | null, NotGranted>;
+}
+
+/** ludy_notes.note_meta */
+export interface NotesNoteMetaTable {
+  org_id: ColumnType<string, NotGranted, NotGranted>;
+  id: ColumnType<string, NotGranted, NotGranted>;
+  author_user_id: ColumnType<string, NotGranted, NotGranted>;
+  notebook_id: ColumnType<string | null, NotGranted, NotGranted>;
+  title: ColumnType<string, NotGranted, NotGranted>;
+  tags: ColumnType<string[], NotGranted, NotGranted>;
+  pinned: ColumnType<boolean, NotGranted, NotGranted>;
+  created_at: ColumnType<Date, NotGranted, NotGranted>;
+  updated_at: ColumnType<Date, NotGranted, NotGranted>;
+  archived_at: ColumnType<Date | null, NotGranted, NotGranted>;
 }
 
 /** ludy_notes.note */

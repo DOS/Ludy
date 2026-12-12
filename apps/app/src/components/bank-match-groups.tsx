@@ -7,19 +7,21 @@
 // and the screen says so.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { BankMatchLine } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { BankCandidatesSentence } from './bank-candidates-sentence.tsx';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { useChosenEntity } from './entity-switcher.tsx';
 import { useMatchText } from './bank-match-text.ts';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, LoadError, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { fromUnits, toUnits } from '../lib/decimal.ts';
 import { needsSecondApprover, summarizeApproval, voucherRequestOf } from '../lib/bank-groups.ts';
 import { planBatches, sendBatches, type BulkBatch, type BulkProgress } from '../lib/review.ts';
 
@@ -50,6 +52,10 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
   const [run, setRun] = useState<Run | null>(null);
   const clean = groups.data?.clean ?? [];
   const look = groups.data?.look ?? [];
+  // The batch is exactly the lines on screen; what the server did not send (`more`) is not in it. The dialog names how many and the total of their amounts (#8169).
+  const cleanTotal = fromUnits(clean.reduce((sum, item) => sum + toUnits(item.line.amount.replace(/^-/, '')), 0n));
+  // A second tap while the first is on its way starts nothing: the ref answers before the run has had time to show.
+  const batchTap = useRef(false);
 
   async function approve(current: Run) {
     setRun({ ...current, phase: 'approving', sending: true, stopped: false, progress: { ...current.progress, error: null } });
@@ -158,7 +164,8 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
 
   if (groups.isLoading) return null;
   if (groups.error && !groups.data) return <LoadError error={groups.error} refetch={groups.refetch} isFetching={groups.isFetching} />;
-  if (clean.length === 0 && look.length === 0) return null;
+  // The notice that only the first lines were read stands on its own when those lines gave nothing to show (#8167): hiding it would read as "nothing to match" while the period holds more.
+  if (clean.length === 0 && look.length === 0 && !groups.data?.more) return null;
   return (
     <Card className="mb-4 space-y-3 p-4" data-testid="match-groups">
       {clean.length > 0 && (
@@ -167,9 +174,22 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
             <p className="text-sm font-medium text-foreground">{t('cleanTitle', { count: clean.length })}</p>
             <p className="text-xs text-subtle-foreground">{canApprove ? t('cleanHintApprove') : t('cleanHintAsk')}</p>
           </div>
-          <Button type="button" data-testid="match-clean-action" onClick={() => void start(clean)}>
+          <ConfirmDialog
+            title={canApprove ? t('cleanConfirm.titleApprove', { count: clean.length }) : t('cleanConfirm.titleAsk', { count: clean.length })}
+            description={`${canApprove ? t('cleanConfirm.descriptionApprove', { count: clean.length, total: f.money(cleanTotal) }) : t('cleanConfirm.descriptionAsk', { count: clean.length, total: f.money(cleanTotal) })}${groups.data?.more ? ` ${t('cleanConfirm.more')}` : ''}`}
+            confirm={canApprove ? t('cleanConfirm.yesApprove') : t('cleanConfirm.yesAsk')}
+            cancel={t('cleanConfirm.keep')}
+            render={<Button type="button" data-testid="match-clean-action" />}
+            onConfirm={() => {
+              if (batchTap.current) return;
+              batchTap.current = true;
+              void start(clean).finally(() => {
+                batchTap.current = false;
+              });
+            }}
+          >
             {canApprove ? t('cleanApprove', { count: clean.length }) : t('cleanAsk', { count: clean.length })}
-          </Button>
+          </ConfirmDialog>
         </div>
       )}
       {clean.length > 0 && (
@@ -198,7 +218,11 @@ export function BankMatchGroups({ slug, bankAccount, month, canApprove }: { slug
           </ul>
         </div>
       )}
-      {groups.data?.more && <p className="text-xs text-warning">{t('more')}</p>}
+      {groups.data?.more && (
+        <p className="text-xs text-warning" role="status" data-testid="match-more">
+          {t('more')}
+        </p>
+      )}
     </Card>
   );
 }

@@ -53,23 +53,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
-// The private MCP tools of a member (#7647 step 1) read meetings through one definer helper, registered here before its migration so `Invariant suite (from base)` stays green against it. Like
-// is_agent_meeting_reader it is a sealed-context boolean helper (no user id parameter, it asks the sealed member), it writes nothing, and it is reached only through the read policies of the
-// member catalog's meeting tables; the date is the longest this may stay pending.
-const MCP_MEMBER_PRIVATE_PENDING: PendingEntry = { reason: '#7647 (private MCP tools of a member, step 1)', expires: '2027-01-31' };
-// PDPL erasure scrub for project comms idempotency responses (#8040 step 1): pre-registered here before its migration so `Invariant suite (from base)` stays green against step 2.
-const COMMS_SCRUB_PENDING: PendingEntry = { reason: '#8040 (PDPL erasure scrub for project comms idempotency responses, step 1)', expires: '2027-01-15' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
-  [
-    'ludy_kernel.idempotency_scrub_personal_data_comms(text[],text[],text[],text[],text[],text[],text[])',
-    'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; #8040 PDPL erasure scrub for project comms idempotency responses)',
-    COMMS_SCRUB_PENDING,
-  ],
-  [
-    'ludy_meetings.is_mcp_member_meeting_reader(uuid,uuid)',
-    'sealed-context boolean definer for the member catalog (asks ctx_org_id and ctx_mcp_member_id, recorder or attendee of the meeting only); only a read policy of the member catalog reaches it, after Runtime enforces MODULE_OFF and entitlement',
-    MCP_MEMBER_PRIVATE_PENDING,
-  ],
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -368,6 +352,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.file_original_restore(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.global_kill_switch_on(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.idempotency_scrub_deleted_roadmap_signals(text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.idempotency_scrub_personal_data_comms(text[],text[],text[],text[],text[],text[],text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.idempotency_scrub_personal_data_roadmap_signals(text[],text[],text[],boolean)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.idempotency_scrub_personal_data_triage(text[],text[],text[],text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.idempotency_scrub_supplier_bank_last4(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
@@ -513,6 +498,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.is_agent_meeting_reader(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.is_briefing_meeting_reader(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.is_briefing_vy_lines_enabled(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_meetings.is_mcp_member_meeting_reader(uuid,uuid)', 'sealed-context boolean definer for the member catalog (asks ctx_org_id and ctx_mcp_member_id, recorder or attendee of the meeting only); only a read policy of the member catalog reaches it, after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_meetings.is_meeting_reader(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.is_meeting_recorder(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.is_org_minutes_meeting(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
