@@ -99,6 +99,7 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
       sourceType: string;
       sourceId: string;
       reversesEntryId?: string | null;
+      voidDocumentId?: string | null;
       lines: ReadonlyArray<{ account: string; debit: string; credit: string; partyId?: string | null }>;
     },
   ): Promise<string> {
@@ -131,6 +132,14 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
           [org.orgId, entryId, lineNo, line.account, line.debit, line.credit, line.partyId ?? null, org.entity],
         );
         lineNo += 1;
+      }
+      if (opts.voidDocumentId) {
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_document_void
+             (org_id, document_id, reversal_entry_id, reason)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4)`,
+          [org.orgId, opts.voidDocumentId, entryId, 'Cross-month reversal test'],
+        );
       }
       await client.query('COMMIT');
       return entryId;
@@ -474,6 +483,7 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
       sourceType: 'finance.journal_reversal',
       sourceId: randomUUID(),
       reversesEntryId: sale.entryId,
+      voidDocumentId: sale.docId,
       lines: [
         { account: '131', debit: '0', credit: '10000000', partyId: cust },
         { account: '5111', debit: '10000000', credit: '0' },

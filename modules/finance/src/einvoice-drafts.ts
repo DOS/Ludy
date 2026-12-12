@@ -308,10 +308,14 @@ export async function listEInvoiceDrafts(
     if (!firstKind.has(c.original_draft_id)) firstKind.set(c.original_draft_id, c.correction_kind);
     if (c.correction_kind === 'replacement') replaced.add(c.original_draft_id);
   }
-  const items = rows.map((row) => {
+  const items: EInvoiceDraftSummary[] = rows.map((row) => {
     const seriesSymbol = row.series_id ? (seriesSymbols.get(row.series_id) ?? null) : null;
     const seriesKind = seriesSymbol ? classifyEInvoiceSeries(seriesSymbol) : null;
     const draft = buildDraft(row, linesByDraft.get(row.id) ?? [], today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null), seriesSymbol);
+    const correction =
+      (row.correction_kind === 'adjustment' || row.correction_kind === 'replacement') && row.original_draft_id
+        ? { kind: row.correction_kind, originalDraftId: row.original_draft_id }
+        : null;
     return {
       id: row.id,
       state: row.state,
@@ -332,8 +336,7 @@ export async function listEInvoiceDrafts(
       buyerHasTaxCode: row.buyer_tax_code !== null && row.buyer_tax_code !== '',
       seriesSymbol,
       seriesKind,
-      correction:
-        (row.correction_kind === 'adjustment' || row.correction_kind === 'replacement') && row.original_draft_id ? { kind: row.correction_kind, originalDraftId: row.original_draft_id } : null,
+      correction,
       correctedBy: firstKind.get(row.id) ?? null,
       replaced: replaced.has(row.id),
     };
