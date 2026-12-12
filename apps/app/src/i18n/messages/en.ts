@@ -37469,7 +37469,7 @@ export const en = {
       daysOverdue: '{days, plural, one {# day overdue} other {# days overdue}}',
       renewalNotice: 'Renewal notice due {date}',
       renewalExpiry: 'Expires {date}',
-      daysLeft: '{days, plural, =0 {Today} one {# day left} other {# days left}}',
+      daysLeft: '{days, plural, =0 {Due today} one {# day left} other {# days left}}',
       moreRows: '{count, plural, one {and # more item} other {and # more items}}',
       missingAmountNote: '{count, plural, one {# payment has no amount and is not in the total.} other {# payments have no amount and are not in the total.}}',
       copyStaffButton: 'Copy for Zalo',
