@@ -12,7 +12,7 @@ export interface MonthEndReportCacheKey {
   kind: MonthEndReportKind;
   orgId: string;
   userId: string;
-  legalEntityId: string | undefined;
+  legalEntityId: string | null | undefined;
   month: string;
   topLimit?: number | undefined;
 }

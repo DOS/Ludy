@@ -613,7 +613,10 @@ describe('MonthEndHubView rendering', () => {
     });
 
     const findQuery = (prefix: string[]) =>
-      recordedQueries.find((q) => Array.isArray(q.queryKey) && prefix.every((p, idx) => q.queryKey[idx] === p));
+      recordedQueries.find((q) => {
+        const key = q.queryKey;
+        return Array.isArray(key) && prefix.every((p, idx) => key[idx] === p);
+      });
 
     expect(findQuery(['financeMonthEnd', 'crossAudit'])).toMatchObject({ enabled: true, refetchInterval: 60_000 });
     expect(findQuery(['financeMonthEnd', 'managerialPnl'])).toMatchObject({ enabled: false, refetchInterval: false });
