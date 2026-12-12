@@ -435,6 +435,14 @@ import {
   zChatStatus,
   zChatStatusInput,
 } from './meeting-chat.ts';
+import {
+  zNoteShareLinkCreate,
+  zNoteShareLinkCreated,
+  zNoteShareLinkItem,
+  zNoteShareLinkListInput,
+  zNoteShareLinkRevokeInput,
+  zNoteShareLinkRevoked,
+} from './notes-share.ts';
 
   // Members' notes (#1671, ADR-0037), when the deployment runs the notes module: private to their author or shared with
   // the org; the database's row policies decide what each caller reads. Viewers read none.
@@ -461,6 +469,12 @@ export const notesContract = {
   attachments: {
     list: oc.input(zNoteRef).output(z.array(zNoteAttachment)),
     delete: oc.input(zNoteAttachmentRef).output(zNoteAttachmentDeleted),
+  },
+  // Public read-only share-to-web links for shared org notes (#8344, Wave 17A Slice 2).
+  shareLinks: {
+    list: oc.input(zNoteShareLinkListInput).output(z.array(zNoteShareLinkItem)),
+    create: oc.input(zNoteShareLinkCreate).output(zNoteShareLinkCreated),
+    revoke: oc.input(zNoteShareLinkRevokeInput).output(zNoteShareLinkRevoked),
   },
   // Notebooks and 2-level stacks (#3559): private to their author or shared with the org.
   notebooks: {

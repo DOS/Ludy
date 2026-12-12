@@ -137,10 +137,10 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/-/c/:token': { app: 'email', gate: 'sql', why: '#545 Email E8 (campaign click count and safe redirect gated via publicPageAllowed + ludy_email.public_page_org + campaign_click_resolve -> opaque 404)' },
   // #8037 (ADR-0068 Step 2, Refs #8026): optional signed external OIDC org sync webhook port (kernel-level, 404 when off or unconfigured).
   '/api/internal/external-org/webhook': { app: 'kernel', gate: 'kernel', why: '#8037 (ADR-0068 Step 2: optional signed external org sync webhook; returns 404 when EXTERNAL_ORG_SYNC_MODE=off or no verifier injected; enforces rate limit, body cap, signature, replay window, and idempotency before kernel.org.sync_external_system)' },
-  // #8344 (Wave 17A Slice 2 Step 0b, Refs #8337): public read-only shared org note links and optional email OTP; Slice 2 moves each route from 'pending' to 'sql' via ludy_notes.public_page_org + runtime.appEntitled + note_share_* definers -> opaque 404.
-  '/api/notes/share/view': { app: 'notes', gate: 'pending', why: '#8344 (Wave 17A Slice 2 public note share link view pre-registration; Slice 2 moves to sql gate via ludy_notes.public_page_org + runtime.appEntitled + note_share_link_view / note_share_link_open -> opaque 404)' },
-  '/api/notes/share/otp/request': { app: 'notes', gate: 'pending', why: '#8344 (Wave 17A Slice 2 public note share link OTP request pre-registration; Slice 2 moves to sql gate via ludy_notes.public_page_org + runtime.appEntitled + note_share_otp_request -> opaque 404)' },
-  '/api/notes/share/otp/verify': { app: 'notes', gate: 'pending', why: '#8344 (Wave 17A Slice 2 public note share link OTP verify pre-registration; Slice 2 moves to sql gate via ludy_notes.public_page_org + runtime.appEntitled + note_share_otp_verify -> opaque 404)' },
+  // #8344 (Wave 17A Slice 2, Refs #8337): public read-only shared org note links and optional email OTP gated via ludy_notes.public_page_org + runtime.appEntitled + note_share_* definers -> opaque 404.
+  '/api/notes/share/view': { app: 'notes', gate: 'sql', why: '#8344 (Wave 17A Slice 2 public note share link view gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + note_share_link_view / note_share_link_open -> opaque 404)' },
+  '/api/notes/share/otp/request': { app: 'notes', gate: 'sql', why: '#8344 (Wave 17A Slice 2 public note share link OTP request gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + note_share_otp_request -> opaque 404)' },
+  '/api/notes/share/otp/verify': { app: 'notes', gate: 'sql', why: '#8344 (Wave 17A Slice 2 public note share link OTP verify gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + note_share_otp_verify -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

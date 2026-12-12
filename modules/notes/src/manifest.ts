@@ -25,6 +25,16 @@ export const notesManifest = defineModule({
         ['org_id', 'id', 'author_user_id', 'notebook_id', 'pinned', 'created_at', 'updated_at', 'archived_at'],
         { title: 'pii', tags: 'pii' },
       ),
+      // Public read-only share-to-web capability links for shared org notes (#8344, Wave 17A Slice 2): SHA-256 token_hash only.
+      note_share_link: columns(
+        ['org_id', 'id', 'note_id', 'token_hash', 'require_otp', 'expires_at', 'revoked_at', 'created_by', 'created_at', 'updated_at'],
+        { allowed_emails: 'contact' },
+      ),
+      // Definer-only short-lived hashed 6-digit email OTP challenges for OTP-gated shared note links (#8344, Wave 17A Slice 2).
+      note_share_otp: columns(
+        ['org_id', 'id', 'share_link_id', 'email_hash', 'ip_hash', 'otp_sha256', 'expires_at', 'attempts', 'verified_at', 'invalidated_at', 'created_at'],
+        { email: 'contact' },
+      ),
       // Quick note templates (#3562), private to their author or shared with the org.
       note_template: columns(
         ['org_id', 'id', 'author_user_id', 'visibility', 'revision', 'created_at', 'updated_at'],
@@ -65,6 +75,7 @@ export const notesManifest = defineModule({
     { type: 'notes.attachment', table: 'attachment', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.note', table: 'note', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.notebook', table: 'notebook', legalEntityScoped: false, audit: 'command' },
+    { type: 'notes.share_link', table: 'note_share_link', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.template', table: 'note_template', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.todo', table: 'todo', legalEntityScoped: false, audit: 'command' },
     { type: 'notes.todo_list', table: 'todo_list', legalEntityScoped: false, audit: 'command' },

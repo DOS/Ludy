@@ -285,6 +285,7 @@ export const EXPORT_TABLES = {
   'notes.attachment': { from: 'ludy_notes.attachment', omit: ['search'] },
   'notes.notebook': { from: 'ludy_notes.notebook', omit: [] },
   'notes.link': { from: 'ludy_notes.link', omit: [] },
+  'notes.note_share_link': { from: 'ludy_notes.note_share_link', omit: ['token_hash'] },
   'notes.note_template': { from: 'ludy_notes.note_template', omit: [] },
   'notes.private_count': { from: 'ludy_notes.private_counts()', omit: [] },
   'notes.private_notebook_count': { from: 'ludy_notes.private_notebook_counts()', omit: [] },
