@@ -36,6 +36,7 @@ export * from './finance-month-end.ts';
 export * from './finance-periodic-ops.ts';
 export * from './finance-risk-control.ts';
 export * from './finance-year-end.ts';
+export * from './finance-bad-debt-provision.ts';
 export * from './finance-fx-revaluation.ts';
 export * from './finance-fx-rates.ts';
 export * from './finance-cash-forecast.ts';
