@@ -12,7 +12,7 @@
 //   an edit of a posting.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { voucherCode, zAccountCode, zId, zLedgerPeriod, zBankMatchedBy, type BankLookWhy, type BankMatchGroups, type BankMatched, type BankMatchLine, type VoucherType } from '@ludy/kernel-contract';
+import { voucherCode, zAccountCode, zId, zLedgerPeriod, zBankMatchedBy, type BankLineVoucher, type BankLookWhy, type BankMatchGroups, type BankMatched, type BankMatchLine, type VoucherType } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
@@ -135,7 +135,7 @@ export const bankMatchGroups = defineQuery({
     type PreparedRow = {
       id: string;
       line: (typeof orderedOpen)[number];
-      made: Awaited<ReturnType<typeof lineMatchesFor>> extends Map<string, infer R> ? R['made'] : never;
+      made: BankLineVoucher;
       truncated: boolean;
       partyId: string | null;
       exactInvoices: Array<{ series: string; number: string }>;
