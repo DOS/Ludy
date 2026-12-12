@@ -19,6 +19,7 @@ import { CeremonyPricingTableField } from '../components/sign/ceremony-pricing-t
 import { CeremonyMissingFieldsGuard } from '../components/sign/ceremony-missing-fields-guard.tsx';
 import { CeremonyDraftPreviewDialog } from '../components/sign/ceremony-draft-preview-dialog.tsx';
 import { CeremonyDraftRestoreBanner } from '../components/sign/ceremony-draft-restore-banner.tsx';
+import { CeremonyPreSignSummaryCard } from '../components/sign/ceremony-pre-sign-summary-card.tsx';
 import { CounterpartySummaryBanner } from '../components/sign/shared-summary-card.tsx';
 import {
   CeremonyCommentsDrawer,
@@ -2822,6 +2823,16 @@ export function SignCeremonyReadyView(props: SignCeremonyReadyViewProps) {
           ) : null}
         </div>
       </div>
+
+      <CeremonyPreSignSummaryCard
+        viewState={viewState}
+        visibleFields={visibleFields}
+        incompleteRequiredCount={incompleteRequired.length}
+        isApproverCeremony={isApproverCeremony}
+        computedPricingTotals={logicEval.computedPricingTables}
+        onJumpNextRequired={!isApproverCeremony && incompleteRequired.length > 0 ? triggerGuidedJump : undefined}
+        onOpenFullTerms={() => setMobileTermsOpen(true)}
+      />
 
       {!isApproverCeremony ? (
         <div
