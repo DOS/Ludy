@@ -46,6 +46,13 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
   let worker: Runtime;
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -72,6 +79,9 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
       DATABASE_URL: adminUrl,
       AUTH_JWT_SECRET: 'notes-share-test-jwt-secret-0123456789abcdef',
       AUTH_ISSUER: 'ludy-auth',
+      AUTH_SESSION_CHECK: 'off',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: '/nonexistent',
       PUBLIC_URL: 'https://app.ludy.test',
     });
     return createHttpApp({
@@ -521,8 +531,8 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     // 6. PDPL erasure removes note_share_otp rows AND strips allowed_emails + revokes link when allowlist empties.
     await app.execute(
       'kernel.personal_data.erase',
-      { value: allowedEmail, confirm: true },
-      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      { value: allowedEmail },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
     );
     const afterErase = await admin(async (c) => {
       const otps = await c.query<{ n: number }>(
