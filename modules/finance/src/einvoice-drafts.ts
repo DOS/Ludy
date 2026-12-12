@@ -252,81 +252,104 @@ export async function loadDraft(ctx: Ctx, id: string, today: string): Promise<EI
   return buildDraft(row, await selectLines(ctx).where('draft_id', '=', id).execute(), today, rateDateOf(row, original?.invoice_date ?? null), series?.symbol ?? null);
 }
 
+export const EINVOICE_DRAFT_LIST_LIMIT = 200;
+
+export type EInvoiceDraftListResult = EInvoiceDraftSummary[] & { readonly truncated?: boolean };
+
+export async function listEInvoiceDrafts(
+  ctx: Ctx,
+  input: { legalEntityId?: string | undefined; limit?: number | undefined } = {},
+): Promise<{ items: EInvoiceDraftSummary[]; truncated: boolean }> {
+  const today = await databaseToday(ctx.trx);
+  const cap = Math.max(1, Math.min(input.limit ?? EINVOICE_DRAFT_LIST_LIMIT, EINVOICE_DRAFT_LIST_LIMIT));
+  let list = selectDrafts(ctx);
+  if (input.legalEntityId) list = list.where('legal_entity_id', '=', input.legalEntityId);
+  const probed = await list.orderBy('invoice_date', 'desc').orderBy('id', 'desc').limit(cap + 1).execute();
+  const truncated = probed.length > cap;
+  const rows = truncated ? probed.slice(0, cap) : probed;
+  // The lines of all of them in one read, grouped by draft_id in O(M).
+  const lines = rows.length === 0 ? [] : await selectLines(ctx).where('draft_id', 'in', rows.map((r) => r.id)).execute();
+  const linesByDraft = new Map<string, LineRow[]>();
+  for (const line of lines) {
+    const bucket = linesByDraft.get(line.draft_id);
+    if (bucket) bucket.push(line);
+    else linesByDraft.set(line.draft_id, [line]);
+  }
+  // The dates of the originals the correcting drafts of this page correct, in one read.
+  const originalIds = [...new Set(rows.flatMap((r) => (r.original_draft_id ? [r.original_draft_id] : [])))];
+  const originals = new Map(
+    originalIds.length === 0 ? [] : (await selectDrafts(ctx).select(['id', 'invoice_date']).where('id', 'in', originalIds).execute()).map((o) => [o.id, o.invoice_date] as const),
+  );
+  // The series symbols of the drafts on this page, in one read (zero N+1).
+  const seriesIds = [...new Set(rows.flatMap((r) => (r.series_id ? [r.series_id] : [])))];
+  const seriesSymbols = new Map(
+    seriesIds.length === 0
+      ? []
+      : (await ctx.trx.selectFrom('ludy_finance.einvoice_series').select(['id', 'symbol']).where('org_id', '=', ctx.orgId).where('id', 'in', seriesIds).execute()).map((s) => [s.id, s.symbol] as const),
+  );
+  // The issued corrections of the issued invoices of this page, in one read: the method of the first one (the next correction keeps it) and whether the invoice was replaced (#2504). The
+  // corrections are looked for beyond the page: a correction made later is not among the 200 newest only when the invoice is old, and the original is then on this page.
+  const issuedIds = rows.filter((r) => r.state === 'issued').map((r) => r.id);
+  const corrections =
+    issuedIds.length === 0
+      ? []
+      : await ctx.trx
+          .selectFrom('ludy_finance.einvoice_draft')
+          .select(['original_draft_id', 'correction_kind', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('state', '=', 'issued')
+          .where('original_draft_id', 'in', issuedIds)
+          .orderBy('created_at')
+          .execute();
+  const firstKind = new Map<string, 'adjustment' | 'replacement'>();
+  const replaced = new Set<string>();
+  for (const c of corrections) {
+    if (!c.original_draft_id || (c.correction_kind !== 'adjustment' && c.correction_kind !== 'replacement')) continue;
+    if (!firstKind.has(c.original_draft_id)) firstKind.set(c.original_draft_id, c.correction_kind);
+    if (c.correction_kind === 'replacement') replaced.add(c.original_draft_id);
+  }
+  const items = rows.map((row) => {
+    const seriesSymbol = row.series_id ? (seriesSymbols.get(row.series_id) ?? null) : null;
+    const seriesKind = seriesSymbol ? classifyEInvoiceSeries(seriesSymbol) : null;
+    const draft = buildDraft(row, linesByDraft.get(row.id) ?? [], today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null), seriesSymbol);
+    return {
+      id: row.id,
+      state: row.state,
+      date: row.invoice_date,
+      // A consumer gave no name: the list says what the invoice will say (#3709).
+      buyerName: buyerNameOnInvoice(row.buyer_kind, row.buyer_name),
+      buyerIdentity: ((identity) => (identity ? { kind: identity.kind, masked: maskBuyerIdentity(identity.value) } : null))(identityOf(row)),
+      total: plain(row.total),
+      issueCount: draft.issues.length,
+      issuedNumber: row.issued_number,
+      issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : null,
+      eodTransmissionState: row.eod_transmission_state,
+      eodTransmittedAt: row.eod_transmitted_at ? new Date(row.eod_transmitted_at).toISOString() : null,
+      errorCode: row.error_code,
+      evidenceStored: row.signed_file_id !== null,
+      updatedAt: new Date(row.updated_at).toISOString(),
+      buyerKind: row.buyer_kind,
+      buyerHasTaxCode: row.buyer_tax_code !== null && row.buyer_tax_code !== '',
+      seriesSymbol,
+      seriesKind,
+      correction:
+        (row.correction_kind === 'adjustment' || row.correction_kind === 'replacement') && row.original_draft_id ? { kind: row.correction_kind, originalDraftId: row.original_draft_id } : null,
+      correctedBy: firstKind.get(row.id) ?? null,
+      replaced: replaced.has(row.id),
+    };
+  });
+  return { items, truncated };
+}
+
 export const einvoiceDraftList = defineQuery({
   name: 'finance.einvoice_draft.list',
   // The entity on screen; left out, every draft the caller may see.
   input: z.object({ legalEntityId: zId.optional() }),
   access: ALL,
-  handler: async (ctx, input): Promise<EInvoiceDraftSummary[]> => {
-    const today = await databaseToday(ctx.trx);
-    let list = selectDrafts(ctx);
-    if (input.legalEntityId) list = list.where('legal_entity_id', '=', input.legalEntityId);
-    const rows = await list.orderBy('invoice_date', 'desc').orderBy('id', 'desc').limit(200).execute();
-    // The lines of all of them in one read.
-    const lines = rows.length === 0 ? [] : await selectLines(ctx).where('draft_id', 'in', rows.map((r) => r.id)).execute();
-    // The dates of the originals the correcting drafts of this page correct, in one read.
-    const originalIds = [...new Set(rows.flatMap((r) => (r.original_draft_id ? [r.original_draft_id] : [])))];
-    const originals = new Map(
-      originalIds.length === 0 ? [] : (await selectDrafts(ctx).select(['id', 'invoice_date']).where('id', 'in', originalIds).execute()).map((o) => [o.id, o.invoice_date] as const),
-    );
-    // The series symbols of the drafts on this page, in one read (zero N+1).
-    const seriesIds = [...new Set(rows.flatMap((r) => (r.series_id ? [r.series_id] : [])))];
-    const seriesSymbols = new Map(
-      seriesIds.length === 0
-        ? []
-        : (await ctx.trx.selectFrom('ludy_finance.einvoice_series').select(['id', 'symbol']).where('org_id', '=', ctx.orgId).where('id', 'in', seriesIds).execute()).map((s) => [s.id, s.symbol] as const),
-    );
-    // The issued corrections of the issued invoices of this page, in one read: the method of the first one (the next correction keeps it) and whether the invoice was replaced (#2504). The
-    // corrections are looked for beyond the page: a correction made later is not among the 200 newest only when the invoice is old, and the original is then on this page.
-    const issuedIds = rows.filter((r) => r.state === 'issued').map((r) => r.id);
-    const corrections =
-      issuedIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_finance.einvoice_draft')
-            .select(['original_draft_id', 'correction_kind', 'created_at'])
-            .where('org_id', '=', ctx.orgId)
-            .where('state', '=', 'issued')
-            .where('original_draft_id', 'in', issuedIds)
-            .orderBy('created_at')
-            .execute();
-    const firstKind = new Map<string, 'adjustment' | 'replacement'>();
-    const replaced = new Set<string>();
-    for (const c of corrections) {
-      if (!c.original_draft_id || (c.correction_kind !== 'adjustment' && c.correction_kind !== 'replacement')) continue;
-      if (!firstKind.has(c.original_draft_id)) firstKind.set(c.original_draft_id, c.correction_kind);
-      if (c.correction_kind === 'replacement') replaced.add(c.original_draft_id);
-    }
-    return rows.map((row) => {
-      const seriesSymbol = row.series_id ? (seriesSymbols.get(row.series_id) ?? null) : null;
-      const seriesKind = seriesSymbol ? classifyEInvoiceSeries(seriesSymbol) : null;
-      const draft = buildDraft(row, lines.filter((l) => l.draft_id === row.id), today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null), seriesSymbol);
-      return {
-        id: row.id,
-        state: row.state,
-        date: row.invoice_date,
-        // A consumer gave no name: the list says what the invoice will say (#3709).
-        buyerName: buyerNameOnInvoice(row.buyer_kind, row.buyer_name),
-        buyerIdentity: ((identity) => (identity ? { kind: identity.kind, masked: maskBuyerIdentity(identity.value) } : null))(identityOf(row)),
-        total: plain(row.total),
-        issueCount: draft.issues.length,
-        issuedNumber: row.issued_number,
-        issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : null,
-        eodTransmissionState: row.eod_transmission_state,
-        eodTransmittedAt: row.eod_transmitted_at ? new Date(row.eod_transmitted_at).toISOString() : null,
-        errorCode: row.error_code,
-        evidenceStored: row.signed_file_id !== null,
-        updatedAt: new Date(row.updated_at).toISOString(),
-        buyerKind: row.buyer_kind,
-        buyerHasTaxCode: row.buyer_tax_code !== null && row.buyer_tax_code !== '',
-        seriesSymbol,
-        seriesKind,
-        correction:
-          (row.correction_kind === 'adjustment' || row.correction_kind === 'replacement') && row.original_draft_id ? { kind: row.correction_kind, originalDraftId: row.original_draft_id } : null,
-        correctedBy: firstKind.get(row.id) ?? null,
-        replaced: replaced.has(row.id),
-      };
-    });
+  handler: async (ctx, input): Promise<EInvoiceDraftListResult> => {
+    const { items, truncated } = await listEInvoiceDrafts(ctx, input);
+    Object.defineProperty(items, 'truncated', { value: truncated, enumerable: false, configurable: true });
+    return items;
   },
 });
 

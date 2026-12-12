@@ -447,7 +447,8 @@ export const ledgerExport = defineCommand({
   sideEffect: 'none',
   access: ALL,
   handler: async (ctx, input) => {
-    ctx.audit({ period: input.period, lines: input.lines, ...(input.legalEntityId ? { legal_entity_id: input.legalEntityId } : {}) });
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    ctx.audit({ period: input.period, lines: input.lines, ...(input.legalEntityId ? { legal_entity_id: legalEntityId } : {}) });
     return { ok: true as const };
   },
 });
