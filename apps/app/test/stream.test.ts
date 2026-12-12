@@ -5,7 +5,7 @@ import { RPCLink } from '@orpc/client/fetch';
 import type { ContractRouterClient } from '@orpc/contract';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { QueryClient, type QueryKey } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STAGED_STATEMENTS_LIMIT, STREAM_HINT_MANY_ID, type contract } from '@ludy/kernel-contract';
 import {
   ACCESS_RETRY_MS,
@@ -428,6 +428,8 @@ describe('invalidateHints', () => {
 });
 
 describe('createHintBatcher', () => {
+  afterEach(() => vi.useRealTimers());
+
   const hint = (id: string, type: 'journal_entry' | 'document' = 'journal_entry') => ({ type, id }) as const;
 
   function setup() {
