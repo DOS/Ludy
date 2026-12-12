@@ -14,6 +14,8 @@
   --danger-bg: #fef2f2;
   --warning: #92400e;
   --warning-bg: #fffbeb;
+  --ok: #166534;
+  --ok-bg: #f0fdf4;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -25,6 +27,8 @@
     --danger-bg: #450a0a;
     --warning: #fbbf24;
     --warning-bg: #451a03;
+    --ok: #86efac;
+    --ok-bg: #052e16;
   }
 }
 
@@ -443,6 +447,119 @@ input[type='time'] {
 .home-secondary button {
   width: 100%;
   text-align: center;
+}
+
+.home-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.home-card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.home-inline-btn {
+  flex-shrink: 0;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.home-upcoming-list,
+.home-perms-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-upcoming-list:empty,
+.home-perms-list:empty {
+  display: none;
+}
+
+.home-upcoming-item,
+.home-perm-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg);
+}
+
+.home-upcoming-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.home-upcoming-title {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.home-upcoming-detail {
+  margin: 0;
+}
+
+.home-upcoming-btn,
+.home-perm-btn {
+  width: 100%;
+  text-align: center;
+  font-size: 13px;
+}
+
+.home-perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.home-perm-name {
+  font-weight: 600;
+}
+
+.home-perm-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.home-perm-badge[data-tone='ok'] {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: var(--ok);
+}
+
+.home-perm-badge[data-tone='warn'] {
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-color: var(--warning);
+}
+
+.home-perm-hint {
+  margin: 0;
 }
 
 .home-footer {

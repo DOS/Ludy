@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit, SSR, and mounted DOM tests for Slice C (#5683, Refs #5673): SSE streaming client,
-// interruptRun, COWORKER_ROSTER switcher, ADR-0018 tainted-output safety, calm fallback states, and a11y.
+// Unit, SSR, and mounted DOM tests for Slice C (#5683, Refs #5673, #8434): SSE streaming client,
+// interruptRun, Vy-only chat lock (no coworker switcher), Finance contextual prompts, ADR-0018 safety, and a11y.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,6 +15,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const apiState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
+  pathname: '/o/acme/overview',
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -48,6 +49,7 @@ vi.mock('@tanstack/react-router', () => ({
     );
   },
   useParams: () => ({ slug: 'acme' }),
+  useLocation: () => ({ pathname: apiState.pathname }),
 }));
 
 vi.mock('@ludy/ui/components/sheet', () => ({
@@ -129,7 +131,6 @@ const {
   listThreads,
   parseCoworkerSseStream,
   replayEventsToChatState,
-  resolveAvailableCoworkers,
   resolveCoworkerChatStatus,
   streamMessage,
 } = await import('../src/lib/coworker-chat.ts');
@@ -144,7 +145,6 @@ const METER_STOP: AiMeter = { aiOn: true, percent: 100, state: 'stop', scope: 'o
 
 const ORG_ID = '00000000-0000-7000-8000-000000000010';
 const THREAD_GM_ID = '00000000-0000-7000-8000-000000000101';
-const THREAD_FIN_ID = '00000000-0000-7000-8000-000000000102';
 
 const ACTIVE_ENTITLEMENTS = [
   {
@@ -402,14 +402,7 @@ describe('coworker-chat client & reducer (#5683)', () => {
     ).rejects.toMatchObject({ code: 'KILL_SWITCH_ON', status: 403 });
   });
 
-  it('resolves COWORKER_ROSTER switcher options and calm degraded statuses cleanly', () => {
-    const options = resolveAvailableCoworkers(ACTIVE_ENTITLEMENTS);
-    expect(options.map((o) => [o.key, o.name, o.active])).toEqual([
-      ['gm', COWORKER_ROSTER.gm, true],
-      ['finance', COWORKER_ROSTER.finance, true],
-      ['sales', COWORKER_ROSTER.sales, true],
-    ]);
-
+  it('resolves calm degraded statuses cleanly', () => {
     expect(
       resolveCoworkerChatStatus({
         canUseVy: false,
@@ -557,6 +550,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
   beforeEach(() => {
     setActiveLocale('vi');
     apiState.queryClient.clear();
+    apiState.pathname = '/o/acme/overview';
     activeRoot = null;
   });
 
@@ -578,7 +572,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     await domHarness.teardownScopedDom();
   });
 
-  it('renders XSS payload safely as plain text, links to Inbox, and switches coworkers via COWORKER_ROSTER', async () => {
+  it('renders XSS payload safely as plain text, links to Inbox, and locks chat strictly to Vy (gm) without a coworker switcher (#8434)', async () => {
     const requestedUrls: string[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -615,42 +609,6 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
                 messageId: 'xss-msg',
                 role: 'assistant',
                 text: '<img src=x onerror="alert(1)"> javascript:alert(2) <script>window.x=1</script>',
-              },
-            ],
-            nextCursor: null,
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.includes('/coworkers/finance/threads?')) {
-        return new Response(
-          JSON.stringify({
-            threads: [
-              {
-                id: THREAD_FIN_ID,
-                coworkerKey: 'finance',
-                externalAgentId: 'ext-finance',
-                externalSessionId: 'sess-fin',
-                title: 'So sach thang 12',
-                archivedAt: null,
-                createdAt: '2026-12-01T00:00:00Z',
-                updatedAt: '2026-12-01T00:00:00Z',
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.includes(`/coworkers/finance/threads/${THREAD_FIN_ID}/events`)) {
-        return new Response(
-          JSON.stringify({
-            events: [
-              {
-                type: 'agent.message',
-                sessionId: 'sess-fin',
-                messageId: 'fin-msg',
-                role: 'assistant',
-                text: 'Ly da kiem tra 3 chung tu cho duyet.',
               },
             ],
             nextCursor: null,
@@ -697,19 +655,14 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(inboxLink.attrs.get('href')).toBe('/o/acme/inbox');
     expect(inboxLink.className).toContain('max-md:min-h-11');
 
-    const gmSwitch = findByTestId(container, 'coworker-switch-gm')!;
-    const financeSwitch = findByTestId(container, 'coworker-switch-finance')!;
-    expect(textContentOf(gmSwitch)).toBe(COWORKER_ROSTER.gm);
-    expect(textContentOf(financeSwitch)).toBe(COWORKER_ROSTER.finance);
-
-    await act(async () => {
-      clickNode(financeSwitch);
-    });
-    await waitUntil(
-      () => textContentOf(findByTestId(container, 'coworker-chat-messages')!).includes('Ly da kiem tra 3 chung tu cho duyet.'),
-      'switched coworker thread replay',
-    );
-    expect(requestedUrls.some((u) => u.includes('/coworkers/finance/threads'))).toBe(true);
+    // Even when multiple add-on coworkers are active, chat stays locked strictly to Vy (gm) with zero switcher (#8434).
+    const panel = findByTestId(container, 'coworker-chat-panel')!;
+    expect(panel.attrs.get('data-coworker')).toBe('gm');
+    expect(findByTestId(container, 'coworker-chat-switcher')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-switch-gm')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-switch-finance')).toBeUndefined();
+    expect(requestedUrls.some((u) => u.includes('/coworkers/finance/'))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes('/coworkers/sales/'))).toBe(false);
   });
 
   it('streams SSE deltas and interrupts active turn via interruptRun', async () => {
@@ -1170,7 +1123,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     await waitUntil(() => apiState.queryClient.isFetching() === 0, 'org B queries settled');
   });
 
-  it('resets transient errors on close and switches back to Vy (gm) when an initialPrompt arrives while mounted (#8388)', async () => {
+  it('resets transient errors on close and populates Vy (gm) composer when an initialPrompt arrives while mounted (#8388, #8434)', async () => {
     let failNextCreate = true;
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1221,6 +1174,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     });
 
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer ready');
+    expect(findByTestId(container, 'coworker-chat-switcher')).toBeUndefined();
 
     // Trigger transient KILL_SWITCH_ON error.
     await act(async () => {
@@ -1243,15 +1197,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     });
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer restored after reopen');
 
-    // Switch to finance coworker, close, then reopen with an initialPrompt from HomeVyBar: must switch back to gm.
-    await act(async () => {
-      clickNode(findByTestId(container, 'coworker-switch-finance')!);
-    });
-    await waitUntil(
-      () => findByTestId(container, 'coworker-chat-panel')?.attrs.get('data-coworker') === 'finance',
-      'switched to finance',
-    );
-
+    // Reopen with an initialPrompt: composer fills with the prompt while staying locked to Vy (gm).
     await act(async () => {
       setHostState({ open: false, prompt: null });
     });
@@ -1262,7 +1208,81 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
       () =>
         findByTestId(container, 'coworker-chat-panel')?.attrs.get('data-coworker') === 'gm' &&
         findByTestId(container, 'coworker-chat-input')?.value === 'Hom nay co gi?',
-      'reset back to gm with initialPrompt',
+      'Vy (gm) populated with initialPrompt',
+    );
+  });
+
+  it('routes Finance contextual quick-prompt chips in VyDrawerBody into Vy composer and deterministic prompt card (#8434)', async () => {
+    apiState.pathname = '/o/acme/inbox';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: ACTIVE_ENTITLEMENTS }), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <VyDrawerBody
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              onClose={() => undefined}
+              gmName={COWORKER_ROSTER.gm}
+              canUseVy
+              permissionsLoaded
+              canViewAiBudgets
+              aiMeter={METER_OK}
+              todayItems={[]}
+              role="owner"
+              modules={['kernel', 'notes', 'finance']}
+              canApproveFinance
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'Vy composer ready on Finance screen');
+    expect(findByTestId(container, 'vy-drawer-finance-prompts')).toBeDefined();
+    expect(findByTestId(container, 'coworker-chat-switcher')).toBeUndefined();
+
+    const apArChip = findByTestId(container, 'vy-finance-prompt-apAr')!;
+    const cashflowChip = findByTestId(container, 'vy-finance-prompt-cashflow30d')!;
+    expect(apArChip.className).toContain('max-md:min-h-11');
+
+    await act(async () => {
+      clickNode(apArChip);
+    });
+    await waitUntil(
+      () => findByTestId(container, 'coworker-chat-input')?.value === viMessages.nav.vyDrawer.financePrompts.apAr.prompt,
+      'AP/AR chip populated Vy composer',
+    );
+    expect(textContentOf(findByTestId(container, 'vy-drawer-prompt')!)).toContain(
+      viMessages.nav.vyDrawer.financePrompts.apAr.prompt,
+    );
+
+    // Clicking a second Finance chip replaces the previous chip prompt cleanly.
+    await act(async () => {
+      clickNode(cashflowChip);
+    });
+    await waitUntil(
+      () =>
+        findByTestId(container, 'coworker-chat-input')?.value ===
+        viMessages.nav.vyDrawer.financePrompts.cashflow30d.prompt,
+      'Cashflow chip replaced previous chip prompt in Vy composer',
     );
   });
 });

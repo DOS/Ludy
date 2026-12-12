@@ -26,6 +26,8 @@ export interface ConsentViewState {
   agendaEvents: readonly AgendaEventView[];
   /** The one event the window may ASK about; never attached without the person's answer. */
   suggestedEventId?: string | null;
+  /** Optional event preselected when launched from Home's upcoming list (still requires explicit consent). */
+  preselectedEventId?: string | null;
   /** Set when the server refused the chosen event: the drop-down goes back to none. */
   clearEventSelection?: boolean;
   strictConsentPolicy?: boolean;
@@ -67,6 +69,8 @@ export function bootConsentUi(): void {
   let current: ConsentView | null = null;
   let noticeLang: 'vi' | 'en' = 'vi';
   let lastAudioSource = '';
+  let appliedPreselectId: string | null = null;
+  let lastAutoFilledTitle: string | null = null;
   // Event ids the person already answered "Không phải" or "Đúng" for: the question is not asked again for them.
   const answeredSuggestions = new Set<string>();
 
@@ -152,9 +156,11 @@ export function bootConsentUi(): void {
   };
 
   const applyAgendaChoice = () => {
+    appliedPreselectId = null;
     const selected = agendaSelect.selectedOptions[0];
     if (selected?.dataset.title && titleInput.value.trim() === '') {
       titleInput.value = selected.dataset.title;
+      lastAutoFilledTitle = selected.dataset.title;
     }
     renderSuggestion();
   };
@@ -221,9 +227,29 @@ export function bootConsentUi(): void {
         if (ev.id) opt.dataset.agendaId = ev.id;
         agendaSelect.appendChild(opt);
       });
-      // Keep the person's pick across refreshes by event id (list positions change); a gone event drops to none.
-      const kept = prevAgendaId ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === prevAgendaId) : undefined;
-      if (kept) agendaSelect.value = kept.value;
+      // Apply a Home-selected upcoming event once per id, else keep the person's pick across refreshes by event id.
+      const preselectId =
+        typeof state.preselectedEventId === 'string' &&
+        state.preselectedEventId.length > 0 &&
+        state.preselectedEventId !== appliedPreselectId
+          ? state.preselectedEventId
+          : undefined;
+      const targetAgendaId = preselectId ?? prevAgendaId;
+      const kept = targetAgendaId ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === targetAgendaId) : undefined;
+      if (kept) {
+        agendaSelect.value = kept.value;
+        if (preselectId) {
+          appliedPreselectId = preselectId;
+          answeredSuggestions.add(preselectId);
+          if (
+            kept.dataset.title &&
+            (titleInput.value.trim() === '' || (lastAutoFilledTitle !== null && titleInput.value === lastAutoFilledTitle))
+          ) {
+            titleInput.value = kept.dataset.title;
+            lastAutoFilledTitle = kept.dataset.title;
+          }
+        }
+      }
     } else {
       agendaWrap.classList.add('hidden');
     }
@@ -256,7 +282,10 @@ export function bootConsentUi(): void {
       lastAudioSource = windowSelect.value;
     }
   });
-  titleInput.addEventListener('input', () => setFieldInvalid(titleInput, false));
+  titleInput.addEventListener('input', () => {
+    lastAutoFilledTitle = null;
+    setFieldInvalid(titleInput, false);
+  });
   joinUrlInput.addEventListener('input', () => setFieldInvalid(joinUrlInput, false));
   consentMethod.addEventListener('change', () => setFieldInvalid(consentMethod, false));
   consentAgreed.addEventListener('change', () => setFieldInvalid(consentAgreed, false));
@@ -298,7 +327,14 @@ export function bootConsentUi(): void {
   refreshBtn.addEventListener('click', () => {
     void Promise.all([bridge.consentRefreshWindows(), bridge.consentRefreshAgenda()]).then(([wins, agenda]) => {
       if (!current) return;
-      renderState({ ...current, windows: wins, agendaEvents: agenda.events, suggestedEventId: agenda.suggestedId, clearEventSelection: false });
+      renderState({
+        ...current,
+        windows: wins,
+        agendaEvents: agenda.events,
+        suggestedEventId: agenda.suggestedId,
+        preselectedEventId: null,
+        clearEventSelection: false,
+      });
     });
   });
 
