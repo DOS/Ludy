@@ -31,7 +31,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
     await expect(page.getByText('Đã khóa sổ đến hết ngày 30/09/2026', { exact: false })).toBeVisible();
     await expect(page.getByText(`Thay đổi gần nhất: ${email}`, { exact: false })).toBeVisible();
     // The next lock can only name October.
-    await expect(page.getByRole('button', { name: 'Khóa sổ tháng 10/2026' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Khóa sổ tháng 10/2026' }).first()).toBeVisible();
   });
 
   await test.step('the approval of a September invoice is refused and says why', async () => {
