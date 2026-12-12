@@ -554,6 +554,10 @@ export const vi = {
         dueOverdue: 'Một bài đã đến giờ đăng mà vẫn chưa được duyệt',
         dueOverdueTitled: '“{title}” đã đến giờ đăng mà vẫn chưa được duyệt',
         dueMore: '{count, plural, other {# bài khác}} lên lịch trong 24 giờ tới, hoặc đã quá giờ, mà vẫn chưa được duyệt',
+        pack_tet: '{days, plural, =0 {Hôm nay là Tết} other {Còn # ngày đến Tết}}: chuẩn bị bộ bài',
+        pack_women_day: '{days, plural, =0 {Hôm nay là 8/3} other {Còn # ngày đến 8/3}}: chuẩn bị bộ bài',
+        pack_vietnam_women_day: '{days, plural, =0 {Hôm nay là 20/10} other {Còn # ngày đến 20/10}}: chuẩn bị bộ bài',
+        pack_black_friday: '{days, plural, =0 {Hôm nay là Black Friday} other {Còn # ngày đến Black Friday}}: chuẩn bị bộ bài',
       },
       wake: {
         unanswered: '{count, plural, other {#{plus} hội thoại}} đã chờ quá {hours, plural, other {# giờ}} mà chưa được trả lời',
@@ -25516,6 +25520,7 @@ export const vi = {
       upcoming: 'Dịp lễ trong 60 ngày tới',
       draft: 'Soạn bài cho dịp này',
       draftFor: 'Soạn bài cho {name}',
+      pack: { create: 'Tạo bộ bài', noChannel: 'Đã tạo nhãn và ghi chú trên lịch. Kết nối một kênh để tạo bản nháp.', done: 'Đã tạo bộ bài ({count, plural, other {# bài}})' },
       composing: 'Đang soạn bài cho dịp {name} ({date}); bài được hẹn trước vài ngày, bạn có thể đổi giờ.',
       brief: 'Bài đăng cho dịp {name} ({date}): lời chúc và ưu đãi của cửa hàng, giọng thân thiện.',
       names: { new_year: 'Tết Dương lịch', valentine: 'Lễ Tình nhân', women_day: 'Quốc tế Phụ nữ 8/3', reunification: 'Giải phóng miền Nam 30/4', labour_day: 'Quốc tế Lao động 1/5', mothers_day: 'Ngày của Mẹ', children_day: 'Quốc tế Thiếu nhi 1/6', fathers_day: 'Ngày của Cha', national_day: 'Quốc khánh 2/9', sale_9_9: 'Ngày đôi 9.9', sale_10_10: 'Ngày đôi 10.10', vietnam_women_day: 'Phụ nữ Việt Nam 20/10', halloween: 'Halloween', sale_11_11: 'Ngày đôi 11.11', teachers_day: 'Nhà giáo Việt Nam 20/11', black_friday: 'Black Friday', sale_12_12: 'Ngày đôi 12.12', christmas: 'Giáng sinh', tet: 'Tết Nguyên đán', first_full_moon: 'Rằm tháng Giêng', hung_kings: 'Giỗ Tổ Hùng Vương', vu_lan: 'Lễ Vu Lan', mid_autumn: 'Tết Trung thu', kitchen_gods: 'Ông Công Ông Táo' },
@@ -30097,6 +30102,7 @@ export const vi = {
       CALENDAR_NOTE_RANGE: 'Ghi chú phải kết thúc cùng ngày hoặc sau ngày bắt đầu, và dài tối đa 31 ngày',
       CALENDAR_NOTE_NOT_FOUND: 'Ghi chú này không còn nữa',
       CALENDAR_NOTE_LIMIT: 'Mỗi tổ chức có tối đa 1.000 ghi chú trên lịch',
+      OCCASION_DATE_INVALID: 'Ngày này không phải ngày của dịp đã chọn',
       AI_VISION_OFF: 'Mô hình AI hiện có chưa đọc được ảnh. Liên hệ người quản trị hệ thống.',
       ALT_TEXT_IMAGE_ONLY: '{marketing} chỉ mô tả được ảnh',
       ALT_TEXT_IMAGE_TOO_LARGE: 'Ảnh lớn hơn 10 MB nên {marketing} không đọc được',
@@ -34509,6 +34515,9 @@ export const vi = {
         remove: 'Xóa ghi chú trên lịch',
         save: 'Lưu ghi chú trên lịch',
       },
+      occasion: {
+        pack_create: 'Tạo bộ bài cho một dịp bán hàng lớn: nhãn, ghi chú trên lịch và ba bản nháp dàn ý',
+      },
       channel: {
         policies: 'Xem cài đặt đăng của các kênh',
         set_client_approval: 'Bật hoặc tắt khách hàng duyệt bài trên kênh',
@@ -34618,6 +34627,8 @@ export const vi = {
         media_library: 'Cho ứng dụng AI đọc thông tin tệp trong thư viện ảnh và video của Engage',
         brand_context: 'Cho ứng dụng AI đọc giọng điệu thương hiệu, từ cấm, ý tưởng, dịp đăng và khung giờ tốt của Engage',
         occasions: 'Cho ứng dụng AI đọc các dịp bán hàng lớn sắp tới (Tết, 8/3, 20/10, Black Friday) của Engage',
+        labels: 'Cho ứng dụng AI đọc danh sách nhãn bài đăng của Engage',
+        queue_slots: 'Cho ứng dụng AI xem các khung giờ còn trống trong hàng đợi của một kênh Engage',
       },
       media: {
         archive: 'Lưu trữ tệp trong thư viện',

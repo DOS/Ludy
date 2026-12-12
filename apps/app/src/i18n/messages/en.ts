@@ -552,6 +552,10 @@ export const en = {
         dueOverdue: 'A post meant to go out is still waiting for approval',
         dueOverdueTitled: '“{title}” was meant to go out and is still waiting for approval',
         dueMore: '{count, plural, one {# more post is} other {# more posts are}} scheduled for the next 24 hours, or overdue, and still waiting for approval',
+        pack_tet: '{days, plural, =0 {Today is Tết} one {# day to Tết} other {# days to Tết}}: get the pack ready',
+        pack_women_day: '{days, plural, =0 {Today is 8/3} one {# day to 8/3} other {# days to 8/3}}: get the pack ready',
+        pack_vietnam_women_day: '{days, plural, =0 {Today is 20/10} one {# day to 20/10} other {# days to 20/10}}: get the pack ready',
+        pack_black_friday: '{days, plural, =0 {Today is Black Friday} one {# day to Black Friday} other {# days to Black Friday}}: get the pack ready',
       },
       wake: {
         unanswered: '{count, plural, one {#{plus} conversation has} other {#{plus} conversations have}} waited over {hours, plural, one {# hour} other {# hours}} without an answer',
@@ -25512,6 +25516,7 @@ export const en = {
       upcoming: 'Occasions in the next 60 days',
       draft: 'Write a post for it',
       draftFor: 'Write a post for {name}',
+      pack: { create: 'Set up the campaign pack', noChannel: 'Label and calendar note made. Connect a channel to get the drafts.', done: 'Campaign pack set up ({count, plural, one {# post} other {# posts}})' },
       composing: 'Writing a post for {name} ({date}); it is planned a few days before, and you can change the time.',
       brief: 'A post for {name} ({date}): the shop\'s wishes and offer, in a friendly voice.',
       names: { new_year: "New Year's Day", valentine: "Valentine's Day", women_day: "International Women's Day", reunification: 'Reunification Day (30/4)', labour_day: 'Labour Day', mothers_day: "Mother's Day", children_day: "Children's Day", fathers_day: "Father's Day", national_day: 'National Day (2/9)', sale_9_9: '9.9 sale', sale_10_10: '10.10 sale', vietnam_women_day: "Vietnamese Women's Day (20/10)", halloween: 'Halloween', sale_11_11: '11.11 sale', teachers_day: "Teachers' Day (20/11)", black_friday: 'Black Friday', sale_12_12: '12.12 sale', christmas: 'Christmas', tet: 'Lunar New Year (Tết)', first_full_moon: 'First Full Moon', hung_kings: 'Hung Kings Festival', vu_lan: 'Vu Lan', mid_autumn: 'Mid-Autumn Festival', kitchen_gods: 'Kitchen Gods Day' },
@@ -30093,6 +30098,7 @@ export const en = {
       CALENDAR_NOTE_RANGE: 'A note ends on or after the day it starts, and covers at most 31 days',
       CALENDAR_NOTE_NOT_FOUND: 'This note is no longer there',
       CALENDAR_NOTE_LIMIT: 'An organization keeps at most 1,000 calendar notes',
+      OCCASION_DATE_INVALID: 'That day is not the day of the chosen occasion',
       AI_VISION_OFF: 'The AI model in use does not read images yet. Ask your system administrator.',
       ALT_TEXT_IMAGE_ONLY: '{marketing} describes images only',
       ALT_TEXT_IMAGE_TOO_LARGE: 'The image is larger than 10 MB, too large for {marketing} to read',
@@ -34505,6 +34511,9 @@ export const en = {
         remove: 'Remove a calendar note',
         save: 'Save a calendar note',
       },
+      occasion: {
+        pack_create: 'Set up the campaign pack of a big selling occasion: a label, a calendar note and three draft outlines',
+      },
       channel: {
         policies: "Read the channels' settings",
         set_client_approval: 'Turn client approval on or off for a channel',
@@ -34614,6 +34623,8 @@ export const en = {
         media_library: 'Let an AI app read metadata of the Engage media library',
         brand_context: 'Let an AI app read the Engage brand voice, banned words, content ideas, occasions and best posting slots',
         occasions: 'Let an AI app read the upcoming big selling occasions (Tết, 8/3, 20/10, Black Friday) in Engage',
+        labels: 'Let an AI app read the Engage post labels',
+        queue_slots: 'Let an AI app see the open queue slots of an Engage channel',
       },
       media: {
         archive: 'Archive a library file',

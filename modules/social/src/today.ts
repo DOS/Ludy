@@ -9,7 +9,7 @@
 // sign-in expired or broke (a warning, as the multi-client home counts them, #1261), the posts that failed or are paused on a channel (a block)
 // and the posts scheduled in the next 24 hours, or up to 7 days ago, that still wait for approval (a deadline per post; an overdue one says so). A member gets the last two on the channels
 // they may use (a failed post and a post still in review are theirs to chase), never a decision and never a channel to reconnect (they cannot).
-// A viewer can act on nothing and gets nothing.
+// A viewer can act on nothing and gets nothing. Three weeks before Tết, 8/3, 20/10 and Black Friday an owner, admin or member with a channel also gets one line to set up the occasion's campaign pack (#8177) until a post carries its label.
 //
 // Titles are message keys with params (catalogs in apps/app: today.items.social.*), never rendered text; no post text leaves the read but the
 // short title a post may carry, which the org's own members typed. A href is a path inside the org (Home puts the org in front).
@@ -17,9 +17,12 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import type { TodayItem } from '@ludy/kernel-contract';
+import { vietnamDayOf } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { ATTENTION_CHANNEL_STATUSES, socialChannelProvider } from './attention-inbox.ts';
 import { channelScope, connectionInScope } from './channel-access.ts';
+import { PROVIDERS } from './domain/channels.ts';
+import { PACK_LEAD_DAYS, addDays, daysBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 import { SOCIAL_FIGURE_MAX } from './client-overview.ts';
 import { postFilterQuery } from './post-filter.ts';
 import { reviewWaiting } from './review-inbox.ts';
@@ -126,6 +129,41 @@ export const socialToday = defineQuery({
     const rest = posts.slice(TODAY_SOCIAL_DUE);
     const next = rest[0];
     if (next) items.push({ kind: 'deadline', app: 'social', id: 'due:more', title: { key: 'social.dueMore', params: { count: rest.length } }, count: rest.length, dueAt: next.at.toISOString(), href: '/social?tab=review' });
+
+    // The occasion campaign pack (#8177): from three weeks before Tết, 8/3, 20/10 or Black Friday until a post carries the pack's label, one line for a person who can set it up (an owner, an admin or a member) and
+    // has a channel to post to (an org with no channel yet is not nagged). It is a date rule and one label lookup, no post text; the label name comes from the date rules, never from a person's typing.
+    const dayNow = vietnamDayOf(from);
+    const packDue = packOccasionsBetween(dayNow, addDays(dayNow, PACK_LEAD_DAYS));
+    const hasChannel =
+      packDue.length > 0 &&
+      (await ctx.trx
+        .selectFrom('ludy_kernel.channel_connection')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'active')
+        .where('provider', 'in', [...PROVIDERS])
+        .where(connectionInScope(scope, 'id'))
+        .limit(1)
+        .executeTakeFirst()) !== undefined;
+    for (const o of hasChannel ? packDue : []) {
+      const labelled = await ctx.trx
+        .selectFrom('ludy_social.label as l')
+        .innerJoin('ludy_social.post_label as pl', (j) => j.onRef('pl.org_id', '=', 'l.org_id').onRef('pl.label_id', '=', 'l.id'))
+        .select('pl.id')
+        .where('l.org_id', '=', ctx.orgId)
+        .where(sql<boolean>`lower(l.name) = lower(${packLabelName(o.id, o.date)})`)
+        .limit(1)
+        .executeTakeFirst();
+      if (labelled) continue;
+      items.push({
+        kind: 'deadline',
+        app: 'social',
+        id: `pack:${o.id}:${o.date}`,
+        title: { key: `social.pack_${o.id}`, params: { days: daysBetween(dayNow, o.date) } },
+        dueAt: `${o.date}T00:00:00+07:00`,
+        href: '/social?tab=calendar',
+      });
+    }
     return items;
   },
 });
