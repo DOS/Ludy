@@ -61,6 +61,14 @@ function memberDisplayName(m: { displayName: string | null; email: string | null
   return m.displayName?.trim() || m.email?.trim() || m.userId.slice(0, 8);
 }
 
+function localTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export interface ProjectPortfolioGanttProps {
   slug: string;
   data: ProjectPortfolioOverviewResult | undefined;
@@ -102,7 +110,7 @@ export function ProjectPortfolioGantt({
 
   const projects = data?.projects ?? [];
   const owners = data?.owners ?? [];
-  const asOfDate = data?.asOfDate ?? new Date().toISOString().slice(0, 10);
+  const asOfDate = data?.asOfDate ?? localTodayIso();
 
   const ganttWindow = useMemo(
     () => computePortfolioGanttWindow(projects, asOfDate, zoom, locale),

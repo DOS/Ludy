@@ -21548,6 +21548,7 @@ export const vi = {
       editDatesAria: 'Chỉnh lịch cho dự án {name}',
       editHealthAria: 'Đổi tình trạng tiến độ cho dự án {name}',
       clearDates: 'Xóa lịch',
+      saveDates: 'Lưu',
       invalidDateFormat: 'Ngày phải có định dạng YYYY-MM-DD hợp lệ.',
       invalidDateRange: 'Ngày bắt đầu không được sau ngày mục tiêu.',
       healthSaved: 'Đã cập nhật tình trạng dự án',

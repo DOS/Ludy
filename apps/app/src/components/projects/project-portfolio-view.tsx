@@ -257,7 +257,7 @@ function InlineScheduleEditor({
                 disabled={busy}
                 data-testid={`portfolio-dates-save-${project.id}`}
               >
-                {tc('save')}
+                {t('saveDates')}
               </Button>
             </div>
           </div>
@@ -320,10 +320,10 @@ export function ProjectPortfolioView({
       {
         onSuccess: () => {
           void refreshProjectQueries();
-          toast.success(tp('healthSaved'));
+          toast(tp('healthSaved'), 'success');
         },
         onError: (err) => {
-          toast.error(errorMessage(err));
+          toast(errorMessage(err), 'error');
         },
         onSettled: () => {
           setSavingProjectId((curr) => (curr === project.id ? null : curr));
@@ -349,11 +349,11 @@ export function ProjectPortfolioView({
       {
         onSuccess: () => {
           void refreshProjectQueries();
-          toast.success(tp('datesSaved'));
+          toast(tp('datesSaved'), 'success');
           onDone();
         },
         onError: (err) => {
-          toast.error(errorMessage(err));
+          toast(errorMessage(err), 'error');
         },
         onSettled: () => {
           setSavingProjectId((curr) => (curr === projectId ? null : curr));

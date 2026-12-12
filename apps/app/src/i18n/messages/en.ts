@@ -21545,6 +21545,7 @@ export const en = {
       editDatesAria: 'Edit schedule dates for {name}',
       editHealthAria: 'Change health status for {name}',
       clearDates: 'Clear dates',
+      saveDates: 'Save',
       invalidDateFormat: 'Dates must use a valid YYYY-MM-DD format.',
       invalidDateRange: 'Start date must be on or before target date.',
       healthSaved: 'Project health updated',

@@ -32,9 +32,10 @@ import {
 
 const DEFAULT_ACTIVE_STATUSES: readonly ProjectStatus[] = ['active', 'on_hold', 'done'];
 const WORKLOAD_SUMMARY_LIMIT = 20;
+const PORTFOLIO_OWNER_OPTIONS_LIMIT = 500;
 
 function escapeLikePattern(value: string): string {
-  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+  return value.replace(/[!%_]/g, (ch) => `!${ch}`);
 }
 
 function minDate(...values: ReadonlyArray<string | null | undefined>): string | null {
@@ -95,7 +96,8 @@ export const projectsPortfolioOverview = defineQuery({
       .where('p.org_id', '=', ctx.orgId)
       .where('p.is_template', '=', false)
       .where('p.owner_user_id', 'is not', null)
-      .limit(PROJECT_LIST_LIMIT)
+      .orderBy('p.owner_user_id', 'asc')
+      .limit(PORTFOLIO_OWNER_OPTIONS_LIMIT)
       .execute();
     const visibleOwnerIds = visibleOwnerRows
       .map((r) => r.owner_user_id)
@@ -140,7 +142,7 @@ export const projectsPortfolioOverview = defineQuery({
 
     if (input.search !== undefined) {
       const pattern = `%${escapeLikePattern(input.search)}%`;
-      q = q.where(sql<boolean>`p.name ILIKE ${pattern} ESCAPE '\\'`);
+      q = q.where(sql<boolean>`p.name ILIKE ${pattern} ESCAPE '!'`);
     }
 
     const rows = await q
