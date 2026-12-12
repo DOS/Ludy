@@ -2367,6 +2367,30 @@
       "outputSchemaSha256": "05545a5a0d3bdb048b864926ff85fcef31a60ef96d8c136cc28711ea321e3f4b"
     },
     {
+      "name": "ludy_occasion_pack_apply",
+      "module": "social",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "ideas",
+        "notes",
+        "occasion",
+        "on",
+        "postIds"
+      ],
+      "required": [
+        "occasion",
+        "on"
+      ],
+      "inputSchemaSha256": "04f80134c92f3cad07e31fded6e5f08f47ff486358b267cb491382084d52cdb5",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
       "name": "ludy_order_shipment_create",
       "module": "crm",
       "writeScope": "ludy.engage.write",

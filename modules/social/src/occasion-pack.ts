@@ -8,12 +8,12 @@
 // and audit apply as when a person does each step. The day must be the occasion's real day (from the date rules of occasions.ts), so the label name cannot be made to say anything else.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { SOCIAL_PACK_OCCASIONS } from '@ludy/kernel-contract';
+import { SOCIAL_PACK_OCCASIONS, vietnamDayOf } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { channelScope, connectionInScope } from './channel-access.ts';
 import { PROVIDERS } from './domain/channels.ts';
-import { packLabelName, packOccasionsBetween } from './domain/occasions.ts';
+import { PACK_LEAD_DAYS, daysBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -40,6 +40,9 @@ export const occasionPackCreate = defineCommand({
     // The day must be the occasion's own day: the label name comes from the date rules, never from the caller.
     const real = packOccasionsBetween(input.on, input.on).find((o) => o.id === input.occasion && o.date === input.on);
     if (!real) throw new DomainError('OCCASION_DATE_INVALID', 422, 'Ngày này không phải ngày của dịp đã chọn');
+    // The same window the button has: from the day itself back to PACK_LEAD_DAYS before it, in Vietnam's day. A day long past or a year away is refused, so a client cannot make labels for any year.
+    const away = daysBetween(vietnamDayOf(ctx.now), input.on);
+    if (away < 0 || away > PACK_LEAD_DAYS) throw new DomainError('OCCASION_DATE_INVALID', 422, 'Chưa đến lúc hoặc đã quá ngày tạo bộ bài cho dịp này');
     const name = packLabelName(input.occasion, input.on);
 
     // One pack setup at a time per org, so a second press waits and then finds what the first made.
@@ -58,7 +61,15 @@ export const occasionPackCreate = defineCommand({
       .executeTakeFirst();
     const noteId = existingNote ? existingNote.id : (await ctx.run<{ noteId: string }>('social.calendar_note.save', { startsOn: input.on, endsOn: input.on, title: name, color: 'orange' })).noteId;
 
-    const labelled = await ctx.trx.selectFrom('ludy_social.post_label').select('id').where('org_id', '=', ctx.orgId).where('label_id', '=', labelId).limit(1).executeTakeFirst();
+    // Archived posts do not count: archiving the drafts lets the pack be made again.
+    const labelled = await ctx.trx
+      .selectFrom('ludy_social.post_label as pl')
+      .innerJoin('ludy_social.post as p', (j) => j.onRef('p.org_id', '=', 'pl.org_id').onRef('p.id', '=', 'pl.post_id').on('p.archived_at', 'is', null))
+      .select('pl.id')
+      .where('pl.org_id', '=', ctx.orgId)
+      .where('pl.label_id', '=', labelId)
+      .limit(1)
+      .executeTakeFirst();
     const postIds: string[] = [];
     if (!labelled) {
       // The first channel of a kind Social posts to that is not revoked, expired or broken and that this person may use.
