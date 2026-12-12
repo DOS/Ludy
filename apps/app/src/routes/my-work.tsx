@@ -53,6 +53,7 @@ import { MyWorkCalendarSyncBar } from '../components/my-work-calendar-sync-bar.t
 import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
 import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
 import { MyWorkVyPlannerPanel } from '../components/my-work-vy-planner.tsx';
+import { MyWorkFocusBar } from '../components/my-work/my-work-focus-bar.tsx';
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
 import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
@@ -118,9 +119,23 @@ import {
   sortMyWorkTodos,
   type MyWorkDisplayGroup,
 } from '../lib/my-work-grouping.ts';
+import {
+  FOCUS_CUSTOM_MAX_MINUTES,
+  FOCUS_CUSTOM_MIN_MINUTES,
+  advanceFocusPhase,
+  clearFocusSession,
+  computeRemainingSeconds,
+  createFocusSession,
+  formatFocusCountdown,
+  pauseFocusSession,
+  readFocusSession,
+  resumeFocusSession,
+  writeFocusSession,
+  type MyWorkFocusSession,
+} from '../lib/my-work-focus-timer.ts';
 import { tagCounts } from '../lib/notes.ts';
 import { buildMeetingPrepNoteDraft, findExistingMeetingPrepNote } from '../lib/notes-meeting-bridge.ts';
-import { projectsInstalled } from '../lib/projects.ts';
+import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX, projectsInstalled } from '../lib/projects.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { taskTitleText } from '../lib/task-title.ts';
@@ -540,6 +555,8 @@ function TaskRow({
   projectsActive,
   properties = DEFAULT_MY_WORK_DISPLAY_PREFS.properties,
   selected = false,
+  focusActive = false,
+  onStartFocus,
 }: {
   task: MyWorkTask;
   slug: string;
@@ -547,6 +564,8 @@ function TaskRow({
   projectsActive: boolean;
   properties?: MyWorkDisplayProperties | undefined;
   selected?: boolean | undefined;
+  focusActive?: boolean | undefined;
+  onStartFocus?: (() => void) | undefined;
 }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
@@ -597,6 +616,19 @@ function TaskRow({
           {f.dateTime(task.due)}
         </Badge>
       )}
+      {onStartFocus && (
+        <Button
+          type="button"
+          variant={focusActive ? 'secondary' : 'ghost'}
+          size="icon-xs"
+          data-testid={`my-work-focus-trigger-${task.id}`}
+          aria-label={t('focus.startFor', { title: taskTitleText(task) })}
+          onClick={onStartFocus}
+          className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+        >
+          <ProjectIcon name="play" className="size-3.5" />
+        </Button>
+      )}
     </li>
   );
 }
@@ -635,6 +667,8 @@ function TaskTableRow({
   showListCol = properties.list,
   tableGridClass,
   selected = false,
+  focusActive = false,
+  onStartFocus,
 }: {
   task: MyWorkTask;
   slug: string;
@@ -644,6 +678,8 @@ function TaskTableRow({
   showListCol?: boolean | undefined;
   tableGridClass: string;
   selected?: boolean | undefined;
+  focusActive?: boolean | undefined;
+  onStartFocus?: (() => void) | undefined;
 }) {
   const t = useTranslations('myWork');
   const tt = useTranslations('tasks');
@@ -691,6 +727,19 @@ function TaskTableRow({
               steps={task.steps}
               label={t('stepsDone', { done: String(task.steps.done), total: String(task.steps.total) })}
             />
+          )}
+          {onStartFocus && (
+            <Button
+              type="button"
+              variant={focusActive ? 'secondary' : 'ghost'}
+              size="icon-xs"
+              data-testid={`my-work-focus-trigger-${task.id}`}
+              aria-label={t('focus.startFor', { title: taskTitleText(task) })}
+              onClick={onStartFocus}
+              className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+            >
+              <ProjectIcon name="play" className="size-3.5" />
+            </Button>
           )}
         </div>
       </div>
@@ -1174,6 +1223,36 @@ export function MyWorkPage() {
   const [feedDialogOpen, setFeedDialogOpen] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [focusSession, setFocusSession] = useState<MyWorkFocusSession | null>(() => readFocusSession(slug));
+  const [focusOverlayOpen, setFocusOverlayOpen] = useState(false);
+  const [focusNowMs, setFocusNowMs] = useState<number>(() => Date.now());
+  const [preferredFocusMinutes, setPreferredFocusMinutes] = useState<number>(() => {
+    const restored = readFocusSession(slug);
+    return restored && restored.mode === 'focus'
+      ? Math.min(FOCUS_CUSTOM_MAX_MINUTES, Math.max(FOCUS_CUSTOM_MIN_MINUTES, Math.round(restored.durationSeconds / 60)))
+      : 25;
+  });
+  const [focusSyncPending, setFocusSyncPending] = useState(false);
+  const focusSessionRef = useRef<MyWorkFocusSession | null>(focusSession);
+  const focusSyncBusyRef = useRef(false);
+  const prevFocusSlugRef = useRef(slug);
+  useEffect(() => {
+    focusSessionRef.current = focusSession;
+  }, [focusSession]);
+  useEffect(() => {
+    if (prevFocusSlugRef.current === slug) return;
+    prevFocusSlugRef.current = slug;
+    const restored = readFocusSession(slug);
+    focusSessionRef.current = restored;
+    setFocusSession(restored);
+    setFocusOverlayOpen(false);
+    setFocusNowMs(Date.now());
+    if (restored && restored.mode === 'focus') {
+      setPreferredFocusMinutes(
+        Math.min(FOCUS_CUSTOM_MAX_MINUTES, Math.max(FOCUS_CUSTOM_MIN_MINUTES, Math.round(restored.durationSeconds / 60))),
+      );
+    }
+  }, [slug]);
   const shortcutsOpenRef = useRef(false);
   useEffect(() => {
     shortcutsOpenRef.current = shortcutsOpen;
@@ -1677,6 +1756,368 @@ export function MyWorkPage() {
     quickUpdate.mutate({ todoId, dueOn: null });
   };
 
+  const commitFocusSession = (next: MyWorkFocusSession | null) => {
+    focusSessionRef.current = next;
+    setFocusSession(next);
+    if (next) {
+      writeFocusSession(slug, next);
+    } else {
+      clearFocusSession(slug);
+    }
+  };
+
+  const refreshProjectTimeQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: orpc.projects.timeSummary.key() });
+    void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
+  };
+
+  const stopProjectTimeForFocus = async (projectId: string, entryId: string) => {
+    if (!writer || !projectsActive) return;
+    setFocusSyncPending(true);
+    try {
+      await clientForOrg(slug).projects.stopTime({
+        projectId,
+        entryId,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      refreshProjectTimeQueries();
+      toast(t('focus.syncStoppedToast'), 'success');
+    } catch (err) {
+      toast(t('focus.syncStopErrorToast', { reason: errorMessage(err) }), 'error');
+    } finally {
+      const latest = focusSessionRef.current;
+      if (latest && latest.activeTimeEntryId === entryId) {
+        commitFocusSession({ ...latest, activeTimeEntryId: null });
+      }
+      setFocusSyncPending(false);
+    }
+  };
+
+  const startProjectTimeForFocus = async (projectId: string, taskId: string) => {
+    if (!writer || !projectsActive || focusSyncBusyRef.current) return;
+    focusSyncBusyRef.current = true;
+    setFocusSyncPending(true);
+    try {
+      const res = await clientForOrg(slug).projects.startTime({
+        projectId,
+        taskId,
+        stopExisting: false,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      const latest = focusSessionRef.current;
+      if (
+        latest &&
+        latest.targetKind === 'task' &&
+        latest.targetId === taskId &&
+        latest.projectId === projectId &&
+        latest.running &&
+        latest.mode === 'focus' &&
+        latest.syncProjectTime
+      ) {
+        commitFocusSession({ ...latest, activeTimeEntryId: res.entry.id });
+        refreshProjectTimeQueries();
+        toast(t('focus.syncStartedToast'), 'success');
+      } else {
+        // Focus session was paused, closed, or switched while startTime was in flight: stop cleanly.
+        try {
+          await clientForOrg(slug).projects.stopTime({
+            projectId,
+            entryId: res.entry.id,
+            idempotencyKey: crypto.randomUUID(),
+          });
+          refreshProjectTimeQueries();
+        } catch {
+          // Best-effort cleanup; ignore secondary stop error.
+        }
+      }
+    } catch (err) {
+      toast(t('focus.syncErrorToast', { reason: errorMessage(err) }), 'error');
+      const latest = focusSessionRef.current;
+      if (latest && latest.targetKind === 'task' && latest.targetId === taskId && latest.activeTimeEntryId === null) {
+        commitFocusSession({ ...latest, syncProjectTime: false });
+      }
+    } finally {
+      focusSyncBusyRef.current = false;
+      setFocusSyncPending(false);
+    }
+  };
+
+  const focusRemainingSeconds = focusSession ? computeRemainingSeconds(focusSession, focusNowMs) : 0;
+  const focusCountdownText = focusSession ? formatFocusCountdown(focusRemainingSeconds) : undefined;
+
+  useEffect(() => {
+    if (!focusSession?.running) return;
+    if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return;
+    const syncClock = () => setFocusNowMs(Date.now());
+    const interval = window.setInterval(syncClock, 500);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        syncClock();
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
+        window.clearInterval(interval);
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, [focusSession?.running]);
+
+  useEffect(() => {
+    if (!focusSession || !focusSession.running || focusRemainingSeconds > 0) return;
+    const now = Date.now();
+    if (focusSession.mode === 'focus') {
+      if (focusSession.activeTimeEntryId && focusSession.projectId) {
+        void stopProjectTimeForFocus(focusSession.projectId, focusSession.activeTimeEntryId);
+      }
+      const next = {
+        ...advanceFocusPhase(focusSession, {
+          completed: true,
+          nowMs: now,
+          autoStart: false,
+          focusDurationSeconds: preferredFocusMinutes * 60,
+        }),
+        activeTimeEntryId: null,
+      };
+      commitFocusSession(next);
+      toast(t('focus.focusCompleteToast', { title: focusSession.title }), 'success');
+      return;
+    }
+    const next = advanceFocusPhase(focusSession, {
+      completed: false,
+      nowMs: now,
+      autoStart: false,
+      focusDurationSeconds: preferredFocusMinutes * 60,
+    });
+    commitFocusSession(next);
+    toast(t('focus.breakCompleteToast'), 'success');
+  }, [focusSession, focusRemainingSeconds, preferredFocusMinutes]);
+
+  const startFocusForTarget = (target: {
+    targetKind: 'todo' | 'task';
+    targetId: string;
+    projectId: string | null;
+    title: string;
+  }) => {
+    const existing = focusSessionRef.current;
+    if (existing?.activeTimeEntryId && existing.projectId) {
+      void stopProjectTimeForFocus(existing.projectId, existing.activeTimeEntryId);
+    }
+    const now = Date.now();
+    const keepCompleted =
+      existing && existing.targetKind === target.targetKind && existing.targetId === target.targetId
+        ? existing.completedPomodoros
+        : 0;
+    const next = createFocusSession({
+      targetKind: target.targetKind,
+      targetId: target.targetId,
+      projectId: target.projectId,
+      title: target.title,
+      durationSeconds: preferredFocusMinutes * 60,
+      nowMs: now,
+      autoStart: true,
+      syncProjectTime: false,
+      completedPomodoros: keepCompleted,
+    });
+    setFocusNowMs(now);
+    commitFocusSession(next);
+  };
+
+  const handleToolbarFocusClick = () => {
+    if (focusSessionRef.current) {
+      setFocusOverlayOpen(true);
+      return;
+    }
+    const selectedTodo = visibleSelected
+      ? filtered.todos.find((item) => item.id === visibleSelected && item.status === 'open')
+      : undefined;
+    if (selectedTodo) {
+      startFocusForTarget({
+        targetKind: 'todo',
+        targetId: selectedTodo.id,
+        projectId: null,
+        title: selectedTodo.title,
+      });
+      return;
+    }
+    const selectedTask = visibleSelected ? filtered.tasks.find((task) => task.id === visibleSelected) : undefined;
+    if (selectedTask) {
+      startFocusForTarget({
+        targetKind: 'task',
+        targetId: selectedTask.id,
+        projectId: projectsActive ? (selectedTask.project?.id ?? null) : null,
+        title: taskTitleText(selectedTask),
+      });
+      return;
+    }
+    startFocusForTarget({
+      targetKind: 'todo',
+      targetId: 'general',
+      projectId: null,
+      title: t('focus.generalSessionTitle'),
+    });
+  };
+
+  const handleFocusToggleRunning = () => {
+    const cur = focusSessionRef.current;
+    if (!cur) return;
+    const now = Date.now();
+    setFocusNowMs(now);
+    if (cur.running) {
+      if (cur.activeTimeEntryId && cur.projectId) {
+        void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+      }
+      commitFocusSession({ ...pauseFocusSession(cur, now), activeTimeEntryId: null });
+      return;
+    }
+    const resumed = resumeFocusSession(cur, now);
+    commitFocusSession(resumed);
+    if (resumed.mode === 'focus' && resumed.syncProjectTime && resumed.projectId && !resumed.activeTimeEntryId) {
+      void startProjectTimeForFocus(resumed.projectId, resumed.targetId);
+    }
+  };
+
+  const handleFocusReset = () => {
+    const cur = focusSessionRef.current;
+    if (!cur) return;
+    if (cur.activeTimeEntryId && cur.projectId) {
+      void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+    }
+    commitFocusSession({
+      ...cur,
+      remainingSeconds: cur.durationSeconds,
+      running: false,
+      startedAtMs: null,
+      activeTimeEntryId: null,
+    });
+  };
+
+  const handleFocusSkipPhase = () => {
+    const cur = focusSessionRef.current;
+    if (!cur) return;
+    if (cur.activeTimeEntryId && cur.projectId) {
+      void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+    }
+    const now = Date.now();
+    setFocusNowMs(now);
+    commitFocusSession({
+      ...advanceFocusPhase(cur, {
+        completed: false,
+        nowMs: now,
+        autoStart: false,
+        focusDurationSeconds: preferredFocusMinutes * 60,
+      }),
+      activeTimeEntryId: null,
+    });
+  };
+
+  const handleFocusSelectMinutes = (minutes: number) => {
+    const clamped = Math.min(FOCUS_CUSTOM_MAX_MINUTES, Math.max(FOCUS_CUSTOM_MIN_MINUTES, Math.round(minutes)));
+    setPreferredFocusMinutes(clamped);
+    const cur = focusSessionRef.current;
+    if (!cur) return;
+    if (cur.activeTimeEntryId && cur.projectId) {
+      void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+    }
+    const now = Date.now();
+    setFocusNowMs(now);
+    commitFocusSession({
+      ...advanceFocusPhase(cur, {
+        completed: false,
+        nowMs: now,
+        autoStart: false,
+        nextMode: 'focus',
+        focusDurationSeconds: clamped * 60,
+      }),
+      activeTimeEntryId: null,
+    });
+  };
+
+  const handleFocusSelectBreak = (mode: 'short_break' | 'long_break') => {
+    const cur = focusSessionRef.current;
+    if (!cur) return;
+    if (cur.activeTimeEntryId && cur.projectId) {
+      void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+    }
+    const now = Date.now();
+    setFocusNowMs(now);
+    commitFocusSession({
+      ...advanceFocusPhase(cur, {
+        completed: false,
+        nowMs: now,
+        autoStart: false,
+        nextMode: mode,
+      }),
+      activeTimeEntryId: null,
+    });
+  };
+
+  const handleFocusToggleSyncProjectTime = (enabled: boolean) => {
+    const cur = focusSessionRef.current;
+    if (!cur || !cur.projectId || !writer || !projectsActive) return;
+    if (enabled) {
+      const next = { ...cur, syncProjectTime: true };
+      commitFocusSession(next);
+      if (next.running && next.mode === 'focus' && !next.activeTimeEntryId) {
+        void startProjectTimeForFocus(cur.projectId, cur.targetId);
+      }
+      return;
+    }
+    if (cur.activeTimeEntryId) {
+      void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+    }
+    commitFocusSession({ ...cur, syncProjectTime: false, activeTimeEntryId: null });
+  };
+
+  const focusTargetTodo =
+    focusSession && focusSession.targetKind === 'todo' && focusSession.targetId !== 'general'
+      ? (work.data?.todos ?? todos).find((item) => item.id === focusSession.targetId && item.status === 'open')
+      : undefined;
+  const canCompleteFocusTarget =
+    focusSession !== null &&
+    (focusSession.targetKind === 'task' || (focusSession.targetKind === 'todo' && Boolean(focusTargetTodo)));
+
+  const handleFocusCompleteTarget = () => {
+    const cur = focusSessionRef.current;
+    if (!cur) return;
+    if (cur.activeTimeEntryId && cur.projectId) {
+      void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+    }
+    if (cur.targetKind === 'todo') {
+      if (focusTargetTodo) {
+        act.mutate({
+          what: 'complete',
+          todoId: focusTargetTodo.id,
+          title: focusTargetTodo.title,
+          dueOn: focusTargetTodo.dueOn,
+          timeZone: focusTargetTodo.timeZone,
+          recurrence: focusTargetTodo.recurrence,
+        });
+      }
+      setFocusOverlayOpen(false);
+      commitFocusSession(null);
+      return;
+    }
+    const taskId = cur.targetId;
+    setFocusOverlayOpen(false);
+    commitFocusSession(null);
+    void navigate({ to: '/o/$slug/tasks/$id', params: { slug, id: taskId } });
+  };
+
+  const handleFocusClose = () => {
+    const cur = focusSessionRef.current;
+    if (cur?.activeTimeEntryId && cur.projectId) {
+      void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
+    }
+    setFocusOverlayOpen(false);
+    commitFocusSession(null);
+  };
+
   useEffect(() => {
     const applySelection = (sel: MyWorkNavSelection | null) => {
       if (!sel) return;
@@ -2168,6 +2609,26 @@ export function MyWorkPage() {
           </Link>
         )}
         {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
+        {view === 'open' && todo.status === 'open' && (
+          <Button
+            type="button"
+            variant={focusSession?.targetKind === 'todo' && focusSession.targetId === todo.id ? 'secondary' : 'ghost'}
+            size="icon-xs"
+            data-testid={`my-work-focus-trigger-${todo.id}`}
+            aria-label={t('focus.startFor', { title: todo.title })}
+            onClick={() =>
+              startFocusForTarget({
+                targetKind: 'todo',
+                targetId: todo.id,
+                projectId: null,
+                title: todo.title,
+              })
+            }
+            className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+          >
+            <ProjectIcon name="play" className="size-3.5" />
+          </Button>
+        )}
         {view === 'open' && (
           <span className="flex gap-1">
             <Button type="button" variant="ghost" size="sm" disabled={!up || act.isPending} aria-label={t('moveUp', { title: todo.title })} onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}>
@@ -2442,6 +2903,26 @@ export function MyWorkPage() {
               </Link>
             )}
             {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
+            {view === 'open' && todo.status === 'open' && (
+              <Button
+                type="button"
+                variant={focusSession?.targetKind === 'todo' && focusSession.targetId === todo.id ? 'secondary' : 'ghost'}
+                size="icon-xs"
+                data-testid={`my-work-focus-trigger-${todo.id}`}
+                aria-label={t('focus.startFor', { title: todo.title })}
+                onClick={() =>
+                  startFocusForTarget({
+                    targetKind: 'todo',
+                    targetId: todo.id,
+                    projectId: null,
+                    title: todo.title,
+                  })
+                }
+                className="shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+              >
+                <ProjectIcon name="play" className="size-3.5" />
+              </Button>
+            )}
             {view === 'open' && (
               <span className="flex gap-1">
                 <Button type="button" variant="ghost" size="sm" disabled={!up || act.isPending} aria-label={t('moveUp', { title: todo.title })} onClick={() => up && act.mutate({ what: 'reorder', todoId: todo.id, ...up })}>
@@ -2651,6 +3132,18 @@ export function MyWorkPage() {
               projectsActive={projectsActive}
               properties={displayProps}
               selected={visibleSelected === task.id}
+              focusActive={focusSession?.targetKind === 'task' && focusSession.targetId === task.id}
+              onStartFocus={
+                view === 'open'
+                  ? () =>
+                      startFocusForTarget({
+                        targetKind: 'task',
+                        targetId: task.id,
+                        projectId: projectsActive ? (task.project?.id ?? null) : null,
+                        title: taskTitleText(task),
+                      })
+                  : undefined
+              }
             />
           ))}
         </ul>
@@ -2689,6 +3182,18 @@ export function MyWorkPage() {
                 showListCol={showListCol}
                 tableGridClass={tableGridClass}
                 selected={visibleSelected === task.id}
+                focusActive={focusSession?.targetKind === 'task' && focusSession.targetId === task.id}
+                onStartFocus={
+                  view === 'open'
+                    ? () =>
+                        startFocusForTarget({
+                          targetKind: 'task',
+                          targetId: task.id,
+                          projectId: projectsActive ? (task.project?.id ?? null) : null,
+                          title: taskTitleText(task),
+                        })
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -2857,6 +3362,9 @@ export function MyWorkPage() {
         displayOpen={displayOpen}
         onDisplayOpenChange={setDisplayOpen}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        focusActive={focusSession !== null}
+        focusCountdown={focusCountdownText}
+        onStartFocus={handleToolbarFocusClick}
         vyOpen={vyOpen}
         onToggleVy={() => setVyOpen((v) => !v)}
         vyTriggerRef={vyTriggerRef}
@@ -3658,6 +4166,26 @@ export function MyWorkPage() {
         )}
       </div>
       <MyWorkShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      {focusSession && (
+        <MyWorkFocusBar
+          session={focusSession}
+          remainingSeconds={focusRemainingSeconds}
+          overlayOpen={focusOverlayOpen}
+          onOverlayOpenChange={setFocusOverlayOpen}
+          onToggleRunning={handleFocusToggleRunning}
+          onReset={handleFocusReset}
+          onSkipPhase={handleFocusSkipPhase}
+          onSelectFocusMinutes={handleFocusSelectMinutes}
+          onSelectBreakMode={handleFocusSelectBreak}
+          canCompleteTarget={canCompleteFocusTarget}
+          completePending={act.isPending}
+          onCompleteTarget={handleFocusCompleteTarget}
+          canSyncProjectTime={writer && projectsActive}
+          syncPending={focusSyncPending}
+          onToggleSyncProjectTime={handleFocusToggleSyncProjectTime}
+          onClose={handleFocusClose}
+        />
+      )}
       <TodoDetailModal
         todoId={editing}
         lists={personalLists}
