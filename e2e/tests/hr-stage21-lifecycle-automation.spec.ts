@@ -17,8 +17,18 @@ import { Decimal } from 'decimal.js';
 import { randomUUID } from 'node:crypto';
 import { exec, sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
+import { nextTotp } from '../lib/totp.ts';
 
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+async function enrollTotp(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Bật xác thực hai lớp' }).click();
+  const secret = (await page.getByLabel('Khóa thiết lập').textContent())?.trim() ?? '';
+  if (!secret) throw new Error('Expected non-empty TOTP setup key');
+  const { code } = await nextTotp(secret);
+  await page.getByLabel('Mã xác thực').fill(code);
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+}
 
 function vietnamTodayIso(): string {
   return new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
@@ -128,6 +138,11 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
   await page.goto('/');
   await signInNewUser(page, ownerEmail);
   const slug = await createOrg(page, 'Công ty Stage 21 Lifecycle');
+
+  await page.goto(`/o/${slug}/settings/security`);
+  await enrollTotp(page);
+  await expect(page.getByText('Đang bật')).toBeVisible();
+
   const ownerToken = await requireAccessToken(page);
 
   let orgId = '';
