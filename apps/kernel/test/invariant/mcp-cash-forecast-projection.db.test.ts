@@ -89,6 +89,17 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, $7, $6), ($1, $2, 2, $4, 0, $5, $7, $6)`,
           [orgId, entry, debit, credit, amount, entity, partyId],
         );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta (org_id, legal_entity_id, entry_id, account_code, period_month, debit, credit, line_count)
+           SELECT l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date,
+                  pg_catalog.sum(l.debit), pg_catalog.sum(l.credit), pg_catalog.count(*)::int
+           FROM ludy_finance.journal_line AS l
+           JOIN ludy_finance.journal_entry AS j ON j.org_id = l.org_id AND j.id = l.entry_id
+           WHERE l.org_id = $1::uuid AND l.entry_id = $2::uuid
+           GROUP BY l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date
+           ON CONFLICT (org_id, entry_id, account_code) DO NOTHING`,
+          [orgId, entry],
+        );
         await c.query('COMMIT');
       });
     // A sales invoice and a purchase invoice with their entries, so the receivable and payable loaders have documents to lay balances under (series and number are planted secrets).
@@ -107,6 +118,17 @@ suite('the privacy pin of finance.mcp.cash_forecast (#5346)', () => {
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $5, $3, 0, $4, $6), ($1, $2, 2, $7, 0, $3, $4, $6)`,
           [orgId, entry, total, party, debit, entity, credit],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta (org_id, legal_entity_id, entry_id, account_code, period_month, debit, credit, line_count)
+           SELECT l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date,
+                  pg_catalog.sum(l.debit), pg_catalog.sum(l.credit), pg_catalog.count(*)::int
+           FROM ludy_finance.journal_line AS l
+           JOIN ludy_finance.journal_entry AS j ON j.org_id = l.org_id AND j.id = l.entry_id
+           WHERE l.org_id = $1::uuid AND l.entry_id = $2::uuid
+           GROUP BY l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date
+           ON CONFLICT (org_id, entry_id, account_code) DO NOTHING`,
+          [orgId, entry],
         );
         await c.query('COMMIT');
       });

@@ -4,9 +4,9 @@
 // finance.ledger.export records, like finance.vat.export. The rules are pure functions in domain/ledger-reports.ts.
 //
 // Every posted entry counts, reversals included; the opening balance is every entry dated before the period.
-import { sql } from 'kysely';
+import { sql, type SelectQueryBuilder } from 'kysely';
 import { z } from 'zod';
-import type { MemberRole } from '@ludy/db';
+import type { Database, MemberRole } from '@ludy/db';
 import { zAccountCode, zId, zLedgerPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
@@ -94,6 +94,94 @@ const periodTooLarge = (accountView = false) =>
       : `Kỳ này có hơn ${LEDGER_LINE_LIMIT} dòng bút toán; hãy chọn kỳ ngắn hơn`,
   );
 
+type OpeningRow = { account_code: string; party_id: string | null; debit: string; credit: string };
+type OpeningBranch = SelectQueryBuilder<Database, never, OpeningRow>;
+
+// Opening balances before `beforeDate` (always the 1st of a month, since ledger periods are months, quarters or years):
+// non-131/331 accounts read the monthly rollup `period_balance_delta`, while 131/331 read `journal_line` by party
+// (with duplicate parties folded onto the kept party), in one UNION ALL query so it stays inside the single snapshot statement (#365).
+// When `accounts` is given (one account's ledger, #8172), only the matching branches and account codes are queried.
+function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: string, accounts?: readonly string[]): OpeningBranch {
+  const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
+
+  const nonPartyBranch = (codes?: readonly string[]): OpeningBranch => {
+    let q = ctx.trx
+      .selectFrom('ludy_finance.period_balance_delta as d')
+      .select('d.account_code')
+      .select((eb) => [
+        sql<string | null>`NULL::uuid`.as('party_id'),
+        eb.fn.sum<string>('d.debit').as('debit'),
+        eb.fn.sum<string>('d.credit').as('credit'),
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', legalEntityId)
+      .where('d.period_month', '<', beforeDate);
+    if (codes !== undefined) {
+      q = q.where(sql<boolean>`d.account_code COLLATE pg_catalog.ucs_basic IN (${sql.join(codes)})`);
+    } else {
+      q = q.where(sql<boolean>`d.account_code NOT LIKE '131%'`).where(sql<boolean>`d.account_code NOT LIKE '331%'`);
+    }
+    return q.groupBy('d.account_code') as unknown as OpeningBranch;
+  };
+
+  const partyBranch = (prefix: '131' | '331', upper: '132' | '332', codes?: readonly string[]): OpeningBranch => {
+    let q = ctx.trx
+      .selectFrom('ludy_finance.journal_line as l')
+      .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
+      .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+      .select('l.account_code')
+      .select(kept.as('party_id'))
+      .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId);
+    if (codes !== undefined) {
+      q = q.where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic IN (${sql.join(codes)})`);
+    } else {
+      q = q
+        .where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic >= ${sql.lit(prefix)}`)
+        .where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic < ${sql.lit(upper)}`)
+        .where('l.account_code', 'like', sql.lit(`${prefix}%`));
+    }
+    return q
+      .where('j.org_id', '=', ctx.orgId)
+      .where('j.legal_entity_id', '=', legalEntityId)
+      .where('j.entry_date', '<', beforeDate)
+      .groupBy(['l.account_code', kept]) as unknown as OpeningBranch;
+  };
+
+  if (accounts === undefined) {
+    return nonPartyBranch().unionAll(partyBranch('131', '132')).unionAll(partyBranch('331', '332'));
+  }
+
+  const nonPartyCodes: string[] = [];
+  const receivableCodes: string[] = [];
+  const payableCodes: string[] = [];
+  for (const code of accounts) {
+    if (code.startsWith('131')) receivableCodes.push(code);
+    else if (code.startsWith('331')) payableCodes.push(code);
+    else nonPartyCodes.push(code);
+  }
+
+  const branches: OpeningBranch[] = [];
+  if (nonPartyCodes.length > 0) branches.push(nonPartyBranch(nonPartyCodes));
+  if (receivableCodes.length > 0) branches.push(partyBranch('131', '132', receivableCodes));
+  if (payableCodes.length > 0) branches.push(partyBranch('331', '332', payableCodes));
+
+  if (branches.length === 0) {
+    return ctx.trx
+      .selectFrom(
+        sql<OpeningRow>`(SELECT NULL::text AS account_code, NULL::uuid AS party_id, '0'::numeric AS debit, '0'::numeric AS credit WHERE false)`.as('o'),
+      )
+      .select(['o.account_code', 'o.party_id', 'o.debit', 'o.credit']) as unknown as OpeningBranch;
+  }
+
+  let combined = branches[0]!;
+  for (let i = 1; i < branches.length; i++) {
+    combined = combined.unionAll(branches[i]!);
+  }
+  return combined;
+}
+
 // The chart, the opening balance, the period's lines and their parties in ONE statement (#365): a statement sees one
 // snapshot even in the query's READ COMMITTED transaction, so an entry posted while the report reads is in all of it or
 // in none (four statements could show a reversal in the period without the entry it undoes in the opening balance).
@@ -109,20 +197,9 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
   // A line of a party marked as a duplicate (#887) counts under the party kept.
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
 
-  // The opening balance: the debits and credits of every entry dated before the period, per account and party.
-  const opening = ctx.trx
-    .selectFrom('ludy_finance.journal_line as l')
-    .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
-    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
-    .select('l.account_code')
-    .select(kept.as('party_id'))
-    .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
-    .where('l.org_id', '=', ctx.orgId)
-    .where('l.legal_entity_id', '=', legalEntityId)
-    .where('j.entry_date', '<', period.from)
-    // One account's ledger (#8172): only the balances of that account and its sub-accounts are summed.
-    .$if(accounts !== undefined, (qb) => qb.where('l.account_code', 'in', accounts as string[]))
-    .groupBy(['l.account_code', kept]);
+  // The opening balance: the debits and credits of every entry dated before the period, per account (and per party for 131/331).
+  // One account's ledger (#8172): only the balances of that account and its sub-accounts are summed.
+  const opening = openingBalances(ctx, legalEntityId, period.from, accounts);
 
   // The period's lines in posting order; the purchase invoice an entry records gives its reference. The aggregate
   // below orders them again, which is what guarantees the order; sorting here first keeps that second sort cheap.
@@ -250,19 +327,20 @@ export async function yearTrialBalance(ctx: QueryContext, year: number, legalEnt
   const tt133 = ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']);
   const own = ctx.trx.selectFrom('ludy_finance.org_account').select(['code', 'name', 'parent_code', 'root_code', 'active']).where('org_id', '=', ctx.orgId);
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
-  const sums = (from: string | null, to: string) => {
-    let q = ctx.trx
-      .selectFrom('ludy_finance.journal_line as l')
-      .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
-      .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
-      .select('l.account_code')
-      .select(kept.as('party_id'))
-      .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
-      .where('l.org_id', '=', ctx.orgId)
-      .where('l.legal_entity_id', '=', legalEntityId);
-    q = from === null ? q.where('j.entry_date', '<', to) : q.where('j.entry_date', '>=', from).where('j.entry_date', '<=', to);
-    return q.groupBy(['l.account_code', kept]);
-  };
+  const yearSums = ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
+    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+    .select('l.account_code')
+    .select(kept.as('party_id'))
+    .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', legalEntityId)
+    .where('j.org_id', '=', ctx.orgId)
+    .where('j.legal_entity_id', '=', legalEntityId)
+    .where('j.entry_date', '>=', period.from)
+    .where('j.entry_date', '<=', period.to)
+    .groupBy(['l.account_code', kept]);
   const json = (alias: string) =>
     sql.raw(
       `coalesce(json_agg(json_build_object('account_code', ${alias}.account_code, 'party_id', ${alias}.party_id, 'debit', ${alias}.debit::text, 'credit', ${alias}.credit::text) ORDER BY ${alias}.account_code), '[]')`,
@@ -273,8 +351,8 @@ export async function yearTrialBalance(ctx: QueryContext, year: number, legalEnt
       (SELECT coalesce(json_agg(json_build_object('code', a.code, 'name', a.name, 'parent_code', a.parent_code)), '[]') FROM ${tt133} AS a) AS tt133,
       (SELECT coalesce(json_agg(json_build_object('code', a.code, 'name', a.name, 'parent_code', a.parent_code, 'root_code', a.root_code, 'active', a.active)), '[]')
          FROM ${own} AS a) AS own,
-      (SELECT ${json('o')} FROM ${sums(null, period.from)} AS o) AS opening,
-      (SELECT ${json('y')} FROM ${sums(period.from, period.to)} AS y) AS year
+      (SELECT ${json('o')} FROM ${openingBalances(ctx, legalEntityId, period.from)} AS o) AS opening,
+      (SELECT ${json('y')} FROM ${yearSums} AS y) AS year
   `.execute(ctx.trx);
   const data = rows[0];
   if (!data) throw new Error('the trial balance statement returned no row');

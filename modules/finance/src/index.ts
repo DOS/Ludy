@@ -46,6 +46,7 @@ import { periodLock, periodLockStateQuery, periodUnlock } from './period-lock.ts
 import { booksRegimeCancel, booksRegimeSet, booksRegimeState } from './books-regime.ts';
 import { bookEntitiesList } from './legal-entity.ts';
 import { statementsExport, statementsPeriodQuery } from './statements.ts';
+export { balances } from './statements.ts';
 import { statementsHtkkQueries } from './statements-htkk.ts';
 import { missingInvoicesReminderSet, missingInvoicesRemind, missingInvoicesRequest, missingInvoicesStatus } from './missing-invoices.ts';
 import { searchQuery } from './search.ts';

@@ -16,6 +16,7 @@ import type { YearEnd, YearEndKey } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, type FinancialStatements } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -64,6 +65,7 @@ suite('the year-end checklist', () => {
       for (const l of lines) {
         await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [o.orgId, id, n++, l.account, l.debit ?? '0', l.credit ?? '0', l.party ?? null, entity]);
       }
+      await syncPeriodBalanceDelta(c, o.orgId, id);
       await c.query('COMMIT');
       return id;
     });
@@ -302,6 +304,7 @@ suite('the year-end checklist', () => {
         for (const l of lines) {
           await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [orgId, id, n++, l.account, l.debit ?? '0', l.credit ?? '0', l.party ?? null, entity]);
         }
+        await syncPeriodBalanceDelta(c, orgId, id);
         await c.query('COMMIT');
       });
     };

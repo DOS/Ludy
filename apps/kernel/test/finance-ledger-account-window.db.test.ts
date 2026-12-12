@@ -15,6 +15,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, type AccountLedgerView, type LedgerBook } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -69,6 +70,7 @@ suite('the account ledger window and the journal pages (#8172)', () => {
           entity,
         ]);
       }
+      await syncPeriodBalanceDelta(c, o.orgId, entry);
       await c.query('COMMIT');
       return entry;
     });
@@ -205,6 +207,7 @@ suite('the account ledger window and the journal pages (#8172)', () => {
           )
         ).rows[0]?.id as string;
         await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, '111', 10, 0, $3), ($1, $2, 2, '511', 0, 10, $3)", [o.orgId, entry, o.entity]);
+        await syncPeriodBalanceDelta(c, o.orgId, entry);
       }
       await c.query('COMMIT');
     });
