@@ -296,4 +296,3 @@ suite('social.today: what needs the member in Social (#2387)', () => {
     expect(await at(other, other.owner)).toEqual([]);
   });
 });
-

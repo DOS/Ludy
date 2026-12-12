@@ -31,6 +31,8 @@ import { bestTimes } from './domain/insights.ts';
 import { normalizeMediaTag } from './domain/media-tags.ts';
 import { addDays, daysBetween, isPackWakeOpen, occasionsBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 import { isValidTimeZone } from './domain/queue.ts';
+import { readLabels } from './labels.ts';
+import { readOpenSlots } from './open-slots-read.ts';
 import { withSignature } from './domain/signature.ts';
 import { LIBRARY_MEDIA_TYPES } from './library.ts';
 import { postFilterQuery } from './post-filter.ts';
@@ -938,7 +940,7 @@ export const mcpLabels = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx): Promise<{ labels: McpLabelRow[]; tainted: true }> => {
     requireDraftGrant(ctx);
-    const rows = await ctx.query<{ id: string; name: string; color: string | null; startsOn: string | null; endsOn: string | null; postCount: number }[]>('social.label.list', {});
+    const rows = await readLabels(ctx);
     const labels = rows.slice(0, MCP_LABELS_MAX).map((r) => ({
       id: r.id,
       name: plainLine(r.name, 50),
@@ -972,11 +974,7 @@ export const mcpQueueSlots = defineQuery({
     requireDraftGrant(ctx);
     const from = new Date();
     const to = new Date(from.getTime() + input.days * 86_400_000);
-    const open = await ctx.query<{ timeZone: string | null; paused: boolean; slots: { at: string; label: string | null }[]; capped: boolean }>('social.queue.open_slots', {
-      connectionId: input.connectionId,
-      from: from.toISOString(),
-      to: to.toISOString(),
-    });
+    const open = await readOpenSlots(ctx, { connectionId: input.connectionId, from: from.toISOString(), to: to.toISOString() });
     return {
       connectionId: input.connectionId,
       timeZone: open.timeZone,

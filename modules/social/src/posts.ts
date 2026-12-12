@@ -18,7 +18,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { approvalCovers, approvalsInRound, effectiveContent, type BaseContent, type PostMedia } from './domain/approval.ts';
 import { COMMENT_RULES, coverOf, firstCommentOf, isProvider, linkCardThumbOf, threadPartsOf } from './domain/channels.ts';
 import { IMPORT_MEDIA_MAX } from './domain/plan-csv.ts';
-import { isValidTimeZone, nextFreeSlot, openSlots, placeQueued, retime, slotRefusal, type QueueSpec } from './domain/queue.ts';
+import { isValidTimeZone, nextFreeSlot, placeQueued, retime, slotRefusal, type QueueSpec } from './domain/queue.ts';
 import { FROZEN, IN_FLIGHT, type VariantEvent } from './domain/state.ts';
 import type { Issue } from './domain/validate.ts';
 import { activityCommands, activityQueries } from './activity.ts';
@@ -62,6 +62,7 @@ import { chatAlertCommands, chatAlertQueries } from './chat-alerts.ts';
 import { channelSetCommands, channelSetQueries } from './channel-sets.ts';
 import { calendarNoteCommands, calendarNoteQueries } from './calendar-notes.ts';
 import { occasionPackCommands } from './occasion-pack.ts';
+import { OPEN_SLOT_DAYS, readOpenSlots } from './open-slots-read.ts';
 import { calendarFeedCommands, calendarFeedQueries } from './calendar-feed.ts';
 import { CONTENT_MANAGER_TEMPLATE, preReviewTask, type PreReview } from './agent.ts';
 import { reviewLinkCommands, reviewLinkQueries } from './review-links.ts';
@@ -2134,13 +2135,10 @@ export const queueGet = defineQuery({
   },
 });
 
-// The most days and slots one open-slots answer covers (#1158): a month view's month.
-export const OPEN_SLOT_DAYS = 31;
-export const OPEN_SLOT_LIMIT = 500;
-
 // The open slots of a channel's queue in a range (#1158), for the calendar's gaps: its active slots after now (the
 // transaction's clock, the instant the slots taken are read at) that no post holds, each with the label it is kept for
-// (#745). At most 31 days and 500 slots (capped: more were left out). Only a channel the caller may use (#1081).
+// (#745). At most 31 days and 500 slots (capped: more were left out). Only a channel the caller may use (#1081). The read itself
+// is `readOpenSlots` (open-slots-read.ts), shared with the MCP read of the campaign pack (#8177).
 export const queueOpenSlots = defineQuery({
   name: 'social.queue.open_slots',
   input: z
@@ -2148,37 +2146,7 @@ export const queueOpenSlots = defineQuery({
     .refine((x) => Date.parse(x.from) < Date.parse(x.to), 'the range ends after it starts')
     .refine((x) => Date.parse(x.to) - Date.parse(x.from) <= OPEN_SLOT_DAYS * 86_400_000, `at most ${OPEN_SLOT_DAYS} days`),
   access: ALL,
-  handler: async (ctx, input) => {
-    if (!mayUse(await channelScope(ctx), input.connectionId)) throw channelNotAllowed([input.connectionId]);
-    const queue = await ctx.trx
-      .selectFrom('ludy_social.queue')
-      .select(['id', 'time_zone', 'paused'])
-      .where('org_id', '=', ctx.orgId)
-      .where('channel_connection_id', '=', input.connectionId)
-      .executeTakeFirst();
-    if (!queue) return { connectionId: input.connectionId, timeZone: null, paused: false, slots: [], capped: false };
-    const rows = await ctx.trx
-      .selectFrom('ludy_social.queue_slot as s')
-      .leftJoin('ludy_social.label as l', (j) => j.onRef('l.org_id', '=', 's.org_id').onRef('l.id', '=', 's.label_id'))
-      .select(['s.weekday', 's.minute', 's.label_id', 'l.name as label_name'])
-      .where('s.org_id', '=', ctx.orgId)
-      .where('s.queue_id', '=', queue.id)
-      .where('s.active', '=', true)
-      .execute();
-    const spec: QueueSpec = { timeZone: queue.time_zone, slots: rows.map((s) => ({ weekday: s.weekday, minute: s.minute, labelId: s.label_id })) };
-    const names = new Map(rows.filter((r) => r.label_id !== null).map((r) => [r.label_id as string, r.label_name]));
-    const taken = await takenSlots(ctx.trx, ctx.orgId, input.connectionId);
-    const clock = await sql<{ now: Date }>`SELECT pg_catalog.now() AS now`.execute(ctx.trx);
-    const from = Math.max(Date.parse(input.from), (clock.rows[0]?.now ?? new Date()).getTime());
-    const open = openSlots(spec, from, Date.parse(input.to), taken, OPEN_SLOT_LIMIT + 1);
-    return {
-      connectionId: input.connectionId,
-      timeZone: queue.time_zone,
-      paused: queue.paused,
-      slots: open.slice(0, OPEN_SLOT_LIMIT).map((e) => ({ at: new Date(e.at).toISOString(), labelId: e.labelId, label: e.labelId === null ? null : (names.get(e.labelId) ?? null) })),
-      capped: open.length > OPEN_SLOT_LIMIT,
-    };
-  },
+  handler: async (ctx, input) => await readOpenSlots(ctx, input),
 });
 
 // The proposal-only twins of the two Social commands an AI coworker may ask for beyond a draft (epic #3857, E4 #3863; ADR-0051 decision 10): sending variants to review and scheduling them. A grant that

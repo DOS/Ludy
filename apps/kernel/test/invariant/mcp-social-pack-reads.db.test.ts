@@ -45,6 +45,7 @@ suite('Social MCP label and queue slot reads for the campaign pack (#8177)', () 
   let runtime: Runtime;
   const users = { ownerA: '', ownerB: '' };
   const grants = { draftA: '', readOnlyA: '', memberA: '', draftB: '' };
+  let channelB = '';
 
   const mcpActor = (userId: string, grantId: string, scopes: string[], kind: 'company' | 'member' = 'company'): UserActor => ({
     type: 'user',
@@ -105,6 +106,16 @@ suite('Social MCP label and queue slot reads for the campaign pack (#8177)', () 
     const ownerB: UserActor = { type: 'user', userId: users.ownerB, aal: 'aal1' };
     await runtime.execute('social.label.create', { name: 'PackLabelA' }, { actor: ownerA, orgId: orgA });
     await runtime.execute('social.label.create', { name: 'PackLabelCanaryB' }, { actor: ownerB, orgId: orgB });
+    // A channel of org B with a queue of open slots every day, so the read has something real to leak.
+    channelB = randomUUID();
+    const c2 = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c2.connect();
+    try {
+      await c2.query('INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, $3, $4, $5, $6)', [orgB, channelB, 'sandbox', `acct-${channelB.slice(0, 8)}`, 'Kênh B', users.ownerB]);
+    } finally {
+      await c2.end();
+    }
+    await runtime.execute('social.queue.set', { connectionId: channelB, timeZone: 'Asia/Ho_Chi_Minh', slots: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, minute: 540 })), lowDays: 2 }, { actor: ownerB, orgId: orgB });
   }, 180_000);
 
   afterAll(async () => {
@@ -149,6 +160,14 @@ suite('Social MCP label and queue slot reads for the campaign pack (#8177)', () 
     expect(Object.keys(out).sort()).toEqual(['capped', 'connectionId', 'paused', 'slots', 'tainted', 'timeZone']);
     expect(out.slots).toEqual([]);
     expect(out.tainted).toBe(true);
+    // Org B's own grant reads its channel's slots with exactly the pinned keys; org A's grant, asking for the same channel id, gets nothing.
+    const draftB = mcpActor(users.ownerB, grants.draftB, ['ludy.read', 'ludy.social.draft'], 'company');
+    const own = await runtime.query<Slots>('social.mcp.queue_slots', { connectionId: channelB, days: 7 }, { actor: draftB, orgId: orgB });
+    expect(own.slots.length).toBeGreaterThan(0);
+    for (const slot of own.slots) expect(Object.keys(slot).sort()).toEqual(['at', 'label']);
+    const foreign = await runtime.query<Slots>('social.mcp.queue_slots', { connectionId: channelB, days: 7 }, { actor: draftA, orgId: orgA });
+    expect(foreign.slots).toEqual([]);
+    expect(foreign.timeZone).toBeNull();
     expect(zMcpQueueSlotsInput.safeParse({ connectionId: randomUUID(), days: 32 }).success).toBe(false);
     expect(zMcpQueueSlotsInput.safeParse({ connectionId: randomUUID(), days: 0 }).success).toBe(false);
     expect(zMcpQueueSlotsInput.safeParse({ connectionId: randomUUID(), smuggled: 1 }).success).toBe(false);

@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { SOCIAL_PACK_OCCASIONS } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
-import { channelScope, mayUse } from './channel-access.ts';
+import { channelScope, connectionInScope } from './channel-access.ts';
 import { PROVIDERS } from './domain/channels.ts';
 import { packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 
@@ -63,17 +63,17 @@ export const occasionPackCreate = defineCommand({
     if (!labelled) {
       // The first channel of a kind Social posts to that is not revoked, expired or broken and that this person may use.
       const scope = await channelScope(ctx);
-      const channels = await ctx.trx
+      const channel = await ctx.trx
         .selectFrom('ludy_kernel.channel_connection')
         .select('id')
         .where('org_id', '=', ctx.orgId)
         .where('status', '=', 'active')
         .where('provider', 'in', [...PROVIDERS])
+        .where(connectionInScope(scope, 'id'))
         .orderBy('display_name')
         .orderBy('id')
-        .limit(50)
-        .execute();
-      const channel = channels.find((c) => mayUse(scope, c.id));
+        .limit(1)
+        .executeTakeFirst();
       if (channel) {
         for (const outline of PACK_OUTLINES) {
           const created = await ctx.run<{ postId: string }>('social.post.create', { title: outline.title(name), body: outline.body(name), channels: [{ connectionId: channel.id }] });

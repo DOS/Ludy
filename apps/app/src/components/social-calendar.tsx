@@ -1307,7 +1307,7 @@ export function SocialCalendar({
                           <span className="text-subtle-foreground">{' · '}{f.date(o.date)}</span>
                         </span>
                         <span className="flex flex-wrap items-start justify-end gap-2">
-                          {packOpenFor(o, dayId(new Date())) && <OccasionPackButton occasion={o} />}
+                          {canWrite && packOpenFor(o, new Date()) && <OccasionPackButton occasion={o} />}
                           {occasionStart(o.date) && (
                             <Button size="sm" variant="outline" onClick={() => startFor(o)}>
                               {t('occasions.draft')}
