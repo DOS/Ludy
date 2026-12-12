@@ -389,7 +389,7 @@ export function canonicalPhoneKey(raw: string): string | null {
   return d;
 }
 
-const EVIDENCE_EMAIL_RE = /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,24}(?![a-zA-Z0-9.-])/g;
+const EVIDENCE_EMAIL_RE = /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,24}(?![a-zA-Z0-9-]|\.[a-zA-Z0-9])/g;
 // Disjoint separator and digit classes guarantee linear-time matching without backtracking, bounded by digit boundaries so substrings of longer order/tracking numbers never match.
 const EVIDENCE_PHONE_RE = /(?<![0-9])\+?[0-9](?:[ .()-]{0,3}[0-9]){2,20}(?![0-9])/g;
 const EVIDENCE_MESSAGE_LIMIT = 200;

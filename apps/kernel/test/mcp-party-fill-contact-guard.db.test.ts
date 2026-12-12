@@ -339,7 +339,7 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
     // 2. Direct fill + source conversation delete: ON DELETE SET NULL (<col>) nulls ONLY the source pointer and keeps unverified + org_id.
     const pLifecycle = await seedParty('Khách Vòng Đời');
     const cSource = await seedThread({ partyId: pLifecycle, partyLinkedBy: 'person' });
-    await seedMessage(cSource, 'Email lifecycle@example.test sđt 0900000006');
+    await seedMessage(cSource, 'Email lifecycle@example.test. Sđt 0900000006.');
     await h.runtime.execute(
       'kernel.mcp.party_fill_contact',
       { partyId: pLifecycle, conversationId: cSource, email: 'lifecycle@example.test', phone: '0900000006' },
