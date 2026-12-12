@@ -116,7 +116,7 @@ export const eventTypeCreateApproved = defineCommand({
       .execute();
     const createInput = resolveBookingTypeCreateInput({
       orgName: tenant?.name ?? '',
-      orgSlug: tenant?.slug,
+      ...(tenant?.slug !== undefined ? { orgSlug: tenant.slug } : {}),
       hostUserId: approverId,
       existingSlugs: existing.map((r) => r.slug),
       proposal: input.payload,

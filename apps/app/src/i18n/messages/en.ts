@@ -31616,6 +31616,7 @@ export const en = {
       },
       event_type: {
         create: 'Create a booking type',
+        create_approved: 'Create a booking type (asked for by an AI coworker, approved by a person)',
         list: 'List booking types',
         set_active: 'Turn a booking type on or off',
         update: 'Edit a booking type',

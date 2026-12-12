@@ -31620,6 +31620,7 @@ export const vi = {
       },
       event_type: {
         create: 'Tạo loại lịch hẹn',
+        create_approved: 'Tạo loại lịch hẹn (do đồng nghiệp AI đề xuất, người duyệt)',
         list: 'Xem danh sách loại lịch hẹn',
         set_active: 'Bật hoặc tắt loại lịch hẹn',
         update: 'Sửa loại lịch hẹn',
