@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EngageProposalView } from '@ludy/kernel-contract';
-import { catalog } from '../src/i18n/runtime.ts';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children }));
 
@@ -24,12 +25,17 @@ const engage: EngageProposalView = {
     { key: 'unknownKey', value: 'x', long: false },
   ],
 };
-const render = (locale: 'vi' | 'en', status = 'pending', shown: EngageProposalView = engage, kind = 'kernel.conversation_reply') =>
-  renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-      <EngageProposalCard engage={shown} kind={kind} status={status} client={{ client: 'Dy', host: 'dy.example.org' }} slug="acme" />
-    </IntlProvider>,
+// useFormat() follows the app's active locale, not the IntlProvider: pin it and provide it through the app's own provider, so the money and times in the markup are in the rendered language on every runtime.
+const render = (locale: 'vi' | 'en', status = 'pending', shown: EngageProposalView = engage, kind = 'kernel.conversation_reply') => {
+  setActiveLocale(locale);
+  return renderToStaticMarkup(
+    <I18nProvider>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        <EngageProposalCard engage={shown} kind={kind} status={status} client={{ client: 'Dy', host: 'dy.example.org' }} slug="acme" />
+      </IntlProvider>
+    </I18nProvider>,
   );
+};
 const withAbout = (about: EngageProposalView['about']): EngageProposalView => ({ ...engage, about });
 
 // The card shows a time in the reader's own clock: the test reads it as Vietnam does, whatever zone the runner has.
@@ -444,6 +450,7 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'crm.sales_order_cancel', view: { command: 'crm.sales_order.cancel_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(18)), f('reason', 'Khách đổi ý')] } },
     { kind: 'social.post_submit', view: { command: 'social.post.submit_approved', about: about(['post', 'Khuyến mãi tháng 12'], ['channels', 'Kênh thử']), fields: [f('postId', U(19)), f('variantIds', JSON.stringify([U(20), U(21)]))] } },
     { kind: 'social.variant_schedule', view: { command: 'social.variant.schedule_approved', about: about(['post', 'Khuyến mãi tháng 12']), fields: [f('postId', U(22)), f('queue', 'true')] } },
+    { kind: 'social.variant_schedule', view: { command: 'social.variant.schedule_approved', about: about(['post', 'Khuyến mãi tháng 12'], ['channels', 'Kênh thử, Kênh hai']), fields: [f('postId', U(30)), f('times', JSON.stringify([{ variantId: U(31), at: '2026-12-20T02:00:00Z' }, { variantId: U(32), at: '2026-12-21T03:30:00Z' }]), true)] } },
     { kind: 'email.campaign_schedule', view: { command: 'email.campaign.schedule_approved', about: about(['campaign', 'Bản tin tháng 12']), fields: [f('id', U(23))] } },
     { kind: 'ads.launch_stop', view: { command: 'ads.launch.stop_approved', about: about(['launch', 'Khuyến mãi Tết'], ['launchBudget', '200000.00 VND']), fields: [f('launchId', U(24))] } },
     { kind: 'ads.pause_all', view: { command: 'ads.pause_all_approved', about: [], fields: [] } },
@@ -478,6 +485,12 @@ describe('typed renderers on every kind of card (#8200)', () => {
     const reply = KINDS.find((k) => k.kind === 'kernel.conversation_reply')!;
     expect(render('vi', 'pending', reply.view, reply.kind)).toContain('Không');
     expect(render('en', 'pending', reply.view, reply.kind)).toContain('>No<');
+    // The channels of a post are a count beside the names, never ids; an ask with nothing left to show has no empty list.
+    const post = KINDS.find((k) => k.kind === 'social.post_submit')!;
+    expect(render('en', 'pending', post.view, post.kind)).toContain('2 channels');
+    expect(render('vi', 'pending', post.view, post.kind)).toContain('2 kênh');
+    const stop = KINDS.find((k) => k.kind === 'ads.pause_all')!;
+    expect(render('en', 'pending', stop.view, stop.kind)).not.toContain('engage-fields');
     // An ads budget is written in the launch's own currency.
     const usd: EngageProposalView = { command: 'ads.budget.lower_approved', about: about(['launchBudget', '20.00 USD']), fields: [f('dailyBudget', '15.00')] };
     expect(render('en', 'pending', usd, 'ads.budget_lower')).toContain('15.00');
@@ -498,8 +511,8 @@ describe('typed renderers on every kind of card (#8200)', () => {
     const flagged: EngageProposalView = { ...base.view, about: [...base.view.about, { label: 'recipientMismatch', value: 'yes' }] };
     const vi = render('vi', 'pending', flagged, base.kind);
     expect(vi).toContain('data-testid="engage-recipient-mismatch"');
-    expect(vi).toContain('khác email đã lưu của khách');
-    expect(render('en', 'pending', flagged, base.kind)).toContain('differs from the customer');
+    expect(vi).toContain('không phải email đã lưu của khách');
+    expect(render('en', 'pending', flagged, base.kind)).toContain('not the customer');
     expect(render('en', 'pending', base.view, base.kind)).not.toContain('engage-recipient-mismatch');
     expect(vi).not.toContain('engageAbout');
   });
@@ -517,7 +530,7 @@ describe('typed renderers on every kind of card (#8200)', () => {
         if (locale === 'en') verbs.add(verb as string);
       }
     }
-    expect(verbs.size).toBe(KINDS.length);
+    expect(verbs.size).toBe(new Set(KINDS.map((k) => k.kind)).size);
     expect(engageApproveKey('crm.unheard_of')).toBe('approveEngage');
   });
 });

@@ -122,26 +122,41 @@ const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   conversationId: ['contact', 'channel', 'customerMessage'],
   messageId: ['contact', 'channel', 'customerMessage'],
-  quoteId: ['quote'],
+  // A draft has no number yet, so the quote line may be missing; its state line is always there.
+  quoteId: ['quote', 'quoteStatus'],
   bookingId: ['guest', 'eventType', 'bookingTime'],
   partyId: ['party'],
   eventTypeId: ['eventType'],
   postId: ['post'],
-  variantIds: ['channels'],
   launchId: ['launch'],
   changeId: ['changeKind'],
   orderId: ['order'],
   assigneePositionId: ['assignee'],
   id: ['campaign'],
 };
-// Opaque references no person reads (a draft, a saved reply, a shipment quote): never shown as a UUID.
-const OPAQUE_ID_FIELDS = ['draftId', 'savedReplyId', 'shipmentId'] as const;
+// Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
+const OPAQUE_ID_FIELDS = ['draftId', 'savedReplyId'] as const;
 const isIdList = (value: string): boolean => {
   try {
     const list: unknown = JSON.parse(value);
     return Array.isArray(list) && list.every((v) => typeof v === 'string' && UUID_TEXT.test(v));
   } catch {
     return false;
+  }
+};
+// The `times` of a schedule ask: [{ variantId, at }]; the instants in order, or null when it is not that shape.
+const timesOf = (value: string): string[] | null => {
+  try {
+    const list: unknown = JSON.parse(value);
+    if (!Array.isArray(list)) return null;
+    const out: string[] = [];
+    for (const entry of list) {
+      if (typeof entry !== 'object' || entry === null || typeof (entry as { at?: unknown }).at !== 'string') return null;
+      out.push((entry as { at: string }).at);
+    }
+    return out;
+  } catch {
+    return null;
   }
 };
 const isBooleanText = (value: string): boolean => value === 'true' || value === 'false';
@@ -158,12 +173,19 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
     if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key)) return UUID_TEXT.test(f.value);
     const named = ID_FIELD_ABOUT[f.key];
     if (!named || !named.some((label) => aboutLabels.has(label))) return false;
-    // A list of ids (the channels of a post) is dropped only when every item is an id.
-    if (f.key === 'variantIds') return isIdList(f.value);
     return UUID_TEXT.test(f.value);
   };
   const fieldValue = (f: { key: string; value: string }): string => {
     if ((TIME_KEYS as readonly string[]).includes(f.key) && ISO_INSTANT.test(f.value)) return `${fmt.dateTime(f.value)} (${f.value})`;
+    // The channels of a post: a count beside the names the about block lists, so a list the names do not match is seen, never a row of UUIDs.
+    if (f.key === 'variantIds' && aboutLabels.has('channels') && isIdList(f.value)) return t('engageField.variantCount', { count: (JSON.parse(f.value) as unknown[]).length });
+    // A shipment quote id says the shipment reuses the fee quote already fetched (a new record otherwise): said in words, not as a UUID.
+    if (f.key === 'shipmentId' && UUID_TEXT.test(f.value)) return t('engageField.shipmentReused');
+    // A time per channel: the times in the reader's clock, never the variant ids; the channels are the about block's.
+    if (f.key === 'times') {
+      const list = timesOf(f.value);
+      if (list) return list.map((at) => (ISO_INSTANT.test(at) ? `${fmt.dateTime(at)} (${at})` : at)).join('\n');
+    }
     if (f.key === 'assigneePositionId' && f.value === 'null') return t('engageField.rootSeat');
     if ((DONG_FIELDS as readonly string[]).includes(f.key) && DECIMAL_TEXT.test(f.value)) return fmt.money(f.value, 'VND');
     if (f.key === 'dailyBudget' && DECIMAL_TEXT.test(f.value)) return fmt.money(f.value, budgetCurrency);
@@ -171,6 +193,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
     return f.value;
   };
   const mismatch = aboutLabels.has('recipientMismatch');
+  const shownFields = engage.fields.filter((f) => !hiddenId(f));
   // A booking's current time is shown in the reader's own clock beside the instant, like the proposed time below; a state in words.
   const aboutValue = (a: { label: string; value: string }): string => {
     if ((ABOUT_MONEY_LABELS as readonly string[]).includes(a.label)) {
@@ -214,23 +237,25 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
           {t('engageAboutValue.recipientMismatch')}
         </p>
       )}
+      {shownFields.length > 0 && (
       <dl className="space-y-2" data-testid="engage-fields">
-        {engage.fields.filter((f) => !hiddenId(f)).map((f) => (
+        {shownFields.map((f) => (
           <div key={f.key}>
             <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : f.key === 'id' && kindKey === 'email_campaign_schedule' ? t('engageField.campaignId') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
             {f.long ? (
               // The text a customer will read: whole, in its own block, with its line breaks, as plain text.
               <dd className="mt-1 whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 text-base text-foreground" data-testid={`engage-field-${f.key}`}>
-                {f.value}
+                {fieldValue(f)}
               </dd>
             ) : (
-              <dd className="break-words text-base text-foreground" data-testid={`engage-field-${f.key}`}>
+              <dd className="whitespace-pre-line break-words text-base text-foreground" data-testid={`engage-field-${f.key}`}>
                 {fieldValue(f)}
               </dd>
             )}
           </div>
         ))}
       </dl>
+      )}
       {kindKey === 'kernel_conversation_follow_up' && (
         // A task is read by every member, and the title is the AI's text: the approver is told before approving, since the title may carry what the customer wrote in a thread other members cannot read (#4370).
         <p className="text-sm text-muted-foreground" data-testid="engage-followup-visible">

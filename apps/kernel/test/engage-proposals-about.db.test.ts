@@ -170,6 +170,9 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     // The customer's own address (any case, with spaces) is no mismatch; so is no address at all (the mail goes to the customer's).
     const same = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'email', to: ' Khach@Example.test ' });
     expect(same.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
+    // By link the address is not used, so there is nothing to flag.
+    const byLink = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'link', to: 'someone-else@example.test' });
+    expect(byLink.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
     const none = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'email' });
     expect(none.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
     // Sent, it has its number.
