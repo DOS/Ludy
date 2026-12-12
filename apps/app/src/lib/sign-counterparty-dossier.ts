@@ -143,6 +143,12 @@ export interface CounterpartyDossierPrintInput {
    * stylesheet links; an empty list keeps only the inline style (the downloaded file).
    */
   readonly stylesheetHrefs?: readonly string[] | undefined;
+  /**
+   * Where the document opens (#8426). 'file' (default): the downloaded file, with the inline <style>. 'tab': the
+   * blob: print tab, which inherits the app's CSP (`style-src 'self'`), so it drops the inline <style> and relies on
+   * the same-origin stylesheet links and utility classes; no console CSP violation.
+   */
+  readonly target?: 'tab' | 'file' | undefined;
 }
 
 /**
@@ -1400,6 +1406,7 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
     briefSource = 'deterministic',
     receivablesCoverageNote,
   } = input;
+  const forTab = input.target === 'tab';
   const stylesheetLinksHtml = (input.stylesheetHrefs ?? currentDossierStylesheetHrefs())
     .filter((href) => /^https?:\/\//u.test(href))
     .slice(0, 8)
@@ -1594,13 +1601,13 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
 <html lang="${lang}">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'${forTab ? '' : " 'unsafe-inline'"}; font-src 'self'; img-src data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light">
 <title>${escapeDossierHtml(docTitle)}</title>
 ${stylesheetLinksHtml}
-<style>
+${forTab ? '' : `<style>
 @page { size: A4 portrait; margin: 10mm; }
 * { box-sizing: border-box; }
 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: CanvasText; background: Canvas; margin: 0; padding: 14px; font-size: 12px; line-height: 1.35; }
@@ -1630,7 +1637,7 @@ td.empty { text-align: center; opacity: 0.65; padding: 8px; }
 .tag { display: inline-block; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 4px; padding: 0 4px; font-size: 12px; font-weight: 600; margin-left: 4px; }
 .footer { margin-top: 10px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); font-size: 12px; opacity: 0.75; }
 @media print { body { padding: 0; } }
-</style>
+</style>`}
 </head>
 <body class="bg-background p-4 text-xs leading-snug text-foreground print:p-0">
 <div class="header mb-2.5 flex items-start justify-between gap-3 border-b-2 border-foreground pb-2">
@@ -1706,11 +1713,16 @@ ${coverageBannerHtml}
 
 /**
  * Opens the print document in a new tab (Blob URL, opener cleared, location.replace) and falls back to downloading
- * the HTML file when the popup is blocked or the browser throws. Returns true when a tab opened.
+ * the HTML file when the popup is blocked or the browser throws. Returns true when a tab opened. `fallbackHtml`, when
+ * given, is the document the download uses (the 'file' variant with its inline style, #8426); `html` is the tab's.
  */
-export function openPrintableCounterpartyDossier(html: string, fallbackFilename: string): boolean {
+export function openPrintableCounterpartyDossier(
+  html: string,
+  fallbackFilename: string,
+  fallbackHtml?: string,
+): boolean {
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
+  let url = URL.createObjectURL(blob);
   let win: Window | null = null;
   try {
     win = window.open('', '_blank');
@@ -1733,6 +1745,10 @@ export function openPrintableCounterpartyDossier(html: string, fallbackFilename:
     } catch {
       // Ignore: the tab may already be gone.
     }
+  }
+  if (fallbackHtml !== undefined && fallbackHtml !== html) {
+    URL.revokeObjectURL(url);
+    url = URL.createObjectURL(new Blob([fallbackHtml], { type: 'text/html;charset=utf-8' }));
   }
   const anchor = document.createElement('a');
   anchor.href = url;

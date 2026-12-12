@@ -7,14 +7,14 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { NEXT_STEP_BULK_MAX, NEXT_STEP_SNOOZE_DAYS, type NextStep, type NextStepCursor, type NextStepSnoozeDays } from '@ludy/kernel-contract';
+import { DUE_BACK_SNOOZE_DAYS, NEXT_STEP_BULK_MAX, NEXT_STEP_SNOOZE_DAYS, type DueBackSnoozeDays, type NextStep, type NextStepCursor, type NextStepSnoozeDays } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { refreshDeals } from './deal-form.tsx';
 import { FollowupDraftAction } from './followup-draft.tsx';
@@ -217,6 +217,7 @@ export function DealNextSteps({ canEdit, canManage, slug }: { canEdit: boolean; 
         </>
       )}
       {canManage && <QuietCustomersSection slug={slug} />}
+      {canManage && <DueBackCustomersSection slug={slug} />}
     </section>
   );
 }
@@ -285,6 +286,120 @@ function QuietCustomersSection({ slug }: { slug: string }) {
                 >
                   {t('openDeal')}
                 </Link>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// Customers due back per booking event type (#8179): works with AI off so an owner or admin can open the thread or
+// contact to invite them back, or snooze the reminder for 7, 14, or 30 days. When Dy is connected, Dy wakes once per
+// customer and type per due window (`engage.customer_due_back`) and proposes a one-to-one invitation for approval.
+function DueBackCustomersSection({ slug }: { slug: string }) {
+  const t = useTranslations('deals.dueBackCustomers');
+  const { locale } = useLocaleSetting();
+  const [notice, setNotice] = useState('');
+  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const dueBack = useQuery(orpc.crm.nextSteps.dueBackCustomers.queryOptions({ input: {} }));
+  const snooze = useMutation(
+    orpc.crm.nextSteps.snoozeDueBack.mutationOptions({
+      onSuccess: (_res, vars) => {
+        setNotice(t('snoozeResult', { days: String(vars.days) }));
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.nextSteps.dueBackCustomers.key() });
+        noticeRef.current?.focus();
+      },
+    }),
+  );
+  const rows = dueBack.data?.items ?? [];
+
+  return (
+    <section className="space-y-3 border-t border-border pt-4" aria-labelledby="due-back-customers-title" data-testid="due-back-customers">
+      <div>
+        <h3 id="due-back-customers-title" className="text-base font-semibold text-foreground">
+          {t('title')}
+        </h3>
+        <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
+      </div>
+      <p ref={noticeRef} tabIndex={-1} role="status" aria-live="polite" className="text-sm text-muted-foreground outline-none">
+        {notice}
+      </p>
+      {dueBack.error !== null && <ErrorText>{errorMessage(dueBack.error)}</ErrorText>}
+      {snooze.error !== null && <ErrorText>{errorMessage(snooze.error)}</ErrorText>}
+      {dueBack.isPending ? (
+        <p className="text-sm text-muted-foreground">{t('loading')}</p>
+      ) : rows.length === 0 ? (
+        <Empty title={t('empty')} hint={t('emptyHint')} />
+      ) : (
+        <ul className="space-y-2" aria-label={t('title')}>
+          {rows.map((item) => (
+            <li
+              key={`${item.partyId}:${item.eventTypeId}`}
+              data-testid="due-back-customer-row"
+              data-party-id={item.partyId}
+              data-event-type-id={item.eventTypeId}
+              data-booking-id={item.lastBookingId}
+              className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-card p-3 text-sm"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {item.partyName}{' '}
+                  <Badge variant="outline">{item.eventTypeTitle}</Badge>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {t('lastVisit', { date: formatDate(item.lastVisitOn, locale) })}
+                  {' · '}
+                  {t(item.usesTypeDefault ? 'cadenceDefault' : 'cadencePersonal', { days: String(item.expectedGapDays) })}
+                </p>
+                <p className="text-xs text-foreground">
+                  {item.daysOverdue > 0
+                    ? t('dueOverdue', { date: formatDate(item.dueOn, locale), days: String(item.daysOverdue) })
+                    : t('dueToday', { date: formatDate(item.dueOn, locale) })}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {item.conversationId !== null && (
+                  <Link
+                    to="/o/$slug/social/inbox"
+                    params={{ slug }}
+                    search={{ c: item.conversationId }}
+                    className={buttonVariants({ variant: 'outline', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
+                    data-testid="due-back-thread-link"
+                  >
+                    {t('openThread')}
+                  </Link>
+                )}
+                <Link
+                  to="/o/$slug/contacts"
+                  params={{ slug }}
+                  className={buttonVariants({ variant: item.conversationId === null ? 'outline' : 'ghost', size: 'sm', className: 'max-md:min-h-11 max-md:min-w-11' })}
+                  data-testid="due-back-contact-link"
+                >
+                  {t('openContact')}
+                </Link>
+                <NativeSelect
+                  size="sm"
+                  value=""
+                  disabled={snooze.isPending}
+                  className="max-md:min-h-11"
+                  aria-label={t('snoozeMenuOne', { name: item.partyName, type: item.eventTypeTitle })}
+                  data-testid="due-back-snooze-select"
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setNotice('');
+                    snooze.reset();
+                    snooze.mutate({ bookingId: item.lastBookingId, days: Number(e.target.value) as DueBackSnoozeDays });
+                  }}
+                >
+                  <option value="">{t('snoozeMenu')}</option>
+                  {DUE_BACK_SNOOZE_DAYS.map((days) => (
+                    <option key={days} value={days}>
+                      {t('snoozeDays', { days: String(days) })}
+                    </option>
+                  ))}
+                </NativeSelect>
               </div>
             </li>
           ))}
