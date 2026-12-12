@@ -160,6 +160,7 @@ import {
   type ConversationStatus,
   type ConversationIngested,
   type ConversationListed,
+  CONVERSATION_SEARCH_WINDOW,
   type ConversationSummary,
   type SavedReplyListed,
   type SavedReplyView,
@@ -3004,15 +3005,29 @@ export const conversationList = defineQuery({
     if (input.assignee === 'none') where.push(sql`c.assignee_user_id IS NULL`);
     if (input.intent === 'none') where.push(sql`c.intent IS NULL`);
     else if (input.intent) where.push(sql`c.intent = ${input.intent}`);
+    let searchPartial = false;
     if (input.q) {
       // The customer's name, the contact's name, or any message of the thread, ignoring case, Vietnamese marks and punctuation (search_fold, as the
       // contacts' search does). Text that folds to nothing (only punctuation) is no search: every thread stays. The folded text is matched with LIKE's own
       // characters escaped, so a fold that keeps one cannot widen the match.
       const needle = sql`'%' || replace(replace(replace(ludy_kernel.search_fold(${input.q}), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'`;
+      // The messages are looked through once, newest first and up to CONVERSATION_SEARCH_WINDOW of them, under the caller's own row security (a member sees no message the
+      // policy hides from them, so no private message leads to a thread they may not read). org_id, sent_at DESC and id DESC come straight off conversation_message_org_recent_idx, so
+      // the read stops at the window instead of folding every body of the org; the quantity is in a subquery with a LIMIT, which keeps the fold from being pushed below it (#8202).
+      const found = await sql<{ scanned: number; ids: string[] }>`
+        WITH w AS MATERIALIZED (
+          SELECT sm.conversation_id, sm.body FROM ludy_kernel.conversation_message sm
+          WHERE sm.org_id = ${ctx.orgId}::uuid AND ludy_kernel.search_fold(${input.q}) <> ''
+          ORDER BY sm.sent_at DESC, sm.id DESC LIMIT ${CONVERSATION_SEARCH_WINDOW}
+        )
+        SELECT (SELECT count(*) FROM w)::int AS scanned,
+               ARRAY(SELECT DISTINCT w.conversation_id FROM w WHERE ludy_kernel.search_fold(w.body) LIKE ${needle} ESCAPE '\\') AS ids`.execute(ctx.trx);
+      const hit = found.rows[0];
+      searchPartial = (hit?.scanned ?? 0) >= CONVERSATION_SEARCH_WINDOW;
+      const ids = hit?.ids ?? [];
       where.push(sql`(ludy_kernel.search_fold(${input.q}) = '' OR ludy_kernel.search_fold(COALESCE(i.display_name, '')) LIKE ${needle} ESCAPE '\\'
         OR ludy_kernel.search_fold(COALESCE(p.name, '')) LIKE ${needle} ESCAPE '\\'
-        OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message sm WHERE sm.org_id = c.org_id AND sm.conversation_id = c.id
-                   AND ludy_kernel.search_fold(sm.body) LIKE ${needle} ESCAPE '\\'))`);
+        OR c.id = ANY(${ids}::uuid[]))`);
     }
     if (input.posts) {
       const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);
@@ -3035,7 +3050,7 @@ export const conversationList = defineQuery({
       if (rows.length < take) rows = [...rows, ...(await page(sql`c.last_message_at IS NULL`, take - rows.length)).rows];
     }
     const more = rows.length > input.limit;
-    return { conversations: rows.slice(0, input.limit).map(toSummary), more };
+    return { conversations: rows.slice(0, input.limit).map(toSummary), more, ...(searchPartial ? { searchPartial } : {}) };
   },
 });
 

@@ -13359,6 +13359,7 @@ export const vi = {
       },
       back: 'Về danh sách hội thoại',
       emptyNewHint: 'Bình luận và tin nhắn mới của khách ở các kênh đã kết nối sẽ hiện ở đây.',
+      searchPartialHint: 'Mới tìm trong 5.000 tin nhắn gần nhất; tin cũ hơn có thể chưa được tìm.',
       noChannels: 'Chưa kết nối kênh nào',
       noChannelsHint: 'Kết nối kênh mạng xã hội hoặc chuyển tiếp email về địa chỉ Hộp thư.',
       noConversationsYet: 'Chưa có hội thoại nào',
