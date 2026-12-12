@@ -4,12 +4,12 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import { MEETING_SUMMARY_TEMPLATES, SUMMARY_TEMPLATE_SECTIONS, sectionsToText, type ActionItemView, type MeetingResults, type MeetingSummaryTemplate, type MinutesTemplateCopy } from '@ludy/kernel-contract';
+import { MEETING_SUMMARY_TEMPLATES, SUMMARY_TEMPLATE_SECTIONS, sectionsToText, type ActionItemView, type MeetingResults, type MeetingSummaryTemplate, type MinutesTemplateCopy, type MinutesVersion } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog, translatorFor } from '../src/i18n/runtime.ts';
 import { ApiError, describeError } from '../src/lib/errors.ts';
-import { buildMinutes, dueText, vnMoment, type MinutesMeeting } from '../src/lib/minutes.ts';
+import { applyMinutesVersion, buildMinutes, dueText, vnMoment, type MinutesMeeting } from '../src/lib/minutes.ts';
 
 // The page's own imports reach the API client; the sheet needs none of it.
 vi.mock('../src/lib/api.ts', () => ({ orpc: {}, queryClient: {}, errorMessage: String }));
@@ -67,8 +67,8 @@ describe('the facts of the page', () => {
     // The recorder first, then the readers, each once.
     expect(model.attendees).toEqual(['Anh Nam', 'Chị Lan']);
     expect(model.actions).toEqual([
-      { title: 'Gửi báo giá', owner: 'Chị Lan', due: '20/11/2026' },
-      { title: 'Chốt giá', owner: null, due: null },
+      { id: 'i1', title: 'Gửi báo giá', owner: 'Chị Lan', due: '20/11/2026' },
+      { id: 'i2', title: 'Chốt giá', owner: null, due: null },
     ]);
     expect(model.sections).toEqual([{ key: 'progress', title: null, text: 'Đã gửi hợp đồng.' }]);
     expect(model.conclusions).toEqual(['Giữ giá cũ']);
@@ -260,5 +260,56 @@ describe('the line for the other attendees (#7421)', () => {
     expect(wide).toContain('data-testid="minutes-other-attendees"');
     expect(wide.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ')).toContain('Thành phần khác: ………………………………');
     expect(sheet(build({ visibility: 'org', readers: [LAN] }))).not.toContain('minutes-other-attendees');
+  });
+});
+
+describe('translated and bilingual printable minutes (#8238)', () => {
+  const published = result('published', 'Chốt báo giá 1.250.000 cho khách A.');
+  const model = buildMinutes({ ...meeting, summaryTemplate: 'general' }, results({ published, items: [item({})] }), nameOf);
+  const enVersion: MinutesVersion = {
+    language: 'en',
+    publishedAt: '2026-12-12T00:00:00.000Z',
+    segments: [
+      { key: 'summary', text: 'Agreed on 1,250,000 quote for customer A.' },
+      { key: 'decision:0', text: 'Keep old pricing' },
+      { key: 'item:i1', text: 'Send quote to customer' },
+    ],
+  };
+
+  it('projects translated segments onto the model while keeping meeting facts (owner, due, attendees) unchanged', () => {
+    const projected = applyMinutesVersion(model, enVersion);
+    expect(projected.sections).toEqual([{ key: null, title: null, text: 'Agreed on 1,250,000 quote for customer A.' }]);
+    expect(projected.conclusions).toEqual(['Keep old pricing']);
+    expect(projected.actions).toEqual([{ id: 'i1', title: 'Send quote to customer', owner: 'Chị Lan', due: '20/11/2026' }]);
+    expect(projected.attendees).toEqual(model.attendees);
+  });
+
+  it('renders translated-only and bilingual printable sheets with proper lang tags', () => {
+    const translatedHtml = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')}>
+        <MinutesSheet model={model} company="Ánh Dương Co." title="Weekly sync" place="Room 3" template="general" translatedVersion={enVersion} displayMode="translated" />
+      </IntlProvider>,
+    );
+    expect(translatedHtml).toContain('data-minutes-mode="translated"');
+    expect(translatedHtml).toContain('lang="en"');
+    expect(translatedHtml).toContain('Agreed on 1,250,000 quote for customer A.');
+    expect(translatedHtml).toContain('Keep old pricing');
+    expect(translatedHtml).toContain('Send quote to customer');
+    expect(translatedHtml).not.toContain('Chốt báo giá 1.250.000');
+
+    const bilingualHtml = renderToStaticMarkup(
+      <IntlProvider locale="vi" messages={catalog('vi')}>
+        <MinutesSheet model={model} company="Công ty TNHH Ánh Dương" title="Họp giao ban" place="Phòng 3" template="general" translatedVersion={enVersion} displayMode="bilingual" />
+      </IntlProvider>,
+    );
+    expect(bilingualHtml).toContain('data-minutes-mode="bilingual"');
+    expect(bilingualHtml).toContain('data-testid="minutes-bilingual-content"');
+    expect(bilingualHtml).toContain('data-testid="minutes-bilingual-conclusions"');
+    expect(bilingualHtml).toContain('Chốt báo giá 1.250.000 cho khách A.');
+    expect(bilingualHtml).toContain('Agreed on 1,250,000 quote for customer A.');
+    expect(bilingualHtml).toContain('Giữ giá cũ');
+    expect(bilingualHtml).toContain('Keep old pricing');
+    expect(bilingualHtml).toContain('Gửi báo giá');
+    expect(bilingualHtml).toContain('Send quote to customer');
   });
 });

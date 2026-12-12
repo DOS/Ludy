@@ -79,6 +79,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_notes.todo_list': "private to its member: a member's own to-do lists (never exported under ADR-0037)",
   'ludy_sign.member_signature': "private to its member: a member's own saved signature and initials are readable by that member alone",
   'ludy_sign.envelope_star': "private to its member: a member's own starred eSign envelope bookmarks are readable by that member alone",
+  'ludy_notes.note_meta': "a trigger-kept metadata copy of a member's live notes for the member-bound MCP grant (#7656): rebuilt from the notes, which the export already holds when shared",
   'ludy_notes.note_version': 'rolling 20-snapshot revision history of notes: current shared notes are exported in notes.note and private notes stay out (ADR-0037)',
   'ludy_meetings.calendar_agenda': "private to its member: a member's own agenda of upcoming meetings",
   'ludy_meetings.meeting_brief_draft': "private to its member: pre-meeting facts drafts readable and writable only by that member",

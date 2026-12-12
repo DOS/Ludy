@@ -61,12 +61,14 @@ import type { SheetRows } from '../lib/xlsx.ts';
 const NUM = 'text-right tabular-nums';
 // The preview lists this many rows; the counts cover them all.
 const PREVIEW_ROWS = 300;
-// Owners and admins see the payroll payment an open money-out line may be for the first lines of the month only: one read per line, so a big month does not ask for hundreds at once.
+// Owners and admins see payroll and supplier payment matches on the first open money-out lines of the month (#8170).
 const PAYROLL_LINES_MAX = 50;
 // Members see eSign VietQR deposit matches on the first open money-in lines of the month (#4723).
 const SIGN_DEPOSIT_LINES_MAX = 50;
 // Members see internal transfer pair matches and cash deposit/withdrawal hints on the first open lines (#6764).
 const INTERNAL_TRANSFER_LINES_MAX = 50;
+// Longer staleTime for batched bank line match queries so tab switches and re-renders do not refetch immediately (#8170).
+const BANK_MATCH_STALE_TIME_MS = 60_000;
 
 type FileState =
   | { status: 'none' }
@@ -525,14 +527,29 @@ export function BankPage() {
     enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
   });
   const accountBalanceCheck = balanceCheck.data?.accounts[0] ?? null;
-  // The first open money-out lines of the month, for owners and admins: the ones that are asked what payroll payment they may be.
-  const openOutflowLines = new Set(
-    canManageAccounts
-      ? (lines.data?.lines ?? [])
-          .filter((l) => l.amount.startsWith('-') && l.state.status === 'open')
-          .slice(0, PAYROLL_LINES_MAX)
-          .map((l) => l.id)
-      : [],
+  // The first open money-out lines of the month, for owners and admins: batched payroll and supplier payment matches (#8170).
+  const openOutflowLineIds = canManageAccounts
+    ? (lines.data?.lines ?? [])
+        .filter((l) => l.amount.startsWith('-') && l.state.status === 'open')
+        .slice(0, PAYROLL_LINES_MAX)
+        .map((l) => l.id)
+    : [];
+  const openOutflowLines = new Set(openOutflowLineIds);
+  const payrollMatches = useQuery({
+    ...orpc.bank.payrollMatches.queryOptions({ input: { bankLineIds: openOutflowLineIds } }),
+    enabled: canManageAccounts && openOutflowLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const payrollCandidatesByLine = new Map(
+    (payrollMatches.data?.matches ?? []).map((m) => [m.bankLineId, m.candidates]),
+  );
+  const supplierMatches = useQuery({
+    ...orpc.bank.supplierMatches.queryOptions({ input: { bankLineIds: openOutflowLineIds } }),
+    enabled: canManageAccounts && openOutflowLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const supplierMatchByLine = new Map(
+    (supplierMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
   );
   const openInflowLineIds = canImport
     ? (lines.data?.lines ?? [])
@@ -544,6 +561,7 @@ export function BankPage() {
   const signDepositMatches = useQuery({
     ...orpc.bank.signDepositMatches.queryOptions({ input: { bankLineIds: openInflowLineIds } }),
     enabled: openInflowLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const signDepositCandidatesByLine = new Map(
     (signDepositMatches.data?.matches ?? []).map((m) => [m.bankLineId, m.candidates]),
@@ -558,6 +576,7 @@ export function BankPage() {
   const internalTransferMatches = useQuery({
     ...orpc.bank.internalTransferMatches.queryOptions({ input: { bankLineIds: openLineIds } }),
     enabled: openLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const internalTransferByLine = new Map(
     (internalTransferMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
@@ -737,8 +756,21 @@ export function BankPage() {
                         {t('status.ambiguous')}
                       </Badge>
                     )}
-                    {openOutflowLines.has(line.id) && <BankPayrollLine slug={slug} line={line} bankAccount={account} />}
-                    {openOutflowLines.has(line.id) && <BankSupplierLine slug={slug} line={line} />}
+                    {openOutflowLines.has(line.id) && (
+                      <BankPayrollLine
+                        slug={slug}
+                        line={line}
+                        bankAccount={account}
+                        candidates={payrollMatches.isError ? [] : (payrollCandidatesByLine.get(line.id) ?? [])}
+                      />
+                    )}
+                    {openOutflowLines.has(line.id) && (
+                      <BankSupplierLine
+                        slug={slug}
+                        line={line}
+                        match={supplierMatches.isError ? null : (supplierMatchByLine.get(line.id) ?? null)}
+                      />
+                    )}
                     {openInflowLines.has(line.id) && (
                       <BankSignDepositLine
                         line={line}

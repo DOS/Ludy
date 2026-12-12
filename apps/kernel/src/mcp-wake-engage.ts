@@ -23,7 +23,29 @@
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
 import { money, toMoney } from '@ludy/l10n-vn';
-import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_PAGES_MAX, ENGAGE_WAKE_ROWS_MAX, vietnamDayOf, zEngageWakeChannels, zEngageWakeConversations, zEngageWakeCrm, zEngageWakeCrmSignals, zEngageWakeEmail, zEngageWakeSocial, zAdsFlag, type AdsFlag, type EngageWakeChannels, type EngageWakeConversations, type EngageWakeCrm, type EngageWakeCrmSignals, type EngageWakeEmail, type EngageWakeSocial } from '@ludy/kernel-contract';
+import {
+  ENGAGE_WAKE_LOOKBACK_DAYS,
+  ENGAGE_WAKE_PAGES_MAX,
+  ENGAGE_WAKE_ROWS_MAX,
+  vietnamDayOf,
+  zEngageWakeChannels,
+  zEngageWakeConversations,
+  zEngageWakeCrm,
+  zEngageWakeCrmShipments,
+  zEngageWakeCrmSignals,
+  zEngageWakeEmail,
+  zEngageWakeSocial,
+  zAdsFlag,
+  type AdsFlag,
+  type EngageWakeChannels,
+  type EngageWakeConversations,
+  type EngageWakeCrm,
+  type EngageWakeCrmShipments,
+  type EngageWakeCrmSignals,
+  type EngageWakeEmail,
+  type EngageWakeShipmentStatus,
+  type EngageWakeSocial,
+} from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { McpWakeLinePlan } from '@ludy/kernel';
 import type { LineWakeFeed, LineWakeItem, WakeGrant } from './mcp-wake-sweep.ts';
@@ -98,6 +120,39 @@ export function crmSignalItems(read: EngageWakeCrmSignals): LineWakeItem[] {
     out.push(item('engage.quote_viewed', v.quoteId, on, { quote_id: v.quoteId, deal_id: v.dealId, viewed_on: on }));
   }
   for (const s of read.dealsStale) out.push(item('engage.deal_stale', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, reason: s.reason, since: s.sinceOn }));
+  return out;
+}
+
+// Deterministic UUID per closed tracking status (#8176) so engage.shipment_update's seen-key fits
+// `^engage_shipment_update(:<uuid>){1,3}:<yyyy-mm-dd>$` and fires once per shipment per status even when two
+// transitions happen on the same Vietnam calendar day.
+export const SHIPMENT_STATUS_KEY_IDS: Readonly<Record<EngageWakeShipmentStatus, string>> = Object.freeze({
+  picking: '00000000-0000-4000-8000-000000000001',
+  in_transit: '00000000-0000-4000-8000-000000000002',
+  delivering: '00000000-0000-4000-8000-000000000003',
+  delivery_failed: '00000000-0000-4000-8000-000000000004',
+  delivered: '00000000-0000-4000-8000-000000000005',
+  returning: '00000000-0000-4000-8000-000000000006',
+  returned: '00000000-0000-4000-8000-000000000007',
+  cancelled: '00000000-0000-4000-8000-000000000008',
+  lost: '00000000-0000-4000-8000-000000000009',
+});
+
+// GHN shipment tracking wake rules (crm.wake.shipments, #8176):
+// - engage.shipment_update: once per (shipment, status) window.
+// - engage.order_unshipped: once per confirmed order unshipped after 24h (confirmedOn never moves).
+export function crmShipmentItems(read: EngageWakeCrmShipments): LineWakeItem[] {
+  const out: LineWakeItem[] = [];
+  for (const u of read.shipmentUpdates) {
+    out.push({
+      type: 'engage.shipment_update',
+      key: `engage_shipment_update:${u.shipmentId}:${SHIPMENT_STATUS_KEY_IDS[u.status]}:${u.on}`,
+      data: { order_id: u.orderId, shipment_id: u.shipmentId, status: u.status, on: u.on },
+    });
+  }
+  for (const o of read.ordersUnshipped) {
+    out.push(item('engage.order_unshipped', o.orderId, o.confirmedOn, { order_id: o.orderId, confirmed_on: o.confirmedOn }));
+  }
   return out;
 }
 
@@ -197,7 +252,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 
 export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -293,6 +348,24 @@ export function engageWakeFeed(runtime: Runtime): LineWakeFeed {
           (p) => p.quotesViewed.length >= ENGAGE_WAKE_ROWS_MAX || p.dealsStale.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (signals) out.push(...crmSignalItems(signals));
+        // GHN shipment tracking (#8176): status updates and confirmed orders unshipped after 24h.
+        const shipments = await readPages<EngageWakeCrmShipments>(
+          runtime,
+          'crm.wake.shipments',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeCrmShipments.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({
+            shipmentUpdates: pages.flatMap((p) => p.shipmentUpdates),
+            ordersUnshipped: pages.flatMap((p) => p.ordersUnshipped),
+          }),
+          (p) => p.shipmentUpdates.length >= ENGAGE_WAKE_ROWS_MAX || p.ordersUnshipped.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (shipments) out.push(...crmShipmentItems(shipments));
       }
       // A channel's sign-in is the Social app's: with it off no coworker is woken about one (ADR-0053). The engage-scope grant hears it, as the Home flag shows it to the owner.
       if (engage && inboxOn) {

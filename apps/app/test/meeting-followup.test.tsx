@@ -26,7 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: String };
 });
 
-const { FollowupForm, stageAfterLoadError, versionAfterLoadError } = await import('../src/components/meeting-followup.tsx');
+const { FollowupForm, bilingualAfterLoadError, stageAfterLoadError, versionAfterLoadError } = await import('../src/components/meeting-followup.tsx');
 const { MeetingResults } = await import('../src/components/meeting-results.tsx');
 
 const DRAFT: FollowupDraft = {
@@ -46,7 +46,7 @@ const DRAFT: FollowupDraft = {
 function form(
   draft: FollowupDraft,
   locale: 'en' | 'vi' = 'en',
-  opts: { initialStyle?: FollowupStyle; noteStatus?: FollowupNoteStatus | null; versionLanguage?: 'vi' | 'en' } = {},
+  opts: { initialStyle?: FollowupStyle; noteStatus?: FollowupNoteStatus | null; versionLanguage?: 'vi' | 'en'; bilingual?: boolean } = {},
 ) {
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
@@ -56,8 +56,10 @@ function form(
           initialStyle={opts.initialStyle ?? 'structured'}
           noteStatus={opts.noteStatus ?? null}
           versionLanguage={opts.versionLanguage}
+          bilingual={opts.bilingual}
           onStageChange={() => {}}
           onVersionLanguageChange={() => {}}
+          onBilingualChange={() => {}}
           onSent={() => {}}
         />
       </IntlProvider>
@@ -183,6 +185,29 @@ describe('FollowupForm', () => {
       { versionLanguage: 'en' },
     );
     expect(selectedEn).toMatch(/<button[^>]*aria-pressed="true"[^>]*data-testid="followup-version-en"|<button[^>]*data-testid="followup-version-en"[^>]*aria-pressed="true"/);
+    expect(withVersion).toContain('data-testid="followup-version-bilingual"');
+    expect(withVersion).toContain(viMessages.meetings.followup.versionBilingual);
+
+    const bilingualHtml = form(
+      {
+        ...DRAFT,
+        stage: 'published',
+        bilingual: true,
+        availableVersions: ['en'],
+        secondary: {
+          lang: 'en',
+          facts: { summary: 'Quote agreed this week.', decisions: ['Keep old price'], items: [{ title: 'Send quote', who: 'An', when: 'Friday' }] },
+        },
+      },
+      'en',
+      { bilingual: true },
+    );
+    expect(bilingualHtml).toMatch(/<button[^>]*aria-pressed="true"[^>]*data-testid="followup-version-bilingual"|<button[^>]*data-testid="followup-version-bilingual"[^>]*aria-pressed="true"/);
+    expect(bilingualHtml).toContain('data-testid="followup-facts-secondary"');
+    expect(bilingualHtml).toContain('lang="en"');
+    expect(bilingualHtml).toContain('Quote agreed this week.');
+    expect(bilingualHtml).toContain('Keep old price');
+    expect(bilingualHtml).toContain('Send quote');
   });
 });
 
@@ -205,6 +230,12 @@ describe('the stage and version the dialog asks for after a failed load (#4479, 
     expect(versionAfterLoadError('en', { code: 'NO_PUBLISHED_SUMMARY' })).toBeUndefined();
     expect(versionAfterLoadError('en', { code: 'FORBIDDEN' })).toBe('en');
     expect(versionAfterLoadError(undefined, { code: 'MINUTES_VERSION_NOT_FOUND' })).toBeUndefined();
+    expect(bilingualAfterLoadError(true, { code: 'MINUTES_VERSION_NOT_FOUND' })).toBe(false);
+    expect(bilingualAfterLoadError(true, { code: 'MINUTES_VERSION_INCOMPLETE' })).toBe(false);
+    expect(bilingualAfterLoadError(true, { code: 'MINUTES_VERSION_STAGE' })).toBe(false);
+    expect(bilingualAfterLoadError(true, { code: 'NO_PUBLISHED_SUMMARY' })).toBe(false);
+    expect(bilingualAfterLoadError(true, { code: 'FORBIDDEN' })).toBe(true);
+    expect(bilingualAfterLoadError(false, { code: 'MINUTES_VERSION_NOT_FOUND' })).toBe(false);
   });
 });
 

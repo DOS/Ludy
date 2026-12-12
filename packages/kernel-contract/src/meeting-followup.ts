@@ -249,6 +249,24 @@ export const zFollowupFacts = z.strictObject({
 });
 export type FollowupFacts = z.infer<typeof zFollowupFacts>;
 
+// Secondary language facts included alongside primary facts in a combined bilingual VI/EN follow-up email (#8238).
+export const zFollowupSecondary = z.strictObject({
+  lang: zMeetingLanguage,
+  facts: zFollowupFacts,
+});
+export type FollowupSecondary = z.infer<typeof zFollowupSecondary>;
+
+/** Default fixed words for a combined VI/EN bilingual follow-up email (no figures in greeting/lead/closing, no links, works with AI off; #8238). */
+export function followupBilingualFixedWords(day: string): FollowupWords {
+  const vnDate = `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
+  return {
+    subject: `Tóm tắt cuộc họp ${vnDate} / Meeting summary, ${day}`,
+    greeting: 'Xin chào / Hello,',
+    lead: 'Cảm ơn bạn đã dành thời gian cho cuộc họp. Dưới đây là bản tóm tắt song ngữ, các quyết định và việc cần làm. / Thank you for your time in the meeting. Below are the bilingual summary, decisions and action items.',
+    closing: 'Nếu có điều gì chưa đúng, bạn hãy báo lại để mình chỉnh. / If anything looks wrong, please let me know. Thank you.',
+  };
+}
+
 // Who the draft suggests: on published, the meeting's attendees (readers that are members) and linked contacts; on unpublished draft, only linked external contacts.
 export const FOLLOWUP_RECIPIENT_KINDS = ['attendee', 'party'] as const;
 export const zFollowupRecipient = z.strictObject({
@@ -264,6 +282,7 @@ export type FollowupRecipient = z.infer<typeof zFollowupRecipient>;
 export const zFollowupDraftAsk = zMeetingRef.extend({
   stage: z.enum(FOLLOWUP_STAGES).optional(),
   versionLanguage: zMeetingLanguage.optional(),
+  bilingual: z.boolean().optional(),
 });
 export type FollowupDraftAsk = z.infer<typeof zFollowupDraftAsk>;
 
@@ -277,6 +296,9 @@ export const zFollowupDraft = z.strictObject({
   hasDraft: z.boolean().optional(),
   // Published second-language minutes versions available for this meeting (vi/en).
   availableVersions: z.array(zMeetingLanguage).max(MEETING_LANGUAGES.length).optional(),
+  // True when drafting a combined VI/EN bilingual follow-up email (#8238).
+  bilingual: z.boolean().optional(),
+  secondary: zFollowupSecondary.optional(),
   // What the recorder reviewed: a key over the stage + facts + ids + updated_at timestamps (plus version stamp when a published version is chosen).
   // The send rebuilds the facts and refuses (STALE_FOLLOWUP) when the stage or version changed since.
   factsKey: z.string(),
@@ -343,6 +365,7 @@ export const zFollowupSend = zMeetingRef.extend({
   style: z.enum(FOLLOWUP_STYLES).default('structured'),
   stage: z.enum(FOLLOWUP_STAGES).default('published'),
   versionLanguage: zMeetingLanguage.optional(),
+  bilingual: z.boolean().optional(),
   factsKey: z.string().min(1).max(100),
   subject: z.string().max(1000),
   greeting: z.string().max(2000).default(''),
@@ -392,6 +415,7 @@ const zFollowupStructuredMail = z.strictObject({
   lead: z.string().max(FOLLOWUP_LEAD_MAX),
   closing: z.string().max(FOLLOWUP_CLOSING_MAX),
   facts: zFollowupFacts,
+  secondary: zFollowupSecondary.optional(),
   stamp: zFollowupStamp.optional(),
 });
 const zFollowupPersonalNoteMail = z.strictObject({
@@ -407,8 +431,13 @@ export type FollowupMail = z.infer<typeof zFollowupMail>;
 // The same merge data as the WORKER reads it (#7251): a key it does not know is dropped, not refused, while every key it knows is still required and typed as above. The writers keep the strict schema (a send
 // refuses unknown fields, so nothing unchecked is ever stored); a rolling deploy can have a worker still on the old contract meet a payload the new kernel wrote with a new optional key, and a strict read would
 // fail that mail for good (TEMPLATE_DATA is final). Built from the strict schemas' own shapes, so the two cannot drift: a payload missing a key, with a wrong type, or too long still fails, and an unknown key is never rendered.
+const zFollowupFactsRead = z.object({ ...zFollowupFacts.shape, items: z.array(z.object(zFollowupItem.shape)) });
 export const zFollowupMailRead = z.union([
-  z.object({ ...zFollowupStructuredMail.shape, facts: z.object({ ...zFollowupFacts.shape, items: z.array(z.object(zFollowupItem.shape)) }) }),
+  z.object({
+    ...zFollowupStructuredMail.shape,
+    facts: zFollowupFactsRead,
+    secondary: z.object({ lang: zMeetingLanguage, facts: zFollowupFactsRead }).optional(),
+  }),
   z.object(zFollowupPersonalNoteMail.shape),
 ]);
 export type FollowupStructuredMail = z.infer<typeof zFollowupStructuredMail>;
