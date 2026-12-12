@@ -94,17 +94,17 @@ export const financePeriodicChecklistQuery = defineQuery({
     }>`
       SELECT
         pg_catalog.count(*)::text AS total_active,
-        pg_catalog.count(*) FILTER (WHERE flags.is_executed)::text AS executed_count,
-        pg_catalog.count(*) FILTER (WHERE flags.is_blocking)::text AS blocking_count,
+        pg_catalog.count(*) FILTER (WHERE COALESCE(flags.is_executed, false))::text AS executed_count,
+        pg_catalog.count(*) FILTER (WHERE COALESCE(flags.is_blocking, false))::text AS blocking_count,
         pg_catalog.sum(
           CASE
-            WHEN flags.is_executed THEN 0
+            WHEN COALESCE(flags.is_executed, false) THEN 0
             WHEN flags.pending_amount IS NOT NULL THEN flags.pending_amount
             ELSE t.amount
           END
         )::text AS due_amount
       FROM ludy_finance.recurring_expense_template t
-      CROSS JOIN LATERAL (
+      LEFT JOIN LATERAL (
         SELECT
           pg_catalog.bool_or(pr.status IN (${sql.join(RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES)})) IS TRUE AS is_executed,
           pg_catalog.bool_or(pr.status IN (${sql.join(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES)})) IS TRUE AS is_blocking,
@@ -123,7 +123,7 @@ export const financePeriodicChecklistQuery = defineQuery({
         WHERE g.org_id = t.org_id
           AND g.template_id = t.id
           AND g.period_ym = ${input.month}
-      ) flags
+      ) flags ON true
       WHERE t.org_id = ${ctx.orgId}::uuid
         AND t.legal_entity_id = ${legalEntityId}::uuid
         AND t.active = true`.execute(ctx.trx);
