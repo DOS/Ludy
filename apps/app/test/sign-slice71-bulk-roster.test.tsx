@@ -301,7 +301,7 @@ describe('eSign Slice 71: live status join, sent_unverified safety, progress sta
       rowIndex: 3,
       recipientName: 'HCM | Lê Minh Châu',
       recipientEmail: 'chau@example.com',
-      recipientPhone: '0881234563',
+      recipientPhone: '0881234568',
       envelopeId: 'env-3',
       status: 'sent',
     }),
@@ -421,7 +421,7 @@ describe('eSign Slice 71: live status join, sent_unverified safety, progress sta
     expect(filterBulkRosterRows(rows, { search: 'SIGN_BULK_DISPATCH_FAILED' }).map((r) => r.recipient.id)).toEqual([
       'rec-4',
     ]);
-    expect(filterBulkRosterRows(rows, { search: '0881234563' }).map((r) => r.recipient.id)).toEqual([
+    expect(filterBulkRosterRows(rows, { search: '0881234568' }).map((r) => r.recipient.id)).toEqual([
       'rec-3',
     ]);
   });
