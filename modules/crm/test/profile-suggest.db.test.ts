@@ -284,7 +284,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     await adminPool.query("UPDATE ludy_kernel.conversation SET party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [o.orgId, strangerMail.conversationId]);
     const confirmedSource = await extract();
     expect(confirmedSource.verifiedDomains).toEqual(['elsewhere.test']);
-    expect(confirmedSource.messages).toHaveLength(1);
+    expect(confirmedSource.messages).toHaveLength(2); // the mail and the WhatsApp thread, both person-linked now
   });
 
   it('extracts WhatsApp sender & host-scoped confirmed bookings, preserves populated fields on apply, and enforces optimistic version lock', async () => {
