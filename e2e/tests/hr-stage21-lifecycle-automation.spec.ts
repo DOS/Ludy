@@ -673,7 +673,7 @@ test('Stage 21 Employee Lifecycle Automation: Probation Queue, Offboarding Readi
       'Offboarding assets Ly btn',
     );
     await assertMinTouchHeight(
-      offboardingPanel.locator('label').filter({ has: offboardingPanel.getByTestId('hr-offboarding-confirm-revoke') }),
+      offboardingPanel.getByTestId('hr-offboarding-access-box').locator('label').first(),
       'Offboarding confirm revoke checkbox label',
     );
     await assertMinTouchHeight(offboardingPanel.getByTestId('hr-offboarding-revoke-btn'), 'Offboarding revoke btn');
