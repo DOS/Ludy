@@ -521,7 +521,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     );
     const timelineAfterFail = await rt.query<McpPartyTimeline>('kernel.mcp.party_timeline', { partyId: pNeutral }, { actor: dy, orgId: o.orgId });
     expect(timelineAfterFail.items.some((i) => i.kind === REVIEW_ASK_ACTIVITY_KIND)).toBe(false);
-    const wakeAfterFail = await worker.query<EngageWakeCrmReviewAsks>('crm.wake.review_asks', {}, { actor: dy, orgId: o.orgId });
+    const wakeAfterFail = await rt.query<EngageWakeCrmReviewAsks>('crm.wake.review_asks', {}, { actor: dy, orgId: o.orgId });
     expect(wakeAfterFail.items.map((i) => i.partyId)).toContain(pNeutral);
 
     // 4. Approved Dy proposal queues reply (no premature activity yet, but in-flight blocks duplicate send),
@@ -563,7 +563,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     expect(afterDelivery.items.filter((i) => i.kind === REVIEW_ASK_ACTIVITY_KIND)).toHaveLength(1);
 
     // Customer pAngry (sent) and pSilent (opted out) are both excluded; remaining 3 (pHappy, pNeutral, pExpiredAsk) stay due.
-    const afterWake = await worker.query<EngageWakeCrmReviewAsks>('crm.wake.review_asks', {}, { actor: dy, orgId: o.orgId });
+    const afterWake = await rt.query<EngageWakeCrmReviewAsks>('crm.wake.review_asks', {}, { actor: dy, orgId: o.orgId });
     expect(afterWake.items.map((i) => i.partyId)).not.toContain(pAngry);
     const afterToday = await rt.query<TodayItem[]>('crm.today', {}, { actor: asUser(o.owner), orgId: o.orgId });
     expect(afterToday.find((t) => t.id === 'review-asks-due')?.count).toBe(3);
@@ -586,8 +586,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
         displayName: 'Tiệm Cà Phê Ludy',
         scopes: ['https://www.googleapis.com/auth/business.manage'],
         expiresAt: null,
-        keyId: sealed.keyId,
-        envelope: sealed.envelope,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope },
       },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
