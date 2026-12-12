@@ -240,7 +240,7 @@ export const FINANCE_REPORTS_CATALOG: readonly FinanceReportItem[] = [
     category: 'ledger_statements',
     titleVi: 'Kiểm soát rủi ro thuế & chốt sổ tháng',
     titleEn: 'Tax risk cross-audit & month-end close',
-    descriptionVi: 'Kiểm tra rủi ro thuế, xem lãi lỗ kinh doanh và lưu biên nhận nộp thuế.',
+    descriptionVi: 'Kiểm tra rủi ro thuế, xem lãi lỗ kinh doanh và lưu biên nhận nộp hồ sơ khai thuế.',
     descriptionEn: 'Six-pair tax risk cross-audit, managerial P&L, and electronic filing receipts.',
     to: '/o/$slug/accounting/month-end',
     exportVoucherKind: 'purchase',

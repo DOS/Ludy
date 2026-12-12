@@ -510,6 +510,7 @@ describe('MonthEndHubView rendering', () => {
   it('uses plain Vietnamese and consistent approval-queue and month-close copy across Accounting (#8290)', async () => {
     const viMessages = catalog('vi') as {
       financeMonthEndHub: Record<string, unknown>;
+      inbox: { queueRegion: string };
       salesInvoices: { issueAwaiting: string };
       vouchers: { form: { intro: string } };
       stock: { closeMonth: string; closeSubmit: string; closeDirectSubmit: string };
@@ -528,7 +529,12 @@ describe('MonthEndHubView rendering', () => {
     expect(hubCopy).toContain('Chứng từ chờ duyệt');
     expect(hubCopy).toContain('Tóm tắt tự động');
     expect(hubCopy).toContain('Lưu trữ không thể sửa xóa');
+    expect(hubCopy).toContain('Trạng thái nộp tờ khai tháng này');
+    expect(hubCopy).toContain('đạt hoặc vượt ngưỡng');
+    expect(hubCopy).toContain('số tiền bất thường');
+    expect(hubCopy).toContain('Bút toán lương đã đảo');
 
+    expect(viMessages.inbox.queueRegion).toBe('Danh sách chứng từ chờ duyệt');
     expect(viMessages.salesInvoices.issueAwaiting).toContain('Chứng từ chờ duyệt');
     expect(viMessages.salesInvoices.issueAwaiting).not.toContain('Hộp thư');
     expect(viMessages.vouchers.form.intro).toContain('Chứng từ chờ duyệt');
@@ -551,6 +557,7 @@ describe('MonthEndHubView rendering', () => {
       aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
     });
     expect(viHtml).toContain('Lưu trữ không thể sửa xóa');
+    expect(viHtml).toContain('Trạng thái nộp tờ khai tháng này');
     expect(viHtml).not.toContain('finance.vat.file');
     expect(viHtml).not.toContain('Tóm tắt xác định');
   });
