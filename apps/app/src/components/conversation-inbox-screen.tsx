@@ -9,7 +9,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_INTENTS } from '@ludy/kernel-contract';
+import { CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -746,7 +746,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                 <NoChannelsEmpty slug={slug} address={org.data?.conversationAddress ?? null} canConnect={canWrite} />
               )
             )}
-            {!hideList && emptyReady && items.length === 0 && !(noChannels && !search.q && status === 'new') && <PaneEmpty title={search.q ? ti('noMatch') : ti(`empty.${status}`)} hint={!search.q && status === 'new' ? ti('emptyNewHint') : search.q && list.searchPartial ? ti('searchPartialHint') : undefined} testId="inbox-list-empty" />}
+            {!hideList && emptyReady && items.length === 0 && !(noChannels && !search.q && status === 'new') && <PaneEmpty title={search.q ? ti('noMatch') : ti(`empty.${status}`)} hint={!search.q && status === 'new' ? ti('emptyNewHint') : search.q && list.searchPartial ? ti('searchPartialHint', { days: CONVERSATION_SEARCH_DAYS }) : undefined} testId="inbox-list-empty" />}
             {activated && !listRefetchFailed && items.length > 0 && (
               <div className={hideList ? 'hidden' : undefined} data-testid="inbox-list-content">
                 <ul ref={listUlRef} className="divide-y divide-border">

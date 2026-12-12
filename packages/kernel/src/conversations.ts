@@ -160,6 +160,7 @@ import {
   type ConversationStatus,
   type ConversationIngested,
   type ConversationListed,
+  CONVERSATION_SEARCH_DAYS,
   CONVERSATION_SEARCH_WINDOW,
   type ConversationSummary,
   type SavedReplyListed,
@@ -3011,19 +3012,29 @@ export const conversationList = defineQuery({
       // contacts' search does). Text that folds to nothing (only punctuation) is no search: every thread stays. The folded text is matched with LIKE's own
       // characters escaped, so a fold that keeps one cannot widen the match.
       const needle = sql`'%' || replace(replace(replace(ludy_kernel.search_fold(${input.q}), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'`;
-      // The messages are looked through once, newest first and up to CONVERSATION_SEARCH_WINDOW of them, under the caller's own row security (a member sees no message the
-      // policy hides from them, so no private message leads to a thread they may not read). org_id, sent_at DESC and id DESC come straight off conversation_message_org_recent_idx, so
-      // the read stops at the window instead of folding every body of the org; the quantity is in a subquery with a LIMIT, which keeps the fold from being pushed below it (#8202).
-      const found = await sql<{ scanned: number; ids: string[] }>`
+      // The messages are looked through once: the last CONVERSATION_SEARCH_DAYS days, newest first and up to CONVERSATION_SEARCH_WINDOW of them, under the caller's own row security (a member
+      // sees no message the policy hides from them, so no private message leads to a thread they may not read). org_id, sent_at DESC and id DESC come straight off
+      // conversation_message_org_recent_idx. Row security filters each row inside the index scan, so the LIMIT counts readable rows: the days are an index condition that runs before it and
+      // stop a member who reads little from walking the org's whole history. The channel, kind and posts the list is narrowed to narrow the messages too; the fold is above the LIMIT so it
+      // is never pushed below it (#8202).
+      const messageWhere = [sql`sm.org_id = ${ctx.orgId}::uuid`, sql`sm.sent_at >= ${ctx.now}::timestamptz - make_interval(days => ${CONVERSATION_SEARCH_DAYS})`, sql`ludy_kernel.search_fold(${input.q}) <> ''`];
+      if (input.kind) messageWhere.push(sql`sm.kind = ${input.kind}`);
+      if (input.connectionId) messageWhere.push(sql`sm.channel_connection_id = ${input.connectionId}::uuid`);
+      if (input.posts) {
+        const pairs = input.posts.map((p) => sql`(pc.channel_connection_id = ${p.connectionId}::uuid AND pc.external_post_id = ${p.externalPostId})`);
+        messageWhere.push(sql`sm.conversation_id IN (SELECT pc.id FROM ludy_kernel.conversation pc WHERE pc.org_id = ${ctx.orgId}::uuid AND (${sql.join(pairs, sql` OR `)}))`);
+      }
+      const found = await sql<{ ids: string[]; searched: boolean }>`
         WITH w AS MATERIALIZED (
           SELECT sm.conversation_id, sm.body FROM ludy_kernel.conversation_message sm
-          WHERE sm.org_id = ${ctx.orgId}::uuid AND ludy_kernel.search_fold(${input.q}) <> ''
+          WHERE ${sql.join(messageWhere, sql` AND `)}
           ORDER BY sm.sent_at DESC, sm.id DESC LIMIT ${CONVERSATION_SEARCH_WINDOW}
         )
-        SELECT (SELECT count(*) FROM w)::int AS scanned,
+        SELECT ludy_kernel.search_fold(${input.q}) <> '' AS searched,
                ARRAY(SELECT DISTINCT w.conversation_id FROM w WHERE ludy_kernel.search_fold(w.body) LIKE ${needle} ESCAPE '\\') AS ids`.execute(ctx.trx);
       const hit = found.rows[0];
-      searchPartial = (hit?.scanned ?? 0) >= CONVERSATION_SEARCH_WINDOW;
+      // Older messages than the days (or past the window) are not looked through, so every search of messages says so.
+      searchPartial = hit?.searched === true;
       const ids = hit?.ids ?? [];
       where.push(sql`(ludy_kernel.search_fold(${input.q}) = '' OR ludy_kernel.search_fold(COALESCE(i.display_name, '')) LIKE ${needle} ESCAPE '\\'
         OR ludy_kernel.search_fold(COALESCE(p.name, '')) LIKE ${needle} ESCAPE '\\'

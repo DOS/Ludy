@@ -374,8 +374,18 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       expect(old.searchPartial).toBe(true);
       expect((await list(o, o.owner, { q: 'zymurgy' })).searchPartial).toBe(true);
       expect(Date.now() - started).toBeLessThan(20_000);
-      // A reader who may not read private messages finds nothing by them, and the result of the search is the reader's own read of the same window.
+      // A message older than the days of the search is not searched either (the index applies the days before row security).
+      await rows(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
+         VALUES ($1, $2, $3, $4, $5, 'in', now() - interval '120 days', 'contact', 'Tin rất cũ nhắc tới Ozymandias')`,
+        [o.orgId, thread?.id, thread?.channel_connection_id, thread?.kind, (thread?.seq ?? 0) + 50001],
+      );
+      expect((await list(o, o.owner, { q: 'ozymandias' })).conversations).toEqual([]);
+      // A reader who may not read private messages finds nothing by them, within a time bound even though row security hides every row of the window from them, and the result of the search is
+      // the reader's own read of the same window.
+      const lanStarted = Date.now();
       expect(await names(o.lan, 'zymurgy')).toEqual([]);
+      expect(Date.now() - lanStarted).toBeLessThan(10_000);
       const plain = async (user: string, needle: string) =>
         asMember(o.orgId, user, async (c) =>
           (await c.query<{ conversation_id: string }>(

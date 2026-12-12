@@ -604,9 +604,11 @@ export const zConversationList = z.strictObject({
   // The last thread of the previous page: lastMessageAt (null for none) and id.
   before: z.strictObject({ at: z.iso.datetime({ offset: true }).nullable(), id: zId }).optional(),
 });
-// The newest messages a search looks through (#8202): the words of a message are matched in the caller's own readable messages, newest first, up to this many, so a search costs the same on a small
-// inbox and on one with years of history. A search that read all of them and so may have missed an older message says so (searchPartial) and the Inbox tells the person.
+// What a search looks through (#8202): the messages of the last CONVERSATION_SEARCH_DAYS days, newest first, at most CONVERSATION_SEARCH_WINDOW of them the caller may read, so a search costs about
+// the same on a small inbox and on one with years of history. The days are a condition the index applies before row security, so a member who reads few threads cannot make it walk the whole history.
+// A search that looked through messages says so (searchPartial) and the Inbox tells the person that older ones were not searched.
 export const CONVERSATION_SEARCH_WINDOW = 5000;
+export const CONVERSATION_SEARCH_DAYS = 90;
 export const zConversationListed = z.strictObject({ conversations: z.array(zConversationSummary), more: z.boolean(), searchPartial: z.boolean().optional() });
 export type ConversationListed = z.infer<typeof zConversationListed>;
 

@@ -13358,7 +13358,7 @@ export const en = {
       },
       back: 'Back to the list',
       emptyNewHint: 'New comments and messages from customers on your connected channels will show up here.',
-      searchPartialHint: 'Searched the 5,000 newest messages; older messages may not be searched.',
+      searchPartialHint: 'Searched messages from the last {days} days only; older messages are not searched.',
       noChannels: 'No channel connected yet',
       noChannelsHint: 'Connect a social channel or forward email to your Inbox address.',
       noConversationsYet: 'No conversations yet',
