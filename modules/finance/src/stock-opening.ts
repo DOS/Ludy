@@ -16,12 +16,13 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { stockMoveLockKey } from './domain/stock-close.ts';
 import { openingLineValue, reconcileOpeningStock } from './domain/stock-opening.ts';
 import { plainQuantity } from './domain/stock.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel } from './period-lock.ts';
-import { writeStockMove } from './stock.ts';
+import { writeStockMovesBatch } from './stock.ts';
 import { validateLotForItem } from './stock-lot.ts';
 import { loadWarehouseForRead, readDefaultWarehouseId, resolveWarehouseId } from './stock-warehouse.ts';
 
@@ -156,16 +157,17 @@ export const stockOpeningRecord = defineCommand({
     }
 
     try {
-      for (const row of prepared) {
-        await writeStockMove(ctx, {
+      await writeStockMovesBatch(
+        ctx,
+        prepared.map((row) => ({
           itemId: row.itemId,
           date: input.openingDate,
           quantity: row.quantity,
           warehouseId,
           lotId: row.lotId,
           source: { type: 'manual', opening: true, amount: row.amount },
-        });
-      }
+        })),
+      );
     } catch (error) {
       if (pgCode(error) === '23505') {
         throw new DomainError('STOCK_OPENING_ALREADY_RECORDED', 409, 'Pháp nhân hoặc kho này đã ghi nhận tồn kho đầu kỳ rồi');
@@ -264,7 +266,7 @@ export const stockOpeningCheck = defineQuery({
         FROM ludy_finance.journal_line l
         WHERE l.org_id = ${ctx.orgId}::uuid
           AND l.entry_id = ${openingEntry.id}::uuid
-          AND l.account_code LIKE '15%'
+          AND ${prefixConditionSql(sql.ref('l.account_code'), '15')}
         GROUP BY l.account_code
         ORDER BY l.account_code`.execute(ctx.trx);
       for (const r of balanceRows) {

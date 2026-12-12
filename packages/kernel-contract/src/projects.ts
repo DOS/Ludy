@@ -236,6 +236,10 @@ export const PROJECT_BUDGET_STATUSES = ['none', 'healthy', 'warning_80', 'over_1
 export type ProjectBudgetStatus = (typeof PROJECT_BUDGET_STATUSES)[number];
 export const zProjectBudgetStatus = z.enum(PROJECT_BUDGET_STATUSES);
 
+export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
+export const zProjectHealthStatus = z.enum(PROJECT_HEALTH_STATUSES);
+
 export const zProjectBudgetAmount = z
   .string()
   .trim()
@@ -434,6 +438,9 @@ export const zProjectCreate = z.strictObject({
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: zProjectBudgetHours.nullable().optional(),
   clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
 });
 export type ProjectCreateInput = z.infer<typeof zProjectCreate>;
 
@@ -453,6 +460,9 @@ export const zProjectUpdate = z.strictObject({
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: zProjectBudgetHours.nullable().optional(),
   clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  targetOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
 });
 export type ProjectUpdateInput = z.infer<typeof zProjectUpdate>;
 
@@ -544,6 +554,9 @@ export const zProjectSummary = z.object({
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: z.string().nullable().optional(),
   clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.nullable().optional(),
+  targetOn: zLocalDate.nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
   memberCount: z.number().int().nonnegative(),
   openTaskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
@@ -572,6 +585,9 @@ export const zProjectDetail = z.object({
   budgetCurrency: zProjectBudgetCurrency.optional(),
   budgetHours: z.string().nullable().optional(),
   clientPartyId: zId.nullable().optional(),
+  startOn: zLocalDate.nullable().optional(),
+  targetOn: zLocalDate.nullable().optional(),
+  healthStatus: zProjectHealthStatus.nullable().optional(),
   budgetSummary: zProjectBudgetSummary.optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
@@ -2996,6 +3012,91 @@ export const zProjectTaskBulkUpdateResult = z.strictObject({
   taskIds: z.array(zId),
 });
 export type ProjectTaskBulkUpdateResult = z.infer<typeof zProjectTaskBulkUpdateResult>;
+
+// Wave 17E Slice 1+2 (Refs #8341): Cross-Project Portfolio Overview & Multi-Project Roadmap Gantt.
+export const zProjectPortfolioMilestone = z.object({
+  id: zId,
+  name: z.string(),
+  dueOn: zLocalDate.nullable(),
+  completedAt: z.string().nullable(),
+  status: zProjectMilestoneStatus,
+});
+export type ProjectPortfolioMilestone = z.infer<typeof zProjectPortfolioMilestone>;
+
+export const zProjectPortfolioOwnerOption = z.object({
+  userId: zId,
+  displayName: z.string().nullable(),
+  email: z.string().nullable(),
+});
+export type ProjectPortfolioOwnerOption = z.infer<typeof zProjectPortfolioOwnerOption>;
+
+export const zProjectPortfolioOwnerWorkload = z.object({
+  userId: zId,
+  displayName: z.string().nullable(),
+  email: z.string().nullable(),
+  activeTaskCount: z.number().int().nonnegative(),
+  overdueTaskCount: z.number().int().nonnegative(),
+  projectCount: z.number().int().nonnegative(),
+});
+export type ProjectPortfolioOwnerWorkload = z.infer<typeof zProjectPortfolioOwnerWorkload>;
+
+export const zProjectPortfolioItem = z.object({
+  id: zId,
+  name: z.string(),
+  description: z.string().nullable(),
+  ownerUserId: zId.nullable(),
+  ownerName: z.string().nullable(),
+  status: zProjectStatus,
+  visibility: zProjectVisibility,
+  startOn: zLocalDate.nullable(),
+  targetOn: zLocalDate.nullable(),
+  derivedStartOn: zLocalDate.nullable(),
+  derivedTargetOn: zLocalDate.nullable(),
+  healthStatus: zProjectHealthStatus.nullable(),
+  totalTasks: z.number().int().nonnegative(),
+  completedTasks: z.number().int().nonnegative(),
+  inProgressTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+  completionPct: z.number().int().min(0).max(100),
+  milestones: z.array(zProjectPortfolioMilestone),
+  budgetSummary: zProjectBudgetSummary.nullable(),
+  canManage: z.boolean(),
+  canWrite: z.boolean(),
+  updatedAt: z.string(),
+});
+export type ProjectPortfolioItem = z.infer<typeof zProjectPortfolioItem>;
+
+export const zProjectPortfolioOverviewInput = z.strictObject({
+  status: z.array(zProjectStatus).max(4).optional(),
+  includeArchived: z.boolean().optional(),
+  healthStatus: z.union([zProjectHealthStatus, z.literal('unset')]).optional(),
+  ownerUserId: zId.optional(),
+  search: z.string().trim().min(1).max(120).optional(),
+});
+export type ProjectPortfolioOverviewInput = z.infer<typeof zProjectPortfolioOverviewInput>;
+
+export const zProjectPortfolioOverviewTotals = z.object({
+  projectCount: z.number().int().nonnegative(),
+  onTrackCount: z.number().int().nonnegative(),
+  atRiskCount: z.number().int().nonnegative(),
+  offTrackCount: z.number().int().nonnegative(),
+  unsetHealthCount: z.number().int().nonnegative(),
+  totalTasks: z.number().int().nonnegative(),
+  completedTasks: z.number().int().nonnegative(),
+  overdueTasks: z.number().int().nonnegative(),
+});
+export type ProjectPortfolioOverviewTotals = z.infer<typeof zProjectPortfolioOverviewTotals>;
+
+export const zProjectPortfolioOverviewResult = z.object({
+  asOfDate: zLocalDate,
+  projects: z.array(zProjectPortfolioItem),
+  owners: z.array(zProjectPortfolioOwnerOption),
+  workload: z.array(zProjectPortfolioOwnerWorkload),
+  totals: zProjectPortfolioOverviewTotals,
+  canWrite: z.boolean(),
+  truncated: z.boolean(),
+});
+export type ProjectPortfolioOverviewResult = z.infer<typeof zProjectPortfolioOverviewResult>;
 
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
