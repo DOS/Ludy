@@ -2974,6 +2974,7 @@ export function createRpcHandler(
           syncStage6b: os.hr.payroll.runs.syncStage6b.handler(hrCommand('hr.payroll.run.sync_stage6b')),
           syncStage8c: os.hr.payroll.runs.syncStage8c.handler(hrCommand('hr.payroll.run.sync_stage8c')),
           approve: os.hr.payroll.runs.approve.handler(hrCommand('hr.payroll.run.approve')),
+          variance: os.hr.payroll.runs.variance.handler(hrQuery('hr.payroll.run.variance')),
         },
         recurringAllowances: {
           list: os.hr.payroll.recurringAllowances.list.handler(hrQuery('hr.payroll.allowance.list')),
