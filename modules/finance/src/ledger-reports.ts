@@ -103,7 +103,7 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
     .where(sql<boolean>`d.account_code NOT LIKE '331%'`)
     .groupBy('d.account_code');
 
-  const partyBranch = (prefix: '131' | '331') =>
+  const partyBranch = (prefix: '131' | '331', upper: '132' | '332') =>
     ctx.trx
       .selectFrom('ludy_finance.journal_line as l')
       .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
@@ -113,13 +113,15 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
       .select((eb) => [eb.fn.sum<string>('l.debit').as('debit'), eb.fn.sum<string>('l.credit').as('credit')])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.account_code', '>=', sql.lit(prefix))
+      .where('l.account_code', '<', sql.lit(upper))
       .where('l.account_code', 'like', sql.lit(`${prefix}%`))
       .where('j.org_id', '=', ctx.orgId)
       .where('j.legal_entity_id', '=', legalEntityId)
       .where('j.entry_date', '<', beforeDate)
       .groupBy(['l.account_code', kept]);
 
-  return nonParty.unionAll(partyBranch('131')).unionAll(partyBranch('331'));
+  return nonParty.unionAll(partyBranch('131', '132')).unionAll(partyBranch('331', '332'));
 }
 
 // The chart, the opening balance, the period's lines and their parties in ONE statement (#365): a statement sees one

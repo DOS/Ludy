@@ -260,7 +260,7 @@ suite('finance balance rollup plans and parity (#8171)', () => {
       `B01 non-party rollup should use period_balance_delta index, got ${JSON.stringify(b01RollupNodes)}`,
     ).toBe(true);
 
-    // 2. 111%/112% cash rollup from period_balance_delta.
+    // 2. 111%/112% cash rollup from period_balance_delta using leakproof range predicates under RLS.
     const cashRollupNodes = await explainNodes(
       perfOrgId,
       `SELECT d.account_code, NULL::uuid AS party_id, false AS reversal, sum(d.debit) AS debit, sum(d.credit) AS credit
@@ -268,7 +268,8 @@ suite('finance balance rollup plans and parity (#8171)', () => {
        WHERE d.org_id = $1::uuid
          AND d.legal_entity_id = $2::uuid
          AND d.period_month <= $3::date
-         AND (d.account_code LIKE '111%' OR d.account_code LIKE '112%')
+         AND ((d.account_code >= '111' AND d.account_code < '112' AND d.account_code LIKE '111%')
+           OR (d.account_code >= '112' AND d.account_code < '113' AND d.account_code LIKE '112%'))
        GROUP BY d.account_code`,
       [perfOrgId, perfEntityId, '2025-03-01'],
     );
@@ -278,7 +279,7 @@ suite('finance balance rollup plans and parity (#8171)', () => {
       `111%/112% cash rollup should use period_balance_delta index, got ${JSON.stringify(cashRollupNodes)}`,
     ).toBe(true);
 
-    // 3. 131%/331% party read from journal_line using Index Only Scan on journal_line_entity_acct_pat_idx (one UNION ALL branch per prefix, matching statements.ts and ledger-reports.ts).
+    // 3. 131%/331% party read from journal_line using leakproof >=/< range predicates under RLS (Index Only Scan on journal_line_entity_acct_pat_idx).
     const partyNodes = await explainNodes(
       perfOrgId,
       `SELECT jl.account_code, COALESCE(dp.duplicate_of, jl.party_id) AS party_id,
@@ -288,7 +289,7 @@ suite('finance balance rollup plans and parity (#8171)', () => {
        LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = jl.org_id AND dp.id = jl.party_id
        WHERE jl.org_id = $1::uuid
          AND jl.legal_entity_id = $2::uuid
-         AND jl.account_code LIKE '131%'
+         AND jl.account_code >= '131' AND jl.account_code < '132' AND jl.account_code LIKE '131%'
          AND j.org_id = $1::uuid
          AND j.legal_entity_id = $2::uuid
          AND j.entry_date <= $3::date
@@ -301,7 +302,7 @@ suite('finance balance rollup plans and parity (#8171)', () => {
        LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = jl.org_id AND dp.id = jl.party_id
        WHERE jl.org_id = $1::uuid
          AND jl.legal_entity_id = $2::uuid
-         AND jl.account_code LIKE '331%'
+         AND jl.account_code >= '331' AND jl.account_code < '332' AND jl.account_code LIKE '331%'
          AND j.org_id = $1::uuid
          AND j.legal_entity_id = $2::uuid
          AND j.entry_date <= $3::date

@@ -138,9 +138,31 @@ function monthBounds(isoDate: string): { monthStart: string; isMonthEnd: boolean
   };
 }
 
+function digitPrefixRange(prefix: string): { lower: string; upper: string | null } {
+  if (!/^[0-9]+$/.test(prefix)) throw new Error(`invalid account prefix: ${prefix}`);
+  for (let i = prefix.length - 1; i >= 0; i--) {
+    const code = prefix.charCodeAt(i);
+    if (code < 57) {
+      return { lower: prefix, upper: prefix.slice(0, i) + String.fromCharCode(code + 1) };
+    }
+  }
+  return { lower: prefix, upper: null };
+}
+
 function prefixLike(prefix: string) {
   if (!/^[0-9]+$/.test(prefix)) throw new Error(`invalid account prefix: ${prefix}`);
   return sql.lit(`${prefix}%`);
+}
+
+// Leakproof B-tree range predicate (>= lower AND < upper) paired with LIKE for exactness.
+// PostgreSQL RLS (security_barrier) forbids pushing non-leakproof LIKE into an index scan key,
+// whereas text >= and < are leakproof and push directly into standard B-tree indexes.
+function prefixConditionSql(col: ReturnType<typeof sql.ref>, prefix: string) {
+  const { lower, upper } = digitPrefixRange(prefix);
+  const like = prefixLike(prefix);
+  return upper !== null
+    ? sql<boolean>`(${col} >= ${sql.lit(lower)} AND ${col} < ${sql.lit(upper)} AND ${col} LIKE ${like})`
+    : sql<boolean>`(${col} >= ${sql.lit(lower)} AND ${col} LIKE ${like})`;
 }
 
 function partitionAccountPrefixes(prefixes?: readonly string[]): {
@@ -207,7 +229,7 @@ export function balances(
 
       if (nonParty.include !== null) {
         const prefixes = nonParty.include;
-        deltaQuery = deltaQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('d.account_code', 'like', prefixLike(prefix)))));
+        deltaQuery = deltaQuery.where((eb) => eb.or(prefixes.map((prefix) => prefixConditionSql(sql.ref('d.account_code'), prefix))));
       }
       if (nonParty.excludeParty) {
         deltaQuery = deltaQuery
@@ -236,7 +258,7 @@ export function balances(
 
         if (nonParty.include !== null) {
           const prefixes = nonParty.include;
-          partialQuery = partialQuery.where((eb) => eb.or(prefixes.map((prefix) => eb('jl.account_code', 'like', prefixLike(prefix)))));
+          partialQuery = partialQuery.where((eb) => eb.or(prefixes.map((prefix) => prefixConditionSql(sql.ref('jl.account_code'), prefix))));
         }
         if (nonParty.excludeParty) {
           partialQuery = partialQuery
@@ -262,7 +284,7 @@ export function balances(
         ])
         .where('jl.org_id', '=', ctx.orgId)
         .where('jl.legal_entity_id', '=', legalEntityId)
-        .where('jl.account_code', 'like', prefixLike(prefix))
+        .where(prefixConditionSql(sql.ref('jl.account_code'), prefix))
         .where('j.org_id', '=', ctx.orgId)
         .where('j.legal_entity_id', '=', legalEntityId)
         .where('j.entry_date', '<=', to)
@@ -306,7 +328,7 @@ export function balances(
     .where('j.entry_date', '<=', to);
   if (from !== null) query = query.where('j.entry_date', '>=', from);
   if (accountPrefixes && accountPrefixes.length > 0) {
-    query = query.where((eb) => eb.or(accountPrefixes.map((prefix) => eb('l.account_code', 'like', prefixLike(prefix)))));
+    query = query.where((eb) => eb.or(accountPrefixes.map((prefix) => prefixConditionSql(sql.ref('l.account_code'), prefix))));
   }
   if (withoutClosing) {
     query = query.where(({ not, exists, selectFrom }) =>
