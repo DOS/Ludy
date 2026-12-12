@@ -120,6 +120,22 @@ export function CoworkerChatPanel({
 
   useEffect(() => {
     if (!initialPrompt) return;
+    if (activeScopeRef.current.coworkerKey !== 'gm') {
+      scopeVersionRef.current += 1;
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+      hydratedThreadRef.current = null;
+      setIsStreaming(false);
+      setSelectedKey('gm');
+      setActiveThreadId(null);
+      setDraftNewThread(false);
+      setChatState(createInitialChatState());
+      setTurnErrorCode(null);
+      setActionError(null);
+      setInterruptedNotice(false);
+      setDraftText(initialPrompt);
+      return;
+    }
     setDraftText((prev) => (prev.trim() === '' ? initialPrompt : prev));
   }, [initialPrompt]);
 
@@ -136,7 +152,16 @@ export function CoworkerChatPanel({
       scopeVersionRef.current += 1;
       streamAbortRef.current?.abort();
       streamAbortRef.current = null;
+      hydratedThreadRef.current = null;
       setIsStreaming(false);
+      setTurnErrorCode(null);
+      setActionError(null);
+      setInterruptedNotice(false);
+      setChatState((prev) =>
+        prev.running || prev.streamingText !== '' || prev.streamError !== null
+          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamError: null }
+          : prev,
+      );
     }
   }, [open]);
 

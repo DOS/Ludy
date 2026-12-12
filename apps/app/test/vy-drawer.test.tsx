@@ -156,7 +156,9 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     expect(openHtml).toContain('min-h-11 min-w-11');
     expect(openHtml).toContain('data-slot="vy-drawer-body"');
     expect(openHtml).toContain('data-testid="vy-drawer-today-summary"');
-    // Compact single-row header: Vy identity shown once, no duplicate heading or redundant readyHint/disclaimer boxes.
+    // Compact single-row header: Vy identity shown once, sr-only h2 preserves heading order before h3 sections,
+    // and no redundant readyHint/disclaimer boxes.
+    expect(openHtml).toContain('<h2 class="sr-only">');
     expect(openHtml.match(/data-testid="coworker-attribution"/g)?.length).toBe(1);
     expect(openHtml).not.toContain('data-testid="vy-drawer-ready"');
     expect(openHtml).not.toContain('data-testid="vy-drawer-status"');

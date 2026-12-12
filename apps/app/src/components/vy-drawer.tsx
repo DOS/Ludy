@@ -313,6 +313,7 @@ export function VyDrawer({
       >
         <div className="flex h-full w-[380px] flex-col bg-card xl:w-[420px]">
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+            <h2 className="sr-only">{t('title', { name: gmName })}</h2>
             <CoworkerAttribution coworker="gm" name={gmName} showRole className="min-w-0" />
             <Button
               type="button"
