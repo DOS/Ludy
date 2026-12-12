@@ -65,7 +65,10 @@ const HTML_TAG_RE = /<[a-z!/]/i;
 const LEADING_BULLET_RE = /^(?:[-*•]+|\d+[.)])\s+/u;
 const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u;
 const DASH_FORBIDDEN_RE = /[\u2013\u2014]/;
+const DASH_FORBIDDEN_GLOBAL_RE = /[\u2013\u2014]/g;
 const URL_STRIP_RE = /https?:\/\/\S+|www\.\S+/giu;
+const TRIAGE_AUTONOMOUS_CLAIM_RE =
+  /(?<![\p{L}\p{N}])(?<!không\s)(?<!chưa\s)(?<!đừng\s)(?<!tránh\s)(?:(?:đã\s+)?tự\s+động\s+(?:tạo|gộp|chấp\s+nhận|từ\s+chối|phân\s+loại|gửi)|(?:tôi|nhóm|hệ\s+thống|vy)\s+đã\s+(?:tạo\s+công\s+việc|gộp\s+công\s+việc|gửi\s+(?:email|thư|tin\s+nhắn|phản\s+hồi))|(?<!not\s)(?<!never\s)(?:already|automatically)\s+(?:sent|created|merged|accepted|declined|approved))(?![\p{L}\p{N}])/iu;
 
 export interface ProjectTriageIntakeItemInput {
   id: string;
@@ -597,7 +600,7 @@ export function buildDeterministicTriageAssist(
 }
 
 function cleanTitleForReply(raw: string, language: 'vi' | 'en'): string {
-  const stripped = plainLine(raw.replace(URL_STRIP_RE, '').replace(DASH_FORBIDDEN_RE, ' '), 140);
+  const stripped = plainLine(raw.replace(URL_STRIP_RE, '').replace(DASH_FORBIDDEN_GLOBAL_RE, ' '), 140);
   if (stripped.length > 0) return stripped;
   return language === 'en' ? 'your submitted request' : 'yêu cầu anh/chị vừa gửi';
 }
@@ -607,7 +610,7 @@ export function buildDeterministicIntakeReplyDraft(
   input: ProjectIntakeReplyDraftAgentInput,
 ): ProjectIntakeReplyDraftCore {
   const cleanProject =
-    plainLine(input.item.projectName.replace(DASH_FORBIDDEN_RE, ' '), 80) ||
+    plainLine(input.item.projectName.replace(DASH_FORBIDDEN_GLOBAL_RE, ' '), 80) ||
     (input.language === 'en' ? 'Project Team' : 'Nhóm dự án');
   const cleanTitle = cleanTitleForReply(input.item.title, input.language);
   const tone = input.tone ?? 'polite';
@@ -791,7 +794,7 @@ function validateSafeSingleLine(
   if (MARKDOWN_OR_URL_RE.test(trimmedRaw) || trimmedRaw.includes('](') || HTML_TAG_RE.test(trimmedRaw)) return null;
   const stripped = plainLine(raw.replace(LEADING_BULLET_RE, ''), maxLen);
   if (!stripped || stripped.length > maxLen) return null;
-  if (hasAutonomousActionDirective(stripped)) return null;
+  if (hasAutonomousActionDirective(stripped) || TRIAGE_AUTONOMOUS_CLAIM_RE.test(stripped)) return null;
   if (NON_ASCII_DIGIT_RE.test(stripped)) return null;
   const untrusted = stripTrustedPhrases(stripped, trustedTexts);
   if (hasObfuscatedContactOrLink(untrusted, trustedTexts) || hasAddress(untrusted)) return null;
@@ -831,7 +834,7 @@ function validateSafeMultilineReply(
   }
   const normalized = cleanedLines.join('\n').trim();
   if (!normalized || Array.from(normalized).length > maxLen) return null;
-  if (hasAutonomousActionDirective(normalized)) return null;
+  if (hasAutonomousActionDirective(normalized) || TRIAGE_AUTONOMOUS_CLAIM_RE.test(normalized)) return null;
   if (NON_ASCII_DIGIT_RE.test(normalized)) return null;
   const untrusted = stripTrustedPhrases(normalized, trustedTexts);
   if (hasObfuscatedContactOrLink(untrusted, trustedTexts) || hasAddress(untrusted)) return null;

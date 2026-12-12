@@ -168,6 +168,7 @@ suite('Wave 17F Slice 3a: @Vy Intake Triage Assist & Polite Vietnamese Reply Dra
     const existingTask = await exec<{ taskId: string }>(org.orgId, owner.userId, 'projects.task.create', {
       projectId,
       title: 'Sửa lỗi thanh toán giỏ hàng không tải được trang xác nhận',
+      assigneePositionId: null,
     });
 
     const createdTriage = await exec<ProjectTriageMutateResult>(org.orgId, owner.userId, 'projects.triage.create', {

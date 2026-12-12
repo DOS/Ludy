@@ -4,7 +4,7 @@
 // Follows Ludy a11y rules: closeLabel on DialogContent, >= 44px touch targets, clipboard guard + role="status", OKLCH tokens only.
 import { useMutation } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   ProjectIntakeReplyDraftResult,
@@ -86,35 +86,28 @@ export function ProjectTriageVyPanel({
   const [replySubject, setReplySubject] = useState('');
   const [replyBody, setReplyBody] = useState('');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
-
-  useEffect(() => {
-    setAssistResult(null);
-    setReplyResult(null);
-    setReplyDialogOpen(false);
-    setReplySubject('');
-    setReplyBody('');
-    setCopyStatus('idle');
-    setReplyLanguage(locale);
-  }, [itemId, locale]);
+  const replySeqRef = useRef(0);
+  const activeItemIdRef = useRef(itemId);
+  activeItemIdRef.current = itemId;
 
   const assistMutation = useMutation({
     mutationFn: () => client.projects.triageAssist({ itemId, language: locale }),
     onSuccess: (res) => {
-      if (res.itemId !== itemId) return;
+      if (res.itemId !== activeItemIdRef.current) return;
       setAssistResult(res);
     },
   });
 
   const replyMutation = useMutation({
-    mutationFn: (vars: { lang: 'vi' | 'en'; tone: 'polite' | 'concise' }) =>
+    mutationFn: (vars: { lang: 'vi' | 'en'; tone: 'polite' | 'concise'; seq: number }) =>
       client.projects.intakeReplyDraft({
         itemId,
         language: vars.lang,
         tone: vars.tone,
         suggestedCategory: assistResult?.suggestedCategory ?? null,
       }),
-    onSuccess: (res) => {
-      if (res.itemId !== itemId) return;
+    onSuccess: (res, vars) => {
+      if (res.itemId !== activeItemIdRef.current || vars.seq !== replySeqRef.current) return;
       setReplyResult(res);
       setReplySubject(res.subject);
       setReplyBody(res.body);
@@ -122,10 +115,30 @@ export function ProjectTriageVyPanel({
     },
   });
 
+  const resetAssist = assistMutation.reset;
+  const resetReply = replyMutation.reset;
+  useEffect(() => {
+    replySeqRef.current += 1;
+    resetAssist();
+    resetReply();
+    setAssistResult(null);
+    setReplyResult(null);
+    setReplyDialogOpen(false);
+    setReplySubject('');
+    setReplyBody('');
+    setCopyStatus('idle');
+    setReplyLanguage(locale);
+  }, [itemId, locale, resetAssist, resetReply]);
+
+  const requestReplyDraft = (lang: 'vi' | 'en', tone: 'polite' | 'concise') => {
+    replySeqRef.current += 1;
+    replyMutation.mutate({ lang, tone, seq: replySeqRef.current });
+  };
+
   const handleOpenReplyDialog = () => {
     setReplyDialogOpen(true);
     setCopyStatus('idle');
-    replyMutation.mutate({ lang: replyLanguage, tone: replyTone });
+    requestReplyDraft(replyLanguage, replyTone);
   };
 
   const handleCopyReply = async () => {
@@ -318,10 +331,12 @@ export function ProjectTriageVyPanel({
                   type="button"
                   size="sm"
                   variant={replyLanguage === 'vi' ? 'secondary' : 'outline'}
+                  aria-pressed={replyLanguage === 'vi'}
+                  disabled={replyMutation.isPending}
                   className="min-h-11 text-xs"
                   onClick={() => {
                     setReplyLanguage('vi');
-                    replyMutation.mutate({ lang: 'vi', tone: replyTone });
+                    requestReplyDraft('vi', replyTone);
                   }}
                   data-testid="vy-reply-lang-vi"
                 >
@@ -331,10 +346,12 @@ export function ProjectTriageVyPanel({
                   type="button"
                   size="sm"
                   variant={replyLanguage === 'en' ? 'secondary' : 'outline'}
+                  aria-pressed={replyLanguage === 'en'}
+                  disabled={replyMutation.isPending}
                   className="min-h-11 text-xs"
                   onClick={() => {
                     setReplyLanguage('en');
-                    replyMutation.mutate({ lang: 'en', tone: replyTone });
+                    requestReplyDraft('en', replyTone);
                   }}
                   data-testid="vy-reply-lang-en"
                 >
@@ -344,10 +361,12 @@ export function ProjectTriageVyPanel({
                   type="button"
                   size="sm"
                   variant={replyTone === 'polite' ? 'secondary' : 'outline'}
+                  aria-pressed={replyTone === 'polite'}
+                  disabled={replyMutation.isPending}
                   className="min-h-11 text-xs"
                   onClick={() => {
                     setReplyTone('polite');
-                    replyMutation.mutate({ lang: replyLanguage, tone: 'polite' });
+                    requestReplyDraft(replyLanguage, 'polite');
                   }}
                   data-testid="vy-reply-tone-polite"
                 >
@@ -357,10 +376,12 @@ export function ProjectTriageVyPanel({
                   type="button"
                   size="sm"
                   variant={replyTone === 'concise' ? 'secondary' : 'outline'}
+                  aria-pressed={replyTone === 'concise'}
+                  disabled={replyMutation.isPending}
                   className="min-h-11 text-xs"
                   onClick={() => {
                     setReplyTone('concise');
-                    replyMutation.mutate({ lang: replyLanguage, tone: 'concise' });
+                    requestReplyDraft(replyLanguage, 'concise');
                   }}
                   data-testid="vy-reply-tone-concise"
                 >
@@ -431,7 +452,7 @@ export function ProjectTriageVyPanel({
                 variant="outline"
                 className="min-h-11"
                 loading={replyMutation.isPending}
-                onClick={() => replyMutation.mutate({ lang: replyLanguage, tone: replyTone })}
+                onClick={() => requestReplyDraft(replyLanguage, replyTone)}
                 data-testid="vy-reply-regenerate-btn"
               >
                 {t('vyIntake.regenerateBtn')}

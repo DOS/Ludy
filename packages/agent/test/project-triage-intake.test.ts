@@ -240,7 +240,7 @@ describe('project-triage-intake @Vy agent module (Wave 17F Slice 3a, Refs #8342)
       makeReplyInput({
         item: {
           ...makeReplyInput().item,
-          title: 'Kiểm tra nút đặt hàng https://evil.example — gấp',
+          title: 'Kiểm tra nút đặt hàng https://evil.example — gấp – ưu tiên',
         },
       }),
     );
@@ -264,6 +264,7 @@ describe('project-triage-intake @Vy agent module (Wave 17F Slice 3a, Refs #8342)
       'Chào anh/chị, vui lòng xem tại https://phish.example/portal.',
       'Chào anh/chị — nhóm đã nhận thông tin.',
       'Tôi đã tự động tạo công việc và gửi email xác nhận cho anh/chị.',
+      'We have already sent the confirmation email and automatically created the task.',
     ];
     for (const body of unsafeBodies) {
       expect(
