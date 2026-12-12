@@ -247,6 +247,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
     expect(ownerOptIn.status, `owner chatLink save failed: ${ownerOptIn.text}`).toBe(200);
 
     // Employee 1: fixed_term_expired with fixedTermSequence = 2 -> triggers Art. 20(2) mustConvertToIndefinite.
+    // Omit termMonths when passing an explicit contractEndOn so leap/non-leap spans never trip fixed_term_duration_mismatch.
     const expiredStart = addDaysIso(todayIso, -370);
     const expiredEnd = addDaysIso(todayIso, -5);
     const addExpired = await postRpc(page.request, 'hr/payroll/employees/add', ownerToken, slug, {
@@ -256,7 +257,6 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
       employment: {
         effectiveFrom: expiredStart,
         contractType: 'fixed_term',
-        termMonths: 12,
         contractEndOn: expiredEnd,
         fixedTermSequence: 2,
         region: 'I',
@@ -276,7 +276,6 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
       employment: {
         effectiveFrom: expiringStart,
         contractType: 'fixed_term',
-        termMonths: 12,
         contractEndOn: expiringEnd,
         fixedTermSequence: 1,
         region: 'I',
