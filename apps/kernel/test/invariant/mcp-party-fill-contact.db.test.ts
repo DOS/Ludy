@@ -41,6 +41,8 @@ suite('filling missing contact details via MCP (#6626)', () => {
   let convLinkedA = '';
   let convOtherPartyA = '';
   let convB = '';
+  // Step 0 (#8311): true once the per-field trust-mark migration (`email_trust`, `email_source_conversation_id`, `phone_trust`, `phone_source_conversation_id`) has landed.
+  let hasTrustCols = false;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -117,6 +119,24 @@ suite('filling missing contact details via MCP (#6626)', () => {
     );
     return id;
   }
+  async function seedInboundMessage(convId: string, body: string, seq = 1) {
+    await q(
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body, tainted, author_identity_id)
+       VALUES ($1, $2, $3, $4, 'direct', $5, 'in', now(), 'contact', $6, true, $7)`,
+      [orgA, randomUUID(), convId, channelA, seq, body, identA],
+    );
+  }
+  // A person-linked conversation with an inbound customer message showing the contact details under test (#8311: passes both before and after Step 1 requires a person's link and thread evidence).
+  async function linkedThreadFor(partyId: string, body: string): Promise<string> {
+    const convId = randomUUID();
+    await q(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, 'direct', $4, $5, $6, 'person', 1, now(), now())`,
+      [orgA, convId, channelA, `t-${convId}`, identA, partyId],
+    );
+    await seedInboundMessage(convId, body, 1);
+    return convId;
+  }
 
   beforeAll(async () => {
     if (!ADMIN) return;
@@ -129,6 +149,17 @@ suite('filling missing contact details via MCP (#6626)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
+    hasTrustCols =
+      (
+        await q<{ ok: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'ludy_kernel' AND c.relname = 'party' AND a.attname = 'email_trust' AND NOT a.attisdropped
+           ) AS ok`,
+        )
+      ).rows[0]?.ok === true;
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
@@ -195,29 +226,58 @@ suite('filling missing contact details via MCP (#6626)', () => {
       );
       return rows[0]?.ok === true;
     };
-    const base = { name: 'Khách A', email: null, phone: null, duplicate_of: null, erased_at: null, version: 1, updated_at: '2026-12-05T00:00:00Z' };
+    const base = hasTrustCols
+      ? {
+          name: 'Khách A',
+          email: null,
+          email_trust: null,
+          email_source_conversation_id: null,
+          phone: null,
+          phone_trust: null,
+          phone_source_conversation_id: null,
+          duplicate_of: null,
+          erased_at: null,
+          version: 1,
+          updated_at: '2026-12-05T00:00:00Z',
+        }
+      : { name: 'Khách A', email: null, phone: null, duplicate_of: null, erased_at: null, version: 1, updated_at: '2026-12-05T00:00:00Z' };
+    const emailMark = hasTrustCols ? { email_trust: 'unverified', email_source_conversation_id: convLinkedA } : {};
+    const phoneMark = hasTrustCols ? { phone_trust: 'unverified', phone_source_conversation_id: convLinkedA } : {};
     expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: null })).toBe(true);
     expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: '2026-12-05T00:00:00Z' })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2, updated_at: '2026-12-05T00:01:00Z' })).toBe(true);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, phone: '0901234567', version: 2 })).toBe(true);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', phone: '0901234567', version: 2 })).toBe(true);
-    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, search: "'khach':1" }, { ...base, search: null, email: 'a@example.com', version: 2 })).toBe(true);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', ...emailMark, version: 2, updated_at: '2026-12-05T00:01:00Z' })).toBe(true);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, phone: '0901234567', ...phoneMark, version: 2 })).toBe(true);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', ...emailMark, phone: '0901234567', ...phoneMark, version: 2 })).toBe(true);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, search: "'khach':1" }, { ...base, search: null, email: 'a@example.com', ...emailMark, version: 2 })).toBe(true);
+    if (hasTrustCols) {
+      // Once per-field trust marks exist (#8311), MCP INSERT with email/phone and MCP UPDATE fills must carry `unverified` (and source conversation on UPDATE), and existing trust marks cannot be forged or cleared.
+      expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: null, email: 'a@example.com', email_trust: 'unverified', email_source_conversation_id: null, phone: null, phone_trust: null, phone_source_conversation_id: null })).toBe(true);
+      expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: null, email: 'a@example.com', email_trust: null, email_source_conversation_id: null, phone: null, phone_trust: null, phone_source_conversation_id: null })).toBe(false);
+      expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: null, email: null, email_trust: 'unverified', email_source_conversation_id: null, phone: null, phone_trust: null, phone_source_conversation_id: null })).toBe(false);
+      expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: null, email: null, email_trust: null, email_source_conversation_id: null, phone: '0901234567', phone_trust: 'unverified', phone_source_conversation_id: null })).toBe(true);
+      expect(await ok('mcp_engage_write', 'INSERT', null, { source_trust: 'external', erased_at: null, email: null, email_trust: null, email_source_conversation_id: null, phone: '0901234567', phone_trust: null, phone_source_conversation_id: null })).toBe(false);
+      expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2 })).toBe(false);
+      expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', email_trust: 'unverified', version: 2 })).toBe(false);
+      expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, phone: '0901234567', version: 2 })).toBe(false);
+      expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, phone: '0901234567', phone_trust: 'unverified', version: 2 })).toBe(false);
+      expect(await ok('mcp_engage_write', 'UPDATE', { ...base, email: 'old@example.com', ...emailMark }, { ...base, email: 'old@example.com', email_trust: null, email_source_conversation_id: null, phone: '0901234567', ...phoneMark, version: 2 })).toBe(false);
+    }
     // Refuses missing version bump, overwrites, clearing, other columns, forged search, merged duplicates, erased parties, no-ops, and other contexts.
-    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, search: "'khach':1" }, { ...base, search: "'forged':1", email: 'a@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 1 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', version: 3 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, email: 'old@example.com' }, { ...base, email: 'new@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, phone: '0901111111' }, { ...base, phone: '0902222222', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, search: "'khach':1" }, { ...base, search: "'forged':1", email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', ...emailMark, version: 1 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, email: 'a@example.com', ...emailMark, version: 3 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, email: 'old@example.com' }, { ...base, email: 'new@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, phone: '0901111111' }, { ...base, phone: '0902222222', ...phoneMark, version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', { ...base, email: 'old@example.com' }, { ...base, email: null, version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, name: 'Đổi tên', email: 'a@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, tax_code: '0101234564', email: 'a@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, source_trust: 'user', email: 'a@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, erased_at: '2026-12-05T00:01:00Z', email: 'a@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, duplicate_of: randomUUID() }, { ...base, duplicate_of: randomUUID(), email: 'a@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, erased_at: '2026-12-05T00:00:00Z' }, { ...base, erased_at: '2026-12-05T00:00:00Z', email: 'a@example.com', version: 2 })).toBe(false);
-    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, name: ERASED_PARTY_NAME }, { ...base, name: ERASED_PARTY_NAME, email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, name: 'Đổi tên', email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, tax_code: '0101234564', email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, source_trust: 'user', email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, erased_at: '2026-12-05T00:01:00Z', email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, duplicate_of: randomUUID() }, { ...base, duplicate_of: randomUUID(), email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, erased_at: '2026-12-05T00:00:00Z' }, { ...base, erased_at: '2026-12-05T00:00:00Z', email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
+    expect(await ok('mcp_engage_write', 'UPDATE', { ...base, name: ERASED_PARTY_NAME }, { ...base, name: ERASED_PARTY_NAME, email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'UPDATE', base, { ...base, version: 2 })).toBe(false);
-    expect(await ok('mcp_ads_draft', 'UPDATE', base, { ...base, email: 'a@example.com', version: 2 })).toBe(false);
+    expect(await ok('mcp_ads_draft', 'UPDATE', base, { ...base, email: 'a@example.com', ...emailMark, version: 2 })).toBe(false);
     expect(await ok('mcp_engage_write', 'DELETE', base, null)).toBe(false);
 
     // Live SQL guard inside enter_mcp_company_write_context.
@@ -227,16 +287,38 @@ suite('filling missing contact details via MCP (#6626)', () => {
     const dupId = await createParty(orgA, { name: 'Khách trùng', duplicateOf: keepId });
     const erasedId = await createParty(orgA, { name: ERASED_PARTY_NAME });
     await inWrite(g, async (attempt) => {
-      expect(await attempt(`UPDATE ludy_kernel.party SET phone = '0901234567', version = version + 1, updated_at = now() WHERE org_id = $1 AND id = $2`, [orgA, partyId])).toBeNull();
+      if (hasTrustCols) {
+        expect(
+          await attempt(
+            `UPDATE ludy_kernel.party SET phone = '0901234567', phone_trust = 'unverified', phone_source_conversation_id = $3, version = version + 1, updated_at = now() WHERE org_id = $1 AND id = $2`,
+            [orgA, partyId, convLinkedA],
+          ),
+        ).toBeNull();
+        const missingTrust = await attempt(
+          `UPDATE ludy_kernel.party SET email = 'unmarked@example.com', version = version + 1, updated_at = now() WHERE org_id = $1 AND id = $2`,
+          [orgA, keepId],
+        );
+        expect(missingTrust, 'live fill omitting email_trust').not.toBeNull();
+        expect(missingTrust as string, 'live fill omitting email_trust').toMatch(REFUSED);
+        const missingSource = await attempt(
+          `UPDATE ludy_kernel.party SET email = 'nosrc@example.com', email_trust = 'unverified', version = version + 1, updated_at = now() WHERE org_id = $1 AND id = $2`,
+          [orgA, keepId],
+        );
+        expect(missingSource, 'live fill omitting email_source_conversation_id').not.toBeNull();
+        expect(missingSource as string, 'live fill omitting email_source_conversation_id').toMatch(REFUSED);
+      } else {
+        expect(await attempt(`UPDATE ludy_kernel.party SET phone = '0901234567', version = version + 1, updated_at = now() WHERE org_id = $1 AND id = $2`, [orgA, partyId])).toBeNull();
+      }
+      const markSql = hasTrustCols ? `, email_trust = 'unverified', email_source_conversation_id = '${convLinkedA}'::uuid` : '';
       for (const [label, sqlText, params] of [
-        ['without version bump', `UPDATE ludy_kernel.party SET email = 'doi@example.com' WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
-        ['overwriting existing email', `UPDATE ludy_kernel.party SET email = 'khac@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, partyId]],
-        ['changing name', `UPDATE ludy_kernel.party SET name = 'Đổi tên', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
-        ['changing tax_code', `UPDATE ludy_kernel.party SET tax_code = '0312345678', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
-        ['changing source_trust', `UPDATE ludy_kernel.party SET source_trust = 'external', email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
-        ['changing duplicate_of', `UPDATE ludy_kernel.party SET duplicate_of = $3, email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId, partyId]],
-        ['updating merged duplicate', `UPDATE ludy_kernel.party SET email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, dupId]],
-        ['updating erased contact', `UPDATE ludy_kernel.party SET email = 'x@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, erasedId]],
+        ['without version bump', `UPDATE ludy_kernel.party SET email = 'doi@example.com'${markSql} WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['overwriting existing email', `UPDATE ludy_kernel.party SET email = 'khac@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, partyId]],
+        ['changing name', `UPDATE ludy_kernel.party SET name = 'Đổi tên', email = 'a@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['changing tax_code', `UPDATE ludy_kernel.party SET tax_code = '0312345678', email = 'a@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['changing source_trust', `UPDATE ludy_kernel.party SET source_trust = 'external', email = 'x@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId]],
+        ['changing duplicate_of', `UPDATE ludy_kernel.party SET duplicate_of = $3, email = 'x@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, keepId, partyId]],
+        ['updating merged duplicate', `UPDATE ludy_kernel.party SET email = 'x@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, dupId]],
+        ['updating erased contact', `UPDATE ludy_kernel.party SET email = 'x@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, erasedId]],
       ] as const) {
         const res = await attempt(sqlText, [...params]);
         expect(res, label).not.toBeNull();
@@ -250,8 +332,9 @@ suite('filling missing contact details via MCP (#6626)', () => {
     const actor = mcpActor(users.ownerA, g);
 
     const partyOne = await createParty(orgA, { name: 'Chị Lan' });
-    // A person's link: since #8188 an MCP fill trusts only a thread whose customer link a person made (accepted both before and after #8221).
+    // A person's link with inbound customer evidence: since #8188/#8311 an MCP fill trusts only a thread whose customer link a person made and whose messages/sender show the value.
     await q(`UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2`, [orgA, convLinkedA, partyOne]);
+    await seedInboundMessage(convLinkedA, 'Số điện thoại của chị là 090 123 4567 và email lan.nguyen@example.com nhé');
     const phoneInput = ' 090 123 4567 ';
     const r1 = await runtime.execute<{ partyId: string; version: number; filledFields: string[] }>(
       'kernel.mcp.party_fill_contact',
@@ -270,17 +353,52 @@ suite('filling missing contact details via MCP (#6626)', () => {
 
     const rowOne = (await q<{ email: string; phone: string; version: number }>(`SELECT email, phone, version FROM ludy_kernel.party WHERE id = $1`, [partyOne])).rows[0];
     expect(rowOne).toEqual({ email: 'lan.nguyen@example.com', phone: '090 123 4567', version: 3 });
+    if (hasTrustCols) {
+      const trustOne = (
+        await q<{ email_trust: string | null; email_source_conversation_id: string | null; phone_trust: string | null; phone_source_conversation_id: string | null }>(
+          `SELECT email_trust, email_source_conversation_id, phone_trust, phone_source_conversation_id FROM ludy_kernel.party WHERE id = $1`,
+          [partyOne],
+        )
+      ).rows[0];
+      expect(trustOne).toEqual({
+        email_trust: 'unverified',
+        email_source_conversation_id: convLinkedA,
+        phone_trust: 'unverified',
+        phone_source_conversation_id: convLinkedA,
+      });
+    }
 
-    // Filling both at once from an unlinked conversation of the same org.
+    // Filling both at once from a person-linked conversation with matching inbound customer details (#8311: unlinked threads are refused once Step 1 lands).
     const partyTwo = await createParty(orgA, { name: 'Anh Minh' });
     const bothEmail = 'minh.tran@example.com';
     const bothPhone = '+84 912 345 678';
+    const convLinkedTwoA = await linkedThreadFor(partyTwo, `Liên hệ anh qua ${bothEmail} hoặc ${bothPhone}`);
     const r3 = await runtime.execute<{ partyId: string; version: number; filledFields: string[] }>(
       'kernel.mcp.party_fill_contact',
-      { partyId: partyTwo, conversationId: convUnlinkedA, email: bothEmail, phone: bothPhone },
+      { partyId: partyTwo, conversationId: convLinkedTwoA, email: bothEmail, phone: bothPhone },
       { actor, orgId: orgA },
     );
     expect(r3).toEqual({ partyId: partyTwo, version: 2, filledFields: ['email', 'phone'] });
+
+    if (hasTrustCols) {
+      // Step 1 (#8311): direct fill refuses an unlinked thread (even when the thread shows the value) and refuses values absent from a person-linked thread.
+      const partyThree = await createParty(orgA, { name: 'Chị Hương' });
+      await seedInboundMessage(convUnlinkedA, 'Email huong@example.com sdt 0900000009');
+      const errUnlinked = await refusal(
+        runtime.execute('kernel.mcp.party_fill_contact', { partyId: partyThree, conversationId: convUnlinkedA, email: 'huong@example.com' }, { actor, orgId: orgA }),
+      );
+      expect([errUnlinked.status, errUnlinked.code]).toEqual([409, 'CONVERSATION_NOT_LINKED']);
+      const convThree = await linkedThreadFor(partyThree, 'Chị cần báo giá gói cơ bản');
+      const errNoEvidence = await refusal(
+        runtime.execute('kernel.mcp.party_fill_contact', { partyId: partyThree, conversationId: convThree, email: 'forged@example.com' }, { actor, orgId: orgA }),
+      );
+      expect([errNoEvidence.status, errNoEvidence.code]).toEqual([422, 'CONTACT_NOT_IN_CONVERSATION']);
+      expect((await q<{ email: string | null; phone: string | null; version: number }>(`SELECT email, phone, version FROM ludy_kernel.party WHERE id = $1`, [partyThree])).rows[0]).toEqual({
+        email: null,
+        phone: null,
+        version: 1,
+      });
+    }
 
     // Audit & timeline carry ids and field names only, zero raw email or phone.
     const audits = (
@@ -291,7 +409,7 @@ suite('filling missing contact details via MCP (#6626)', () => {
     ).rows;
     expect(audits).toHaveLength(3);
     expect(audits[0]?.detail).toMatchObject({ mcpCall: true, mcpGrant: g, partyId: partyOne, conversationId: convLinkedA, filledFields: ['phone'] });
-    expect(audits[2]?.detail).toMatchObject({ mcpCall: true, mcpGrant: g, partyId: partyTwo, conversationId: convUnlinkedA, filledFields: ['email', 'phone'] });
+    expect(audits[2]?.detail).toMatchObject({ mcpCall: true, mcpGrant: g, partyId: partyTwo, conversationId: convLinkedTwoA, filledFields: ['email', 'phone'] });
     const auditBlob = JSON.stringify(audits);
     for (const pii of ['090 123 4567', 'lan.nguyen@example.com', 'minh.tran@example.com', '+84 912 345 678']) {
       expect(auditBlob).not.toContain(pii);
@@ -317,41 +435,47 @@ suite('filling missing contact details via MCP (#6626)', () => {
 
     // Non-overwrite: refuses completely with zero write even when the other field is null.
     const hasEmail = await createParty(orgA, { name: 'Có email', email: 'co@example.com', phone: null });
+    const convHasEmail = await linkedThreadFor(hasEmail, 'Email moi@example.com sdt 0900000003');
     const errOverwrite = await refusal(
-      runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasEmail, conversationId: convUnlinkedA, email: 'moi@example.com', phone: '0900000003' }, { actor, orgId: orgA }),
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasEmail, conversationId: convHasEmail, email: 'moi@example.com', phone: '0900000003' }, { actor, orgId: orgA }),
     );
     expect([errOverwrite.status, errOverwrite.code]).toEqual([409, 'PARTY_FIELD_EXISTS']);
     expect((await q<{ phone: string | null; version: number }>(`SELECT phone, version FROM ludy_kernel.party WHERE id = $1`, [hasEmail])).rows[0]).toEqual({ phone: null, version: 1 });
 
     const hasPhone = await createParty(orgA, { name: 'Có sđt', email: null, phone: '0901111222' });
-    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasPhone, conversationId: convUnlinkedA, phone: '0903333444' }, { actor, orgId: orgA }))).code).toBe('PARTY_FIELD_EXISTS');
+    const convHasPhone = await linkedThreadFor(hasPhone, 'Sdt 0903333444');
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: hasPhone, conversationId: convHasPhone, phone: '0903333444' }, { actor, orgId: orgA }))).code).toBe('PARTY_FIELD_EXISTS');
 
     // Deterministic validation (422).
     const emptyParty = await createParty(orgA, { name: 'Khách trống' });
-    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: 'not-an-email' }, { actor, orgId: orgA }))).status).toBe(422);
-    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: '   ' }, { actor, orgId: orgA }))).status).toBe(422);
-    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: 'abc' }, { actor, orgId: orgA }))).status).toBe(422);
-    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: '' }, { actor, orgId: orgA }))).status).toBe(422);
-    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: '---' }, { actor, orgId: orgA }))).status).toBe(422);
-    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, phone: '() -' }, { actor, orgId: orgA }))).status).toBe(422);
+    const convEmpty = await linkedThreadFor(emptyParty, 'Email x@example.com');
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, email: 'not-an-email' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, email: '   ' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, phone: 'abc' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, phone: '' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, phone: '---' }, { actor, orgId: orgA }))).status).toBe(422);
+    expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, phone: '() -' }, { actor, orgId: orgA }))).status).toBe(422);
 
     // Erased (forgotten) contact + documented party with erased contact_point.
     const forgotten = await createParty(orgA, { name: ERASED_PARTY_NAME });
-    const errForgotten = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: forgotten, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor, orgId: orgA }));
+    const convForgotten = await linkedThreadFor(forgotten, 'Email x@example.com');
+    const errForgotten = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: forgotten, conversationId: convForgotten, email: 'x@example.com' }, { actor, orgId: orgA }));
     expect([errForgotten.status, errForgotten.code]).toEqual([409, 'PARTY_ERASED']);
 
     const documentedErased = await createParty(orgA, { name: 'Công ty có hóa đơn đã xóa email' });
+    const convDocErased = await linkedThreadFor(documentedErased, 'Email x@example.com');
     await q(
       `INSERT INTO ludy_kernel.contact_point (org_id, party_id, kind, value_norm, erased_at)
        VALUES ($1, $2, 'email', NULL, now())`,
       [orgA, documentedErased],
     );
-    const errDocErased = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: documentedErased, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor, orgId: orgA }));
+    const errDocErased = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: documentedErased, conversationId: convDocErased, email: 'x@example.com' }, { actor, orgId: orgA }));
     expect([errDocErased.status, errDocErased.code]).toEqual([409, 'PARTY_ERASED']);
 
     // Merged duplicate.
     const merged = await createParty(orgA, { name: 'Bản trùng', duplicateOf: emptyParty });
-    const errMerged = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: merged, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor, orgId: orgA }));
+    const convMerged = await linkedThreadFor(merged, 'Email x@example.com');
+    const errMerged = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: merged, conversationId: convMerged, email: 'x@example.com' }, { actor, orgId: orgA }));
     expect([errMerged.status, errMerged.code]).toEqual([409, 'PARTY_IS_DUPLICATE']);
 
     // Conversation linked to another party -> 409 CONVERSATION_PARTY_MISMATCH.
@@ -366,13 +490,13 @@ suite('filling missing contact details via MCP (#6626)', () => {
     // Read-only grant & member-bound grant refused.
     const readGrant = await grant(orgA, users.ownerA, ['ludy.read']);
     const errRead = await refusal(
-      runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor: mcpActor(users.ownerA, readGrant, ['ludy.read']), orgId: orgA }),
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, email: 'x@example.com' }, { actor: mcpActor(users.ownerA, readGrant, ['ludy.read']), orgId: orgA }),
     );
     expect([errRead.status, errRead.code, errRead.details]).toEqual([403, 'FORBIDDEN', expect.objectContaining({ rule: 'mcp_scope' })]);
 
     const memberGrant = await grant(orgA, users.memberA, ['ludy.member.read'], 'member');
     const errMember = await refusal(
-      runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convUnlinkedA, email: 'x@example.com' }, { actor: mcpActor(users.memberA, memberGrant, ['ludy.member.read', ENGAGE], 'member'), orgId: orgA }),
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: emptyParty, conversationId: convEmpty, email: 'x@example.com' }, { actor: mcpActor(users.memberA, memberGrant, ['ludy.member.read', ENGAGE], 'member'), orgId: orgA }),
     );
     expect(errMember.status).toBe(403);
   });
@@ -402,13 +526,15 @@ suite('filling missing contact details via MCP (#6626)', () => {
     expect(afterErase?.erased_at).not.toBeNull();
 
     const g = await grant(orgA, users.ownerA);
+    const convDocParty = await linkedThreadFor(docParty, 'Email refill@example.com');
     const errCmd = await refusal(
-      runtime.execute('kernel.mcp.party_fill_contact', { partyId: docParty, conversationId: convUnlinkedA, email: 'refill@example.com' }, { actor: mcpActor(users.ownerA, g), orgId: orgA }),
+      runtime.execute('kernel.mcp.party_fill_contact', { partyId: docParty, conversationId: convDocParty, email: 'refill@example.com' }, { actor: mcpActor(users.ownerA, g), orgId: orgA }),
     );
     expect([errCmd.status, errCmd.code]).toEqual([409, 'PARTY_ERASED']);
 
     await inWrite(g, async (attempt) => {
-      const res = await attempt(`UPDATE ludy_kernel.party SET email = 'refill@example.com', version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, docParty]);
+      const markSql = hasTrustCols ? `, email_trust = 'unverified', email_source_conversation_id = '${convDocParty}'::uuid` : '';
+      const res = await attempt(`UPDATE ludy_kernel.party SET email = 'refill@example.com'${markSql}, version = version + 1 WHERE org_id = $1 AND id = $2`, [orgA, docParty]);
       expect(res).not.toBeNull();
       expect(res as string).toMatch(REFUSED);
     });
@@ -420,9 +546,10 @@ suite('filling missing contact details via MCP (#6626)', () => {
     expect(initial).toEqual({ actor_origin: 'ui', tainted: false });
 
     const g = await grant(orgA, users.ownerA);
+    const convHuman = await linkedThreadFor(humanParty, 'Email tainted-fill@example.com');
     await runtime.execute(
       'kernel.mcp.party_fill_contact',
-      { partyId: humanParty, conversationId: convUnlinkedA, email: 'tainted-fill@example.com' },
+      { partyId: humanParty, conversationId: convHuman, email: 'tainted-fill@example.com' },
       { actor: mcpActor(users.ownerA, g), orgId: orgA },
     );
     const afterMcp = (await q<{ actor_origin: string; tainted: boolean }>(`SELECT actor_origin, tainted FROM ludy_kernel.party WHERE id = $1`, [humanParty])).rows[0];
