@@ -535,7 +535,12 @@ import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
 export const financeContractParts = {
   journal: {
-    list: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.array(zJournalEntry)),
+    // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
+    list: oc
+      .input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional(), limit: z.number().int().min(1).max(1000).optional(), before: zId.optional() }))
+      .output(z.array(zJournalEntry)),
+    // How many entries the same filters match, for "N of M" (#8172). JOURNAL_CURSOR_NOT_FOUND (404) when `before` names no entry of the org.
+    count: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.object({ total: z.number().int().nonnegative() })),
     // One entry, for example the one a reversal proposal names.
     get: oc.input(z.object({ id: zId })).output(zJournalEntry),
   },
@@ -1313,7 +1318,8 @@ export const financeContractParts = {
   // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.
   ledger: {
     period: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zLedgerReport),
-    account: oc.input(z.object({ period: zLedgerPeriod, accountCode: zAccountCode, legalEntityId: zId.optional() })).output(zAccountLedger),
+    // offset and limit (1 to 500) ask for a window of the account's lines (#8172); without a limit every line comes back. total is the number of lines of the whole account, the figures are those of the whole account.
+    account: oc.input(z.object({ period: zLedgerPeriod, accountCode: zAccountCode, legalEntityId: zId.optional(), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(500).optional() })).output(zAccountLedger),
     // Issue #154: the DRAFT B01-DNN at the period's last day and B02-DNN for the period. The Excel workbook is
     // GET /api/export/statements.xlsx?period=<period>.
     statements: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zFinancialStatements),
