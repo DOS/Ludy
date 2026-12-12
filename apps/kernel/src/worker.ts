@@ -28,6 +28,7 @@ import { archiveSource, expandArchive, recordArchiveFailure, type ArchiveSource 
 import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.ts';
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
+import { PROJECTS_COMMS_SCHEDULED_SWEEP_MS, sweepProjectsCommsScheduled } from './projects-comms-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
 import { wakeProjectsAutomation } from './mcp-wake-projects.ts';
@@ -3844,6 +3845,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     : null;
   void projectsRecurringSweep();
 
+  // Scheduled project comms messages (Refs #8340): every minute, publish due async messages.
+  let projectsCommsScheduled = false;
+  const projectsCommsScheduledSweep = async () => {
+    if (projectsCommsScheduled || !deps.runtime.installed('projects')) return;
+    projectsCommsScheduled = true;
+    try {
+      const published = await sweepProjectsCommsScheduled({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (published > 0) console.log(`[projects-comms-scheduled] published ${published}`);
+    } catch (error) {
+      console.error('[projects-comms-scheduled] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      projectsCommsScheduled = false;
+    }
+  };
+  const projectsCommsScheduledTimer = deps.runtime.installed('projects')
+    ? setInterval(() => void projectsCommsScheduledSweep(), PROJECTS_COMMS_SCHEDULED_SWEEP_MS)
+    : null;
+  void projectsCommsScheduledSweep();
+
   // Review reminders (#703): every 15 minutes, the posts whose review has waited a day or whose time is close; then the
   // due date reminders of assigned posts (#1359), due within a day or overdue.
   let reminding = false;
@@ -6003,6 +6023,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
+    if (projectsCommsScheduledTimer) clearInterval(projectsCommsScheduledTimer);
     if (reminderTimer) clearInterval(reminderTimer);
     if (queueLowTimer) clearInterval(queueLowTimer);
     if (digestTimer) clearInterval(digestTimer);

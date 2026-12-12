@@ -150,10 +150,11 @@
         "cursor",
         "dealId",
         "limit",
+        "partyId",
         "period"
       ],
       "required": [],
-      "inputSchemaSha256": "967241e8769e5a2d1ce4ab8e58893c3b403ebd36bd46f13077638ef80ba87966",
+      "inputSchemaSha256": "1e2fd88fbc97d84d70d1c7107e41d869fa2fb7fc2ce7a416291c08e921c44c0e",
       "outputSchemaSha256": "b51575d8aad97f2a0d216ce75c16ef22612896a6ed5d8bfad3221d9e5ef33a6f"
     },
     {
@@ -1427,10 +1428,11 @@
         "cursor",
         "dealId",
         "limit",
+        "partyId",
         "period"
       ],
       "required": [],
-      "inputSchemaSha256": "967241e8769e5a2d1ce4ab8e58893c3b403ebd36bd46f13077638ef80ba87966",
+      "inputSchemaSha256": "1e2fd88fbc97d84d70d1c7107e41d869fa2fb7fc2ce7a416291c08e921c44c0e",
       "outputSchemaSha256": "b51575d8aad97f2a0d216ce75c16ef22612896a6ed5d8bfad3221d9e5ef33a6f"
     },
     {

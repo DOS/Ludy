@@ -17,6 +17,34 @@ export const PROJECT_TRIAGE_REASON_MAX = 400;
 export const PROJECT_TRIAGE_LIST_LIMIT_MAX = 200;
 export const PROJECT_TRIAGE_LIST_DEFAULT_LIMIT = 50;
 export const PROJECT_TRIAGE_OPEN_TASKS_LIMIT = 150;
+export const PROJECT_TRIAGE_VY_TASKS_LIMIT = 30;
+export const PROJECT_TRIAGE_VY_MILESTONES_LIMIT = 20;
+export const PROJECT_TRIAGE_DUPLICATES_MAX = 3;
+export const PROJECT_INTAKE_REPLY_SUBJECT_MAX = 180;
+export const PROJECT_INTAKE_REPLY_BODY_MAX = 1500;
+
+export const PROJECT_TRIAGE_INTAKE_CATEGORIES = [
+  'bug',
+  'change_request',
+  'question',
+  'deliverable_feedback',
+  'other',
+] as const;
+export type ProjectTriageIntakeCategory = (typeof PROJECT_TRIAGE_INTAKE_CATEGORIES)[number];
+export const zProjectTriageIntakeCategory = z.enum(PROJECT_TRIAGE_INTAKE_CATEGORIES);
+
+export const PROJECT_TRIAGE_INTAKE_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'refused',
+  'unavailable',
+] as const;
+export type ProjectTriageIntakeAiState = (typeof PROJECT_TRIAGE_INTAKE_AI_STATES)[number];
+export const zProjectTriageIntakeAiState = z.enum(PROJECT_TRIAGE_INTAKE_AI_STATES);
 
 export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual'] as const;
 export type ProjectTriageSourceType = (typeof PROJECT_TRIAGE_SOURCE_TYPES)[number];
@@ -193,6 +221,7 @@ export const zProjectTriageAcceptInput = z.strictObject({
   assigneePositionId: zId.nullable().optional(),
   columnId: zId.nullable().optional(),
   cycleId: zId.nullable().optional(),
+  milestoneId: zId.nullable().optional(),
   due: z.iso.datetime({ offset: true }).nullable().optional(),
   priority: zProjectTriagePriority.optional(),
 });
@@ -251,3 +280,63 @@ export const zProjectTriageAssistResult = z.strictObject({
   proposal: zProjectTriageAssistProposal.nullable(),
 });
 export type ProjectTriageAssistResult = z.infer<typeof zProjectTriageAssistResult>;
+
+export const zProjectTriageDuplicateCandidate = z.strictObject({
+  taskId: zId,
+  title: z.string(),
+  reason: z.string(),
+});
+export type ProjectTriageDuplicateCandidate = z.infer<typeof zProjectTriageDuplicateCandidate>;
+
+export const zProjectTriageIntakeRunMeta = z.strictObject({
+  taskCandidateCount: z.number().int().nonnegative(),
+  milestoneCandidateCount: z.number().int().nonnegative(),
+  usedAi: z.boolean(),
+});
+export type ProjectTriageIntakeRunMeta = z.infer<typeof zProjectTriageIntakeRunMeta>;
+
+export const zProjectTriageIntakeAssistInput = z.strictObject({
+  itemId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectTriageIntakeAssistInput = z.infer<typeof zProjectTriageIntakeAssistInput>;
+
+export const zProjectTriageIntakeAssistResult = z.strictObject({
+  itemId: zId,
+  projectId: zId,
+  projectName: z.string(),
+  aiState: zProjectTriageIntakeAiState,
+  usedAi: z.boolean(),
+  tainted: z.boolean(),
+  suggestedCategory: zProjectTriageIntakeCategory,
+  suggestedPriority: zProjectTriagePriority,
+  suggestedMilestoneId: zId.nullable(),
+  suggestedMilestoneName: z.string().nullable(),
+  duplicateCandidates: z.array(zProjectTriageDuplicateCandidate),
+  rationale: z.string(),
+  runMeta: zProjectTriageIntakeRunMeta,
+});
+export type ProjectTriageIntakeAssistResult = z.infer<typeof zProjectTriageIntakeAssistResult>;
+
+export const zProjectIntakeReplyDraftInput = z.strictObject({
+  itemId: zId,
+  language: z.enum(['vi', 'en']).optional(),
+  suggestedCategory: zProjectTriageIntakeCategory.nullable().optional(),
+  tone: z.enum(['polite', 'concise']).optional(),
+});
+export type ProjectIntakeReplyDraftInput = z.infer<typeof zProjectIntakeReplyDraftInput>;
+
+export const zProjectIntakeReplyDraftResult = z.strictObject({
+  itemId: zId,
+  projectId: zId,
+  projectName: z.string(),
+  language: z.enum(['vi', 'en']),
+  aiState: zProjectTriageIntakeAiState,
+  usedAi: z.boolean(),
+  tainted: z.boolean(),
+  subject: z.string(),
+  body: z.string(),
+  humanApprovalRequired: z.literal(true),
+  runMeta: zProjectTriageIntakeRunMeta,
+});
+export type ProjectIntakeReplyDraftResult = z.infer<typeof zProjectIntakeReplyDraftResult>;
