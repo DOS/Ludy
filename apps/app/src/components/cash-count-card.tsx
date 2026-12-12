@@ -260,7 +260,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
               </dd>
             </dl>
             <div>
-              <Label htmlFor="cc-counted" className="text-xs">
+              <Label htmlFor={rows.length > 0 ? undefined : 'cc-counted'} className="text-xs">
                 {t('counted')}
               </Label>
               {rows.length > 0 ? (
@@ -305,7 +305,7 @@ export function CashCountCard({ slug, legalEntityId, ready, today = new Date() }
                     />
                   </div>
                   <span className="pb-2 text-sm tabular-nums">{rowProblems.includes(index) ? '' : f.money(denominationTotal([row]) ?? '0')}</span>
-                  <Button type="button" variant="outline" className={FIELD} onClick={() => setRows(rows.filter((r) => r.id !== row.id))}>
+                  <Button type="button" variant="outline" className={FIELD} aria-label={`${t('removeRow')} ${index + 1}`} onClick={() => setRows(rows.filter((r) => r.id !== row.id))}>
                     {t('removeRow')}
                   </Button>
                 </div>
