@@ -1261,6 +1261,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'A project time entry note written by a member, which may name a person: mentions are replaced with a redaction marker',
   },
+  'ludy_projects.time_entry.invoice_ref': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Draft sales invoice reference code linking a billed project time entry to its Finance draft handoff (#8347); operational document reference, not personal data',
+  },
   'ludy_projects.project_triage_item.title': {
     kind: 'free_text',
     handling: 'erase',

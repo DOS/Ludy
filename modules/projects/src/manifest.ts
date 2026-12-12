@@ -580,6 +580,8 @@ export const projectsManifest = defineModule({
           'duration_minutes',
           'billable',
           'hourly_rate',
+          'billed_at',
+          'invoice_ref',
           'created_at',
           'updated_at',
         ],

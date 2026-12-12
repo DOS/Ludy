@@ -4,6 +4,7 @@
 import { sql } from 'kysely';
 import {
   DEFAULT_TIME_ZONE,
+  PROJECT_TIME_BILLING_BATCH_MAX,
   PROJECT_TIME_DURATION_MAX,
   PROJECT_TIME_DURATION_MIN,
   PROJECT_TIME_ENTRIES_PAGE_LIMIT,
@@ -13,16 +14,21 @@ import {
   zonedInstant,
   zProjectTimeDeleteInput,
   zProjectTimeExportCsvInput,
+  zProjectTimeInvoiceHandoffInput,
   zProjectTimeLogInput,
+  zProjectTimeMarkBilledInput,
   zProjectTimeStartInput,
   zProjectTimeStopInput,
   zProjectTimeSummaryInput,
+  zProjectTimeUnmarkBilledInput,
   zProjectTimeUpdateInput,
   type ProjectStatus,
   type ProjectTimeActiveTimer,
   type ProjectTimeDeleteResult,
   type ProjectTimeEntry,
   type ProjectTimeExportCsvResult,
+  type ProjectTimeInvoiceHandoffResult,
+  type ProjectTimeMarkBilledResult,
   type ProjectTimeMemberSummary,
   type ProjectTimeMutateResult,
   type ProjectTimeStartResult,
@@ -30,6 +36,7 @@ import {
   type ProjectTimeSummaryResult,
   type ProjectTimeTaskSummary,
   type ProjectTimeTotals,
+  type ProjectTimeUnmarkBilledResult,
   type ProjectWeeklyStatusTimeSummary,
 } from '@ludy/kernel-contract';
 import { Decimal, money, sum as sumDecimal } from '@ludy/l10n-vn';
@@ -66,6 +73,8 @@ const TIME_ENTRY_ALL_COLUMNS = [
   'billable',
   'hourly_rate',
   'note',
+  'billed_at',
+  'invoice_ref',
   'created_at',
   'updated_at',
 ] as const;
@@ -98,6 +107,8 @@ interface RawTimeEntryRow {
   billable: boolean;
   hourly_rate: string | null;
   note: string | null;
+  billed_at: Date | string | null;
+  invoice_ref: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -295,6 +306,8 @@ async function fetchTimeEntryById(trx: Trx, orgId: string, entryId: string, lock
       te.billable,
       te.hourly_rate::text AS hourly_rate,
       te.note,
+      te.billed_at,
+      te.invoice_ref,
       te.created_at,
       te.updated_at
     FROM ludy_projects.time_entry te
@@ -323,6 +336,8 @@ async function fetchActiveTimerRow(trx: Trx, orgId: string, userId: string, lock
       te.billable,
       te.hourly_rate::text AS hourly_rate,
       te.note,
+      te.billed_at,
+      te.invoice_ref,
       te.created_at,
       te.updated_at
     FROM ludy_projects.time_entry te
@@ -365,6 +380,8 @@ function hydrateTimeEntries(
       hourlyRate: rate,
       billableAmount: computeTimeBillableAmount(row.duration_minutes, rate, row.billable),
       note: row.note,
+      billedAt: row.billed_at === null ? null : toIso(row.billed_at),
+      invoiceRef: row.invoice_ref,
       running: row.ended_at === null,
       canManage,
       createdAt: toIso(row.created_at),
@@ -592,6 +609,8 @@ export const projectTimeStart = defineCommand({
           'billable',
           'hourly_rate',
           'note',
+          'billed_at',
+          'invoice_ref',
           'created_at',
           'updated_at',
         ])
@@ -634,6 +653,8 @@ export const projectTimeStart = defineCommand({
           billable: input.billable,
           hourly_rate: rate,
           note,
+          billed_at: null,
+          invoice_ref: null,
           created_at: ctx.now,
           updated_at: ctx.now,
         })
@@ -827,6 +848,8 @@ export const projectTimeLog = defineCommand({
         billable: input.billable,
         hourly_rate: rate,
         note,
+        billed_at: null,
+        invoice_ref: null,
         created_at: ctx.now,
         updated_at: ctx.now,
       })
@@ -946,6 +969,27 @@ export const projectTimeUpdate = defineCommand({
       nextDurationMinutes = resolved.durationMinutes;
     }
 
+    if (existing.billed_at !== null) {
+      const existingRateNorm = formatHourlyRateOutput(existing.hourly_rate);
+      const nextRateNorm = formatHourlyRateOutput(nextHourlyRate);
+      const existingStartMs = toDate(existing.started_at).getTime();
+      const existingEndMs = existing.ended_at === null ? null : toDate(existing.ended_at).getTime();
+      const nextEndMs = nextEndedAt === null ? null : nextEndedAt.getTime();
+      if (
+        nextBillable !== existing.billable ||
+        nextRateNorm !== existingRateNorm ||
+        nextDurationMinutes !== existing.duration_minutes ||
+        nextStartedAt.getTime() !== existingStartMs ||
+        nextEndMs !== existingEndMs
+      ) {
+        throw new DomainError(
+          'TIME_ENTRY_ALREADY_BILLED',
+          409,
+          'Lượt ghi giờ này đã được đánh dấu lập hóa đơn; hãy gỡ đánh dấu trước khi sửa thông tin tính phí',
+        );
+      }
+    }
+
     await ctx.trx
       .updateTable('ludy_projects.time_entry')
       .set({
@@ -1024,6 +1068,13 @@ export const projectTimeDelete = defineCommand({
     if (existing.user_id !== userId && !canManageProject(ctx.role, userId, project.owner_user_id)) {
       throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ có thể xóa lượt ghi giờ của chính mình hoặc khi phụ trách dự án');
     }
+    if (existing.billed_at !== null) {
+      throw new DomainError(
+        'TIME_ENTRY_ALREADY_BILLED',
+        409,
+        'Lượt ghi giờ này đã được đánh dấu lập hóa đơn; hãy gỡ đánh dấu trước khi xóa',
+      );
+    }
 
     await ctx.trx
       .deleteFrom('ludy_projects.time_entry')
@@ -1099,6 +1150,8 @@ interface RawAggregateGroupRow {
   total_minutes: number;
   billable_minutes: number;
   billable_amount: string;
+  unbilled_billable_minutes: number;
+  unbilled_billable_amount: string;
 }
 
 function makeTotalsFromBuckets(
@@ -1107,17 +1160,23 @@ function makeTotalsFromBuckets(
     totalMinutes: number;
     billableMinutes: number;
     billableAmount: string;
+    unbilledBillableMinutes: number;
+    unbilledBillableAmount: string;
   }>,
 ): ProjectTimeTotals {
   let entryCount = 0;
   let totalMinutes = 0;
   let billableMinutes = 0;
+  let unbilledBillableMinutes = 0;
   const amounts: string[] = [];
+  const unbilledAmounts: string[] = [];
   for (const b of buckets) {
     entryCount += b.entryCount;
     totalMinutes += b.totalMinutes;
     billableMinutes += b.billableMinutes;
+    unbilledBillableMinutes += b.unbilledBillableMinutes;
     amounts.push(b.billableAmount);
+    unbilledAmounts.push(b.unbilledBillableAmount);
   }
   const nonBillableMinutes = Math.max(0, totalMinutes - billableMinutes);
   return {
@@ -1129,6 +1188,8 @@ function makeTotalsFromBuckets(
     billableHours: computeTimeHoursString(billableMinutes),
     nonBillableHours: computeTimeHoursString(nonBillableMinutes),
     billableAmount: sumTimeBillableAmounts(amounts),
+    unbilledBillableMinutes,
+    unbilledBillableAmount: sumTimeBillableAmounts(unbilledAmounts),
   };
 }
 
@@ -1175,7 +1236,21 @@ export const projectTimeSummary = defineQuery({
               END
             ),
             0
-          )::text AS billable_amount
+          )::text AS billable_amount,
+          COALESCE(
+            pg_catalog.sum(CASE WHEN te.billable AND te.billed_at IS NULL THEN te.duration_minutes ELSE 0 END),
+            0
+          )::int AS unbilled_billable_minutes,
+          COALESCE(
+            pg_catalog.sum(
+              CASE
+                WHEN te.billable AND te.billed_at IS NULL AND te.hourly_rate IS NOT NULL
+                THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
+                ELSE 0
+              END
+            ),
+            0
+          )::text AS unbilled_billable_amount
         FROM ludy_projects.time_entry te
         LEFT JOIN ludy_kernel.task t
           ON t.org_id = te.org_id
@@ -1198,6 +1273,8 @@ export const projectTimeSummary = defineQuery({
           te.billable,
           te.hourly_rate::text AS hourly_rate,
           te.note,
+          te.billed_at,
+          te.invoice_ref,
           te.created_at,
           te.updated_at
         FROM ludy_projects.time_entry te
@@ -1265,6 +1342,8 @@ export const projectTimeSummary = defineQuery({
       totalMinutes: Number(g.total_minutes),
       billableMinutes: Number(g.billable_minutes),
       billableAmount: g.billable_amount,
+      unbilledBillableMinutes: Number(g.unbilled_billable_minutes),
+      unbilledBillableAmount: g.unbilled_billable_amount,
     }));
 
     const totals = makeTotalsFromBuckets(groupItems);
@@ -1365,6 +1444,8 @@ export const projectTimeExportCsv = defineQuery({
         te.billable,
         te.hourly_rate::text AS hourly_rate,
         te.note,
+        te.billed_at,
+        te.invoice_ref,
         te.created_at,
         te.updated_at
       FROM ludy_projects.time_entry te
@@ -1483,3 +1564,276 @@ export async function queryProjectWeeklyTimeSummary(
     billableAmount,
   };
 }
+
+function buildSuggestedInvoiceRef(projectId: string, now: Date): string {
+  const shortId = projectId.replace(/-/g, '').slice(0, 8).toUpperCase();
+  const datePart = formatDateInZone(now, DEFAULT_TIME_ZONE).replace(/-/g, '');
+  return `TIME-${shortId}-${datePart}`;
+}
+
+function buildTimeHandoffDescription(projectName: string, entryCount: number): string {
+  const base = entryCount > 0 ? `Dịch vụ dự án: ${projectName} (${entryCount} lượt giờ công)` : `Dịch vụ dự án: ${projectName}`;
+  const points = Array.from(base);
+  return points.length <= 300 ? base : points.slice(0, 300).join('').trimEnd();
+}
+
+export const projectTimeInvoiceHandoff = defineQuery({
+  name: 'projects.time.invoice_handoff',
+  input: zProjectTimeInvoiceHandoffInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectTimeInvoiceHandoffResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+
+    const requestedIds =
+      input.entryIds !== undefined ? [...new Set(input.entryIds.map(canonicalUuid))].sort() : null;
+
+    const idFilter =
+      requestedIds !== null ? sql`AND te.id = ANY(${requestedIds}::uuid[])` : sql``;
+
+    const { rows: rawRows } = await sql<{
+      id: string;
+      duration_minutes: number;
+      hourly_rate: string | null;
+    }>`
+      SELECT
+        te.id,
+        te.duration_minutes,
+        te.hourly_rate::text AS hourly_rate
+      FROM ludy_projects.time_entry te
+      WHERE te.org_id = ${ctx.orgId}::uuid
+        AND te.project_id = ${project.id}::uuid
+        AND te.billable IS TRUE
+        AND te.ended_at IS NOT NULL
+        AND te.duration_minutes IS NOT NULL
+        AND te.billed_at IS NULL
+        AND (
+          te.task_id IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_kernel.task t
+            WHERE t.org_id = te.org_id
+              AND t.id = te.task_id
+          )
+        )
+        ${idFilter}
+      ORDER BY te.started_at ASC, te.id ASC
+      LIMIT ${PROJECT_TIME_BILLING_BATCH_MAX + 1}`.execute(ctx.trx);
+
+    const truncated = rawRows.length > PROJECT_TIME_BILLING_BATCH_MAX;
+    const rows = truncated ? rawRows.slice(0, PROJECT_TIME_BILLING_BATCH_MAX) : rawRows;
+
+    let totalMinutes = 0;
+    const amounts: string[] = [];
+    const entryIds: string[] = [];
+    for (const row of rows) {
+      entryIds.push(row.id);
+      totalMinutes += Number(row.duration_minutes);
+      const rate = formatHourlyRateOutput(row.hourly_rate);
+      const amt = computeTimeBillableAmount(Number(row.duration_minutes), rate, true);
+      if (amt !== null) amounts.push(amt);
+    }
+
+    const totalHours = computeTimeHoursString(totalMinutes);
+    const totalAmount = sumTimeBillableAmounts(amounts);
+    const hoursDec = new Decimal(totalHours);
+    const totalAmountDec = money(totalAmount);
+    const effectiveUnitPrice =
+      hoursDec.greaterThan(0) && totalAmountDec.greaterThan(0)
+        ? totalAmountDec.div(hoursDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
+        : '0.00';
+
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      clientPartyId: project.client_party_id,
+      budgetCurrency: project.budget_currency,
+      entryCount: entryIds.length,
+      entryIds,
+      totalMinutes,
+      totalHours,
+      totalAmount,
+      effectiveUnitPrice,
+      lineDescription: buildTimeHandoffDescription(project.name, entryIds.length),
+      suggestedRef: buildSuggestedInvoiceRef(project.id, new Date()),
+      truncated,
+    };
+  },
+});
+
+export const projectTimeMarkBilled = defineCommand({
+  name: 'projects.time.mark_billed',
+  input: zProjectTimeMarkBilledInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', ['billed_at', 'invoice_ref', 'updated_at'])],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectTimeMarkBilledResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadTimeProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertTimeProjectWritable(project);
+
+    if (!canManageProject(ctx.role, userId, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án hoặc quản trị viên mới có thể đánh dấu giờ công đã lập hóa đơn',
+      );
+    }
+
+    const uniqueIds = [...new Set(input.entryIds.map(canonicalUuid))].sort();
+    const { rows } = await sql<{
+      id: string;
+      task_visible: boolean;
+      ended_at: Date | string | null;
+      duration_minutes: number | null;
+      billable: boolean;
+      billed_at: Date | string | null;
+    }>`
+      SELECT
+        te.id,
+        (te.task_id IS NULL OR t.id IS NOT NULL) AS task_visible,
+        te.ended_at,
+        te.duration_minutes,
+        te.billable,
+        te.billed_at
+      FROM ludy_projects.time_entry te
+      LEFT JOIN ludy_kernel.task t
+        ON t.org_id = te.org_id
+       AND t.id = te.task_id
+      WHERE te.org_id = ${ctx.orgId}::uuid
+        AND te.project_id = ${project.id}::uuid
+        AND te.id = ANY(${uniqueIds}::uuid[])
+      ORDER BY te.id ASC
+      FOR UPDATE OF te`.execute(ctx.trx);
+
+    if (rows.length !== uniqueIds.length || rows.some((r) => !r.task_visible)) {
+      throw new DomainError('TIME_ENTRY_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều lượt ghi giờ trong dự án này');
+    }
+    if (rows.some((r) => !r.billable || r.ended_at === null || r.duration_minutes === null)) {
+      throw new DomainError(
+        'TIME_ENTRY_NOT_BILLABLE',
+        422,
+        'Chỉ có thể đánh dấu lập hóa đơn cho các lượt ghi giờ tính phí đã hoàn tất',
+      );
+    }
+    if (rows.some((r) => r.billed_at !== null)) {
+      throw new DomainError(
+        'TIME_ENTRY_ALREADY_BILLED',
+        409,
+        'Một hoặc nhiều lượt ghi giờ đã được đánh dấu lập hóa đơn trước đó',
+      );
+    }
+
+    await ctx.trx
+      .updateTable('ludy_projects.time_entry')
+      .set({
+        billed_at: ctx.now,
+        invoice_ref: input.invoiceRef,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', 'in', uniqueIds)
+      .execute();
+
+    await ctx.emit('projects.time.marked_billed', {
+      projectId: project.id,
+      entryCount: uniqueIds.length,
+      invoiceRef: input.invoiceRef,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.time.marked_billed', 'Đánh dấu giờ công đã lập hóa đơn nháp');
+    ctx.audit({
+      projectId: project.id,
+      entryCount: uniqueIds.length,
+      invoiceRef: input.invoiceRef,
+    });
+
+    return {
+      projectId: project.id,
+      invoiceRef: input.invoiceRef,
+      billedAt: ctx.now.toISOString(),
+      markedCount: uniqueIds.length,
+      entryIds: uniqueIds,
+    };
+  },
+});
+
+export const projectTimeUnmarkBilled = defineCommand({
+  name: 'projects.time.unmark_billed',
+  input: zProjectTimeUnmarkBilledInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'time_entry', ['billed_at', 'invoice_ref', 'updated_at'])],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectTimeUnmarkBilledResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadTimeProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertTimeProjectWritable(project);
+
+    if (!canManageProject(ctx.role, userId, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án hoặc quản trị viên mới có thể gỡ đánh dấu hóa đơn của giờ công',
+      );
+    }
+
+    const uniqueIds = [...new Set(input.entryIds.map(canonicalUuid))].sort();
+    const { rows } = await sql<{
+      id: string;
+      task_visible: boolean;
+      billed_at: Date | string | null;
+    }>`
+      SELECT
+        te.id,
+        (te.task_id IS NULL OR t.id IS NOT NULL) AS task_visible,
+        te.billed_at
+      FROM ludy_projects.time_entry te
+      LEFT JOIN ludy_kernel.task t
+        ON t.org_id = te.org_id
+       AND t.id = te.task_id
+      WHERE te.org_id = ${ctx.orgId}::uuid
+        AND te.project_id = ${project.id}::uuid
+        AND te.id = ANY(${uniqueIds}::uuid[])
+      ORDER BY te.id ASC
+      FOR UPDATE OF te`.execute(ctx.trx);
+
+    if (rows.length !== uniqueIds.length || rows.some((r) => !r.task_visible)) {
+      throw new DomainError('TIME_ENTRY_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều lượt ghi giờ trong dự án này');
+    }
+
+    const billedIds = rows.filter((r) => r.billed_at !== null).map((r) => r.id);
+    if (billedIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_projects.time_entry')
+        .set({
+          billed_at: null,
+          invoice_ref: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', 'in', billedIds)
+        .execute();
+    }
+
+    await ctx.emit('projects.time.unmarked_billed', {
+      projectId: project.id,
+      entryCount: billedIds.length,
+    });
+    await ctx.activity('projects.project', project.id, 'projects.time.unmarked_billed', 'Gỡ đánh dấu lập hóa đơn của giờ công');
+    ctx.audit({
+      projectId: project.id,
+      entryCount: billedIds.length,
+    });
+
+    return {
+      projectId: project.id,
+      unmarkedCount: billedIds.length,
+      entryIds: billedIds,
+    };
+  },
+});
