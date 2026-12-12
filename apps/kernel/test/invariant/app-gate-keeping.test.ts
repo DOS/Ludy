@@ -91,8 +91,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.review_link.revoke',
     ].sort();
     // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off.
+    // Step 0 of 2 (Refs #8195, S6 PDPL recipient-PII redaction): crm.order.shipment_pii_redact scrubs recipient fields on failed, cancelled, or abandoned quoted shipments even when CRM is off (a keeping duty).
     // Accepted present or absent here so follow-up slices can declare runsWhenOff on them, pass this file from the base branch, and move them into current.
     const pending = new Set([
+      'crm.order.shipment_pii_redact',
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
     ]);
