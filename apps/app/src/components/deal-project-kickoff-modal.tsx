@@ -98,10 +98,12 @@ export function DealProjectKickoffModal({
   const [name, setName] = useState(defaults.name);
   const [budgetAmount, setBudgetAmount] = useState(defaults.budgetAmount);
   const [budgetCurrency, setBudgetCurrency] = useState<ProjectBudgetCurrency>(defaults.budgetCurrency);
-  const [templateChoice, setTemplateChoice] = useState('');
+  const [templateChoiceOverride, setTemplateChoiceOverride] = useState<string | null>(null);
   const [nameError, setNameError] = useState(false);
   const [budgetError, setBudgetError] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [updateIdempotencyKey, setUpdateIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [createdProjectId, setCreatedProjectId] = useState<string | null>(null);
 
   const templatesQuery = useQuery({
     ...orpc.projects.listTemplates.queryOptions({ input: { language: locale } }),
@@ -118,10 +120,12 @@ export function DealProjectKickoffModal({
     setName(next.name);
     setBudgetAmount(next.budgetAmount);
     setBudgetCurrency(next.budgetCurrency);
-    setTemplateChoice('');
+    setTemplateChoiceOverride(null);
     setNameError(false);
     setBudgetError(false);
     setIdempotencyKey(crypto.randomUUID());
+    setUpdateIdempotencyKey(crypto.randomUUID());
+    setCreatedProjectId(null);
     createProject.reset();
     createFromTemplate.reset();
     updateProject.reset();
@@ -129,6 +133,12 @@ export function DealProjectKickoffModal({
   }, [open, deal.id]);
 
   const templates = templatesQuery.data?.templates ?? [];
+  const defaultTemplateChoice = templates.some(
+    (tpl) => tpl.source === 'builtin' && (tpl.builtinKey ?? tpl.id) === 'client-onboarding',
+  )
+    ? 'builtin:client-onboarding'
+    : '';
+  const templateChoice = templateChoiceOverride ?? defaultTemplateChoice;
   const submitting = createProject.isPending || createFromTemplate.isPending || updateProject.isPending;
   const mutationError = createProject.error ?? createFromTemplate.error ?? updateProject.error;
 
@@ -155,15 +165,22 @@ export function DealProjectKickoffModal({
       clientPartyId: deal.partyId,
     };
 
-    let createdProjectId: string;
+    let targetProjectId = createdProjectId;
     try {
-      if (!templateChoice) {
+      if (targetProjectId !== null) {
+        await updateProject.mutateAsync({
+          projectId: targetProjectId,
+          name: trimmedName,
+          ...budgetPatch,
+          idempotencyKey: updateIdempotencyKey,
+        });
+      } else if (!templateChoice) {
         const res = await createProject.mutateAsync({
           name: trimmedName,
           ...budgetPatch,
           idempotencyKey,
         });
-        createdProjectId = res.projectId;
+        targetProjectId = res.projectId;
       } else {
         const isBuiltin = templateChoice.startsWith('builtin:');
         const rawRef = templateChoice.slice(templateChoice.indexOf(':') + 1);
@@ -177,12 +194,13 @@ export function DealProjectKickoffModal({
           timeZone: browserTimeZone(),
           idempotencyKey,
         });
+        targetProjectId = created.projectId;
+        setCreatedProjectId(created.projectId);
         await updateProject.mutateAsync({
           projectId: created.projectId,
           ...budgetPatch,
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: updateIdempotencyKey,
         });
-        createdProjectId = created.projectId;
       }
     } catch {
       return;
@@ -191,10 +209,10 @@ export function DealProjectKickoffModal({
     void queryClient.invalidateQueries({ queryKey: orpc.projects.list.key() });
     onOpenChange(false);
     onCreated?.();
-    if (slug) {
+    if (slug && targetProjectId) {
       void navigate({
         to: '/o/$slug/projects/$id',
-        params: { slug, id: createdProjectId },
+        params: { slug, id: targetProjectId },
       });
     }
   };
@@ -282,7 +300,7 @@ export function DealProjectKickoffModal({
             <NativeSelect
               id={`${idPrefix}-template`}
               value={templateChoice}
-              onChange={(e) => setTemplateChoice(e.target.value)}
+              onChange={(e) => setTemplateChoiceOverride(e.target.value)}
               className="w-full [&>select]:min-h-11"
               data-testid="kickoff-template-select"
             >

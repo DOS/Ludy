@@ -1396,7 +1396,12 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const activePrefillKey = prefillFingerprint ? `${slug}:${prefillFingerprint}` : null;
   const shouldLookupParty = Boolean(prefill?.partyId) && canWrite && editing === null && prefillDismissedKey !== activePrefillKey;
   const prefillCustomersQuery = useQuery({
-    ...orpc.parties.customers.queryOptions({ input: {} }),
+    ...orpc.parties.pick.queryOptions({
+      input: {
+        all: true,
+        ...(prefill?.partyId ? { include: [prefill.partyId] } : {}),
+      },
+    }),
     enabled: shouldLookupParty,
     retry: false,
   });

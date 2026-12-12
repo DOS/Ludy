@@ -1110,7 +1110,7 @@ export function ProjectTimeTab({
   filters,
   onFiltersChange,
 }: {
-  slug?: string;
+  slug?: string | undefined;
   projectId: string;
   canWrite: boolean;
   tasks: readonly ProjectTaskCard[];

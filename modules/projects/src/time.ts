@@ -1818,13 +1818,13 @@ export const projectTimeUnmarkBilled = defineCommand({
         .where('project_id', '=', project.id)
         .where('id', 'in', billedIds)
         .execute();
-    }
 
-    await ctx.emit('projects.time.unmarked_billed', {
-      projectId: project.id,
-      entryCount: billedIds.length,
-    });
-    await ctx.activity('projects.project', project.id, 'projects.time.unmarked_billed', 'Gỡ đánh dấu lập hóa đơn của giờ công');
+      await ctx.emit('projects.time.unmarked_billed', {
+        projectId: project.id,
+        entryCount: billedIds.length,
+      });
+      await ctx.activity('projects.project', project.id, 'projects.time.unmarked_billed', 'Gỡ đánh dấu lập hóa đơn của giờ công');
+    }
     ctx.audit({
       projectId: project.id,
       entryCount: billedIds.length,
