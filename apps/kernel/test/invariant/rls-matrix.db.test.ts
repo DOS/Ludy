@@ -188,6 +188,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.contact_point',
   // #8183 (Zalo OA share-info card, step 0): Decree 13 consent record and pending phone/name/address suggestion for a Zalo OA share-info submission (scoped through its conversation). Lands before its table.
   'ludy_kernel.contact_share_consent',
+  // #8182 (Zalo OA follower broadcast, step 0): broadcast draft/send ledger, per-OA monthly VND cap/cooldown config, and hashed follower unfollow/opt-out ledger. Land before their tables.
+  'ludy_kernel.zalo_broadcast',
+  'ludy_kernel.zalo_broadcast_config',
+  'ludy_kernel.zalo_broadcast_opt_out',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
@@ -6253,6 +6257,83 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   'ludy_kernel.usage_deferral': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), metric: 'extraction_pages', subject_type: 'file', subject_id: randomUUID(), retry_at: '2099-01-01T00:00:00Z' } }),
+  },
+  // #8182 (Zalo OA follower broadcast, step 0): broadcast draft, approval, spend ledger and send state per Zalo OA. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.zalo_broadcast': {
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-bc-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          channel_connection_id: conn,
+          status: 'draft',
+          body: 'RLS matrix Zalo broadcast draft',
+          recency_days: 90,
+          audience_count: 0,
+          unit_cost_vnd: '0.00',
+          estimated_cost_vnd: '0.00',
+          origin: 'human',
+          actor_origin: 'ui',
+          tainted: 'false',
+          revision: 1,
+          created_by: o.owner,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #8182 (Zalo OA follower broadcast, step 0): per-OA unit price, monthly VND cap (default 0.00), cooldown and default recency window. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.zalo_broadcast_config': {
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-cfg-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          channel_connection_id: conn,
+          enabled: 'false',
+          unit_cost_vnd: '0.00',
+          monthly_cap_vnd: '0.00',
+          cooldown_days: 7,
+          default_recency_days: 90,
+          updated_by: o.owner,
+        },
+      };
+    },
+  },
+  // #8182 (Zalo OA follower broadcast, step 0): keyed-hash follower unfollow and opt-out ledger (no raw Zalo user IDs). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.zalo_broadcast_opt_out': {
+    make: (o) => {
+      const conn = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_kernel.channel_connection',
+            values: { org_id: o.id, id: conn, provider: 'zalo_oa', external_account_id: `rls-zalo-opt-${tag()}`, display_name: 'RLS Zalo OA', status: 'active', connected_by: o.owner },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          channel_connection_id: conn,
+          external_user_id_hash: hex64(),
+          reason: 'unfollow',
+        },
+      };
+    },
   },
   // #2575: an action item suggested from a meeting (ADR-0047 point 1, 8), a draft until published.
   'ludy_meetings.action_item': {

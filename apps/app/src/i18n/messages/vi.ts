@@ -19798,6 +19798,8 @@ export const vi = {
       campaignAi: 'Do AI soạn',
       citationState: 'Tin nhắn của khách mà AI dẫn ra',
       recipientMismatch: 'Gửi tới địa chỉ khác',
+      conversationMoved: 'Hội thoại đã có tin mới',
+      targetComment: 'Bình luận được trả lời riêng',
     },
     engageAboutValue: {
       citation_ok: 'Nằm trong cuộc trò chuyện của khách này và viết sau lần gửi báo giá',
@@ -19832,6 +19834,7 @@ export const vi = {
       hidden_true: 'Ẩn bình luận',
       hidden_false: 'Hiện lại bình luận',
       recipientMismatch: 'Địa chỉ email này không phải email đã lưu của khách: hãy đối chiếu với mục "Gửi tới" trước khi duyệt.',
+      conversationMoved: 'Có tin mới sau tin AI đã đọc nên duyệt sẽ bị từ chối. Hãy đọc tin mới, rồi trả lời hoặc nhờ AI soạn đề xuất mới.',
       slot_campaign: 'Cả chiến dịch',
       slot_ad_set: 'Nhóm quảng cáo',
       slot_ad_1: 'Quảng cáo 1',
@@ -19847,6 +19850,8 @@ export const vi = {
     },
     engageBadge: 'Ứng dụng AI bên ngoài: không đáng tin',
     engageSubtitle: 'Đồng nghiệp AI của bạn đề nghị làm việc này. Chưa có gì xảy ra cho tới khi bạn duyệt; không ghi gì vào sổ sách.',
+    engageWarning: 'Cảnh báo',
+    engageOpenThread: 'Mở cuộc trò chuyện',
     engageApprove: {
       kernel_conversation_reply: 'Gửi trả lời',
       kernel_conversation_reply_privately: 'Gửi tin nhắn riêng',
