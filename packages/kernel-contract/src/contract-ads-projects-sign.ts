@@ -63,6 +63,8 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectPortfolioOverviewInput,
+  zProjectPortfolioOverviewResult,
   zProjectMemberMutate,
   zProjectSetOwner,
   zProjectSetStatus,
@@ -1005,6 +1007,7 @@ export const adsContract = {
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
 export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
+  portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),

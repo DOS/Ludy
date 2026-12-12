@@ -110,6 +110,11 @@ import { ProjectTasksFromSourceDialog } from '../components/project-tasks-from-s
 import { ProjectTemplateDialog } from '../components/project-template-dialog.tsx';
 import { ProjectTimeTab } from '../components/project-time-panel.tsx';
 import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
+import {
+  ProjectPortfolioView,
+  type PortfolioHealthFilter,
+} from '../components/projects/project-portfolio-view.tsx';
+import { ProjectPortfolioGantt } from '../components/projects/project-portfolio-gantt.tsx';
 import { ProjectWeeklyStatus } from '../components/project-weekly-status.tsx';
 import { ProjectWorkloadPanel } from '../components/project-workload-panel.tsx';
 import {
@@ -331,11 +336,37 @@ export function ProjectsPage() {
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
+  const [projectsViewMode, setProjectsViewMode] = useState<'cards' | 'portfolio' | 'gantt'>(() => {
+    if (typeof window === 'undefined') return 'cards';
+    const view = new URLSearchParams(window.location.search).get('view');
+    return view === 'portfolio' || view === 'gantt' ? view : 'cards';
+  });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [portfolioHealth, setPortfolioHealth] = useState<PortfolioHealthFilter>('all');
+  const [portfolioOwner, setPortfolioOwner] = useState('');
+  const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
+
+  const selectProjectsViewMode = (nextMode: 'cards' | 'portfolio' | 'gantt') => {
+    setProjectsViewMode(nextMode);
+    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
+      try {
+        const url = new URL(window.location.href);
+        if (nextMode === 'cards') {
+          url.searchParams.delete('view');
+        } else {
+          url.searchParams.set('view', nextMode);
+        }
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // Ignore invalid synthetic test URLs.
+      }
+    }
+  };
 
   const triageBadgeQuery = useQuery(
     orpc.projects.triage.list.queryOptions({ input: { statuses: ['pending'], limit: 1 } }),
@@ -349,23 +380,35 @@ export function ProjectsPage() {
   const statuses = statusFilterParam(statusFilter);
   const goalsSettingsQuery = useQuery(orpc.projects.settings.get.queryOptions({ input: {} }));
   const activeGoalFilter = goalsSettingsQuery.data?.goalsEnabled !== false && goalFilter ? goalFilter : undefined;
-  const query = useQuery(
-    orpc.projects.list.queryOptions({
+  const query = useQuery({
+    ...orpc.projects.list.queryOptions({
       input: {
         ...(statuses ? { status: statuses } : {}),
         ...(activeGoalFilter ? { goalId: activeGoalFilter } : {}),
       },
     }),
-  );
+    enabled: workspaceTab === 'projects' && projectsViewMode === 'cards',
+  });
+  const portfolioQuery = useQuery({
+    ...orpc.projects.portfolioOverview.queryOptions({
+      input: {
+        ...(portfolioIncludeArchived ? { includeArchived: true } : {}),
+        ...(portfolioHealth !== 'all' ? { healthStatus: portfolioHealth } : {}),
+        ...(portfolioOwner ? { ownerUserId: portfolioOwner } : {}),
+        ...(debouncedPortfolioSearch ? { search: debouncedPortfolioSearch } : {}),
+      },
+    }),
+    enabled: workspaceTab === 'projects' && projectsViewMode !== 'cards',
+  });
   const goalsEnabled = goalsSettingsQuery.data?.goalsEnabled ?? query.data?.goalsEnabled === true;
   const canToggleGoals = goalsSettingsQuery.data?.canToggle ?? false;
   const goalsFilterQuery = useQuery({
     ...orpc.projects.goal.list.queryOptions({ input: { includeArchived: false, includeHrOptions: false } }),
-    enabled: goalsEnabled && workspaceTab === 'projects',
+    enabled: goalsEnabled && workspaceTab === 'projects' && projectsViewMode === 'cards',
   });
   const filterGoals = goalsFilterQuery.data?.goals ?? [];
 
-  const canWrite = query.data?.canWrite ?? false;
+  const canWrite = query.data?.canWrite ?? portfolioQuery.data?.canWrite ?? false;
   const projects = filterProjects(query.data?.projects ?? [], search);
   const filterTabs: readonly ProjectStatusFilter[] = ['open', ...PROJECT_STATUSES, 'all'];
 
@@ -487,51 +530,134 @@ export function ProjectsPage() {
             }}
           />
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <Tabs
-              value={statusFilter}
-              onValueChange={(next) => setStatusFilter(next as ProjectStatusFilter)}
-              className="min-w-0 overflow-x-auto"
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5"
+              role="group"
+              aria-label={t('viewSwitcher.label')}
+              data-testid="projects-view-switcher"
             >
-              <TabsList aria-label={t('filters.label')}>
-                {filterTabs.map((tab) => (
-                  <TabsTrigger key={tab} value={tab}>
-                    {t(`filters.${tab}`)}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-
-            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
-              {goalsEnabled && (
-                <NativeSelect
-                  value={goalFilter}
-                  onChange={(e) => setGoalFilter(e.target.value)}
-                  aria-label={t('goals.projectFilterLabel')}
-                  className="min-h-11 w-full sm:w-52"
-                  data-testid="projects-goal-filter"
-                >
-                  <NativeSelectOption value="">{t('goals.projectFilterAll')}</NativeSelectOption>
-                  {filterGoals.map((g) => (
-                    <NativeSelectOption key={g.id} value={g.id}>
-                      {g.quarter ? `${g.quarter} · ${g.title}` : g.title}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              )}
-              <div className="w-full sm:w-72">
-                <Input
-                  type="search"
-                  aria-label={t('searchLabel')}
-                  placeholder={t('searchPlaceholder')}
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
+              <Button
+                type="button"
+                variant={projectsViewMode === 'cards' ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={projectsViewMode === 'cards'}
+                className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
+                onClick={() => selectProjectsViewMode('cards')}
+                data-testid="projects-view-cards"
+              >
+                <ProjectIcon name="board" className="size-3.5" />
+                {t('viewSwitcher.cards')}
+              </Button>
+              <Button
+                type="button"
+                variant={projectsViewMode === 'portfolio' ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={projectsViewMode === 'portfolio'}
+                className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
+                onClick={() => selectProjectsViewMode('portfolio')}
+                data-testid="projects-view-portfolio"
+              >
+                <ProjectIcon name="list" className="size-3.5" />
+                {t('viewSwitcher.portfolio')}
+              </Button>
+              <Button
+                type="button"
+                variant={projectsViewMode === 'gantt' ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={projectsViewMode === 'gantt'}
+                className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
+                onClick={() => selectProjectsViewMode('gantt')}
+                data-testid="projects-view-gantt"
+              >
+                <ProjectIcon name="calendar" className="size-3.5" />
+                {t('viewSwitcher.gantt')}
+              </Button>
             </div>
+
+            {projectsViewMode === 'cards' && (
+              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                <Tabs
+                  value={statusFilter}
+                  onValueChange={(next) => setStatusFilter(next as ProjectStatusFilter)}
+                  className="min-w-0 overflow-x-auto"
+                >
+                  <TabsList aria-label={t('filters.label')}>
+                    {filterTabs.map((tab) => (
+                      <TabsTrigger key={tab} value={tab}>
+                        {t(`filters.${tab}`)}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
+                {goalsEnabled && (
+                  <NativeSelect
+                    value={goalFilter}
+                    onChange={(e) => setGoalFilter(e.target.value)}
+                    aria-label={t('goals.projectFilterLabel')}
+                    className="min-h-11 w-full sm:w-48"
+                    data-testid="projects-goal-filter"
+                  >
+                    <NativeSelectOption value="">{t('goals.projectFilterAll')}</NativeSelectOption>
+                    {filterGoals.map((g) => (
+                      <NativeSelectOption key={g.id} value={g.id}>
+                        {g.quarter ? `${g.quarter} · ${g.title}` : g.title}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+                <div className="w-full sm:w-64">
+                  <Input
+                    type="search"
+                    aria-label={t('searchLabel')}
+                    placeholder={t('searchPlaceholder')}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
-          {query.isPending ? (
+          {projectsViewMode === 'portfolio' ? (
+            <ProjectPortfolioView
+              slug={slug}
+              data={portfolioQuery.data}
+              isPending={portfolioQuery.isPending}
+              error={portfolioQuery.error}
+              isFetching={portfolioQuery.isFetching}
+              refetch={() => {
+                void portfolioQuery.refetch();
+              }}
+              healthFilter={portfolioHealth}
+              ownerFilter={portfolioOwner}
+              search={search}
+              includeArchived={portfolioIncludeArchived}
+              onHealthFilterChange={setPortfolioHealth}
+              onOwnerFilterChange={setPortfolioOwner}
+              onSearchChange={setSearch}
+              onIncludeArchivedChange={setPortfolioIncludeArchived}
+            />
+          ) : projectsViewMode === 'gantt' ? (
+            <ProjectPortfolioGantt
+              slug={slug}
+              data={portfolioQuery.data}
+              isPending={portfolioQuery.isPending}
+              error={portfolioQuery.error}
+              isFetching={portfolioQuery.isFetching}
+              refetch={() => {
+                void portfolioQuery.refetch();
+              }}
+              healthFilter={portfolioHealth}
+              ownerFilter={portfolioOwner}
+              search={search}
+              includeArchived={portfolioIncludeArchived}
+              onHealthFilterChange={setPortfolioHealth}
+              onOwnerFilterChange={setPortfolioOwner}
+              onSearchChange={setSearch}
+              onIncludeArchivedChange={setPortfolioIncludeArchived}
+            />
+          ) : query.isPending ? (
             <ListSkeleton />
           ) : query.error ? (
             <LoadError error={query.error} refetch={query.refetch} isFetching={query.isFetching} />

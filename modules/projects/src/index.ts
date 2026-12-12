@@ -11,6 +11,7 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
+import { projectsPortfolioOverview } from './portfolio.ts';
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
 import {
   tasksFromSourceConfirm,
@@ -623,6 +624,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectUnassignedTasks,
   projectTaskProjects,
   projectsToday,
+  projectsPortfolioOverview,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
   tasksFromNoteSeats,
