@@ -161,3 +161,60 @@ export function parseZaloNotice(body: Uint8Array): ConversationNotice {
   };
   return { accountId: oa, events: [event] };
 }
+
+interface ZaloUnfollowPayload {
+  event_name?: unknown;
+  timestamp?: unknown;
+  oa_id?: unknown;
+  follower?: { id?: unknown };
+  sender?: { id?: unknown };
+  recipient?: { id?: unknown };
+}
+
+interface ZaloUnfollowEvent {
+  accountId: string;
+  userId: string;
+  at: string;
+}
+
+// Parses a Zalo OA webhook `unfollow` notice [S] so follower broadcasts stop targeting unfollowed users (#8182).
+export function parseZaloUnfollowEvent(body: Uint8Array): ZaloUnfollowEvent | null {
+  if (body.byteLength === 0 || body.byteLength > ZALO_MAX_NOTICE_BYTES) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(body).toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const e = parsed as ZaloUnfollowPayload;
+  if (e.event_name !== 'unfollow') return null;
+  const accountId = idOf(e.oa_id) ?? idOf(e.recipient?.id);
+  const userId = idOf(e.follower?.id) ?? idOf(e.sender?.id);
+  const at = atOf(e.timestamp) ?? new Date().toISOString();
+  if (!accountId || !userId || accountId.length > ID_MAX || userId.length > ID_MAX) return null;
+  return { accountId, userId, at };
+}
+
+const ZALO_BROADCAST_STOP_PHRASES = new Set([
+  'stop',
+  'unsubscribe',
+  'huy dang ky',
+  'ngung nhan tin',
+  'huy nhan tin',
+  'tat thong bao',
+]);
+
+// Matches explicit standalone follower opt-out replies (e.g., "STOP", "Hủy đăng ký", "Ngừng nhận tin") for #8182.
+export function isZaloBroadcastStopText(text: string): boolean {
+  const normalized = text
+    .normalize('NFD')
+    .replaceAll(/[\u0300-\u036f]/g, '')
+    .replaceAll('\u0111', 'd')
+    .replaceAll('\u0110', 'd')
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9\s]/g, ' ')
+    .replaceAll(/\s+/g, ' ')
+    .trim();
+  return ZALO_BROADCAST_STOP_PHRASES.has(normalized);
+}
