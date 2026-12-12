@@ -344,6 +344,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_notes_todo_filters.sql',
       // #8183 (Zalo OA share-info card): org_purge restates the full table list with ludy_kernel.contact_share_consent added before conversation_note, conversation, and conversation_identity.
       'ludy_kernel_org_purge_contact_share_consent.sql',
+      // #8318 (per-org occasion pack wake switch): org_purge restates the full table list adding ludy_social.occasion_off.
+      'ludy_kernel_org_purge_occasion_off.sql',
     ]);
   });
 });
