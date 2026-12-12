@@ -721,13 +721,15 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
     it('offers each platform its own way only where the deployment has it, and none by default', () => {
       const googleAcc = account({ id: 'a4', name: 'Google cửa hàng', provider: 'google_ads' });
       const tiktok = account({ id: 'a5', name: 'TikTok cửa hàng', provider: 'tiktok_ads' });
-      const accounts = [account(), meta(), googleAcc, tiktok];
-      // Meta alone: the Meta account only. Google alone: Google only. TikTok alone: TikTok only. Sandbox alone: sandbox only.
-      expect(withOffer(on, 'owner', accounts, { meta: true, google: false, tiktok: false, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
-      expect(withOffer(on, 'owner', accounts, { meta: false, google: true, tiktok: false, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
-      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: true, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
-      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: false, sandbox: true }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
-      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: false, sandbox: false })).not.toContain(`>${en.ads.write.accountConnect}<`);
+      const xAcc = account({ id: 'a6', name: 'X cửa hàng', provider: 'x_ads' });
+      const accounts = [account(), meta(), googleAcc, tiktok, xAcc];
+      // Meta alone: Meta only. Google alone: Google only. TikTok alone: TikTok only. X alone: X only. Sandbox alone: sandbox only.
+      expect(withOffer(on, 'owner', accounts, { meta: true, google: false, tiktok: false, x: false, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: true, tiktok: false, x: false, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: true, x: false, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: false, x: true, sandbox: false }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: false, x: false, sandbox: true }).split(`>${en.ads.write.accountConnect}<`)).toHaveLength(2);
+      expect(withOffer(on, 'owner', accounts, { meta: false, google: false, tiktok: false, x: false, sandbox: false })).not.toContain(`>${en.ads.write.accountConnect}<`);
       // The card as the Ads screen drew it before the server could offer anything: no offer, no button.
       client.current.setQueryData(['ads', 'writeState'], on);
       expect(render(<AdsWriteCard role="owner" accounts={accounts} slug="shop" />)).not.toContain(`>${en.ads.write.accountConnect}<`);
@@ -785,6 +787,46 @@ describe('running ads: the stops, the requests, the switches and the caps (#2294
       const viHtml = withOffer(revokeState, 'owner', [account()], both, 'vi');
       expect(viHtml).toContain('TikTok Ads cho TikTok Shop A');
       expect(viHtml).toContain('TikTok Business Center (Ứng dụng đã cấp quyền)');
+    });
+
+    it('renders X Ads-specific token revoke notices (pending and gave_up) in English and Vietnamese', () => {
+      const xRevokes: AdsWriteState['tokenRevokes'] = [
+        {
+          id: 'r-x-1',
+          adAccountId: 'a-x-1',
+          accountName: 'X Shop A',
+          provider: 'xwrite_ads',
+          externalAccountId: '18ce54d4x5t',
+          kind: 'write',
+          state: 'pending',
+          giveUp: null,
+          attempts: 2,
+          nextAttemptAt: '2026-12-11T12:00:00Z',
+          lastErrorKind: 'transient',
+          createdAt: '2026-12-11T10:00:00Z',
+        },
+        {
+          id: 'r-x-2',
+          adAccountId: 'a-x-2',
+          accountName: 'X Shop B',
+          provider: 'xwrite_ads',
+          externalAccountId: '18ce54d4x5u',
+          kind: 'write',
+          state: 'gave_up',
+          giveUp: 'attempts',
+          attempts: 10,
+          nextAttemptAt: null,
+          lastErrorKind: 'transient',
+          createdAt: '2026-12-11T09:00:00Z',
+        },
+      ];
+      const revokeState = stateOf({ writeEnabled: true, tokenRevokes: xRevokes });
+      const enHtml = withOffer(revokeState, 'owner', [account()], both, 'en');
+      expect(enHtml).toContain('X Ads permission for X Shop A');
+      expect(enHtml).toContain('X settings (Connected apps)');
+      const viHtml = withOffer(revokeState, 'owner', [account()], both, 'vi');
+      expect(viHtml).toContain('X Ads cho X Shop A');
+      expect(viHtml).toContain('cài đặt X (Ứng dụng đã kết nối)');
     });
   });
 

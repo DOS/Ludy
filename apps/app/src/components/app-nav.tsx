@@ -591,7 +591,8 @@ export function ShellNav({
           | '/o/$slug/ledger'
           | '/o/$slug/fixed-assets'
           | '/o/$slug/budgets'
-          | '/o/$slug/accounting/month-end';
+          | '/o/$slug/accounting/month-end'
+          | '/o/$slug/accounting/risk-control';
         label: string;
         icon: NavIconName;
         testId: string;
@@ -725,6 +726,7 @@ export function ShellNav({
             { key: 'fixedAssets', to: '/o/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
             { key: 'budgets', to: '/o/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
             { key: 'monthEnd', to: '/o/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
+            { key: 'riskControl', to: '/o/$slug/accounting/risk-control', label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub', testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
           ],
         });
       }

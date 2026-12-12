@@ -95,8 +95,9 @@ export const PROTECTED_PATHS = [
   [/^apps\/desktop\/src\/(main|token-store|updater|update-feed|authenticode|codesign|loopback|exchange|config|shell|server-api|smoke|pkce|prefs|redact|connect-url|session-check|squirrel)\.ts$/, 'desktop credential, config, and update trust boundary'],
   [/^apps\/desktop\/src\/capture\/(preload\.cjs|ui-bundle\.ts|session-handlers\.ts|recording-store\.ts|recording-sweep\.ts)$/, 'desktop capture preload, session permission, store/sweep, and local UI trust boundary'],
   [/^apps\/desktop\/native\/ludy-wasapi-loopback\.cpp$/, 'desktop native Win32 WASAPI loopback helper'],
+  [/^apps\/desktop\/native\/ludy-coreaudio-tap\.mm$/, 'desktop native macOS Core Audio process tap helper'],
   [/^apps\/desktop\/entitlements\/darwin[^/]*\.plist$/, 'desktop macOS Hardened Runtime entitlements'],
-  [/^apps\/desktop\/scripts\/(package|package-mac|signing|macos-signing|build|fuses|build-native|smoke-windows)\.mjs$/, 'desktop build and installer packaging'],
+  [/^apps\/desktop\/scripts\/(package|package-mac|signing|macos-signing|build|fuses|build-native|build-native-mac|smoke-windows)\.mjs$/, 'desktop build and installer packaging'],
   // Schema: every migration change (G6 lists GRANT/POLICY/DEFINER/ROLE; any SQL can drop a trigger or
   // replace a function, so all of them count).
   [/^supabase\/migrations\//, 'migration'],

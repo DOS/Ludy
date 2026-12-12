@@ -2412,8 +2412,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         if (!lock[0]?.locked) return;
         try {
           const pass = await sweepCoworkerProvisioning({ runtime: deps.runtime, workerDb: deps.workerDb, port, backoff: provisionBackoff });
-          if (pass.provisioned > 0 || pass.removed > 0 || pass.failed > 0) {
-            console.log(`[coworker-provision] provisioned ${pass.provisioned}, removed ${pass.removed}, failed ${pass.failed}${pass.stopped ? ', pass stopped by the gateway' : ''}`);
+          if (pass.provisioned > 0 || pass.removed > 0 || pass.ended > 0 || pass.failed > 0) {
+            console.log(`[coworker-provision] provisioned ${pass.provisioned}, removed ${pass.removed}, ended ${pass.ended}, failed ${pass.failed}${pass.stopped ? ', pass stopped by the gateway' : ''}`);
           }
         } finally {
           await sql`SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('ludy.coworker-provision', 0))`.execute(db);

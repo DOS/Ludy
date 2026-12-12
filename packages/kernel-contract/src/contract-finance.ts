@@ -85,6 +85,7 @@ import {
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
 import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
+import { zFinanceRiskControlSummary, zFinanceRiskControlSummaryInput } from './finance-risk-control.ts';
 import {
   zMisaAmisConnect,
   zMisaAmisConnection,
@@ -1456,5 +1457,9 @@ export const financeContractParts = {
   // Accounting Workbench live pending queue counts (Wave 69a, #8102): read-only, scoped by org and legal entity.
   financeWorkbench: {
     summary: oc.input(zFinanceWorkbenchSummaryInput.optional()).output(zFinanceWorkbenchSummary),
+  },
+  // MISA-style Risk Control hub summary (Wave 70a, #8125): read-only, scoped by org and legal entity.
+  financeRiskControl: {
+    summary: oc.input(zFinanceRiskControlSummaryInput).output(zFinanceRiskControlSummary),
   },
 };
