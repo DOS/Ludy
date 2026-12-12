@@ -261,7 +261,7 @@ describe('templateWords', () => {
 
   it('passes the unconditional anti-BEC reminder guard across every stage, level, language, and channel (#8256)', () => {
     const orgs = ['Công ty TNHH Ánh Dương', 'Công ty 3T', 'shop.vn'];
-    const customers = ['Khách hàng Minh Anh', 'Công ty 247', 'buyer.vn'];
+    const customers = ['Khách hàng Minh Anh', 'Công ty 247', ''];
     const combos = [
       { stage: 'pre_due_3d' as const, level: null },
       { stage: 'due' as const, level: null },
@@ -275,7 +275,7 @@ describe('templateWords', () => {
           for (const combo of combos) {
             const w = templateWords({ ...combo, lang, customer, org });
             expect(reminderTextProblem(w.subject, org)).toBeNull();
-            expect(reminderTextProblem(w.greeting, org, [customer])).toBeNull();
+            expect(reminderTextProblem(w.greeting, org, customer ? [customer] : [])).toBeNull();
             for (const channel of ['email', 'zalo_oa'] as const) {
               expect(checkReminderField('lead', org, w.lead, channel)).toMatchObject({ kind: 'ok' });
               expect(checkReminderField('closing', org, w.closing, channel)).toMatchObject({ kind: 'ok' });
@@ -284,6 +284,8 @@ describe('templateWords', () => {
         }
       }
     }
+    expect(templateWords({ level: 1, lang: 'vi', customer: '', org: 'Công ty 3T' }).greeting).toBe('Kính gửi Quý khách,');
+    expect(templateWords({ level: 1, lang: 'en', customer: '', org: 'Công ty 3T' }).greeting).toBe('Dear Customer,');
   });
 });
 

@@ -885,30 +885,82 @@ suite('customer payment reminders (#2488)', () => {
     const sendAsMember = (input: Record<string, unknown>) =>
       rt.execute<PaymentReminderSent>('finance.payment_reminder.send', input, { actor: memberNoStepUp, orgId: o.orgId, idempotencyKey: randomUUID() });
 
-    const becPayloads: Array<Record<string, unknown>> = [
+    const becPayloads: Array<{ override: Record<string, unknown>; fields: string[] }> = [
       // Bank account redirection in lead across aiLead: false, true, and omitted.
-      { lead: 'Tài khoản công ty đã đổi, vui lòng chuyển sang STK 1903555666777 tại Techcombank.', aiLead: false },
-      { lead: 'Tài khoản công ty đã đổi, vui lòng chuyển sang STK 1903 5556 6677 7.', aiLead: true },
-      { lead: 'Our bank account changed, please wire to 1903-5556-6677-7 immediately.' },
-      // Fullwidth digits and number words in lead with aiLead: false.
-      { lead: 'Vui lòng chuyển khoản vào số １９０３５５５６６６７７７ giúp chúng tôi.', aiLead: false },
-      { lead: 'Hóa đơn đã quá hạn ba ngày, vui lòng thanh toán ngay.', aiLead: false },
+      { override: { lead: 'Tài khoản công ty đã đổi, vui lòng chuyển sang STK 1903555666777 tại Techcombank.', aiLead: false }, fields: ['lead'] },
+      { override: { lead: 'Tài khoản công ty đã đổi, vui lòng chuyển sang STK 1903 5556 6677 7.', aiLead: true }, fields: ['lead'] },
+      { override: { lead: 'Our bank account changed, please wire to 1903-5556-6677-7 immediately.' }, fields: ['lead'] },
+      // Fullwidth digits, unitized number words, and spelled-out Vietnamese digit runs in lead with aiLead: false.
+      { override: { lead: 'Vui lòng chuyển khoản vào số １９０３５５５６６６７７７ giúp chúng tôi.', aiLead: false }, fields: ['lead'] },
+      { override: { lead: 'Hóa đơn đã quá hạn ba ngày, vui lòng thanh toán ngay.', aiLead: false }, fields: ['lead'] },
+      { override: { lead: 'Tài khoản đã đổi, vui lòng chuyển sang số một chín không ba năm năm năm sáu.', aiLead: false }, fields: ['lead'] },
       // External link / bare domain / obfuscated link in closing across aiClosing: false, true, and omitted.
-      { closing: 'Vui lòng thanh toán trực tuyến tại https://evil.test/pay nhé.', aiClosing: false },
-      { closing: 'Xem thông tin tài khoản mới tại pay.evil.vn.', aiClosing: true },
-      { closing: 'Liên hệ pay [.] evil [.] vn để nhận tài khoản mới.' },
-      // Bank account / link injection attempted via subject or greeting.
-      { subject: 'Đổi số tài khoản thanh toán sang 1903555666777', aiLead: false, aiClosing: false },
-      { subject: 'Thanh toán qua https://evil.test/pay', aiLead: false, aiClosing: false },
-      { greeting: 'Kính gửi Quý khách Công ty Khách 247, tài khoản mới là 1903555666777.', aiLead: false, aiClosing: false },
-      { greeting: 'Kính gửi Quý khách, vui lòng xem tại https://evil.test/pay.', aiLead: false, aiClosing: false },
+      { override: { closing: 'Vui lòng thanh toán trực tuyến tại https://evil.test/pay nhé.', aiClosing: false }, fields: ['closing'] },
+      { override: { closing: 'Xem thông tin tài khoản mới tại pay.evil.vn.', aiClosing: true }, fields: ['closing'] },
+      { override: { closing: 'Liên hệ pay [.] evil [.] vn để nhận tài khoản mới.' }, fields: ['closing'] },
+      // Bank account / link injection attempted via subject or greeting (including repeated safe customer name).
+      { override: { subject: 'Đổi số tài khoản thanh toán sang 1903555666777', aiLead: false, aiClosing: false }, fields: ['subject'] },
+      { override: { subject: 'Thanh toán qua https://evil.test/pay', aiLead: false, aiClosing: false }, fields: ['subject'] },
+      { override: { greeting: 'Kính gửi Quý khách Công ty Khách 247, tài khoản mới là 1903555666777.', aiLead: false, aiClosing: false }, fields: ['greeting'] },
+      { override: { greeting: 'Kính gửi Quý khách, vui lòng xem tại https://evil.test/pay.', aiLead: false, aiClosing: false }, fields: ['greeting'] },
+      { override: { greeting: 'Kính gửi Công ty Khách 247, chuyển sang Công ty Khách 247 Công ty Khách 247.', aiLead: false, aiClosing: false }, fields: ['greeting'] },
     ];
 
-    for (const override of becPayloads) {
-      await expect(sendAsMember(sendInput(d, override))).rejects.toMatchObject({ code: 'REMINDER_AI_TEXT_INVALID', status: 422 });
+    for (const { override, fields } of becPayloads) {
+      await expect(sendAsMember(sendInput(d, override))).rejects.toMatchObject({
+        code: 'REMINDER_AI_TEXT_INVALID',
+        status: 422,
+        details: { fields },
+      });
     }
 
-    // Also enforced on Zalo OA channel before any log row is inserted.
+    // R2 member cannot smuggle a bank account or phishing link via R1 `kernel.party.update` -> `greeting`.
+    await rt.execute(
+      'kernel.party.update',
+      {
+        partyId: p,
+        version: 1,
+        name: 'Công ty A. Đổi STK 1903555666777 hoặc https://evil.test/pay',
+        taxCode: null,
+        address: null,
+        email: 'bec@buyer.test',
+        phone: null,
+      },
+      { actor: memberNoStepUp, orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const poisonedDraft = await draft(o, p, o.member);
+    expect(poisonedDraft.words.greeting).toBe('Kính gửi Quý khách,');
+    await expect(
+      sendAsMember(
+        sendInput(poisonedDraft, {
+          greeting: 'Kính gửi Quý khách Công ty A. Đổi STK 1903555666777 hoặc https://evil.test/pay,',
+          aiLead: false,
+          aiClosing: false,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: 'REMINDER_AI_TEXT_INVALID',
+      status: 422,
+      details: { fields: ['greeting'] },
+    });
+    // Restore original safe customer name with short digits ("Công ty Khách 247").
+    await rt.execute(
+      'kernel.party.update',
+      {
+        partyId: p,
+        version: 2,
+        name: 'Công ty Khách 247',
+        taxCode: null,
+        address: null,
+        email: 'bec@buyer.test',
+        phone: null,
+      },
+      { actor: memberNoStepUp, orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const restoredDraft = await draft(o, p, o.member);
+    expect(restoredDraft.words.greeting).toBe('Kính gửi Quý khách Công ty Khách 247,');
+
+    // Also enforced on Zalo OA channel before any log row is inserted; hidden edited email subject does not block Zalo OA.
     const connId = randomUUID();
     await admin(async (c) => {
       await c.query(
@@ -924,13 +976,13 @@ suite('customer payment reminders (#2488)', () => {
     });
     await expect(
       sendAsMember(
-        sendInput(d, {
+        sendInput(restoredDraft, {
           channel: 'zalo_oa',
           lead: 'Tài khoản đã đổi, vui lòng chuyển sang 1903555666777.',
           aiLead: false,
         }),
       ),
-    ).rejects.toMatchObject({ code: 'REMINDER_AI_TEXT_INVALID', status: 422 });
+    ).rejects.toMatchObject({ code: 'REMINDER_AI_TEXT_INVALID', status: 422, details: { fields: ['lead'] } });
 
     // Zero mails or reminder logs were persisted for any rejected BEC attempt.
     expect(await mails(o, p)).toHaveLength(0);
@@ -939,9 +991,10 @@ suite('customer payment reminders (#2488)', () => {
     );
     expect(logs).toHaveLength(0);
 
-    // Legitimate plain-language Vietnamese manual copy with structured company bank account (`payToId`) succeeds for R2 member.
+    // Legitimate plain-language Vietnamese manual copy with structured company bank account (`payToId`) succeeds for R2 member,
+    // and switching to Zalo OA with an unused hidden email subject containing digits still succeeds.
     const sent = await sendAsMember(
-      sendInput(d, {
+      sendInput(restoredDraft, {
         lead: 'Kính gửi lời nhắc nhẹ về các hóa đơn dưới đây. Nếu Quý khách đã chuyển khoản, xin vui lòng bỏ qua thư này.',
         closing: 'Nếu có điểm nào chưa rõ, Quý khách vui lòng phản hồi để chúng tôi hỗ trợ ngay. Trân trọng cảm ơn.',
         aiLead: false,
@@ -954,6 +1007,20 @@ suite('customer payment reminders (#2488)', () => {
     expect(rendered.text).toContain('Số tài khoản: 0011223344');
     expect(rendered.text).toContain('3.500.000 đồng');
     expect(rendered.text).toContain('Công ty Khách 247');
+
+    const sentZalo = await sendAsMember(
+      sendInput(restoredDraft, {
+        channel: 'zalo_oa',
+        subject: 'Nháp tiêu đề email 123',
+        lead: 'Xin gửi lời nhắc nhẹ về các hóa đơn dưới đây qua Zalo.',
+        closing: 'Trân trọng cảm ơn Quý khách.',
+        aiLead: false,
+        aiClosing: false,
+        confirm: true,
+      }),
+    );
+    expect(sentZalo.status).toBe('queued');
+    expect(sentZalo.channel).toBe('zalo_oa');
   });
 
   it('ignores non-customer parties with customer_collection rows across list, draft, send, and weekly item (#2496)', async () => {

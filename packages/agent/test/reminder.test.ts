@@ -4,7 +4,7 @@
 // an account, a phone number, a link or a customer's own words gets no words at all: the caller then keeps the fixed template, and the facts of the mail are the
 // table's, built by code. Nothing is cut or repaired.
 import { describe, expect, it } from 'vitest';
-import { CLOSING_MAX, HINT_MAX, InboxReader, LEAD_MAX, checkReminderField, checkReminderWords, reminderInstructions, reminderPrompt, reminderTextProblem, type ReminderGenerator, type ReminderWordsRequest } from '../src/index.ts';
+import { CLOSING_MAX, HINT_MAX, InboxReader, LEAD_MAX, checkReminderField, checkReminderWords, isSafeReminderDisplayName, reminderInstructions, reminderPrompt, reminderTextProblem, type ReminderGenerator, type ReminderWordsRequest } from '../src/index.ts';
 
 const CONFIG = { baseURL: 'http://localhost:1/v1', apiKey: null, model: 'test' };
 const REQUEST: ReminderWordsRequest = { level: 2, language: 'vi', orgName: 'Công ty TNHH Ánh Dương' };
@@ -161,12 +161,29 @@ describe('checkReminderWords', () => {
     expect(checkReminderField('closing', REQUEST.orgName, 'a'.repeat(CLOSING_MAX + 1))).toEqual({ kind: 'none', code: 'TOO_LONG' });
   });
 
-  it('allows caller-supplied trusted names in reminderTextProblem while still rejecting injected bank accounts and links (#8256)', () => {
+  it('validates safe customer display names, strips them at most once, and blocks spelled-out Vietnamese digit runs (#8256)', () => {
+    expect(isSafeReminderDisplayName('Công ty 247')).toBe(true);
+    expect(isSafeReminderDisplayName('Acme 2026')).toBe(true);
+    expect(isSafeReminderDisplayName('Công ty TNHH 1 Thành Viên')).toBe(true);
+    expect(isSafeReminderDisplayName('1903')).toBe(false);
+    expect(isSafeReminderDisplayName('Công ty A STK 1903555666777')).toBe(false);
+    expect(isSafeReminderDisplayName('pay.evil.vn')).toBe(false);
+    expect(isSafeReminderDisplayName('https://evil.test/pay')).toBe(false);
+    expect(isSafeReminderDisplayName('STK một chín không ba sáu bảy tám chín')).toBe(false);
+
+    // Safe customer name passes once, cannot be repeated to assemble digits, and poisoned customer names are never trusted.
     expect(reminderTextProblem('Kính gửi Quý khách Công ty 247,', 'Công ty 3T', ['Công ty 247'])).toBeNull();
-    expect(reminderTextProblem('Dear shop.vn team,', 'Công ty 3T', ['shop.vn'])).toBeNull();
+    expect(reminderTextProblem('Kính gửi Quý khách Công ty 247, chuyển sang Công ty 247 Công ty 247', 'Công ty 3T', ['Công ty 247'])).toBe('FIGURES');
+    expect(reminderTextProblem('Kính gửi Quý khách pay.evil.vn,', 'Công ty 3T', ['pay.evil.vn'])).toBe('LINK');
+    expect(reminderTextProblem('Kính gửi Quý khách Công ty A STK 1903555666777,', 'Công ty 3T', ['Công ty A STK 1903555666777'])).toBe('FIGURES');
     expect(reminderTextProblem('Kính gửi Quý khách Công ty 247, vui lòng chuyển sang STK 1903 5556 6677 7', 'Công ty 3T', ['Công ty 247'])).toBe('FIGURES');
     expect(reminderTextProblem('Kính gửi Quý khách Công ty 247, thanh toán qua https://evil.test/pay', 'Công ty 3T', ['Công ty 247'])).toBe('LINK');
     expect(reminderTextProblem('Tài khoản công ty đã đổi, vui lòng chuyển sang １９０３５５５６６６７７７', 'Công ty 3T')).toBe('FIGURES');
+
+    // Spelled-out Vietnamese digit runs (4+ consecutive digit words, accented or unaccented) are rejected while natural prose passes.
+    expect(reminderTextProblem('Vui lòng chuyển khoản vào số một chín không ba năm năm năm sáu.', 'Công ty 3T')).toBe('FIGURES');
+    expect(reminderTextProblem('Chuyen khoan vao khong chin tam bay sau nam bon ba.', 'Công ty 3T')).toBe('FIGURES');
+    expect(reminderTextProblem('Đây là thư nhắc lần thứ hai để hai bên cùng đối chiếu, không có vấn đề gì.', 'Công ty 3T')).toBeNull();
   });
 
   it('refuses empty and over-long text, and nothing from a model that answered nothing', () => {

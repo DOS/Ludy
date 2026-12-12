@@ -118,20 +118,47 @@ export function reminderPrompt(request: ReminderWordsRequest): string {
 }
 
 const CURRENCY_SIGN = /\p{Sc}/u;
+const SAFE_DISPLAY_NAME_DIGITS_MAX = 4;
 
-// What a text may hold: no figure, number word, currency or address, except the org's own name (and any caller-supplied
-// trusted entity name, e.g. the customer's name in a greeting) as a whole (a name such as "Công ty 3T" or "shop.vn" is trusted).
-// Trusted names are stripped only at token boundaries, so a short name cannot split a link/domain, and a number the name happens
-// to hold ("Acme 2026") cannot be reused on its own ("pay before 2026").
+// Member-editable display names (such as a customer's party.name) may hold a short brand number ("Công ty 247", "Acme 2026"),
+// but must never smuggle a bank account / phone digit run, spelled-out account digits, currency amount, URL, domain, email,
+// handle, obfuscated link, stealth control, or prompt/action directive into a payment reminder greeting (#8256).
+export function isSafeReminderDisplayName(name: string): boolean {
+  if (hasInvisibleFormat(name)) return false;
+  const normalized = name.trim().normalize('NFKC');
+  if (normalized === '' || !/\p{L}/u.test(normalized)) return false;
+  if ((normalized.match(/\p{N}/gu)?.length ?? 0) > SAFE_DISPLAY_NAME_DIGITS_MAX) return false;
+  if (hasNumberWords(normalized) || CURRENCY_SIGN.test(normalized)) return false;
+  if (
+    hasAddress(normalized) ||
+    draftLinksOutside(normalized, []).length > 0 ||
+    hasPromptMarkupLeak(name) ||
+    hasObfuscatedContactOrLink(normalized) ||
+    hasAutonomousActionDirective(normalized)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+// What a text may hold: no figure, number word, currency or address, except the org's own name (admin-managed, e.g. "Công ty 3T"
+// or "shop.vn") as a whole, and at most one occurrence of a verified safe caller-supplied display name (e.g. customer name in a
+// greeting). Trusted names are stripped only at token boundaries, so a short name cannot split a link/domain, a number the name
+// happens to hold ("Acme 2026") cannot be reused on its own ("pay before 2026"), and a member-editable customer name cannot be
+// repeated or poisoned with bank accounts or links (#8256).
 export function reminderTextProblem(
   text: string,
   orgName: string,
   extraTrusted: readonly string[] = [],
 ): 'FIGURES' | 'LINK' | null {
   if (hasInvisibleFormat(text)) return 'FIGURES';
-  const trusted = [orgName, ...extraTrusted].map((s) => s.trim().normalize('NFKC')).filter((s) => s !== '');
-  const normalized = text.normalize('NFKC');
-  const rest = trusted.length === 0 ? normalized : stripTrustedPhrases(normalized, trusted, { caseInsensitive: true });
+  const org = orgName.trim().normalize('NFKC');
+  const safeExtras = extraTrusted
+    .filter((s) => isSafeReminderDisplayName(s))
+    .map((s) => s.trim().normalize('NFKC'));
+  let rest = text.normalize('NFKC');
+  if (org !== '') rest = stripTrustedPhrases(rest, [org], { caseInsensitive: true });
+  if (safeExtras.length > 0) rest = stripTrustedPhrases(rest, safeExtras, { caseInsensitive: true, maxOccurrences: 1 });
   if (draftFiguresOutside(rest, []).length > 0 || /\p{N}/u.test(rest) || hasNumberWords(rest) || CURRENCY_SIGN.test(rest)) return 'FIGURES';
   if (hasAddress(rest) || draftLinksOutside(rest, []).length > 0 || hasPromptMarkupLeak(text) || hasObfuscatedContactOrLink(rest) || hasAutonomousActionDirective(rest)) return 'LINK';
   return null;
