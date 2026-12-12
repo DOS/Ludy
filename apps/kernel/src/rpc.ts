@@ -9323,6 +9323,9 @@ export function createRpcHandler(
       deleteTimeEntry: os.projects.deleteTimeEntry.handler(projectsCommand('projects.time.delete')),
       timeSummary: os.projects.timeSummary.handler(projectsQuery('projects.time.summary')),
       exportTimeCsv: os.projects.exportTimeCsv.handler(projectsQuery('projects.time.export_csv')),
+      timeInvoiceHandoff: os.projects.timeInvoiceHandoff.handler(projectsQuery('projects.time.invoice_handoff')),
+      markTimeBilled: os.projects.markTimeBilled.handler(projectsCommand('projects.time.mark_billed')),
+      unmarkTimeBilled: os.projects.unmarkTimeBilled.handler(projectsCommand('projects.time.unmark_billed')),
       triage: {
         create: os.projects.triage.create.handler(projectsCommand('projects.triage.create')),
         list: os.projects.triage.list.handler(projectsQuery('projects.triage.list')),
