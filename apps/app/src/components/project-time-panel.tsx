@@ -1594,9 +1594,9 @@ export function ProjectTimeTab({
               <dd className="mt-1 text-xl font-semibold text-foreground tabular-nums">
                 {formatDecimalHours(summary.totals.totalHours, locale)} h
               </dd>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <dd className="mt-0.5 text-xs text-muted-foreground">
                 {t('summaryEntryCount', { count: summary.totals.entryCount })}
-              </p>
+              </dd>
             </Card>
             <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryBillableHours')}</dt>
@@ -1615,13 +1615,13 @@ export function ProjectTimeTab({
               <dd className="mt-1 text-xl font-semibold text-primary tabular-nums">
                 {formatDecimalMoney(summary.totals.billableAmount, locale)} {t('currencyUnit')}
               </dd>
-              <p className="mt-0.5 text-xs text-muted-foreground tabular-nums" data-testid="project-time-unbilled-summary">
+              <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums" data-testid="project-time-unbilled-summary">
                 {t('summaryUnbilledLine', {
                   hours: formatMinutesAsHours(summary.totals.unbilledBillableMinutes, locale),
                   amount: formatDecimalMoney(summary.totals.unbilledBillableAmount, locale),
                   currency: t('currencyUnit'),
                 })}
-              </p>
+              </dd>
             </Card>
           </dl>
 

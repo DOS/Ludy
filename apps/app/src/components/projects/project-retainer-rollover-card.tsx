@@ -120,8 +120,83 @@ export function ProjectRetainerRolloverCard({
             </Alert>
           )}
 
-          <div className="overflow-x-auto rounded-lg border border-border/60">
-            <Table className="min-w-[34rem] text-xs">
+          <ul className="space-y-2 sm:hidden" data-testid="retainer-periods-mobile-list">
+            {data.periods.map((period) => {
+              const status = periodStatus(period);
+              const carryOutIsNeg =
+                (period.carryOutHours !== null && money(period.carryOutHours).isNegative()) ||
+                (period.carryOutHours === null &&
+                  period.carryOutAmount !== null &&
+                  money(period.carryOutAmount).isNegative());
+              const carryInText =
+                period.carryInHours !== null
+                  ? formatSignedDecimalHours(period.carryInHours, locale)
+                  : period.carryInAmount !== null
+                    ? `${formatSignedDecimalAmount(period.carryInAmount, locale)} ${data.currency}`
+                    : t('retainerQuotaUnset');
+              const quotaText =
+                period.allocatedHours !== null
+                  ? `${formatDecimalHours(period.allocatedHours, locale)} h`
+                  : period.allocatedAmount !== null
+                    ? `${formatDecimalMoney(period.allocatedAmount, locale)} ${data.currency}`
+                    : t('retainerQuotaUnset');
+              const usedText =
+                period.allocatedHours === null && period.allocatedAmount !== null
+                  ? `${formatDecimalMoney(period.usedAmount, locale)} ${data.currency}`
+                  : `${formatDecimalHours(period.usedBillableHours, locale)} h`;
+              const carryOutText =
+                period.carryOutHours !== null
+                  ? formatSignedDecimalHours(period.carryOutHours, locale)
+                  : period.carryOutAmount !== null
+                    ? `${formatSignedDecimalAmount(period.carryOutAmount, locale)} ${data.currency}`
+                    : '-';
+
+              return (
+                <li
+                  key={period.month}
+                  className="space-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs"
+                  data-testid={`retainer-period-card-${period.month}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground tabular-nums">{period.month}</span>
+                    <Badge
+                      variant={status === 'overage' ? 'destructive' : status === 'surplus' ? 'success' : 'outline'}
+                      className="text-xs"
+                    >
+                      {status === 'overage'
+                        ? t('retainerOverageBadge')
+                        : status === 'surplus'
+                          ? t('retainerSurplusBadge')
+                          : t('retainerBalancedBadge')}
+                    </Badge>
+                  </div>
+                  <dl className="grid grid-cols-2 gap-x-3 gap-y-1">
+                    <div>
+                      <dt className="text-muted-foreground">{t('retainerColCarryIn')}</dt>
+                      <dd className="text-foreground tabular-nums">{carryInText}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t('retainerColQuota')}</dt>
+                      <dd className="text-foreground tabular-nums">{quotaText}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t('retainerColUsed')}</dt>
+                      <dd className="text-foreground tabular-nums">{usedText}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">{t('retainerColCarryOut')}</dt>
+                      <dd className={cn('font-medium tabular-nums', carryOutIsNeg ? 'text-destructive' : 'text-foreground')}>
+                        {carryOutText}
+                      </dd>
+                    </div>
+                  </dl>
+                </li>
+              );
+            })}
+          </ul>
+
+          <div className="hidden rounded-lg border border-border/60 sm:block">
+            <Table container={{ tabIndex: 0 }} className="min-w-[34rem] text-xs">
               <TableHeader className="bg-muted/40 text-muted-foreground">
                 <TableRow>
                   <TableHead scope="col">{t('retainerColMonth')}</TableHead>
