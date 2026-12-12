@@ -784,7 +784,7 @@ async function loadProbationDueQueue(
     let milestoneDate = effectiveEndOn;
     let daysRemaining = daysToEnd;
 
-    if (daysToEnd <= 2) {
+    if (daysToEnd <= 0) {
       milestone = 'due_or_overdue';
       overdueCount += 1;
     } else if (daysToEnd <= args.horizonDays) {

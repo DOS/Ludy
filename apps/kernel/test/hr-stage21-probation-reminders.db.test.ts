@@ -350,7 +350,14 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       probationEndOn: addCalendarDaysIso(today, 32)!,
     });
 
-    // 2. End 7d warning candidate: probationEndOn = today + 5
+    // 2. End warning candidates: probationEndOn = today + 1 (future-due must NOT be overdue!) and today + 5
+    const empDueTomorrow = await createEmployeeWithProbation({
+      name: 'Bui Ngay Mai Het Han',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -59)!,
+      probationEndOn: addCalendarDaysIso(today, 1)!,
+    });
     const empWarn = await createEmployeeWithProbation({
       name: 'Tran Thi Sap Het Han',
       departmentId: deptAId,
@@ -359,7 +366,14 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       probationEndOn: addCalendarDaysIso(today, 5)!,
     });
 
-    // 3. Overdue candidate: probationEndOn = today - 3
+    // 3. Due today (daysToEnd = 0) and overdue (daysToEnd = -3) candidates
+    const empDueToday = await createEmployeeWithProbation({
+      name: 'Do Hom Nay Het Han',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -60)!,
+      probationEndOn: today,
+    });
     const empOverdue = await createEmployeeWithProbation({
       name: 'Le Van Qua Han',
       departmentId: deptBId,
@@ -425,30 +439,42 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
     const queue = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
       horizonDays: 14,
     });
-    expect(queue.totalPending).toBe(4);
-    expect(queue.overdueCount).toBe(1);
-    expect(queue.endWarningCount).toBe(2);
+    expect(queue.totalPending).toBe(6);
+    expect(queue.overdueCount).toBe(2);
+    expect(queue.endWarningCount).toBe(3);
     expect(queue.day30Count).toBe(1);
     expect(queue.adminChannelReady).toBe(false);
 
     // Sorted by urgency (due_or_overdue -> end_7d_warning -> day_30_checkin) and milestoneDate asc
-    expect(queue.items.map((i) => i.employeeId)).toEqual([empOverdue, empWarn, empExtend, empDay30]);
+    expect(queue.items.map((i) => i.employeeId)).toEqual([
+      empOverdue,
+      empDueToday,
+      empDueTomorrow,
+      empWarn,
+      empExtend,
+      empDay30,
+    ]);
     expect(queue.items[0]!.milestone).toBe('due_or_overdue');
     expect(queue.items[0]!.daysRemaining).toBe(-3);
-    expect(queue.items[1]!.milestone).toBe('end_7d_warning');
-    expect(queue.items[1]!.daysRemaining).toBe(5);
+    expect(queue.items[1]!.milestone).toBe('due_or_overdue');
+    expect(queue.items[1]!.daysRemaining).toBe(0);
+    // Future-due (today + 1) MUST be end_7d_warning, never due_or_overdue
     expect(queue.items[2]!.milestone).toBe('end_7d_warning');
-    expect(queue.items[2]!.probationEndOn).toBe(newExtendedUntil);
-    expect(queue.items[2]!.milestoneDate).toBe(newExtendedUntil);
-    expect(queue.items[3]!.milestone).toBe('day_30_checkin');
-    expect(queue.items[3]!.milestoneDate).toBe(addCalendarDaysIso(today, 2)!);
-    expect(queue.items[3]!.daysRemaining).toBe(2);
+    expect(queue.items[2]!.daysRemaining).toBe(1);
+    expect(queue.items[3]!.milestone).toBe('end_7d_warning');
+    expect(queue.items[3]!.daysRemaining).toBe(5);
+    expect(queue.items[4]!.milestone).toBe('end_7d_warning');
+    expect(queue.items[4]!.probationEndOn).toBe(newExtendedUntil);
+    expect(queue.items[4]!.milestoneDate).toBe(newExtendedUntil);
+    expect(queue.items[5]!.milestone).toBe('day_30_checkin');
+    expect(queue.items[5]!.milestoneDate).toBe(addCalendarDaysIso(today, 2)!);
+    expect(queue.items[5]!.daysRemaining).toBe(2);
 
     // Milestone filter returns filtered items while preserving summary counts
     const onlyDay30 = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
       milestone: 'day_30_checkin',
     });
-    expect(onlyDay30.totalPending).toBe(4);
+    expect(onlyDay30.totalPending).toBe(6);
     expect(onlyDay30.items).toHaveLength(1);
     expect(onlyDay30.items[0]!.employeeId).toBe(empDay30);
 
@@ -457,8 +483,14 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       legalEntityId,
       horizonDays: 14,
     });
-    expect(entityScopedQueue.totalPending).toBe(3);
-    expect(entityScopedQueue.items.map((i) => i.employeeId)).toEqual([empWarn, empExtend, empDay30]);
+    expect(entityScopedQueue.totalPending).toBe(5);
+    expect(entityScopedQueue.items.map((i) => i.employeeId)).toEqual([
+      empDueToday,
+      empDueTomorrow,
+      empWarn,
+      empExtend,
+      empDay30,
+    ]);
   });
 
   it('dispatches PDPL link-only Zalo OA & Slack reminders, deduplicates idempotently, and delivers via worker sweep', async () => {
