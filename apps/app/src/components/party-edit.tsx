@@ -10,6 +10,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { TaxCodeFieldRow, TaxLookupCard, usePartyTaxLookup } from './tax-lookup-card.tsx';
 import { ErrorText, FieldError, fieldControl, fieldHintId, focusFirstInvalid, isEmailAddress, useFieldErrors } from './ui.tsx';
 
@@ -176,22 +177,39 @@ export function EditParty({ party, ns, onDone, kind }: { party: EditableFields; 
 
 // Owners and admins mark this party as a duplicate of another: it leaves the list, and its documents and ledger lines
 // count under the one kept. Nothing is deleted; "Tách" on the kept party undoes it.
-export function MergeParty({ party, others, ns }: { party: EditableParty; others: readonly EditableParty[]; ns: PartyScreen }) {
+export function MergeParty({ party, others, ns }: { party: EditableParty; others: readonly EditableParty[]; ns: 'vendors' | 'customers' }) {
   const t = useTranslations(ns);
   const [keepId, setKeepId] = useState('');
-  const mark = useMutation(orpc.parties.markDuplicate.mutationOptions({ onSuccess: refreshParties }));
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const mark = useMutation(
+    orpc.parties.markDuplicate.mutationOptions({
+      onSuccess: () => {
+        setKeepId('');
+        refreshParties();
+      },
+    }),
+  );
   if (party.duplicates.length > 0) return <p className="text-xs text-subtle-foreground">{t('mergeHasDuplicates')}</p>;
+  const label = (p: { name: string; taxCode: string | null }) => (p.taxCode ? `${p.name} (${p.taxCode})` : p.name);
+  const keepParty = others.find((o) => o.id === keepId);
   return (
     <form
       className="flex flex-wrap items-end gap-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (keepId) mark.mutate({ partyId: party.id, keepId });
+        if (keepId && keepParty && !mark.isPending) setConfirmOpen(true);
       }}
     >
       <div className="flex flex-col gap-1">
         <Label htmlFor={`merge-${party.id}`}>{t('mergeInto')}</Label>
-        <NativeSelect id={`merge-${party.id}`} size="sm" className="w-72 max-w-full" value={keepId} onChange={(e) => setKeepId(e.target.value)}>
+        <NativeSelect
+          id={`merge-${party.id}`}
+          size="sm"
+          className="min-h-11 w-72 max-w-full"
+          disabled={mark.isPending}
+          value={keepId}
+          onChange={(e) => setKeepId(e.target.value)}
+        >
           <NativeSelectOption value="">{t('mergeChoose')}</NativeSelectOption>
           {others
             .filter((o) => o.id !== party.id)
@@ -202,9 +220,31 @@ export function MergeParty({ party, others, ns }: { party: EditableParty; others
             ))}
         </NativeSelect>
       </div>
-      <Button type="submit" variant="outline" size="sm" disabled={!keepId || mark.isPending}>
+      <Button
+        type="submit"
+        variant="outline"
+        size="sm"
+        className="min-h-11"
+        loading={mark.isPending}
+        disabled={!keepId || !keepParty || mark.isPending}
+        data-testid="party-merge-submit"
+      >
         {t('merge')}
       </Button>
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={t('mergeConfirmTitle')}
+        description={t('mergeConfirmDescription', {
+          duplicate: label(party),
+          keep: keepParty ? label(keepParty) : '',
+        })}
+        confirm={t('mergeConfirmAction')}
+        onConfirm={() => {
+          setConfirmOpen(false);
+          if (keepId) mark.mutate({ partyId: party.id, keepId });
+        }}
+      />
       {mark.error && <ErrorText>{errorMessage(mark.error)}</ErrorText>}
     </form>
   );

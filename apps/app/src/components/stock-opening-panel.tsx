@@ -22,6 +22,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { DataTable, ErrorText, FieldError, LoadError, fieldControl } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -76,6 +77,7 @@ export function StockOpeningPanel({
   });
 
   const [open, setOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [openingDate, setOpeningDate] = useState('');
   const [rows, setRows] = useState<DraftRow[]>([newRow()]);
   const [importError, setImportError] = useState<string | null>(null);
@@ -101,6 +103,7 @@ export function StockOpeningPanel({
           .map((r) => ({ itemId: r.itemId, quantity: r.quantity.trim(), unitCost: parseUnitCostInput(r.unitCost) ?? r.unitCost.trim() })),
       }),
     onSuccess: async () => {
+      setConfirmOpen(false);
       setOpen(false);
       setRows([newRow()]);
       setImportError(null);
@@ -498,7 +501,7 @@ export function StockOpeningPanel({
               type="button"
               className="min-h-11"
               loading={record.isPending}
-              disabled={!allValid}
+              disabled={!allValid || record.isPending}
               onClick={(event) => {
                 // Not a form: a half-typed opening day would otherwise be sent as the last whole one, so the block is asked first.
                 const block = event.currentTarget.closest('[data-testid="stock-opening-form"]');
@@ -506,7 +509,7 @@ export function StockOpeningPanel({
                   document.getElementById('stock-opening-date')?.focus();
                   return;
                 }
-                record.mutate();
+                setConfirmOpen(true);
               }}
               data-testid="stock-opening-submit"
             >
@@ -516,7 +519,9 @@ export function StockOpeningPanel({
               type="button"
               variant="ghost"
               className="min-h-11"
+              disabled={record.isPending}
               onClick={() => {
+                setConfirmOpen(false);
                 setOpen(false);
                 setImportError(null);
                 setImportWarnings([]);
@@ -525,6 +530,21 @@ export function StockOpeningPanel({
               {t('cancel')}
             </Button>
           </div>
+          <ConfirmDialog
+            open={confirmOpen}
+            onOpenChange={setConfirmOpen}
+            title={t('submitConfirm.title')}
+            description={t('submitConfirm.description', {
+              date: f.date(effectiveDate),
+              count: nonEmptyRows.length,
+              total: f.money(draftTotal.toFixed(), 'VND'),
+            })}
+            confirm={t('submitConfirm.confirm')}
+            onConfirm={() => {
+              setConfirmOpen(false);
+              record.mutate();
+            }}
+          />
         </Card>
       )}
     </section>
