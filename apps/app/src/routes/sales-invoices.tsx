@@ -30,7 +30,7 @@ import type { Locale } from '../i18n/locale.ts';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { defaultCashRegisterSeries, quickRetailPresetSeriesId, seriesKindOf } from '../lib/einvoice-connections.ts';
 import { reasonButtonOff, reasonFill } from '../lib/einvoice-reason.ts';
-import { decimalToSend } from '../lib/decimal-input.ts';
+import { decimalToSend, showDecimal } from '../lib/decimal-input.ts';
 import { applyPrevious } from '../lib/invoice-copy.ts';
 import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
 import { useDebouncedValue } from '../lib/use-debounced-value.ts';
@@ -80,7 +80,8 @@ const quickRetailForm = (series: readonly { id: string; symbol: string; isDefaul
     buyer: { ...form.buyer, kind: 'consumer' },
   };
 };
-const fromDraft = (d: EInvoiceDraft): FormState => ({
+// A quantity or a price comes from the server as a plain decimal ("1.5", "12500.5"): it enters the form once, written the reader's way, so what is on screen reads back as the same number (#8169).
+export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   draftId: d.id,
   buyerAi: false,
   date: d.date,
@@ -89,7 +90,7 @@ const fromDraft = (d: EInvoiceDraft): FormState => ({
   seriesId: d.seriesId ?? '',
   correction: d.correction,
   buyer: { kind: d.buyer.kind as BuyerKind, partyId: d.buyer.partyId, taxCode: d.buyer.taxCode ?? '', name: d.buyer.name ?? '', address: d.buyer.address ?? '', email: d.buyer.email ?? '', identityKind: d.buyer.identity?.kind ?? '', identity: d.buyer.identity?.value ?? '', nationality: d.buyer.identity?.nationality ?? '' },
-  lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate, ai: null })),
+  lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: null })),
 });
 const orNull = (value: string): string | null => (value.trim() === '' ? null : value.trim());
 // The form as the server takes it. A quantity or price is read the reader's way ("1.500.000", "1,5") into the plain decimal; one that is empty or unclear goes
@@ -126,8 +127,8 @@ const isBlankLine = (l: LineState) => l.description.trim() === '' && l.unit.trim
 
 // What the coworker proposed, put into the form (#2505). The proposed lines take the place of the blank ones, or follow the lines a person already wrote (at most what a draft holds); the buyer is
 // filled only while the form has none of its own. Everything is marked as the coworker's until it is edited, and nothing is saved.
-function applySuggestion(s: FormState, proposal: EInvoiceSuggested): FormState {
-  const proposed: LineState[] = proposal.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate, ai: l.vatFrom }));
+export function applySuggestion(s: FormState, proposal: EInvoiceSuggested, locale: Locale): FormState {
+  const proposed: LineState[] = proposal.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: l.vatFrom }));
   const kept = s.lines.filter((l) => !isBlankLine(l));
   const lines = [...kept, ...proposed].slice(0, EINVOICE_DRAFT_MAX_LINES);
   const b = s.buyer;
@@ -476,14 +477,14 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
         onCopy={(invoice) => {
           // The counts come from the form as it is now; the form itself changes through the updater, so a proposal that lands in the same tick is not overwritten.
           const replaceBuyerOf = copiedBuyer.current;
-          const done = applyPrevious(form, invoice, replaceBuyerOf);
+          const done = applyPrevious(form, invoice, replaceBuyerOf, locale);
           copiedBuyer.current = invoice.buyer.partyId;
-          setForm((s) => applyPrevious(s, invoice, replaceBuyerOf).state);
+          setForm((s) => applyPrevious(s, invoice, replaceBuyerOf, locale).state);
           return { added: done.added, rateChanged: done.rateChanged };
         }}
       />
       <CrmSource onAdd={(sentence) => setAiText((text) => appendSource(text, sentence, EINVOICE_SUGGEST_TEXT_MAX))} />
-      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal))} />
+      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} />
       {form.buyerAi && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="invoice-buyer-ai">
           <Badge variant="proposal">{t('ai.badge')}</Badge> <span className="ml-1">{t('ai.buyerNote')}</span>
@@ -1331,6 +1332,7 @@ function EodTransmissionAlert({ draft }: { draft: EInvoiceDraftSummary }) {
 export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSearch } = {}) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const entity = useChosenEntity();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery(orpc.org.get.queryOptions());
@@ -1410,7 +1412,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             {
               ...blankLine(),
               description: prefillDescription,
-              ...(prefill?.unitPrice ? { unitPrice: prefill.unitPrice } : {}),
+              ...(prefill?.unitPrice ? { unitPrice: showDecimal(prefill.unitPrice, locale) } : {}),
               ...(prefill?.vatRate ? { vatRate: prefill.vatRate } : {}),
             },
           ],
@@ -1433,7 +1435,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       setEditing(blankForm(defaultSeries?.id ?? ''));
       return;
     }
-    setEditing(fromDraft(await client.einvoice.drafts.get({ draftId })));
+    setEditing(fromDraft(await client.einvoice.drafts.get({ draftId }), locale));
   };
 
   return (
