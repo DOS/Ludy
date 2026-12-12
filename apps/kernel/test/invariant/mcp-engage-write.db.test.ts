@@ -32,6 +32,8 @@ const ADS = 'ludy.ads.draft';
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
+// Step 0 (#8200 part 2b): `ludy_kernel.proposal` joins the engage tables in step 1 (an UPDATE branch for withdrawing a pending proposal the sealed grant made). Optional in the helper's list until step 1 graduates it into ENGAGE_TABLES.
+const ENGAGE_TABLES_PENDING = ['ludy_kernel.proposal'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -230,7 +232,9 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // Step 0 (#8175 PR 2): `ludy_kernel.conversation_intent_guard()` already exists on dev (currently user-only) and will call `ctx_mcp_engage_write()` in Step 1 so `ludy_conversation_set_intent` can set a conversation's closed-enum intent
       // under `ludy.engage.write` (stamping `intent_set_by` = grantor); allowed here as an optional pending caller until Step 1 graduates it into the exact list.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      const pendingCallers = ['ludy_kernel.conversation_intent_guard()'];
+      // Step 0 (#8200 part 2b): the trigger `mcp_proposal_withdraw_grant()` (checks the sealed grant against `requested_by_grant` on a withdrawal) and `refuse_agent_write()` (one narrow exception: an UPDATE of `ludy_kernel.proposal` in the engage
+      // context, the statement itself judged by `mcp_write_row_ok` and that trigger) call `ctx_mcp_engage_write()` in step 1; optional here until step 1 graduates them into the exact list.
+      const pendingCallers = ['ludy_kernel.conversation_intent_guard()', 'ludy_kernel.mcp_proposal_withdraw_grant()', 'ludy_kernel.refuse_agent_write()'];
       expect(callers.map((r) => r.n).filter((n) => !pendingCallers.includes(n))).toEqual([
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
         'ludy_kernel.ctx_mcp_engage_write()',
@@ -716,7 +720,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     const engageBranch = def.slice(engageIdx, adsIdx);
     const adsBranch = notesIdx === -1 ? def.slice(adsIdx) : def.slice(adsIdx, notesIdx);
     const named = (text: string) => [...text.matchAll(/p_table = '([a-z_]+\.[a-z_]+)'/g)].map((m) => m[1] as string).sort();
-    expect(named(engageBranch)).toStrictEqual([...ENGAGE_TABLES].sort());
+    expect(named(engageBranch).filter((t) => !ENGAGE_TABLES_PENDING.includes(t))).toStrictEqual([...ENGAGE_TABLES].sort());
     expect(named(adsBranch)).toStrictEqual([...ADS_TABLES].sort());
     if (notesIdx !== -1) {
       expect(named(def.slice(notesIdx))).toStrictEqual([...NOTES_DRAFT_TABLES].sort());
