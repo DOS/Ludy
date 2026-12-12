@@ -295,10 +295,11 @@ suite('booking no-show status, Home line, rebook invite, and Dy MCP flow (#8185)
     expect(mailRow.source).toBe('crm.booking.rebook_invite');
     expect(mailRow.status).toBe('queued');
     const rendered = await renderBookingMail({
-      to: 'lan@noshow.test',
+      messageId: invitedNoShow.mailId,
       subject: mailRow.subject,
       payload: mailRow.payload,
       publicUrl: 'https://app.ludy.test',
+      inboundAddress: null,
       brand: 'Ludy',
       execute: <T>(command: string, input: unknown) => worker.execute<T>(command, input, { actor: { type: 'system', component: 'mail-worker' }, orgId: o.orgId }),
     });
