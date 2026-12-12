@@ -2,6 +2,7 @@
 // Stage 21 (S21-1, #8267): Probation 30/60-day milestone due queue & Zalo OA / Telegram / Slack PDPL reminders DB tests.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -21,6 +22,8 @@ import {
   SUBJECT_WRAP_INFO,
   SubjectVault,
   parseVaultKey,
+  type CommandContext,
+  type QueryContext,
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { addCalendarDaysIso } from '@ludy/l10n-vn';
@@ -263,15 +266,16 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
     legalEntityId = leRowA.rows[0]!.id;
 
     const leRowB = await adminPool.query<{ id: string }>(
-      `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default) VALUES ($1, 'Chi nhanh B', false) RETURNING id`,
-      [orgId],
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default, created_by)
+       VALUES ($1, 'Chi nhanh B', 'branch', false, $2) RETURNING id`,
+      [orgId, users.owner],
     );
     legalEntityBId = leRowB.rows[0]!.id;
 
     await adminPool.query(
-      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, legal_entity_id, role)
-       VALUES ($1, $2, $3, 'admin')`,
-      [orgId, users.scopedAdmin, legalEntityId],
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4)`,
+      [orgId, users.scopedAdmin, legalEntityId, users.owner],
     );
 
     const otherLe = await adminPool.query<{ id: string }>(
@@ -682,15 +686,88 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       exec('owner', 'hr.probation.reminders.send', { legalEntityId: otherEntityId }),
     ).rejects.toMatchObject({ code: 'HR_LEGAL_ENTITY_NOT_FOUND', status: 404 });
 
-    // LE-scoped admin only sees LE A when legalEntityId is omitted, and gets 403 for LE B
-    const scopedQueue = await query<HrProbationDueQueueView>('scopedAdmin', 'hr.probation.due_queue', {});
-    expect(scopedQueue.items.map((i) => i.employeeId)).toEqual([empA]);
-    await expect(
-      query('scopedAdmin', 'hr.probation.due_queue', { legalEntityId: legalEntityBId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-    await expect(
-      exec('scopedAdmin', 'hr.probation.reminders.send', { legalEntityId: legalEntityBId }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    // LE-scoped context only sees LE A when legalEntityId is omitted (RLS + legalEntityScopeSql),
+    // and defense-in-depth ctx_le_scope() refuses LE B with 403 FORBIDDEN.
+    const dueQueueDef = hrQueries.find((q) => q.name === 'hr.probation.due_queue')!;
+    const remindersSendDef = hrCommands.find((c) => c.name === 'hr.probation.reminders.send')!;
+    const adminDb = createDb(adminPool);
+    const makeQueryCtx = (trx: QueryContext['trx']): QueryContext => ({
+      trx,
+      orgId,
+      actor: asUser('scopedAdmin'),
+      role: 'admin',
+      query: async () => ({ status: 'not_installed' as const, module: 'hr' }),
+      reviserOf: () => null,
+      agent: null,
+      memberVy: null,
+      installed: () => true,
+      command: () => null,
+      open: async () => ({ erased: true as const }),
+      openMany: async () => [],
+    });
+    const makeCommandCtx = (trx: CommandContext['trx']): CommandContext => ({
+      ...makeQueryCtx(trx),
+      commandId: randomUUID(),
+      proposalId: null,
+      now: new Date(),
+      build: 'test',
+      emit: async () => randomUUID(),
+      activity: async () => undefined,
+      audit: () => undefined,
+      permissionEntity: () => undefined,
+      seal: async (_ref, _place, value) => value,
+      subjectHash: async () => '0'.repeat(64),
+      keyedHash: () => '0'.repeat(64),
+      keyedHashKeyId: () => 'test-key',
+      run: async <O>() => undefined as O,
+      tryRun: async <O>() => ({ ok: true as const, value: undefined as O }),
+      numbering: {
+        allocate: async () => {
+          throw new Error('unexpected allocate');
+        },
+        void: async () => {
+          throw new Error('unexpected void');
+        },
+      },
+    });
+
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${orgId}::uuid,
+        'actor', 'user',
+        'user', ${users.scopedAdmin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${legalEntityId}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      const scopedQueue = (await dueQueueDef.handler(makeQueryCtx(trx), {})) as HrProbationDueQueueView;
+      expect(scopedQueue.items.map((i) => i.employeeId)).toEqual([empA]);
+      await expect(
+        dueQueueDef.handler(makeQueryCtx(trx), { legalEntityId: legalEntityBId }),
+      ).rejects.toMatchObject({ code: 'HR_LEGAL_ENTITY_NOT_FOUND', status: 404 });
+    });
+
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${orgId}::uuid,
+        'actor', 'user',
+        'user', ${users.scopedAdmin}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${legalEntityId}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+
+      await expect(
+        dueQueueDef.handler(makeQueryCtx(trx), { legalEntityId: legalEntityBId }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      await expect(
+        remindersSendDef.handler(makeCommandCtx(trx), { legalEntityId: legalEntityBId }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    });
   });
 
   it('blocks cross-entity personal manager channel routing when plain-member manager belongs to another legal entity without role_assignment', async () => {
