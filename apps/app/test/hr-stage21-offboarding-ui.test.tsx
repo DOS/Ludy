@@ -268,7 +268,7 @@ describe('HR Stage 21 S21-2 Pre-Exit Readiness & Final Settlement UI (#8268)', (
           <HrOffboardingPanel employeeId={EMP_ID} defaultEndedOn="2026-12-31" />
         </I18nProvider>
       </QueryClientProvider>,
-    );
+    ).replaceAll('&amp;', '&');
     expect(htmlEn).toContain(en.hrStage8d.offboarding.preExitReadinessTitle);
     expect(htmlEn).toContain(en.hrStage8d.offboarding.clearanceRemindBtn);
     expect(htmlEn).toContain(en.hrStage8d.offboarding.syncSettlementBtn);

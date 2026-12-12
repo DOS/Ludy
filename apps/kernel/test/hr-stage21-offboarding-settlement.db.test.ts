@@ -40,7 +40,6 @@ import {
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { HrChatSaveBudget, saveHrChatChannel } from '../src/hr-chat-save.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
-import { enterUser } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 vi.mock('@ludy/l10n-vn', async (importOriginal) => {
@@ -603,7 +602,7 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
       o2.exec(o2.admin, 'hr.offboarding.sync_final_settlement', { employeeId: o1.emp1, endedOn: exitDate }),
     ).rejects.toMatchObject({ code: 'HR_EMPLOYEE_NOT_FOUND', status: 404 });
 
-    // Narrowed le_scope to a second legal entity blocks access with 403 FORBIDDEN.
+    // Entity-scoped user assigned only to secondLeId is rejected with 403 FORBIDDEN on emp1 (default entity).
     const secondLeId = (
       await adminPool.query<{ id: string }>(
         `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
@@ -611,31 +610,26 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
         [o1.orgId, o1.owner],
       )
     ).rows[0]!.id;
-    const scopedToken = enterUser({
-      userId: o1.admin,
-      orgId: o1.orgId,
-      role: 'admin',
-      leScope: [secondLeId],
-      sessionId: randomUUID(),
-      aal: 'aal1',
+    const scopedUser = await upsertIdentity(createDb(appPool), {
+      issuer: 'hrs21_2',
+      subject: `scoped-${randomUUID().slice(0, 8)}`,
+      email: `scoped-${randomUUID().slice(0, 8)}@hrs21.test`,
+      name: 'Scoped Branch User S21',
     });
-    const scopedActor: UserActor = {
-      type: 'user',
-      userId: o1.admin,
-      aal: 'aal1',
-      sessionId: randomUUID(),
-      contextToken: scopedToken,
-    };
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [o1.orgId, scopedUser],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4)`,
+      [o1.orgId, scopedUser, secondLeId, o1.owner],
+    );
     await expect(
-      o1.exec(o1.admin, 'hr.offboarding.clearance_remind', { employeeId: o1.emp1, targets: 'both' }, scopedActor),
+      o1.exec(scopedUser, 'hr.offboarding.clearance_remind', { employeeId: o1.emp1, targets: 'both' }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     await expect(
-      o1.exec(
-        o1.admin,
-        'hr.offboarding.sync_final_settlement',
-        { employeeId: o1.emp1, endedOn: exitDate },
-        scopedActor,
-      ),
+      o1.exec(scopedUser, 'hr.offboarding.sync_final_settlement', { employeeId: o1.emp1, endedOn: exitDate }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Erased employee returns 409 HR_EMPLOYEE_ERASED.
