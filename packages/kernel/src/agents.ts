@@ -1062,6 +1062,27 @@ export const portalOtpCleanup = defineCommand({
   },
 });
 
+// Nightly keeping duty (#8344, Wave 17A Slice 2, ADR-0053): prunes expired/invalidated note share link OTP challenges via definer even if Notes is switched off.
+export const noteShareOtpCleanup = defineCommand({
+  name: 'kernel.notes_share.otp_cleanup',
+  input: z.strictObject({
+    cutoff: z.iso.datetime({ offset: true }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ deleted: number }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ hệ thống mới dọn mã OTP chia sẻ ghi chú');
+    }
+    const { rows } = await sql<{ deleted: number }>`
+      SELECT ludy_notes.cleanup_note_share_otp_org(${input.cutoff}::timestamptz) AS deleted`.execute(ctx.trx);
+    const deleted = Number(rows[0]?.deleted ?? 0);
+    ctx.audit({ deleted });
+    return { deleted };
+  },
+});
+
 // A person edits a task's title, description, due date or seat (projects plan docs/plan/projects.md step P1, #2588).
 // Refused while an agent's run holds a live lease on the task (TASK_CHECKED_OUT), when the new seat is archived
 // (POSITION_ARCHIVED) or when the new seat's holder cannot read the task's legal entity (OUTSIDE_LEGAL_ENTITY).
@@ -2619,6 +2640,7 @@ export const agentCommands = [
   createTaskFromTriage,
   roadmapOtpCleanup,
   portalOtpCleanup,
+  noteShareOtpCleanup,
   updateTask,
   checkoutTask,
   commentTask,

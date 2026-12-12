@@ -302,3 +302,38 @@ export async function sweepNoteAttachmentBlobs(deps: {
     },
   });
 }
+
+export const NOTE_SHARE_OTP_RETENTION_HOURS = 24;
+const NOTE_SHARE_OTP_SWEEP_BATCH = 500;
+const NOTE_SHARE_OTP_CLEANUP_ACTOR = { type: 'system' as const, component: 'worker:notes-share-otp-cleanup' };
+
+export async function sweepNoteShareOtpCleanup(deps: {
+  workerDb: Db;
+  runtime: Runtime;
+  now?: Date;
+  log?: Pick<Console, 'log' | 'error'>;
+}): Promise<{ orgs: number; deleted: number }> {
+  const log = deps.log ?? console;
+  const nowMs = (deps.now ?? new Date()).getTime();
+  const cutoff = new Date(nowMs - NOTE_SHARE_OTP_RETENTION_HOURS * 3_600_000);
+  const { rows: orgs } = await sql<{ org_id: string }>`
+    SELECT org_id
+      FROM ludy_notes.cleanup_note_share_otp_due_orgs(${cutoff}::timestamptz, ${NOTE_SHARE_OTP_SWEEP_BATCH}::int)
+     ORDER BY org_id ASC`.execute(deps.workerDb);
+
+  const totals = { orgs: 0, deleted: 0 };
+  for (const row of orgs) {
+    try {
+      const res = await deps.runtime.execute<{ deleted: number }>(
+        'kernel.notes_share.otp_cleanup',
+        { cutoff: cutoff.toISOString() },
+        { actor: NOTE_SHARE_OTP_CLEANUP_ACTOR, orgId: row.org_id },
+      );
+      totals.orgs += 1;
+      totals.deleted += res.deleted;
+    } catch (error) {
+      log.error(`[notes-share-otp-cleanup] org ${row.org_id.slice(0, 8)} failed`, error instanceof Error ? error.name : 'error');
+    }
+  }
+  return totals;
+}
