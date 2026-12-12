@@ -58,6 +58,8 @@ const ORDER_SUMMARY_KEYS = [
 ].sort();
 
 const ORDER_FULL_KEYS = [...ORDER_SUMMARY_KEYS, 'acceptedVia', 'buyer', 'cancelReason', 'deliveries', 'lines'].sort();
+// Step 0 (#8178): `znsNoticeConsent` (`{ proven, validPhone, phoneLast3 }`, never full phone digits) joins `crm.mcp.sales_order` in Step 1. Optional here before Step 1 registers it; Step 1 graduates it into ORDER_FULL_KEYS and pins its exact shape.
+const ORDER_FULL_KEYS_PENDING = ['znsNoticeConsent'];
 const BUYER_KEYS = ['kind', 'name', 'taxCode'].sort();
 const LINE_KEYS = ['amount', 'description', 'discountPercent', 'kind', 'lineNo', 'quantity', 'unit', 'unitPrice', 'vatAmount', 'vatRate'].sort();
 const DELIVERY_KEYS = ['deliveredOn', 'lineNo', 'reversed'].sort();
@@ -472,7 +474,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
   describe('crm.mcp.sales_order', () => {
     it('reads a confirmed business order with buyer, lines, deliveries (including reversed), scrubbed text, and zero forbidden fields', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o1 });
-      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      const keys = Object.keys(full);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS_PENDING.includes(k)).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS.includes(k) && !ORDER_FULL_KEYS_PENDING.includes(k))).toEqual([]);
       expect(full.tainted).toBe(true);
       expect(full).toMatchObject({
         id: order.o1,
@@ -535,7 +539,9 @@ suite('the CRM sales order MCP reads (#6707)', () => {
 
     it('reads a cancelled consumer order with consumer buyer kind, acceptedVia, and scrubbed cancelReason', async () => {
       const full = await getOrder('owner', 'company', { orderId: order.o2 });
-      expect(Object.keys(full).sort()).toEqual(ORDER_FULL_KEYS);
+      const keys = Object.keys(full);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS_PENDING.includes(k)).sort()).toEqual(ORDER_FULL_KEYS);
+      expect(keys.filter((k) => !ORDER_FULL_KEYS.includes(k) && !ORDER_FULL_KEYS_PENDING.includes(k))).toEqual([]);
       expect(full).toMatchObject({
         id: order.o2,
         status: 'cancelled',
