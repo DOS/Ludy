@@ -2,7 +2,7 @@
 // The open slots of one channel's queue in a range (#1158), as one function so the calendar's read (`social.queue.open_slots`) and the campaign pack's MCP read (`social.mcp.queue_slots`, #8177) give the same answer
 // under their own access lists: a query that calls another through `ctx.query` is checked against the other's access list again, which a grant would fail, so both call this.
 import { sql } from 'kysely';
-import type { QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
 import { channelNotAllowed, channelScope, mayUse } from './channel-access.ts';
 import { openSlots, type QueueSpec } from './domain/queue.ts';
 import { takenSlots } from './variants.ts';
@@ -21,6 +21,10 @@ export interface OpenSlotsAnswer {
 
 // Only a channel the caller may use (#1081); a channel with no queue, or of another org, answers no slots.
 export async function readOpenSlots(ctx: QueryContext, input: { connectionId: string; from: string; to: string }): Promise<OpenSlotsAnswer> {
+  // The range is bounded here too, not only by the callers' input schemas: a later caller cannot ask for more than a month.
+  const start = Date.parse(input.from);
+  const end = Date.parse(input.to);
+  if (Number.isNaN(start) || Number.isNaN(end) || end <= start || end - start > OPEN_SLOT_DAYS * 86_400_000) throw new DomainError('VALIDATION', 422, `Khoảng thời gian phải dài tối đa ${OPEN_SLOT_DAYS} ngày`);
   if (!mayUse(await channelScope(ctx), input.connectionId)) throw channelNotAllowed([input.connectionId]);
   const queue = await ctx.trx
     .selectFrom('ludy_social.queue')
