@@ -12442,6 +12442,7 @@ export const vi = {
       docx: 'Tải về Word (.docx)',
       docxLanguageLabel: 'Ngôn ngữ tệp Word',
       docxOriginal: 'Bản gốc ({lang})',
+      docxBilingual: 'Song ngữ (Việt / Anh)',
       printHint: 'Trình duyệt sẽ in trang này. Chọn "Lưu dưới dạng PDF" nếu bạn muốn có tệp.',
       viewLanguageLabel: 'Ngôn ngữ hiển thị biên bản',
       viewOriginal: 'Bản gốc',

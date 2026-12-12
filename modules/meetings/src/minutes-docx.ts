@@ -78,15 +78,18 @@ export const minutesDocxDownload = defineQuery({
     if (!result && items.length === 0) throw new DomainError('MINUTES_NOT_PUBLISHED', 409, 'The recorder has not shared the minutes yet');
 
     const originalLang: MeetingLanguage = meeting.language === 'en' ? 'en' : 'vi';
-    const targetLang: MeetingLanguage = input.language ?? originalLang;
+    const bilingual = input.bilingual === true;
+    const otherLang: MeetingLanguage = originalLang === 'vi' ? 'en' : 'vi';
+    const targetLang: MeetingLanguage = bilingual ? originalLang : (input.language ?? originalLang);
+    const versionLang: MeetingLanguage | null = bilingual ? otherLang : targetLang !== originalLang ? targetLang : null;
     let versionSegments: Map<string, string> | null = null;
-    if (targetLang !== originalLang) {
+    if (versionLang !== null) {
       const version = await ctx.trx
         .selectFrom('ludy_meetings.minutes_version')
         .select(['language', 'body'])
         .where('org_id', '=', ctx.orgId)
         .where('meeting_id', '=', input.meetingId)
-        .where('language', '=', targetLang)
+        .where('language', '=', versionLang)
         .executeTakeFirst();
       if (!version) {
         throw new DomainError('MINUTES_VERSION_NOT_FOUND', 404, 'Chưa có bản dịch biên bản được đăng cho ngôn ngữ này');
@@ -114,36 +117,50 @@ export const minutesDocxDownload = defineQuery({
     const parsedTemplate = zMeetingSummaryTemplate.safeParse(meeting.summary_template);
     const template: MeetingSummaryTemplate = parsedTemplate.success ? parsedTemplate.data : 'general';
     const copy = template === 'custom' && meeting.minutes_template_sections !== null ? parseStoredSections(meeting.minutes_template_sections) : null;
-    const summaryText = versionSegments ? (versionSegments.get('summary') ?? '') : (result?.summary ?? '');
-    let sections: MinutesDocSection[] = [];
-    if (summaryText.trim() !== '') {
-      const defs = templateSections(template, copy);
+    const defs = templateSections(template, copy);
+    const buildSections = (summaryText: string, lang: MeetingLanguage): MinutesDocSection[] => {
+      if (summaryText.trim() === '') return [];
       const parsed = textToSections(template, summaryText, copy);
-      const headingTitle = (key: string) => (template !== 'custom' && targetLang === 'en' ? EN_SECTION_TITLES[template]?.[key] : undefined) ?? defs.find((d) => d.key === key)?.title ?? key;
+      const headingTitle = (key: string) => (template !== 'custom' && lang === 'en' ? EN_SECTION_TITLES[template]?.[key] : undefined) ?? defs.find((d) => d.key === key)?.title ?? key;
       // Text not in the template's form (the template changed since it was shared, or a second-language version translated headings) is shown whole, as it was shared.
-      sections = parsed
+      return parsed
         ? parsed
             .filter((s) => s.text !== '')
             .map((s, i) => ({ heading: `${i + 1}. ${headingTitle(s.key)}`, text: s.text }))
         : summaryText.trim() === '-'
           ? []
           : [{ heading: null, text: summaryText }];
-    }
+    };
+
     const rawDecisions = result && Array.isArray(result.decisions) ? (result.decisions as unknown[]) : [];
-    const conclusions = versionSegments
-      ? rawDecisions.flatMap((_, idx) => {
-          const translated = versionSegments.get(`decision:${idx}`);
-          return typeof translated === 'string' && translated.trim() !== '' ? [translated] : [];
-        })
-      : rawDecisions.filter((d): d is string => typeof d === 'string' && d.trim() !== '');
-    const actions = versionSegments
+    const translatedDecisions = (segMap: Map<string, string>) =>
+      rawDecisions.flatMap((_, idx) => {
+        const translated = segMap.get(`decision:${idx}`);
+        return typeof translated === 'string' && translated.trim() !== '' ? [translated] : [];
+      });
+    const originalDecisions = rawDecisions.filter((d): d is string => typeof d === 'string' && d.trim() !== '');
+    const originalActions = items.map((i) => ({ title: i.title, owner: i.who_parsed ? nameOf(i.who_parsed) : null, due: dueText(i.when_parsed) }));
+
+    const singleTranslated = !bilingual && versionSegments !== null;
+    const sections = buildSections(singleTranslated ? (versionSegments.get('summary') ?? '') : (result?.summary ?? ''), targetLang);
+    const conclusions = singleTranslated ? translatedDecisions(versionSegments) : originalDecisions;
+    const actions = singleTranslated
       ? items.flatMap((i) => {
           const translatedTitle = versionSegments.get(`item:${i.id}`);
           return translatedTitle !== undefined && translatedTitle.trim() !== ''
             ? [{ title: translatedTitle, owner: i.who_parsed ? nameOf(i.who_parsed) : null, due: dueText(i.when_parsed) }]
             : [];
         })
-      : items.map((i) => ({ title: i.title, owner: i.who_parsed ? nameOf(i.who_parsed) : null, due: dueText(i.when_parsed) }));
+      : originalActions;
+    const secondary =
+      bilingual && versionSegments !== null
+        ? {
+            language: otherLang,
+            sections: buildSections(versionSegments.get('summary') ?? '', otherLang),
+            conclusions: translatedDecisions(versionSegments),
+            actionTitles: items.map((i) => versionSegments.get(`item:${i.id}`)?.trim() ?? ''),
+          }
+        : undefined;
     const company = await ctx.trx.selectFrom('ludy_kernel.tenant').select('name').where('org_id', '=', ctx.orgId).executeTakeFirst();
     const startedAt = new Date((meeting.started_at ?? meeting.created_at) as Date | string);
     const from = vnMoment(startedAt);
@@ -160,10 +177,11 @@ export const minutesDocxDownload = defineQuery({
       sections,
       conclusions,
       actions,
+      ...(secondary ? { secondary } : {}),
     };
     const bytes = buildMinutesDocx(doc);
     return zMinutesDocx.parse({
-      filename: minutesFilename(meeting.title, `${from.year}-${from.month}-${from.day}`, targetLang),
+      filename: minutesFilename(meeting.title, `${from.year}-${from.month}-${from.day}`, targetLang, bilingual),
       mimeType: MINUTES_DOCX_MIME,
       bytes: bytes.length,
       contentBase64: Buffer.from(bytes).toString('base64'),
