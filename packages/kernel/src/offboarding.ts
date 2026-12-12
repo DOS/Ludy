@@ -396,6 +396,11 @@ export const EXPORT_TABLES = {
     from: '(SELECT m.* FROM ludy_projects.project_comms_message m WHERE m.scheduled_for IS NULL OR m.published_at IS NOT NULL)',
     omit: ['search'],
   },
+  // Exclude attachments belonging to unpublished author-private scheduled comms drafts (#8340).
+  'projects.project_comms_attachment': {
+    from: '(SELECT a.* FROM ludy_projects.project_comms_attachment a WHERE EXISTS (SELECT 1 FROM ludy_projects.project_comms_message m WHERE m.org_id = a.org_id AND m.id = a.message_id AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)))',
+    omit: [],
+  },
   'projects.project_custom_field': { from: 'ludy_projects.project_custom_field', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },

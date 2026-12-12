@@ -63,6 +63,13 @@ import {
 } from './labels.ts';
 import {
   projectCommsAiDigestSource,
+  projectCommsAttachmentCreate,
+  projectCommsAttachmentDelete,
+  projectCommsAttachmentDownloadMeta,
+  projectCommsAttachmentList,
+  projectCommsBookmarkAdd,
+  projectCommsBookmarkRemove,
+  projectCommsBookmarksList,
   projectCommsChannelCreate,
   projectCommsChannelList,
   projectCommsChannelUpdate,
@@ -79,6 +86,7 @@ import {
   projectCommsThreadMarkRead,
   projectCommsThreadUpdate,
   type ProjectCommsAiDigestSource,
+  type ProjectCommsAttachmentDownloadMeta,
 } from './comms.ts';
 import {
   projectSavedViewCommands,
@@ -519,6 +527,14 @@ export {
   type ProjectCustomFieldAiSchemaSource,
   projectCommsAiDigestSource,
   type ProjectCommsAiDigestSource,
+  projectCommsAttachmentCreate,
+  projectCommsAttachmentDelete,
+  projectCommsAttachmentDownloadMeta,
+  projectCommsAttachmentList,
+  type ProjectCommsAttachmentDownloadMeta,
+  projectCommsBookmarkAdd,
+  projectCommsBookmarkRemove,
+  projectCommsBookmarksList,
   projectCommsChannelCreate,
   projectCommsChannelList,
   projectCommsChannelUpdate,

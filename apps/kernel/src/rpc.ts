@@ -313,7 +313,11 @@ import {
   prepareProjectCustomFieldSchemaSuggestions,
   projectCustomFieldsAi,
 } from './project-custom-fields-ai.ts';
-import { prepareProjectCommsThreadDigest, projectCommsAi } from './project-comms-ai.ts';
+import {
+  prepareProjectCommsDecisionNoteDraft,
+  prepareProjectCommsThreadDigest,
+  projectCommsAi,
+} from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
@@ -1382,8 +1386,18 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const projectCommsCoworker = projectCommsAi(
-    conversationReader?.projectCommsThreadDigest
-      ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
+    conversationReader
+      ? {
+          ...(conversationReader.projectCommsThreadDigest
+            ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectCommsDecisionNoteDraft
+            ? {
+                projectCommsDecisionNoteDraft:
+                  conversationReader.projectCommsDecisionNoteDraft.bind(conversationReader),
+              }
+            : {}),
+        }
       : null,
     suggestionBudget(),
   );
@@ -9181,6 +9195,22 @@ export function createRpcHandler(
               );
             }),
           ),
+          decisionNoteDraft: os.projects.comms.threads.decisionNoteDraft.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectCommsAiDigestSource>(
+                'projects.comms.ai_digest_source',
+                { projectId: input.projectId, threadId: input.threadId },
+                { actor, orgId },
+              );
+              return prepareProjectCommsDecisionNoteDraft(
+                projectCommsCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.locale ?? 'vi',
+              );
+            }),
+          ),
         },
         messages: {
           create: os.projects.comms.messages.create.handler(projectsCommand('projects.comms.message.create')),
@@ -9198,6 +9228,15 @@ export function createRpcHandler(
           list: os.projects.comms.scheduled.list.handler(projectsQuery('projects.comms.scheduled.list')),
           update: os.projects.comms.scheduled.update.handler(projectsCommand('projects.comms.scheduled.update')),
           cancel: os.projects.comms.scheduled.cancel.handler(projectsCommand('projects.comms.scheduled.cancel')),
+        },
+        bookmarks: {
+          list: os.projects.comms.bookmarks.list.handler(projectsQuery('projects.comms.bookmarks_list')),
+          add: os.projects.comms.bookmarks.add.handler(projectsCommand('projects.comms.bookmark_add')),
+          remove: os.projects.comms.bookmarks.remove.handler(projectsCommand('projects.comms.bookmark_remove')),
+        },
+        attachments: {
+          list: os.projects.comms.attachments.list.handler(projectsQuery('projects.comms.attachment.list')),
+          delete: os.projects.comms.attachments.delete.handler(projectsCommand('projects.comms.attachment.delete')),
         },
       },
       savedView: {
