@@ -3,8 +3,8 @@
 -- booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) is approved like
 -- the other Engage twins: owner or admin, four-eyes with the one-person path (P10), fresh second factor (P11), and live (it
 -- runs crm.event_type.create as the approver).
--- Kept equal to approval.ts (POLICIES, APPROVAL_POLICY_VERSION 32) by apps/kernel/test/invariant/proposal-approve-gate.db.test.ts.
--- Restated whole from 20270522100000_ludy_kernel_approval_policy_occasion_pack_apply.sql with the one command added.
+-- Kept equal to approval.ts (POLICIES, APPROVAL_POLICY_VERSION 33) by apps/kernel/test/invariant/proposal-approve-gate.db.test.ts.
+-- Restated whole from 20270523120000_ludy_kernel_approval_policy_booking_rebook_invite.sql with the one command added.
 -- Idempotent; applied files stay untouched. Also adds the twin to ludy_kernel.mcp_proposal_command.
 SET LOCAL lock_timeout = '2s';
 
@@ -23,7 +23,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                          'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.zalo.broadcast_send_approved',
                          'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.event_type.create_approved',
                          'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
-                         'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
+                         'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
                          'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
                          'email.campaign.schedule_approved',
@@ -46,7 +46,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.zalo.broadcast_send_approved',
                        'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.event_type.create_approved',
                        'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
-                       'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
+                       'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
                        'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
                        'email.campaign.schedule_approved',

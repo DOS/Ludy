@@ -10,8 +10,10 @@ import {
   auditValue,
   tableWrite,
   zId,
+  zProjectAttachmentSetPortalCuratedInput,
   zProjectTaskAttachmentDeleteInput,
   zProjectTaskAttachmentListInput,
+  type ProjectAttachmentSetPortalCuratedResult,
   type ProjectTaskAttachment,
   type ProjectTaskAttachmentDeleteResult,
   type ProjectTaskAttachmentListResult,
@@ -49,6 +51,7 @@ interface AttachmentRow {
   content_type: string;
   size_bytes: number;
   sha256: string;
+  portal_curated: boolean;
   created_at: Date | string;
 }
 
@@ -63,6 +66,7 @@ function toAttachmentView(row: AttachmentRow): ProjectTaskAttachment {
     contentType: row.content_type,
     sizeBytes: row.size_bytes,
     sha256: row.sha256,
+    portalCurated: row.portal_curated,
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -179,6 +183,7 @@ export const projectTaskAttachmentCreate = defineCommand({
         'content_type',
         'size_bytes',
         'sha256',
+        'portal_curated',
         'created_at',
       ])
       .executeTakeFirstOrThrow();
@@ -238,6 +243,7 @@ export const projectTaskAttachmentList = defineQuery({
         'content_type',
         'size_bytes',
         'sha256',
+        'portal_curated',
         'created_at',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -374,9 +380,97 @@ export const projectTaskAttachmentDelete = defineCommand({
   },
 });
 
+export const projectAttachmentSetPortalCurated = defineCommand({
+  name: 'projects.attachment.set_portal_curated',
+  input: zProjectAttachmentSetPortalCuratedInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [tableWrite(TABLES, 'ludy_projects', 'task_attachment', ['portal_curated', 'updated_at'])],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectAttachmentSetPortalCuratedResult> => {
+    userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(project);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_projects.task_attachment')
+      .select(['id', 'project_task_id', 'task_id', 'filename'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.attachmentId)
+      .executeTakeFirst();
+    if (!existing) throw attachmentNotFound();
+
+    // Canonical lock order: ludy_kernel.task -> ludy_projects.project_task.
+    const task = await ctx.trx
+      .selectFrom('ludy_kernel.task')
+      .select(['id', 'checkout_run_id', 'lock_expires_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.task_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!task) throw taskNotFound();
+
+    const pt = await ctx.trx
+      .selectFrom('ludy_projects.project_task')
+      .select(['id', 'task_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.project_task_id)
+      .where('task_id', '=', task.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!pt) throw taskNotFound();
+    assertTaskNotCheckedOut(task, ctx.now);
+
+    const updated = await ctx.trx
+      .updateTable('ludy_projects.task_attachment')
+      .set({
+        portal_curated: input.portalCurated,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'project_id',
+        'project_task_id',
+        'task_id',
+        'uploaded_by',
+        'filename',
+        'content_type',
+        'size_bytes',
+        'sha256',
+        'portal_curated',
+        'created_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    const portalCurated = updated.portal_curated;
+    ctx.audit({
+      projectId: project.id,
+      projectTaskId: pt.id,
+      taskId: pt.task_id,
+      attachmentId: updated.id,
+      filename: auditValue(TASK_ATTACHMENT, 'filename', updated.filename),
+      portalCurated,
+    });
+    await ctx.emit('projects.attachment.portal_curated_updated', {
+      projectId: project.id,
+      taskId: pt.task_id,
+      attachmentId: updated.id,
+      portalCurated,
+    });
+    return { attachment: toAttachmentView(updated) };
+  },
+});
+
 export const projectTaskAttachmentCommands = [
   projectTaskAttachmentCreate,
   projectTaskAttachmentDelete,
+  projectAttachmentSetPortalCurated,
 ] as const;
 export const projectTaskAttachmentQueries = [
   projectTaskAttachmentList,

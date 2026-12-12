@@ -360,7 +360,7 @@ function AddEventType({
   empty,
 }: {
   slug: string;
-  orgName?: string;
+  orgName?: string | undefined;
   members: readonly EventTypeMember[];
   me: string;
   manager: boolean;
@@ -440,7 +440,7 @@ export function EventTypesCard({
   role,
 }: {
   slug: string;
-  orgName?: string;
+  orgName?: string | undefined;
   members: readonly EventTypeMember[];
   me: string;
   role: EventTypeMember['role'];

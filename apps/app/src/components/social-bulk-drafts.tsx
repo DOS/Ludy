@@ -7,8 +7,8 @@ import { Link } from '@tanstack/react-router';
 import { useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
-import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { captionFromFilename, type IssueCode } from '@ludy/mod-social/contract';
@@ -23,7 +23,19 @@ import { useChannelScope } from './social-channel-access.tsx';
 
 type Result = Awaited<ReturnType<typeof client.social.posts.createFromMedia>>;
 
-export function DraftsFromMediaPanel({ slug, files, onClose, onCreated }: { slug: string; files: readonly LibraryItem[]; onClose: () => void; onCreated: () => void }) {
+export function DraftsFromMediaPanel({
+  slug,
+  files,
+  onClose,
+  onCreated,
+  returnTo,
+}: {
+  slug: string;
+  files: readonly LibraryItem[];
+  onClose: () => void;
+  onCreated: () => void;
+  returnTo?: () => HTMLElement | null;
+}) {
   const t = useTranslations('social.bulkDrafts');
   const ts = useTranslations('social');
   const f = useFormat();
@@ -65,11 +77,22 @@ export function DraftsFromMediaPanel({ slug, files, onClose, onCreated }: { slug
   const sample = files[0];
   const snippetList = snippets.data ?? [];
   return (
-    <Card className="block space-y-4 p-4" role="dialog" aria-label={t('title', { count: files.length })}>
-      <div>
-        <h3 className="text-sm font-medium text-foreground">{t('title', { count: files.length })}</h3>
-        <p className="text-xs text-subtle-foreground">{t('hint')}</p>
-      </div>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        closeLabel={t('close')}
+        finalFocus={() => returnTo?.() ?? true}
+        className="sm:max-w-lg"
+        data-testid="bulk-drafts-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>{t('title', { count: files.length })}</DialogTitle>
+          <DialogDescription>{t('hint')}</DialogDescription>
+        </DialogHeader>
 
       <fieldset className="space-y-1.5">
         <legend className="text-sm font-medium text-foreground">{t('channels')}</legend>
@@ -125,15 +148,15 @@ export function DraftsFromMediaPanel({ slug, files, onClose, onCreated }: { slug
         </span>
       </label>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <DialogFooter>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          {t('close')}
+        </Button>
         <Button size="sm" disabled={!request || create.isPending} onClick={() => create.mutate()}>
           {create.isPending ? <Spinner className="text-current" /> : null}
           {t('create', { count: files.length })}
         </Button>
-        <Button size="sm" variant="ghost" className="ml-auto" onClick={onClose}>
-          {t('close')}
-        </Button>
-      </div>
+      </DialogFooter>
       {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
       {(channels.error || snippets.error) && <ErrorText>{errorMessage(channels.error ?? snippets.error)}</ErrorText>}
 
@@ -177,6 +200,7 @@ export function DraftsFromMediaPanel({ slug, files, onClose, onCreated }: { slug
           </ul>
         </div>
       )}
-    </Card>
+      </DialogContent>
+    </Dialog>
   );
 }

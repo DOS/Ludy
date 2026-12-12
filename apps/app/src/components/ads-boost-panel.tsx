@@ -77,7 +77,7 @@ export function BoostPanel({
   // The ad account to start with: the one a draft being continued belongs to (else the first).
   accountId?: string;
   // A pending boost proposal opened directly from the post card (including Uy's autoboost proposals, #8207).
-  initialProposalId?: string | null;
+  initialProposalId?: string | null | undefined;
   // Whether the AI coworker suggested this post, so the panel says so.
   suggestedBy?: boolean;
   onClose: () => void;
