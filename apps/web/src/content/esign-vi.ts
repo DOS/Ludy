@@ -33,12 +33,12 @@ export const esignVi = {
   },
   groups: {
     title: 'Việc Ludy eSign làm hôm nay',
-    lead: 'Từ soạn hợp đồng, thẻ tóm tắt 3 dòng trước ký (bên gửi, giá trị, hạn) trên di động đến thu cọc & lưu kiểm toán.',
+    lead: 'Từ soạn thảo, tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & nhắc nhóm 1 chạm đến thu cọc & kiểm toán.',
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
         title: '9 mẫu SME, 5 bộ hồ sơ & kho điều khoản',
-        lead: '5 bộ hồ sơ SME nhiều tệp, tự điền MST từ CRM, biên bản nghiệm thu & thanh lý 1 chạm.',
+        lead: 'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm; biên bản nghiệm thu & thanh lý 1 chạm.',
         points: [
           '9 mẫu SME, kho điều khoản dùng lại, tự điền MST từ CRM & nhân bản đổi đối tác',
           'Chuyển Word (.docx) sang PDF A4, gửi theo lô, danh bạ người ký & so sánh sửa',
@@ -68,7 +68,7 @@ export const esignVi = {
         lead: 'Xác minh QR không cần đăng nhập, cổng tra cứu khách & lưu hợp đồng ký giấy vào Kho.',
         points: [
           'Làm sạch nền ảnh chữ ký, đối ký 1 chạm; thư mục Q1-Q4 1 chạm, xếp lô & CSV Kho',
-          'Lưu lô PDF ký giấy vào Kho, chuỗi hợp đồng theo đối tác, thư mục gắn sao & ZIP',
+          'Hồ sơ đối tác (công nợ theo tiền tệ, CSV & bản in) & chuỗi hợp đồng theo đối tác',
         ],
       },
       {
@@ -111,8 +111,8 @@ export const esignVi = {
     lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách khi bạn yêu cầu. Tắt AI vẫn chạy đủ 100% luồng cốt lõi.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Tóm tắt trước duyệt (ô ký thiếu, hồ sơ), kiểm độ rõ chữ ký & danh sách giấy tờ',
-      'Rà sổ tay kiểm giá trị/VAT & phạt 8%, tóm tắt 3 dòng cọc/gia hạn & nháp lời mời',
+      'Tóm tắt trước duyệt & hồ sơ đối tác, kiểm chữ ký, gợi ý giấy tờ thiếu trong bộ',
+      'Rà sổ tay kiểm giá trị/VAT & phạt 8%, tóm tắt 3 dòng, nháp lời mời & nhắc nhóm',
       'Gợi ý ô ký PDF form 2 bước, soạn nháp việc Ludy Projects & ghi chú thanh toán',
     ],
     doesNotTitle: `${N.gm} không làm`,
@@ -240,7 +240,7 @@ export const esignVi = {
     },
     sealing: {
       title: 'Niêm phong SHA-256 & Kho Q1-Q4',
-      sub: 'Xác minh QR · Thư mục quý Q1-Q4 & biên bản A4',
+      sub: 'Xác minh QR · Lưu lô PDF ký giấy · thư mục gắn sao',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
       nodes: ['Đã ký', 'Thư mục Q1-Q4', 'Biên bản A4'],
