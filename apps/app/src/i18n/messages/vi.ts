@@ -25556,6 +25556,13 @@ export const vi = {
       pack: { create: 'Tạo bộ bài', noChannel: 'Đã tạo nhãn và ghi chú trên lịch. Kết nối một kênh để tạo bản nháp.', done: 'Đã tạo bộ bài ({count, plural, other {# bài}})' },
       composing: 'Đang soạn bài cho dịp {name} ({date}); bài được hẹn trước vài ngày, bạn có thể đổi giờ.',
       brief: 'Bài đăng cho dịp {name} ({date}): lời chúc và ưu đãi của cửa hàng, giọng thân thiện.',
+      settings: {
+        title: 'Nhắc dịp bán hàng lớn',
+        hint: 'Chọn dịp mà {marketing} nhắc chuẩn bị bộ bài trước 3 tuần, hiện trên Lịch và Trang chủ. Mặc định bật tất cả.',
+        hintNoAi: 'Chọn dịp bán hàng lớn hiện nhắc trên Lịch và Trang chủ. Mặc định bật tất cả.',
+        adminsOnly: 'Chỉ chủ sở hữu và quản trị viên đổi được mục này.',
+        switchLabel: 'Bật nhắc cho dịp {name}',
+      },
       names: { new_year: 'Tết Dương lịch', valentine: 'Lễ Tình nhân', women_day: 'Quốc tế Phụ nữ 8/3', reunification: 'Giải phóng miền Nam 30/4', labour_day: 'Quốc tế Lao động 1/5', mothers_day: 'Ngày của Mẹ', children_day: 'Quốc tế Thiếu nhi 1/6', fathers_day: 'Ngày của Cha', national_day: 'Quốc khánh 2/9', sale_9_9: 'Ngày đôi 9.9', sale_10_10: 'Ngày đôi 10.10', vietnam_women_day: 'Phụ nữ Việt Nam 20/10', halloween: 'Halloween', sale_11_11: 'Ngày đôi 11.11', teachers_day: 'Nhà giáo Việt Nam 20/11', black_friday: 'Black Friday', sale_12_12: 'Ngày đôi 12.12', christmas: 'Giáng sinh', tet: 'Tết Nguyên đán', first_full_moon: 'Rằm tháng Giêng', hung_kings: 'Giỗ Tổ Hùng Vương', vu_lan: 'Lễ Vu Lan', mid_autumn: 'Tết Trung thu', kitchen_gods: 'Ông Công Ông Táo' },
     },
     bio: {
@@ -34507,7 +34514,10 @@ export const vi = {
       },
     },
     social: {
-      wake: { facts: 'Xem các bài đăng lỗi và hàng đợi sắp hết bài để gọi đồng nghiệp AI vào việc' },
+      wake: {
+        facts: 'Xem các bài đăng lỗi và hàng đợi sắp hết bài để gọi đồng nghiệp AI vào việc',
+        occasions: 'Xem các dịp bán hàng lớn đang tắt nhắc để lọc lịch gọi đồng nghiệp AI',
+      },
       account: {
         audience_due: 'Kiểm tra đã đến lúc cập nhật số người theo dõi chưa',
         connection_version: 'Đọc phiên bản kết nối kênh',
@@ -34696,6 +34706,10 @@ export const vi = {
         mail: 'Gửi thư thông báo',
         mute: 'Bật hoặc tắt thông báo mạng xã hội',
         read: 'Đánh dấu đã đọc thông báo mạng xã hội',
+      },
+      occasion: {
+        off_list: 'Xem các dịp bán hàng lớn đang tắt nhắc',
+        set: 'Bật hoặc tắt nhắc cho một dịp bán hàng lớn',
       },
       overview: {
         figures: 'Đọc số liệu mạng xã hội cho Tổng quan',

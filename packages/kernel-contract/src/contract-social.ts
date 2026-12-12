@@ -110,7 +110,7 @@ import {
   zSocialSavedView,
   zSocialSavedViewSave,
 } from './schemas.ts';
-import { SOCIAL_PACK_OCCASIONS } from './engage-wake.ts';
+import { SOCIAL_PACK_OCCASIONS, zEngageWakeOccasions, zSocialPackOccasion } from './engage-wake.ts';
 
 export const AI_DRAFT_IMAGES_MAX = 4;
 export const AI_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -602,6 +602,13 @@ export const socialContract = {
     mute: oc.input(z.strictObject({ kind: zSocialNotificationKind, muted: z.boolean() })).output(z.object({ kind: zSocialNotificationKind, muted: z.boolean() })),
     // The viewer's Social emails on or off (#579).
     mail: oc.input(z.strictObject({ enabled: z.boolean() })).output(z.object({ enabled: z.boolean() })),
+  },
+  // Per-org switch per campaign pack occasion (#8318): default ON, owners and admins toggle in Social settings.
+  occasions: {
+    off: oc.input(z.object({})).output(zEngageWakeOccasions),
+    set: oc
+      .input(z.strictObject({ occasion: zSocialPackOccasion, enabled: z.boolean() }))
+      .output(z.strictObject({ occasion: zSocialPackOccasion, enabled: z.boolean() })),
   },
   // Account growth (#645): each channel's daily followers and reach over the last days.
   accounts: {

@@ -161,6 +161,8 @@ const REACHABLE = [
   'crm.wake.review_asks:ludy.read',
   'kernel.mcp.review_links:ludy.read',
   'social.wake.facts:ludy.read',
+  // Per-org switched-off campaign pack occasions (#8318, graduated from Step 0 #8377): ids-only list of switched-off occasion words (`tet`, `women_day`, `vietnam_women_day`, `black_friday`), for a company grant of an owner or admin only (never tenant text or another org's switches). Pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
+  'social.wake.occasions:ludy.read',
   'kernel.wake.channels:ludy.read',
   // Meta Lead Ads wake read for Dy (#8175 PR 2, graduated from Step 0 #8246): newly arrived open `kind = 'lead'` threads in the last 24 hours,
   // returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone; pinned in test/invariant/mcp-wake-lead-new.db.test.ts.
@@ -235,11 +237,10 @@ const SIGN_READS: readonly string[] = [];
 // `social.mcp.media_library` and `social.mcp.brand_context` (#6819): graduated into REACHABLE in step 1; pinned in test/invariant/mcp-social-media-brand.db.test.ts.
 // `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
 // (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduated into REACHABLE in step 1 (#8177).
-// `social.wake.occasions` (#8318, step 0): ids-only list of campaign pack occasion words (`tet`, `women_day`, `vietnam_women_day`, `black_friday`) switched off by the org, for a company grant of an owner or admin only (never tenant text or another org's switches). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `social.wake.occasions` (#8318): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
-  'social.wake.occasions:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
@@ -597,8 +598,8 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
         });
       }
     }
-    // Step 0 (#8318): once social.wake.occasions is registered, pin that a company grant of the owner reads the org's switched-off occasions while the same owner's member-bound grant and browser sessions (owner and member) are refused 403.
-    if (socialQueries.some((q) => q.name === 'social.wake.occasions')) {
+    // Step 1 (#8318, graduated from #8377): pin that a company grant of the owner reads the org's switched-off occasions while the same owner's member-bound grant and browser sessions (owner and member) are refused 403.
+    {
       const memberGrant = randomUUID();
       await admin(async (c) => {
         await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);

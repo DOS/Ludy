@@ -268,6 +268,13 @@ export type EngageWakeChannels = z.infer<typeof zEngageWakeChannels>;
 // modules/social/src/domain/occasions.ts, which takes this list as its own.
 export const SOCIAL_PACK_OCCASIONS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
 export type SocialPackOccasion = (typeof SOCIAL_PACK_OCCASIONS)[number];
+export const zSocialPackOccasion = z.enum(SOCIAL_PACK_OCCASIONS);
+
+// social.wake.occasions (#8318): ids-only list of campaign pack occasions the org switched off (default ON), for a company grant of an owner or admin only.
+export const zEngageWakeOccasions = z.strictObject({
+  off: z.array(zSocialPackOccasion).max(SOCIAL_PACK_OCCASIONS.length),
+});
+export type EngageWakeOccasions = z.infer<typeof zEngageWakeOccasions>;
 
 // kernel.wake.leads (#8175 PR 2): newly arrived open Meta Lead Ads threads (`kind = 'lead'`) in the last 24 hours,
 // returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone.

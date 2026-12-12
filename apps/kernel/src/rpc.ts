@@ -4959,6 +4959,10 @@ export function createRpcHandler(
         mute: os.social.notifications.mute.handler(socialCommand('social.notification.mute')),
         mail: os.social.notifications.mail.handler(socialCommand('social.notification.mail')),
       },
+      occasions: {
+        off: os.social.occasions.off.handler(socialQuery('social.occasion.off_list')),
+        set: os.social.occasions.set.handler(socialCommand('social.occasion.set')),
+      },
       accounts: {
         trends: os.social.accounts.trends.handler(socialQuery('social.account.trends')),
       },

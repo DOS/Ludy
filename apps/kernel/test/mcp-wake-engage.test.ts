@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -168,6 +169,33 @@ describe('Engage wake feed helpers', () => {
     expect(occasionItems(new Date('2027-11-05T05:00:00.000Z')).map((i) => i.data)).toEqual([{ occasion: 'black_friday', on: '2027-11-26' }]);
     // A year later the same occasion is a new key, so it wakes again.
     expect(occasionItems(new Date('2028-01-05T05:00:00.000Z')).map((i) => i.key)).toEqual([`social_occasion_ahead:${OCCASION_KEY_IDS.tet}:2028-01-26`]);
+    // Per-org off switches (#8318): switched-off occasions emit nothing while others still wake.
+    expect(occasionItems(new Date('2027-01-15T18:00:00.000Z'), ['tet'])).toEqual([]);
+    expect(occasionItems(new Date('2027-01-15T18:00:00.000Z'), new Set(['black_friday']))).toEqual(items);
+  });
+
+  it('fails closed on social.occasion_ahead when social.wake.occasions errors or returns a malformed payload (#8318)', async () => {
+    const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
+    const plan = { kind: 'company' as const, scopes: ['ludy.read', 'ludy.social.draft'], appsOff: [], unansweredHours: 4, replyWindowHours: 3, quoteDays: 5 };
+    const at = () => new Date('2027-01-16T05:00:00.000Z');
+    const makeRuntime = (occasionsReply: () => Promise<unknown>) =>
+      ({
+        query: async (name: string) => {
+          if (name === 'kernel.wake.conversations') return { newInbound: [], unanswered: [], replyWindow: [], comments: [], reviews: [] };
+          if (name === 'social.wake.facts') return { postsFailed: [], queuesLow: [] };
+          if (name === 'social.wake.occasions') return occasionsReply();
+          throw new Error(`unexpected query ${name}`);
+        },
+      }) as unknown as Runtime;
+
+    // Empty off list emits Tết 2027.
+    expect((await engageWakeFeed(makeRuntime(async () => ({ off: [] })), at).read(grant, plan)).map((i) => i.data)).toEqual([{ occasion: 'tet', on: '2027-02-06' }]);
+    // Switched off emits nothing.
+    expect(await engageWakeFeed(makeRuntime(async () => ({ off: ['tet'] })), at).read(grant, plan)).toEqual([]);
+    // Read error fails closed (emits nothing).
+    expect(await engageWakeFeed(makeRuntime(async () => { throw new Error('db unavailable'); }), at).read(grant, plan)).toEqual([]);
+    // Malformed payload fails closed (emits nothing).
+    expect(await engageWakeFeed(makeRuntime(async () => ({ off: ['unknown_occasion'] })), at).read(grant, plan)).toEqual([]);
   });
 
   it('turns shipment tracking updates into distinct keys per (shipment, status) and unshipped orders into one key per order (#8176)', () => {

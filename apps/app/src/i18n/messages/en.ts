@@ -25552,6 +25552,13 @@ export const en = {
       pack: { create: 'Set up the campaign pack', noChannel: 'Label and calendar note made. Connect a channel to get the drafts.', done: 'Campaign pack set up ({count, plural, one {# post} other {# posts}})' },
       composing: 'Writing a post for {name} ({date}); it is planned a few days before, and you can change the time.',
       brief: 'A post for {name} ({date}): the shop\'s wishes and offer, in a friendly voice.',
+      settings: {
+        title: 'Big selling occasion reminders',
+        hint: 'Choose which occasions {marketing} reminds you about 3 weeks ahead, and shows on the Calendar and Home. All are on by default.',
+        hintNoAi: 'Choose which big selling occasions show reminders on the Calendar and Home. All are on by default.',
+        adminsOnly: 'Only owners and admins can change this setting.',
+        switchLabel: 'Toggle reminder for {name}',
+      },
       names: { new_year: "New Year's Day", valentine: "Valentine's Day", women_day: "International Women's Day", reunification: 'Reunification Day (30/4)', labour_day: 'Labour Day', mothers_day: "Mother's Day", children_day: "Children's Day", fathers_day: "Father's Day", national_day: 'National Day (2/9)', sale_9_9: '9.9 sale', sale_10_10: '10.10 sale', vietnam_women_day: "Vietnamese Women's Day (20/10)", halloween: 'Halloween', sale_11_11: '11.11 sale', teachers_day: "Teachers' Day (20/11)", black_friday: 'Black Friday', sale_12_12: '12.12 sale', christmas: 'Christmas', tet: 'Lunar New Year (Tết)', first_full_moon: 'First Full Moon', hung_kings: 'Hung Kings Festival', vu_lan: 'Vu Lan', mid_autumn: 'Mid-Autumn Festival', kitchen_gods: 'Kitchen Gods Day' },
     },
     bio: {
@@ -34503,7 +34510,10 @@ export const en = {
       },
     },
     social: {
-      wake: { facts: 'Read the failed posts and low queues that call an AI coworker in' },
+      wake: {
+        facts: 'Read the failed posts and low queues that call an AI coworker in',
+        occasions: 'Read which big selling occasions are switched off before waking an AI coworker',
+      },
       account: {
         audience_due: 'Check whether the audience is due',
         connection_version: "Read a channel connection's version",
@@ -34692,6 +34702,10 @@ export const en = {
         mail: 'Mail a notification',
         mute: 'Turn social notifications on or off',
         read: 'Mark social notifications read',
+      },
+      occasion: {
+        off_list: 'Read which big selling occasions are switched off',
+        set: 'Turn a big selling occasion reminder on or off',
       },
       overview: {
         figures: 'Read the social figures for the overview',

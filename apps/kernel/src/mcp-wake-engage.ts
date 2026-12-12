@@ -19,7 +19,7 @@
 //   engage.channel_broken           a Social or messaging channel whose sign-in expired or broke (kernel.wake.channels)  window: the day the status changed
 //   social.post_failed              a post a channel failed to publish, in the last week (social.wake.facts)           window: the day it failed
 //   social.queue_low                a queue that ran low and told the team (social.wake.facts)                         window: the day of the dip
-//   social.occasion_ahead           an occasion of the campaign pack (Tết, 8/3, 20/10, Black Friday) is three weeks away (pure date rules, no read)   window: the occasion's day
+//   social.occasion_ahead           an occasion of the campaign pack (Tết, 8/3, 20/10, Black Friday) is three weeks away (social.wake.occasions filters switched-off occasions)   window: the occasion's day
 //   ads.pace_over                   a monthly cap on course to be passed (from ads.mcp.flags, as the Ads screen)       window: the month
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
@@ -38,6 +38,7 @@ import {
   zEngageWakeCrmSignals,
   zEngageWakeEmail,
   zEngageWakeLeads,
+  zEngageWakeOccasions,
   zEngageWakeSocial,
   zAdsFlag,
   type AdsFlag,
@@ -198,10 +199,13 @@ export const OCCASION_KEY_IDS: Readonly<Record<SocialPackOccasion, string>> = Ob
   black_friday: '00000000-0000-4000-8000-0000000000a4',
 });
 
-// The occasion campaign pack (#8177): the occasions whose wake is open on `now`'s day in Vietnam (three weeks ahead, and a week more for a late sweep), from the pure date rules of the Social module (the lunar calendar
-// included, no date typed by hand). Every grant is offered the same answer, and the "seen" rule sends each occasion once: the carried data is the occasion word and its day.
-export function occasionItems(now: Date): LineWakeItem[] {
-  return packOccasionsDue(vietnamDayOf(now)).map((o) => ({ type: 'social.occasion_ahead', key: wakeKey('social.occasion_ahead', OCCASION_KEY_IDS[o.id], o.date), data: { occasion: o.id, on: o.date } }));
+// The occasion campaign pack (#8177, #8318): the occasions whose wake is open on `now`'s day in Vietnam (three weeks ahead, and a week more for a late sweep), from the pure date rules of the Social module (the lunar
+// calendar included, no date typed by hand), skipping any occasion the org switched off. The "seen" rule sends each occasion once: the carried data is the occasion word and its day.
+export function occasionItems(now: Date, off: ReadonlySet<SocialPackOccasion> | readonly SocialPackOccasion[] = []): LineWakeItem[] {
+  const muted = off instanceof Set ? off : new Set(off);
+  return packOccasionsDue(vietnamDayOf(now))
+    .filter((o) => !muted.has(o.id))
+    .map((o) => ({ type: 'social.occasion_ahead', key: wakeKey('social.occasion_ahead', OCCASION_KEY_IDS[o.id], o.date), data: { occasion: o.id, on: o.date } }));
 }
 
 // A channel whose sign-in expired or broke (kernel.wake.channels), once for the day its status changed.
@@ -496,10 +500,15 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           (pages) => ({ postsFailed: pages.flatMap((p) => p.postsFailed), queuesLow: pages.flatMap((p) => p.queuesLow) }),
           (p) => p.postsFailed.length >= ENGAGE_WAKE_ROWS_MAX || p.queuesLow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
-        if (facts) {
-          out.push(...socialItems(facts));
-          // The campaign pack's occasions: a date rule with no read of its own, so it rides the Social facts read: an org without the Social module or its entitlement (no facts) hears nothing for a tool it cannot see.
-          out.push(...occasionItems(now()));
+        if (facts) out.push(...socialItems(facts));
+        // The campaign pack's occasions (#8177, #8318): read the org's off switches only when a pack wake window is open;
+        // fail closed when the read is unavailable (including Social module off/unentitled) or malformed so a switched-off occasion never wakes Uy.
+        const current = now();
+        if (packOccasionsDue(vietnamDayOf(current)).length > 0) {
+          const raw = await readOrNull<unknown>(runtime, 'social.wake.occasions', {}, grant, plan);
+          const parsed = raw === null ? null : zEngageWakeOccasions.safeParse(raw);
+          if (parsed?.success) out.push(...occasionItems(current, parsed.data.off));
+          else if (parsed) console.warn(`[mcp-wake-engage] social.wake.occasions for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
         }
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
