@@ -506,4 +506,60 @@ describe('MonthEndHubView rendering', () => {
     });
     expect(extractSubmittedOnValue(vnSevenAm)).toBe('2026-11-19');
   });
+
+  it('uses plain Vietnamese and consistent approval-queue and month-close copy across Accounting (#8290)', async () => {
+    const viMessages = catalog('vi') as {
+      financeMonthEndHub: Record<string, unknown>;
+      inbox: { queueRegion: string };
+      salesInvoices: { issueAwaiting: string };
+      vouchers: { form: { intro: string } };
+      stock: { closeMonth: string; closeSubmit: string; closeDirectSubmit: string };
+      financeCosting: { stockClosePendingNotice: string; stats: { stockPendingHint: string } };
+      lyOps: { actionCreatedNotice: string; actionOpenInbox: string; quickLookup: { monthClose: string } };
+    };
+
+    const hubCopy = JSON.stringify(viMessages.financeMonthEndHub);
+    expect(hubCopy).not.toContain('Hộp duyệt');
+    expect(hubCopy).not.toContain('Hộp thư');
+    expect(hubCopy).not.toContain('Tóm tắt xác định');
+    expect(hubCopy).not.toContain('Lưu trữ bất biến');
+    expect(hubCopy).not.toContain('finance.vat.file');
+    expect(hubCopy).not.toContain('Chốt kỳ kho');
+    expect(hubCopy).not.toContain('khóa sổ kỳ');
+    expect(hubCopy.toLowerCase()).not.toContain('biên nhận nộp thuế');
+    expect(hubCopy).toContain('Chứng từ chờ duyệt');
+    expect(hubCopy).toContain('Tóm tắt tự động');
+    expect(hubCopy).toContain('Lưu trữ không thể sửa xóa');
+    expect(hubCopy).toContain('Trạng thái nộp tờ khai tháng này');
+    expect(hubCopy).toContain('đạt hoặc vượt ngưỡng');
+    expect(hubCopy).toContain('số tiền bất thường');
+    expect(hubCopy).toContain('Bút toán lương đã đảo');
+
+    expect(viMessages.inbox.queueRegion).toBe('Danh sách chứng từ chờ duyệt');
+    expect(viMessages.salesInvoices.issueAwaiting).toContain('Chứng từ chờ duyệt');
+    expect(viMessages.salesInvoices.issueAwaiting).not.toContain('Hộp thư');
+    expect(viMessages.vouchers.form.intro).toContain('Chứng từ chờ duyệt');
+    expect(viMessages.vouchers.form.intro).not.toContain('Hộp duyệt');
+    expect(viMessages.lyOps.actionCreatedNotice).toContain('Chứng từ chờ duyệt');
+    expect(viMessages.lyOps.actionOpenInbox).toBe('Mở Chứng từ chờ duyệt');
+
+    expect(viMessages.stock.closeMonth).toContain('Chốt sổ kho');
+    expect(viMessages.stock.closeSubmit).toContain('chốt sổ kho');
+    expect(viMessages.stock.closeDirectSubmit).toContain('Chốt sổ kho');
+    expect(viMessages.financeCosting.stockClosePendingNotice).toContain('chốt sổ kho');
+    expect(viMessages.financeCosting.stockClosePendingNotice).not.toContain('Đóng kỳ kho');
+    expect(viMessages.financeCosting.stats.stockPendingHint).toBe('Chưa chốt sổ kho');
+    expect(viMessages.lyOps.quickLookup.monthClose).toBe('Chốt sổ tháng');
+
+    const viHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'viewer',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+    });
+    expect(viHtml).toContain('Lưu trữ không thể sửa xóa');
+    expect(viHtml).toContain('Trạng thái nộp tờ khai tháng này');
+    expect(viHtml).not.toContain('finance.vat.file');
+    expect(viHtml).not.toContain('Tóm tắt xác định');
+  });
 });
