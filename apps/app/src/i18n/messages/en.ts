@@ -19820,7 +19820,7 @@ export const en = {
       hidden_true: 'Hide the comment',
       hidden_false: 'Show the comment again',
       recipientMismatch: 'This email address is not the customer\'s email on file: compare it with "Send to" and check it before approving.',
-      conversationMoved: 'The conversation has a newer message than the one the AI read, so approving will be refused. Read it; the AI coworker will write a new reply.',
+      conversationMoved: 'A newer message came after the one the AI read, so approving is refused. Read it, then reply or ask the AI for a new one.',
       slot_campaign: 'The whole campaign',
       slot_ad_set: 'The ad set',
       slot_ad_1: 'Ad 1',

@@ -19819,7 +19819,7 @@ export const vi = {
       hidden_true: 'Ẩn bình luận',
       hidden_false: 'Hiện lại bình luận',
       recipientMismatch: 'Địa chỉ email này không phải email đã lưu của khách: hãy đối chiếu với mục "Gửi tới" trước khi duyệt.',
-      conversationMoved: 'Hội thoại đã có tin mới sau tin nhắn mà AI đã đọc, nên duyệt sẽ bị từ chối. Hãy đọc tin mới; đồng nghiệp AI sẽ viết lại câu trả lời.',
+      conversationMoved: 'Có tin mới sau tin AI đã đọc nên duyệt sẽ bị từ chối. Hãy đọc tin mới, rồi trả lời hoặc nhờ AI soạn đề xuất mới.',
       slot_campaign: 'Cả chiến dịch',
       slot_ad_set: 'Nhóm quảng cáo',
       slot_ad_1: 'Quảng cáo 1',

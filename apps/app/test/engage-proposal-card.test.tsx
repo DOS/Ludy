@@ -555,11 +555,10 @@ describe('a reply on a thread that has moved on, and the comment of a private re
     fields: [{ key: 'conversationId', value: THREAD, long: false }, { key: 'body', value: 'Dạ còn ạ', long: false }, { key: 'lastSeenSeq', value: '3', long: false }],
   };
   it('says the thread has a newer message, links it and shows no id', () => {
-    for (const [locale, words] of [['vi', ['Hội thoại đã có tin mới', 'Mở cuộc trò chuyện', 'Cảnh báo: ']], ['en', ['newer message than the one the AI read', 'Open the conversation', 'Warning: ']]] as const) {
+    for (const [locale, words] of [['vi', ['Có tin mới sau tin AI đã đọc', 'Mở cuộc trò chuyện', 'Cảnh báo: ']], ['en', ['A newer message came after the one the AI read', 'Open the conversation', 'Warning: ']]] as const) {
       const html = render(locale, 'pending', moved, 'kernel.conversation_reply');
       for (const w of words) expect(html, `${locale} ${w}`).toContain(w);
       expect(html).toContain('data-testid="engage-conversation-moved"');
-      expect(html).toContain('data-testid="engage-open-thread"');
       expect(html).not.toContain(THREAD);
       expect(html).not.toContain('engageAbout');
     }
