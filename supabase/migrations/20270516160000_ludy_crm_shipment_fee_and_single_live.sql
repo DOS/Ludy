@@ -37,7 +37,7 @@ CREATE INDEX IF NOT EXISTS sales_order_shipment_quoting_idx
 
 CREATE INDEX IF NOT EXISTS sales_order_shipment_pii_redact_due_idx
   ON ludy_crm.sales_order_shipment (org_id, created_at)
-  WHERE pii_redacted_at IS NULL AND status IN ('quoted', 'failed', 'cancelled');
+  WHERE pii_redacted_at IS NULL AND status IN ('quoting', 'quoted', 'failed', 'cancelled');
 
 -- Worker-only definer listing pending 'quoting' shipments for active CRM orgs so relay can enqueue GHN fee quotes
 -- created by crm.mcp.order_shipment_quote (R1 internal) without granting mcp_engage_write access to ludy_kernel.outbox_event.
@@ -54,7 +54,7 @@ $$;
 REVOKE ALL ON FUNCTION ludy_crm.shipment_quote_pending_list(integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_crm.shipment_quote_pending_list(integer) TO ludy_worker;
 
--- Worker-only definer listing orgs with unredacted recipient PII on failed, cancelled, or abandoned quoted shipments (S6 keeping duty; runs even when CRM is off).
+-- Worker-only definer listing orgs with unredacted recipient PII on failed, cancelled, abandoned quoted, or stuck quoting shipments (S6 keeping duty; runs even when CRM is off).
 CREATE OR REPLACE FUNCTION ludy_crm.shipment_pii_redact_orgs(p_quote_before timestamptz, p_limit integer DEFAULT 500)
 RETURNS TABLE(org_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -64,7 +64,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     AND (
       s.status IN ('failed', 'cancelled')
       OR (s.status = 'quoted' AND COALESCE(s.quoted_at, s.created_at) < p_quote_before)
+      OR (s.status = 'quoting' AND s.created_at < p_quote_before)
     )
+  ORDER BY s.org_id ASC
   LIMIT LEAST(GREATEST(COALESCE(p_limit, 500), 1), 500)
 $$;
 REVOKE ALL ON FUNCTION ludy_crm.shipment_pii_redact_orgs(timestamptz, integer) FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;

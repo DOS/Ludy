@@ -392,6 +392,11 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
       SELECT org_id, shipment_id FROM ludy_crm.shipment_quote_pending_list(50)`.execute(workerDb);
     expect(pendingQuotes).toContainEqual({ org_id: a.orgId, shipment_id: dyQuote.shipmentId });
 
+    // Worker rejects malformed 'quoted' settle with missing quotedFeeVnd (#8195).
+    await expect(
+      worker.execute('crm.order.shipment_quote_settle', { shipmentId: dyQuote.shipmentId, status: 'quoted' }, { actor: SYSTEM, orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
     // Worker settles GHN's authoritative fee quote.
     await worker.execute(
       'crm.order.shipment_quote_settle',
@@ -425,14 +430,19 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
     );
     expect(proposed.status).toBe('pending');
 
-    // Approval card reads GHN's fee + quote timestamp directly from ludy_crm.sales_order_shipment, never from AI payload.
+    // Approval card reads GHN's fee + quote timestamp AND authoritative recipient, phone, address, COD, and weight directly from ludy_crm.sales_order_shipment, even for a minimal { orderId, shipmentId } proposal.
     const inboxDetail = await app.query<{ engage: { about: Array<{ label: string; value: string }> } | null }>(
       'kernel.inbox.get',
       { id: proposed.proposalId },
       { actor: asUser(adminUser), orgId: a.orgId },
     );
-    const feeLine = inboxDetail.engage?.about.find((item) => item.label === 'quotedFee')?.value ?? '';
-    expect(feeLine).toMatch(/^41200\.00 VND \(\d{4}-\d{2}-\d{2}T/);
+    const aboutByLabel = new Map((inboxDetail.engage?.about ?? []).map((item) => [item.label, item.value]));
+    expect(aboutByLabel.get('quotedFee')).toMatch(/^41200\.00 VND \(\d{4}-\d{2}-\d{2}T/);
+    expect(aboutByLabel.get('shipmentRecipient')).toBe('Khach B');
+    expect(aboutByLabel.get('shipmentPhone')).toBe('0901234567');
+    expect(aboutByLabel.get('shipmentAddress')).toBe('10 Nguyen Hue, Q1');
+    expect(aboutByLabel.get('shipmentCod')).toBe('100000.00 VND');
+    expect(aboutByLabel.get('shipmentWeight')).toBe('600 g');
 
     // Admin approves with fresh MFA -> executes crm.order.shipment_create and queues shipment with GHN's 41200.00 fee.
     const approved = await app.execute<{ shipmentId: string; status: string; quotedFeeVnd: string }>(
@@ -574,6 +584,7 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
 
     const cancelledId = randomUUID();
     const abandonedQuoteId = randomUUID();
+    const stuckQuotingId = randomUUID();
     const freshQuoteId = randomUUID();
     await admin(async (c) => {
       await c.query(
@@ -587,6 +598,11 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
         [a.orgId, abandonedQuoteId, a.orderId, a.connectionId, a.owner],
       );
       await c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'quoting', 0.00, 500, 'Stuck Quoting User', '0907777777', '7 Stuck St', 1450, '20804', now() - interval '30 hours', $5)`,
+        [a.orgId, stuckQuotingId, a.orderId, a.connectionId, a.owner],
+      );
+      await c.query(
         `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, quoted_at, created_by)
          VALUES ($1, $2, $3, $4, 'ghn', 'quoted', 29000.00, 500, 'Fresh Quote User', '0906666666', '6 Fresh Quote St', 1450, '20804', now() - interval '5 minutes', $5)`,
         [a.orgId, freshQuoteId, a.orderId, a.connectionId, a.owner],
@@ -594,18 +610,20 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
     });
 
     const redactedCount = await sweepCrmShipmentPii({ runtime: worker, workerDb });
-    expect(redactedCount).toBe(2);
+    expect(redactedCount).toBe(3);
 
     const rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: a.orderId }, { actor: asUser(a.owner), orgId: a.orgId });
     const byId = new Map(rows.map((r) => [r.id, r]));
 
-    for (const id of [failedQuote.shipmentId, failShipQuote.shipmentId, cancelledId, abandonedQuoteId]) {
+    for (const id of [failedQuote.shipmentId, failShipQuote.shipmentId, cancelledId, abandonedQuoteId, stuckQuotingId]) {
       const r = byId.get(id);
       expect(r?.recipientName, id).toBeNull();
       expect(r?.recipientPhone, id).toBeNull();
       expect(r?.recipientAddress, id).toBeNull();
       expect(r?.piiRedactedAt, id).toBeTruthy();
     }
+    expect(byId.get(stuckQuotingId)?.status).toBe('failed');
+    expect(byId.get(stuckQuotingId)?.errorCode).toBe('QUOTE_EXPIRED');
     expect(byId.get(liveQuote.shipmentId)).toMatchObject({
       status: 'created',
       recipientName: 'Created Fulfillment User',

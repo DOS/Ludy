@@ -31,12 +31,12 @@ export const SHIPMENT_QUOTE_RETENTION_HOURS = 24;
 export const SHIPMENT_NON_LIVE_STATUSES = ['quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost'] as const;
 const LIVE_SHIPMENT_PREDICATE = sql<boolean>`status NOT IN ('quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost')`;
 
-function pgErrorCode(error: unknown): { code?: string; constraint?: string } {
+function pgErrorCode(error: unknown): { code?: string | undefined; constraint?: string | undefined } {
   if (typeof error !== 'object' || error === null) return {};
   const record = error as { code?: unknown; constraint?: unknown };
   return {
-    code: typeof record.code === 'string' ? record.code : undefined,
-    constraint: typeof record.constraint === 'string' ? record.constraint : undefined,
+    ...(typeof record.code === 'string' ? { code: record.code } : {}),
+    ...(typeof record.constraint === 'string' ? { constraint: record.constraint } : {}),
   };
 }
 
@@ -673,6 +673,9 @@ export const orderShipmentQuoteSettle = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
     const isFailed = input.status === 'failed';
+    if (!isFailed && !input.quotedFeeVnd) {
+      throw new DomainError('VALIDATION', 422, 'Thiếu phí vận chuyển GHN khi xác nhận báo phí');
+    }
     const updated = await ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
@@ -710,6 +713,9 @@ export const orderShipmentSettle = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
     const isFailed = input.status === 'failed';
+    if (!isFailed && !input.quotedFeeVnd) {
+      throw new DomainError('VALIDATION', 422, 'Thiếu phí vận chuyển GHN khi xác nhận báo phí');
+    }
     const updated = await ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
@@ -747,6 +753,23 @@ export const orderShipmentPiiRedact = defineCommand({
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
     const retentionHours = input.quoteRetentionHours ?? SHIPMENT_QUOTE_RETENTION_HOURS;
     const quoteCutoff = new Date(ctx.now.getTime() - retentionHours * 3_600_000);
+    const stuckQuoting = await ctx.trx
+      .updateTable('ludy_crm.sales_order_shipment')
+      .set({
+        status: 'failed',
+        error_code: 'QUOTE_EXPIRED',
+        settled_at: ctx.now,
+        recipient_name: null,
+        recipient_phone: null,
+        recipient_address: null,
+        pii_redacted_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('pii_redacted_at', 'is', null)
+      .where('status', '=', 'quoting')
+      .where('created_at', '<', quoteCutoff)
+      .returning('id')
+      .execute();
     const rows = await ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
@@ -765,8 +788,9 @@ export const orderShipmentPiiRedact = defineCommand({
       )
       .returning('id')
       .execute();
-    ctx.audit({ redacted: rows.length });
-    return { redacted: rows.length };
+    const redacted = stuckQuoting.length + rows.length;
+    ctx.audit({ redacted });
+    return { redacted };
   },
 });
 

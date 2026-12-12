@@ -42,6 +42,8 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const [toWardCode, setToWardCode] = useState('');
   const [weightGrams, setWeightGrams] = useState('500');
   const [codAmountVnd, setCodAmountVnd] = useState('0');
+  const [weightDirty, setWeightDirty] = useState(false);
+  const [codDirty, setCodDirty] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [confirmingOff, setConfirmingOff] = useState(false);
@@ -229,11 +231,25 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
             </label>
             <label className="space-y-1 text-xs">
               <span>{t('weightGrams')}</span>
-              <Input value={weightGrams} onChange={(e) => setWeightGrams(e.target.value)} inputMode="numeric" />
+              <Input
+                value={weightGrams}
+                onChange={(e) => {
+                  setWeightGrams(e.target.value);
+                  setWeightDirty(true);
+                }}
+                inputMode="numeric"
+              />
             </label>
             <label className="space-y-1 text-xs">
               <span>{t('codAmountVnd')}</span>
-              <Input value={codAmountVnd} onChange={(e) => setCodAmountVnd(e.target.value)} inputMode="decimal" />
+              <Input
+                value={codAmountVnd}
+                onChange={(e) => {
+                  setCodAmountVnd(e.target.value);
+                  setCodDirty(true);
+                }}
+                inputMode="decimal"
+              />
             </label>
           </div>
           {latestQuoted ? (
@@ -260,7 +276,12 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
                 createMut.mutate(
                   hasFormInputs
                     ? { ...buildPayload(), shipmentId: latestQuoted.id }
-                    : { orderId, shipmentId: latestQuoted.id },
+                    : {
+                        orderId,
+                        shipmentId: latestQuoted.id,
+                        ...(weightDirty ? { weightGrams: Number.parseInt(weightGrams, 10) } : {}),
+                        ...(codDirty ? { codAmountVnd: codAmountVnd.trim() || '0' } : {}),
+                      },
                 );
               }}
             >
