@@ -1594,6 +1594,7 @@ DECLARE
     'ludy_social.post_label', 'ludy_social.queue_slot', 'ludy_social.queue', 'ludy_social.label',
     'ludy_social.link_preview', 'ludy_social.media_tag', 'ludy_social.metric_snapshot',
     'ludy_social.notification', 'ludy_social.notification_mail_off', 'ludy_social.notification_mute',
+    'ludy_social.occasion_off',
     'ludy_social.post_comment', 'ludy_social.post_media', 'ludy_social.post_version', 'ludy_social.publish_hold', 'ludy_social.report_link',
     'ludy_social.report_schedule_run', 'ludy_social.report_schedule', 'ludy_social.review_feedback',
     'ludy_social.review_link_post', 'ludy_social.review_link', 'ludy_social.short_link_click',

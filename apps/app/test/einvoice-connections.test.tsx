@@ -222,18 +222,26 @@ describe('EInvoiceConnectionsCard', () => {
     expect(bare).toContain(esc(en.einvoiceConnections.taxCodeHint));
   });
 
-  it('shows a password field for a provider that names its fields, with visible labels and a word that they are sealed', () => {
-    const html = card('owner', { providers: [{ id: 'misa', offline: false, connectFields: ['user', 'password'] }, sandbox], connections: [] });
+  it('shows a password field for a provider that names its fields, with localized visible labels and a word that they are sealed', () => {
+    const html = card('owner', { providers: [{ id: 'misa', offline: false, connectFields: ['user', 'password', 'clientId', 'clientSecret', 'customSecretToken'] }, sandbox], connections: [] });
     expect(controlByLabel(html, en.einvoiceConnections.provider)).toContain('<select');
-    expect(controlByLabel(html, 'user')).toContain('type="text"');
-    expect(controlByLabel(html, 'password')).toContain('type="password"');
+    expect(controlByLabel(html, en.einvoiceConnections.connectFields.username)).toContain('type="text"');
+    expect(controlByLabel(html, en.einvoiceConnections.connectFields.password)).toContain('type="password"');
+    expect(controlByLabel(html, en.einvoiceConnections.connectFields.clientId)).toContain('type="text"');
+    expect(controlByLabel(html, en.einvoiceConnections.connectFields.clientSecret)).toContain('type="password"');
+    expect(controlByLabel(html, 'Connection credential 5')).toContain('type="password"');
+    expect(html).not.toContain('>clientId</label>');
+    expect(html).not.toContain('>clientSecret</label>');
+    expect(html).not.toContain('>customSecretToken</label>');
     expect(html).not.toMatch(/<label[^>]*class="[^"]*sr-only/);
     expect(html).toContain(en.einvoiceConnections.fieldsNote);
     expect(html).not.toContain(en.einvoiceConnections.offlineNote);
-    const inVi = card('owner', { locale: 'vi', entities: [entity('e1', 'Công ty TNHH Mẫu', true, null), entity('e2', 'Chi nhánh', false)], providers: [{ id: 'misa', offline: false, connectFields: ['user'] }, sandbox], connections: [] });
+    const inVi = card('owner', { locale: 'vi', entities: [entity('e1', 'Công ty TNHH Mẫu', true, null), entity('e2', 'Chi nhánh', false)], providers: [{ id: 'misa', offline: false, connectFields: ['user', 'taxCode'] }, sandbox], connections: [] });
     expect(controlByLabel(inVi, viMessages.einvoiceConnections.provider)).toContain('<select');
     expect(controlByLabel(inVi, viMessages.einvoiceConnections.entity)).toContain('<select');
     expect(controlByLabel(inVi, viMessages.einvoiceConnections.taxCode)).toContain('<input');
+    expect(controlByLabel(inVi, viMessages.einvoiceConnections.connectFields.username)).toContain('type="text"');
+    expect(controlByLabel(inVi, viMessages.einvoiceConnections.connectFields.taxCode)).toContain('type="text"');
   });
 
   it('draws no card when the deployment offers no provider and nothing is connected, and an empty one for a member', () => {

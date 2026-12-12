@@ -58,11 +58,13 @@ import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  createConcurrencyLimiter,
   filterReminderCustomers,
   isRemindedWithinDays,
   isWithinRepeatGuard,
   mapSendStatusToOutcomeState,
   oneLine,
+  PAYMENT_REMINDER_DRAFT_CONCURRENCY,
   REMINDER_WEEK_DAYS,
   reminderInvalidFields,
   resolveCustomerStage,
@@ -636,15 +638,26 @@ function FactsTotal({ draft }: { draft: PaymentReminderDraft }) {
 
 function Review({ ids, legalEntityId, onClose }: { ids: string[]; legalEntityId: string | undefined; onClose: () => void }) {
   const t = useTranslations('paymentReminders');
+  const runLimited = useMemo(() => createConcurrencyLimiter(PAYMENT_REMINDER_DRAFT_CONCURRENCY), []);
   const results = useQueries({
-    queries: ids.map((partyId) => ({
-      ...orpc.paymentReminders.draft.queryOptions({ input: { partyId, ...(legalEntityId ? { legalEntityId } : {}) } }),
-      staleTime: 0,
-      gcTime: 0,
-      retry: false,
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
-    })),
+    queries: ids.map((partyId) => {
+      const base = orpc.paymentReminders.draft.queryOptions({ input: { partyId, ...(legalEntityId ? { legalEntityId } : {}) } });
+      const baseQueryFn = base.queryFn;
+      return {
+        ...base,
+        ...(typeof baseQueryFn === 'function'
+          ? {
+              queryFn: (ctx: Parameters<typeof baseQueryFn>[0]) =>
+                runLimited(() => Promise.resolve(baseQueryFn(ctx)), ctx.signal),
+            }
+          : {}),
+        staleTime: 0,
+        gcTime: 0,
+        retry: false,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+      };
+    }),
   });
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());

@@ -19,6 +19,7 @@ import {
   zEmailSenderDomainRecordCheck,
   zEmailSenderDomainRef,
   tableWrite,
+  vietnamToday,
   type EmailFrom,
   type EmailSenderDomain,
   type EmailSenderDomainList,
@@ -49,7 +50,7 @@ type DomainFailingReason = 'dns_unavailable' | 'held_elsewhere' | 'dns_mismatch'
 
 /**
  * Notify every owner and admin in the organization when a verified domain transitions to failing
- * and stops marketing sends, deduplicated once per domain per UTC day (#6612).
+ * and stops marketing sends, deduplicated once per domain per Vietnam day (#6612, #8208).
  */
 async function notifyDomainFailing(
   ctx: CommandContext,
@@ -60,7 +61,7 @@ async function notifyDomainFailing(
   await notifyMembers(ctx, {
     kind: 'email.domain_failing',
     users,
-    key: `email_domain_failing:${ctx.orgId}:${input.id}:${ctx.now.toISOString().slice(0, 10)}`,
+    key: `email_domain_failing:${ctx.orgId}:${input.id}:${vietnamToday(ctx.now)}`,
     subject: { type: 'email.sender_domain', id: input.id },
     required: true,
     detail: {

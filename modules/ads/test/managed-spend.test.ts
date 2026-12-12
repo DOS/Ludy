@@ -6,9 +6,15 @@ import { describe, expect, it } from 'vitest';
 import { aggregateManagedSpend, managedSpendMonthRange, resolveManagedSpendMonth } from '../src/managed-spend.ts';
 
 describe('resolveManagedSpendMonth', () => {
-  it('defaults to the current UTC calendar month when omitted', () => {
+  it('defaults to the current Vietnam calendar month (UTC+7) when omitted', () => {
     expect(resolveManagedSpendMonth(undefined, new Date('2026-12-09T23:59:59Z'))).toBe('2026-12');
     expect(resolveManagedSpendMonth(undefined, new Date('2026-01-01T00:00:00Z'))).toBe('2026-01');
+    // 06:00 Vietnam time on the 1st of a month (23:00 UTC on the last day of the prior month).
+    expect(resolveManagedSpendMonth(undefined, new Date('2026-11-30T23:00:00Z'))).toBe('2026-12');
+    // 06:00 Vietnam time on Jan 1 (23:00 UTC on Dec 31 of the prior year).
+    expect(resolveManagedSpendMonth(undefined, new Date('2026-12-31T23:00:00Z'))).toBe('2027-01');
+    // 23:59:59 Vietnam time on Nov 30 (16:59:59 UTC) is still Nov.
+    expect(resolveManagedSpendMonth(undefined, new Date('2026-11-30T16:59:59Z'))).toBe('2026-11');
   });
 
   it('accepts valid YYYY-MM strings', () => {
