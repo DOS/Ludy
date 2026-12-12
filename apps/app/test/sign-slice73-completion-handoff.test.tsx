@@ -30,6 +30,7 @@ import {
   normalizeCompletionCertificateCode,
   normalizeCompletionSha256,
   openPrintableCompletionCertificate,
+  sameOriginStylesheetHrefs,
   type CompletionEnvelopeLike,
   type CompletionSignerLike,
 } from '../src/lib/sign-completion-handoff.ts';
@@ -373,6 +374,123 @@ describe('sign completion handoff pure helpers (#8327)', () => {
     expect(html).toContain('And 3 more signer(s)');
   });
 
+  it('counts approvers apart from signers and labels their time as approval', () => {
+    const withApprover: CompletionSignerLike[] = [
+      ...SIGNERS,
+      {
+        id: 'ap1',
+        name: 'Lê Văn Duyệt',
+        roleLabel: 'Giám đốc',
+        signerRole: 'approver',
+        routingOrder: 0,
+        status: 'signed',
+        signedAt: '2027-01-04T09:00:00.000Z',
+        otpVerifiedAt: null,
+      },
+    ];
+    const dataVi = buildCompletionCertificateData({ envelope: ENVELOPE, signers: withApprover, locale: 'vi', origin: ORIGIN });
+    expect(dataVi).toMatchObject({ totalSigners: 2, signedCount: 2, totalApprovers: 1, approvedCount: 1 });
+    expect(dataVi.signers[0]).toMatchObject({ id: 'ap1', action: 'approve' });
+    const email = buildCompletionHandoffMessage({ data: dataVi, channel: 'email', audience: 'accountant', locale: 'vi' });
+    expect(email.body).toContain('Các bên đã ký và duyệt:');
+    expect(email.body).toContain('- Lê Văn Duyệt (Giám đốc): duyệt lúc 04/01/2027 16:00 (GMT+7), không dùng OTP');
+    expect(buildDeterministicHandoffNote(dataVi, 'vi')).toContain('2/2 người ký, 1/1 người duyệt');
+
+    const dataEn = buildCompletionCertificateData({ envelope: ENVELOPE, signers: withApprover, locale: 'en', origin: ORIGIN });
+    expect(buildDeterministicHandoffNote(dataEn, 'en')).toContain('2/2 signer(s) signed, 1/1 approver(s) approved');
+    const html = buildCompletionCertificatePrintHtml({ data: dataEn, locale: 'en' });
+    expect(html).toContain('Signers and approvers');
+    expect(html).toContain('2/2 signed, 1 verified by OTP. 1/1 approved.');
+    expect(html).toContain('Approved 2027-01-04 16:00 (GMT+7)');
+  });
+
+  it('says the contract was signed at the completion time and the PDF is sealed', () => {
+    const dataVi = buildCompletionCertificateData({ envelope: ENVELOPE, signers: SIGNERS, locale: 'vi', origin: ORIGIN });
+    const vi = buildCompletionHandoffMessage({ data: dataVi, channel: 'email', audience: 'accountant', locale: 'vi' });
+    expect(vi.body).toContain(
+      'Hợp đồng "Hợp đồng dịch vụ kế toán 2027" đã được các bên ký đủ lúc 05/01/2027 10:04 (GMT+7) và bản PDF đã được niêm phong.',
+    );
+    const dataEn = buildCompletionCertificateData({ envelope: ENVELOPE, signers: SIGNERS, locale: 'en', origin: ORIGIN });
+    const en1 = buildCompletionHandoffMessage({ data: dataEn, channel: 'email', audience: 'accountant', locale: 'en' });
+    expect(en1.body).toContain('was signed by all parties at 2027-01-05 10:04 (GMT+7), and the PDF is sealed.');
+    const en2 = buildCompletionHandoffMessage({ data: dataEn, channel: 'email', audience: 'counterparty', locale: 'en' });
+    expect(en2.body).toContain('was fully signed at 2027-01-05 10:04 (GMT+7), and the PDF is sealed.');
+  });
+
+  it('never points the counterparty at a link that is not there', () => {
+    const noCode = { ...ENVELOPE, certificateCode: null };
+    const dataEn = buildCompletionCertificateData({ envelope: noCode, signers: SIGNERS, locale: 'en', origin: ORIGIN });
+    const email = buildCompletionHandoffMessage({ data: dataEn, channel: 'email', audience: 'counterparty', locale: 'en' });
+    expect(email.body).not.toContain('link above');
+    expect(email.body).toContain('You can compare the SHA-256 hash above with the attached sealed PDF.');
+    const noHash = buildCompletionCertificateData({
+      envelope: { ...noCode, sealedSha256: null },
+      signers: SIGNERS,
+      locale: 'vi',
+      origin: ORIGIN,
+    });
+    const emailVi = buildCompletionHandoffMessage({ data: noHash, channel: 'email', audience: 'counterparty', locale: 'vi' });
+    expect(emailVi.body).toContain('Nhờ anh/chị lưu bản PDF đã niêm phong gửi kèm.');
+    const zalo = buildCompletionHandoffMessage({ data: noHash, channel: 'zalo', audience: 'counterparty', locale: 'vi' });
+    expect(zalo.body).not.toContain('bấm link');
+    expect(zalo.body).toContain('File PDF đã niêm phong em gửi ngay sau tin này.');
+    expect(buildDeterministicHandoffNote(noHash, 'vi')).toContain('gửi bản PDF đã niêm phong cho kế toán và đối tác.');
+    expect(buildDeterministicHandoffNote(noHash, 'vi')).not.toContain('link xác thực');
+  });
+
+  it('keeps only same-origin http(s) stylesheets and escapes them into the print document', () => {
+    expect(
+      sameOriginStylesheetHrefs(
+        [
+          '/assets/index.css',
+          `${ORIGIN}/assets/index.css`,
+          'https://evil.example/x.css',
+          'javascript:alert(1)',
+          'data:text/css,body{}',
+        ],
+        ORIGIN,
+      ),
+    ).toEqual([`${ORIGIN}/assets/index.css`]);
+    expect(sameOriginStylesheetHrefs(['/a.css'], null)).toEqual([]);
+    expect(sameOriginStylesheetHrefs(['/a.css'], 'not a url')).toEqual([]);
+    expect(sameOriginStylesheetHrefs(Array.from({ length: 12 }, (_, i) => `/s${i}.css`), ORIGIN)).toHaveLength(8);
+
+    const data = buildCompletionCertificateData({ envelope: ENVELOPE, signers: SIGNERS, locale: 'en', origin: ORIGIN });
+    const html = buildCompletionCertificatePrintHtml({
+      data,
+      locale: 'en',
+      stylesheetHrefs: [`${ORIGIN}/assets/a.css?x="><script>`, 'javascript:alert(1)'],
+    });
+    expect(html).toContain(`<link rel="stylesheet" href="${ORIGIN}/assets/a.css?x=&quot;&gt;&lt;script&gt;">`);
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toMatch(/<script/i);
+    expect(html).toContain(`style-src 'self' 'unsafe-inline'`);
+  });
+
+  it('wraps long unbroken names in fixed print columns but keeps hashes contiguous', () => {
+    const data = buildCompletionCertificateData({
+      envelope: ENVELOPE,
+      signers: [
+        {
+          id: 'long1',
+          name: 'X'.repeat(50),
+          roleLabel: 'Party',
+          signerRole: 'signer',
+          routingOrder: 1,
+          status: 'signed',
+          signedAt: '2027-01-04T10:30:00.000Z',
+          otpVerifiedAt: null,
+        },
+      ],
+      locale: 'en',
+      origin: ORIGIN,
+    });
+    const html = buildCompletionCertificatePrintHtml({ data, locale: 'en' });
+    expect(html).toContain(`${'X'.repeat(24)}<wbr>${'X'.repeat(24)}<wbr>XX`);
+    expect(html).toContain('table-fixed');
+    expect(html).toContain(SEALED_HASH);
+  });
+
   it('builds a safe download file name', () => {
     const data = buildCompletionCertificateData({ envelope: ENVELOPE, signers: [], locale: 'vi', origin: ORIGIN });
     expect(completionCertificateFilename(data)).toBe('verification-CS-AB12-CD34-EF56.html');
@@ -474,6 +592,15 @@ describe('SignCompletionHandoffKit render and i18n (#8327)', () => {
     expect(html).toContain('Print verification certificate (1 page)');
     expect(html).toContain('Copy Zalo message');
     aiState.status = 'ready';
+  });
+
+  it('hides the Vy action for members who cannot use sign AI', () => {
+    aiState.status = 'ready';
+    const html = render(<SignCompletionHandoffKit envelope={ENVELOPE} signers={SIGNERS} origin={ORIGIN} canUseAi={false} />);
+    expect(html).not.toContain('sign-completion-kit-vy-btn');
+    expect(html).not.toContain('sign-completion-kit-ai-off');
+    expect(html).toContain('data-testid="sign-completion-kit-note"');
+    expect(html).toContain('data-testid="sign-completion-kit-copy-note"');
   });
 
   it('renders nothing for an envelope that is not completed and sealed', () => {

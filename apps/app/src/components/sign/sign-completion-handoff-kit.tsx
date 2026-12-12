@@ -5,7 +5,7 @@
 // accountant or the counterparty (copy only, a person sends), and a handoff note Vy can draft. Works fully with AI off.
 // It complements, and does not repeat, the Slice 48 ZIP handover package and the Zalo handoff panel.
 import { useMutation } from '@tanstack/react-query';
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -22,11 +22,13 @@ import {
   buildCompletionCertificatePrintHtml,
   buildCompletionHandoffMessage,
   buildDeterministicHandoffNote,
+  COMPLETION_NOTE_MAX_LENGTH,
   cleanCompletionNote,
   completionCertificateFilename,
   formatCompletionEmailForClipboard,
   isCompletionHandoffEligible,
   openPrintableCompletionCertificate,
+  sameOriginStylesheetHrefs,
   type CompletionEnvelopeLike,
   type CompletionHandoffAudience,
   type CompletionLocale,
@@ -38,15 +40,50 @@ import { AiActionButton } from '../ai-action-button.tsx';
 
 const QR_QUIET_ZONE = 4;
 
+interface KitDraftState {
+  audience: CompletionHandoffAudience;
+  noteDraft: string | null;
+  noteFromVy: boolean;
+}
+
+// The sidebar section unmounts its content when collapsed; keep the person's choices and note per envelope for the
+// session so collapsing to look at evidence and reopening does not lose an edited note or Vy's draft.
+const KIT_DRAFTS = new Map<string, KitDraftState>();
+const KIT_DRAFTS_MAX = 20;
+
+function rememberKitDraft(envelopeId: string, state: KitDraftState) {
+  KIT_DRAFTS.delete(envelopeId);
+  KIT_DRAFTS.set(envelopeId, state);
+  while (KIT_DRAFTS.size > KIT_DRAFTS_MAX) {
+    const oldest = KIT_DRAFTS.keys().next().value;
+    if (oldest === undefined) break;
+    KIT_DRAFTS.delete(oldest);
+  }
+}
+
+function currentStylesheetHrefs(): string[] {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return [];
+  const hrefs = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'), (link) => link.href);
+  return sameOriginStylesheetHrefs(hrefs, window.location.origin);
+}
+
 export interface SignCompletionHandoffKitProps {
   envelope: CompletionEnvelopeLike;
   signers: readonly CompletionSignerLike[];
   orgName?: string | null | undefined;
   /** Test seam: the origin the verify link is built on (defaults to window.location.origin). */
   origin?: string | undefined;
+  /** Whether this member may ask Vy (viewers cannot read the post-seal draft source); print and copy stay open. */
+  canUseAi?: boolean | undefined;
 }
 
-export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }: SignCompletionHandoffKitProps) {
+export function SignCompletionHandoffKit({
+  envelope,
+  signers,
+  orgName,
+  origin,
+  canUseAi = true,
+}: SignCompletionHandoffKitProps) {
   const t = useTranslations('sign.completionKit');
   const locale = useLocale();
   const language: CompletionLocale = locale.startsWith('en') ? 'en' : 'vi';
@@ -66,10 +103,16 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
   }, [data.verifyUrl]);
 
   const deterministicNote = useMemo(() => buildDeterministicHandoffNote(data, language), [data, language]);
-  const [audience, setAudience] = useState<CompletionHandoffAudience>('accountant');
-  const [noteDraft, setNoteDraft] = useState<string | null>(null);
-  const [noteFromVy, setNoteFromVy] = useState(false);
+  const remembered = KIT_DRAFTS.get(envelope.id);
+  const [audience, setAudience] = useState<CompletionHandoffAudience>(remembered?.audience ?? 'accountant');
+  const [noteDraft, setNoteDraft] = useState<string | null>(remembered?.noteDraft ?? null);
+  const [noteFromVy, setNoteFromVy] = useState(remembered?.noteFromVy ?? false);
+  const [manualCopy, setManualCopy] = useState<string | null>(null);
   const note = noteDraft ?? deterministicNote;
+
+  useEffect(() => {
+    rememberKitDraft(envelope.id, { audience, noteDraft, noteFromVy });
+  }, [envelope.id, audience, noteDraft, noteFromVy]);
 
   const zaloMessage = useMemo(
     () => buildCompletionHandoffMessage({ data, channel: 'zalo', audience, locale: language, orgName }),
@@ -104,14 +147,23 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
   const copy = async (text: string, okMessage: string) => {
     const ok = await copyTextToClipboard(text);
     if (ok) {
+      setManualCopy(null);
       toast(okMessage);
     } else {
+      // Show the exact text that failed to copy so the person can select and copy it by hand.
+      setManualCopy(text);
       toast(t('copyFailedToast'), 'error');
     }
   };
 
   const handlePrint = () => {
-    const html = buildCompletionCertificatePrintHtml({ data, locale: language, qr, orgName });
+    const html = buildCompletionCertificatePrintHtml({
+      data,
+      locale: language,
+      qr,
+      orgName,
+      stylesheetHrefs: currentStylesheetHrefs(),
+    });
     const opened = openPrintableCompletionCertificate(html, completionCertificateFilename(data));
     toast(opened ? t('printOpenedToast') : t('printDownloadedToast'));
   };
@@ -155,7 +207,7 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
             copyAriaLabel={t('verifyLinkCopyAria')}
             inputAriaLabel={t('verifyLinkLabel')}
             inputTestId="sign-completion-kit-verify-url"
-            buttonClassName="min-h-11 sm:min-h-9"
+            buttonClassName="min-h-11 md:min-h-9"
           />
           <div className="flex flex-wrap items-center gap-3">
             {qr ? (
@@ -174,7 +226,7 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
               href={data.verifyUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-11 items-center rounded-md px-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:min-h-9"
+              className="inline-flex min-h-11 items-center rounded-md px-1 font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 md:min-h-9"
               data-testid="sign-completion-kit-open-verify"
             >
               {t('openVerifyPage')}
@@ -197,6 +249,9 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
             total: String(data.totalSigners),
             otp: String(data.otpVerifiedCount),
           })}
+          {data.totalApprovers > 0
+            ? ` ${t('approversSummary', { approved: String(data.approvedCount), total: String(data.totalApprovers) })}`
+            : null}
         </p>
         <ul className="space-y-1">
           {data.signers.map((row) => (
@@ -213,7 +268,13 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
                 </Badge>
               </div>
               <p className="text-muted-foreground">
-                {row.signedAtLabel ? t('signerSignedAt', { time: row.signedAtLabel }) : t('signerNotSigned')}
+                {row.action === 'approve'
+                  ? row.signedAtLabel
+                    ? t('signerApprovedAt', { time: row.signedAtLabel })
+                    : t('signerNotApproved')
+                  : row.signedAtLabel
+                    ? t('signerSignedAt', { time: row.signedAtLabel })
+                    : t('signerNotSigned')}
               </p>
             </li>
           ))}
@@ -223,7 +284,7 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
       <Button
         type="button"
         size="sm"
-        className="min-h-11 w-full sm:min-h-9"
+        className="min-h-11 w-full md:min-h-9"
         onClick={handlePrint}
         data-testid="sign-completion-kit-print"
       >
@@ -245,7 +306,7 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
               size="sm"
               variant={audience === value ? 'secondary' : 'outline'}
               aria-pressed={audience === value}
-              className="min-h-11 sm:min-h-9"
+              className="min-h-11 md:min-h-9"
               onClick={() => setAudience(value)}
               data-testid={`sign-completion-kit-audience-${value}`}
             >
@@ -258,7 +319,7 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
             type="button"
             size="sm"
             variant="outline"
-            className="min-h-11 sm:min-h-9"
+            className="min-h-11 md:min-h-9"
             onClick={() => void copy(zaloMessage.body, t('copiedZaloToast'))}
             data-testid="sign-completion-kit-copy-zalo"
           >
@@ -268,7 +329,7 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
             type="button"
             size="sm"
             variant="outline"
-            className="min-h-11 sm:min-h-9"
+            className="min-h-11 md:min-h-9"
             onClick={() => void copy(emailClipboard, t('copiedEmailToast'))}
             data-testid="sign-completion-kit-copy-email"
           >
@@ -286,6 +347,21 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
           className="font-mono text-xs"
           data-testid="sign-completion-kit-email-preview"
         />
+        {manualCopy !== null ? (
+          <div className="space-y-1" data-testid="sign-completion-kit-manual-copy">
+            <Label htmlFor={`${previewId}-manual`} className="text-xs text-muted-foreground">
+              {t('manualCopyLabel')}
+            </Label>
+            <Textarea
+              id={`${previewId}-manual`}
+              readOnly
+              value={manualCopy}
+              rows={5}
+              onFocus={(event) => event.currentTarget.select()}
+              className="font-mono text-xs"
+            />
+          </div>
+        ) : null}
         <p className="text-muted-foreground">{t('personSendsHint')}</p>
       </section>
 
@@ -303,30 +379,34 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
           id={noteId}
           value={note}
           rows={4}
-          maxLength={1200}
+          maxLength={COMPLETION_NOTE_MAX_LENGTH}
+          readOnly={vyMutation.isPending}
+          aria-busy={vyMutation.isPending}
           onChange={(event) => setNoteDraft(event.target.value)}
           className="text-xs"
           data-testid="sign-completion-kit-note"
         />
         <div className="flex flex-wrap gap-1.5">
-          <AiActionButton
-            type="button"
-            size="sm"
-            variant="secondary"
-            aiModule="sign"
-            className="min-h-11 sm:min-h-9"
-            loading={vyMutation.isPending}
-            disabled={vyMutation.isPending}
-            onClick={() => vyMutation.mutate()}
-            data-testid="sign-completion-kit-vy-btn"
-          >
-            {t('vyDraftButton')}
-          </AiActionButton>
+          {canUseAi ? (
+            <AiActionButton
+              type="button"
+              size="sm"
+              variant="secondary"
+              aiModule="sign"
+              className="min-h-11 md:min-h-9"
+              loading={vyMutation.isPending}
+              disabled={vyMutation.isPending}
+              onClick={() => vyMutation.mutate()}
+              data-testid="sign-completion-kit-vy-btn"
+            >
+              {t('vyDraftButton')}
+            </AiActionButton>
+          ) : null}
           <Button
             type="button"
             size="sm"
             variant="outline"
-            className="min-h-11 sm:min-h-9"
+            className="min-h-11 md:min-h-9"
             onClick={() => void copy(cleanCompletionNote(note), t('copiedNoteToast'))}
             data-testid="sign-completion-kit-copy-note"
           >
@@ -337,7 +417,8 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
               type="button"
               size="sm"
               variant="ghost"
-              className="min-h-11 sm:min-h-9"
+              className="min-h-11 md:min-h-9"
+              disabled={vyMutation.isPending}
               onClick={() => {
                 setNoteDraft(null);
                 setNoteFromVy(false);
@@ -349,7 +430,7 @@ export function SignCompletionHandoffKit({ envelope, signers, orgName, origin }:
           ) : null}
         </div>
         <p className="text-muted-foreground">{t('noteHint')}</p>
-        {aiAvailability.status === 'off' ? (
+        {canUseAi && aiAvailability.status === 'off' ? (
           <p className="text-muted-foreground" data-testid="sign-completion-kit-ai-off">
             {t('aiOffHint')}
           </p>
