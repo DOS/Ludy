@@ -5,9 +5,9 @@
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -652,6 +652,54 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
 }
 
 // "Load older conversations" under a list: shown only while the server says there are more.
+// "Search older messages" (#8202): the threads the next slices of older messages match, one read per press, added to the search's own list. Asked only for a search, and forgotten when the
+// search or a filter changes. A press is never repeated for a depth already read (the rows stay), and the last depth is CONVERSATION_SEARCH_OLDER_PAGES.
+export function useOlderSearch(input: ListInput, enabled: boolean) {
+  const searching = typeof input.q === 'string' && input.q.trim() !== '';
+  const key = JSON.stringify(input);
+  const [asked, setAsked] = useState<{ key: string; depth: number }>({ key, depth: 0 });
+  const depth = searching && asked.key === key ? asked.depth : 0;
+  const reads = useQueries({
+    queries: Array.from({ length: depth }, (_, i) => ({
+      ...orpc.conversations.list.queryOptions({ input: { ...input, olderPage: i + 1 } }),
+      enabled,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    })),
+  });
+  const items = reads.flatMap((r) => r.data?.conversations ?? []);
+  const loading = reads.some((r) => r.isPending || r.isFetching);
+  return {
+    items,
+    depth,
+    loading,
+    failed: reads.some((r) => r.isError),
+    exhausted: depth >= CONVERSATION_SEARCH_OLDER_PAGES && !loading,
+    canAsk: searching && depth < CONVERSATION_SEARCH_OLDER_PAGES,
+    ask: () => setAsked({ key, depth: Math.min(depth + 1, CONVERSATION_SEARCH_OLDER_PAGES) }),
+  };
+}
+
+// The line under a search of messages: how far it looked, and the button that looks further, or that nothing is left to search.
+export function SearchOlderMessages({ older, days }: { older: ReturnType<typeof useOlderSearch>; days: number }) {
+  const t = useTranslations('conversations.inbox');
+  const reached = CONVERSATION_SEARCH_PER_THREAD * (older.depth + 1);
+  return (
+    <div className="space-y-2 p-3" data-testid="inbox-search-older">
+      <p className="text-sm text-muted-foreground" data-testid="inbox-search-partial">
+        {older.exhausted ? t('searchOlderDone', { limit: String(reached), days: String(days) }) : t('searchPartialHint', { limit: String(reached), days: String(days) })}
+      </p>
+      {older.canAsk && (
+        <Button type="button" size="sm" variant="outline" className={cn('w-full', TOUCH_BUTTON)} loading={older.loading} onClick={older.ask} data-testid="inbox-search-older-button">
+          {t('searchOlder')}
+        </Button>
+      )}
+      {older.failed && <ErrorText>{t('searchOlderFailed')}</ErrorText>}
+    </div>
+  );
+}
+
 export function LoadOlderConversations({ hasMore, loading, onLoad, failed }: { hasMore: boolean; loading: boolean; onLoad: () => void; failed?: boolean }) {
   const t = useTranslations('conversations');
   if (!hasMore) return null;

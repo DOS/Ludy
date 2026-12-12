@@ -166,6 +166,7 @@ import {
   type ConversationIngested,
   type ConversationListed,
   CONVERSATION_SEARCH_DAYS,
+  CONVERSATION_SEARCH_OLDER_THREADS,
   CONVERSATION_SEARCH_PER_THREAD,
   CONVERSATION_SEARCH_THREADS,
   type ConversationSummary,
@@ -3042,13 +3043,13 @@ export const conversationList = defineQuery({
         WITH rc AS MATERIALIZED (
           SELECT c.id FROM ludy_kernel.conversation c
           WHERE ${sql.join(threadWhere, sql` AND `)}
-          ORDER BY c.last_message_at DESC NULLS LAST, c.id DESC LIMIT ${CONVERSATION_SEARCH_THREADS}
+          ORDER BY c.last_message_at DESC NULLS LAST, c.id DESC LIMIT ${input.olderPage === undefined ? CONVERSATION_SEARCH_THREADS : CONVERSATION_SEARCH_OLDER_THREADS}
         ), w AS MATERIALIZED (
           SELECT m.conversation_id, m.body FROM rc
           CROSS JOIN LATERAL (
             SELECT sm.conversation_id, sm.body FROM ludy_kernel.conversation_message sm
             WHERE sm.org_id = ${ctx.orgId}::uuid AND sm.conversation_id = rc.id
-            ORDER BY sm.sent_at DESC, sm.seq DESC, sm.id DESC LIMIT ${CONVERSATION_SEARCH_PER_THREAD}
+            ORDER BY sm.sent_at DESC, sm.seq DESC, sm.id DESC LIMIT ${CONVERSATION_SEARCH_PER_THREAD} OFFSET ${CONVERSATION_SEARCH_PER_THREAD * (input.olderPage ?? 0)}
           ) m
         )
         SELECT ludy_kernel.search_fold(${input.q}) <> '' AS searched,
@@ -3057,9 +3058,12 @@ export const conversationList = defineQuery({
       // Older messages than the days (or past the window) are not looked through, so every search of messages says so.
       searchPartial = hit?.searched === true;
       const ids = hit?.ids ?? [];
-      where.push(sql`(ludy_kernel.search_fold(${input.q}) = '' OR ludy_kernel.search_fold(COALESCE(i.display_name, '')) LIKE ${needle} ESCAPE '\\'
-        OR ludy_kernel.search_fold(COALESCE(p.name, '')) LIKE ${needle} ESCAPE '\\'
-        OR c.id = ANY(${ids}::uuid[]))`);
+      // An older press (olderPage) lists only the threads its slice of messages matches: the names and the newest messages were the first read's.
+      if (input.olderPage !== undefined) where.push(sql`c.id = ANY(${ids}::uuid[])`);
+      else
+        where.push(sql`(ludy_kernel.search_fold(${input.q}) = '' OR ludy_kernel.search_fold(COALESCE(i.display_name, '')) LIKE ${needle} ESCAPE '\\'
+          OR ludy_kernel.search_fold(COALESCE(p.name, '')) LIKE ${needle} ESCAPE '\\'
+          OR c.id = ANY(${ids}::uuid[]))`);
     }
     if (input.posts) {
       const pairs = input.posts.map((p) => sql`(c.channel_connection_id = ${p.connectionId}::uuid AND c.external_post_id = ${p.externalPostId})`);

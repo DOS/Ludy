@@ -410,6 +410,53 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       expect(plan).toContain('conversation_message_recent_idx');
     });
 
+    it('searches older messages one slice per press, newest 200 threads, to rank 100 and no further, within a time bound for the owner and a restricted member, and refuses a page outside 1 to 4 (#8202)', async () => {
+      const o = await org();
+      // 249 filler threads, then the thread the words sit in (the newest, so inside the 200 newest threads of an older press).
+      for (let i = 0; i < 249; i += 50) {
+        await ingest(o, Array.from({ length: Math.min(50, 249 - i) }, (_, j) => event('direct', `olt-${i + j}`, 'Xin chào', `Khách số ${i + j}`)));
+      }
+      await ingest(o, [event('direct', 'olt-target', 'Xin chào', 'Lê Văn Mốc')]);
+      // Each thread gets 110 older messages, one a minute apart, ranks 1 to 110 below its newest. The words sit at rank 50 (page 2), 95 (page 4) and 105 (past the cap).
+      await rows(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
+         SELECT c.org_id, c.id, c.channel_connection_id, c.kind, 1000 + g, 'in', now() - make_interval(mins => 10 + g), 'contact',
+                CASE WHEN c.external_thread_id = 'olt-target' AND g = 50 THEN 'Dặn em về Quokkazzz nhé'
+                     WHEN c.external_thread_id = 'olt-target' AND g = 95 THEN 'Còn Wombatzzz nữa'
+                     WHEN c.external_thread_id = 'olt-target' AND g = 105 THEN 'Và Numbatzzz'
+                     ELSE 'Tin cũ số ' || g END
+         FROM ludy_kernel.conversation c CROSS JOIN generate_series(1, 110) AS g
+         WHERE c.org_id = $1 AND c.external_thread_id LIKE 'olt-%'`,
+        [o.orgId],
+      );
+      await rows('ANALYZE ludy_kernel.conversation_message');
+      const older = async (user: string, q: string, olderPage?: number) =>
+        (await list(o, user, { q, ...(olderPage === undefined ? {} : { olderPage }) })).conversations.map((c) => c.contact.displayName);
+      // The first read looks at the newest 20 only: none of the three is there, and it says it did not look further.
+      for (const q of ['quokkazzz', 'wombatzzz', 'numbatzzz']) expect(await older(o.owner, q)).toEqual([]);
+      expect((await list(o, o.owner, { q: 'quokkazzz' })).searchPartial).toBe(true);
+      // Each press reads the next 20 ranks: rank 50 is in page 2 (ranks 40 to 59), rank 95 in page 4 (80 to 99), rank 105 is never read.
+      expect(await older(o.owner, 'quokkazzz', 1)).toEqual([]);
+      expect(await older(o.owner, 'quokkazzz', 2)).toEqual(['Lê Văn Mốc']);
+      expect(await older(o.owner, 'wombatzzz', 3)).toEqual([]);
+      expect(await older(o.owner, 'wombatzzz', 4)).toEqual(['Lê Văn Mốc']);
+      for (const page of [1, 2, 3, 4]) expect(await older(o.owner, 'numbatzzz', page)).toEqual([]);
+      // A press lists only what its slice matched: the names are the first read's.
+      expect(await older(o.owner, 'Lê Văn', 1)).toEqual([]);
+      // A page outside 1 to 4 is refused, not clamped.
+      for (const bad of [0, 5, 1.5, -1]) await expect(list(o, o.owner, { q: 'quokkazzz', olderPage: bad })).rejects.toBeTruthy();
+      // The deepest press stays within a time bound for the owner and for a member whose every row goes through the full policy; a member who reads none gets nothing, at once.
+      const started = Date.now();
+      expect(await older(o.owner, 'wombatzzz', 4)).toEqual(['Lê Văn Mốc']);
+      expect(Date.now() - started).toBeLessThan(12_000);
+      const deskStarted = Date.now();
+      expect(await older(o.desk, 'wombatzzz', 4)).toEqual(['Lê Văn Mốc']);
+      expect(Date.now() - deskStarted).toBeLessThan(12_000);
+      const lanStarted = Date.now();
+      expect(await older(o.lan, 'wombatzzz', 4)).toEqual([]);
+      expect(Date.now() - lanStarted).toBeLessThan(5_000);
+    });
+
     it('lists the customer’s other threads that the reader may read, with the words of none they may not read', async () => {
       const o = await org();
       // One customer writes in a comment thread and in a private message.
