@@ -172,8 +172,8 @@ suite('SME Costing & Profitability Hub (Wave 70b, #8126)', () => {
       for (const item of opts.items) {
         await client.query(
           `INSERT INTO ludy_finance.purchase_line
-             (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, legal_entity_id)
-           VALUES ($1::uuid, $2::uuid, $3, $4, 'cai', $5, $6, $7, 0, $8::uuid)`,
+             (org_id, document_id, line_no, description, unit, quantity, unit_price, amount, vat_amount, credit_account, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, $3, $4, 'cai', $5, $6, $7, 0, '5111', $8::uuid)`,
           [
             org.orgId,
             docId,
