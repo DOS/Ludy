@@ -391,7 +391,9 @@ import {
   projectTriageQueries,
   projectTriageReopen,
   projectTriageSnooze,
+  projectTriageVyInputs,
   type ProjectTriageAssistSource,
+  type ProjectTriageVyInputsSource,
 } from './triage.ts';
 import { roadmapSignalCommands, roadmapSignalQueries } from './roadmap-signals.ts';
 export {
@@ -403,6 +405,7 @@ export {
 } from './roadmap-mail.ts';
 export {
   type ProjectTriageAssistSource,
+  type ProjectTriageVyInputsSource,
   projectTriageAccept,
   projectTriageAssistSource,
   projectTriageCreate,
@@ -411,6 +414,7 @@ export {
   projectTriageMerge,
   projectTriageReopen,
   projectTriageSnooze,
+  projectTriageVyInputs,
 };
 export {
   type RoadmapAiChangelogSource,

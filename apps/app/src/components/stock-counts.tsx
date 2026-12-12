@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
 import { DataTable, ErrorText, FieldError, LoadError, TableSkeleton, fieldControl } from './ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
@@ -341,6 +342,8 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
   });
   const confirmPlain = useMutation({ mutationFn: () => client.stock.counts.confirmEmpty({ countId: count.id }), onSettled: () => void refresh() });
   const cancel = useMutation({ mutationFn: () => client.stock.counts.cancel({ countId: count.id }), onSettled: () => void refresh() });
+  const busy = request.isPending || confirmPlain.isPending || cancel.isPending;
+  const formattedDate = f.date(count.countDate);
   const error = request.error ?? confirmPlain.error ?? cancel.error;
   return (
     <Card className="mb-4 block p-4" data-testid="stock-count">
@@ -398,17 +401,56 @@ function CountCard({ count, canWrite, slug }: { count: StockCount; canWrite: boo
         canWrite && (
           <div className="mt-3 flex flex-wrap gap-2">
             {differs ? (
-              <Button loading={request.isPending} disabled={unpriced.length > 0} onClick={() => request.mutate()} data-testid="stock-count-request">
+              <Button
+                className="min-h-11"
+                loading={request.isPending}
+                disabled={busy || unpriced.length > 0}
+                onClick={() => request.mutate()}
+                data-testid="stock-count-request"
+              >
                 {t('request')}
               </Button>
             ) : (
-              <Button loading={confirmPlain.isPending} onClick={() => confirmPlain.mutate()} data-testid="stock-count-confirm">
+              <ConfirmDialog
+                disabled={busy}
+                title={t('confirmPlainDialog.title', { date: formattedDate })}
+                description={t('confirmPlainDialog.description', { date: formattedDate })}
+                confirm={t('confirmPlainDialog.confirm')}
+                render={
+                  <Button
+                    type="button"
+                    className="min-h-11"
+                    loading={confirmPlain.isPending}
+                    disabled={busy}
+                    data-testid="stock-count-confirm"
+                  />
+                }
+                onConfirm={() => confirmPlain.mutate()}
+              >
                 {t('confirmPlain')}
-              </Button>
+              </ConfirmDialog>
             )}
-            <Button variant="ghost" loading={cancel.isPending} onClick={() => cancel.mutate()} data-testid="stock-count-cancel">
+            <ConfirmDialog
+              destructive
+              disabled={busy}
+              title={t('cancelDraftDialog.title', { date: formattedDate })}
+              description={t('cancelDraftDialog.description', { date: formattedDate })}
+              confirm={t('cancelDraftDialog.confirm')}
+              cancel={t('cancelDraftDialog.keep')}
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="min-h-11"
+                  loading={cancel.isPending}
+                  disabled={busy}
+                  data-testid="stock-count-cancel"
+                />
+              }
+              onConfirm={() => cancel.mutate()}
+            >
               {t('cancelDraft')}
-            </Button>
+            </ConfirmDialog>
           </div>
         )
       )}
