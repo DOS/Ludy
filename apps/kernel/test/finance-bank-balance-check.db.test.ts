@@ -425,4 +425,81 @@ suite('bank ledger vs statement balance check (#6771)', () => {
       difference: '15000000',
     });
   });
+
+  it('excludes manual bank vouchers with an active bank_line_voucher_link from manualVoucherCount (#8355)', async () => {
+    const bidv = await importRows('1121.BIDV', entityA, '2026-10', [
+      makeRow('2026-10-05', '7000000', '', '7000000', 'BIDV-1', 'Thu tien hang'),
+      // Second line left unbooked so the account is mismatched and diagnose runs countManualVouchersBatch.
+      makeRow('2026-10-12', '2000000', '', '9000000', 'BIDV-2', 'Thu them chua ghi so'),
+    ]);
+
+    // Post a manual bank_credit voucher (no bankLineId) matching BIDV-1.
+    await postBankVoucher({
+      type: 'bank_credit',
+      date: '2026-10-05',
+      cashAccount: '1121.BIDV',
+      counterAccount: '511',
+      amount: '7000000',
+      description: 'Thu tien hang nhap tay',
+      legalEntityId: entityA,
+    });
+
+    const voucherId = (
+      await admin((c) =>
+        c.query<{ id: string }>(
+          `SELECT id FROM ludy_finance.cash_voucher
+           WHERE org_id = $1 AND legal_entity_id = $2 AND cash_account = '1121.BIDV' AND amount = 7000000
+           ORDER BY created_at DESC LIMIT 1`,
+          [o.orgId, entityA],
+        ),
+      )
+    ).rows[0]?.id as string;
+    expect(voucherId).toBeTruthy();
+
+    // Before linking: manual voucher is counted.
+    const beforeLink = await rt.query<BankBalanceCheck>(
+      'finance.bank.balance_check',
+      { month: '2026-10', bankAccount: '1121.BIDV', legalEntityId: entityA },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(beforeLink.accounts[0]).toMatchObject({
+      bankAccount: '1121.BIDV',
+      matched: false,
+      manualVoucherCount: 1,
+    });
+
+    // Link via bank_line_voucher_link (unlinked_at IS NULL): must be excluded from manualVoucherCount.
+    const linked = await rt.execute<{ linkId: string }>(
+      'finance.bank.link_voucher',
+      { bankLineId: bidv['BIDV-1']!, voucherId, legalEntityId: entityA },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const whileLinked = await rt.query<BankBalanceCheck>(
+      'finance.bank.balance_check',
+      { month: '2026-10', bankAccount: '1121.BIDV', legalEntityId: entityA },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(whileLinked.accounts[0]).toMatchObject({
+      bankAccount: '1121.BIDV',
+      matched: false,
+      manualVoucherCount: 0,
+    });
+
+    // Unlink (unlinked_at IS NOT NULL): must be counted as a manual voucher again.
+    await rt.execute(
+      'finance.bank.unlink_voucher',
+      { linkId: linked.linkId },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterUnlink = await rt.query<BankBalanceCheck>(
+      'finance.bank.balance_check',
+      { month: '2026-10', bankAccount: '1121.BIDV', legalEntityId: entityA },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(afterUnlink.accounts[0]).toMatchObject({
+      bankAccount: '1121.BIDV',
+      matched: false,
+      manualVoucherCount: 1,
+    });
+  });
 });
