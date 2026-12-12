@@ -203,6 +203,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['meetings', 'projects'],
     why: 'projects automation overdue sweep calling ludy_projects.automation_overdue_due (#6621, ADR-0066), and the meeting action item overdue sweep calling the worker-only ludy_meetings.automation_overdue_orgs and automation_overdue_action_items with ludy_projects.automation_meeting_rules (ids only, #7090), worked and scheduled only when projects is installed, the meeting sweep only when meetings is too (worker.ts)',
   },
+  'apps/kernel/src/projects-comms-worker.ts': {
+    modules: ['projects'],
+    why: 'the minute sweep of scheduled project comms messages calling worker-only ludy_projects.comms_scheduled_due_orgs (#8340), worked and scheduled only when projects is installed (worker.ts)',
+  },
   'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, and tainted feedback submission routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit definers, #5893, #5894, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-portal-worker.ts': { modules: ['projects'], why: 'the nightly client portal OTP retention sweep (ludy_projects.cleanup_portal_otp_due_orgs, #5894, ADR-0062), worked and scheduled only when projects is installed (worker.ts)' },
   'apps/kernel/src/projects-public-roadmap.ts': { modules: ['projects'], why: 'the orgless public roadmap board view, OTP request/verify, idea submission, vote toggle, and unsubscribe routes (crove_projects.public_roadmap_* definers, #4399), registered only when projects is installed (http.ts)' },

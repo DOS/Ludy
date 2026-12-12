@@ -146,6 +146,7 @@ import { SignEnvelopeDetailPage } from './routes/sign-envelope-detail.tsx';
 import { SignEnvelopesPage, fetchEnvelopesForTab } from './routes/sign-envelopes.tsx';
 import { SignPublicHubPage } from './routes/sign-public-hub.tsx';
 import { SignTemplatesPage } from './routes/sign-templates.tsx';
+import { parseSignTemplatesSearch } from './lib/sign-templates-search.ts';
 import { SignPublicVerifyPage, SignVerifyPage } from './routes/sign-verify.tsx';
 import { SignSettingsPage } from './routes/sign-settings.tsx';
 import {
@@ -1114,7 +1115,12 @@ const signEnvelopesRoute = createRoute({
   component: SignEnvelopesPage,
 });
 const signEnvelopeDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/envelopes/$id', component: SignEnvelopeDetailPage });
-const signTemplatesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'sign/templates', component: SignTemplatesPage });
+const signTemplatesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sign/templates',
+  validateSearch: parseSignTemplatesSearch,
+  component: SignTemplatesPage,
+});
 const signBulkRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'sign/bulk',

@@ -15,6 +15,9 @@ export const PROJECT_COMMS_MESSAGE_BODY_MAX = 10000;
 export const PROJECT_COMMS_MENTIONS_MAX = 50;
 export const PROJECT_COMMS_REACTION_EMOJIS_MAX = 20;
 export const PROJECT_COMMS_REACTION_EMOJI_MAX = 16;
+export const PROJECT_COMMS_SEARCH_QUERY_MAX = 200;
+export const PROJECT_COMMS_SEARCH_LIMIT_MAX = 50;
+export const PROJECT_COMMS_SCHEDULE_MAX_DAYS = 90;
 
 export const PROJECT_COMMS_CHANNEL_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 
@@ -100,6 +103,8 @@ export const zProjectCommsMessageItem = z.object({
   reactions: z.record(z.string(), z.array(zId)),
   editedAt: z.string().nullable(),
   deletedAt: z.string().nullable(),
+  scheduledFor: z.string().nullable().optional(),
+  publishedAt: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -248,6 +253,7 @@ export const zProjectCommsMessageCreateInput = z.strictObject({
   body: z.string().trim().min(1).max(PROJECT_COMMS_MESSAGE_BODY_MAX),
   mentions: z.array(zId).max(PROJECT_COMMS_MENTIONS_MAX).optional(),
   linkedTaskId: zId.optional(),
+  scheduledFor: z.string().datetime({ offset: true }).optional(),
 });
 export type ProjectCommsMessageCreateInput = z.infer<typeof zProjectCommsMessageCreateInput>;
 
@@ -353,3 +359,109 @@ export const zProjectCommsThreadDigestResult = z.object({
   tainted: z.literal(true),
 });
 export type ProjectCommsThreadDigestResult = z.infer<typeof zProjectCommsThreadDigestResult>;
+
+// ---------------------------------------------------------------------------
+// Wave 17D Slice 1 (Refs #8340): Unaccented Vietnamese FTS & Scheduled Messages
+// ---------------------------------------------------------------------------
+export const zProjectCommsSearchInput = z.strictObject({
+  q: z.string().trim().min(1).max(PROJECT_COMMS_SEARCH_QUERY_MAX),
+  projectId: zId.optional(),
+  channelId: zId.optional(),
+  threadId: zId.optional(),
+  limit: z.number().int().min(1).max(PROJECT_COMMS_SEARCH_LIMIT_MAX).optional(),
+});
+export type ProjectCommsSearchInput = z.infer<typeof zProjectCommsSearchInput>;
+
+export const zProjectCommsSearchHit = z.object({
+  messageId: zId,
+  threadId: zId,
+  threadTitle: z.string(),
+  channelId: zId,
+  channelName: z.string(),
+  projectId: zId,
+  projectName: z.string(),
+  authorUserId: zId.nullable(),
+  authorName: z.string(),
+  excerpt: z.string(),
+  createdAt: z.string(),
+});
+export type ProjectCommsSearchHit = z.infer<typeof zProjectCommsSearchHit>;
+
+export const zProjectCommsSearchResult = z.object({
+  hits: z.array(zProjectCommsSearchHit),
+});
+export type ProjectCommsSearchResult = z.infer<typeof zProjectCommsSearchResult>;
+
+export const zProjectCommsScheduledItem = z.object({
+  id: zId,
+  projectId: zId,
+  projectName: z.string(),
+  channelId: zId,
+  channelName: z.string(),
+  threadId: zId,
+  threadTitle: z.string(),
+  authorUserId: zId.nullable(),
+  body: z.string(),
+  mentions: z.array(zId),
+  linkedTaskId: zId.nullable(),
+  scheduledFor: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectCommsScheduledItem = z.infer<typeof zProjectCommsScheduledItem>;
+
+export const zProjectCommsScheduledListInput = z.strictObject({
+  projectId: zId.optional(),
+  threadId: zId.optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+export type ProjectCommsScheduledListInput = z.infer<typeof zProjectCommsScheduledListInput>;
+
+export const zProjectCommsScheduledListResult = z.object({
+  items: z.array(zProjectCommsScheduledItem),
+});
+export type ProjectCommsScheduledListResult = z.infer<typeof zProjectCommsScheduledListResult>;
+
+export const zProjectCommsScheduledUpdateInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+  messageId: zId,
+  body: z.string().trim().min(1).max(PROJECT_COMMS_MESSAGE_BODY_MAX).optional(),
+  scheduledFor: z.string().datetime({ offset: true }).optional(),
+  sendNow: z.boolean().optional(),
+});
+export type ProjectCommsScheduledUpdateInput = z.infer<typeof zProjectCommsScheduledUpdateInput>;
+
+export const zProjectCommsScheduledUpdateResult = z.object({
+  messageId: zId,
+  projectId: zId,
+  threadId: zId,
+  scheduledFor: z.string(),
+  publishedAt: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type ProjectCommsScheduledUpdateResult = z.infer<typeof zProjectCommsScheduledUpdateResult>;
+
+export const zProjectCommsScheduledCancelInput = z.strictObject({
+  projectId: zId,
+  threadId: zId,
+  messageId: zId,
+});
+export type ProjectCommsScheduledCancelInput = z.infer<typeof zProjectCommsScheduledCancelInput>;
+
+export const zProjectCommsScheduledCancelResult = z.object({
+  messageId: zId,
+  cancelled: z.literal(true),
+});
+export type ProjectCommsScheduledCancelResult = z.infer<typeof zProjectCommsScheduledCancelResult>;
+
+export const zProjectCommsScheduledPublishDueInput = z.strictObject({
+  limit: z.number().int().min(1).max(100).optional(),
+});
+export type ProjectCommsScheduledPublishDueInput = z.infer<typeof zProjectCommsScheduledPublishDueInput>;
+
+export const zProjectCommsScheduledPublishDueResult = z.object({
+  publishedCount: z.number().int().nonnegative(),
+  publishedMessageIds: z.array(zId),
+});
+export type ProjectCommsScheduledPublishDueResult = z.infer<typeof zProjectCommsScheduledPublishDueResult>;

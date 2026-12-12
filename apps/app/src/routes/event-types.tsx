@@ -208,7 +208,9 @@ export function EventTypeForm({
             {number('minNoticeHours')}
             {number('horizonDays')}
             {number('dailyLimit', t('noLimit'))}
+            {number('dueBackDays', t('dueBackAuto'))}
           </div>
+          <p className="text-xs text-subtle-foreground">{t('dueBackHint')}</p>
           <div className="flex flex-wrap gap-2">
             <label className="flex min-w-48 flex-1 flex-col gap-1 text-xs text-muted-foreground">
               {t('fields.host')}

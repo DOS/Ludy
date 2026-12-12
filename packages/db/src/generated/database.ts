@@ -893,6 +893,7 @@ export interface CrmBookingTable {
   no_show_by: string | null;
   rebook_invited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   rebook_invited_by: string | null;
+  due_back_snoozed_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -1010,6 +1011,7 @@ export interface CrmEventTypeTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   assignment: Generated<string>;
   co_host_user_ids: Generated<string[]>;
+  due_back_days: number | null;
 }
 
 /** ludy_crm.import_batch */
@@ -6995,6 +6997,9 @@ export interface ProjectsProjectCommsMessageTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  search: ColumnType<string | null, never, never>;
+  scheduled_for: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.project_comms_read */

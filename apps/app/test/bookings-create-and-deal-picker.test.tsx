@@ -169,6 +169,7 @@ const makeType = (over: Partial<EventType>): EventType => ({
   minNoticeMin: 0,
   horizonDays: 60,
   dailyLimit: null,
+  dueBackDays: null,
   locationKind: 'video',
   locationValue: null,
   hostUserId: ME,
