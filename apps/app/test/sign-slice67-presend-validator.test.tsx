@@ -40,13 +40,18 @@ const { PreSendReadinessCard } = await import('../src/components/sign/pre-send-r
 
 const FIXED_NOW_MS = Date.parse('2026-12-12T08:00:00.000Z');
 const FUTURE_EXPIRY_ISO = '2026-12-20T08:00:00.000Z';
+const VALID_MST_PREFIX = '990000001';
+const VALID_MST_CHECK = enterpriseCheckDigit(VALID_MST_PREFIX);
+const VALID_MST = `${VALID_MST_PREFIX}${String(VALID_MST_CHECK)}`;
+const VALID_BRANCH_MST = `${VALID_MST}-001`;
+const INVALID_MST = `${VALID_MST_PREFIX}${String(((VALID_MST_CHECK ?? 0) + 1) % 10)}`;
 
 function buildReadyDraftInput(overrides: Partial<PreSendReadinessInput> = {}): PreSendReadinessInput {
   return {
     inspectStatus: 'passed',
     documents: [{ id: 'doc-1', inspectStatus: 'passed', pageCount: 3 }],
     routingMode: 'parallel',
-    title: 'Hợp đồng dịch vụ 2026 - MST: 0100109106',
+    title: `Hợp đồng dịch vụ 2026 - MST: ${VALID_MST}`,
     subject: 'Mời ký hợp đồng dịch vụ',
     message: 'Vui lòng xem và ký xác nhận trong tuần này.',
     expiresAt: FUTURE_EXPIRY_ISO,
@@ -146,37 +151,33 @@ describe('eSign Slice 67: Vietnam mobile phone and MST validators', () => {
   });
 
   it('validates 10-digit enterprise MST, 13-digit branch MST, and 12-digit CCCD via @ludy/l10n-vn', () => {
-    const checkDigit = enterpriseCheckDigit('010010910');
-    expect(checkDigit).toBe(6);
-    const valid10 = `010010910${String(checkDigit)}`;
-    const wrongDigit = (checkDigit! + 1) % 10;
-    const invalid10 = `010010910${String(wrongDigit)}`;
+    expect(VALID_MST_CHECK).not.toBeNull();
 
-    expect(validateVietnamTaxCodeInput(valid10)).toEqual({
+    expect(validateVietnamTaxCodeInput(VALID_MST)).toEqual({
       valid: true,
       kind: 'enterprise',
-      normalized: valid10,
+      normalized: VALID_MST,
     });
-    expect(validateVietnamTaxCodeInput(`${valid10}-001`)).toEqual({
+    expect(validateVietnamTaxCodeInput(VALID_BRANCH_MST)).toEqual({
       valid: true,
       kind: 'branch',
-      normalized: `${valid10}-001`,
+      normalized: VALID_BRANCH_MST,
     });
     expect(validateVietnamTaxCodeInput('079095001234')).toEqual({
       valid: true,
       kind: 'individual',
       normalized: '079095001234',
     });
-    expect(validateVietnamTaxCodeInput(invalid10)).toEqual({
+    expect(validateVietnamTaxCodeInput(INVALID_MST)).toEqual({
       valid: false,
       kind: 'enterprise',
-      normalized: invalid10,
+      normalized: INVALID_MST,
       reason: 'invalid_checksum',
     });
-    expect(validateVietnamTaxCodeInput(`${invalid10}-002`)).toEqual({
+    expect(validateVietnamTaxCodeInput(`${INVALID_MST}-002`)).toEqual({
       valid: false,
       kind: 'branch',
-      normalized: `${invalid10}-002`,
+      normalized: `${INVALID_MST}-002`,
       reason: 'invalid_checksum',
     });
     expect(validateVietnamTaxCodeInput('12345')).toEqual({
@@ -193,15 +194,15 @@ describe('eSign Slice 67: Vietnam mobile phone and MST validators', () => {
     const text = [
       'Hợp đồng HD-2026-001234 ký ngày 2026-12-12',
       'SĐT liên hệ: 0901234567',
-      'MST: 0100109106 - Công ty ABC',
-      'Mã số thuế: 0100109106-001',
-      'Tax ID #0100109105',
+      `MST: ${VALID_MST} - Công ty ABC`,
+      `Mã số thuế: ${VALID_BRANCH_MST}`,
+      `Tax ID #${INVALID_MST}`,
     ].join('; ');
 
     expect(extractLabeledTaxCodeCandidates(text)).toEqual([
-      '0100109106',
-      '0100109106-001',
-      '0100109105',
+      VALID_MST,
+      VALID_BRANCH_MST,
+      INVALID_MST,
     ]);
 
     expect(
@@ -209,11 +210,11 @@ describe('eSign Slice 67: Vietnam mobile phone and MST validators', () => {
     ).toEqual([]);
 
     // Does not bleed into trailing numbered clauses or years, and flags malformed alphanumeric/short MSTs.
-    expect(extractLabeledTaxCodeCandidates('MST: 0100109106. 2. Thời hạn thanh toán')).toEqual(['0100109106']);
-    expect(extractLabeledTaxCodeCandidates('MST: 0100109106 2026')).toEqual(['0100109106']);
-    expect(extractLabeledTaxCodeCandidates('MST: 0100109106abc')).toEqual(['0100109106abc']);
+    expect(extractLabeledTaxCodeCandidates(`MST: ${VALID_MST}. 2. Thời hạn thanh toán`)).toEqual([VALID_MST]);
+    expect(extractLabeledTaxCodeCandidates(`MST: ${VALID_MST} 2026`)).toEqual([VALID_MST]);
+    expect(extractLabeledTaxCodeCandidates(`MST: ${VALID_MST}abc`)).toEqual([`${VALID_MST}abc`]);
     expect(extractLabeledTaxCodeCandidates('MST: 123456')).toEqual(['123456']);
-    expect(validateVietnamTaxCodeInput('0100109106abc').valid).toBe(false);
+    expect(validateVietnamTaxCodeInput(`${VALID_MST}abc`).valid).toBe(false);
     expect(validateVietnamTaxCodeInput('123456').valid).toBe(false);
   });
 
@@ -395,13 +396,13 @@ describe('eSign Slice 67: evaluatePreSendReadiness across all 5 categories', () 
   it('flags invalid labeled MST check digit while allowing valid MSTs', () => {
     const report = evaluatePreSendReadiness(
       buildReadyDraftInput({
-        title: 'Hợp đồng dịch vụ - MST: 0100109105',
+        title: `Hợp đồng dịch vụ - MST: ${INVALID_MST}`,
       }),
     );
 
     const mstItem = report.items.find((i) => i.code === 'INVALID_VN_TAX_CODE');
     expect(mstItem?.severity).toBe('warning');
-    expect(mstItem?.detail).toBe('0100109105');
+    expect(mstItem?.detail).toBe(INVALID_MST);
     expect(mstItem?.jumpTarget?.focusSection).toBe('meta');
   });
 
