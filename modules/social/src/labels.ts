@@ -26,6 +26,7 @@ export interface Label {
   createdBy: string;
   // How many posts carry it.
   postCount: number;
+  livePostCount?: number;
   // Its campaign (#1169): first and last day (YYYY-MM-DD, both included) and UTM tags; null where it has none.
   startsOn: string | null;
   endsOn: string | null;
@@ -216,7 +217,8 @@ export async function readLabels(ctx: QueryContext): Promise<Label[]> {
   const rows = await ctx.trx
     .selectFrom('ludy_social.label as l')
     .leftJoin('ludy_social.post_label as pl', (j) => j.onRef('pl.org_id', '=', 'l.org_id').onRef('pl.label_id', '=', 'l.id'))
-    .select(['l.id', 'l.name', 'l.color', 'l.created_by', 'l.starts_on', 'l.ends_on', 'l.utm_campaign', 'l.utm_medium', (eb) => eb.fn.count<string>('pl.id').as('posts')])
+    .leftJoin('ludy_social.post as p', (j) => j.onRef('p.org_id', '=', 'pl.org_id').onRef('p.id', '=', 'pl.post_id').on('p.archived_at', 'is', null))
+    .select(['l.id', 'l.name', 'l.color', 'l.created_by', 'l.starts_on', 'l.ends_on', 'l.utm_campaign', 'l.utm_medium', (eb) => eb.fn.count<string>('pl.id').as('posts'), (eb) => eb.fn.count<string>('p.id').as('live_posts')])
     .where('l.org_id', '=', ctx.orgId)
     .groupBy(['l.org_id', 'l.id'])
     .orderBy(sql`lower(l.name)`)
@@ -229,6 +231,7 @@ export async function readLabels(ctx: QueryContext): Promise<Label[]> {
     color: r.color,
     createdBy: r.created_by,
     postCount: Number(r.posts),
+    livePostCount: Number(r.live_posts),
     startsOn: day(r.starts_on),
     endsOn: day(r.ends_on),
     utmCampaign: r.utm_campaign,

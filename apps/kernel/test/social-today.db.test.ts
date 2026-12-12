@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -290,7 +290,14 @@ suite('social.today: what needs the member in Social (#2387)', () => {
     expect(await rt.query<TodayItem[]>('social.today', { now: '2026-11-05T05:00:00.000Z' }, { actor: asUser(o.owner), orgId: o.orgId })).toEqual([]);
     expect((await rt.query<TodayItem[]>('social.today', { now: '2026-11-27T05:00:00.000Z' }, { actor: asUser(o.owner), orgId: o.orgId }))[0]).toMatchObject({ title: { params: { days: 0 } } });
     // Setting the pack up (a label on posts) takes the line away.
-    await exec(o, o.free, 'social.occasion.pack_create', { occasion: 'black_friday', on: '2026-11-27' });
+    // The command works only in the three weeks before the day, on the clock's day, so only Date is faked for it.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-10T05:00:00.000Z'));
+    try {
+      await exec(o, o.free, 'social.occasion.pack_create', { occasion: 'black_friday', on: '2026-11-27' });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(ofKind(await at(o, o.owner), 'deadline').filter((i) => i.id.startsWith('pack:'))).toEqual([]);
     const other = await org();
     expect(await at(other, other.owner)).toEqual([]);
