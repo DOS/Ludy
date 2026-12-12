@@ -118,7 +118,8 @@ suite('the account ledger window and the journal pages (#8172)', () => {
     purchase = await post(o, o.entity, '2026-09-03', 'Mua hàng chịu', [['156', '300000', '0'], ['331', '0', '300000', o.p2]]);
     await post(o, o.entity, '2026-09-04', 'Chi marketing', [['6422.MKT', '50000', '0'], ['111', '0', '50000']]);
     await post(o, o.entity, '2026-09-05', 'Trả nhà cung cấp B qua tiểu khoản', [['331.NCC', '40000', '0', o.p2], ['112', '0', '40000']]);
-    await post(o, o.entity, '2026-09-06', 'Đảo mua hàng', [['331', '300000', '0', o.p2], ['156', '0', '300000']], purchase);
+    // A reversal mirrors the entry it reverses line by line (the database checks it): the same accounts in the same order with the sides swapped.
+    await post(o, o.entity, '2026-09-06', 'Đảo mua hàng', [['156', '0', '300000'], ['331', '300000', '0', o.p2]], purchase);
     // One entry with several lines on both sides: the counter accounts of each line.
     await post(o, o.entity, '2026-09-07', 'Mua hàng có thuế', [['156', '200000', '0'], ['133', '20000', '0'], ['331', '0', '220000', o.p2]]);
     // The branch holds its own lines on the same accounts: they must never reach the first entity's ledger.
