@@ -186,9 +186,16 @@ describe('swapClonedSigner rollback (#8113)', () => {
       addNewSigner: () => Promise.resolve({ signerId: 'new-1' }),
     });
     expect(api.setFields).toHaveBeenCalledTimes(1);
+    const [setEnvelopeId, sentFields] = api.setFields.mock.calls[0] ?? [];
+    expect(setEnvelopeId).toBe('dup-1');
+    expect(sentFields?.map((f) => f.signerId)).toEqual(['new-1', 'clone-other']);
     expect(next.map((f) => f.signerId)).toEqual(['new-1', 'clone-other']);
     expect(api.removeSigner).toHaveBeenCalledTimes(1);
     expect(api.removeSigner).toHaveBeenCalledWith('dup-1', 'clone-old');
+    // The old signer is removed only after the field write resolved.
+    const setOrder = api.setFields.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY;
+    const removeOrder = api.removeSigner.mock.invocationCallOrder[0] ?? 0;
+    expect(removeOrder).toBeGreaterThan(setOrder);
   });
 
   it('removes the newly added signer when setFields is refused and rethrows the original error', async () => {
