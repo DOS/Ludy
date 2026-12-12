@@ -393,6 +393,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.timeline',
       'projects.today',
       'projects.triage.list',
+      'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.weekly_status_source',

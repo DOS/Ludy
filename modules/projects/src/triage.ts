@@ -8,10 +8,14 @@ import { allocateProjectTaskNumber } from './github.ts';
 import {
   PROJECT_TRIAGE_DECLINE_REASON_MAX,
   PROJECT_TRIAGE_DESCRIPTION_MAX,
+  PROJECT_TRIAGE_INTAKE_CATEGORIES,
   PROJECT_TRIAGE_LIST_DEFAULT_LIMIT,
   PROJECT_TRIAGE_OPEN_TASKS_LIMIT,
+  PROJECT_TRIAGE_PRIORITIES,
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
   PROJECT_TRIAGE_TITLE_MAX,
+  PROJECT_TRIAGE_VY_MILESTONES_LIMIT,
+  PROJECT_TRIAGE_VY_TASKS_LIMIT,
   auditValue,
   tableWrite,
   validProjectTriageSourcePair,
@@ -27,6 +31,7 @@ import {
   type ProjectTriageAcceptResult,
   type ProjectTriageCounts,
   type ProjectTriageCycleOption,
+  type ProjectTriageIntakeCategory,
   type ProjectTriageItem,
   type ProjectTriageListResult,
   type ProjectTriagePriority,
@@ -48,6 +53,7 @@ import type { MemberRole } from '@ludy/db';
 import { projectsManifest } from './manifest.ts';
 import { loadColumnsForProjects, loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { loadCycle } from './cycles.ts';
+import { validateProjectMilestone } from './milestones.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   READERS,
@@ -109,6 +115,40 @@ export interface ProjectTriageAssistSource {
     tasks: Array<{ taskId: string; title: string; status: string; tainted: boolean }>;
   };
   todayVn: string;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+export interface ProjectTriageVyInputsSource {
+  item: {
+    id: string;
+    projectId: string;
+    projectName: string;
+    sourceType: ProjectTriageSourceType;
+    sourceId: string | null;
+    status: ProjectTriageStatus;
+    priority: ProjectTriagePriority;
+    title: string;
+    description: string | null;
+    tainted: boolean;
+  };
+  tasks: Array<{
+    taskId: string;
+    title: string;
+    status: string;
+    priority: ProjectTriagePriority;
+    tainted: boolean;
+  }>;
+  milestones: Array<{
+    milestoneId: string;
+    name: string;
+    targetOn: string | null;
+    status: string;
+  }>;
+  priorities: readonly ProjectTriagePriority[];
+  categories: readonly ProjectTriageIntakeCategory[];
+  todayVn: string;
+  aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
 }
@@ -703,6 +743,9 @@ export const projectTriageAccept = defineCommand({
         throw new DomainError('CYCLE_COMPLETED', 409, 'Chu kỳ đã hoàn thành, không thể thêm việc mới');
       }
     }
+    if (input.milestoneId !== undefined && input.milestoneId !== null) {
+      await validateProjectMilestone(ctx.trx, ctx.orgId, previewProject.id, input.milestoneId, true);
+    }
 
     const title = (input.title ?? item.title).trim().slice(0, PROJECT_TRIAGE_TITLE_MAX).trim();
     const description =
@@ -783,6 +826,9 @@ export const projectTriageAccept = defineCommand({
         throw new DomainError('CYCLE_COMPLETED', 409, 'Chu kỳ đã hoàn thành, không thể thêm việc mới');
       }
     }
+    if (input.milestoneId !== undefined && input.milestoneId !== null) {
+      await validateProjectMilestone(ctx.trx, ctx.orgId, lockedProject.id, input.milestoneId, true);
+    }
 
     const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, lockedProject.id, ctx.now);
 
@@ -795,6 +841,8 @@ export const projectTriageAccept = defineCommand({
         task_number: taskNumber,
         column_id: chosenColumnId,
         cycle_id: input.cycleId ?? null,
+        milestone_id: input.milestoneId ?? null,
+        priority,
         added_by: userId,
         created_at: ctx.now,
       })
@@ -1230,6 +1278,106 @@ export const projectTriageAssistSource = defineQuery({
   },
 });
 
+export const projectTriageVyInputs = defineQuery({
+  name: 'projects.triage.vy_inputs',
+  input: z.strictObject({ itemId: zId }),
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectTriageVyInputsSource> => {
+    userOf(ctx.actor);
+
+    const row = await ctx.trx
+      .selectFrom('ludy_projects.project_triage_item as pti')
+      .innerJoin('ludy_projects.project as p', (join) =>
+        join.onRef('p.org_id', '=', 'pti.org_id').onRef('p.id', '=', 'pti.project_id'),
+      )
+      .select([
+        'pti.id',
+        'pti.project_id',
+        'p.name as project_name',
+        'p.status as project_status',
+        'pti.source_type',
+        'pti.source_id',
+        'pti.status',
+        'pti.priority',
+        'pti.title',
+        'pti.description',
+        'pti.tainted',
+      ])
+      .where('pti.org_id', '=', ctx.orgId)
+      .where('pti.id', '=', input.itemId)
+      .where('p.is_template', '=', false)
+      .executeTakeFirst();
+
+    if (!row) throw triageNotFound();
+
+    const [meta, taskRows, milestoneRows] = await Promise.all([
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+      ctx.trx
+        .selectFrom('ludy_projects.project_task as pt')
+        .innerJoin('ludy_kernel.task as t', (join) =>
+          join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'),
+        )
+        .select(['t.id', 't.title', 't.status', 'pt.priority', 't.tainted'])
+        .where('pt.org_id', '=', ctx.orgId)
+        .where('pt.project_id', '=', row.project_id)
+        .where('t.status', 'not in', ['done', 'cancelled'])
+        .orderBy('t.updated_at', 'desc')
+        .orderBy('t.id', 'desc')
+        .limit(PROJECT_TRIAGE_VY_TASKS_LIMIT)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select(['id', 'name', 'target_on', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', row.project_id)
+        .where('status', '<>', 'archived')
+        .orderBy('sort_key', 'asc')
+        .orderBy('id', 'asc')
+        .limit(PROJECT_TRIAGE_VY_MILESTONES_LIMIT)
+        .execute(),
+    ]);
+
+    const prioritySet = new Set<string>(PROJECT_TRIAGE_PRIORITIES);
+    const tasks = taskRows.map((t) => ({
+      taskId: t.id,
+      title: shortText(t.title, ASSIST_TITLE_CHARS),
+      status: t.status,
+      priority: (prioritySet.has(t.priority) ? t.priority : 'none') as ProjectTriagePriority,
+      tainted: t.tainted,
+    }));
+
+    const milestones = milestoneRows.map((m) => ({
+      milestoneId: m.id,
+      name: shortText(m.name, 160),
+      targetOn: m.target_on,
+      status: m.status,
+    }));
+
+    return {
+      item: {
+        id: row.id,
+        projectId: row.project_id,
+        projectName: shortText(row.project_name, 120),
+        sourceType: row.source_type as ProjectTriageSourceType,
+        sourceId: row.source_id,
+        status: row.status as ProjectTriageStatus,
+        priority: (prioritySet.has(row.priority) ? row.priority : 'none') as ProjectTriagePriority,
+        title: shortText(row.title, ASSIST_TITLE_CHARS),
+        description: row.description ? shortText(row.description, ASSIST_DESCRIPTION_CHARS) : null,
+        tainted: row.tainted,
+      },
+      tasks,
+      milestones,
+      priorities: [...PROJECT_TRIAGE_PRIORITIES],
+      categories: [...PROJECT_TRIAGE_INTAKE_CATEGORIES],
+      todayVn: meta.todayVn,
+      aiAllowed: ctx.role !== 'viewer' && row.project_status !== 'archived',
+      aiStopped: meta.aiStopped,
+      aiBudgetSpent: meta.aiBudgetSpent,
+    };
+  },
+});
+
 export const projectTriageCommands = [
   projectTriageCreate,
   projectTriageAccept,
@@ -1242,4 +1390,5 @@ export const projectTriageCommands = [
 export const projectTriageQueries = [
   projectTriageList,
   projectTriageAssistSource,
+  projectTriageVyInputs,
 ];

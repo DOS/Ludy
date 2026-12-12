@@ -43,6 +43,7 @@ import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from './date-input.tsx';
 import { seatOptionLabel } from './project-task-dialog.tsx';
+import { ProjectTriageVyPanel, type ProjectTriageVyApplyPayload } from './projects/project-triage-vy-panel.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { taskDueFromDay } from '../lib/agents.ts';
@@ -142,6 +143,8 @@ export function ProjectTriagePanel({
   const [acceptSeatId, setAcceptSeatId] = useState('');
   const [acceptColumnId, setAcceptColumnId] = useState('');
   const [acceptCycleId, setAcceptCycleId] = useState('');
+  const [acceptMilestoneId, setAcceptMilestoneId] = useState<string | null>(null);
+  const [acceptMilestoneName, setAcceptMilestoneName] = useState<string | null>(null);
   const [acceptDueDay, setAcceptDueDay] = useState('');
 
   // Merge, Snooze, Decline modals/controls
@@ -308,6 +311,8 @@ export function ProjectTriagePanel({
     const defaultTodoCol = projectColumns.find((c) => c.taskStatus === 'todo') ?? projectColumns[0];
     setAcceptColumnId(defaultTodoCol?.id ?? '');
     setAcceptCycleId('');
+    setAcceptMilestoneId(null);
+    setAcceptMilestoneName(null);
     setAcceptDueDay('');
     setMergeTargetTaskId(projectOpenTasks[0]?.id ?? '');
     setDeclineReason('');
@@ -470,6 +475,7 @@ export function ProjectTriagePanel({
       assigneePositionId: acceptSeatId || null,
       columnId: acceptColumnId || null,
       cycleId: acceptCycleId || null,
+      milestoneId: acceptMilestoneId,
       due: dueIso,
       idempotencyKey: crypto.randomUUID(),
     });
@@ -496,6 +502,23 @@ export function ProjectTriagePanel({
       setMergeTargetTaskId(proposal.duplicateTaskId);
     }
     toast(t('ai.appliedToast'), 'success');
+  };
+
+  const applyVyIntakeSuggestion = (payload: ProjectTriageVyApplyPayload) => {
+    setAcceptPriority(payload.priority);
+    setAcceptMilestoneId(payload.milestoneId);
+    setAcceptMilestoneName(payload.milestoneName);
+    if (payload.duplicateTaskId && projectOpenTasks.some((task) => task.id === payload.duplicateTaskId)) {
+      setMergeTargetTaskId(payload.duplicateTaskId);
+    }
+    toast(t('vyIntake.appliedToast'), 'success');
+  };
+
+  const selectDuplicateForMerge = (taskId: string) => {
+    if (projectOpenTasks.some((task) => task.id === taskId)) {
+      setMergeTargetTaskId(taskId);
+      toast(t('vyIntake.duplicateSelectedToast'), 'success');
+    }
   };
 
   const isPendingOrSnoozed = selectedItem?.status === 'pending' || selectedItem?.status === 'snoozed';
@@ -792,6 +815,15 @@ export function ProjectTriagePanel({
 
                 {anyMutationError && <ErrorText>{errorMessage(anyMutationError)}</ErrorText>}
 
+                {/* @Vy Intake Triage Assist & Polite Vietnamese Acknowledgment Reply Draft (Wave 17F Slice 3a) */}
+                <ProjectTriageVyPanel
+                  orgSlug={orgSlug}
+                  itemId={selectedItem.id}
+                  canApplyToForm={Boolean(isPendingOrSnoozed && canWriteSelected)}
+                  onApplyToAcceptForm={applyVyIntakeSuggestion}
+                  onSelectDuplicateTask={selectDuplicateForMerge}
+                />
+
                 {/* Vy AI Triage Assist */}
                 {isPendingOrSnoozed && canWriteSelected && (
                   <div
@@ -972,6 +1004,29 @@ export function ProjectTriagePanel({
                         </NativeSelect>
                       </div>
                     </div>
+                    {acceptMilestoneId && acceptMilestoneName && (
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs"
+                        data-testid="triage-accept-milestone-chip"
+                      >
+                        <span>
+                          {t('vyIntake.appliedMilestoneLabel', { milestone: acceptMilestoneName })}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="min-h-11 text-xs"
+                          onClick={() => {
+                            setAcceptMilestoneId(null);
+                            setAcceptMilestoneName(null);
+                          }}
+                          data-testid="triage-accept-milestone-clear"
+                        >
+                          {t('vyIntake.clearMilestoneBtn')}
+                        </Button>
+                      </div>
+                    )}
                     <label className="block space-y-1.5 text-sm font-medium text-foreground">
                       <span>{tt('dueLabel')}</span>
                       <DateInput
