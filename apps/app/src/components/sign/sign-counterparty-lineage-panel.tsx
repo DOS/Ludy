@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Counterparty contract lineage panel for Contract Vault (Slice 37, #7882).
+// Counterparty contract lineage & dossier panel for Contract Vault (Slice 37 #7882, Slice 69 #8285).
 // Groups contracts by external partner, displays master -> addendum/renewal/termination chains
-// with latest effective terms highlighted, and provides quick actions (100% functional with AI off).
+// with latest effective terms highlighted, multi-currency financial rollups, printable dossier,
+// CSV export, and quick actions (100% functional with AI off).
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import type {
   SignCounterpartyChain,
   SignCounterpartyGroup,
@@ -20,7 +21,33 @@ import { cn } from '@ludy/ui/lib/utils';
 import { Empty, ErrorText, TableSkeleton } from '../ui.tsx';
 import { errorMessage } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
+import {
+  buildCounterpartyDossierCsv,
+  buildCounterpartyDossierPrintHtml,
+  buildCounterpartyDossiers,
+  counterpartyDossierCsvFilename,
+  counterpartyDossierPrintFilename,
+  downloadCounterpartyDossierCsv,
+  filterCounterpartyDossiers,
+  formatCurrencyTotalsInline,
+  getTodayYmdUtc,
+  openPrintableCounterpartyDossier,
+  sortCounterpartyDossiers,
+  summarizeCounterpartyPortfolio,
+  type CounterpartyDossierFilter,
+  type CounterpartyDossierRecord,
+  type CounterpartyDossierSort,
+  type CounterpartyPortfolioSummary,
+  type DossierLocale,
+} from '../../lib/sign-counterparty-dossier.ts';
 import { formatDecimalMoneyDisplay } from '../../lib/sign-renewal-helpers.ts';
+import { toast } from '../../lib/toast.ts';
+
+const LazyCounterpartyDossierPanel = lazy(() =>
+  import('./sign-counterparty-dossier-panel.tsx').then((mod) => ({
+    default: mod.SignCounterpartyDossierPanel,
+  })),
+);
 
 export interface CounterpartyCompareEnvelopeOption {
   readonly id: string;
@@ -125,6 +152,245 @@ function formatNodeMoney(value: string | null, currency: string | null): string 
   return formatDecimalMoneyDisplay(value, currency);
 }
 
+function CounterpartyDossierToolbar({
+  summary,
+  filter,
+  sort,
+  visibleCount,
+  locale,
+  onFilterChange,
+  onSortChange,
+  onExportCsv,
+}: {
+  readonly summary: CounterpartyPortfolioSummary;
+  readonly filter: CounterpartyDossierFilter;
+  readonly sort: CounterpartyDossierSort;
+  readonly visibleCount: number;
+  readonly locale: DossierLocale;
+  readonly onFilterChange: (next: CounterpartyDossierFilter) => void;
+  readonly onSortChange: (next: CounterpartyDossierSort) => void;
+  readonly onExportCsv: () => void;
+}) {
+  const td = useTranslations('sign.counterpartyDossier');
+  const hasFinancialSummary =
+    summary.contractValuesByCurrency.length > 0 ||
+    summary.outstandingReceivablesByCurrency.length > 0 ||
+    summary.overdueReceivablesByCurrency.length > 0;
+
+  return (
+    <div
+      data-testid="sign-counterparty-dossier-toolbar"
+      aria-label={td('toolbarLabel')}
+      className="space-y-2 rounded-lg border border-border bg-card p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={td('toolbarLabel')}>
+          <Button
+            type="button"
+            size="sm"
+            variant={filter === 'all' ? 'secondary' : 'outline'}
+            aria-pressed={filter === 'all'}
+            className="min-h-11 text-xs"
+            data-testid="counterparty-dossier-filter-all"
+            onClick={() => onFilterChange('all')}
+          >
+            {td('filterAll', { count: String(summary.totalCounterparties) })}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={filter === 'expiring' ? 'secondary' : 'outline'}
+            aria-pressed={filter === 'expiring'}
+            className="min-h-11 text-xs"
+            data-testid="counterparty-dossier-filter-expiring"
+            onClick={() => onFilterChange('expiring')}
+          >
+            {td('filterExpiring', { count: String(summary.expiringCounterparties) })}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={filter === 'overdue_payment' ? 'secondary' : 'outline'}
+            aria-pressed={filter === 'overdue_payment'}
+            className="min-h-11 text-xs"
+            data-testid="counterparty-dossier-filter-overdue"
+            onClick={() => onFilterChange('overdue_payment')}
+          >
+            {td('filterOverduePayment', { count: String(summary.overduePaymentCounterparties) })}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label={td('sortLabel')}
+            value={sort}
+            onChange={(event) => onSortChange(event.target.value as CounterpartyDossierSort)}
+            data-testid="counterparty-dossier-sort"
+            className="min-h-11 rounded-md border border-input bg-background px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <option value="activity">{td('sortActivity')}</option>
+            <option value="expiring_soon">{td('sortExpiringSoon')}</option>
+            <option value="overdue_exposure">{td('sortOverdueExposure')}</option>
+          </select>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 shrink-0 text-xs"
+            disabled={visibleCount === 0}
+            data-testid="counterparty-dossier-export-csv"
+            onClick={onExportCsv}
+          >
+            {td('exportCsvButton')}
+          </Button>
+        </div>
+      </div>
+
+      {hasFinancialSummary ? (
+        <div
+          data-testid="counterparty-dossier-portfolio-strip"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border/60 pt-2 text-xs"
+        >
+          {summary.contractValuesByCurrency.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground">{td('portfolioValueLabel')}</span>
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {formatCurrencyTotalsInline(summary.contractValuesByCurrency, locale)}
+              </span>
+            </div>
+          ) : null}
+          {summary.outstandingReceivablesByCurrency.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground">{td('portfolioOutstandingLabel')}</span>
+              <span className="font-mono font-semibold tabular-nums text-foreground">
+                {formatCurrencyTotalsInline(summary.outstandingReceivablesByCurrency, locale)}
+              </span>
+            </div>
+          ) : null}
+          {summary.overdueReceivablesByCurrency.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground">{td('portfolioOverdueLabel')}</span>
+              <Badge variant="destructive" className="font-mono text-xs tabular-nums">
+                {formatCurrencyTotalsInline(summary.overdueReceivablesByCurrency, locale)}
+              </Badge>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CounterpartyDossierSummaryBar({
+  dossier,
+  orgLabel,
+  todayYmd,
+  locale,
+  onOpenDossier,
+}: {
+  readonly dossier: CounterpartyDossierRecord;
+  readonly orgLabel: string;
+  readonly todayYmd: string;
+  readonly locale: DossierLocale;
+  readonly onOpenDossier: (dossier: CounterpartyDossierRecord) => void;
+}) {
+  const td = useTranslations('sign.counterpartyDossier');
+
+  const handlePrint = () => {
+    const html = buildCounterpartyDossierPrintHtml({
+      dossier,
+      orgLabel,
+      locale,
+      generatedAtIso: `${todayYmd}T00:00:00.000Z`,
+    });
+    const opened = openPrintableCounterpartyDossier(
+      html,
+      counterpartyDossierPrintFilename(todayYmd, dossier.displayName),
+    );
+    toast(opened ? td('printOpenedToast') : td('printFallbackToast'), 'success');
+  };
+
+  const handleExportSingleCsv = () => {
+    const csv = buildCounterpartyDossierCsv([dossier], locale);
+    downloadCounterpartyDossierCsv(
+      counterpartyDossierCsvFilename(todayYmd, dossier.displayName),
+      csv,
+    );
+    toast(td('exportCsvSuccess', { count: '1' }), 'success');
+  };
+
+  return (
+    <div
+      data-testid={`counterparty-dossier-summary-${dossier.counterpartyKey}`}
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/20 px-3 py-2"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {dossier.contractValuesByCurrency.length > 0 ? (
+          <Badge variant="outline" className="font-mono text-xs tabular-nums">
+            {td('contractValueBadge', {
+              value: formatCurrencyTotalsInline(dossier.contractValuesByCurrency, locale),
+            })}
+          </Badge>
+        ) : null}
+        {dossier.outstandingReceivablesByCurrency.length > 0 ? (
+          <Badge
+            variant={dossier.overdueItemCount > 0 ? 'warning' : 'secondary'}
+            className="font-mono text-xs tabular-nums"
+          >
+            {td('outstandingBadge', {
+              value: formatCurrencyTotalsInline(dossier.outstandingReceivablesByCurrency, locale),
+            })}
+          </Badge>
+        ) : null}
+        {dossier.overdueItemCount > 0 ? (
+          <Badge variant="destructive" className="text-xs tabular-nums">
+            {td('overdueBadge', { count: String(dossier.overdueItemCount) })}
+          </Badge>
+        ) : null}
+        {dossier.expiredCount > 0 ? (
+          <Badge variant="destructive" className="text-xs tabular-nums">
+            {td('expiredBadge', { count: String(dossier.expiredCount) })}
+          </Badge>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className="min-h-11 text-xs"
+          data-testid={`counterparty-open-dossier-${dossier.counterpartyKey}`}
+          onClick={() => onOpenDossier(dossier)}
+        >
+          {td('openDossierButton')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 text-xs"
+          data-testid={`counterparty-print-dossier-${dossier.counterpartyKey}`}
+          onClick={handlePrint}
+        >
+          {td('printDossierButton')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 text-xs"
+          data-testid={`counterparty-csv-dossier-${dossier.counterpartyKey}`}
+          onClick={handleExportSingleCsv}
+        >
+          {td('exportCsvPartnerButton')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function SignCounterpartyLineagePanel({
   slug,
   canCreateFollowupFor,
@@ -133,9 +399,14 @@ export function SignCounterpartyLineagePanel({
   onCompareVersions,
 }: SignCounterpartyLineagePanelProps) {
   const t = useTranslations('sign');
+  const localeRaw = useLocale();
+  const locale: DossierLocale = localeRaw === 'en' ? 'en' : 'vi';
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
+  const [dossierFilter, setDossierFilter] = useState<CounterpartyDossierFilter>('all');
+  const [dossierSort, setDossierSort] = useState<CounterpartyDossierSort>('activity');
+  const [selectedDossierKey, setSelectedDossierKey] = useState<string | null>(null);
 
   useEffect(() => {
     const next = searchInput.trim();
@@ -155,15 +426,75 @@ export function SignCounterpartyLineagePanel({
       signApi.getCounterpartyLineage(trimmedSearch.length > 0 ? { search: trimmedSearch } : {}),
   });
 
+  const canListInstallments = typeof signApi.listPortfolioInstallments === 'function';
+  const installmentsQuery = useQuery({
+    queryKey: ['sign', 'counterparty-dossier-installments', slug],
+    queryFn: () => signApi.listPortfolioInstallments({ bucket: 'all', limit: 100 }),
+    enabled: canListInstallments,
+    staleTime: 30_000,
+  });
+
+  const canListRenewals = typeof signApi.listRenewalEnvelopes === 'function';
+  const renewalsQuery = useQuery({
+    queryKey: ['sign', 'counterparty-dossier-renewals', slug],
+    queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
+    enabled: canListRenewals,
+    staleTime: 30_000,
+  });
+
   const groups = useMemo<readonly SignCounterpartyGroup[]>(
     () => lineageQuery.data?.groups ?? [],
     [lineageQuery.data],
   );
 
+  const todayYmd = installmentsQuery.data?.todayYmd || getTodayYmdUtc();
+  const orgLabel = installmentsQuery.data?.orgName || slug || 'Ludy';
+
+  const allDossiers = useMemo(
+    () =>
+      buildCounterpartyDossiers({
+        groups,
+        installments: installmentsQuery.data?.items,
+        deposits: renewalsQuery.data?.deposits,
+        renewalItems: renewalsQuery.data?.items,
+        todayYmd,
+      }),
+    [groups, installmentsQuery.data?.items, renewalsQuery.data?.deposits, renewalsQuery.data?.items, todayYmd],
+  );
+
+  const portfolioSummary = useMemo(
+    () => summarizeCounterpartyPortfolio(allDossiers),
+    [allDossiers],
+  );
+
+  const visibleDossiers = useMemo(
+    () =>
+      sortCounterpartyDossiers(
+        filterCounterpartyDossiers(allDossiers, dossierFilter),
+        dossierSort,
+      ),
+    [allDossiers, dossierFilter, dossierSort],
+  );
+
+  const selectedDossier = useMemo(
+    () =>
+      selectedDossierKey
+        ? (allDossiers.find((d) => d.counterpartyKey === selectedDossierKey) ?? null)
+        : null,
+    [allDossiers, selectedDossierKey],
+  );
+
+  const handleExportVisibleCsv = () => {
+    if (visibleDossiers.length === 0) return;
+    const csv = buildCounterpartyDossierCsv(visibleDossiers, locale);
+    downloadCounterpartyDossierCsv(counterpartyDossierCsvFilename(todayYmd), csv);
+    toast(t('counterpartyDossier.exportCsvSuccess', { count: String(visibleDossiers.length) }), 'success');
+  };
+
   const isGroupExpanded = (groupKey: string, index: number): boolean => {
     const override = expandedOverrides[groupKey];
     if (override !== undefined) return override;
-    return trimmedSearch.length > 0 || groups.length === 1 || index === 0;
+    return trimmedSearch.length > 0 || visibleDossiers.length === 1 || index === 0;
   };
 
   const toggleGroup = (groupKey: string, currentlyExpanded: boolean) => {
@@ -215,11 +546,46 @@ export function SignCounterpartyLineagePanel({
 
       {!lineageQuery.isLoading && !lineageQuery.isError && groups.length > 0 ? (
         <div className="space-y-3">
+          <CounterpartyDossierToolbar
+            summary={portfolioSummary}
+            filter={dossierFilter}
+            sort={dossierSort}
+            visibleCount={visibleDossiers.length}
+            locale={locale}
+            onFilterChange={setDossierFilter}
+            onSortChange={setDossierSort}
+            onExportCsv={handleExportVisibleCsv}
+          />
+
           {lineageQuery.data?.truncated ? (
             <p className="text-xs text-muted-foreground">{t('counterparties.truncatedNotice')}</p>
           ) : null}
 
-          {groups.map((group, groupIndex) => {
+          {visibleDossiers.length === 0 ? (
+            <div
+              className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border bg-card p-6 text-center"
+              data-testid="counterparty-dossier-empty-filter"
+            >
+              <p className="text-sm font-medium text-foreground">
+                {t('counterpartyDossier.emptyFilterTitle')}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t('counterpartyDossier.emptyFilterHint')}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 text-xs"
+                onClick={() => setDossierFilter('all')}
+              >
+                {t('counterpartyDossier.resetFilterButton')}
+              </Button>
+            </div>
+          ) : null}
+
+          {visibleDossiers.map((dossier, groupIndex) => {
+            const group = dossier.group;
             const expanded = isGroupExpanded(group.counterpartyKey, groupIndex);
             return (
               <Card
@@ -258,6 +624,13 @@ export function SignCounterpartyLineagePanel({
                           {t('counterparties.expiringCount', { count: String(group.expiringCount) })}
                         </Badge>
                       ) : null}
+                      {dossier.overdueItemCount > 0 ? (
+                        <Badge variant="destructive" className="text-xs tabular-nums">
+                          {t('counterpartyDossier.overdueBadge', {
+                            count: String(dossier.overdueItemCount),
+                          })}
+                        </Badge>
+                      ) : null}
                       <ChevronIcon expanded={expanded} />
                     </div>
                   </button>
@@ -265,6 +638,13 @@ export function SignCounterpartyLineagePanel({
 
                 {expanded ? (
                   <CardContent className="space-y-4 p-4">
+                    <CounterpartyDossierSummaryBar
+                      dossier={dossier}
+                      orgLabel={orgLabel}
+                      todayYmd={todayYmd}
+                      locale={locale}
+                      onOpenDossier={(picked) => setSelectedDossierKey(picked.counterpartyKey)}
+                    />
                     {group.chains.map((chain) => {
                       const comparePair = buildCounterpartyComparePair(chain);
                       const latestMoney = formatNodeMoney(
@@ -450,6 +830,24 @@ export function SignCounterpartyLineagePanel({
             );
           })}
         </div>
+      ) : null}
+
+      {selectedDossier ? (
+        <Suspense fallback={null}>
+          <LazyCounterpartyDossierPanel
+            open={true}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setSelectedDossierKey(null);
+            }}
+            dossier={selectedDossier}
+            orgLabel={orgLabel}
+            todayYmd={todayYmd}
+            canCreateFollowupFor={canCreateFollowupFor}
+            onOpenEnvelope={onOpenEnvelope}
+            onCreateFollowup={onCreateFollowup}
+            onCompareVersions={onCompareVersions}
+          />
+        </Suspense>
       ) : null}
     </section>
   );
