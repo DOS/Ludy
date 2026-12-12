@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
-import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, type ConversationAttachmentView, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect } from '@ludy/ui/components/native-select';
@@ -688,7 +688,9 @@ export function SearchOlderMessages({ older, days }: { older: ReturnType<typeof 
   return (
     <div className="space-y-2 p-3" data-testid="inbox-search-older">
       <p className="text-sm text-muted-foreground" data-testid="inbox-search-partial">
-        {older.exhausted ? t('searchOlderDone', { limit: String(reached), days: String(days) }) : t('searchPartialHint', { limit: String(reached), days: String(days) })}
+        {older.depth === 0
+          ? t('searchPartialHint', { limit: String(reached), days: String(days) })
+          : t(older.exhausted ? 'searchOlderDone' : 'searchOlderHint', { limit: String(reached), days: String(days), threads: String(CONVERSATION_SEARCH_OLDER_THREADS) })}
       </p>
       {older.canAsk && (
         <Button type="button" size="sm" variant="outline" className={cn('w-full', TOUCH_BUTTON)} loading={older.loading} onClick={older.ask} data-testid="inbox-search-older-button">
