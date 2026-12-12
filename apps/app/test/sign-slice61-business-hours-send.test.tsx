@@ -9,8 +9,7 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it } from 'vitest';
-import { BusinessHoursSendPanel } from '../src/components/sign/business-hours-send-panel.tsx';
+import { describe, expect, it, vi } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -31,6 +30,27 @@ import {
   validateCustomIctSendSlot,
 } from '../src/lib/sign-business-hours.ts';
 import type { StorageLike } from '../src/lib/storage-migrate.ts';
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  apiUrl: (path: string) => path,
+  normalizeApiBase: (raw: string | undefined) => (raw ?? '').trim(),
+  serverOrigin: () => 'http://localhost',
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    orpc: {},
+    queryClient: new QC(),
+    client: {},
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    apiFetch: vi.fn(),
+    takeOrgLeftNotice: () => null,
+  };
+});
+
+const { BusinessHoursSendPanel } = await import('../src/components/sign/business-hours-send-panel.tsx');
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>(Object.entries(initial));
