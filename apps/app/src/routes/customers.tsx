@@ -60,27 +60,29 @@ function CustomerRow({
         <TableCell data-label={t('columns.receivable')} className={`${NUM} font-medium text-foreground`}>{f.money(customer.receivable)}</TableCell>
         {canEdit && (
           <TableCell className="text-right">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11"
-              onClick={() => setConfirmOpen(true)}
-              aria-label={tc('actionOf', { name: customer.name })}
-            >
-              {tc('action')}
-            </Button>
-            {!editing && (
-              <Button variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label={t('editOf', { name: customer.name })}>
-                {t('edit')}
+            <div className="flex flex-wrap justify-end gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11"
+                onClick={() => setConfirmOpen(true)}
+                aria-label={tc('actionOf', { name: customer.name })}
+              >
+                {tc('action')}
               </Button>
-            )}
-            {/* The party's notes (#1671), beside its other actions. */}
-            {notesInstalled() && (
-              <Button variant="ghost" size="sm" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: customer.name })}>
-                {tn('panel.title')}
-              </Button>
-            )}
+              {!editing && (
+                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setEditing(true)} aria-label={t('editOf', { name: customer.name })}>
+                  {t('edit')}
+                </Button>
+              )}
+              {/* The party's notes (#1671), beside its other actions. */}
+              {notesInstalled() && (
+                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: customer.name })}>
+                  {tn('panel.title')}
+                </Button>
+              )}
+            </div>
           </TableCell>
         )}
       </TableRow>

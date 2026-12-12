@@ -7,6 +7,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { PartyBalanceConfirmationDialog } from '../components/party-balance-confirmation-dialog.tsx';
 import { SupplierBankPanel } from '../components/supplier-bank-panel.tsx';
@@ -67,9 +68,26 @@ function DuplicateHints({ canManage }: { canManage: boolean }) {
               <span className="ml-2 text-xs text-subtle-foreground">{h.reasons.map((r) => t(`reasons.${r}`)).join(', ')}</span>
             </span>
             {canManage && (
-              <Button variant="outline" size="sm" disabled={mark.isPending} onClick={() => mark.mutate({ partyId: h.duplicate.id, keepId: h.keep.id })}>
+              <ConfirmDialog
+                disabled={mark.isPending}
+                title={t('mergeConfirmTitle')}
+                description={t('mergeConfirmDescription', { duplicate: label(h.duplicate), keep: label(h.keep) })}
+                confirm={t('mergeConfirmAction')}
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11"
+                    loading={mark.isPending && mark.variables?.partyId === h.duplicate.id}
+                    disabled={mark.isPending}
+                    data-testid="vendor-duplicate-merge"
+                  />
+                }
+                onConfirm={() => mark.mutate({ partyId: h.duplicate.id, keepId: h.keep.id })}
+              >
                 {t('mergeHint', { keep: h.keep.name })}
-              </Button>
+              </ConfirmDialog>
             )}
           </li>
         ))}
@@ -119,33 +137,35 @@ function VendorRow({
         </TableCell>
         {canEdit && (
           <TableCell className="text-right">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="min-h-11"
-              onClick={() => setConfirmOpen(true)}
-              aria-label={tc('actionOf', { name: vendor.name })}
-            >
-              {tc('action')}
-            </Button>
-            {!editing && (
-              <Button variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label={t('editOf', { name: vendor.name })}>
-                {t('edit')}
+            <div className="flex flex-wrap justify-end gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-11"
+                onClick={() => setConfirmOpen(true)}
+                aria-label={tc('actionOf', { name: vendor.name })}
+              >
+                {tc('action')}
               </Button>
-            )}
-            {/* A supplier's bank accounts (#3113): owners and admins only; the number is sealed and never shown. */}
-            {canManage && (
-              <Button variant="ghost" size="sm" onClick={() => setBankOpen((o) => !o)} aria-expanded={bankOpen} aria-label={t('bank.openOf', { name: vendor.name })} data-testid="vendor-bank-open">
-                {t('bank.open')}
-              </Button>
-            )}
-            {/* The party's notes (#1671), beside its other actions. */}
-            {notesInstalled() && (
-              <Button variant="ghost" size="sm" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: vendor.name })}>
-                {tn('panel.title')}
-              </Button>
-            )}
+              {!editing && (
+                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setEditing(true)} aria-label={t('editOf', { name: vendor.name })}>
+                  {t('edit')}
+                </Button>
+              )}
+              {/* A supplier's bank accounts (#3113): owners and admins only; the number is sealed and never shown. */}
+              {canManage && (
+                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setBankOpen((o) => !o)} aria-expanded={bankOpen} aria-label={t('bank.openOf', { name: vendor.name })} data-testid="vendor-bank-open">
+                  {t('bank.open')}
+                </Button>
+              )}
+              {/* The party's notes (#1671), beside its other actions. */}
+              {notesInstalled() && (
+                <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setNotesOpen((o) => !o)} aria-expanded={notesOpen} aria-label={tn('panel.toggleOf', { name: vendor.name })}>
+                  {tn('panel.title')}
+                </Button>
+              )}
+            </div>
           </TableCell>
         )}
       </TableRow>
