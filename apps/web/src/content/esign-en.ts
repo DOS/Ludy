@@ -63,7 +63,7 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'sealing-kyc-and-verify',
-        title: 'SHA-256 seal, status portal & Vault',
+        title: 'Seal, print 1-page verification sheet & Vault',
         lead: 'Zero-login public QR verification, status portal & paper-signed contract archive.',
         points: [
           'Signature & stamp photo cleanup; Q1-Q4 folder presets, bulk filing & archive CSV',
@@ -72,7 +72,7 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'obligations-playbook-and-vy',
-        title: 'Renewal compare, Radar & SME playbook',
+        title: 'Renewal calendar, 1-tap Zalo/SMS & playbook',
         lead: `Conversion pulse, stuck >48h filter, Deposit Radar, obligation task reminders & 3-line ${N.gm}.`,
         points: [
           'Side-by-side old-vs-new diff (value, dates/gaps, deposit/bank, installments)',
@@ -110,8 +110,8 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} is the AI coworker across Ludy, running inside your budget on request. Every core workflow works 100% with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Briefs pre-approval gaps & partner dossiers, checks stamp clarity, flags missing docs',
-      'Checks 6 rules (value/VAT, 8% cap), drafts invites, 3-line briefs & group reminders',
+      'Briefs approval gaps, dossiers, renewals & deposits; checks stamps & missing docs',
+      'Checks 6 rules; drafts invites, 3-line briefs, group reminders & handoff notes',
       'Suggests 2-step PDF fields, drafts Projects tasks & invoice payment memos',
     ],
     doesNotTitle: `${N.gm} does not`,
@@ -143,7 +143,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does everything keep working when AI is switched off?',
-        a: 'Yes. 9 SME templates, pre-send checks, fast multi-page PDF, QR standees, VietQR, VND approval threshold rules & 1-click handover ZIP work 100% AI off.',
+        a: 'Yes. 9 SME templates, pre-send checks, fast multi-page PDF, VietQR, VND approval threshold rules, 1-click handover ZIP & Zalo/email handoff copy work 100% AI off.',
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
@@ -246,7 +246,7 @@ export const esignEn: EsignCopy = {
     },
     obligationsAndPlaybook: {
       title: 'Renewal Compare, Radar & Playbook',
-      sub: `3-line ${N.gm} brief · 6-rule playbook`,
+      sub: 'Renewals & recurring fees by month/quarter · 6-rule playbook',
       milestones: ['Old-vs-new diff', 'VietQR & >48h', '1-click addendum'],
       diffOld: 'Penalty 12%',
       diffNew: 'Penalty ≤ 8%',

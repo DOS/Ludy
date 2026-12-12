@@ -64,7 +64,7 @@ export const esignVi = {
       },
       {
         id: 'niem-phong-kyc-va-xac-minh',
-        title: 'Niêm phong SHA-256, cổng khách & Kho',
+        title: 'Niêm phong, in phiếu xác minh 1 trang & Kho',
         lead: 'Xác minh QR không cần đăng nhập, cổng tra cứu khách & lưu hợp đồng ký giấy vào Kho.',
         points: [
           'Làm sạch nền ảnh chữ ký, đối ký 1 chạm; thư mục Q1-Q4 1 chạm, xếp lô & CSV Kho',
@@ -73,7 +73,7 @@ export const esignVi = {
       },
       {
         id: 'theo-doi-gia-han-va-vy',
-        title: 'Radar gia hạn, so sánh điều khoản & sổ tay',
+        title: 'Lịch gia hạn, nhắc Zalo/SMS 1 chạm & sổ tay',
         lead: 'Radar gia hạn, Nhịp chuyển đổi ký, lọc kẹt >48h & tạo việc nhắc nghĩa vụ lên Công việc.',
         points: [
           'So sánh cũ-mới (giá trị, ngày/hở hạn, cọc/TK, đợt) & lọc tiến độ theo nhân viên',
@@ -111,8 +111,8 @@ export const esignVi = {
     lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách khi bạn yêu cầu. Tắt AI vẫn chạy đủ 100% luồng cốt lõi.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Tóm tắt trước duyệt & hồ sơ đối tác, kiểm độ rõ chữ ký, gợi ý giấy tờ thiếu',
-      'Rà sổ tay kiểm giá trị/VAT & phạt 8%, tóm tắt 3 dòng, nháp lời mời & nhắc nhóm',
+      'Tóm tắt trước duyệt, hồ sơ đối tác, gia hạn & cọc; kiểm độ rõ chữ ký, giấy tờ thiếu',
+      'Rà giá trị/VAT & phạt 8%, tóm tắt 3 dòng; nháp lời mời, nhắc nhóm & ghi chú bàn giao',
       'Gợi ý ô ký PDF form 2 bước, soạn nháp việc Ludy Projects & ghi chú thanh toán',
     ],
     doesNotTitle: `${N.gm} không làm`,
@@ -144,7 +144,7 @@ export const esignVi = {
       },
       {
         q: 'Tắt AI thì các tính năng ký có chạy bình thường không?',
-        a: 'Có. 9 mẫu SME, kiểm tra SĐT/MST, tải nhanh PDF nhiều trang, standee QR, VietQR, ngưỡng duyệt VND & gói bàn giao khách .zip chạy 100% không AI.',
+        a: 'Có. 9 mẫu SME, kiểm tra SĐT/MST, tải nhanh PDF nhiều trang, VietQR, ngưỡng duyệt VND, gói bàn giao khách .zip & chép tin bàn giao Zalo/email chạy 100% không AI.',
       },
       {
         q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?',
@@ -247,7 +247,7 @@ export const esignVi = {
     },
     obligationsAndPlaybook: {
       title: 'Radar gia hạn, so sánh cũ-mới & sổ tay',
-      sub: `Tóm tắt 3 dòng ${N.gm} · Sổ tay 6 quy tắc`,
+      sub: 'Lịch gia hạn & phí định kỳ theo tháng/quý · Sổ tay 6 quy tắc',
       milestones: ['So sánh cũ-mới', 'Nhắc cọc & >48h', 'Phụ lục 1 chạm'],
       diffOld: 'Phạt 12%',
       diffNew: 'Phạt ≤ 8%',
