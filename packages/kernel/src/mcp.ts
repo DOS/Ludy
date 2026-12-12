@@ -418,12 +418,12 @@ export const mcpPropose = defineCommand({
 const SUPERSEDED_COMMANDS: readonly string[] = ['kernel.conversation.reply_approved'];
 async function supersedeOlderReplies(
   ctx: CommandContext,
-  proposal: { id: string; command: string; requested_by_grant: string | null; payload: unknown; created_at: Date },
+  proposal: { id: string; command: string; requested_by_grant: string | null; payload: unknown },
 ): Promise<number> {
   if (!SUPERSEDED_COMMANDS.includes(proposal.command) || proposal.requested_by_grant === null) return 0;
-  const payload = typeof proposal.payload === 'string' ? (JSON.parse(proposal.payload) as unknown) : proposal.payload;
-  const thread = payload && typeof payload === 'object' ? (payload as { conversationId?: unknown }).conversationId : undefined;
+  const thread = proposal.payload && typeof proposal.payload === 'object' ? (proposal.payload as { conversationId?: unknown }).conversationId : undefined;
   if (typeof thread !== 'string') return 0;
+  // Older is judged by the database (created_at to the microsecond, then id), and the thread by its lower-case id, as the command's input accepts either spelling.
   const older = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select('id')
@@ -431,20 +431,24 @@ async function supersedeOlderReplies(
     .where('requested_by_grant', '=', proposal.requested_by_grant)
     .where('command', '=', proposal.command)
     .where('status', '=', 'pending')
-    .where('id', '<>', proposal.id)
-    .where('created_at', '<', proposal.created_at)
-    .where(sql<string>`payload ->> 'conversationId'`, '=', thread)
+    .where(sql<boolean>`(created_at, id) < (SELECT n.created_at, n.id FROM ludy_kernel.proposal n WHERE n.org_id = ${ctx.orgId} AND n.id = ${proposal.id})`)
+    .where(sql<string>`pg_catalog.lower(payload ->> 'conversationId')`, '=', thread.toLowerCase())
+    .orderBy('id')
     .forUpdate()
     .execute();
   if (older.length === 0) return 0;
+  const ids = older.map((r) => r.id);
   await ctx.trx
     .updateTable('ludy_kernel.proposal')
     .set({ status: 'expired', decided_at: ctx.now })
     .where('org_id', '=', ctx.orgId)
     .where('status', '=', 'pending')
-    .where('id', 'in', older.map((r) => r.id))
+    .where('id', 'in', ids)
     .execute();
-  return older.length;
+  // Ids only. No `kernel.proposal.decided` wake: the app made the replacement itself and learns of it from its own call, so waking it for the old one would be noise.
+  ctx.audit({ superseded_proposal_ids: ids, replaced_by: proposal.id });
+  for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI');
+  return ids.length;
 }
 
 // Telling the approvers (E5, #4180, owner decision 2026-11-19, "Cho làm, việc lớn chờ duyệt"): a proposal of an AI coworker waits for an owner or an admin, and nothing else would tell them it is there.
@@ -465,7 +469,7 @@ export const mcpProposalNotify = defineCommand({
   handler: async (ctx, input) => {
     const proposal = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'command', 'status', 'eligible_approvers', 'authors', 'co_authors', 'legal_entity_id', 'requested_by_grant', 'approvers_told_at', 'payload', 'created_at'])
+      .select(['id', 'command', 'status', 'eligible_approvers', 'authors', 'co_authors', 'legal_entity_id', 'requested_by_grant', 'approvers_told_at', 'payload'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.proposalId)
       .forUpdate()

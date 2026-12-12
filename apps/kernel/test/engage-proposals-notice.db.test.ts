@@ -91,7 +91,7 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     const other = await h.grant();
     const thread = randomUUID();
     const at = (id: string) => h.q<{ status: string; decided_by: string | null; decision_note: string | null; decided_at: Date | null }>('SELECT status, decided_by, decision_note, decided_at FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [h.orgId, id]).then((r) => r.rows[0]);
-    const old1 = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ lần một', lastSeenSeq: 1 });
+    const old1 = await h.propose(actor, REPLY, { conversationId: thread.toUpperCase(), body: 'Dạ lần một', lastSeenSeq: 1 });
     const old2 = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ lần hai', lastSeenSeq: 2 });
     const rejected = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ đã từ chối', lastSeenSeq: 2 });
     await h.reject(rejected.proposalId, h.owner);
@@ -100,6 +100,8 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     // Nothing is replaced until the pass: the proposals are made in the sealed context, which writes the one row.
     expect((await at(old1.proposalId))?.status).toBe('pending');
     await pass();
+    // The pass that tells old2 already replaced old1 by it; old2 waits.
+    expect([(await at(old1.proposalId))?.status, (await at(old2.proposalId))?.status]).toEqual(['expired', 'pending']);
     const fresh = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ mới', lastSeenSeq: 3 });
     await pass();
     // The two older pending replies of this grant for this thread expire, with the day and no decider or note; the new one waits.
@@ -109,7 +111,7 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     expect((await at(elsewhere.proposalId))?.status).toBe('pending');
     expect((await at(others.proposalId))?.status).toBe('pending');
     expect((await at(rejected.proposalId))?.status).toBe('rejected');
-    // A second pass changes nothing, and the audit row of the one that replaced them counts them.
+    // A second pass changes nothing.
     expect(await pass()).toBe(0);
     expect((await at(fresh.proposalId))?.status).toBe('pending');
   });
