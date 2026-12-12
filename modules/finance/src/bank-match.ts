@@ -12,6 +12,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  BANK_PAYROLL_MATCH_BATCH_MAX,
   BANK_SIGN_DEPOSIT_BATCH_MAX,
   MARKETPLACE_PAYOUT_COMMAND,
   PAYROLL_PAYMENT_COMMAND,
@@ -22,6 +23,7 @@ import {
   voucherCode,
   zAccountCode,
   zBankInternalTransferMatchesInput,
+  zBankPayrollMatchesInput,
   zId,
   zLedgerPeriod,
   type BankCashTransferCandidate,
@@ -36,6 +38,7 @@ import {
   type BankOpenLines,
   type BankPayrollCandidate,
   type BankPayrollMatch,
+  type BankPayrollMatches,
   type BankSignDepositCandidate,
   type BankSignDepositMatch,
   type BankSignDepositMatches,
@@ -47,8 +50,8 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
-import { learnedParties } from './bank-rules.ts';
-import { remindedParties } from './reminder-memo.ts';
+import { learnedParties, learnedPartiesBatch } from './bank-rules.ts';
+import { remindedParties, remindedPartiesBatch } from './reminder-memo.ts';
 import {
   INTERNAL_TRANSFER_MAX_DAYS,
   daysBetweenIsoDates,
@@ -56,6 +59,7 @@ import {
   detectInternalTransferPairs,
   matchLine,
   numbersIn,
+  prepareMatchParties,
   type MatchCandidate,
   type OpenInvoices,
 } from './domain/bank-match.ts';
@@ -315,10 +319,21 @@ export async function checkCounterBankLineVoucher(
   return counterLine;
 }
 
-type PartyRow = { id: string; name: string; tax_code: string | null };
+export type PartyRow = { id: string; name: string; tax_code: string | null };
 
-export const readParties = (ctx: QueryContext): Promise<PartyRow[]> =>
-  ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name', 'tax_code']).where('org_id', '=', ctx.orgId).execute();
+// Upper bound on parties loaded for bank matching (#8170), prioritizing the most recently updated parties.
+export const BANK_MATCH_PARTIES_MAX = 5000;
+const BANK_BATCH_INVOICE_ROWS = 5000;
+
+export const readParties = (ctx: QueryContext, limit = BANK_MATCH_PARTIES_MAX): Promise<PartyRow[]> =>
+  ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'name', 'tax_code'])
+    .where('org_id', '=', ctx.orgId)
+    .orderBy('updated_at', 'desc')
+    .orderBy('id', 'asc')
+    .limit(limit)
+    .execute();
 
 // The voucher a line makes and the party it is probably about, given the org's parties. withBalances: false leaves out
 // the open-balance reason (its query is the costliest, and only finance.bank.line_voucher shows it). Invoices and
@@ -491,6 +506,191 @@ export async function lineMatchFor(
   };
 }
 
+export interface LineMatchResult {
+  made: BankLineVoucher;
+  invoices: Array<{ partyId: string; series: string; number: string; currency: string }>;
+  truncated: boolean;
+}
+
+// Batched variant of lineMatchFor(..., withBalances = false) for a list of open bank lines (#8170):
+// loads exact-amount invoices, LDY-tagged invoices, learned party rules, and reminder memos once per legal entity,
+// and precomputes party name keys once per request instead of per line.
+export async function lineMatchesFor(
+  ctx: QueryContext,
+  lines: readonly StoredBankLine[],
+  parties: readonly PartyRow[],
+): Promise<Map<string, LineMatchResult>> {
+  const results = new Map<string, LineMatchResult>();
+  if (lines.length === 0) return results;
+
+  const preparedParties = prepareMatchParties(parties.map((p) => ({ id: p.id, name: p.name, taxCode: p.tax_code })));
+  const partyById = new Map(parties.map((p) => [p.id, p]));
+  const view = (c: MatchCandidate): BankLineCandidate[] => {
+    const party = partyById.get(c.partyId);
+    if (!party) return [];
+    return [{ party: { id: party.id, name: party.name, taxCode: party.tax_code }, reason: c.reason, ...(c.invoice ? { invoice: c.invoice } : {}) }];
+  };
+
+  const byEntity = new Map<string, StoredBankLine[]>();
+  for (const line of lines) {
+    const list = byEntity.get(line.legalEntityId);
+    if (list) list.push(line);
+    else byEntity.set(line.legalEntityId, [line]);
+  }
+
+  type InvoiceRow = {
+    party_id: string;
+    invoice_series: string;
+    invoice_number: string;
+    currency: string;
+    total: string;
+    invoice_date: string;
+  };
+
+  for (const [legalEntityId, entityLines] of byEntity) {
+    const saleAmounts = new Set<string>();
+    const purchaseAmounts = new Set<string>();
+    let maxSaleDate: string | null = null;
+    let maxPurchaseDate: string | null = null;
+    const inflowLines: StoredBankLine[] = [];
+    const ldyLines: StoredBankLine[] = [];
+    let minLdyAmount: InstanceType<typeof Decimal> | null = null;
+    let maxLdyDate: string | null = null;
+
+    for (const line of entityLines) {
+      const amount = new Decimal(line.amount).abs();
+      const amountStr = amount.toFixed();
+      const inflow = bankVoucherType(line.amount) === 'bank_credit';
+      if (inflow) {
+        inflowLines.push(line);
+        saleAmounts.add(amountStr);
+        if (maxSaleDate === null || line.date > maxSaleDate) maxSaleDate = line.date;
+        if (hasLdyInvoiceTag(line.description)) {
+          ldyLines.push(line);
+          if (minLdyAmount === null || amount.lessThan(minLdyAmount)) minLdyAmount = amount;
+          if (maxLdyDate === null || line.date > maxLdyDate) maxLdyDate = line.date;
+        }
+      } else {
+        purchaseAmounts.add(amountStr);
+        if (maxPurchaseDate === null || line.date > maxPurchaseDate) maxPurchaseDate = line.date;
+      }
+    }
+
+    const loadDirectionInvoices = async (
+      direction: 'sale' | 'purchase',
+      amounts: Set<string>,
+      maxDate: string | null,
+    ): Promise<{ byAmount: Map<string, InvoiceRow[]>; batchTruncated: boolean }> => {
+      const byAmount = new Map<string, InvoiceRow[]>();
+      if (amounts.size === 0 || maxDate === null) return { byAmount, batchTruncated: false };
+      const amountList = [...amounts];
+      const rows = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
+        .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.currency', 'd.total', 'd.invoice_date'])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('d.direction', '=', direction)
+        .where(sql<boolean>`d.total = ANY(${amountList}::numeric[])`)
+        .where('d.invoice_date', '<=', maxDate)
+        .where('x.document_id', 'is', null)
+        .orderBy('d.invoice_date', 'desc')
+        .limit(BANK_BATCH_INVOICE_ROWS)
+        .execute();
+      for (const r of rows) {
+        const key = new Decimal(r.total).toFixed();
+        const list = byAmount.get(key);
+        if (list) list.push(r);
+        else byAmount.set(key, [r]);
+      }
+      return { byAmount, batchTruncated: rows.length >= BANK_BATCH_INVOICE_ROWS };
+    };
+
+    const saleLoaded = await loadDirectionInvoices('sale', saleAmounts, maxSaleDate);
+    const purchaseLoaded = await loadDirectionInvoices('purchase', purchaseAmounts, maxPurchaseDate);
+
+    const ldyCandidates: InvoiceRow[] =
+      ldyLines.length > 0 && minLdyAmount !== null && maxLdyDate !== null
+        ? await ctx.trx
+            .selectFrom('ludy_finance.purchase_document as d')
+            .leftJoin('ludy_finance.purchase_document_void as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.document_id', '=', 'd.id'))
+            .select(['d.party_id', 'd.invoice_series', 'd.invoice_number', 'd.currency', 'd.total', 'd.invoice_date'])
+            .where('d.org_id', '=', ctx.orgId)
+            .where('d.legal_entity_id', '=', legalEntityId)
+            .where('d.direction', '=', 'sale')
+            .where('d.total', '>=', minLdyAmount.toFixed())
+            .where('d.invoice_date', '<=', maxLdyDate)
+            .where('x.document_id', 'is', null)
+            .orderBy('d.invoice_date', 'desc')
+            .limit(OPEN_INVOICE_ROWS)
+            .execute()
+        : [];
+
+    const learnedByLine = await learnedPartiesBatch(ctx, legalEntityId, entityLines);
+    const remindedByLine = await remindedPartiesBatch(ctx, legalEntityId, inflowLines);
+
+    for (const line of entityLines) {
+      const amount = new Decimal(line.amount).abs();
+      const amountStr = amount.toFixed();
+      const type = bankVoucherType(line.amount);
+      const inflow = type === 'bank_credit';
+      const loaded = inflow ? saleLoaded : purchaseLoaded;
+      const rawExact = (loaded.byAmount.get(amountStr) ?? []).filter((inv) => inv.invoice_date <= line.date);
+      const invoices = rawExact.slice(0, CANDIDATE_ROWS);
+      const matchedInvoices = [...invoices];
+
+      if (inflow && hasLdyInvoiceTag(line.description) && ldyCandidates.length > 0) {
+        const seenKeys = new Set(matchedInvoices.map((i) => `${i.party_id}:${i.invoice_series}:${i.invoice_number}`));
+        for (const candidate of ldyCandidates) {
+          if (candidate.invoice_date > line.date) continue;
+          if (new Decimal(candidate.total).lessThan(amount)) continue;
+          if (!matchesInvoiceTransferTag(line.description, { series: candidate.invoice_series, number: candidate.invoice_number })) continue;
+          const key = `${candidate.party_id}:${candidate.invoice_series}:${candidate.invoice_number}`;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          matchedInvoices.push(candidate);
+        }
+      }
+
+      const learnedHits = learnedByLine.get(line.id) ?? { text: [], account: [] };
+      const remindedHits = inflow ? (remindedByLine.get(line.id) ?? []) : [];
+      const match = matchLine(
+        { description: line.description, amount: line.amount },
+        preparedParties,
+        matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, total: i.total })),
+        [],
+        learnedHits.text,
+        learnedHits.account,
+        undefined,
+        remindedHits,
+      );
+      const description = line.description.replace(/\s+/g, ' ').trim().slice(0, DESCRIPTION_MAX).trim();
+      const made: BankLineVoucher = {
+        bankAccount: line.bankAccount,
+        line: bankLineView(line, { status: 'open' }),
+        voucher:
+          amount.isInteger() && amount.lessThan('1e15')
+            ? {
+                type,
+                date: line.date,
+                amount: amount.toFixed(0),
+                description: description || (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng'),
+                counterAccount: defaultCounterAccount(type),
+              }
+            : null,
+        suggested: match.suggested ? (view(match.suggested)[0] ?? null) : null,
+        candidates: match.candidates.flatMap(view),
+      };
+      results.set(line.id, {
+        made,
+        invoices: matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase() })),
+        truncated: loaded.batchTruncated || invoices.length >= CANDIDATE_ROWS,
+      });
+    }
+  }
+  return results;
+}
+
 // The voucher a line makes and the party it is probably about, for the voucher form. Reads only; the user confirms the
 // party when entering the voucher, and an approver checks it again.
 export const bankLineVoucher = defineQuery({
@@ -559,13 +759,18 @@ export const bankSuggestions = defineQuery({
     const open = await findBankLines(ctx, ids.filter((r) => states.get(r.id)?.status === 'open').map((r) => r.id));
     const byId = new Map(open.map((l) => [l.id, l]));
     const parties = await readParties(ctx);
+    const orderedOpen = ids.flatMap(({ id }) => {
+      const line = byId.get(id);
+      return line ? [line] : [];
+    });
+    const matchedByLine = await lineMatchesFor(ctx, orderedOpen, parties);
     const out: BankLineVoucher[] = [];
     // In statement order. The open-balance reason is never strong, so its query is skipped: a tie it would add sits
     // below the strong reason that decides.
-    for (const { id } of ids) {
-      const line = byId.get(id);
-      if (!line) continue;
-      const made = await lineVoucherFor(ctx, line, { status: 'open' }, parties, false);
+    for (const line of orderedOpen) {
+      const result = matchedByLine.get(line.id);
+      if (!result) continue;
+      const { made } = result;
       if (made.voucher && made.suggested && STRONG_REASONS.includes(made.suggested.reason)) out.push(made);
     }
     return out;
@@ -632,6 +837,25 @@ export const bankOpenLines = defineQuery({
   },
 });
 
+function matchPayrollCandidatesForLine(
+  line: StoredBankLine,
+  runs: readonly HrRunPaymentAmounts[],
+  taken: ReadonlySet<string>,
+): BankPayrollCandidate[] {
+  const wanted = new Decimal(line.amount).abs();
+  const candidates: BankPayrollCandidate[] = [];
+  for (const run of runs) {
+    for (const kind of Object.keys(run.amounts) as PayrollPaymentKind[]) {
+      const amount = run.amounts[kind];
+      if (amount === undefined || taken.has(`${run.runId.toLowerCase()}:${kind}`) || !new Decimal(amount).equals(wanted)) continue;
+      candidates.push({ runId: run.runId, month: run.month, kind, amount, reason: payrollPaymentMention(line.description, kind) ? 'amount_note' : 'amount' });
+    }
+  }
+  // The description's words first, then the newest month.
+  candidates.sort((a, b) => Number(b.reason === 'amount_note') - Number(a.reason === 'amount_note') || (a.month < b.month ? 1 : a.month > b.month ? -1 : 0));
+  return candidates;
+}
+
 // The payroll payments a money-out line may be (#2532): the payments of the legal entity's posted pay runs that are neither recorded nor asked for and whose amount equals the line's. Code decides, by
 // the amount and the direction; the words of the description only rank. For owners and admins, who ask for a payment. The amounts come from the HR module's totals by cost department (hr.payroll.payment.amounts):
 // nothing per person is read here, and a deployment without the HR module answers no candidates. Read only: the payment is asked for and approved as any other.
@@ -687,18 +911,114 @@ export const bankPayrollMatch = defineQuery({
     for (const p of open) taken.add(`${p.run_id.toLowerCase()}:${p.kind}`);
     const amounts = await ctx.query<HrRunPaymentAmounts[]>('hr.payroll.payment.amounts', { runIds });
     if (amounts.status !== 'ok') return none;
-    const wanted = out.abs();
-    const candidates: BankPayrollCandidate[] = [];
-    for (const run of amounts.value) {
-      for (const kind of Object.keys(run.amounts) as PayrollPaymentKind[]) {
-        const amount = run.amounts[kind];
-        if (amount === undefined || taken.has(`${run.runId.toLowerCase()}:${kind}`) || !new Decimal(amount).equals(wanted)) continue;
-        candidates.push({ runId: run.runId, month: run.month, kind, amount, reason: payrollPaymentMention(line.description, kind) ? 'amount_note' : 'amount' });
-      }
+    return { bankLineId: line.id, date: line.date, candidates: matchPayrollCandidatesForLine(line, amounts.value, taken) };
+  },
+});
+
+// Batched lookup of payroll payment matches across up to BANK_PAYROLL_MATCH_BATCH_MAX open money-out lines (#8170).
+// Loads the newest 24 posted payroll runs per legal entity, paid vouchers, pending proposals, and HR payment amounts once per request.
+export const bankPayrollMatches = defineQuery({
+  name: 'finance.bank.payroll_matches',
+  input: zBankPayrollMatchesInput,
+  access: ['owner', 'admin'] as const,
+  handler: async (ctx, input): Promise<BankPayrollMatches> => {
+    const orderedUniqueIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of input.bankLineIds.slice(0, BANK_PAYROLL_MATCH_BATCH_MAX)) {
+      const normalized = id.toLowerCase();
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      orderedUniqueIds.push(id);
     }
-    // The description's words first, then the newest month.
-    candidates.sort((a, b) => Number(b.reason === 'amount_note') - Number(a.reason === 'amount_note') || (a.month < b.month ? 1 : a.month > b.month ? -1 : 0));
-    return { bankLineId: line.id, date: line.date, candidates };
+    if (orderedUniqueIds.length === 0) return { matches: [] };
+
+    const lines = await findBankLines(ctx, orderedUniqueIds);
+    const byId = new Map(lines.map((line) => [line.id.toLowerCase(), line]));
+    const outflowLines = lines.filter((line) => {
+      const out = new Decimal(line.amount);
+      return out.isNegative() && !out.isZero();
+    });
+    const states = outflowLines.length > 0 ? await bankLineStates(ctx, outflowLines.map((l) => l.id)) : new Map();
+    const openOutflowLines = outflowLines.filter((l) => (states.get(l.id)?.status ?? 'open') === 'open');
+    const openOutflowSet = new Set(openOutflowLines.map((l) => l.id.toLowerCase()));
+
+    const entityIds = [...new Set(openOutflowLines.map((l) => l.legalEntityId))];
+    const runIdsByEntity = new Map<string, Set<string>>();
+    const allRunIdSet = new Set<string>();
+    for (const legalEntityId of entityIds) {
+      const posted = await ctx.trx
+        .selectFrom('ludy_finance.journal_voucher as j')
+        .innerJoin('ludy_finance.journal_entry as e', (join) =>
+          join.onRef('e.org_id', '=', 'j.org_id').onRef('e.source_id', '=', 'j.id').on('e.source_type', '=', JOURNAL_VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
+        )
+        .select('j.payroll_run_id')
+        .where('j.org_id', '=', ctx.orgId)
+        .where('j.legal_entity_id', '=', legalEntityId)
+        .where('j.payroll_run_id', 'is not', null)
+        .where(({ not, exists, selectFrom }) =>
+          not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
+        )
+        .orderBy('j.voucher_date', 'desc')
+        .limit(24)
+        .execute();
+      const set = new Set<string>();
+      for (const r of posted) {
+        const runId = r.payroll_run_id as string;
+        set.add(runId.toLowerCase());
+        allRunIdSet.add(runId);
+      }
+      runIdsByEntity.set(legalEntityId, set);
+    }
+
+    const allRunIds = [...allRunIdSet];
+    const taken = new Set<string>();
+    let allRuns: HrRunPaymentAmounts[] = [];
+    if (allRunIds.length > 0) {
+      const paid = await ctx.trx
+        .selectFrom('ludy_finance.cash_voucher as v')
+        .select(['v.payroll_run_id', 'v.payroll_payment_kind'])
+        .where('v.org_id', '=', ctx.orgId)
+        .where('v.payroll_run_id', 'in', allRunIds)
+        .where(sql<boolean>`NOT ${reversedSource('v', VOUCHER_SOURCE)}`)
+        .execute();
+      for (const v of paid) taken.add(`${String(v.payroll_run_id).toLowerCase()}:${v.payroll_payment_kind}`);
+      const open = await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select(sql<string>`request_input ->> 'runId'`.as('run_id'))
+        .select(sql<string>`request_input ->> 'kind'`.as('kind'))
+        .where('org_id', '=', ctx.orgId)
+        .where('command', '=', PAYROLL_PAYMENT_COMMAND)
+        .where('status', '=', 'pending')
+        .execute();
+      for (const p of open) taken.add(`${p.run_id.toLowerCase()}:${p.kind}`);
+      const amounts = await ctx.query<HrRunPaymentAmounts[]>('hr.payroll.payment.amounts', { runIds: allRunIds });
+      if (amounts.status === 'ok') allRuns = amounts.value;
+    }
+
+    const runsByEntity = new Map<string, HrRunPaymentAmounts[]>();
+    for (const [legalEntityId, runSet] of runIdsByEntity) {
+      runsByEntity.set(
+        legalEntityId,
+        allRuns.filter((run) => runSet.has(run.runId.toLowerCase())),
+      );
+    }
+
+    const matches: BankPayrollMatch[] = [];
+    for (const id of orderedUniqueIds) {
+      const line = byId.get(id.toLowerCase());
+      if (!line) continue;
+      if (!openOutflowSet.has(line.id.toLowerCase())) {
+        matches.push({ bankLineId: line.id, date: line.date, candidates: [] });
+        continue;
+      }
+      const entityRuns = runsByEntity.get(line.legalEntityId) ?? [];
+      matches.push({
+        bankLineId: line.id,
+        date: line.date,
+        candidates: entityRuns.length > 0 ? matchPayrollCandidatesForLine(line, entityRuns, taken) : [],
+      });
+    }
+    return { matches };
   },
 });
 

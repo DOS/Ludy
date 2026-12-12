@@ -267,6 +267,8 @@ import {
 } from './supplier-bank.ts';
 import {
   zBankSupplierMatch,
+  zBankSupplierMatches,
+  zBankSupplierMatchesInput,
   zSupplierPayableLine,
   zSupplierPayableLineAsk,
   zSupplierPayableList,
@@ -515,6 +517,8 @@ import {
   zBankPayrollExplainAsk,
   zBankPayrollExplanation,
   zBankPayrollMatch,
+  zBankPayrollMatches,
+  zBankPayrollMatchesInput,
   zBankPlatformLines,
   zBankSignDepositExplainAsk,
   zBankSignDepositExplanation,
@@ -1386,8 +1390,12 @@ export const financeContractParts = {
     lineVoucher: oc.input(z.object({ bankLineId: zId })).output(zBankLineVoucher),
     // The payroll payments a money-out line may be, by amount (#2532); owners and admins.
     payrollMatch: oc.input(z.object({ bankLineId: zId })).output(zBankPayrollMatch),
+    // Batched lookup of payroll payments across up to 100 open money-out bank lines (#8170); owners and admins.
+    payrollMatches: oc.input(zBankPayrollMatchesInput).output(zBankPayrollMatches),
     // The approved supplier payments a money-out line may be, by amount and the rules of the payment (#3700 S3c); owners and admins. The settlement is asked for with inbox.request.
     supplierMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSupplierMatch),
+    // Batched lookup of approved supplier payments across up to 100 open money-out bank lines (#8170); owners and admins.
+    supplierMatches: oc.input(zBankSupplierMatchesInput).output(zBankSupplierMatches),
     // Completed non-confidential eSign envelopes whose frozen deposit amount and CK-<CODE> memo match an open money-in bank line (#4723). Read-only prefill hint, zero auto-posting.
     signDepositMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSignDepositMatch),
     // Batched lookup of post-sign VietQR deposit matches across up to 50 open money-in bank lines (#4837).

@@ -37,7 +37,7 @@ import { bankAccountNumberCommands, bankAccountNumberQueries } from './bank-acco
 import { bankFeedCommands, bankFeedQueries } from './bank-feed.ts';
 import { bankStatementConfirm, bankStatementLines, bankStatementReject, bankStatementStage } from './bank-statement-file.ts';
 import { bankAccountSuggestion } from './bank-account-suggest.ts';
-import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
+import { bankInternalTransferMatches, bankLineVoucher, bankOpenLines, bankPayrollMatch, bankPayrollMatches, bankSignDepositMatch, bankSignDepositMatches, bankSuggestions } from './bank-match.ts';
 import { bankGroupQueries } from './bank-groups.ts';
 import { bankAccountRuleCommands, bankAccountRuleQueries } from './bank-account-rules.ts';
 import { bankPartyRuleCommands, bankPartyRuleQueries } from './bank-rules.ts';
@@ -560,6 +560,7 @@ export const financeQueries: FinanceQueryList = [
   bankAccountSuggestion,
   bankSuggestions,
   bankPayrollMatch,
+  bankPayrollMatches,
   bankSignDepositMatch,
   bankSignDepositMatches,
   bankInternalTransferMatches,

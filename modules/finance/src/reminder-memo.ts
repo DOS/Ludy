@@ -99,3 +99,74 @@ export async function remindedParties(ctx: Pick<QueryContext, 'trx' | 'orgId'>, 
   }
   return [...parties];
 }
+
+// Batched variant of remindedParties for multiple inflow lines in one legal entity (#8170): reads the entity's
+// reminder mail log at most once per request and maps each line's memo tokens in memory.
+export async function remindedPartiesBatch(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+  lines: ReadonlyArray<{ id: string; description: string }>,
+): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (lines.length === 0) return out;
+
+  const tokensByLine = new Map<string, string[]>();
+  const allTokens = new Set<string>();
+  for (const line of lines) {
+    const tokens = reminderMemosIn(line.description).slice(0, REMINDER_MEMO_TOKENS_MAX);
+    tokensByLine.set(line.id, tokens);
+    for (const token of tokens) allTokens.add(token);
+  }
+  if (allTokens.size === 0) {
+    for (const line of lines) out.set(line.id, []);
+    return out;
+  }
+
+  const levels = [1, 2, 3] as const;
+  const since = new Date(Date.now() - LOOKBACK_DAYS * DAY_MS);
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.mail_message as m')
+    .select(['m.source', 'm.source_id', 'm.created_at'])
+    .where('m.org_id', '=', ctx.orgId)
+    .where('m.source', 'in', levels.map((level) => paymentReminderSource(level, legalEntityId)))
+    .where('m.status', 'in', [...REMINDED_STATES])
+    .where('m.created_at', '>', since)
+    .orderBy('m.created_at', 'desc')
+    .limit(MAIL_ROWS)
+    .execute();
+
+  const partiesByToken = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const level = levels.find((l) => paymentReminderSource(l, legalEntityId) === row.source);
+    if (!level || !row.source_id) continue;
+    const made = new Date(row.created_at);
+    for (const shift of [0, -1, 1]) {
+      const day = vietnamDay(new Date(made.getTime() + shift * DAY_MS));
+      const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId, partyId: row.source_id, level, day });
+      if (!allTokens.has(memo)) continue;
+      let set = partiesByToken.get(memo);
+      if (!set) {
+        set = new Set();
+        partiesByToken.set(memo, set);
+      }
+      set.add(row.source_id);
+    }
+  }
+
+  for (const line of lines) {
+    const tokens = tokensByLine.get(line.id) ?? [];
+    if (tokens.length === 0) {
+      out.set(line.id, []);
+      continue;
+    }
+    const matched = new Set<string>();
+    for (const token of tokens) {
+      const hit = partiesByToken.get(token);
+      if (hit) {
+        for (const partyId of hit) matched.add(partyId);
+      }
+    }
+    out.set(line.id, [...matched]);
+  }
+  return out;
+}

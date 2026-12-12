@@ -11,6 +11,7 @@ import {
   matchLine,
   nameKey,
   numbersIn,
+  prepareMatchParties,
   taxCodesIn,
   type InternalTransferLine,
   type MatchBalance,
@@ -215,6 +216,49 @@ describe('matchLine', () => {
     const invoices: MatchInvoice[] = [{ partyId: '00000000-0000-7000-8000-000000000009', series: 'X', number: '7', total: '1500000' }];
     const match = matchLine(line('MST 0101234564 HOA BINH HD 7'), parties, invoices, [{ partyId: P1, balance: '1500000' }]);
     expect(match.candidates).toEqual([{ partyId: P1, reason: 'tax_code' }]);
+  });
+
+  it('produces identical results when using precomputed prepareMatchParties across fixtures (#8170)', () => {
+    const fixtureParties: MatchParty[] = [
+      ...parties,
+      { id: '00000000-0000-7000-8000-000000000004', name: 'Chi nhánh Hòa Bình', taxCode: '0101234564-001' },
+      { id: '00000000-0000-7000-8000-000000000005', name: 'ABC Trading Co., Ltd', taxCode: ' 0309876546 ' },
+    ];
+    const prepared = prepareMatchParties(fixtureParties);
+    const invoices: MatchInvoice[] = [
+      { partyId: P3, series: 'C26TAA', number: '00000123', total: '1500000' },
+      { partyId: P2, series: 'C26TBB', number: '124', total: '2500000' },
+    ];
+    const balances: MatchBalance[] = [
+      { partyId: P1, balance: '1500000' },
+      { partyId: P2, balance: '2500000' },
+    ];
+    const open = { invoices: [{ partyId: P1, series: 'C26', number: '3', total: '5500000' }], complete: true };
+    const cases: Array<{
+      line: { description: string; amount: string };
+      invoices: MatchInvoice[];
+      balances: MatchBalance[];
+      learned?: string[];
+      accounts?: string[];
+      open?: typeof open;
+      reminded?: string[];
+    }> = [
+      { line: line('LNABCD2345 MST 0309876546'), invoices: [], balances: [], reminded: [P1] },
+      { line: line('CK MST 0101234564 va 0309876546'), invoices: [], balances: [] },
+      { line: line('TT MST 0101234564 - 001'), invoices: [], balances: [] },
+      { line: line('THANH TOAN HD 123'), invoices, balances: [] },
+      { line: line('THUONGMAIHOABINH chuyen khoan'), invoices: [], balances: [] },
+      { line: line('KHACH HANG AN PHU TT'), invoices: [], balances: [] },
+      { line: line('ABC TRADING chuyen tien'), invoices: [], balances: [] },
+      { line: line('CK KHONG RO'), invoices: [], balances: [], learned: [P3], accounts: [P1] },
+      { line: line('CK', '1500000'), invoices: [], balances },
+      { line: line('A chuyen tien', '5500000'), invoices: [], balances: [], open },
+    ];
+    for (const c of cases) {
+      const legacy = matchLine(c.line, fixtureParties, c.invoices, c.balances, c.learned, c.accounts, c.open, c.reminded);
+      const precomputed = matchLine(c.line, prepared, c.invoices, c.balances, c.learned, c.accounts, c.open, c.reminded);
+      expect(precomputed).toEqual(legacy);
+    }
   });
 });
 
