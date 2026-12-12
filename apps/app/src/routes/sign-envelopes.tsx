@@ -64,6 +64,7 @@ import {
   type CounterpartyCompareEnvelopeOption,
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
+import { SignAnalyticsDrawer } from '../components/sign/sign-analytics-drawer.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -2094,6 +2095,7 @@ export function SignEnvelopesPage() {
   const [starredOnly, setStarredOnly] = useState<boolean>(initialFilters.starredOnly);
   const [stuckOnly, setStuckOnly] = useState<boolean>(initialFilters.stuckOnly);
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [pulseBriefOpen, setPulseBriefOpen] = useState<boolean>(false);
   const [pulseVyBrief, setPulseVyBrief] = useState<SignPipelinePulseBriefResult | null>(null);
   const [moveFolderTarget, setMoveFolderTarget] = useState<SignEnvelopeSummary | null>(null);
@@ -3338,6 +3340,19 @@ export function SignEnvelopesPage() {
         pendingZaloEnvelopeId={pendingRowAction?.kind === 'zaloRemind' ? pendingRowAction.id : null}
       />
 
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11 gap-1.5"
+          data-testid="sign-open-analytics-btn"
+          onClick={() => setAnalyticsOpen(true)}
+        >
+          {t('analytics.openButton')}
+        </Button>
+      </div>
+
       <SignFoldersBar
         folders={folders}
         activeFolderId={activeFolderId}
@@ -4437,6 +4452,11 @@ export function SignEnvelopesPage() {
           }}
         />
       ) : null}
+      <SignAnalyticsDrawer
+        open={analyticsOpen}
+        onOpenChange={setAnalyticsOpen}
+        slug={slug}
+      />
     </PageCanvas>
   );
 }

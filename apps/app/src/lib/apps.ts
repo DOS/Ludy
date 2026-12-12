@@ -271,6 +271,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   journal: 'so sach but toan books journal ledger',
   financeReports: 'bao cao ke toan bctc b01 b02 b03 cong no ton kho vat reports',
   riskControl: 'kiem soat rui ro hoa don trung thieu mst de xuat treo doi chieu thue risk control',
+  voucherRecovery: 'phuc hoi chung tu da huy but toan dao recovery voided reversed',
   financeCosting: 'gia thanh bien lai gop loi nhuan mat hang sku khach hang kenh ban costing profitability margin',
   // Settings (lean nav F9, #4799): the account page took in the notification preferences and was named "Bảo mật tài khoản".
   settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',

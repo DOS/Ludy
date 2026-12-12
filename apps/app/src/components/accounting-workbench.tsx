@@ -288,7 +288,7 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
       {/* Utilities Strip */}
       <Card className="p-4">
         <h3 className="mb-3 text-sm font-semibold text-foreground">{t('utilities.title')}</h3>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4" data-testid="workbench-utilities">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5" data-testid="workbench-utilities">
           <Link
             to="/o/$slug/portal-invoices"
             params={{ slug }}
@@ -327,6 +327,16 @@ export function AccountingWorkbench({ slug, legalEntityId, ready }: AccountingWo
           >
             <NavIcon name="monthEndHub" className="text-primary" />
             <span>{t('utilities.monthEnd')}</span>
+          </Link>
+
+          <Link
+            to="/o/$slug/accounting/recovery"
+            params={{ slug }}
+            className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="workbench-utility-voucher-recovery"
+          >
+            <NavIcon name="journal" className="text-primary" />
+            <span>{t('utilities.voucherRecovery')}</span>
           </Link>
         </div>
       </Card>
