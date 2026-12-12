@@ -29,7 +29,7 @@ import { BANNED_WORDS_MAX } from './domain/banned-words.ts';
 import { PROVIDERS } from './domain/channels.ts';
 import { bestTimes } from './domain/insights.ts';
 import { normalizeMediaTag } from './domain/media-tags.ts';
-import { PACK_CATCHUP_DAYS, PACK_LEAD_DAYS, addDays, daysBetween, occasionsBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
+import { addDays, daysBetween, isPackWakeOpen, occasionsBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 import { isValidTimeZone } from './domain/queue.ts';
 import { withSignature } from './domain/signature.ts';
 import { LIBRARY_MEDIA_TYPES } from './library.ts';
@@ -913,7 +913,7 @@ export const mcpOccasions = defineQuery({
     const today = vietnamDayOf(new Date());
     const occasions = packOccasionsBetween(today, addDays(today, input.daysAhead)).map((o) => {
       const daysAway = daysBetween(today, o.date);
-      return { id: o.id, date: o.date, daysAway, wakeOpen: daysAway <= PACK_LEAD_DAYS && daysAway >= PACK_LEAD_DAYS - PACK_CATCHUP_DAYS, labelName: packLabelName(o.id, o.date) };
+      return { id: o.id, date: o.date, daysAway, wakeOpen: isPackWakeOpen(daysAway), labelName: packLabelName(o.id, o.date) };
     });
     return { occasions, today };
   },

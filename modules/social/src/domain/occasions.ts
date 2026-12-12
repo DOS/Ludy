@@ -227,6 +227,9 @@ export function packOccasionsBetween(from: string, to: string): Array<Occasion &
   return occasionsBetween(from, to, PACK_RULES).filter((o): o is Occasion & { id: PackOccasionId } => isPackOccasion(o.id));
 }
 
+// Whether the wake of an occasion `daysAway` days off is open: PACK_LEAD_DAYS away, or less by up to PACK_CATCHUP_DAYS days.
+export const isPackWakeOpen = (daysAway: number): boolean => daysAway <= PACK_LEAD_DAYS && daysAway >= PACK_LEAD_DAYS - PACK_CATCHUP_DAYS;
+
 // The pack's occasions whose wake is open on `today` (Vietnam's calendar day): the day is PACK_LEAD_DAYS away, or less by up to PACK_CATCHUP_DAYS days.
 export function packOccasionsDue(today: string): Array<Occasion & { id: PackOccasionId }> {
   return packOccasionsBetween(addDays(today, PACK_LEAD_DAYS - PACK_CATCHUP_DAYS), addDays(today, PACK_LEAD_DAYS));
