@@ -235,9 +235,9 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
     expect(overviewTenantQueries).toHaveLength(1);
     expect(overviewTenantQueries[0]).toContain('ludy_kernel.proposal');
     expect(overviewTenantQueries[0]).toContain('ludy_kernel.activity');
-    expect(sqlLog.some((q) => q.includes('ludy_kernel.audit_event'))).toBe(false);
-    expect(sqlLog.some((q) => q.includes('ludy_kernel.member_profiles'))).toBe(false);
-    expect(sqlLog.some((q) => q.includes('ludy_kernel.inbound_message'))).toBe(false);
+    expect(sqlLog.some((q) => q.includes('audit_event'))).toBe(false);
+    expect(sqlLog.some((q) => q.includes('member_profiles'))).toBe(false);
+    expect(sqlLog.some((q) => q.includes('inbound_message'))).toBe(false);
 
     // Turn off social in OrgA: social.overview.figures is NOT called, social pending proposal is excluded.
     await rt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() });
@@ -247,8 +247,8 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
     expect(afterOff.pendingProposals).toBe(1);
     expect(afterOff.modules).toEqual({});
     expect(calls).toEqual([]);
-    // Disabled social contribution is skipped before Runtime.lookup, so tenant.apps_off is read only once (in the combined summary query).
-    expect(sqlLog.filter((q) => q.includes('ludy_kernel.tenant') && q.includes('apps_off'))).toHaveLength(1);
+    // Disabled social contribution is skipped before Runtime.lookup, so apps_off is read only once (in the combined summary query).
+    expect(sqlLog.filter((q) => q.includes('apps_off'))).toHaveLength(1);
 
     // OrgB is unaffected by OrgA's apps_off and never sees OrgA's proposals.
     calls.length = 0;
