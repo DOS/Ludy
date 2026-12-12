@@ -618,6 +618,69 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       baseWage: '20500000.50',
     });
 
+    // 5d. Out-of-order sync: syncing an older title addendum after a newer effective synced title addendum must NOT revert job_title.
+    const newerTitleAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empId,
+      employmentId: baseEmploymentId,
+      addendumNumber: 'PL-TITLE-NEWER-0710',
+      effectiveOn: '2026-07-10',
+      changeSummary: 'Bổ nhiệm Giám đốc Nhân sự từ 10/07/2026.',
+      previousTitle: 'Phó phòng Nhân sự',
+      newTitle: 'Giám đốc Nhân sự',
+      issueImmediately: true,
+    });
+    const { fileId: newerTitleFile, envelopeId: newerTitleEnv } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      newerTitleAdd.addendumId,
+      'hr_contract',
+      newerTitleAdd.addendumId,
+    );
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId: newerTitleAdd.addendumId,
+      signEnvelopeId: newerTitleEnv,
+    });
+    await setEnvelopeStatus(o.orgId, newerTitleEnv, 'completed', newerTitleFile);
+    const newerTitleSync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+      addendumId: newerTitleAdd.addendumId,
+    });
+    expect(newerTitleSync.syncedCount).toBe(1);
+
+    const olderTitleAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empId,
+      employmentId: baseEmploymentId,
+      addendumNumber: 'PL-TITLE-OLDER-0615',
+      effectiveOn: '2026-06-15',
+      changeSummary: 'Bổ sung chức danh cũ hiệu lực 15/06/2026.',
+      previousTitle: 'Trưởng nhóm Nhân sự',
+      newTitle: 'Chuyên viên Cao cấp',
+      issueImmediately: true,
+    });
+    const { fileId: olderTitleFile, envelopeId: olderTitleEnv } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      olderTitleAdd.addendumId,
+      'hr_contract',
+      olderTitleAdd.addendumId,
+    );
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId: olderTitleAdd.addendumId,
+      signEnvelopeId: olderTitleEnv,
+    });
+    await setEnvelopeStatus(o.orgId, olderTitleEnv, 'completed', olderTitleFile);
+    const olderTitleSync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+      addendumId: olderTitleAdd.addendumId,
+    });
+    expect(olderTitleSync.syncedCount).toBe(1);
+
+    const empAfterOutOfOrder = await o.query<HrEmployee>(
+      o.owner,
+      'hr.payroll.employee.get',
+      { employeeId: empId },
+      asMfa(o.owner),
+    );
+    expect(empAfterOutOfOrder.jobTitle).toBe('Giám đốc Nhân sự');
+
     // Linking an envelope already linked to another addendum is rejected with 409 HR_ADDENDUM_ESIGN_ALREADY_LINKED.
     const unlinkedAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
       employeeId: empId,

@@ -357,19 +357,35 @@ async function applyCompletedAddendum(
     const trimmedTitle = addendum.new_title.trim().slice(0, 160).trim();
     const todayVn = vietnamToday();
     if (trimmedTitle.length > 0 && effectiveOn <= todayVn) {
-      const currentEmp = await ctx.trx
-        .selectFrom('ludy_hr.payroll_employee')
-        .select('job_title')
+      const newerTitles = await ctx.trx
+        .selectFrom('ludy_hr.contract_addendum')
+        .select(['id', 'new_title'])
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', addendum.employee_id)
-        .executeTakeFirst();
-      if (currentEmp && trimmedTitle !== currentEmp.job_title) {
-        await ctx.trx
-          .updateTable('ludy_hr.payroll_employee')
-          .set({ job_title: trimmedTitle, updated_at: ctx.now })
+        .where('employee_id', '=', addendum.employee_id)
+        .where('id', '!=', addendum.id)
+        .where('synced_employment_id', 'is not', null)
+        .where('new_title', 'is not', null)
+        .where('effective_on', '>', effectiveOn)
+        .where('effective_on', '<=', todayVn)
+        .execute();
+      const hasNewerEffectiveTitle = newerTitles.some(
+        (row) => row.new_title !== null && row.new_title.trim().length > 0,
+      );
+      if (!hasNewerEffectiveTitle) {
+        const currentEmp = await ctx.trx
+          .selectFrom('ludy_hr.payroll_employee')
+          .select('job_title')
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', addendum.employee_id)
-          .execute();
+          .executeTakeFirst();
+        if (currentEmp && trimmedTitle !== currentEmp.job_title) {
+          await ctx.trx
+            .updateTable('ludy_hr.payroll_employee')
+            .set({ job_title: trimmedTitle, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', addendum.employee_id)
+            .execute();
+        }
       }
     }
   }

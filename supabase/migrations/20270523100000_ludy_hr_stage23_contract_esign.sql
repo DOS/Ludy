@@ -51,6 +51,9 @@ CREATE INDEX IF NOT EXISTS contract_addendum_esign_pending_idx
   ON ludy_hr.contract_addendum (org_id, esign_status, sign_envelope_id)
   WHERE sign_envelope_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS contract_addendum_synced_employment_idx
+  ON ludy_hr.contract_addendum (org_id, synced_employment_id);
+
 GRANT UPDATE (
   sign_envelope_id,
   signed_pdf_file_id,
