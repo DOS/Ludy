@@ -84,7 +84,15 @@ interface LedgerDataRow {
   parties: Array<{ id: string; name: string; tax_code: string | null }>;
 }
 
-const periodTooLarge = () => new DomainError('PERIOD_TOO_LARGE', 422, `Kỳ này có hơn ${LEDGER_LINE_LIMIT} dòng bút toán; hãy chọn kỳ ngắn hơn`);
+// The one account's view reads every line of each entry that touches the account, so that is what it counts, and the message says so (#8172).
+const periodTooLarge = (accountView = false) =>
+  new DomainError(
+    'PERIOD_TOO_LARGE',
+    422,
+    accountView
+      ? `Các bút toán có phát sinh trên tài khoản này trong kỳ có hơn ${LEDGER_LINE_LIMIT} dòng (tính cả các dòng của tài khoản khác trong cùng bút toán); hãy chọn kỳ ngắn hơn`
+      : `Kỳ này có hơn ${LEDGER_LINE_LIMIT} dòng bút toán; hãy chọn kỳ ngắn hơn`,
+  );
 
 // The chart, the opening balance, the period's lines and their parties in ONE statement (#365): a statement sees one
 // snapshot even in the query's READ COMMITTED transaction, so an entry posted while the report reads is in all of it or
@@ -202,7 +210,7 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
   if (!data) throw new Error('the ledger statement returned no row');
   // The count on the loaded lines stays as it was: the probe and the lines are one statement, so it cannot disagree, but it is the check the rest of the code was written against.
   if (data.too_large || data.lines.length > LEDGER_LINE_LIMIT) {
-    throw periodTooLarge();
+    throw periodTooLarge(accounts !== undefined);
   }
 
   const chart = [...mergeChart(data.tt133, data.own).values()]
