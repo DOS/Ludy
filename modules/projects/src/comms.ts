@@ -1971,21 +1971,25 @@ export const projectCommsSearch = defineQuery({
            ${input.projectId ? sql`AND m.project_id = ${input.projectId}::uuid` : sql``}
            ${input.threadId ? sql`AND m.thread_id = ${input.threadId}::uuid` : sql``}
         UNION
-        SELECT m.id
-          FROM ludy_projects.project_comms_thread t
-          JOIN ludy_projects.project_comms_message m
-            ON m.org_id = t.org_id
-           AND m.thread_id = t.id
-          CROSS JOIN q
-         WHERE t.org_id = ${ctx.orgId}::uuid
-           AND q.tsq IS NOT NULL
-           AND t.archived_at IS NULL
-           AND ludy_kernel.search_vector(t.title) @@ q.tsq
-           AND m.deleted_at IS NULL
-           AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
-           ${input.projectId ? sql`AND t.project_id = ${input.projectId}::uuid` : sql``}
-           ${input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``}
-           ${input.threadId ? sql`AND t.id = ${input.threadId}::uuid` : sql``}
+        SELECT title_hits.id
+          FROM (
+            SELECT DISTINCT ON (m.thread_id) m.id
+              FROM ludy_projects.project_comms_thread t
+              JOIN ludy_projects.project_comms_message m
+                ON m.org_id = t.org_id
+               AND m.thread_id = t.id
+              CROSS JOIN q
+             WHERE t.org_id = ${ctx.orgId}::uuid
+               AND q.tsq IS NOT NULL
+               AND t.archived_at IS NULL
+               AND ludy_kernel.search_vector(t.title) @@ q.tsq
+               AND m.deleted_at IS NULL
+               AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+               ${input.projectId ? sql`AND t.project_id = ${input.projectId}::uuid` : sql``}
+               ${input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``}
+               ${input.threadId ? sql`AND t.id = ${input.threadId}::uuid` : sql``}
+             ORDER BY m.thread_id, COALESCE(m.published_at, m.created_at) DESC, m.id DESC
+          ) title_hits
       )
       SELECT m.id AS message_id,
              t.id AS thread_id,
@@ -2016,7 +2020,7 @@ export const projectCommsSearch = defineQuery({
          AND p.status <> 'archived'
          AND p.is_template = false
          ${input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``}
-       ORDER BY (pg_catalog.ts_rank(m.search, q.tsq) + pg_catalog.ts_rank(ludy_kernel.search_vector(t.title), q.tsq) * 0.5) DESC,
+       ORDER BY (COALESCE(pg_catalog.ts_rank(m.search, q.tsq), 0) + COALESCE(pg_catalog.ts_rank(ludy_kernel.search_vector(t.title), q.tsq), 0) * 0.5) DESC NULLS LAST,
                 COALESCE(m.published_at, m.created_at) DESC,
                 m.id DESC
        LIMIT ${limit}`.execute(ctx.trx);
