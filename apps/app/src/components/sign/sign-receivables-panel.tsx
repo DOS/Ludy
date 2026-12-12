@@ -170,6 +170,11 @@ export interface SignReceivablesPanelViewProps {
   calendarInstallments?: readonly SignInstallmentPortfolioItem[] | undefined;
   calendarLoading?: boolean | undefined;
   calendarError?: boolean | undefined;
+  /**
+   * A calendar loader hit its 100-row limit. Left out with the table rows as the source, it is worked out from
+   * `data.totalMatched`.
+   */
+  calendarTruncated?: boolean | undefined;
   /** The optional Vy plan summary; left out, the calendar shows no AI control. */
   renewalVy?: SignRenewalCalendarVy | undefined;
 }
@@ -212,6 +217,7 @@ export function SignReceivablesPanelView({
   calendarInstallments,
   calendarLoading = false,
   calendarError = false,
+  calendarTruncated,
   renewalVy,
 }: SignReceivablesPanelViewProps) {
   const t = useTranslations('sign.receivables');
@@ -219,6 +225,8 @@ export function SignReceivablesPanelView({
 
   const items = data?.items ?? [];
   const calendarOwnSource = calendarInstallments !== undefined || calendarLoading || calendarError;
+  const calendarIsTruncated =
+    calendarTruncated ?? (!calendarOwnSource && data !== undefined && data.totalMatched > items.length);
   const summary = data?.summary;
   const contractSummary = data?.contractSummary;
   const resolvedYear = yearFilter ?? currentVnYear();
@@ -370,6 +378,7 @@ export function SignReceivablesPanelView({
         isLoading={(calendarOwnSource ? calendarLoading : isLoading) || renewalsLoading}
         isError={calendarOwnSource ? calendarError : isError}
         renewalsError={renewalsError}
+        truncated={calendarIsTruncated}
         vy={renewalVy}
       />
 
@@ -790,22 +799,39 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
     queryFn: () => signApi.listPortfolioInstallments({ bucket: 'all', limit: 100 }),
   });
 
+  const calendarData = calendarQuery.data;
+  const renewalItems = renewalsQuery.data?.items;
+  const calendarTruncated =
+    (calendarData !== undefined && calendarData.totalMatched > calendarData.items.length) ||
+    (renewalItems !== undefined && renewalItems.length >= 100);
+
+  // The Vy summary spends AI budget, so it follows the same rule as the renewal radar (`canAskVy = canWriteSign`):
+  // viewers read the calendar but get no Vy control. A result is kept with the org it was asked for, so a summary
+  // (or a late reply) from one business never shows on another's calendar.
   const aiAvailability = useAiAvailability('sign');
-  const [renewalBrief, setRenewalBrief] = useState<SignRenewalBriefResult | null>(null);
+  const [renewalBrief, setRenewalBrief] = useState<{ slug: string; result: SignRenewalBriefResult } | null>(null);
   const renewalBriefSupported = typeof signApi.getRenewalBrief === 'function';
+  const orgKey = slug ?? '';
   const renewalBriefMutation = useMutation({
-    mutationFn: (language: 'vi' | 'en') => signApi.getRenewalBrief({ language }),
-    onSuccess: (res) => setRenewalBrief(res),
+    mutationFn: (vars: { language: 'vi' | 'en'; slug: string }) =>
+      signApi.getRenewalBrief({ language: vars.language }),
+    onSuccess: (res, vars) => setRenewalBrief({ slug: vars.slug, result: res }),
     onError: (err) => toast(errorMessage(err), 'error'),
   });
-  const renewalVy: SignRenewalCalendarVy | undefined = renewalBriefSupported
-    ? {
-        aiStatus: aiAvailability.status,
-        pending: renewalBriefMutation.isPending,
-        result: renewalBrief,
-        onRequest: () => renewalBriefMutation.mutate(locale === 'en' ? 'en' : 'vi'),
-      }
-    : undefined;
+  const renewalBriefPendingHere =
+    renewalBriefMutation.isPending && renewalBriefMutation.variables?.slug === orgKey;
+  const renewalVy: SignRenewalCalendarVy | undefined =
+    renewalBriefSupported && canWriteSign
+      ? {
+          aiStatus: aiAvailability.status,
+          pending: renewalBriefPendingHere,
+          result: renewalBrief?.slug === orgKey ? renewalBrief.result : null,
+          onRequest: () => {
+            if (!canWriteSign || renewalBriefMutation.isPending) return;
+            renewalBriefMutation.mutate({ language: locale === 'en' ? 'en' : 'vi', slug: orgKey });
+          },
+        }
+      : undefined;
 
   const isRemindableItem = (item: SignInstallmentPortfolioItem): boolean =>
     item.status === 'pending' &&
@@ -1063,6 +1089,7 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
       calendarInstallments={calendarQuery.data?.items}
       calendarLoading={calendarQuery.isLoading}
       calendarError={calendarQuery.isError}
+      calendarTruncated={calendarTruncated}
       renewalVy={renewalVy}
     />
   );

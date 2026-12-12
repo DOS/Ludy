@@ -2,7 +2,9 @@
 // Unit and SSR tests for eSign Wave 17 Package BJ / Slice 72 (#8326): the renewal and recurring fee calendar.
 // - Month and quarter grouping, quarter and year boundaries, notice to expiry fallback
 // - Per-currency Decimal totals (0.10 + 0.20 = 0.30, VND and USD never summed), blank and negative amounts
-// - Earlier, undated, superseded, dismissed, voided and paid rows, deduplication
+// - Earlier, undated, superseded, dismissed, voided and paid rows, deduplication (a radar deposit that is the same
+//   payment as an installment counts once), reported transfers kept out of the amounts to collect
+// - Notice dates only when the contract states a notice period, never a reply-by date that has passed
 // - Copy-only Zalo/SMS reminder texts (VI/EN, with and without bank) and the deterministic plan text
 // - SignRenewalCalendar and SignReceivablesPanelView SSR rendering, VI/EN i18n parity
 import type { ReactNode } from 'react';
@@ -100,6 +102,7 @@ function makeRenewal(
     currency?: string;
     counterpartyName?: string | null;
     supersededByEnvelopeId?: string | null;
+    renewalNoticeDays?: number | null;
   } = {},
 ): SignObligationRenewalListItem {
   const id = envId(n);
@@ -135,7 +138,7 @@ function makeRenewal(
       counterpartyName: overrides.counterpartyName === undefined ? 'Công ty TNHH Bình An' : overrides.counterpartyName,
       effectiveDate: '2026-01-01',
       expiryDate: overrides.expiryDate === undefined ? '2027-01-20' : overrides.expiryDate,
-      renewalNoticeDays: 30,
+      renewalNoticeDays: overrides.renewalNoticeDays === undefined ? 30 : overrides.renewalNoticeDays,
       autoRenew: overrides.autoRenew ?? false,
       contractValue: overrides.contractValue === undefined ? '120000000' : overrides.contractValue,
       currency: overrides.currency ?? 'VND',
@@ -189,7 +192,7 @@ function makeInstallment(
     currency: 'VND',
     percent: null,
     dueTrigger: null,
-    paymentCode: 'CK-INST0001',
+    paymentCode: `CK-${overrides.id.slice(-4)}`,
     status: 'pending',
     bucket: 'pending',
     paidAt: null,
@@ -243,9 +246,9 @@ const DEPOSITS: SignRadarDepositItem[] = [
 ];
 
 const INSTALLMENTS: SignInstallmentPortfolioItem[] = [
-  makeInstallment({ id: envId(301), dueDate: '2026-12-15' }),
+  makeInstallment({ id: envId(301), dueDate: '2026-12-15', paymentCode: 'CK-INST0001' }),
   // Duplicate of the first row (the same id twice): counted once.
-  makeInstallment({ id: envId(301), dueDate: '2026-12-15' }),
+  makeInstallment({ id: envId(301), dueDate: '2026-12-15', paymentCode: 'CK-INST0001' }),
   // Blank amount: shown, left out of totals, never counted as zero.
   makeInstallment({ id: envId(302), dueDate: '2026-12-28', amount: '  ', seq: 2, paymentCode: 'CK-INST0002' }),
   // Negative (credit note): kept in the totals as a negative.
@@ -400,6 +403,56 @@ describe('sign-renewal-calendar money honesty', () => {
     expect(formatCurrencyTotals([], 'en', 'none')).toBe('none');
   });
 
+  it('counts a radar deposit that is the same payment as an installment once, as the installment', () => {
+    const inst = makeInstallment({ id: envId(420), envelopeId: envId(421), dueDate: '2026-12-16', paymentCode: 'ck-same' });
+    const calendar = buildRenewalCalendar({
+      installments: [inst],
+      // The radar list carries pending installments too: same contract and memo (any case) is the same payment.
+      deposits: [
+        makeDeposit({ envelopeId: envId(421), memoToken: 'CK-SAME', title: 'Hợp đồng dịch vụ kế toán - Phí tháng 12' }),
+        makeDeposit({ envelopeId: envId(421), memoToken: 'CK-SAME', dueDate: null, daysUntilDue: null }),
+      ],
+      todayYmd: TODAY,
+      mode: 'month',
+    });
+    expect(calendar.rowCount).toBe(1);
+    expect(calendar.undatedCount).toBe(0);
+    const group = calendar.groups[0];
+    expect(group?.rows.map((row) => row.kind)).toEqual(['installment']);
+    expect(group?.dueTotals).toEqual([{ currency: 'VND', total: '15000000' }]);
+
+    // An undated installment still claims its memo, so its radar twin is not counted as a second undated item.
+    const undated = buildRenewalCalendar({
+      installments: [makeInstallment({ id: envId(422), envelopeId: envId(423), dueDate: null, paymentCode: 'CK-U1' })],
+      deposits: [makeDeposit({ envelopeId: envId(423), memoToken: 'CK-U1', dueDate: null, daysUntilDue: null })],
+      todayYmd: TODAY,
+      mode: 'month',
+    });
+    expect(undated.undatedCount).toBe(1);
+    expect(undated.rowCount).toBe(0);
+  });
+
+  it('keeps a deposit the signer reported as paid out of the amounts to collect, awaiting a check', () => {
+    const calendar = buildRenewalCalendar({
+      deposits: [
+        makeDeposit({ envelopeId: envId(430), memoToken: 'DEP-A', amount: '5000000' }),
+        makeDeposit({ envelopeId: envId(431), memoToken: 'DEP-B', amount: '3000000', signerNoticeAt: '2026-12-09T03:00:00.000Z' }),
+      ],
+      todayYmd: TODAY,
+      mode: 'month',
+    });
+    const group = calendar.groups[0];
+    expect(group?.paymentCount).toBe(2);
+    expect(group?.dueTotals).toEqual([{ currency: 'VND', total: '5000000' }]);
+    expect(group?.awaitingCheckCount).toBe(1);
+    expect(group?.awaitingCheckTotals).toEqual([{ currency: 'VND', total: '3000000' }]);
+    expect(findRow(group?.rows ?? [], `deposit:${envId(431)}:DEP-B`).awaitingCheck).toBe(true);
+
+    const plan = buildRenewalPlanText(calendar, 'vi');
+    expect(plan).toContain('Cần thu: 5.000.000 VND. Khách báo đã chuyển, chờ đối soát: 3.000.000 VND.');
+    expect(plan).toContain('3.000.000 VND (khách báo đã chuyển, chờ đối soát)');
+  });
+
   it('treats a blank or non-numeric renewal value as missing, never as zero', () => {
     const calendar = buildRenewalCalendar({
       renewals: [makeRenewal(401, { contractValue: null }), makeRenewal(402, { contractValue: 'abc' })],
@@ -470,6 +523,46 @@ describe('sign-renewal-calendar reminder and plan texts', () => {
       'Friendly reminder: the VietQR deposit for "Hợp đồng cung cấp phần mềm" is due on 15/12/2026.',
     );
     expect(buildRenewalZaloReminder(deposit, null, 'en')).toContain('Transfer memo: DEP-DEC01.');
+    // A deposit pays into the account frozen on the contract, so its reminder never names the current default account.
+    const depositVi = buildRenewalZaloReminder(deposit, SAMPLE_BANK, 'vi');
+    expect(depositVi).not.toContain('STK');
+    expect(depositVi).toContain('Anh/chị vui lòng chuyển khoản theo mã VietQR trên hợp đồng.');
+    const depositSms = buildRenewalSmsReminder(deposit, SAMPLE_BANK, 'en');
+    expect(depositSms).not.toContain('001100223344');
+    expect(depositSms).toContain('Pay with the VietQR code on the contract.');
+  });
+
+  it('never asks for a reply before a notice date that has passed, and invents no notice period', () => {
+    const passed = findRow(decRows, `renewal:${envId(102)}`);
+    expect(passed.renewalNoticeDate).toBeNull();
+    const autoEn = buildRenewalZaloReminder(passed, null, 'en');
+    expect(autoEn).toContain('please let us know soon.');
+    expect(autoEn).not.toContain('20/11/2026');
+    expect(buildRenewalZaloReminder(passed, null, 'vi')).toContain('vui lòng phản hồi sớm.');
+
+    // Notice date earlier this month: still on the calendar, but the reminder gives no past reply-by date.
+    const earlyNotice = buildRenewalCalendar({
+      renewals: [makeRenewal(410, { renewalNoticeDate: '2026-12-05' })],
+      todayYmd: TODAY,
+      mode: 'month',
+    }).groups[0]?.rows[0];
+    expect(earlyNotice?.dateKind).toBe('notice');
+    expect(earlyNotice?.renewalNoticeDate).toBeNull();
+    expect(buildRenewalZaloReminder(earlyNotice as RenewalCalendarRow, null, 'vi')).toContain(
+      'Xin phép trao đổi việc gia hạn với anh/chị trong thời gian tới.',
+    );
+
+    // No notice period on the contract: the computed date equals the expiry and is shown as the expiry.
+    for (const days of [null, 0]) {
+      const row = buildRenewalCalendar({
+        renewals: [makeRenewal(411, { renewalNoticeDays: days, renewalNoticeDate: '2026-12-28', expiryDate: '2026-12-28' })],
+        todayYmd: TODAY,
+        mode: 'month',
+      }).groups[0]?.rows[0];
+      expect(row?.dateKind).toBe('expiry');
+      expect(row?.renewalNoticeDate).toBeNull();
+      expect(buildRenewalZaloReminder(row as RenewalCalendarRow, null, 'en')).not.toContain('notice date');
+    }
   });
 
   it('builds the deterministic plan with per-currency totals and a capped row list', () => {
@@ -497,6 +590,16 @@ describe('sign-renewal-calendar reminder and plan texts', () => {
     expect(buildRenewalPlanText(buildRenewalCalendar({ todayYmd: TODAY, mode: 'month' }), 'vi')).toContain(
       'Không có mục nào đến hạn từ tháng này.',
     );
+  });
+
+  it('says in the copied plan what the calendar could not see', () => {
+    const plain = buildRenewalPlanText(calendar, 'en');
+    expect(plain).not.toContain('Note:');
+    const partial = buildRenewalPlanText(calendar, 'en', { renewalsMissing: true, truncated: true }).split('\n');
+    expect(partial[1]).toBe('Note: renewals and deposits could not be loaded, so they are missing from this plan.');
+    expect(partial[2]).toBe('Note: only the first 100 items of each source were read, so later items may be missing.');
+    const vi = buildRenewalPlanText(calendar, 'vi', { renewalsMissing: true });
+    expect(vi).toContain('Lưu ý: không tải được danh sách gia hạn và khoản cọc, kế hoạch này chưa có các mục đó.');
   });
 });
 
@@ -536,6 +639,25 @@ describe('SignRenewalCalendar SSR rendering and i18n parity', () => {
     expect(html).toContain(`href="/o/$slug/sign/envelopes/$id"`);
     expect(html).not.toContain('data-testid="sign-renewal-calendar-vy"');
     expect(html).not.toContain('data-testid="sign-renewal-calendar-more-2026-12"');
+  });
+
+  it('shows a reported transfer as awaiting a check, without reminder buttons, and the truncation note', () => {
+    const html = renderVi(
+      <SignRenewalCalendar
+        todayYmd={TODAY}
+        truncated
+        deposits={[
+          makeDeposit({ envelopeId: envId(440), memoToken: 'DEP-C', amount: '3000000', signerNoticeAt: '2026-12-09T03:00:00.000Z' }),
+        ]}
+      />,
+    );
+    const rowId = `deposit:${envId(440)}:DEP-C`;
+    expect(html).toContain('data-testid="sign-renewal-calendar-truncated"');
+    expect(html).toContain(vi.sign.renewalCalendar.awaitingCheckBadge);
+    expect(html).toContain(`data-testid="sign-renewal-calendar-awaiting-${rowId}"`);
+    expect(html).toContain('data-testid="sign-renewal-calendar-awaiting-total-2026-12"');
+    expect(html).not.toContain(`data-testid="sign-renewal-calendar-copy-zalo-${rowId}"`);
+    expect(html).not.toContain(`data-testid="sign-renewal-calendar-copy-sms-${rowId}"`);
   });
 
   it('renders quarter mode, and caps rows per period behind a show-more button', () => {
@@ -595,7 +717,76 @@ describe('SignRenewalCalendar SSR rendering and i18n parity', () => {
     expect(html).toContain('data-testid="sign-renewal-calendar-vy-off"');
     expect(html).toContain('data-testid="sign-renewal-calendar-vy-result"');
     expect(html).toContain(vi.sign.renewalCalendar.vyDraftNote);
+    expect(html).toContain('data-testid="sign-renewal-calendar-vy-scope"');
+    expect(html).toContain('aria-live="polite"');
     expect(html).toContain('Tháng này có 2 hợp đồng cần báo gia hạn.');
+
+    const offHtml = renderVi(
+      <SignRenewalCalendar
+        todayYmd={TODAY}
+        installments={INSTALLMENTS}
+        vy={{
+          aiStatus: 'off',
+          pending: false,
+          onRequest: () => {},
+          result: {
+            ai: 'off',
+            source: 'deterministic',
+            tainted: true,
+            proposedByAi: false,
+            lines: ['Mọi hợp đồng đều ổn.'],
+            language: 'vi',
+          },
+        }}
+      />,
+    );
+    expect(offHtml).toContain(vi.sign.renewalCalendar.vyOffNote);
+    expect(offHtml).not.toContain(vi.sign.renewalCalendar.vyFallbackNote);
+  });
+
+  it('shows the truncation note in the view when the table rows are cut at the limit', () => {
+    const html = renderVi(
+      <SignReceivablesPanelView
+        slug="demo"
+        canWriteSign
+        data={{
+          todayYmd: TODAY,
+          totalMatched: 140,
+          summary: {
+            overdueTotal: '0',
+            overdueCount: 0,
+            dueSoonTotal: '0',
+            dueSoonCount: 0,
+            pendingTotal: '15000000',
+            pendingCount: 1,
+            paidTotal: '0',
+            paidCount: 0,
+            waivedTotal: '0',
+            waivedCount: 0,
+          },
+          items: [makeInstallment({ id: envId(805), dueDate: '2026-12-24' })],
+        }}
+        isLoading={false}
+        isError={false}
+        bucketFilter="all"
+        onBucketFilterChange={() => {}}
+        search=""
+        onSearchChange={() => {}}
+        selectedIds={[]}
+        onToggleRow={() => {}}
+        onToggleSelectAllVisible={() => {}}
+        onExportCsv={() => {}}
+        onOpenBatchRemind={() => {}}
+        batchDialogOpen={false}
+        batchChannel="email"
+        onBatchChannelChange={() => {}}
+        batchSending={false}
+        batchOutcomes={null}
+        onCloseBatchDialog={() => {}}
+        onSubmitBatchRemind={() => {}}
+      />,
+    );
+    expect(html).toContain('data-testid="sign-renewal-calendar-truncated"');
   });
 
   it('keeps SignReceivablesPanelView working without the new props and mounts the calendar', () => {
@@ -697,12 +888,19 @@ describe('SignRenewalCalendar SSR rendering and i18n parity', () => {
 
   it('keeps VI/EN parity for sign.renewalCalendar without em dashes or forbidden terms', () => {
     expect(Object.keys(vi.sign.renewalCalendar).sort()).toEqual(Object.keys(en.sign.renewalCalendar).sort());
+    // Parameter names match across locales (EN may wrap a parameter in an ICU plural, VI need not).
+    const params = (value: string) =>
+      Array.from(new Set(Array.from(value.matchAll(/\{([a-z]+)\s*[,}]/gi), (match) => match[1]))).sort();
     for (const key of Object.keys(vi.sign.renewalCalendar) as Array<keyof typeof vi.sign.renewalCalendar>) {
-      const params = (value: string) => (value.match(/\{[a-z]+\}/gi) ?? []).sort();
       expect(params(en.sign.renewalCalendar[key])).toEqual(params(vi.sign.renewalCalendar[key]));
     }
+    // Each rendered text (each plural branch on its own) stays short.
+    const branches = (value: string): string[] => {
+      const inner = Array.from(value.matchAll(/(?:one|other) \{([^{}]*)\}/g), (match) => match[1] ?? '');
+      return inner.length > 0 ? inner : [value];
+    };
     for (const val of [...Object.values(vi.sign.renewalCalendar), ...Object.values(en.sign.renewalCalendar)]) {
-      expect(val.length).toBeLessThanOrEqual(140);
+      for (const text of branches(val)) expect(text.length).toBeLessThanOrEqual(140);
       expect(val).not.toMatch(/[\u2014\u2013]/);
       expect(val.toLowerCase()).not.toContain('trợ lý');
       expect(val.toLowerCase()).not.toContain('assistant');

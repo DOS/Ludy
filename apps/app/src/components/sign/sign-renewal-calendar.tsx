@@ -59,6 +59,8 @@ export interface SignRenewalCalendarProps {
   errorText?: string | undefined;
   /** The renewals list failed while installments loaded: the calendar still shows the payments. */
   renewalsError?: boolean | undefined;
+  /** A loader hit its row limit, so later rows may be missing: said on screen and in the copied plan. */
+  truncated?: boolean | undefined;
   initialMode?: RenewalCalendarMode | undefined;
   vy?: SignRenewalCalendarVy | undefined;
 }
@@ -93,6 +95,7 @@ export function SignRenewalCalendar({
   isError = false,
   errorText,
   renewalsError = false,
+  truncated = false,
   initialMode = 'month',
   vy,
 }: SignRenewalCalendarProps) {
@@ -108,7 +111,10 @@ export function SignRenewalCalendar({
     [renewals, deposits, installments, todayYmd, mode],
   );
 
-  const planText = useMemo(() => buildRenewalPlanText(calendar, locale), [calendar, locale]);
+  const planText = useMemo(
+    () => buildRenewalPlanText(calendar, locale, { renewalsMissing: renewalsError, truncated }),
+    [calendar, locale, renewalsError, truncated],
+  );
   const visibleGroups = showAllGroups
     ? calendar.groups
     : calendar.groups.slice(0, RENEWAL_CALENDAR_GROUPS_SHOWN);
@@ -133,8 +139,8 @@ export function SignRenewalCalendar({
 
   const relativeLabel = (row: RenewalCalendarRow): string => {
     if (row.daysUntil === 0) return t('dueToday');
-    if (row.daysUntil > 0) return t('daysLeft', { days: String(row.daysUntil) });
-    return t('daysPast', { days: String(-row.daysUntil) });
+    if (row.daysUntil > 0) return t('daysLeft', { days: row.daysUntil });
+    return t('daysPast', { days: -row.daysUntil });
   };
 
   const rowTitle = (row: RenewalCalendarRow): string =>
@@ -146,6 +152,12 @@ export function SignRenewalCalendar({
   ];
 
   const vyLines = vy?.result?.lines ?? [];
+  const vyNote =
+    vy?.result?.source === 'ai'
+      ? t('vyDraftNote')
+      : vy?.result?.ai === 'off'
+        ? t('vyOffNote')
+        : t('vyFallbackNote');
 
   return (
     <Card data-testid="sign-renewal-calendar" className="min-w-0">
@@ -212,6 +224,11 @@ export function SignRenewalCalendar({
                 <AlertDescription className="text-xs">{t('renewalsPartialError')}</AlertDescription>
               </Alert>
             ) : null}
+            {truncated ? (
+              <Alert data-testid="sign-renewal-calendar-truncated">
+                <AlertDescription className="text-xs">{t('truncatedNote')}</AlertDescription>
+              </Alert>
+            ) : null}
 
             {calendar.groups.length === 0 ? (
               <div data-testid="sign-renewal-calendar-empty">
@@ -241,8 +258,8 @@ export function SignRenewalCalendar({
                           </h3>
                           <span className="text-xs tabular-nums text-muted-foreground">
                             {t('groupCounts', {
-                              renewals: String(group.renewalCount),
-                              payments: String(group.paymentCount),
+                              renewals: group.renewalCount,
+                              payments: group.paymentCount,
                             })}
                           </span>
                         </div>
@@ -255,6 +272,16 @@ export function SignRenewalCalendar({
                               total: formatCurrencyTotals(group.dueTotals, locale, noneText),
                             })}
                           </span>
+                          {group.awaitingCheckCount > 0 ? (
+                            <span
+                              className="font-mono tabular-nums text-muted-foreground"
+                              data-testid={`sign-renewal-calendar-awaiting-total-${group.key}`}
+                            >
+                              {t('awaitingCheckTotalLabel', {
+                                total: formatCurrencyTotals(group.awaitingCheckTotals, locale, noneText),
+                              })}
+                            </span>
+                          ) : null}
                           <span
                             className="font-mono tabular-nums text-muted-foreground"
                             data-testid={`sign-renewal-calendar-renewal-total-${group.key}`}
@@ -270,12 +297,12 @@ export function SignRenewalCalendar({
                         <div className="space-y-0.5 px-3 pt-2 text-xs text-muted-foreground">
                           {group.missingAmountCount > 0 ? (
                             <p data-testid={`sign-renewal-calendar-missing-${group.key}`}>
-                              {t('missingAmountNote', { count: String(group.missingAmountCount) })}
+                              {t('missingAmountNote', { count: group.missingAmountCount })}
                             </p>
                           ) : null}
                           {group.negativeAmountCount > 0 ? (
                             <p data-testid={`sign-renewal-calendar-negative-${group.key}`}>
-                              {t('negativeAmountNote', { count: String(group.negativeAmountCount) })}
+                              {t('negativeAmountNote', { count: group.negativeAmountCount })}
                             </p>
                           ) : null}
                         </div>
@@ -296,6 +323,9 @@ export function SignRenewalCalendar({
                                 <Badge variant={kindBadgeVariant(row)}>{kindLabel(row)}</Badge>
                                 {row.kind === 'renewal' && row.autoRenew ? (
                                   <Badge variant="outline">{t('autoRenewBadge')}</Badge>
+                                ) : null}
+                                {row.awaitingCheck ? (
+                                  <Badge variant="outline">{t('awaitingCheckBadge')}</Badge>
                                 ) : null}
                                 <span className="text-xs tabular-nums text-muted-foreground">
                                   {relativeLabel(row)}
@@ -318,6 +348,14 @@ export function SignRenewalCalendar({
                                   {[row.counterpartyName, row.label].filter(Boolean).join(' · ')}
                                 </p>
                               ) : null}
+                              {row.awaitingCheck ? (
+                                <p
+                                  className="break-words text-xs text-muted-foreground"
+                                  data-testid={`sign-renewal-calendar-awaiting-${row.id}`}
+                                >
+                                  {t('awaitingCheckHint')}
+                                </p>
+                              ) : null}
                             </div>
                             <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">
                               {row.amount === null ? (
@@ -327,40 +365,44 @@ export function SignRenewalCalendar({
                                   {formatOverdueMoney(row.amount, row.currency, locale)}
                                 </span>
                               )}
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="secondary"
-                                className="min-h-11 text-xs"
-                                data-testid={`sign-renewal-calendar-copy-zalo-${row.id}`}
-                                aria-label={t('copyZaloRowLabel', { title: rowTitle(row) })}
-                                onClick={() =>
-                                  void copyTextSafe(
-                                    buildRenewalZaloReminder(row, bankProfile, locale),
-                                    t('copyZaloSuccess'),
-                                    t('copyError'),
-                                  )
-                                }
-                              >
-                                {t('copyZaloButton')}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="min-h-11 text-xs"
-                                data-testid={`sign-renewal-calendar-copy-sms-${row.id}`}
-                                aria-label={t('copySmsRowLabel', { title: rowTitle(row) })}
-                                onClick={() =>
-                                  void copyTextSafe(
-                                    buildRenewalSmsReminder(row, bankProfile, locale),
-                                    t('copySmsSuccess'),
-                                    t('copyError'),
-                                  )
-                                }
-                              >
-                                {t('copySmsButton')}
-                              </Button>
+                              {row.awaitingCheck ? null : (
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="secondary"
+                                    className="min-h-11 text-xs"
+                                    data-testid={`sign-renewal-calendar-copy-zalo-${row.id}`}
+                                    aria-label={t('copyZaloRowLabel', { title: rowTitle(row) })}
+                                    onClick={() =>
+                                      void copyTextSafe(
+                                        buildRenewalZaloReminder(row, bankProfile, locale),
+                                        t('copyZaloSuccess'),
+                                        t('copyError'),
+                                      )
+                                    }
+                                  >
+                                    {t('copyZaloButton')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="min-h-11 text-xs"
+                                    data-testid={`sign-renewal-calendar-copy-sms-${row.id}`}
+                                    aria-label={t('copySmsRowLabel', { title: rowTitle(row) })}
+                                    onClick={() =>
+                                      void copyTextSafe(
+                                        buildRenewalSmsReminder(row, bankProfile, locale),
+                                        t('copySmsSuccess'),
+                                        t('copyError'),
+                                      )
+                                    }
+                                  >
+                                    {t('copySmsButton')}
+                                  </Button>
+                                </>
+                              )}
                             </div>
                           </li>
                         ))}
@@ -387,16 +429,19 @@ export function SignRenewalCalendar({
                   );
                 })}
 
-                {hiddenGroupCount > 0 ? (
+                {calendar.groups.length > RENEWAL_CALENDAR_GROUPS_SHOWN ? (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     className="min-h-11 text-xs"
+                    aria-expanded={showAllGroups}
                     data-testid="sign-renewal-calendar-more-groups"
-                    onClick={() => setShowAllGroups(true)}
+                    onClick={() => setShowAllGroups((prev) => !prev)}
                   >
-                    {t('showMoreGroups', { count: String(hiddenGroupCount) })}
+                    {showAllGroups
+                      ? t('showFewerGroups')
+                      : t('showMoreGroups', { count: hiddenGroupCount })}
                   </Button>
                 ) : null}
               </div>
@@ -406,12 +451,12 @@ export function SignRenewalCalendar({
               <div className="space-y-0.5 text-xs text-muted-foreground">
                 {calendar.earlierCount > 0 ? (
                   <p data-testid="sign-renewal-calendar-earlier-note">
-                    {t('earlierNote', { count: String(calendar.earlierCount) })}
+                    {t('earlierNote', { count: calendar.earlierCount })}
                   </p>
                 ) : null}
                 {calendar.undatedCount > 0 ? (
                   <p data-testid="sign-renewal-calendar-undated-note">
-                    {t('undatedNote', { count: String(calendar.undatedCount) })}
+                    {t('undatedNote', { count: calendar.undatedCount })}
                   </p>
                 ) : null}
               </div>
@@ -444,37 +489,42 @@ export function SignRenewalCalendar({
                     {t('vyAiOffHint')}
                   </p>
                 ) : null}
-                {vyLines.length > 0 ? (
-                  <div className="space-y-1.5" data-testid="sign-renewal-calendar-vy-result">
-                    <p className="text-xs font-medium text-foreground">{t('vyResultTitle')}</p>
-                    <ul className="list-disc space-y-0.5 pl-5 text-xs text-foreground">
-                      {vyLines.map((line, index) => (
-                        <li key={`${String(index)}-${line}`} className="break-words">
-                          {line}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="text-xs text-muted-foreground">
-                      {vy.result?.source === 'ai' ? t('vyDraftNote') : t('vyFallbackNote')}
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="min-h-11 text-xs"
-                      data-testid="sign-renewal-calendar-vy-copy"
-                      onClick={() =>
-                        void copyTextSafe(
-                          `${vyLines.join('\n')}\n\n${planText}`,
-                          t('copyVySuccess'),
-                          t('copyError'),
-                        )
-                      }
-                    >
-                      {t('copyVyButton')}
-                    </Button>
-                  </div>
-                ) : null}
+                <div aria-live="polite">
+                  {vyLines.length > 0 ? (
+                    <div className="space-y-1.5" data-testid="sign-renewal-calendar-vy-result">
+                      <p className="text-xs font-medium text-foreground">{t('vyResultTitle')}</p>
+                      <p className="text-xs text-muted-foreground" data-testid="sign-renewal-calendar-vy-scope">
+                        {t('vyScopeNote')}
+                      </p>
+                      <ul className="list-disc space-y-0.5 pl-5 text-xs text-foreground">
+                        {vyLines.map((line, index) => (
+                          <li key={`${String(index)}-${line}`} className="break-words">
+                            {line}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-xs text-muted-foreground" data-testid="sign-renewal-calendar-vy-note">
+                        {vyNote}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 text-xs"
+                        data-testid="sign-renewal-calendar-vy-copy"
+                        onClick={() =>
+                          void copyTextSafe(
+                            [t('vyResultTitle'), t('vyScopeNote'), ...vyLines.map((line) => `- ${line}`)].join('\n'),
+                            t('copyVySuccess'),
+                            t('copyError'),
+                          )
+                        }
+                      >
+                        {t('copyVyButton')}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </>

@@ -41,9 +41,18 @@ export interface RenewalCalendarRow {
   /** Calendar days from today to `date` (negative is past). */
   daysUntil: number;
   expiryDate: string | null;
+  /**
+   * The contract's renewal notice date, set only when the contract states a notice period and the date is today or
+   * later (a reminder never asks for a reply before a date that has passed).
+   */
   renewalNoticeDate: string | null;
   autoRenew: boolean;
   paymentCode: string;
+  /**
+   * A deposit the signer reported as transferred: it waits for a person to reconcile it, so it is kept out of the
+   * amounts to collect and gets no payment reminder (a report is not a confirmed payment either).
+   */
+  awaitingCheck: boolean;
 }
 
 export interface RenewalCurrencyTotal {
@@ -60,8 +69,11 @@ export interface RenewalCalendarGroup {
   rows: readonly RenewalCalendarRow[];
   renewalCount: number;
   paymentCount: number;
-  /** Deposits and installments to collect, per currency. */
+  /** Deposits and installments to collect, per currency (reported transfers awaiting a check left out). */
   dueTotals: readonly RenewalCurrencyTotal[];
+  /** Deposits the signer reported as transferred, awaiting a person's check, per currency. */
+  awaitingCheckTotals: readonly RenewalCurrencyTotal[];
+  awaitingCheckCount: number;
   /** Contract values of the renewals in this period, per currency (kept apart from amounts due). */
   renewalValueTotals: readonly RenewalCurrencyTotal[];
   /** Rows whose amount was blank or not a number (left out of totals, never counted as zero). */
@@ -75,10 +87,18 @@ export interface RenewalCalendar {
   mode: RenewalCalendarMode;
   groups: readonly RenewalCalendarGroup[];
   rowCount: number;
-  /** Rows without a usable date (an installment with no due date, a renewal with no dates). */
+  /** Rows without a usable date (an installment or deposit with no due date, a renewal with no dates). */
   undatedCount: number;
-  /** Rows dated before the current month (they live in the overdue queue). */
+  /** Rows dated before the current month (overdue payments or contracts that already ended). */
   earlierCount: number;
+}
+
+/** What the plan text must say about data it could not see. */
+export interface RenewalPlanCaveats {
+  /** The renewals list failed to load: the plan has no renewals or deposits. */
+  renewalsMissing?: boolean | undefined;
+  /** A loader hit its row limit: later rows may be missing. */
+  truncated?: boolean | undefined;
 }
 
 export interface BuildRenewalCalendarInput {
@@ -232,7 +252,10 @@ function renewalRow(
   if (obligation.supersededByEnvelopeId || obligation.status === 'dismissed') return null;
   const status = item.envelope.status;
   if (status === 'voided' || status === 'declined' || status === 'expired') return null;
-  const notice = validYmd(item.renewalNoticeDate);
+  // A notice date only exists when the contract states a notice period; with none, the computed date is the expiry.
+  const noticeDays = obligation.renewalNoticeDays;
+  const notice =
+    typeof noticeDays === 'number' && noticeDays > 0 ? validYmd(item.renewalNoticeDate) : null;
   const expiry = validYmd(obligation.expiryDate);
   if (!notice && !expiry) return 'undated';
   let date: string;
@@ -262,16 +285,18 @@ function renewalRow(
     date,
     daysUntil,
     expiryDate: expiry,
-    renewalNoticeDate: notice,
+    renewalNoticeDate: notice && notice >= todayYmd ? notice : null,
     autoRenew: obligation.autoRenew,
     paymentCode: '',
+    awaitingCheck: false,
   };
 }
 
 /**
  * Builds the calendar from the loaders already on the Receivables tab. Rows dated before the current
- * month are counted in `earlierCount` (the overdue queue shows them); paid, waived and voided rows are
- * left out; rows are deduplicated by id.
+ * month are counted in `earlierCount`; paid, waived and voided rows are left out; rows are deduplicated by id, and a
+ * radar deposit that is the same payment as an installment (same contract and transfer memo) is counted once, as the
+ * installment.
  */
 export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalCalendar {
   const todayYmd = input.todayYmd.trim();
@@ -288,8 +313,10 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
 
   const rows: RenewalCalendarRow[] = [];
   const seen = new Set<string>();
+  const seenEnvelopeMemo = new Set<string>();
   let undatedCount = 0;
   let earlierCount = 0;
+  const memoKey = (envelopeId: string, memo: string): string => `${envelopeId}::${memo.toUpperCase()}`;
 
   const push = (row: RenewalCalendarRow) => {
     if (seen.has(row.id)) return;
@@ -315,52 +342,21 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
     push(result);
   }
 
-  for (const dep of input.deposits ?? []) {
-    let date = validYmd(dep.dueDate);
-    if (!date && typeof dep.daysUntilDue === 'number' && Number.isFinite(dep.daysUntilDue)) {
-      date = addDaysToYmd(todayYmd, Math.trunc(dep.daysUntilDue));
-    }
-    if (!date) {
-      undatedCount += 1;
-      continue;
-    }
-    const daysUntil = diffYmdDays(date, todayYmd);
-    if (daysUntil === null) {
-      undatedCount += 1;
-      continue;
-    }
-    const memo = dep.memoToken.trim();
-    const currency = normalizeCurrency(dep.currency);
-    push({
-      id: `deposit:${dep.envelopeId}:${memo || date}`,
-      kind: 'deposit',
-      dateKind: 'due',
-      envelopeId: dep.envelopeId,
-      envelopeTitle: dep.title.trim(),
-      label: '',
-      counterpartyName: dep.signerName?.trim() ?? '',
-      amount: amountString(dep.amount, currency),
-      currency,
-      date,
-      daysUntil,
-      expiryDate: null,
-      renewalNoticeDate: null,
-      autoRenew: false,
-      paymentCode: memo,
-    });
-  }
-
+  // Installments first: the radar deposit list also carries pending installments, so a deposit with the same contract
+  // and transfer memo as an installment is the same payment and is skipped below.
   for (const inst of input.installments ?? []) {
     if (inst.status === 'paid' || inst.status === 'waived') continue;
     if (inst.bucket === 'paid' || inst.bucket === 'waived') continue;
     const envStatus = inst.envelopeStatus;
     if (envStatus === 'voided' || envStatus === 'declined' || envStatus === 'expired') continue;
+    const code = inst.paymentCode.trim();
+    if (seen.has(inst.id)) continue;
+    if (code && seenEnvelopeMemo.has(memoKey(inst.envelopeId, code))) continue;
+    if (code) seenEnvelopeMemo.add(memoKey(inst.envelopeId, code));
     const date = validYmd(inst.dueDate);
     if (!date) {
-      if (!seen.has(inst.id)) {
-        seen.add(inst.id);
-        undatedCount += 1;
-      }
+      seen.add(inst.id);
+      undatedCount += 1;
       continue;
     }
     const daysUntil = diffYmdDays(date, todayYmd);
@@ -381,7 +377,46 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
       expiryDate: null,
       renewalNoticeDate: null,
       autoRenew: false,
-      paymentCode: inst.paymentCode.trim(),
+      paymentCode: code,
+      awaitingCheck: false,
+    });
+  }
+
+  for (const dep of input.deposits ?? []) {
+    const memo = dep.memoToken.trim();
+    if (memo && seenEnvelopeMemo.has(memoKey(dep.envelopeId, memo))) continue;
+    let date = validYmd(dep.dueDate);
+    if (!date && typeof dep.daysUntilDue === 'number' && Number.isFinite(dep.daysUntilDue)) {
+      date = addDaysToYmd(todayYmd, Math.trunc(dep.daysUntilDue));
+    }
+    if (!date) {
+      undatedCount += 1;
+      continue;
+    }
+    const daysUntil = diffYmdDays(date, todayYmd);
+    if (daysUntil === null) {
+      undatedCount += 1;
+      continue;
+    }
+    if (memo) seenEnvelopeMemo.add(memoKey(dep.envelopeId, memo));
+    const currency = normalizeCurrency(dep.currency);
+    push({
+      id: `deposit:${dep.envelopeId}:${memo || date}`,
+      kind: 'deposit',
+      dateKind: 'due',
+      envelopeId: dep.envelopeId,
+      envelopeTitle: dep.title.trim(),
+      label: '',
+      counterpartyName: dep.signerName?.trim() ?? '',
+      amount: amountString(dep.amount, currency),
+      currency,
+      date,
+      daysUntil,
+      expiryDate: null,
+      renewalNoticeDate: null,
+      autoRenew: false,
+      paymentCode: memo,
+      awaitingCheck: Boolean(dep.signerNoticeAt && dep.signerNoticeAt.trim()),
     });
   }
 
@@ -403,6 +438,7 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
       const period = input.mode === 'quarter' ? Number(key.slice(6)) : Number(key.slice(5, 7));
       const renewals = groupRows.filter((row) => row.kind === 'renewal');
       const payments = groupRows.filter((row) => row.kind !== 'renewal');
+      const awaiting = payments.filter((row) => row.awaitingCheck);
       return {
         key,
         year,
@@ -410,7 +446,9 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
         rows: groupRows,
         renewalCount: renewals.length,
         paymentCount: payments.length,
-        dueTotals: sumRowsByCurrency(payments),
+        dueTotals: sumRowsByCurrency(payments.filter((row) => !row.awaitingCheck)),
+        awaitingCheckTotals: sumRowsByCurrency(awaiting),
+        awaitingCheckCount: awaiting.length,
         renewalValueTotals: sumRowsByCurrency(renewals),
         missingAmountCount: groupRows.filter((row) => row.amount === null).length,
         negativeAmountCount: groupRows.filter((row) => {
@@ -462,6 +500,19 @@ function whenPhrase(row: RenewalCalendarRow, locale: RenewalCalendarLocale): str
   return `đến hạn ngày ${display}`;
 }
 
+/**
+ * The bank line goes only on installment reminders. A VietQR deposit pays into the account frozen on the contract when
+ * it was sent, which this calendar does not see, so its reminder points to the contract's VietQR code instead of the
+ * current default account.
+ */
+function reminderBank(
+  row: RenewalCalendarRow,
+  bankProfile: OverdueBankProfile | null | undefined,
+): OverdueBankProfile | null {
+  if (row.kind !== 'installment') return null;
+  return hasBank(bankProfile) ? bankProfile : null;
+}
+
 /** Copy-only Zalo reminder for one calendar row. A person pastes and sends it. */
 export function buildRenewalZaloReminder(
   row: RenewalCalendarRow,
@@ -469,6 +520,7 @@ export function buildRenewalZaloReminder(
   locale: RenewalCalendarLocale,
 ): string {
   const recipient = recipientOf(row);
+  const bank = reminderBank(row, bankProfile);
   const amountText = row.amount === null ? null : formatOverdueMoney(row.amount, row.currency, locale);
   const expiryText = row.expiryDate ? formatYmdDisplay(row.expiryDate) : null;
   const noticeText = row.renewalNoticeDate ? formatYmdDisplay(row.renewalNoticeDate) : null;
@@ -518,15 +570,19 @@ export function buildRenewalZaloReminder(
       : locale === 'en'
         ? `installment ${row.label}`
         : `đợt thanh toán ${row.label}`;
-  const bankLine = hasBank(bankProfile)
+  const bankLine = bank
     ? locale === 'en'
-      ? `Bank account: ${bankProfile.bankName.trim()} - Acc ${bankProfile.accountNumber.trim()}${
-          bankProfile.accountHolder.trim() ? ` - ${bankProfile.accountHolder.trim()}` : ''
+      ? `Bank account: ${bank.bankName.trim()} - Acc ${bank.accountNumber.trim()}${
+          bank.accountHolder.trim() ? ` - ${bank.accountHolder.trim()}` : ''
         }.`
-      : `Thông tin chuyển khoản: ${bankProfile.bankName.trim()} - STK ${bankProfile.accountNumber.trim()}${
-          bankProfile.accountHolder.trim() ? ` - Chủ TK ${bankProfile.accountHolder.trim()}` : ''
+      : `Thông tin chuyển khoản: ${bank.bankName.trim()} - STK ${bank.accountNumber.trim()}${
+          bank.accountHolder.trim() ? ` - Chủ TK ${bank.accountHolder.trim()}` : ''
         }.`
-    : null;
+    : row.kind === 'deposit'
+      ? locale === 'en'
+        ? 'Please pay with the VietQR code on the contract.'
+        : 'Anh/chị vui lòng chuyển khoản theo mã VietQR trên hợp đồng.'
+      : null;
 
   if (locale === 'en') {
     const lines = [
@@ -561,6 +617,7 @@ export function buildRenewalSmsReminder(
   locale: RenewalCalendarLocale,
 ): string {
   const recipient = recipientOf(row);
+  const bankForSms = reminderBank(row, bankProfile);
   const amountText = row.amount === null ? null : formatOverdueMoney(row.amount, row.currency, locale);
   const display = formatYmdDisplay(row.date);
 
@@ -582,16 +639,18 @@ export function buildRenewalSmsReminder(
     ].join(' ');
   }
 
-  const holder = hasBank(bankProfile) ? bankProfile.accountHolder.trim() : '';
+  const holder = bankForSms ? bankForSms.accountHolder.trim() : '';
   if (locale === 'en') {
     const parts = [
       recipient ? `Payment reminder (${recipient}):` : 'Payment reminder:',
       `"${row.envelopeTitle}"${row.label ? ` ${row.label}` : ''} due ${display}${amountText ? `, amount ${amountText}` : ''}.`,
     ];
-    if (hasBank(bankProfile)) {
+    if (bankForSms) {
       parts.push(
-        `Bank: ${bankProfile.bankName.trim()} Acc ${bankProfile.accountNumber.trim()}${holder ? ` (${holder})` : ''}.`,
+        `Bank: ${bankForSms.bankName.trim()} Acc ${bankForSms.accountNumber.trim()}${holder ? ` (${holder})` : ''}.`,
       );
+    } else if (row.kind === 'deposit') {
+      parts.push('Pay with the VietQR code on the contract.');
     }
     if (row.paymentCode) parts.push(`Memo: ${row.paymentCode}.`);
     parts.push('Thank you!');
@@ -601,10 +660,12 @@ export function buildRenewalSmsReminder(
     recipient ? `Nhắc thanh toán (${recipient}):` : 'Nhắc thanh toán:',
     `HĐ "${row.envelopeTitle}"${row.label ? ` ${row.label}` : ''} hạn ${display}${amountText ? `, số tiền ${amountText}` : ''}.`,
   ];
-  if (hasBank(bankProfile)) {
+  if (bankForSms) {
     parts.push(
-      `CK: ${bankProfile.bankName.trim()} STK ${bankProfile.accountNumber.trim()}${holder ? ` (${holder})` : ''}.`,
+      `CK: ${bankForSms.bankName.trim()} STK ${bankForSms.accountNumber.trim()}${holder ? ` (${holder})` : ''}.`,
     );
+  } else if (row.kind === 'deposit') {
+    parts.push('CK theo mã VietQR trên HĐ.');
   }
   if (row.paymentCode) parts.push(`ND: ${row.paymentCode}.`);
   parts.push('Xin cảm ơn!');
@@ -623,6 +684,11 @@ function planRowLine(row: RenewalCalendarRow, locale: RenewalCalendarLocale): st
       : formatOverdueMoney(row.amount, row.currency, locale);
   const who = recipientOf(row);
   const whoText = who ? ` (${who})` : '';
+  const awaiting = row.awaitingCheck
+    ? locale === 'en'
+      ? ' (reported paid, awaiting check)'
+      : ' (khách báo đã chuyển, chờ đối soát)'
+    : '';
   if (locale === 'en') {
     const kind =
       row.kind === 'renewal'
@@ -632,7 +698,7 @@ function planRowLine(row: RenewalCalendarRow, locale: RenewalCalendarLocale): st
         : row.kind === 'deposit'
           ? 'VietQR deposit'
           : `Installment ${row.label}`;
-    return `- ${date} ${kind}: "${row.envelopeTitle}"${whoText}, ${amount}`;
+    return `- ${date} ${kind}: "${row.envelopeTitle}"${whoText}, ${amount}${awaiting}`;
   }
   const kind =
     row.kind === 'renewal'
@@ -642,14 +708,19 @@ function planRowLine(row: RenewalCalendarRow, locale: RenewalCalendarLocale): st
       : row.kind === 'deposit'
         ? 'Đặt cọc VietQR'
         : `Đợt thanh toán ${row.label}`;
-  return `- ${date} ${kind}: "${row.envelopeTitle}"${whoText}, ${amount}`;
+  return `- ${date} ${kind}: "${row.envelopeTitle}"${whoText}, ${amount}${awaiting}`;
 }
 
 /**
  * The deterministic renewal and fee plan, grouped like the calendar: one heading per period with the
  * per-currency totals, then the dated rows (capped per period). Built without AI; a person copies it.
+ * `caveats` puts what the calendar could not see at the top, so a copied plan never reads as complete when it is not.
  */
-export function buildRenewalPlanText(calendar: RenewalCalendar, locale: RenewalCalendarLocale): string {
+export function buildRenewalPlanText(
+  calendar: RenewalCalendar,
+  locale: RenewalCalendarLocale,
+  caveats: RenewalPlanCaveats = {},
+): string {
   const title =
     locale === 'en'
       ? calendar.mode === 'quarter'
@@ -659,6 +730,20 @@ export function buildRenewalPlanText(calendar: RenewalCalendar, locale: RenewalC
         ? 'Kế hoạch gia hạn và thu phí theo quý'
         : 'Kế hoạch gia hạn và thu phí theo tháng';
   const lines: string[] = [title];
+  if (caveats.renewalsMissing) {
+    lines.push(
+      locale === 'en'
+        ? 'Note: renewals and deposits could not be loaded, so they are missing from this plan.'
+        : 'Lưu ý: không tải được danh sách gia hạn và khoản cọc, kế hoạch này chưa có các mục đó.',
+    );
+  }
+  if (caveats.truncated) {
+    lines.push(
+      locale === 'en'
+        ? 'Note: only the first 100 items of each source were read, so later items may be missing.'
+        : 'Lưu ý: chỉ đọc 100 mục đầu của mỗi nguồn, có thể thiếu mục về sau.',
+    );
+  }
   if (calendar.groups.length === 0) {
     lines.push(locale === 'en' ? 'Nothing is due from this month on.' : 'Không có mục nào đến hạn từ tháng này.');
     return lines.join('\n');
@@ -669,10 +754,16 @@ export function buildRenewalPlanText(calendar: RenewalCalendar, locale: RenewalC
     const label = formatCalendarGroupLabel(group, calendar.mode, locale);
     const due = formatCurrencyTotals(group.dueTotals, locale, none);
     const renewalValue = formatCurrencyTotals(group.renewalValueTotals, locale, none);
+    const awaitingText =
+      group.awaitingCheckCount > 0
+        ? locale === 'en'
+          ? ` Reported paid, awaiting check: ${formatCurrencyTotals(group.awaitingCheckTotals, locale, none)}.`
+          : ` Khách báo đã chuyển, chờ đối soát: ${formatCurrencyTotals(group.awaitingCheckTotals, locale, none)}.`
+        : '';
     lines.push(
       locale === 'en'
-        ? `${label}: ${String(group.renewalCount)} renewal(s), ${String(group.paymentCount)} payment(s). To collect: ${due}. Renewal value: ${renewalValue}.`
-        : `${label}: ${String(group.renewalCount)} hợp đồng gia hạn, ${String(group.paymentCount)} khoản thu. Cần thu: ${due}. Giá trị gia hạn: ${renewalValue}.`,
+        ? `${label}: ${String(group.renewalCount)} renewal(s), ${String(group.paymentCount)} payment(s). To collect: ${due}.${awaitingText} Renewal value: ${renewalValue}.`
+        : `${label}: ${String(group.renewalCount)} hợp đồng gia hạn, ${String(group.paymentCount)} khoản thu. Cần thu: ${due}.${awaitingText} Giá trị gia hạn: ${renewalValue}.`,
     );
     for (const row of group.rows.slice(0, RENEWAL_PLAN_MAX_ROWS_PER_GROUP)) {
       lines.push(planRowLine(row, locale));
