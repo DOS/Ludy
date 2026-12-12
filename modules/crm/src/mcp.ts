@@ -26,11 +26,12 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type SalesOrderDelivery, type SalesOrderStatus } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type SalesOrderDelivery, type SalesOrderStatus } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, slotReads, spreadSlots, typeSlots, zSuggestWindow } from './agent.ts';
+import { verifiedZaloSharedPhones } from './booking-zns.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
 import { loadQuote, quoteBase, quoteSummaryView } from './quotes.ts';
 import { buyerOf, loadDeliveries as loadOrderDeliveries, loadLines as loadOrderLines, orderNotFound } from './sales-orders.ts';
@@ -546,6 +547,8 @@ export interface McpBooking {
   sourceTrust: 'external';
   tainted: true;
   partyId: string | null;
+  contactVerified: boolean;
+  consentProven: boolean;
   deal: { id: string; title: string; stage: string; status: string } | null;
   meetingState: string | null;
 }
@@ -570,7 +573,7 @@ export const mcpBookings = defineQuery({
       .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
       .leftJoin('ludy_crm.deal as dl', (j) => j.onRef('dl.org_id', '=', 'b.org_id').onRef('dl.id', '=', 'b.deal_id'))
       .leftJoin('ludy_crm.pipeline_stage as ds', (j) => j.onRef('ds.org_id', '=', 'dl.org_id').onRef('ds.id', '=', 'dl.stage_id'))
-      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.meeting_state', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
+      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.party_unverified', 'b.zns_consent_at', 'b.zns_consent_version', 'b.zns_consent_source', 'b.meeting_state', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
       .where('b.org_id', '=', ctx.orgId)
       // The bookings the screen lists: confirmed and cancelled ones (requests the worker refused are not bookings).
       .where('b.status', 'in', ['confirmed', 'cancelled'])
@@ -579,21 +582,36 @@ export const mcpBookings = defineQuery({
     // The page key is (starts_at, id), in the direction of the list: after the cursor going forward (upcoming), before it going back (past).
     if (input.cursor) q = q.where(sql<boolean>`(b.starts_at, b.id) ${sql.raw(upcoming ? '>' : '<')} (${new Date(input.cursor.startsAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.orderBy('b.starts_at', upcoming ? 'asc' : 'desc').orderBy('b.id', upcoming ? 'asc' : 'desc').limit(input.limit + 1).execute();
-    const bookings = rows.slice(0, input.limit).map(
-      (r): McpBooking => ({
-        id: r.id,
-        status: r.status,
-        startsAt: iso(r.starts_at),
-        endsAt: iso(r.ends_at),
-        timeZone: plainLine(r.time_zone, 64),
-        eventType: { id: r.type_id, slug: plainLine(r.slug, 100), title: plainLine(r.title, TEXT_MAX) },
-        guest: { name: plainLine(r.visitor_name ?? '', TEXT_MAX), email: line(r.email, 254), phone: line(r.phone, 40), note: line(r.note) },
-        sourceTrust: 'external',
-        tainted: true,
-        partyId: r.party_id,
-        deal: r.deal_id !== null && r.deal_title !== null && r.deal_stage !== null && r.deal_status !== null ? { id: r.deal_id, title: plainLine(r.deal_title, TEXT_MAX), stage: plainLine(r.deal_stage, TEXT_MAX), status: r.deal_status } : null,
-        meetingState: r.meeting_state,
-      }),
+    const pageRows = rows.slice(0, input.limit);
+    const unprovenPhones = pageRows
+      .filter((r) => r.zns_consent_at !== null && r.zns_consent_version !== null && r.zns_consent_source === 'page_unverified')
+      .map((r) => r.phone);
+    const provenZaloPhones = unprovenPhones.length > 0 ? await verifiedZaloSharedPhones(ctx, unprovenPhones) : new Set<string>();
+    const bookings = pageRows.map(
+      (r): McpBooking => {
+        const znsRecorded = r.zns_consent_at !== null && r.zns_consent_version !== null;
+        const normalizedPhone = normalizeVietnamZnsPhone(r.phone);
+        const consentProven =
+          znsRecorded &&
+          (isProvenZnsConsentSource(r.zns_consent_source) ||
+            (r.zns_consent_source === 'page_unverified' && normalizedPhone !== null && provenZaloPhones.has(normalizedPhone)));
+        return {
+          id: r.id,
+          status: r.status,
+          startsAt: iso(r.starts_at),
+          endsAt: iso(r.ends_at),
+          timeZone: plainLine(r.time_zone, 64),
+          eventType: { id: r.type_id, slug: plainLine(r.slug, 100), title: plainLine(r.title, TEXT_MAX) },
+          guest: { name: plainLine(r.visitor_name ?? '', TEXT_MAX), email: line(r.email, 254), phone: line(r.phone, 40), note: line(r.note) },
+          sourceTrust: 'external',
+          tainted: true,
+          partyId: r.party_id,
+          contactVerified: r.party_id !== null && !r.party_unverified,
+          consentProven,
+          deal: r.deal_id !== null && r.deal_title !== null && r.deal_stage !== null && r.deal_status !== null ? { id: r.deal_id, title: plainLine(r.deal_title, TEXT_MAX), stage: plainLine(r.deal_stage, TEXT_MAX), status: r.deal_status } : null,
+          meetingState: r.meeting_state,
+        };
+      },
     );
     const last = bookings.at(-1);
     const truncated = rows.length > bookings.length;

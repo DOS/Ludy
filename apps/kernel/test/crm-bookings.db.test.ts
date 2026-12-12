@@ -683,4 +683,125 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
       app.execute('crm.booking.create', { eventTypeId: otherOrg.type.id, partyId: contactId, startsAt: at(day, 720) }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toMatchObject({ code: 'EVENT_TYPE_NOT_FOUND', status: 404 });
   });
+
+  it('never attaches public bookings to erased or merged contacts, marks live typed-email matches unverified until confirmed, and audits confirmation (#8197)', async () => {
+    const o = await org();
+    const day = bookableDay(6);
+    const other = await upsertIdentity(createDb(appPool), { issuer: 'test', subject: randomUUID(), email: `other-${randomUUID().slice(0, 8)}@book.test`, name: null });
+    await admin((c) => c.query("INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')", [o.orgId, other]));
+
+    // Seed three contacts: (1) an erased contact, (2) a merged duplicate pointing at a live canonical contact, (3) a live VIP contact.
+    const erasedPartyId = randomUUID();
+    const canonicalPartyId = randomUUID();
+    const mergedPartyId = randomUUID();
+    const vipPartyId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        "INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, erased_at) VALUES ($1, $2, 'person', 'Đã xóa', 'erased@example.test', now())",
+        [o.orgId, erasedPartyId],
+      );
+      await c.query(
+        "INSERT INTO ludy_kernel.party (org_id, id, kind, name, email) VALUES ($1, $2, 'person', 'Khách chính', 'canonical@example.test')",
+        [o.orgId, canonicalPartyId],
+      );
+      await c.query(
+        "INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, duplicate_of) VALUES ($1, $2, 'person', 'Khách trùng', 'merged@example.test', $3)",
+        [o.orgId, mergedPartyId, canonicalPartyId],
+      );
+      await c.query(
+        "INSERT INTO ludy_kernel.party (org_id, id, kind, name, email) VALUES ($1, $2, 'person', 'Chị Lan VIP', 'chi.lan@example.test')",
+        [o.orgId, vipPartyId],
+      );
+    });
+
+    // 1. Booking with erased contact's email creates a fresh party instead of attaching to the erased contact.
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 540), { name: 'Khách mới 1', email: 'erased@example.test' }));
+    const erasedBooking = (await o.bookings())[0]!;
+    await o.confirm(erasedBooking.id);
+    const erasedRow = (await admin((c) => c.query<{ party_id: string; party_unverified: boolean }>('SELECT party_id, party_unverified FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, erasedBooking.id]))).rows[0]!;
+    expect(erasedRow.party_id).not.toBe(erasedPartyId);
+    expect(erasedRow.party_unverified).toBe(false);
+
+    // 2. Booking with merged duplicate's email creates a fresh party instead of attaching to the merged-away duplicate.
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 600), { name: 'Khách mới 2', email: 'merged@example.test' }));
+    const mergedBooking = (await o.bookings())[1]!;
+    await o.confirm(mergedBooking.id);
+    const mergedRow = (await admin((c) => c.query<{ party_id: string; party_unverified: boolean }>('SELECT party_id, party_unverified FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, mergedBooking.id]))).rows[0]!;
+    expect(mergedRow.party_id).not.toBe(mergedPartyId);
+    expect(mergedRow.party_unverified).toBe(false);
+
+    // 3. Unsigned public booking matching live VIP email marks party_unverified = true and does NOT pollute VIP's timeline.
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 660), { name: 'Người lạ', email: 'chi.lan@example.test', note: 'huỷ đơn hàng tuần trước giúp em' }));
+    const vipBooking = (await o.bookings())[2]!;
+    await o.confirm(vipBooking.id);
+    const vipRow = (await admin((c) => c.query<{ party_id: string; party_unverified: boolean }>('SELECT party_id, party_unverified FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, vipBooking.id]))).rows[0]!;
+    expect(vipRow).toEqual({ party_id: vipPartyId, party_unverified: true });
+    const vipTimelineBefore = (
+      await admin((c) => c.query<{ kind: string }>('SELECT kind FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2', [o.orgId, vipPartyId]))
+    ).rows;
+    expect(vipTimelineBefore).toEqual([]);
+
+    // Non-host member cannot confirm the contact link.
+    await expect(
+      app.execute('crm.booking.confirm_contact', { bookingId: vipBooking.id }, { actor: asUser(other), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_HOST_FORBIDDEN', status: 403 });
+
+    // Host confirms the contact link -> clears party_unverified, records who verified in audit_event, and adds timeline entry.
+    await expect(
+      app.execute('crm.booking.confirm_contact', { bookingId: vipBooking.id }, { actor: asUser(o.host), orgId: o.orgId }),
+    ).resolves.toEqual({ bookingId: vipBooking.id, partyId: vipPartyId, contactVerified: true });
+    const vipRowAfter = (
+      await admin((c) =>
+        c.query<{ party_unverified: boolean; party_verified_by: string | null }>('SELECT party_unverified, party_verified_by FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, vipBooking.id]),
+      )
+    ).rows[0]!;
+    expect(vipRowAfter).toEqual({ party_unverified: false, party_verified_by: o.host });
+    const vipTimelineAfter = (
+      await admin((c) => c.query<{ kind: string }>('SELECT kind FROM ludy_kernel.activity WHERE org_id = $1 AND record_id = $2', [o.orgId, vipPartyId]))
+    ).rows;
+    expect(vipTimelineAfter.map((r) => r.kind)).toEqual(['crm.booking.confirmed']);
+    const verifyAudit = (
+      await admin((c) =>
+        c.query<{ actor_id: string | null; detail: Record<string, unknown> }>(
+          "SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.confirm_contact' AND outcome = 'ok' AND target_id = $2",
+          [o.orgId, vipBooking.id],
+        ),
+      )
+    ).rows[0];
+    expect(verifyAudit?.actor_id).toBe(o.host);
+    expect(verifyAudit?.detail).toMatchObject({ verifiedBy: o.host, contactVerified: true, partyId: vipPartyId });
+
+    // 4. Booking coming through a sent deal link belonging to that live party is verified from the start.
+    const stageId = (await admin((c) => c.query<{ id: string }>("INSERT INTO ludy_crm.pipeline_stage (org_id, name, kind, position) VALUES ($1, 'Mới', 'open', 1) RETURNING id", [o.orgId]))).rows[0]!.id;
+    const dealId = (
+      await admin((c) =>
+        c.query<{ id: string }>(
+          "INSERT INTO ludy_crm.deal (org_id, party_id, title, stage_id, sort_key, created_by) VALUES ($1, $2, 'Cơ hội Chị Lan', $3, 'V', $4) RETURNING id",
+          [o.orgId, vipPartyId, stageId, o.owner],
+        ),
+      )
+    ).rows[0]!.id;
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 720), { name: 'Chị Lan VIP', email: 'chi.lan@example.test', dealId }));
+    const dealBooking = (await o.bookings())[3]!;
+    await o.confirm(dealBooking.id);
+    const dealRow = (await admin((c) => c.query<{ party_id: string; party_unverified: boolean }>('SELECT party_id, party_unverified FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, dealBooking.id]))).rows[0]!;
+    expect(dealRow).toEqual({ party_id: vipPartyId, party_unverified: false });
+
+    // 5. confirm_contact refuses cancelled bookings and bookings whose matched party was erased or merged since.
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 780), { name: 'Người hủy', email: 'chi.lan@example.test' }));
+    const cancelBooking = (await o.bookings())[4]!;
+    await o.confirm(cancelBooking.id);
+    await app.execute('crm.booking.cancel', { bookingId: cancelBooking.id }, { actor: asUser(o.host), orgId: o.orgId });
+    await expect(
+      app.execute('crm.booking.confirm_contact', { bookingId: cancelBooking.id }, { actor: asUser(o.host), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'BOOKING_NOT_CHANGEABLE', status: 409 });
+
+    await bookingRequest(app, o.slug, 'tu-van', visitor(at(day, 840), { name: 'Người sau xóa', email: 'canonical@example.test' }));
+    const lateEraseBooking = (await o.bookings())[5]!;
+    await o.confirm(lateEraseBooking.id);
+    await admin((c) => c.query('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [o.orgId, canonicalPartyId]));
+    await expect(
+      app.execute('crm.booking.confirm_contact', { bookingId: lateEraseBooking.id }, { actor: asUser(o.host), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'PARTY_NOT_FOUND', status: 404 });
+  });
 });
