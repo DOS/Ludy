@@ -18,6 +18,8 @@ import {
   zProjectTimeMarkBilledResult,
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledResult,
+  type PersonalDataErasure,
+  type PersonalDataResult,
   type ProjectTimeInvoiceHandoffResult,
   type ProjectTimeMarkBilledResult,
   type ProjectTimeMutateResult,
@@ -460,5 +462,87 @@ suite('Wave 17B Slice 2: unbilled time -> Finance draft invoice handoff (Refs #8
         entryIds: [entryA.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+  });
+
+  it('accepts Vietnamese spaced invoiceRef without leaking raw text to audit_event/outbox_event and supports PDPL erase', async () => {
+    const owner = await person('owner-pdpl-ref');
+    const org = await createOrg(rt, asUser(owner.userId), 'PDPL Ref Org');
+    const { projectId } = await exec<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
+      name: 'Dự án Tư vấn Thuế',
+    });
+
+    const logged = await exec<ProjectTimeMutateResult>(org.orgId, owner.userId, 'projects.time.log', {
+      projectId,
+      startedAt: '2026-11-12T02:00:00.000Z',
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '300000.00',
+      note: 'Tư vấn trực tiếp',
+    });
+
+    const vietnameseRef = 'Hóa đơn tháng 12 - 0909123456';
+    const marked = zProjectTimeMarkBilledResult.parse(
+      await exec<ProjectTimeMarkBilledResult>(org.orgId, owner.userId, 'projects.time.mark_billed', {
+        projectId,
+        entryIds: [logged.entry.id],
+        invoiceRef: vietnameseRef,
+      }),
+    );
+    expect(marked.markedCount).toBe(1);
+    expect(marked.invoiceRef).toBe(vietnameseRef);
+
+    // Neither audit_event.detail nor outbox_event.payload may contain the raw invoiceRef.
+    await withAdmin(async (c) => {
+      const audits = await c.query<{ detail: string }>(
+        `SELECT detail::text AS detail
+           FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'projects.time.mark_billed'`,
+        [org.orgId],
+      );
+      expect(audits.rows.length).toBeGreaterThanOrEqual(1);
+      for (const row of audits.rows) {
+        expect(row.detail).not.toContain('Hóa đơn tháng 12');
+        expect(row.detail).not.toContain('0909123456');
+        expect(row.detail).not.toContain('invoiceRef');
+      }
+
+      const events = await c.query<{ payload: string }>(
+        `SELECT payload::text AS payload
+           FROM ludy_kernel.outbox_event
+          WHERE org_id = $1 AND type = 'projects.time.marked_billed'`,
+        [org.orgId],
+      );
+      expect(events.rows.length).toBeGreaterThanOrEqual(1);
+      for (const row of events.rows) {
+        expect(row.payload).not.toContain('Hóa đơn tháng 12');
+        expect(row.payload).not.toContain('0909123456');
+        expect(row.payload).not.toContain('invoiceRef');
+      }
+    });
+
+    // PDPL find + erase redacts mentions in ludy_projects.time_entry.invoice_ref while preserving billed_at pair constraint.
+    const foundPd = await rt.execute<PersonalDataResult>(
+      'kernel.personal_data.find',
+      { value: '0909123456' },
+      { actor: asUser(owner.userId), orgId: org.orgId },
+    );
+    expect(
+      foundPd.matches.some((m) => m.column === 'ludy_projects.time_entry.invoice_ref' && m.rowId === logged.entry.id),
+    ).toBe(true);
+
+    const erasedPd = await rt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: '0909123456' },
+      { actor: asMfa(owner.userId), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(erasedPd.erased.find((e) => e.column === 'ludy_projects.time_entry.invoice_ref')?.rows).toBe(1);
+
+    const afterErase = await query<ProjectTimeSummaryResult>(org.orgId, owner.userId, 'projects.time.summary', {
+      projectId,
+    });
+    const entryAfter = afterErase.entries.find((e) => e.id === logged.entry.id);
+    expect(entryAfter?.billedAt).not.toBeNull();
+    expect(entryAfter?.invoiceRef).toContain('[đã xóa]');
+    expect(entryAfter?.invoiceRef).not.toContain('0909123456');
   });
 });

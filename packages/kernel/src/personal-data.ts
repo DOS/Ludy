@@ -63,6 +63,7 @@ import {
   PROJECT_SAVED_VIEW_NAME_MAX,
   PROJECT_TASK_TITLE_MAX,
   PROJECT_TEMPLATE_TASK_DESCRIPTION_MAX,
+  PROJECT_TIME_INVOICE_REF_MAX,
   PROJECT_TIME_NOTE_MAX,
   PROJECT_WEEKLY_STATUS_MAIL_SOURCE,
   ROADMAP_ANNOUNCEMENT_BODY_MAX,
@@ -1262,9 +1263,9 @@ export const PERSONAL_DATA_COLUMNS = {
     reason: 'A project time entry note written by a member, which may name a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.time_entry.invoice_ref': {
-    kind: 'other',
-    handling: 'not_personal',
-    reason: 'Draft sales invoice reference code linking a billed project time entry to its Finance draft handoff (#8347); operational document reference, not personal data',
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Draft sales invoice reference written by a member on a billed time entry (#8347), which may name a person: mentions are replaced with a redaction marker',
   },
   'ludy_projects.project_triage_item.title': {
     kind: 'free_text',
@@ -3193,6 +3194,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.roadmap_announcement.title',
   'ludy_projects.roadmap_announcement.body_md',
   'ludy_projects.time_entry.note',
+  'ludy_projects.time_entry.invoice_ref',
   'ludy_projects.project_triage_item.title',
   'ludy_projects.project_triage_item.description',
   'ludy_projects.project_triage_item.decline_reason',
@@ -5783,19 +5785,34 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_announcement.title', roadmapAnnouncements.filter((r) => r.title).length);
       add('ludy_projects.roadmap_announcement.body_md', roadmapAnnouncements.filter((r) => r.body_md).length);
 
-      // Project time entry notes that quote the person (#2600): replace mentions in note, bounded to 500 chars.
+      // Project time entry notes and billing references that quote the person (#2600, #8347): replace mentions in place
+      // while keeping billed invoice_ref non-empty (satisfying time_entry_billed_pair_ck and time_entry_invoice_ref_ck).
       const timeEntryNote = freeTextMatch(probe, sql.ref('te.note'));
-      const { rows: timeEntries } = await sql<{ note: boolean }>`
+      const timeEntryInvoiceRef = freeTextMatch(probe, sql.ref('te.invoice_ref'));
+      const { rows: timeEntries } = await sql<{ note: boolean; invoice_ref: boolean }>`
         UPDATE ludy_projects.time_entry te
-           SET note = COALESCE(
-                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('te.note'), REDACTED_MARK)}, ${PROJECT_TIME_NOTE_MAX}::int)), ''),
-                 ${REDACTED_MARK}
-               ),
+           SET note = CASE
+                 WHEN ${timeEntryNote} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('te.note'), REDACTED_MARK)}, ${PROJECT_TIME_NOTE_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE te.note
+               END,
+               invoice_ref = CASE
+                 WHEN te.invoice_ref IS NOT NULL AND ${timeEntryInvoiceRef} THEN COALESCE(
+                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('te.invoice_ref'), REDACTED_MARK)}, ${PROJECT_TIME_INVOICE_REF_MAX}::int)), ''),
+                   ${REDACTED_MARK}
+                 )
+                 ELSE te.invoice_ref
+               END,
                updated_at = ${ctx.now}
           FROM ludy_projects.time_entry o
-         WHERE o.org_id = te.org_id AND o.id = te.id AND te.org_id = ${ctx.orgId}::uuid AND ${timeEntryNote}
-         RETURNING ${freeTextMatch(probe, sql.ref('o.note'))} AS note`.execute(ctx.trx);
+         WHERE o.org_id = te.org_id AND o.id = te.id AND te.org_id = ${ctx.orgId}::uuid
+           AND (${timeEntryNote} OR (te.invoice_ref IS NOT NULL AND ${timeEntryInvoiceRef}))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.note'))} AS note,
+                   (o.invoice_ref IS NOT NULL AND ${freeTextMatch(probe, sql.ref('o.invoice_ref'))}) AS invoice_ref`.execute(ctx.trx);
       add('ludy_projects.time_entry.note', timeEntries.filter((e) => e.note).length);
+      add('ludy_projects.time_entry.invoice_ref', timeEntries.filter((e) => e.invoice_ref).length);
 
       const githubLinkTitle = freeTextMatch(probe, sql.ref('gtl.external_title'));
       const githubLinkAuthor = freeTextMatch(probe, sql.ref('gtl.author_login'));

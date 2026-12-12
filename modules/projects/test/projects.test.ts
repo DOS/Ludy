@@ -121,7 +121,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.time_entry.hourly_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billable).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billed_at).toBe('internal');
-    expect(projectsManifest.tables.ludy_projects.time_entry.invoice_ref).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.invoice_ref).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.title).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.decline_reason).toBe('pii');

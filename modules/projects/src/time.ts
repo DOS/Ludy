@@ -1741,13 +1741,11 @@ export const projectTimeMarkBilled = defineCommand({
     await ctx.emit('projects.time.marked_billed', {
       projectId: project.id,
       entryCount: uniqueIds.length,
-      invoiceRef: input.invoiceRef,
     });
     await ctx.activity('projects.project', project.id, 'projects.time.marked_billed', 'Đánh dấu giờ công đã lập hóa đơn nháp');
     ctx.audit({
       projectId: project.id,
       entryCount: uniqueIds.length,
-      invoiceRef: input.invoiceRef,
     });
 
     return {

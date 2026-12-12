@@ -198,6 +198,7 @@ export function DealProjectKickoffModal({
         setCreatedProjectId(created.projectId);
         await updateProject.mutateAsync({
           projectId: created.projectId,
+          name: trimmedName,
           ...budgetPatch,
           idempotencyKey: updateIdempotencyKey,
         });
