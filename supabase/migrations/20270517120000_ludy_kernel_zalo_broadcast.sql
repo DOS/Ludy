@@ -118,7 +118,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   WHERE b.status = 'sending'
     AND b.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => 15)
   ORDER BY b.updated_at
-  LIMIT pg_catalog.greatest(1, pg_catalog.least(COALESCE(p_limit, 25), 100))
+  LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 25), 100))
 $$;
 
 REVOKE ALL ON FUNCTION ludy_kernel.zalo_broadcast_stale_sends(integer)

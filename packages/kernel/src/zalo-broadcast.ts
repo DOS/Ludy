@@ -943,6 +943,7 @@ const zaloBroadcastConfigSet = defineCommand({
     if (ctx.actor.type !== 'user' || ctx.actor.mcp || !hasFreshMfa(ctx.actor)) {
       throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thay đổi hạn mức tin quảng bá Zalo OA');
     }
+    const actorUserId = ctx.actor.userId;
     const channel = await requireActiveZaloChannel(ctx.trx, ctx.orgId, input.channelConnectionId);
     const unit = money(input.unitCostVnd);
     const cap = money(input.monthlyCapVnd);
@@ -969,7 +970,7 @@ const zaloBroadcastConfigSet = defineCommand({
         monthly_cap_vnd: formatVndDecimal(cap),
         cooldown_days: cooldownDays,
         default_recency_days: defaultRecencyDays,
-        updated_by: ctx.actor.userId,
+        updated_by: actorUserId,
         updated_at: ctx.now,
       })
       .onConflict((oc) =>
@@ -979,7 +980,7 @@ const zaloBroadcastConfigSet = defineCommand({
           monthly_cap_vnd: formatVndDecimal(cap),
           cooldown_days: cooldownDays,
           default_recency_days: defaultRecencyDays,
-          updated_by: ctx.actor.userId,
+          updated_by: actorUserId,
           updated_at: ctx.now,
         }),
       )
