@@ -2,7 +2,7 @@
 // eSign Wave 6 Package S / Slice 36 (#7881): Standalone Portfolio VietQR Receivables Panel.
 // Shows cross-contract installment KPIs (Decimal VND), bucket filters, search,
 // 1-click formula-safe accountant CSV export, and human-approved batch payment reminders (max 20/click).
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -14,7 +14,9 @@ import type {
   SignInstallmentPortfolioQuarter,
   SignInstallmentReminderChannel,
   SignInstallmentRowBucket,
+  SignObligationRenewalListItem,
   SignRadarDepositItem,
+  SignRenewalBriefResult,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -34,6 +36,8 @@ import {
 import { FormDialog } from '../form-dialog.tsx';
 import { Empty, ErrorText, TableSkeleton } from '../ui.tsx';
 import { SignOverdueFollowupPanel } from './sign-overdue-followup-panel.tsx';
+import { SignRenewalCalendar, type SignRenewalCalendarVy } from './sign-renewal-calendar.tsx';
+import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, queryClient } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
 import {
@@ -155,6 +159,19 @@ export interface SignReceivablesPanelViewProps {
   onSubmitBatchRemind: (event: FormEvent<HTMLFormElement>) => void;
   radarDeposits?: readonly SignRadarDepositItem[] | undefined;
   depositProfile?: SignDepositProfileContract | null | undefined;
+  /** Slice 72 (#8326): renewal envelopes for the renewal and recurring fee calendar. */
+  renewals?: readonly SignObligationRenewalListItem[] | undefined;
+  renewalsLoading?: boolean | undefined;
+  renewalsError?: boolean | undefined;
+  /**
+   * Unfiltered open installments for the calendar, so the bucket, quarter and search filters of the table do not hide
+   * upcoming payments from it. Left out, the calendar uses the table rows.
+   */
+  calendarInstallments?: readonly SignInstallmentPortfolioItem[] | undefined;
+  calendarLoading?: boolean | undefined;
+  calendarError?: boolean | undefined;
+  /** The optional Vy plan summary; left out, the calendar shows no AI control. */
+  renewalVy?: SignRenewalCalendarVy | undefined;
 }
 
 export function SignReceivablesPanelView({
@@ -189,11 +206,19 @@ export function SignReceivablesPanelView({
   onSubmitBatchRemind,
   radarDeposits,
   depositProfile,
+  renewals,
+  renewalsLoading = false,
+  renewalsError = false,
+  calendarInstallments,
+  calendarLoading = false,
+  calendarError = false,
+  renewalVy,
 }: SignReceivablesPanelViewProps) {
   const t = useTranslations('sign.receivables');
   const locale = useLocale();
 
   const items = data?.items ?? [];
+  const calendarOwnSource = calendarInstallments !== undefined || calendarLoading || calendarError;
   const summary = data?.summary;
   const contractSummary = data?.contractSummary;
   const resolvedYear = yearFilter ?? currentVnYear();
@@ -334,6 +359,19 @@ export function SignReceivablesPanelView({
           todayYmd={data?.todayYmd ?? currentVnTodayYmd()}
         />
       ) : null}
+
+      <SignRenewalCalendar
+        slug={slug}
+        renewals={renewals}
+        deposits={radarDeposits}
+        installments={calendarOwnSource ? (calendarInstallments ?? []) : items}
+        bankProfile={depositProfile}
+        todayYmd={data?.todayYmd ?? currentVnTodayYmd()}
+        isLoading={(calendarOwnSource ? calendarLoading : isLoading) || renewalsLoading}
+        isError={calendarOwnSource ? calendarError : isError}
+        renewalsError={renewalsError}
+        vy={renewalVy}
+      />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">
@@ -745,6 +783,30 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
 
   const items: readonly SignInstallmentPortfolioItem[] = portfolioQuery.data?.items ?? [];
 
+  // Slice 72 (#8326): the calendar reads the unfiltered list. Its key matches the table's default filters, so with no
+  // filter set both share one cached request.
+  const calendarQuery = useQuery({
+    queryKey: ['sign', 'receivables', slug ?? '', 'all', 'all', null, ''],
+    queryFn: () => signApi.listPortfolioInstallments({ bucket: 'all', limit: 100 }),
+  });
+
+  const aiAvailability = useAiAvailability('sign');
+  const [renewalBrief, setRenewalBrief] = useState<SignRenewalBriefResult | null>(null);
+  const renewalBriefSupported = typeof signApi.getRenewalBrief === 'function';
+  const renewalBriefMutation = useMutation({
+    mutationFn: (language: 'vi' | 'en') => signApi.getRenewalBrief({ language }),
+    onSuccess: (res) => setRenewalBrief(res),
+    onError: (err) => toast(errorMessage(err), 'error'),
+  });
+  const renewalVy: SignRenewalCalendarVy | undefined = renewalBriefSupported
+    ? {
+        aiStatus: aiAvailability.status,
+        pending: renewalBriefMutation.isPending,
+        result: renewalBrief,
+        onRequest: () => renewalBriefMutation.mutate(locale === 'en' ? 'en' : 'vi'),
+      }
+    : undefined;
+
   const isRemindableItem = (item: SignInstallmentPortfolioItem): boolean =>
     item.status === 'pending' &&
     item.envelopeStatus !== 'voided' &&
@@ -995,6 +1057,13 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
       onSubmitBatchRemind={(event) => void handleSubmitBatchRemind(event)}
       radarDeposits={renewalsQuery.data?.deposits}
       depositProfile={depositProfileQuery.data?.profile ?? null}
+      renewals={renewalsQuery.data?.items}
+      renewalsLoading={renewalsSupported && renewalsQuery.isLoading}
+      renewalsError={renewalsSupported && renewalsQuery.isError}
+      calendarInstallments={calendarQuery.data?.items}
+      calendarLoading={calendarQuery.isLoading}
+      calendarError={calendarQuery.isError}
+      renewalVy={renewalVy}
     />
   );
 }
