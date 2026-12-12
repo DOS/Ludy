@@ -55,7 +55,10 @@ export const zRiskControlHighValueMissingTaxCodeItem = z.object({
   partyName: z.string(),
   invoiceNumber: z.string(),
   invoiceDate: z.string(),
+  /** Booked/converted VND total (kept for backward compatibility with older clients rendering VND); falls back to document face value only when missingExchangeRate is true. */
   total: z.string(),
+  /** Original foreign-currency face-value total when `currency !== 'VND'` (`null` for VND invoices). */
+  foreignTotal: z.string().nullable(),
   currency: z.string(),
   totalVnd: z.string().nullable(),
   exchangeRate: z.string().nullable(),

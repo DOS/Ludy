@@ -504,6 +504,7 @@ suite('finance.risk_control.summary (#8125)', () => {
       documentId: highMissingVndId,
       currency: 'VND',
       total: '22000000',
+      foreignTotal: null,
       totalVnd: '22000000',
       exchangeRate: null,
       missingExchangeRate: false,
@@ -513,7 +514,8 @@ suite('finance.risk_control.summary (#8125)', () => {
     expect(summaryA.highValueMissingTaxCode[1]).toMatchObject({
       documentId: highMissingUsdId,
       currency: 'USD',
-      total: '250',
+      total: '6362500',
+      foreignTotal: '250',
       totalVnd: '6362500',
       exchangeRate: '25450',
       missingExchangeRate: false,
@@ -588,7 +590,8 @@ suite('finance.risk_control.summary (#8125)', () => {
     expect(summary.highValueMissingTaxCode[0]).toMatchObject({
       documentId: legacyUsdId,
       currency: 'USD',
-      total: '900',
+      total: '22500000',
+      foreignTotal: '900',
       totalVnd: '22500000',
       appliedThresholdVnd: '20000000',
       thresholdCitation: RISK_CONTROL_LEGACY_THRESHOLD_CITATION,
@@ -600,29 +603,54 @@ suite('finance.risk_control.summary (#8125)', () => {
     const totalCount = RISK_CONTROL_ITEM_LIMIT + 5;
     const vendorWithMst = await seedParty(orgA.orgId, 'NCC Bulk Clean', '0398765432');
 
-    // Bulk-seed 205 clean non-voided purchase invoices (unique numbers, valid tax code, no findings).
+    // Bulk-seed 205 clean non-voided purchase invoices with matching balanced journal entries
+    // in a single transaction (satisfying the deferred purchase_document_entry constraint).
+    const docIds: string[] = [];
+    const entryIds: string[] = [];
+    const invNumbers: string[] = [];
+    const invDates: string[] = [];
+    for (let i = 1; i <= totalCount; i += 1) {
+      docIds.push(randomUUID());
+      entryIds.push(randomUUID());
+      invNumbers.push(`BULK-${String(i).padStart(4, '0')}`);
+      invDates.push(`2026-09-${String(((i - 1) % 28) + 1).padStart(2, '0')}`);
+    }
+
     await admin(async (c) => {
+      await c.query('BEGIN');
       await c.query(
         `INSERT INTO ludy_finance.purchase_document (
            org_id, id, party_id, invoice_series, invoice_number, invoice_date,
            currency, subtotal, vat_amount, total, direction, legal_entity_id
          )
          SELECT
-           $1::uuid,
-           gen_random_uuid(),
-           $2::uuid,
-           'C26TAA',
-           'BULK-' || lpad(g::text, 4, '0'),
-           ('2026-09-' || lpad(((g - 1) % 28 + 1)::text, 2, '0'))::date,
-           'VND',
-           1000000,
-           0,
-           1000000,
-           'purchase',
-           $3::uuid
-         FROM pg_catalog.generate_series(1, $4::int) AS g`,
-        [orgA.orgId, vendorWithMst, orgA.secondEntityId, totalCount],
+           $1::uuid, u.doc_id, $2::uuid, 'C26TAA', u.inv_no, u.inv_date,
+           'VND', 1000000, 0, 1000000, 'purchase', $3::uuid
+         FROM unnest($4::uuid[], $5::text[], $6::date[]) AS u(doc_id, inv_no, inv_date)`,
+        [orgA.orgId, vendorWithMst, orgA.secondEntityId, docIds, invNumbers, invDates],
       );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (
+           org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+         )
+         SELECT
+           $1::uuid, u.entry_id, u.inv_date, 'Risk control bulk truncation test',
+           'finance.purchase_document', u.doc_id, $2::uuid
+         FROM unnest($3::uuid[], $4::uuid[], $5::date[]) AS u(entry_id, doc_id, inv_date)`,
+        [orgA.orgId, orgA.secondEntityId, entryIds, docIds, invDates],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (
+           org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+         )
+         SELECT $1::uuid, entry_id, 1, '6422', 1000000, 0, NULL, $2::uuid
+         FROM unnest($3::uuid[]) AS entry_id
+         UNION ALL
+         SELECT $1::uuid, entry_id, 2, '331', 0, 1000000, $4::uuid, $2::uuid
+         FROM unnest($3::uuid[]) AS entry_id`,
+        [orgA.orgId, orgA.secondEntityId, entryIds, vendorWithMst],
+      );
+      await c.query('COMMIT');
     });
 
     const res = await rpc(

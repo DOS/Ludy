@@ -32,6 +32,8 @@ export const financeRiskControlSummaryQuery = defineQuery({
     const staleDays = input.staleDays ?? RISK_CONTROL_DEFAULT_STALE_DAYS;
     const bounds = monthBounds(input.month);
 
+    const probeLimit = RISK_CONTROL_ITEM_LIMIT + 1;
+
     const purchaseResult = await sql<{
       document_id: string;
       party_id: string;
@@ -43,7 +45,6 @@ export const financeRiskControlSummaryQuery = defineQuery({
       exchange_rate: string | null;
       foreign_total: string | null;
       tax_code: string | null;
-      total_count: number;
     }>`
       SELECT
         d.id AS document_id,
@@ -55,8 +56,7 @@ export const financeRiskControlSummaryQuery = defineQuery({
         d.currency,
         d.exchange_rate::text AS exchange_rate,
         d.foreign_total::text AS foreign_total,
-        coalesce(kp.tax_code, p.tax_code) AS tax_code,
-        pg_catalog.count(*) OVER ()::int AS total_count
+        coalesce(kp.tax_code, p.tax_code) AS tax_code
       FROM ludy_finance.purchase_document d
       JOIN ludy_kernel.party p
         ON p.org_id = d.org_id AND p.id = d.party_id
@@ -73,8 +73,34 @@ export const financeRiskControlSummaryQuery = defineQuery({
           WHERE v.org_id = d.org_id AND v.document_id = d.id
         )
       ORDER BY d.invoice_date DESC, d.id ASC
-      LIMIT ${RISK_CONTROL_ITEM_LIMIT}
+      LIMIT ${probeLimit}
     `.execute(ctx.trx);
+
+    const purchaseTruncated = purchaseResult.rows.length > RISK_CONTROL_ITEM_LIMIT;
+    const purchaseRows = purchaseTruncated
+      ? purchaseResult.rows.slice(0, RISK_CONTROL_ITEM_LIMIT)
+      : purchaseResult.rows;
+
+    // Only run the narrow join-free count query when the LIMIT + 1 probe detects truncation,
+    // keeping <= 200-invoice periods bounded to a single query without full-set window joins.
+    let totalPurchaseInvoices = purchaseRows.length;
+    if (purchaseTruncated) {
+      const countRes = await sql<{ total_count: number }>`
+        SELECT pg_catalog.count(*)::int AS total_count
+        FROM ludy_finance.purchase_document d
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.legal_entity_id = ${legalEntityId}::uuid
+          AND d.direction = 'purchase'
+          AND d.invoice_date >= ${bounds.from}::date
+          AND d.invoice_date < ${bounds.next}::date
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_finance.purchase_document_void v
+            WHERE v.org_id = d.org_id AND v.document_id = d.id
+          )
+      `.execute(ctx.trx);
+      totalPurchaseInvoices = Number(countRes.rows[0]?.total_count ?? purchaseResult.rows.length);
+    }
 
     const proposalResult = await sql<{
       proposal_id: string;
@@ -82,15 +108,13 @@ export const financeRiskControlSummaryQuery = defineQuery({
       title: string;
       created_at: Date | string;
       now_iso: string;
-      total_count: number;
     }>`
       SELECT
         p.id AS proposal_id,
         p.command,
         p.title,
         p.created_at,
-        pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now_iso,
-        pg_catalog.count(*) OVER ()::int AS total_count
+        pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now_iso
       FROM ludy_kernel.proposal p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.legal_entity_id = ${legalEntityId}::uuid
@@ -98,10 +122,29 @@ export const financeRiskControlSummaryQuery = defineQuery({
         AND p.command LIKE 'finance.%'
         AND p.created_at <= pg_catalog.now() - pg_catalog.make_interval(days => ${staleDays})
       ORDER BY p.created_at ASC, p.id ASC
-      LIMIT ${RISK_CONTROL_ITEM_LIMIT}
+      LIMIT ${probeLimit}
     `.execute(ctx.trx);
 
-    const purchaseDocs: RiskControlPurchaseDocInput[] = purchaseResult.rows.map((row) => {
+    const proposalTruncated = proposalResult.rows.length > RISK_CONTROL_ITEM_LIMIT;
+    const proposalRows = proposalTruncated
+      ? proposalResult.rows.slice(0, RISK_CONTROL_ITEM_LIMIT)
+      : proposalResult.rows;
+
+    let totalStaleProposals = proposalRows.length;
+    if (proposalTruncated) {
+      const countRes = await sql<{ total_count: number }>`
+        SELECT pg_catalog.count(*)::int AS total_count
+        FROM ludy_kernel.proposal p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.legal_entity_id = ${legalEntityId}::uuid
+          AND p.status = 'pending'
+          AND p.command LIKE 'finance.%'
+          AND p.created_at <= pg_catalog.now() - pg_catalog.make_interval(days => ${staleDays})
+      `.execute(ctx.trx);
+      totalStaleProposals = Number(countRes.rows[0]?.total_count ?? proposalResult.rows.length);
+    }
+
+    const purchaseDocs: RiskControlPurchaseDocInput[] = purchaseRows.map((row) => {
       const currency = row.currency.trim().toUpperCase();
       const isVnd = currency === BOOK_CURRENCY;
       return {
@@ -120,16 +163,14 @@ export const financeRiskControlSummaryQuery = defineQuery({
       };
     });
 
-    const pendingProposals: RiskControlProposalInput[] = proposalResult.rows.map((row) => ({
+    const pendingProposals: RiskControlProposalInput[] = proposalRows.map((row) => ({
       proposalId: row.proposal_id,
       command: row.command,
       title: row.title,
       createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     }));
 
-    const totalPurchaseInvoices = Number(purchaseResult.rows[0]?.total_count ?? 0);
-    const totalStaleProposals = Number(proposalResult.rows[0]?.total_count ?? 0);
-    const asOfIso = proposalResult.rows[0]?.now_iso ?? new Date().toISOString();
+    const asOfIso = proposalRows[0]?.now_iso ?? new Date().toISOString();
 
     return evaluateRiskControlSummary({
       legalEntityId,

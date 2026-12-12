@@ -143,7 +143,8 @@ export function RiskControlView({ slug }: { slug: string }) {
   const hasSummaryError = summaryQuery.isError;
   const hasAuditError = crossAuditQuery.isError;
 
-  const isLegacyPeriod = `${month}-01` < RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE;
+  const effectiveMonth = summary?.month ?? month;
+  const isLegacyPeriod = `${effectiveMonth}-01` < RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE;
   const activeThresholdVnd =
     summary?.highValueThresholdVnd ??
     (isLegacyPeriod ? RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND : RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND);
@@ -467,7 +468,13 @@ export function RiskControlView({ slug }: { slug: string }) {
                       <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
                       <TableCell>{item.invoiceDate}</TableCell>
                       <TableCell className="text-right">
-                        <MoneyText>{formatMoney(item.total, locale, item.currency)}</MoneyText>
+                        <MoneyText>
+                          {formatMoney(
+                            item.currency.toUpperCase() !== 'VND' ? (item.foreignTotal ?? item.total) : item.total,
+                            locale,
+                            item.currency,
+                          )}
+                        </MoneyText>
                         {item.currency.toUpperCase() !== 'VND' ? (
                           item.missingExchangeRate || item.totalVnd === null ? (
                             <div className="text-xs text-warning">{t('table.missingExchangeRate')}</div>

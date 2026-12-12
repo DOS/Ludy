@@ -293,6 +293,7 @@ export function findHighValueMissingTaxCode(
         invoiceNumber: doc.invoiceNumber.trim(),
         invoiceDate: doc.invoiceDate,
         total: resolved.total,
+        foreignTotal: resolved.currency === BOOK_CURRENCY ? null : resolved.total,
         currency: resolved.currency,
         totalVnd: null,
         exchangeRate: null,
@@ -312,7 +313,10 @@ export function findHighValueMissingTaxCode(
       partyName: doc.partyName,
       invoiceNumber: doc.invoiceNumber.trim(),
       invoiceDate: doc.invoiceDate,
-      total: resolved.total,
+      // Keep `total` in VND so older open tabs never misdisplay foreign face values as VND;
+      // new UI renders `foreignTotal` in `currency` alongside `totalVnd`.
+      total: resolved.totalVnd,
+      foreignTotal: resolved.currency === BOOK_CURRENCY ? null : resolved.total,
       currency: resolved.currency,
       totalVnd: resolved.totalVnd,
       exchangeRate: resolved.exchangeRate,

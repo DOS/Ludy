@@ -368,7 +368,8 @@ describe('findHighValueMissingTaxCode', () => {
     expect(items[0]).toMatchObject({
       documentId: '00000000-0000-4000-8000-000000000211',
       currency: 'USD',
-      total: '200',
+      total: '5090000',
+      foreignTotal: '200',
       totalVnd: '5090000',
       exchangeRate: '25450',
       missingExchangeRate: false,
@@ -379,6 +380,7 @@ describe('findHighValueMissingTaxCode', () => {
       documentId: '00000000-0000-4000-8000-000000000213',
       currency: 'USD',
       total: '50',
+      foreignTotal: '50',
       totalVnd: null,
       exchangeRate: null,
       missingExchangeRate: true,
