@@ -85,6 +85,7 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     bobPrivate: '',
     carolPrivate: '',
     ownerCompany: '',
+    ownerNotesDraft: '',
     ownerPrivate: '',
   };
 
@@ -235,6 +236,7 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     grants.bobPrivate = await insertGrant(orgA, 'bob', { kind: 'member', scopes: [MCP_SCOPE, MCP_MEMBER_READ_SCOPE] });
     grants.carolPrivate = await insertGrant(orgA, 'carol', { kind: 'member', scopes: [MCP_SCOPE, MCP_MEMBER_READ_SCOPE] });
     grants.ownerCompany = await insertGrant(orgA, 'owner', { kind: 'company', scopes: [MCP_SCOPE] });
+    grants.ownerNotesDraft = await insertGrant(orgA, 'owner', { kind: 'company', scopes: [MCP_SCOPE, 'ludy.notes.draft_write'] });
     grants.ownerPrivate = await insertGrant(orgA, 'owner', { kind: 'member', scopes: [MCP_SCOPE, MCP_MEMBER_READ_SCOPE] });
 
     // Seats and tasks: Bob's seat reports to Alice's (supervisor must still NOT see subordinate's tasks in ludy_my_tasks).
@@ -336,13 +338,14 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
     );
     noteIds.aliceArchived = aliceArch.noteId;
     await sqlAdmin(`UPDATE ludy_notes.note SET archived_at = now() WHERE org_id = $1 AND id = $2`, [orgA, noteIds.aliceArchived]);
-    // Unreviewed MCP AI draft note (actor_origin = 'mcp', tainted = true): excluded from note_meta until human review.
-    noteIds.aliceAiDraft = randomUUID();
-    await sqlAdmin(
-      `INSERT INTO ludy_notes.note (org_id, id, author_user_id, title, body, visibility, tags, actor_origin, tainted)
-       VALUES ($1, $2, $3, $4, $5, 'private', ARRAY['ai'], 'mcp', true)`,
-      [orgA, noteIds.aliceAiDraft, users.alice, AI_DRAFT_SENTINEL, ALICE_BODY_SENTINEL],
+    // Unreviewed MCP AI draft note created via notes.mcp.draft_create (#6826, actor_origin = 'mcp', tainted = true): excluded from note_meta until human review.
+    const aiDraft = await runtime.execute<{ noteId: string | null }>(
+      'notes.mcp.draft_create',
+      { reportMonth: '2026-11', title: AI_DRAFT_SENTINEL, body: ALICE_BODY_SENTINEL, tags: ['ai'] },
+      { actor: mcpActor('owner', grants.ownerNotesDraft, 'company', [MCP_SCOPE, 'ludy.notes.draft_write']), orgId: orgA },
     );
+    noteIds.aliceAiDraft = aiDraft.noteId ?? '';
+    expect(noteIds.aliceAiDraft).not.toBe('');
     const bobLive = await runtime.execute<{ noteId: string }>(
       'notes.note.create',
       { title: 'Bob private note', body: BOB_BODY_SENTINEL, visibility: 'private', tags: ['bob-tag'] },
@@ -526,11 +529,13 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
       }
     }
 
-    // Even the org owner's own member grant with ludy.member.read cannot read Alice's or Bob's private items.
+    // Even the org owner's own member grant with ludy.member.read cannot read Alice's or Bob's private items or the owner's unreviewed MCP AI draft note.
     const ownerPrivateActor = mcpActor('owner', grants.ownerPrivate, 'member', [MCP_SCOPE, MCP_MEMBER_READ_SCOPE]);
     expect(await callTool<McpMyTasks>(ownerPrivateActor, 'ludy_my_tasks')).toEqual({ tasks: [], truncated: false, tainted: true });
     expect(await callTool<McpMyMeetings>(ownerPrivateActor, 'ludy_my_meetings')).toEqual({ meetings: [], truncated: false, tainted: true });
-    expect(await callTool<McpMyNotes>(ownerPrivateActor, 'ludy_my_notes')).toEqual({ notes: [], truncated: false, tainted: true });
+    const ownerNotes = await callTool<McpMyNotes>(ownerPrivateActor, 'ludy_my_notes');
+    expect(ownerNotes).toEqual({ notes: [], truncated: false, tainted: true });
+    expect(JSON.stringify(ownerNotes)).not.toContain(AI_DRAFT_SENTINEL);
   });
 
   it('enforces viewer role boundaries on meetings, notes, and tasks', async () => {
@@ -571,8 +576,8 @@ suite('runtime private member MCP tools (#7647 step 2)', () => {
         expect(err.message).toBe(answers[0]?.message);
       }
       // Normal member browser screens keep working with AI off and member grants off.
-      const normalTasks = await runtime.query<Array<{ id: string }>>('kernel.task.list', {}, { actor: browser('alice'), orgId: orgA });
-      expect(normalTasks.some((t) => t.id === taskIds.aliceOpen)).toBe(true);
+      const normalTasks = await runtime.query<{ tasks: Array<{ id: string }> }>('kernel.task.list', {}, { actor: browser('alice'), orgId: orgA });
+      expect(normalTasks.tasks.some((t) => t.id === taskIds.aliceOpen)).toBe(true);
       const normalMeetings = await runtime.query<Array<{ id: string }>>('meetings.meeting.list', {}, { actor: browser('alice'), orgId: orgA });
       expect(normalMeetings.some((m) => m.id === meetingIds.alicePrivate)).toBe(true);
       const normalNotes = await runtime.query<Array<{ id: string }>>('notes.note.list', { view: 'mine' }, { actor: browser('alice'), orgId: orgA });
