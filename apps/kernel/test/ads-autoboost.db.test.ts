@@ -565,8 +565,14 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     expect(await release(o.admin, { freshBy: o.admin, rule: randomUUID() })).toEqual(untouched);
     // The right person in the approving transaction: the refused row goes and the live launch's row stays.
     expect(await release(o.admin, { freshBy: o.admin })).toEqual({ n: 1, left: ['launched'] });
-    // The tenant and app logins cannot reach it unless the Runtime's tenant role runs it: the app login has no EXECUTE.
-    expect(await rows("SELECT has_function_privilege('ludy_app', 'ludy_ads.autoboost_release_posts(uuid)', 'EXECUTE') AS ok")).toEqual([{ ok: false }]);
+    // Who is granted EXECUTE directly: the tenant role alone (not PUBLIC, not the app or worker login). The app login reaches it only through the tenant role it inherits, and with no sealed context it does nothing.
+    const direct = await rows<{ grantee: string }>(
+      `SELECT DISTINCT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END AS grantee
+       FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+       WHERE p.oid = 'ludy_ads.autoboost_release_posts(uuid)'::regprocedure AND a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner`,
+    );
+    expect(direct).toEqual([{ grantee: 'ludy_tenant' }]);
+    expect((await pool.query<{ n: number }>('SELECT ludy_ads.autoboost_release_posts($1::uuid) AS n', [ruleId])).rows).toEqual([{ n: 0 }]);
   });
 
   it('stops at the kill switch, at blocked launches and at an expired approval, and an approval is renewed by approving the same rule again', async () => {
