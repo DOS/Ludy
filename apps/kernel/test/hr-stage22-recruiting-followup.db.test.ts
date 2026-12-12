@@ -288,7 +288,7 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
 
     await adminPool.query(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'viewer')`,
+       VALUES ($1, $2, 'admin'), ($1, $3, 'admin'), ($1, $4, 'admin'), ($1, $5, 'member'), ($1, $6, 'viewer')`,
       [orgId, users.scopedAdmin, users.mgrZalo, users.mgrNoOptIn, users.member, users.viewer],
     );
 
@@ -307,8 +307,10 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
 
     await adminPool.query(
       `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-       VALUES ($1, $2, 'external_accountant', $3, $4)`,
-      [orgId, users.scopedAdmin, legalEntityId, users.owner],
+       VALUES
+         ($1, $2, 'external_accountant', $3, $5),
+         ($1, $4, 'external_accountant', $6, $5)`,
+      [orgId, users.scopedAdmin, legalEntityId, users.mgrNoOptIn, users.owner, legalEntityBId],
     );
 
     const otherLe = await adminPool.query<{ id: string }>(
@@ -333,6 +335,7 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
 
     await linkManagerEmployee(users.mgrZalo, 'Tran Quan Ly Zalo', deptAId, legalEntityId);
     await linkManagerEmployee(users.mgrNoOptIn, 'Le Quan Ly Chua Link', deptBId, legalEntityBId);
+    await linkManagerEmployee(users.member, 'Pham Nhan Vien Member', deptAId, legalEntityId);
 
     const opA = await exec<HrOpeningWritten>('owner', 'hr.recruiting.opening.add', {
       legalEntityId,
@@ -844,7 +847,7 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
     });
   });
 
-  it('blocks cross-entity personal manager channel routing when plain-member manager belongs to another legal entity without role_assignment', async () => {
+  it('blocks cross-entity personal manager channel routing and falls back to admin channel for plain-member managers', async () => {
     const now = Date.now();
     const hour = 3_600_000;
     const today = vietnamToday();
@@ -855,10 +858,16 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
       { kind: 'zalo_oa', label: 'Cross-LE Zalo OA', oaAccessToken: ZALO_OA_TOKEN },
     );
 
-    // mgrNoOptIn is a plain 'member' whose active employee row is in Entity B (and has zero role_assignment rows).
+    // mgrNoOptIn is an admin scoped strictly to Entity B via role_assignment (no access to Entity A).
     await exec<HrSelfChatLinkState>('mgrNoOptIn', 'hr.self.chat_link.save', {
       channelId: zaloCh.id,
       externalChatId: ZALO_USER_ID,
+      consentAccepted: true,
+    });
+    // users.member is a plain 'member' in Entity A with a linked Zalo OA channel, who cannot open hr.recruiting.candidate.get.
+    await exec<HrSelfChatLinkState>('member', 'hr.self.chat_link.save', {
+      channelId: zaloCh.id,
+      externalChatId: `${ZALO_USER_ID}1`,
       consentAccepted: true,
     });
 
@@ -886,6 +895,30 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
       interviewEndsAt: new Date(now - 29 * hour),
     });
 
+    const memberDeptRes = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.department (org_id, legal_entity_id, name, manager_user_id)
+       VALUES ($1, $2, 'Phong Member LE A', $3) RETURNING id`,
+      [orgId, legalEntityId, users.member],
+    );
+    const memberDeptId = memberDeptRes.rows[0]!.id;
+    const memberOpening = await exec<HrOpeningWritten>('owner', 'hr.recruiting.opening.add', {
+      legalEntityId,
+      departmentId: memberDeptId,
+      title: 'Vi tri Member Manager',
+      contractType: 'fixed_term',
+      region: 'I',
+      payFunction: 'admin',
+      requiredSkills: ['Excel'],
+    });
+    const candMemberMgr = await insertCandidateRow({
+      legalEntityId,
+      openingId: memberOpening.openingId,
+      displayName: 'Ung vien Member Dept',
+      stage: 'interview',
+      interviewStartsAt: new Date(now - 30 * hour),
+      interviewEndsAt: new Date(now - 29 * hour),
+    });
+
     try {
       const queue = await query<HrRecruitingFollowUpQueueView>('owner', 'hr.recruiting.follow_up_queue', {
         legalEntityId,
@@ -894,11 +927,15 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
       expect(entry.managerUserId).toBe(users.mgrNoOptIn);
       expect(entry.hasManagerChatOptIn).toBe(false);
 
+      const memberEntry = queue.items.find((i) => i.candidateId === candMemberMgr)!;
+      expect(memberEntry.managerUserId).toBe(users.member);
+      expect(memberEntry.hasManagerChatOptIn).toBe(false);
+
       const blockedSend = await exec<HrRecruitingRemindersResult>('owner', 'hr.recruiting.reminders.send', {
-        candidateIds: [candInEntityA],
+        candidateIds: [candInEntityA, candMemberMgr],
       });
       expect(blockedSend.queuedCount).toBe(0);
-      expect(blockedSend.skippedNoChannelCount).toBe(1);
+      expect(blockedSend.skippedNoChannelCount).toBe(2);
 
       await saveHrChatChannel(
         apiDeps(),
@@ -906,25 +943,88 @@ suite('HR Stage 22 recruiting follow-up queue, VN SME JD templates & PDPL remind
         { kind: 'slack', label: 'HR Slack Fallback', webhookUrl: SLACK_URL },
       );
       const fallbackSend = await exec<HrRecruitingRemindersResult>('owner', 'hr.recruiting.reminders.send', {
-        candidateIds: [candInEntityA],
+        candidateIds: [candInEntityA, candMemberMgr],
       });
-      expect(fallbackSend.queuedCount).toBe(1);
+      expect(fallbackSend.queuedCount).toBe(2);
 
-      const deliveries = await adminPool.query<{ recipient_user_id: string | null }>(
-        `SELECT recipient_user_id FROM ludy_hr.chat_delivery WHERE org_id = $1 AND dedupe_key = $2`,
-        [orgId, `rec_rem:${candInEntityA}:scorecard_overdue:${today}`],
+      const deliveries = await adminPool.query<{ dedupe_key: string; recipient_user_id: string | null }>(
+        `SELECT dedupe_key, recipient_user_id FROM ludy_hr.chat_delivery
+         WHERE org_id = $1 AND dedupe_key = ANY($2)
+         ORDER BY dedupe_key ASC`,
+        [
+          orgId,
+          [
+            `rec_rem:${candInEntityA}:scorecard_overdue:${today}`,
+            `rec_rem:${candMemberMgr}:scorecard_overdue:${today}`,
+          ],
+        ],
       );
-      expect(deliveries.rows).toEqual([{ recipient_user_id: null }]);
+      expect(deliveries.rows).toHaveLength(2);
+      expect(deliveries.rows.every((r) => r.recipient_user_id === null)).toBe(true);
     } finally {
-      await adminPool.query(`DELETE FROM ludy_hr.candidate WHERE org_id = $1 AND id = $2`, [orgId, candInEntityA]);
-      await adminPool.query(`DELETE FROM ludy_hr.job_opening WHERE org_id = $1 AND id = $2`, [
+      await adminPool.query(`DELETE FROM ludy_hr.candidate WHERE org_id = $1 AND id = ANY($2)`, [
         orgId,
-        crossOpening.openingId,
+        [candInEntityA, candMemberMgr],
       ]);
-      await adminPool.query(`DELETE FROM ludy_hr.department WHERE org_id = $1 AND id = $2`, [
+      await adminPool.query(`DELETE FROM ludy_hr.job_opening WHERE org_id = $1 AND id = ANY($2)`, [
         orgId,
-        crossDeptId,
+        [crossOpening.openingId, memberOpening.openingId],
+      ]);
+      await adminPool.query(`DELETE FROM ludy_hr.department WHERE org_id = $1 AND id = ANY($2)`, [
+        orgId,
+        [crossDeptId, memberDeptId],
       ]);
     }
+  });
+
+  it('advances past already-queued same-day items when eligible backlog exceeds 100 candidates', async () => {
+    const now = Date.now();
+    const hour = 3_600_000;
+    await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+      { kind: 'slack', label: 'HR Slack Backlog', webhookUrl: SLACK_URL },
+    );
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (
+         org_id, legal_entity_id, opening_id, display_name, stage,
+         source, matched_skills, interview_starts_at, interview_ends_at, created_by
+       )
+       SELECT
+         $1, $2, $3,
+         'Backlog Ung Vien ' || pg_catalog.lpad(gs::text, 3, '0'),
+         'interview', 'direct', '{}',
+         $4::timestamptz, $5::timestamptz, $6
+       FROM pg_catalog.generate_series(1, 102) AS gs`,
+      [orgId, legalEntityId, openingAId, new Date(now + 8 * hour), new Date(now + 9 * hour), users.owner],
+    );
+
+    const queue = await query<HrRecruitingFollowUpQueueView>('owner', 'hr.recruiting.follow_up_queue', {});
+    expect(queue.totalPending).toBe(102);
+    expect(queue.items).toHaveLength(100);
+
+    const firstBatch = await exec<HrRecruitingRemindersResult>('owner', 'hr.recruiting.reminders.send', {});
+    expect(firstBatch.candidatesCount).toBe(100);
+    expect(firstBatch.queuedCount).toBe(100);
+    expect(firstBatch.deduplicatedCount).toBe(0);
+    expect(firstBatch.skippedNoChannelCount).toBe(0);
+
+    const secondBatch = await exec<HrRecruitingRemindersResult>('owner', 'hr.recruiting.reminders.send', {});
+    expect(secondBatch.candidatesCount).toBe(102);
+    expect(secondBatch.queuedCount).toBe(2);
+    expect(secondBatch.deduplicatedCount).toBe(100);
+    expect(secondBatch.skippedNoChannelCount).toBe(0);
+
+    const thirdBatch = await exec<HrRecruitingRemindersResult>('owner', 'hr.recruiting.reminders.send', {});
+    expect(thirdBatch.candidatesCount).toBe(102);
+    expect(thirdBatch.queuedCount).toBe(0);
+    expect(thirdBatch.deduplicatedCount).toBe(102);
+
+    const delivered = await adminPool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM ludy_hr.chat_delivery WHERE org_id = $1 AND kind = 'recruiting_follow_up_reminder'`,
+      [orgId],
+    );
+    expect(Number(delivered.rows[0]!.cnt)).toBe(102);
   });
 });

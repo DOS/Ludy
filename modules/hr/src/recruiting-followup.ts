@@ -84,6 +84,7 @@ async function loadRecruitingFollowUpQueue(
     milestone?: HrRecruitingFollowUpMilestone;
     horizonDays: number;
     candidateIds?: readonly string[];
+    includeAllEvaluated?: boolean;
     now: Date;
   },
 ): Promise<RecruitingFollowUpQueueBundle> {
@@ -175,7 +176,6 @@ async function loadRecruitingFollowUpQueue(
     scorecardRows,
     acceptedOffers,
     submittedPreboardings,
-    employeeEntities,
     memberRows,
     roleAssignments,
     chatLinks,
@@ -212,16 +212,6 @@ async function loadRecruitingFollowUpQueue(
       : Promise.resolve(
           [] as Array<{ candidate_id: string | null; submitted_at: Date | string | null; updated_at: Date | string }>,
         ),
-    relevantUserIds.length > 0
-      ? ctx.trx
-          .selectFrom('ludy_hr.payroll_employee')
-          .select(['user_id', 'legal_entity_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('user_id', 'in', relevantUserIds)
-          .where('status', '=', 'active')
-          .where('erased_at', 'is', null)
-          .execute()
-      : Promise.resolve([] as Array<{ user_id: string | null; legal_entity_id: string }>),
     relevantUserIds.length > 0
       ? ctx.trx
           .selectFrom('ludy_kernel.tenant_member')
@@ -284,23 +274,16 @@ async function loadRecruitingFollowUpQueue(
     arr.push(ra.legal_entity_id);
     assignmentsByUser.set(ra.user_id, arr);
   }
-  const employeeEntityIdsByUser = new Map<string, Set<string>>();
-  for (const row of employeeEntities) {
-    if (row.user_id === null) continue;
-    const set = employeeEntityIdsByUser.get(row.user_id) ?? new Set<string>();
-    set.add(row.legal_entity_id);
-    employeeEntityIdsByUser.set(row.user_id, set);
-  }
+  // Only owners/admins can open hr.recruiting.candidate.get from the deep link.
   const inLeScope = (userId: string, legalEntityId: string): boolean => {
     const role = roleByUserId.get(userId);
-    if (!role) return false;
     if (role === 'owner') return true;
+    if (role !== 'admin') return false;
     const raList = assignmentsByUser.get(userId);
     if (raList && raList.length > 0) {
       return raList.includes(null) || raList.includes(legalEntityId);
     }
-    if (role === 'admin') return true;
-    return employeeEntityIdsByUser.get(userId)?.has(legalEntityId) ?? false;
+    return true;
   };
 
   const standingChannels = chatChannels.filter((c) => {
@@ -319,7 +302,7 @@ async function loadRecruitingFollowUpQueue(
   for (const link of chatLinks) {
     if (!standingPersonalIds.has(link.channel_id)) continue;
     const role = roleByUserId.get(link.user_id);
-    if (role !== 'owner' && role !== 'admin' && role !== 'member') continue;
+    if (role !== 'owner' && role !== 'admin') continue;
     if (!personalChannelByUser.has(link.user_id)) {
       personalChannelByUser.set(link.user_id, link.channel_id);
     }
@@ -376,7 +359,7 @@ async function loadRecruitingFollowUpQueue(
     if (activeManagerUserId !== null) {
       const mgrRole = roleByUserId.get(activeManagerUserId);
       if (
-        (mgrRole === 'owner' || mgrRole === 'admin' || mgrRole === 'member') &&
+        (mgrRole === 'owner' || mgrRole === 'admin') &&
         inLeScope(activeManagerUserId, cand.legal_entity_id)
       ) {
         managerChannelId = personalChannelByUser.get(activeManagerUserId) ?? null;
@@ -435,7 +418,7 @@ async function loadRecruitingFollowUpQueue(
     dateVn,
     tenantSlug: tenantRow?.slug ?? null,
     orgAdminChannelId: orgAdminChannel?.id ?? null,
-    evaluatedItems: bounded,
+    evaluatedItems: args.includeAllEvaluated ? filtered : bounded,
     view: {
       totalPending: evaluatedAll.length,
       interviewUpcomingCount,
@@ -507,6 +490,7 @@ export const recruitingRemindersSend = defineCommand({
       ...(parsed.milestone !== undefined ? { milestone: parsed.milestone } : {}),
       ...(parsed.candidateIds !== undefined ? { candidateIds: parsed.candidateIds } : {}),
       horizonDays: parsed.horizonDays,
+      includeAllEvaluated: true,
       now: ctx.now,
     });
 
@@ -520,7 +504,33 @@ export const recruitingRemindersSend = defineCommand({
       summaryMetaJson: string;
     }
 
+    const candidateKeys: string[] = [];
+    for (const entry of bundle.evaluatedItems) {
+      if (entry.managerChannelId ?? bundle.orgAdminChannelId) {
+        candidateKeys.push(
+          `rec_rem:${entry.item.candidateId}:${entry.item.milestone}:${bundle.dateVn}`,
+        );
+      }
+    }
+
+    const existingKeys = new Set<string>();
+    const DEDUPE_LOOKUP_BATCH = 500;
+    for (let i = 0; i < candidateKeys.length; i += DEDUPE_LOOKUP_BATCH) {
+      const batch = candidateKeys.slice(i, i + DEDUPE_LOOKUP_BATCH);
+      const existingRows = await ctx.trx
+        .selectFrom('ludy_hr.chat_delivery')
+        .select(['dedupe_key'])
+        .where('org_id', '=', ctx.orgId)
+        .where('dedupe_key', 'in', batch)
+        .execute();
+      for (const r of existingRows) {
+        existingKeys.add(r.dedupe_key);
+      }
+    }
+
+    const processedEntries: EvaluatedFollowUpQueueItem[] = [];
     const planned: PlannedDelivery[] = [];
+    const deduplicatedItems: HrRecruitingReminderDispatchItem[] = [];
     const skippedItems: HrRecruitingReminderDispatchItem[] = [];
 
     for (const entry of bundle.evaluatedItems) {
@@ -529,6 +539,7 @@ export const recruitingRemindersSend = defineCommand({
       const recipientUserId = managerChannelId !== null ? item.managerUserId : null;
 
       if (!targetChannelId) {
+        processedEntries.push(entry);
         skippedItems.push({
           candidateId: item.candidateId,
           milestone: item.milestone,
@@ -539,6 +550,23 @@ export const recruitingRemindersSend = defineCommand({
         continue;
       }
 
+      const dedupeKey = `rec_rem:${item.candidateId}:${item.milestone}:${bundle.dateVn}`;
+      if (existingKeys.has(dedupeKey)) {
+        processedEntries.push(entry);
+        deduplicatedItems.push({
+          candidateId: item.candidateId,
+          milestone: item.milestone,
+          queuedChannels: 0,
+          deduplicated: true,
+          skippedNoChannel: false,
+        });
+        continue;
+      }
+
+      if (planned.length >= FOLLOWUP_QUEUE_MAX) {
+        break;
+      }
+
       const deepLinkPath = buildHrDeepLinkPath(
         bundle.tenantSlug,
         `/hr/recruiting?candidateId=${encodeURIComponent(item.candidateId)}`,
@@ -547,9 +575,8 @@ export const recruitingRemindersSend = defineCommand({
         throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
       }
 
-      const dedupeKey = `rec_rem:${item.candidateId}:${item.milestone}:${bundle.dateVn}`;
       const summaryMeta = buildRecruitingReminderMeta(item, bundle.dateVn);
-
+      processedEntries.push(entry);
       planned.push({
         candidateId: item.candidateId,
         milestone: item.milestone,
@@ -562,44 +589,26 @@ export const recruitingRemindersSend = defineCommand({
     }
 
     const queuedKeys = new Set<string>();
-    const existingKeys = new Set<string>();
-
-    if (planned.length > 0) {
-      if (parsed.dryRun) {
-        const existingRows = await ctx.trx
-          .selectFrom('ludy_hr.chat_delivery')
-          .select(['dedupe_key'])
-          .where('org_id', '=', ctx.orgId)
-          .where(
-            'dedupe_key',
-            'in',
-            planned.map((p) => p.dedupeKey),
-          )
-          .execute();
-        for (const r of existingRows) {
-          existingKeys.add(r.dedupe_key);
-        }
-      } else {
-        const insertedRows = await ctx.trx
-          .insertInto('ludy_hr.chat_delivery')
-          .values(
-            planned.map((p) => ({
-              org_id: ctx.orgId,
-              channel_id: p.channelId,
-              recipient_user_id: p.recipientUserId,
-              kind: 'recruiting_follow_up_reminder',
-              dedupe_key: p.dedupeKey,
-              deep_link_path: p.deepLinkPath,
-              summary_meta: p.summaryMetaJson,
-              status: 'queued' as const,
-            })),
-          )
-          .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
-          .returning(['dedupe_key'])
-          .execute();
-        for (const r of insertedRows) {
-          queuedKeys.add(r.dedupe_key);
-        }
+    if (planned.length > 0 && !parsed.dryRun) {
+      const insertedRows = await ctx.trx
+        .insertInto('ludy_hr.chat_delivery')
+        .values(
+          planned.map((p) => ({
+            org_id: ctx.orgId,
+            channel_id: p.channelId,
+            recipient_user_id: p.recipientUserId,
+            kind: 'recruiting_follow_up_reminder',
+            dedupe_key: p.dedupeKey,
+            deep_link_path: p.deepLinkPath,
+            summary_meta: p.summaryMetaJson,
+            status: 'queued' as const,
+          })),
+        )
+        .onConflict((oc) => oc.constraint('chat_delivery_dedupe_uq').doNothing())
+        .returning(['dedupe_key'])
+        .execute();
+      for (const r of insertedRows) {
+        queuedKeys.add(r.dedupe_key);
       }
     }
 
@@ -607,11 +616,17 @@ export const recruitingRemindersSend = defineCommand({
       `${candidateId}:${milestone}`;
     const resultByItem = new Map<string, HrRecruitingReminderDispatchItem>();
     let queuedCount = 0;
-    let deduplicatedCount = 0;
+    let deduplicatedCount = deduplicatedItems.length;
 
+    for (const d of deduplicatedItems) {
+      resultByItem.set(itemKey(d.candidateId, d.milestone), d);
+    }
+    for (const s of skippedItems) {
+      resultByItem.set(itemKey(s.candidateId, s.milestone), s);
+    }
     for (const p of planned) {
       const wasQueued = !parsed.dryRun && queuedKeys.has(p.dedupeKey);
-      const isDeduplicated = parsed.dryRun ? existingKeys.has(p.dedupeKey) : !wasQueued;
+      const isDeduplicated = !parsed.dryRun && !wasQueued;
       if (wasQueued) queuedCount += 1;
       if (isDeduplicated) deduplicatedCount += 1;
       resultByItem.set(itemKey(p.candidateId, p.milestone), {
@@ -622,13 +637,11 @@ export const recruitingRemindersSend = defineCommand({
         skippedNoChannel: false,
       });
     }
-    for (const s of skippedItems) {
-      resultByItem.set(itemKey(s.candidateId, s.milestone), s);
-    }
 
-    const items = bundle.evaluatedItems.map(
-      (entry) => resultByItem.get(itemKey(entry.item.candidateId, entry.item.milestone))!,
-    );
+    const items = processedEntries.flatMap((entry) => {
+      const item = resultByItem.get(itemKey(entry.item.candidateId, entry.item.milestone));
+      return item ? [item] : [];
+    });
 
     ctx.audit({
       dateVn: bundle.dateVn,
@@ -636,7 +649,7 @@ export const recruitingRemindersSend = defineCommand({
       horizonDays: parsed.horizonDays,
       ...(parsed.legalEntityId !== undefined ? { legalEntityId: parsed.legalEntityId } : {}),
       ...(parsed.milestone !== undefined ? { milestone: parsed.milestone } : {}),
-      candidatesCount: bundle.evaluatedItems.length,
+      candidatesCount: processedEntries.length,
       queuedCount,
       deduplicatedCount,
       skippedNoChannelCount: skippedItems.length,
@@ -645,7 +658,7 @@ export const recruitingRemindersSend = defineCommand({
     return {
       dryRun: parsed.dryRun,
       dateVn: bundle.dateVn,
-      candidatesCount: bundle.evaluatedItems.length,
+      candidatesCount: processedEntries.length,
       queuedCount,
       deduplicatedCount,
       skippedNoChannelCount: skippedItems.length,
