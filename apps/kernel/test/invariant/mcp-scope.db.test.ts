@@ -401,6 +401,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'social.occasion.pack_apply_approved': 'ludy.engage.write',
     // #8183 (graduated from PROPOSALS_PENDING): the twin that sends the fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active 48h free reply window; it runs only from an approved proposal, as the approver.
     'kernel.conversation.request_info_approved': 'ludy.engage.write',
+    // #8207 (graduated from PROPOSALS_PENDING): the twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin); it runs only from an approved proposal, as the approver.
+    'crm.event_type.create_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
   const PROPOSALS_PENDING: Record<string, string> = {
@@ -408,8 +410,6 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
     // Step 0 (#8185): proposal-only twin for Dy to propose sending one rebook invite email (fixed Ludy template, event type's public booking link, optional short note, never to a suppressed address) for a no-show or cancelled booking; graduates into PROPOSALS in Step 1.
     'crm.booking.rebook_invite_approved': 'ludy.engage.write',
-    // Step 0 (#8207): proposal-only twin for Dy to propose creating a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) so a person approves before publishing the public booking page; graduates into PROPOSALS in Step 1.
-    'crm.event_type.create_approved': 'ludy.engage.write',
   };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {

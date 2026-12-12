@@ -31,6 +31,7 @@ export {
   bookingCreateApproved,
   bookingMoveApproved,
   bookingZnsRemindApproved,
+  eventTypeCreateApproved,
   orderZnsNotifyApproved,
   orderShipmentCreateApproved,
   quoteAcceptApproved,
@@ -38,6 +39,17 @@ export {
   salesOrderCancelApproved,
   salesOrderDeliverApproved,
 } from './engage-proposals.ts';
+export {
+  DEFAULT_BOOKING_DURATION_MIN,
+  DEFAULT_BOOKING_HORIZON_DAYS,
+  DEFAULT_BOOKING_LOCATION_KIND,
+  DEFAULT_BOOKING_MIN_NOTICE_MIN,
+  DEFAULT_BOOKING_SLUG_FALLBACK,
+  DEFAULT_BOOKING_TITLE_FALLBACK,
+  defaultBookingEventTypeInput,
+  resolveBookingTypeCreateInput,
+  uniqueEventTypeSlug,
+} from '@ludy/kernel-contract';
 export {
   ORDER_SHIPMENT_QUEUED_EVENT,
   ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT,

@@ -386,4 +386,83 @@ suite('the CRM proposal twins (#3863)', () => {
       h.runtime.execute('crm.booking.create', { eventTypeId, partyId, startsAt: at(day, 1410) }, { actor: h.person(viewerId), orgId: h.orgId }),
     ).rejects.toMatchObject({ status: 403 });
   });
+
+  it('default booking type proposal (#8207): Dy proposes {}, Inbox shows resolved org title and link, approval creates an editable 30-min default type hosted by the approver, and rejects smuggled or direct calls', async () => {
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const approver = await h.addOwner();
+    const tenantName = (await h.q<{ name: string }>('SELECT name FROM ludy_kernel.tenant WHERE org_id = $1', [h.orgId])).rows[0]?.name as string;
+
+    // 1. Dy proposes {} (zero setup defaults): pending tainted proposal, zero rows created yet.
+    const made = await h.propose(actor, 'crm.event_type.create_approved', {});
+    expect(made.status).toBe('pending');
+    expect(await h.proposal(made.proposalId)).toMatchObject({ status: 'pending', command: 'crm.event_type.create_approved', kind: 'crm.event_type_create', tainted: true, payload: {} });
+    expect(await h.executions('crm.event_type.create', made.proposalId)).toBe(0);
+
+    // 2. Inbox view resolves title and public booking path from tenant defaults so approver sees exact target.
+    const inboxView = await h.runtime.query<{ engage?: { about: Array<{ label: string; value: string }> } | null }>(
+      'kernel.inbox.get',
+      { id: made.proposalId },
+      { actor: h.person(approver), orgId: h.orgId },
+    );
+    expect(inboxView.engage?.about).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'eventType', value: expect.stringContaining(tenantName) }),
+        expect.objectContaining({ label: 'bookingLink', value: expect.stringContaining(`/-/b/${slug}/`) }),
+      ]),
+    );
+
+    // 3. Direct call without proposal is forbidden; smuggled hostUserId or google_meet is refused at validation.
+    await expect(exec('crm.event_type.create_approved', { payload: {} })).rejects.toMatchObject({ status: 403 });
+    await expect(h.propose(actor, 'crm.event_type.create_approved', { hostUserId: h.owner })).rejects.toBeDefined();
+    await expect(h.propose(actor, 'crm.event_type.create_approved', { locationKind: 'google_meet' })).rejects.toBeDefined();
+
+    // 4. Approving creates the 30-minute default event type hosted by the approving admin/owner.
+    const created = (await h.approve(made.proposalId, approver)) as EventType;
+    expect(created).toMatchObject({
+      durationMin: 30,
+      minNoticeMin: 120,
+      horizonDays: 30,
+      locationKind: 'in_person',
+      hostUserId: approver,
+      assignment: 'single',
+      coHostUserIds: [],
+      active: true,
+    });
+    expect(created.title).toContain(tenantName);
+    expect(await h.executions('crm.event_type.create', made.proposalId)).toBe(1);
+
+    // 5. The created default type is editable later through crm.event_type.update.
+    const edited = await h.runtime.execute<EventType>(
+      'crm.event_type.update',
+      {
+        eventTypeId: created.id,
+        slug: created.slug,
+        title: 'Lịch hẹn đã chỉnh sửa',
+        description: 'Gặp tại tiệm',
+        durationMin: 45,
+        bufferBeforeMin: 5,
+        bufferAfterMin: 5,
+        minNoticeMin: 180,
+        horizonDays: 14,
+        dailyLimit: 8,
+        dueBackDays: null,
+        locationKind: 'phone',
+        locationValue: '0901234567',
+        hostUserId: approver,
+        assignment: 'single',
+        coHostUserIds: [],
+      },
+      { actor: h.person(approver), orgId: h.orgId },
+    );
+    expect(edited).toMatchObject({ id: created.id, title: 'Lịch hẹn đã chỉnh sửa', durationMin: 45, locationKind: 'phone' });
+
+    // 6. Proposing {} a second time picks a non-colliding `-2` slug automatically; explicit taken slug is refused at approval.
+    const second = await h.propose(actor, 'crm.event_type.create_approved', {});
+    const created2 = (await h.approve(second.proposalId, approver)) as EventType;
+    expect(created2.slug).toBe(`${created.slug}-2`);
+
+    const colliding = await h.propose(actor, 'crm.event_type.create_approved', { slug: created.slug });
+    await expect(h.approve(colliding.proposalId, approver)).rejects.toMatchObject({ code: 'EVENT_TYPE_SLUG_TAKEN', status: 409 });
+    expect((await h.proposal(colliding.proposalId)).status).toBe('pending');
+  });
 });

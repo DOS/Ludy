@@ -150,12 +150,19 @@ describe('Lịch hẹn: the booking link', () => {
     expect(html).not.toContain('<select');
   });
 
-  it('with no active event type, the empty state leads to creating the first one', () => {
+  it('with no active event type, the empty state offers one-click 30-minute creation beside settings (#8207)', () => {
     const html = page('owner', [archived], []);
     expect(html).toContain(en.bookings.emptyNoType.title);
-    // Creating the first type goes to the event types card; the hours link goes to the card above it.
+    expect(html).toContain('data-testid="booking-quick-create"');
+    expect(html).toContain(`>${en.bookings.emptyNoType.quickCreate}<`);
+    // Creating a custom type still goes to the event types card; the hours link goes to the card above it.
     expect(html).toContain(`href="/o/acme/settings/sales#booking-event-types">${en.bookings.emptyNoType.action}<`);
     expect(html).not.toContain(`>${en.bookings.link.copy}<`);
+    const viHtml = page('owner', [archived], [], 'vi');
+    expect(viHtml).toContain(`>${viMessages.bookings.emptyNoType.quickCreate}<`);
+    // A viewer gets neither one-click creation nor settings.
+    const viewerHtml = page('viewer', [], []);
+    expect(viewerHtml).not.toContain('data-testid="booking-quick-create"');
   });
 
   it('with several active event types, the owner picks which link to copy', () => {
@@ -226,6 +233,14 @@ describe('Settings: event types and their link', () => {
 
   it('offers the link to a viewer too: it is the public address', () => {
     expect(card([consult], 'viewer')).toContain('href="/-/b/acme/tu-van-thue"');
+  });
+
+  it('offers one-click 30-minute creation when the event types list is empty, and hides it for viewers or non-empty lists (#8207)', () => {
+    const emptyOwner = card([], 'owner');
+    expect(emptyOwner).toContain('data-testid="event-type-quick-create"');
+    expect(emptyOwner).toContain(`>${en.eventTypes.quickCreate}<`);
+    expect(card([], 'viewer')).not.toContain('data-testid="event-type-quick-create"');
+    expect(card([consult], 'owner')).not.toContain('data-testid="event-type-quick-create"');
   });
 
   it('opens the add form with a name, length, format and place, each labelled, and the rest under "More options"', () => {

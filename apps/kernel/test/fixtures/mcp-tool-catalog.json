@@ -1396,6 +1396,30 @@
       "outputSchemaSha256": "a9584219eaebd707cbeac693ff1d9ee2398dbd762483b746243428de416d993b"
     },
     {
+      "name": "ludy_booking_type_create",
+      "module": "crm",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "description",
+        "durationMin",
+        "horizonDays",
+        "locationKind",
+        "locationValue",
+        "minNoticeMin",
+        "slug",
+        "title"
+      ],
+      "required": [],
+      "inputSchemaSha256": "7e3878c999dc8e28d33d16b5a5aecdf8b239d5e0a06383b1adddcc5f4b1b575a",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
       "name": "ludy_booking_zns_remind",
       "module": "crm",
       "writeScope": "ludy.engage.write",

@@ -90,6 +90,8 @@ export function BoostCard({ slug, post }: { slug: string; post: BoostPost }) {
   const over = state !== null && boostOver(state.state);
   // A boost still being built or going is opened from here; a boost that is over may be made again.
   const action = state === null ? t('boost.button') : state.state === 'draft' ? t('boost.openDraft') : over ? t('boost.boostAgain') : null;
+  // A pending boost proposal (including Uy's autoboost proposals, #8207) opens directly onto the inline approval card for owners and admins.
+  const canReviewWaiting = canManage && state?.state === 'waiting_approval' && state.proposalId !== null;
   return (
     <>
       <Card className="mb-6 block space-y-3 p-4" data-testid="boost-card">
@@ -98,13 +100,30 @@ export function BoostCard({ slug, post }: { slug: string; post: BoostPost }) {
         {state !== null && <BoostState slug={slug} state={state} />}
         {action !== null && available && (
           <div>
-            <Button type="button" variant={state === null ? 'default' : 'outline'} onClick={() => setOpen(true)} data-testid="boost-open">
+            <Button type="button" variant={state === null ? 'default' : 'outline'} className="max-md:min-h-11" onClick={() => setOpen(true)} data-testid="boost-open">
               {action}
             </Button>
           </div>
         )}
+        {canReviewWaiting && available && (
+          <div>
+            <Button type="button" size="sm" className="min-h-11" onClick={() => setOpen(true)} data-testid="boost-review-open">
+              {t('boost.reviewOpen')}
+            </Button>
+          </div>
+        )}
       </Card>
-      {open && options.data && <BoostPanel slug={slug} post={post} options={options.data} canManage={canManage} {...(state?.state === 'draft' ? continueDraft(state) : {})} onClose={() => setOpen(false)} />}
+      {open && options.data && (
+        <BoostPanel
+          slug={slug}
+          post={post}
+          options={options.data}
+          canManage={canManage}
+          {...(state?.state === 'draft' ? continueDraft(state) : {})}
+          initialProposalId={canReviewWaiting ? state.proposalId : null}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }

@@ -230,7 +230,7 @@ export function SettingsSalesPage() {
               {/* The member's own working hours and days off (#1313). */}
               <WorkingHoursCard key={`working-hours:${org.slug}`} canEdit={org.role !== 'viewer'} />
               {/* The booking pages' event types (#1314), with the crm module. */}
-              {crm && me && <EventTypesCard key={`event-types:${org.slug}`} slug={org.slug} members={org.members} me={me.userId} role={org.role} />}
+              {crm && me && <EventTypesCard key={`event-types:${org.slug}`} slug={org.slug} orgName={org.name} members={org.members} me={me.userId} role={org.role} />}
             </SettingsSection>
           </>
         );

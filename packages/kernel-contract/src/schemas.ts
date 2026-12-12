@@ -934,6 +934,7 @@ export const zEngageProposalAbout = z.object({
     'guest',
     'guestEmail',
     'eventType',
+    'bookingLink',
     'bookingTime',
     'quote',
     'quoteStatus',

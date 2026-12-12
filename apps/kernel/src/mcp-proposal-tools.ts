@@ -100,6 +100,15 @@ const SPECS: readonly ToolSpec[] = [
     module: 'crm',
   },
   {
+    command: 'crm.event_type.create_approved',
+    tool: 'ludy_booking_type_create',
+    title: 'Propose creating a booking event type',
+    description:
+      'Proposes creating a public booking event type for the organization (all arguments optional: leave empty `{}` to propose the default 30-minute type derived from the organization\'s name and slug, with default working hours, 2-hour minimum notice, 30-day booking horizon, and in-person format; or pass optional title, slug, durationMin, minNoticeMin, horizonDays, locationKind ("in_person", "phone", or "video"), locationValue, or description). The event type is created with the approving owner or admin as host only when a person approves, and remains editable later in Ludy settings; after approval you can read its slug via ludy_booking_slots and propose sharing its link via ludy_conversation_reply.' +
+      HOW,
+    module: 'crm',
+  },
+  {
     command: 'crm.booking.create_approved',
     tool: 'ludy_booking_create',
     title: 'Propose creating a booking for a known contact',

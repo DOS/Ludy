@@ -3,7 +3,7 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
+import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
@@ -61,6 +61,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return requestInfoAbout(trx, orgId, p);
     case 'kernel.zalo.broadcast_send_approved':
       return zaloBroadcastAbout(trx, orgId, p);
+    case 'crm.event_type.create_approved':
+      return bookingTypeCreateAbout(trx, orgId, p);
     case 'crm.booking.create_approved':
       return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
@@ -147,6 +149,30 @@ async function requestInfoAbout(trx: Transaction<Database>, orgId: string, p: Re
   const setting = await zaloShareInfoSettingOf({ trx, orgId });
   push(out, 'shareInfoTitle', setting.title, 120);
   push(out, 'shareInfoSubtitle', setting.subtitle, 320);
+  return out;
+}
+
+// Creating a default or custom booking event type (#8207): resolves the title and public booking path from the org's
+// tenant row and existing slugs so an approver always reads the exact name and link even when Dy passed `{}`.
+async function bookingTypeCreateAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const tenant = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['name', 'slug'])
+    .where('org_id', '=', orgId)
+    .limit(1)
+    .executeTakeFirst();
+  if (!tenant) return [];
+  const existing = await trx.selectFrom('ludy_crm.event_type').select(['slug']).where('org_id', '=', orgId).limit(500).execute();
+  const resolved = resolveBookingTypeCreateInput({
+    orgName: tenant.name,
+    orgSlug: tenant.slug,
+    hostUserId: '00000000-0000-4000-8000-000000000000',
+    existingSlugs: existing.map((r) => r.slug),
+    proposal: p as Partial<BookingTypeCreateProposal>,
+  });
+  const out: About = [];
+  push(out, 'eventType', resolved.title, 120);
+  push(out, 'bookingLink', `/-/b/${tenant.slug}/${resolved.slug}`, 200);
   return out;
 }
 

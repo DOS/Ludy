@@ -16,7 +16,7 @@ function screenOf(kind: string, fields: readonly { key: string; value: string }[
   }
   if (kind.startsWith('email.')) return { to: 'email', label: 'engageOpenEmail' };
   if (kind.startsWith('ads.')) return { to: 'ads', label: 'engageOpenAds' };
-  if (kind.startsWith('crm.booking_')) return { to: 'bookings', label: 'engageOpenBookings' };
+  if (kind.startsWith('crm.booking_') || kind === 'crm.event_type_create') return { to: 'bookings', label: 'engageOpenBookings' };
   return null;
 }
 
@@ -30,6 +30,7 @@ const KIND_KEYS = [
   'kernel_zalo_broadcast_send',
   'crm_quote_send',
   'crm_quote_accept',
+  'crm_event_type_create',
   'crm_booking_create',
   'crm_booking_move',
   'crm_booking_cancel',
@@ -50,7 +51,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'broadcastId', 'revision', 'occasion', 'on', 'postIds', 'notes', 'ideas', 'slug', 'durationMin', 'minNoticeMin', 'horizonDays', 'locationKind', 'locationValue', 'description'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -62,6 +63,7 @@ const ABOUT_KEYS = [
   'guest',
   'guestEmail',
   'eventType',
+  'bookingLink',
   'bookingTime',
   'quote',
   'quoteStatus',
@@ -298,7 +300,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       <dl className="space-y-2" data-testid="engage-fields">
         {shownFields.map((f) => (
           <div key={f.key}>
-            <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : f.key === 'id' && kindKey === 'email_campaign_schedule' ? t('engageField.campaignId') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
+            <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : f.key === 'title' && kindKey === 'crm_event_type_create' ? t('engageField.eventTypeTitle') : f.key === 'id' && kindKey === 'email_campaign_schedule' ? t('engageField.campaignId') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
             {f.long ? (
               // The text a customer will read: whole, in its own block, with its line breaks, as plain text.
               <dd className="mt-1 whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-3 text-base text-foreground" data-testid={`engage-field-${f.key}`}>

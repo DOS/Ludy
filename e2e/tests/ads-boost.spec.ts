@@ -143,10 +143,13 @@ test('an owner boosts a published post: no action while running ads is off, then
     expect(rows).toEqual([{ status: 'draft', origin: 'human', objective: 'messenger', source_post_id: postId, max_spend: '300000', proposals: 0 }]);
   });
 
-  await test.step('the owner sends it for approval: the same request any plan makes, waiting in the Inbox', async () => {
+  await test.step('the owner sends it for approval: the same request any plan makes, shown inline for explicit approval without auto-approving (#8207)', async () => {
     await page.getByTestId('boost-send').click();
-    await expect(page.getByTestId('boost-waiting')).toContainText('Đang chờ duyệt trong Hộp thư.');
-    await expect(page.getByTestId('boost-waiting').getByRole('link', { name: 'Mở đề xuất trong Hộp thư' })).toBeVisible();
+    const inlineApproval = page.getByTestId('boost-inline-approval');
+    await expect(inlineApproval).toBeVisible({ timeout: 30_000 });
+    await expect(inlineApproval.getByTestId('ads-change')).toBeVisible();
+    await expect(page.getByTestId('boost-inline-approve')).toContainText(/Cho phép (chi|giữ chỗ)/);
+    await expect(inlineApproval.getByRole('link', { name: 'Mở đề xuất trong Hộp thư' })).toBeVisible();
     const proposals = sql<{ kind: string; status: string; amount: string }>(
       `SELECT p.kind, p.status, p.payload ->> 'amount' AS amount FROM ludy_kernel.proposal p JOIN ludy_kernel.tenant t ON t.org_id = p.org_id WHERE t.slug = :'slug' AND p.command = 'ads.campaign.launch'`,
       { slug },
