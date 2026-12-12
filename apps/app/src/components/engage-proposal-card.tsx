@@ -84,6 +84,11 @@ const ABOUT_KEYS = [
   'order',
   'carrier',
   'quotedFee',
+  'shipmentRecipient',
+  'shipmentPhone',
+  'shipmentAddress',
+  'shipmentCod',
+  'shipmentWeight',
   'campaignTopic',
   'campaignAi',
   'citationState',
@@ -113,8 +118,9 @@ export const engageApproveKey = (kind: string): 'approveEngage' | `engageApprove
 const DECIMAL_TEXT = /^-?\d+(\.\d+)?$/;
 const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // An amount in the about lines is "<decimal> <ISO currency>" (or a bare decimal, in dong).
-const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?$/;
-const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo'] as const;
+// A server-owned quote line may carry the instant it was quoted after the amount: "<decimal> VND (<instant>)"; the instant stays as written.
+const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?(?: (\(.*\)))?$/;
+const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo', 'shipmentCod'] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
 const DONG_FIELDS = ['quotedFeeVnd', 'codAmountVnd'] as const;
 const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
@@ -198,7 +204,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
   const aboutValue = (a: { label: string; value: string }): string => {
     if ((ABOUT_MONEY_LABELS as readonly string[]).includes(a.label)) {
       const amount = ABOUT_AMOUNT.exec(a.value);
-      if (amount) return fmt.money(amount[1], amount[2] ?? 'VND');
+      if (amount) return [fmt.money(amount[1], amount[2] ?? 'VND'), amount[3]].filter(Boolean).join(' ');
     }
     if (a.label === 'bookingTime' && ISO_INSTANT.test(a.value)) return `${fmt.dateTime(a.value)} (${a.value})`;
     if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState' || a.label === 'campaignState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);

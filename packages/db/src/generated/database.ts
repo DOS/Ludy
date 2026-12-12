@@ -1201,9 +1201,9 @@ export interface CrmSalesOrderShipmentTable {
   cod_amount_vnd: Generated<string>;
   weight_grams: number;
   service_type_id: Generated<number>;
-  recipient_name: string;
-  recipient_phone: string;
-  recipient_address: string;
+  recipient_name: string | null;
+  recipient_phone: string | null;
+  recipient_address: string | null;
   to_district_id: number;
   to_ward_code: string;
   tracking_code: string | null;
@@ -1220,6 +1220,8 @@ export interface CrmSalesOrderShipmentTable {
   last_polled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   next_poll_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
   poll_backoff_count: Generated<number>;
+  quoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pii_redacted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.sales_order */
@@ -8423,6 +8425,7 @@ export interface SocialPostMediaTable {
   position: number;
   alt_text: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  thumb_file_id: string | null;
 }
 
 /** ludy_social.post */

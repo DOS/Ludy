@@ -25,7 +25,7 @@ import {
   type QuoteSummary,
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
-import { computeLineTotals, sumLineTotals } from '@ludy/l10n-vn';
+import { sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
@@ -231,7 +231,17 @@ function QuoteEditor({ quote, canEdit, sent, onSent, onClose }: { quote: Quote; 
   };
 
   // The totals as the server will compute them (the same rule), shown while typing.
-  const computed = lines.map((l) => (l.kind === 'text' ? { amount: '0', vatAmount: '0' } : computeLineTotals({ quantity: decimal(l.quantity), unitPrice: decimal(l.unitPrice), discountPercent: decimal(l.discount) || '0', vatRate: l.vatRate })));
+  // Empty or in-progress numeric fields preview as zero explicitly at the UI boundary; submission and server persistence remain strict.
+  const computed = lines.map((l) => {
+    if (l.kind === 'text') return { amount: '0', vatAmount: '0' };
+    const preview = tryComputeLineTotals({
+      quantity: decimal(l.quantity),
+      unitPrice: decimal(l.unitPrice),
+      discountPercent: decimal(l.discount) || '0',
+      vatRate: l.vatRate,
+    });
+    return preview ?? { amount: '0', vatAmount: '0' };
+  });
   const totals = sumLineTotals(computed);
 
   const submit = (e: FormEvent<HTMLFormElement>) => {

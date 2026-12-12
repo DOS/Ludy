@@ -114,7 +114,7 @@ suite('VAT working per month or quarter (#316)', () => {
     new TextEncoder().encode(FIXTURE.replace('<SHDon>1234</SHDon>', `<SHDon>${number}</SHDon>`).replace('<NLap>2026-09-15</NLap>', `<NLap>${date}</NLap>`));
 
   // Uploads, reads and approves one invoice; returns its document and journal entry.
-  async function record(number: string, date: string, bytes = invoice(number, date), targetOrgId = org.orgId) {
+  async function record(number: string, date: string, bytes = invoice(number, date), targetOrgId = org.orgId, asOf = '2026-10-17') {
     const sha256 = sha256Hex(bytes);
     const storageKey = fileKey(targetOrgId, sha256);
     const generation = await store.put(storageKey, bytes);
@@ -123,7 +123,7 @@ suite('VAT working per month or quarter (#316)', () => {
       { filename: 'hd.xml', contentType: 'application/xml', sizeBytes: bytes.byteLength, sha256, storageKey, generation, source: 'upload' },
       { actor: asUser(owner.userId), orgId: targetOrgId },
     );
-    const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => '2026-10-17' }, targetOrgId, fileId);
+    const { proposalId } = await extractAndPropose({ runtime: workerRuntime, store, extractor: null, extract, today: () => asOf }, targetOrgId, fileId);
     return runtime.execute<{ documentId: string; journalEntryId: string }>(
       'kernel.proposal.approve',
       { acceptUnverifiedSignature: true, id: proposalId, revision: 1 },
@@ -1179,5 +1179,69 @@ suite('VAT working per month or quarter (#316)', () => {
     expect(supplierBRes.status).toBe(200);
     expect(supplierBRes.body.items).toHaveLength(4);
     expect(supplierBRes.body.more).toBe(false);
+  });
+
+  it('handles the 2026-12-31 vs 2027-01-01 VAT 8% expiry boundary cleanly across VAT periods and exports (#8282)', async () => {
+    const owned = await tokenFor(owner);
+    const created = await rpc('org/create', owned, { name: 'Công ty Mốc Thuế 2027', idempotencyKey: randomUUID() }, null);
+    expect(created.status).toBe(200);
+    const fresh = { slug: String(created.body?.slug), orgId: String(created.body?.orgId) };
+    expect((await rpc('org/setTaxCode', owned, { taxCode: BUYER_TAX_CODE }, fresh.slug)).status).toBe(200);
+
+    const saleXml = (number: string, date: string, rate: '8%' | '10%', vat: string, total: string) =>
+      new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>
+<HDon>
+  <DLHDon Id="data">
+    <TTChung>
+      <PBan>2.1.0</PBan><THDon>HÓA ĐƠN GIÁ TRỊ GIA TĂNG</THDon><KHMSHDon>1</KHMSHDon><KHHDon>C26TBB</KHHDon>
+      <SHDon>${number}</SHDon><NLap>${date}</NLap><DVTTe>VND</DVTTe><TGia>1</TGia><HTTToan>TM/CK</HTTToan>
+    </TTChung>
+    <NDHDon>
+      <NBan><Ten>CÔNG TY MỐC THUẾ 2027</Ten><MST>${BUYER_TAX_CODE}</MST><DChi>2 Đường Thử, TP Hồ Chí Minh</DChi></NBan>
+      <NMua><Ten>CÔNG TY TNHH KHÁCH HÀNG MẪU</Ten><MST>0101234564</MST><DChi>1 Đường Mẫu, Hà Nội</DChi></NMua>
+      <DSHHDVu>
+        <HHDVu><TChat>1</TChat><STT>1</STT><THHDVu>Dịch vụ kế toán</THHDVu><DVTinh>Gói</DVTinh><SLuong>1</SLuong><DGia>1000000</DGia><ThTien>1000000</ThTien><TSuat>${rate}</TSuat></HHDVu>
+      </DSHHDVu>
+      <TToan>
+        <THTTLTSuat><LTSuat><TSuat>${rate}</TSuat><ThTien>1000000</ThTien><TThue>${vat}</TThue></LTSuat></THTTLTSuat>
+        <TgTCThue>1000000</TgTCThue><TgTThue>${vat}</TgTThue><TgTTTBSo>${total}</TgTTTBSo>
+      </TToan>
+    </NDHDon>
+  </DLHDon>
+  <MCCQT Id="tax">M2-26-BOUNDARY-${number}</MCCQT>
+</HDon>`);
+
+    await record('2612', '2026-12-31', saleXml('2612', '2026-12-31', '8%', '80000', '1080000'), fresh.orgId, '2027-01-10');
+    await record('2701', '2027-01-01', saleXml('2701', '2027-01-01', '8%', '80000', '1080000'), fresh.orgId, '2027-01-10');
+    await record('2702', '2027-01-01', saleXml('2702', '2027-01-01', '10%', '100000', '1100000'), fresh.orgId, '2027-01-10');
+
+    const decRes = await rpc('vat/period', owned, { period: '2026-12' }, fresh.slug);
+    expect(decRes.status).toBe(200);
+    expect(decRes.body.output.documents).toEqual([
+      expect.objectContaining({
+        number: '2612',
+        issueDate: '2026-12-31',
+        rates: [{ rate: '8', taxable: '1000000', vat: '80000' }],
+        warnings: [],
+      }),
+    ]);
+    expect(decRes.body.indicators.find((i: { code: string }) => i.code === '32')?.amount).toBe('1000000');
+    expect(decRes.body.indicators.find((i: { code: string }) => i.code === '33')?.amount).toBe('80000');
+    expect((await exportFile(owned, '2026-12', fresh.slug)).status).toBe(200);
+
+    const janRes = await rpc('vat/period', owned, { period: '2027-01' }, fresh.slug);
+    expect(janRes.status).toBe(200);
+    const janByNum = new Map((janRes.body.output.documents as Array<{ number: string; warnings: string[]; rates: unknown[] }>).map((d) => [d.number, d]));
+    expect(janByNum.get('2701')).toMatchObject({
+      rates: [{ rate: '8', taxable: '1000000', vat: '80000' }],
+      warnings: ['reduced_rate_outside_period'],
+    });
+    expect(janByNum.get('2702')).toMatchObject({
+      rates: [{ rate: '10', taxable: '1000000', vat: '100000' }],
+      warnings: [],
+    });
+    expect(janRes.body.indicators.find((i: { code: string }) => i.code === '32')?.amount).toBe('2000000');
+    expect(janRes.body.indicators.find((i: { code: string }) => i.code === '33')?.amount).toBe('180000');
+    expect((await exportFile(owned, '2027-01', fresh.slug)).status).toBe(200);
   });
 });

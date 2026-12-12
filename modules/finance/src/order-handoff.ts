@@ -41,8 +41,11 @@ const pgCode = (error: unknown) => (error as { code?: string } | null)?.code;
 
 const mismatch = () => new DomainError('ORDER_PAYLOAD_MISMATCH', 422, 'Số liệu của đơn hàng không khớp nhau (số tiền các dòng và tổng cộng), hãy tải lại đơn hàng rồi thử lại');
 
-// A decimal string the way the payload writes it; anything else makes the payload unusable.
+// A decimal string the way the payload writes it; empty or non-decimal strings make the payload unusable.
+const SIGNED_DECIMAL = /^-?\d+(?:\.\d+)?$/;
+
 function decimal(value: string): ReturnType<typeof money> {
+  if (!SIGNED_DECIMAL.test(value.trim())) throw mismatch();
   try {
     return money(value);
   } catch {
@@ -62,10 +65,20 @@ export function verifyHandoff(handoff: SalesOrderHandoff): void {
       continue;
     }
     if (line.quantity === null || line.unitPrice === null || line.vatRate === null) throw mismatch();
-    const computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent });
+    let computed: ReturnType<typeof computeLineTotals>;
+    try {
+      computed = computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate, discountPercent: line.discountPercent });
+    } catch {
+      throw mismatch();
+    }
     if (!decimal(computed.amount).equals(decimal(line.amount)) || !decimal(computed.vatAmount).equals(decimal(line.vatAmount))) throw mismatch();
   }
-  const totals = sumLineTotals(handoff.lines.map((l) => ({ amount: l.amount, vatAmount: l.vatAmount })));
+  let totals: ReturnType<typeof sumLineTotals>;
+  try {
+    totals = sumLineTotals(handoff.lines.map((l) => ({ amount: l.amount, vatAmount: l.vatAmount })));
+  } catch {
+    throw mismatch();
+  }
   if (!decimal(totals.subtotal).equals(decimal(handoff.subtotal)) || !decimal(totals.vatAmount).equals(decimal(handoff.vatAmount)) || !decimal(totals.total).equals(decimal(handoff.total))) throw mismatch();
 }
 

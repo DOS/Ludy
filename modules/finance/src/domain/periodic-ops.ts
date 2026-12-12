@@ -27,6 +27,7 @@ export interface BuildPeriodicChecklistInput {
   recurringRulesTotal: number;
   recurringDueCount: number;
   recurringGeneratedCount: number;
+  recurringGeneratableCount?: number | undefined;
   recurringDueEstimatedAmount?: Money | null | undefined;
   unmatchedBankLinesCount: number;
 }
@@ -86,6 +87,7 @@ export function buildPeriodicChecklist(input: BuildPeriodicChecklistInput): Buil
   const recurringRulesTotal = Math.max(0, input.recurringRulesTotal);
   const recurringDueCount = Math.max(0, input.recurringDueCount);
   const recurringGeneratedCount = Math.max(0, input.recurringGeneratedCount);
+  const recurringGeneratableCount = Math.max(0, input.recurringGeneratableCount ?? recurringDueCount);
   const recurringStatus: PeriodicOpsStepStatus =
     recurringRulesTotal === 0 ? 'not_applicable' : recurringDueCount === 0 ? 'done' : 'action_needed';
   const recurringEstimated =
@@ -125,7 +127,7 @@ export function buildPeriodicChecklist(input: BuildPeriodicChecklistInput): Buil
 
   const hasUnpostedDepreciation = fixedAssetUnpostedCount > 0 || prepaidUnpostedCount > 0;
   const canPrepareDepreciation = hasUnpostedDepreciation && input.depreciationPendingProposalId === null;
-  const canGenerateRecurring = recurringDueCount > 0;
+  const canGenerateRecurring = recurringGeneratableCount > 0;
   const canRunBatch = canPrepareDepreciation || canGenerateRecurring;
 
   const doneCount = steps.filter((s) => s.status === 'done').length;
