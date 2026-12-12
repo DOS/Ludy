@@ -42,7 +42,7 @@ const AUTOMATED_PATTERNS = new RegExp(
     'facebookcatalog',
     'meta-externalagent',
     'meta-externalfetcher',
-    'zalo[\\w-]*bot',
+    'zalo(?:pc)?-?bot',
     'zalopreview',
     'whatsapp\\/',
     'embedly',
@@ -53,7 +53,7 @@ const AUTOMATED_PATTERNS = new RegExp(
     'pinterest\\/',
     // Email security scanners & link/image proxies (Outlook Safe Links, Microsoft Office, Gmail proxy, Proofpoint, Mimecast...).
     'safelinks',
-    'microsoft\\s+office',
+    'microsoft\\s{1,4}office',
     'ms-office',
     'msoffice',
     'officeprotocol',
@@ -360,6 +360,7 @@ const CHALLENGE_MAX_NONCES = 50_000;
 export class ChallengeStore {
   private readonly used = new Map<string, number>();
   private readonly maxEntries: number;
+  private fullUntil = 0;
 
   constructor(maxEntries = CHALLENGE_MAX_NONCES) {
     if (!Number.isInteger(maxEntries) || maxEntries < 1) throw new Error('maxEntries must be a positive integer');
@@ -373,10 +374,17 @@ export class ChallengeStore {
   consume(nonce: string, expiresAt: number, nowMs: number): boolean {
     if (this.used.has(nonce)) return false;
     if (this.used.size >= this.maxEntries) {
+      if (nowMs < this.fullUntil) return false;
+      let soonest = Number.POSITIVE_INFINITY;
       for (const [k, exp] of this.used) {
         if (exp <= nowMs) this.used.delete(k);
+        else soonest = Math.min(soonest, exp);
       }
-      if (this.used.size >= this.maxEntries) return false;
+      if (this.used.size >= this.maxEntries) {
+        this.fullUntil = soonest;
+        return false;
+      }
+      this.fullUntil = 0;
     }
     this.used.set(nonce, expiresAt);
     return true;

@@ -87,6 +87,13 @@ describe('public-edge shared bot filter (C1 / C5, #8199)', () => {
       expect(isAutomated(ua), `${label}: ${String(ua)}`).toBe(true);
     }
   });
+
+  it('evaluates adversarial repeated-token User-Agent strings in linear time (no ReDoS)', () => {
+    const adversarial = 'zalo'.repeat(8192);
+    const start = performance.now();
+    expect(isAutomated(adversarial)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(50);
+  });
 });
 
 describe('public-edge CSS tokens WCAG 1.4.11 contrast (F11, #8199)', () => {
