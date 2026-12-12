@@ -307,6 +307,32 @@ async function memberNameMap(ctx: QueryContext, ids: readonly string[]): Promise
   return new Map(rows.flatMap((r) => (r.display_name && r.display_name.trim() !== '' ? [[r.user_id, r.display_name.trim()] as const] : [])));
 }
 
+// Exact unreviewed hit counts per rule for one ended month, without the UI's per-rule or total hit caps.
+export async function financeUnusualEntryOpenCounts(
+  ctx: QueryContext,
+  input: { month: string; legalEntityId?: string | undefined },
+): Promise<Record<UnusualEntryRule, number>> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const { here, span: real, holidays } = await reviewSetup(ctx, entity, input.month);
+  const { rows } = await sql<Record<UnusualEntryRule, string>>`
+    ${hitsHead(ctx, entity, here.regime, real, holidays, null)}
+    SELECT
+      pg_catalog.count(*) FILTER (WHERE NOT reviewed AND rule = 'duplicate_invoice')::text AS duplicate_invoice,
+      pg_catalog.count(*) FILTER (WHERE NOT reviewed AND rule = 'control_manual')::text AS control_manual,
+      pg_catalog.count(*) FILTER (WHERE NOT reviewed AND rule = 'amount_outlier')::text AS amount_outlier,
+      pg_catalog.count(*) FILTER (WHERE NOT reviewed AND rule = 'new_account')::text AS new_account,
+      pg_catalog.count(*) FILTER (WHERE NOT reviewed AND rule = 'off_day')::text AS off_day
+    FROM hits`.execute(ctx.trx);
+  const r = rows[0];
+  return {
+    duplicate_invoice: Number(r?.duplicate_invoice ?? 0),
+    control_manual: Number(r?.control_manual ?? 0),
+    amount_outlier: Number(r?.amount_outlier ?? 0),
+    new_account: Number(r?.new_account ?? 0),
+    off_day: Number(r?.off_day ?? 0),
+  };
+}
+
 export async function financeUnusualEntries(ctx: QueryContext, input: { month: string; legalEntityId?: string | undefined }): Promise<FinanceUnusualEntries> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const { here, span: real, holidays } = await reviewSetup(ctx, entity, input.month);

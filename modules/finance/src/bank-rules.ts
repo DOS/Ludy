@@ -61,7 +61,7 @@ export async function learnedParties(
 }
 
 // Batched variant of learnedParties for a set of lines in one legal entity (#8170): executes a single SQL lookup
-// for all distinct text keys and counterparty accounts, and checks accountNumberIsOwn once per hit account.
+// for all distinct text keys and counterparty accounts, and checks account_number_is_own in one batched query for all hit accounts.
 export async function learnedPartiesBatch(
   ctx: QueryContext,
   legalEntityId: string,
@@ -128,10 +128,22 @@ export async function learnedPartiesBatch(
   }
 
   const ownCache = new Map<string, boolean>();
-  for (const accountKey of accountHitsByKey.keys()) {
-    const rawAccount = rawAccountByKey.get(accountKey);
-    if (!rawAccount) continue;
-    if (!ownCache.has(accountKey)) ownCache.set(accountKey, await accountNumberIsOwn(ctx, rawAccount));
+  const candidateAccounts = [
+    ...new Set(
+      [...accountHitsByKey.keys()]
+        .map((accountKey) => rawAccountByKey.get(accountKey))
+        .filter((raw): raw is string => Boolean(raw)),
+    ),
+  ];
+  if (candidateAccounts.length > 0) {
+    const { rows: ownRows } = await sql<{ digits: string; own: boolean }>`
+      SELECT u.d AS digits, ludy_finance.account_number_is_own(u.d) AS own
+      FROM pg_catalog.unnest(${candidateAccounts}::text[]) AS u(d)`.execute(ctx.trx);
+    const ownByDigits = new Map(ownRows.map((r) => [r.digits, r.own === true]));
+    for (const accountKey of accountHitsByKey.keys()) {
+      const rawAccount = rawAccountByKey.get(accountKey);
+      if (rawAccount) ownCache.set(accountKey, ownByDigits.get(rawAccount) ?? false);
+    }
   }
 
   for (const item of lineKeys) {
