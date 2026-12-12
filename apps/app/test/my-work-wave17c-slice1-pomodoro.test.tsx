@@ -135,12 +135,14 @@ describe('my-work-focus-timer pure helpers', () => {
     expect(resumed.remainingSeconds).toBe(900);
     expect(computeRemainingSeconds(resumed, startMs + 1_260_000)).toBe(840);
 
-    // Resuming a depleted session resets to full duration
+    // Resuming a depleted session preserves 0 remaining so phase completion runs cleanly
     const depleted = pauseFocusSession(session, startMs + 2_000_000);
     expect(depleted.remainingSeconds).toBe(0);
-    const restarted = resumeFocusSession(depleted, startMs + 2_001_000);
-    expect(restarted.remainingSeconds).toBe(1500);
-    expect(restarted.running).toBe(true);
+    const resumedDepleted = resumeFocusSession(depleted, startMs + 2_001_000);
+    expect(resumedDepleted.remainingSeconds).toBe(0);
+    expect(resumedDepleted.running).toBe(true);
+    expect(resumedDepleted.startedAtMs).toBe(startMs + 2_001_000);
+    expect(computeRemainingSeconds(resumedDepleted, startMs + 2_001_000)).toBe(0);
   });
 
   it('formats countdown cleanly in MM:SS', () => {

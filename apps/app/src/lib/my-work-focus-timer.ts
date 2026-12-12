@@ -255,10 +255,9 @@ export function resumeFocusSession(session: MyWorkFocusSession, nowMs: number = 
   if (session.running && session.startedAtMs !== null) {
     return session;
   }
-  const safeRemaining =
-    session.remainingSeconds > 0
-      ? Math.min(session.durationSeconds, Math.floor(session.remainingSeconds))
-      : session.durationSeconds;
+  const safeRemaining = Number.isFinite(session.remainingSeconds)
+    ? Math.max(0, Math.min(session.durationSeconds, Math.floor(session.remainingSeconds)))
+    : 0;
   return {
     ...session,
     remainingSeconds: safeRemaining,

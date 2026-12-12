@@ -1223,35 +1223,33 @@ export function MyWorkPage() {
   const [feedDialogOpen, setFeedDialogOpen] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [focusSession, setFocusSession] = useState<MyWorkFocusSession | null>(() => readFocusSession(slug));
+  const [prevFocusSlug, setPrevFocusSlug] = useState(slug);
+  const [focusSession, setFocusSession] = useState<MyWorkFocusSession | null>(null);
   const [focusOverlayOpen, setFocusOverlayOpen] = useState(false);
   const [focusNowMs, setFocusNowMs] = useState<number>(() => Date.now());
-  const [preferredFocusMinutes, setPreferredFocusMinutes] = useState<number>(() => {
-    const restored = readFocusSession(slug);
-    return restored && restored.mode === 'focus'
-      ? Math.min(FOCUS_CUSTOM_MAX_MINUTES, Math.max(FOCUS_CUSTOM_MIN_MINUTES, Math.round(restored.durationSeconds / 60)))
-      : 25;
-  });
+  const [preferredFocusMinutes, setPreferredFocusMinutes] = useState<number>(25);
   const [focusSyncPending, setFocusSyncPending] = useState(false);
-  const focusSessionRef = useRef<MyWorkFocusSession | null>(focusSession);
+  const focusSessionRef = useRef<MyWorkFocusSession | null>(null);
   const focusSyncBusyRef = useRef(false);
   const focusSyncCountRef = useRef(0);
   const focusPendingStopRef = useRef<Promise<void> | null>(null);
   const focusSlugRef = useRef(slug);
-  const prevFocusSlugRef = useRef(slug);
+  if (slug !== prevFocusSlug) {
+    setPrevFocusSlug(slug);
+    setFocusSession(null);
+    setFocusOverlayOpen(false);
+    setFocusSyncPending(false);
+    setPreferredFocusMinutes(25);
+  }
   useEffect(() => {
     focusSessionRef.current = focusSession;
   }, [focusSession]);
   useEffect(() => {
     focusSlugRef.current = slug;
-    if (prevFocusSlugRef.current === slug) return;
-    prevFocusSlugRef.current = slug;
+    focusSyncCountRef.current = 0;
     const restored = readFocusSession(slug);
     focusSessionRef.current = restored;
-    focusSyncCountRef.current = 0;
-    setFocusSyncPending(false);
     setFocusSession(restored);
-    setFocusOverlayOpen(false);
     setFocusNowMs(Date.now());
     setPreferredFocusMinutes(
       restored && restored.mode === 'focus'
