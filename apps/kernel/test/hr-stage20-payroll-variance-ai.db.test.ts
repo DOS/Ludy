@@ -243,13 +243,13 @@ suite('HR Stage 20 S20-2 Ly payroll variance digest AI (#8138)', () => {
     // 2. Cross-tenant 404 and cross-entity baseline 404
     await expect(
       o.query(o.admin, 'hr.payroll.variance.ai_source', { runId: otherOrgRun.runId }),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
     await expect(
       o.query(o.admin, 'hr.payroll.variance.ai_source', {
         runId: marRun.runId,
         baselineRunId: branchFebRun.runId,
       }),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_FOUND', status: 404 });
 
     // 3. Zero-PII enforcement in hr.payroll.variance.ai_source
     const source = await o.query<HrPayrollVarianceAiSource>(o.admin, 'hr.payroll.variance.ai_source', {
@@ -351,6 +351,7 @@ suite('HR Stage 20 S20-2 Ly payroll variance digest AI (#8138)', () => {
               generate: async () =>
                 metered('hr.payroll_variance_digest', async () => ({
                   output: { summary: 'unused', highlights: [], nextActions: [] },
+                  usage: { inputTokens: 0, outputTokens: 0 },
                 })),
             }),
         },
@@ -371,7 +372,29 @@ suite('HR Stage 20 S20-2 Ly payroll variance digest AI (#8138)', () => {
     expect(overBudgetRes.ai).toBe('over_budget');
     expect(overBudgetRes.summary).toContain('Payroll 2026-03 vs baseline 2026-02');
 
-    // 7. Audit rows filter AND outcome = 'ok' and contain zero PII
+    // 7. DraftBudget ticket exhaustion -> over_budget deterministic fallback and audit
+    const tightBudget = new DraftBudget({ perUserPerMinute: 1 });
+    expect(tightBudget.take(o.orgId, o.admin).allowed).toBe(true);
+    const ticketExhaustedRes = await summarizeHrPayrollVarianceWithLy(
+      hrPayrollVarianceAi(
+        {
+          hrPayrollVarianceDigest: async () => {
+            throw new Error('should not invoke reader when DraftBudget ticket is exhausted');
+          },
+        },
+        tightBudget,
+      ),
+      ports,
+      rt,
+      o.orgId,
+      asUser(o.admin),
+      { runId: marRun.runId, baselineRunId: febRun.runId, lang: 'vi' },
+      { admit: async () => {}, record: async () => {} },
+    );
+    expect(ticketExhaustedRes.ai).toBe('over_budget');
+    expect(ticketExhaustedRes.summary).toContain('2026-03');
+
+    // 8. Audit rows filter AND outcome = 'ok' and contain zero PII
     const auditRows = await adminPool.query<{ detail: string }>(
       `SELECT detail::text AS detail
          FROM ludy_kernel.audit_event
@@ -379,7 +402,8 @@ suite('HR Stage 20 S20-2 Ly payroll variance digest AI (#8138)', () => {
         ORDER BY id`,
       [o.orgId],
     );
-    expect(auditRows.rows.length).toBe(3);
+    expect(auditRows.rows.length).toBe(4);
+    expect(JSON.parse(auditRows.rows[3]!.detail)).toMatchObject({ outcome: 'over_budget' });
     for (const row of auditRows.rows) {
       expect(row.detail).not.toContain('Nguyễn Văn Bí Mật');
       expect(row.detail).not.toContain('Phòng Kinh Doanh Tuyệt Mật');

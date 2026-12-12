@@ -158,7 +158,7 @@ export async function summarizeHrPayrollVarianceWithLy(
 
   const ticket = ai.budget.take(orgId, actor.userId);
   if (!ticket.allowed) {
-    return finish('error', null, null, null);
+    return finish('over_budget', null, null, null);
   }
 
   try {
