@@ -35,6 +35,17 @@ import {
 } from '../../lib/sign-starter-pdf.ts';
 import { toast } from '../../lib/toast.ts';
 import type { SignCrmAutofillContact } from '../../lib/sign-crm-autofill.ts';
+import {
+  SIGN_NUMBERING_DEFAULT_SETTINGS,
+  SIGN_STARTER_KIND_CODE,
+  buildNumberRegister,
+  fetchNumberingEnvelopes,
+  findNumberConflicts,
+  loadNumberingSettings,
+  numberingYearFor,
+  suggestNextContractNumber,
+  titleWithContractNumber,
+} from '../../lib/sign-contract-numbering.ts';
 import { CrmPartyAutofillBar } from './crm-party-autofill-bar.tsx';
 
 interface EditableClauseDraft {
@@ -94,6 +105,7 @@ export function ContractDrafterDialog({
 }: ContractDrafterDialogProps) {
   const t = useTranslations('sign.drafter');
   const tClause = useTranslations('sign.clauseLibrary');
+  const tNumbering = useTranslations('sign.numbering');
   const common = useTranslations('common');
   const locale = useLocale();
 
@@ -192,6 +204,39 @@ export function ContractDrafterDialog({
   });
 
   const canWriteClauseLibrary = hasWriterRole && (clauseSnippetsQuery.data?.canManage ?? true);
+
+  // Contract number register (Slice 78, #8473): the next number for this kind and year, read from the
+  // envelope titles through the existing list API. A suggestion only: the person keeps or edits it.
+  const numberingQuery = useQuery({
+    queryKey: ['sign', 'numbering', 'envelopes', effectiveOrgSlug],
+    queryFn: async () => fetchNumberingEnvelopes((input) => signApi.listEnvelopes(input)),
+    enabled: open && hasWriterRole,
+    staleTime: 30_000,
+    retry: false,
+  });
+  // Re-read each time the dialog opens, so a pattern changed in the register drawer applies.
+  const numberingSettings = useMemo(
+    () => (open ? loadNumberingSettings(effectiveOrgSlug) : SIGN_NUMBERING_DEFAULT_SETTINGS),
+    [effectiveOrgSlug, open],
+  );
+  const numberRegister = useMemo(
+    () => buildNumberRegister(numberingQuery.data?.items ?? [], numberingSettings.pattern),
+    [numberingQuery.data?.items, numberingSettings.pattern],
+  );
+  const suggestedContractNumber = numberingQuery.data
+    ? suggestNextContractNumber(
+        numberRegister,
+        {
+          kind: SIGN_STARTER_KIND_CODE[templateKind],
+          year: numberingYearFor(effectiveDate),
+          org: numberingSettings.orgCode,
+        },
+        numberingSettings.pattern,
+      ).number
+    : null;
+  const contractNumberConflict = contractNumber.trim()
+    ? (findNumberConflicts(numberRegister, contractNumber.trim(), numberingSettings.pattern)[0] ?? null)
+    : null;
   const sortedClauseSnippets = useMemo(() => {
     const items = clauseSnippetsQuery.data?.items ?? [];
     return [...items].sort((a, b) => {
@@ -489,7 +534,8 @@ export function ContractDrafterDialog({
 
       if (target === 'envelope') {
         const created = await signApi.createEnvelope({
-          title: rendered.title,
+          // The number goes in front of the title so the contract number register can read it back.
+          title: titleWithContractNumber(rendered.title, variables.contractNumber ?? ''),
           routingMode: 'parallel',
           sourceFileId: uploaded.fileId,
         });
@@ -625,8 +671,46 @@ export function ContractDrafterDialog({
                 id="drafter-contract-number"
                 value={contractNumber}
                 className="min-h-11"
+                placeholder={suggestedContractNumber ?? undefined}
+                aria-describedby={suggestedContractNumber ? 'drafter-contract-number-hint' : undefined}
                 onChange={(e) => setContractNumber(e.target.value)}
+                data-testid="drafter-contract-number-input"
               />
+              {suggestedContractNumber ? (
+                <div
+                  className="flex flex-wrap items-center gap-2 text-muted-foreground"
+                  data-testid="drafter-contract-number-suggestion"
+                >
+                  <span id="drafter-contract-number-hint">
+                    {tNumbering('suggestedHint', { number: suggestedContractNumber })}
+                  </span>
+                  {contractNumber.trim() !== suggestedContractNumber ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="min-h-11"
+                      onClick={() => setContractNumber(suggestedContractNumber)}
+                      data-testid="drafter-contract-number-suggest"
+                    >
+                      {tNumbering('useSuggested')}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {contractNumberConflict ? (
+                <p className="text-warning" role="status" data-testid="drafter-contract-number-duplicate">
+                  {tNumbering('duplicateWarning', { title: contractNumberConflict.title })}
+                </p>
+              ) : null}
+              {contractNumber.trim() ? (
+                <p className="text-muted-foreground">{tNumbering('numberInTitleHint')}</p>
+              ) : null}
+              {numberingQuery.data?.truncated ? (
+                <p className="text-muted-foreground" data-testid="drafter-contract-number-truncated">
+                  {tNumbering('truncatedHint')}
+                </p>
+              ) : null}
             </div>
           </div>
 
