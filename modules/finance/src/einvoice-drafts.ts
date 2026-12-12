@@ -308,11 +308,11 @@ export async function listEInvoiceDrafts(
     if (!firstKind.has(c.original_draft_id)) firstKind.set(c.original_draft_id, c.correction_kind);
     if (c.correction_kind === 'replacement') replaced.add(c.original_draft_id);
   }
-  const items: EInvoiceDraftSummary[] = rows.map((row) => {
+  const items: EInvoiceDraftSummary[] = rows.map((row): EInvoiceDraftSummary => {
     const seriesSymbol = row.series_id ? (seriesSymbols.get(row.series_id) ?? null) : null;
     const seriesKind = seriesSymbol ? classifyEInvoiceSeries(seriesSymbol) : null;
     const draft = buildDraft(row, linesByDraft.get(row.id) ?? [], today, rateDateOf(row, row.original_draft_id ? (originals.get(row.original_draft_id) ?? null) : null), seriesSymbol);
-    const correction =
+    const correction: EInvoiceDraftSummary['correction'] =
       (row.correction_kind === 'adjustment' || row.correction_kind === 'replacement') && row.original_draft_id
         ? { kind: row.correction_kind, originalDraftId: row.original_draft_id }
         : null;
