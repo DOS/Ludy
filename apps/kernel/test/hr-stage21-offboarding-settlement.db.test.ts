@@ -557,13 +557,21 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
       'exemptOffboardingSeverance' in (lineLeaveOnly.breakdown as { tax: Record<string, unknown> }).tax,
     ).toBe(false);
 
-    // Approve payroll run (R3 MFA), then sync_final_settlement must refuse 409 HR_RUN_NOT_DRAFT.
+    // Approve payroll run (R3 MFA):
+    // - pre_exit_readiness.draftPayroll becomes null
+    // - explicit non-draft payrollRunId refuses 409 HR_RUN_NOT_DRAFT
+    // - omitted payrollRunId refuses 409 HR_OFFBOARDING_DRAFT_PAYROLL_REQUIRED
     await o1.exec(
       o1.owner,
       'hr.payroll.run.approve',
       { runId: draftRun.runId, fingerprint: sheetLeaveOnly.fingerprint, acceptFlags: true },
       asMfa(o1.owner),
     );
+    const checklistAfterApprove = await o1.query<HrOffboardingChecklistView>(o1.admin, 'hr.offboarding.checklist', {
+      employeeId: o1.emp1,
+      endedOn: exitDate,
+    });
+    expect(checklistAfterApprove.preExitReadiness.draftPayroll).toBeNull();
     await expect(
       o1.exec(o1.admin, 'hr.offboarding.sync_final_settlement', {
         employeeId: o1.emp1,
@@ -571,6 +579,12 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
         endedOn: exitDate,
       }),
     ).rejects.toMatchObject({ code: 'HR_RUN_NOT_DRAFT', status: 409 });
+    await expect(
+      o1.exec(o1.admin, 'hr.offboarding.sync_final_settlement', {
+        employeeId: o1.emp1,
+        endedOn: exitDate,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_OFFBOARDING_DRAFT_PAYROLL_REQUIRED', status: 409 });
 
     // 4. RBAC (member/viewer 403), cross-tenant 404, le_scope 403, erased 409.
     for (const denied of [o1.staff1, o1.viewer]) {

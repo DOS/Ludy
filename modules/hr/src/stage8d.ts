@@ -410,6 +410,8 @@ async function buildChecklistState(
     .where('pr.legal_entity_id', '=', emp.legal_entity_id)
     .where('pr.month', '=', targetPayrollMonth)
     .where('pr.status', '=', 'draft')
+    .orderBy('pr.created_at', 'desc')
+    .orderBy('pr.id', 'desc')
     .executeTakeFirst();
 
   const assetsById = new Map(assetRows.map((a) => [a.id, a]));
@@ -1479,6 +1481,9 @@ export const offboardingSyncFinalSettlement = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', emp.legal_entity_id)
         .where('month', '=', targetMonth)
+        .where('status', '=', 'draft')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
         .executeTakeFirst();
       if (!foundByMonth) {
         throw new DomainError(
