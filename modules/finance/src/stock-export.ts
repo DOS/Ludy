@@ -8,6 +8,7 @@ import { zId, zStockMonth, type StockCard, type StockCostingMethod, type StockRe
 import type { MemberRole } from '@ludy/db';
 import { defineCommand } from '@ludy/kernel-runtime';
 import { decimalCell, setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
 
 const monthLabel = (month: string) => `${month.slice(5, 7)}/${month.slice(0, 4)}`;
 const SOURCES: Record<string, string> = {
@@ -168,11 +169,12 @@ export const exportStock = defineCommand({
   sideEffect: 'none',
   access: ALL,
   handler: async (ctx, input) => {
+    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : undefined;
     ctx.audit({
       month: input.month,
       items: input.items,
       card: input.card,
-      ...(input.legalEntityId ? { legal_entity_id: input.legalEntityId } : {}),
+      ...(legalEntityId ? { legal_entity_id: legalEntityId } : {}),
       ...(input.warehouseId ? { warehouse_id: input.warehouseId } : {}),
     });
     return { ok: true as const };
