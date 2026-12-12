@@ -100,6 +100,11 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
+    'ludy_ads.autoboost_release_posts(uuid)',
+    'sealed-context release of one automated Boost rule\'s inert post rows (refused, or launched with a launch a switch-off cancelled): needs ctx_org_id, a user actor who approved the rule in this very transaction (approved_at is not before the transaction start) and the caller\'s legal-entity scope; reached only inside the Runtime-gated ads.autoboost.enable execution',
+    { reason: '#8201 (autoboost refused posts and re-approval release, step 1; the migration lands in the follow-up PR)', expires: '2027-01-31' },
+  ],
+  [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
