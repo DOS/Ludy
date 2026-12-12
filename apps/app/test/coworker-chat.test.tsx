@@ -914,6 +914,9 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(html).toContain('data-testid="vy-drawer-ai-off"');
     expect(html).toContain('data-testid="vy-drawer-today-summary"');
     expect(html).toContain('href="/o/acme/inbox"');
+    // Embedded in VyDrawer: single-coworker attribution and disclaimer are suppressed on unavailable states (#8388).
+    expect(html).not.toContain('data-testid="coworker-attribution"');
+    expect(html).not.toContain('data-testid="coworker-chat-disclaimer"');
   });
 
   it('shows calm loading skeleton before GET /coworkers resolves and never flashes composer when unconfigured', async () => {
@@ -955,6 +958,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-status')), 'unconfigured status shown');
     expect(findByTestId(container, 'coworker-chat-status')!.attrs.get('data-status')).toBe('unconfigured');
     expect(findByTestId(container, 'coworker-chat-input')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-disclaimer')).toBeUndefined();
   });
 
   it('maps session.error codes safely without rendering raw untrusted external text and clears streaming label', async () => {
@@ -1164,5 +1168,101 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(findByTestId(container, `coworker-thread-${THREAD_GM_ID}`)).toBeUndefined();
     expect(findByTestId(container, 'coworker-message-user')).toBeUndefined();
     await waitUntil(() => apiState.queryClient.isFetching() === 0, 'org B queries settled');
+  });
+
+  it('resets transient errors on close and switches back to Vy (gm) when an initialPrompt arrives while mounted (#8388)', async () => {
+    let failNextCreate = true;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify({ enabled: true, coworkers: ACTIVE_ENTITLEMENTS }), { status: 200 });
+      }
+      if (url.includes('/threads?') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+      }
+      if (url.endsWith('/coworkers/gm/threads') && method === 'POST' && failNextCreate) {
+        failNextCreate = false;
+        return new Response(JSON.stringify({ code: 'KILL_SWITCH_ON', message: 'Paused' }), { status: 403 });
+      }
+      return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    let setHostState!: (next: { open: boolean; prompt: string | null }) => void;
+    function Host() {
+      const [state, setState] = useState<{ open: boolean; prompt: string | null }>({ open: true, prompt: null });
+      setHostState = setState;
+      return (
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open={state.open}
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+              initialPrompt={state.prompt}
+              embedded
+            />
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    await act(async () => {
+      root.render(<Host />);
+    });
+
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer ready');
+
+    // Trigger transient KILL_SWITCH_ON error.
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Thu gui');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(
+      () => findByTestId(container, 'coworker-chat-status')?.attrs.get('data-status') === 'killSwitch',
+      'killSwitch error promoted',
+    );
+
+    // Close and reopen: transient error must be cleared so composer is usable again.
+    await act(async () => {
+      setHostState({ open: false, prompt: null });
+    });
+    await act(async () => {
+      setHostState({ open: true, prompt: null });
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer restored after reopen');
+
+    // Switch to finance coworker, close, then reopen with an initialPrompt from HomeVyBar: must switch back to gm.
+    await act(async () => {
+      clickNode(findByTestId(container, 'coworker-switch-finance')!);
+    });
+    await waitUntil(
+      () => findByTestId(container, 'coworker-chat-panel')?.attrs.get('data-coworker') === 'finance',
+      'switched to finance',
+    );
+
+    await act(async () => {
+      setHostState({ open: false, prompt: null });
+    });
+    await act(async () => {
+      setHostState({ open: true, prompt: 'Hom nay co gi?' });
+    });
+    await waitUntil(
+      () =>
+        findByTestId(container, 'coworker-chat-panel')?.attrs.get('data-coworker') === 'gm' &&
+        findByTestId(container, 'coworker-chat-input')?.value === 'Hom nay co gi?',
+      'reset back to gm with initialPrompt',
+    );
   });
 });
