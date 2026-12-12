@@ -231,7 +231,11 @@ suite('the account ledger window and the journal pages (#8172)', () => {
     expect((await query<{ total: number }>(o, 'finance.journal.count', { legalEntityId: o.branch })).total).toBe(2);
   });
 
-  it('refuses a cursor that names no entry of the org', async () => {
+  it('refuses a cursor that names no entry of the org or of the entity asked for', async () => {
     await expect(query(o, 'finance.journal.list', { legalEntityId: o.entity, limit: 5, before: randomUUID() })).rejects.toMatchObject({ code: 'JOURNAL_CURSOR_NOT_FOUND' });
+    // Nor one of another entity of the org: the cursor is for the entity asked for.
+    const branchEntry = (await query<JournalEntry[]>(o, 'finance.journal.list', { legalEntityId: o.branch }))[0];
+    expect(branchEntry).toBeDefined();
+    await expect(query(o, 'finance.journal.list', { legalEntityId: o.entity, limit: 5, before: branchEntry?.id })).rejects.toMatchObject({ code: 'JOURNAL_CURSOR_NOT_FOUND' });
   });
 });

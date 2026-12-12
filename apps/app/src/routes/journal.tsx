@@ -201,7 +201,8 @@ export function JournalPage() {
   });
   const total = useQuery({ ...orpc.journal.count.queryOptions({ input: { ...range, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
   const loaded = pages.data?.pages.flat();
-  const journal = { data: loaded, isPending: pages.isPending, error: pages.error, refetch: pages.refetch, isFetching: pages.isFetching };
+  // A failed read of a later page keeps the entries already loaded on screen: the error replaces the list only when there is nothing to show.
+  const journal = { data: loaded, isPending: pages.isPending, isSuccess: pages.isSuccess, error: pages.data ? null : pages.error, refetch: pages.refetch, isFetching: pages.isFetching };
   const org = useQuery(orpc.org.get.queryOptions());
   const notes = notesInstalled();
 

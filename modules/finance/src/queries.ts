@@ -337,16 +337,15 @@ async function loadEntries(
   if (filter.legalEntityId) entries = entries.where('j.legal_entity_id', '=', filter.legalEntityId);
   if (filter.from) entries = entries.where('j.entry_date', '>=', filter.from);
   if (filter.to) entries = entries.where('j.entry_date', '<=', filter.to);
-  // The next page (#8172): the entries after the one named, in the order above. The entry must be one of the org's, else the cursor is refused rather than read as "no more".
+  // The next page (#8172): the entries after the one named, in the order above. The entry must be one of the org's (and of the entity asked for), else the cursor is refused rather than read as "no more". The
+  // cursor's own date, created_at and id are compared inside the statement: created_at has microseconds and a JavaScript Date keeps only milliseconds, so it must never make the round trip through the driver.
   if (filter.before) {
-    const cursor = await ctx.trx
-      .selectFrom('ludy_finance.journal_entry')
-      .select(['entry_date', 'created_at', 'id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', filter.before)
-      .executeTakeFirst();
-    if (!cursor) throw new DomainError('JOURNAL_CURSOR_NOT_FOUND', 404, 'Không tìm thấy bút toán để đọc tiếp');
-    entries = entries.where(sql<boolean>`(j.entry_date, j.created_at, j.id) < (${cursor.entry_date}::date, ${cursor.created_at}::timestamptz, ${cursor.id}::uuid)`);
+    let cursor = ctx.trx.selectFrom('ludy_finance.journal_entry').select('id').where('org_id', '=', ctx.orgId).where('id', '=', filter.before);
+    if (filter.legalEntityId) cursor = cursor.where('legal_entity_id', '=', filter.legalEntityId);
+    if (!(await cursor.executeTakeFirst())) throw new DomainError('JOURNAL_CURSOR_NOT_FOUND', 404, 'Không tìm thấy bút toán để đọc tiếp');
+    entries = entries.where(
+      sql<boolean>`(j.entry_date, j.created_at, j.id) < (SELECT c.entry_date, c.created_at, c.id FROM ludy_finance.journal_entry AS c WHERE c.org_id = ${ctx.orgId} AND c.id = ${filter.before})`,
+    );
   }
   const rows = await entries.execute();
   if (rows.length === 0) return [];
