@@ -238,14 +238,14 @@ export const esignEn: EsignCopy = {
       gpsBadge: 'GPS cleared',
     },
     sealing: {
-      title: 'SHA-256 sealing & Q1-Q4 Vault',
+      title: 'SHA-256 seal, verify sheet & Q1-Q4 Vault',
       sub: 'QR verify · Bulk paper-signed PDF archive · Folders & Starred',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
       nodes: ['Signed', 'Q1-Q4 folders', 'A4 minutes'],
     },
     obligationsAndPlaybook: {
-      title: 'Renewal Compare, Radar & Playbook',
+      title: 'Renewal calendar, compare & playbook',
       sub: 'Renewals & recurring fees by month/quarter · 6-rule playbook',
       milestones: ['Old-vs-new diff', 'VietQR & >48h', '1-click addendum'],
       diffOld: 'Penalty 12%',
