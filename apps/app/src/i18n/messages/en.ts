@@ -37396,6 +37396,12 @@ export const en = {
       templateCreatedToast: 'Saved draft template "{title}" ({docs} documents).',
       sizeLimitExceeded: 'Total PDF size exceeds the {maxMb} MB limit for one bundle.',
       docCountBadge: '{count} files',
+      neutralPartyALabel: 'Party A (Sender)',
+      neutralPartyBLabel: 'Party B (Counterparty)',
+      maxDocsReplaceHint: 'Bundle reached the {max}-document limit. Remove one document to add a suggested companion.',
+      orgContextChangedError: 'Active organization changed mid-operation. Stopped creating the bundle to protect tenant isolation.',
+      storageBlockedNotice: 'Browser storage is unavailable. Custom preset changes apply to this session only.',
+      offlineFallbackToastSuffix: 'Some files used the compact offline PDF fallback; please review clauses before sending.',
     },
     ceremonyPreview: {
       triggerButton: 'Preview filled draft',

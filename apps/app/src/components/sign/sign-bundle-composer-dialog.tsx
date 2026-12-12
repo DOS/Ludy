@@ -35,6 +35,7 @@ import {
   buildComposerDocsFromPreset,
   deleteCustomPacketPreset,
   executeComposedBundleAction,
+  formatLocalIsoDate,
   getVerticalPacketPreset,
   loadSavedCustomPacketPresets,
   parseComposerContractValue,
@@ -48,6 +49,7 @@ import {
   type SignVerticalPacketPresetDef,
   type SignVerticalPacketPresetId,
 } from '../../lib/sign-packet-presets.ts';
+import { neutralizeClientContractText } from '../../lib/sign-starter-pdf.ts';
 import { toast } from '../../lib/toast.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
@@ -73,8 +75,6 @@ interface VyBundleReviewState {
   readonly summaryNote: string;
   readonly notes: ReadonlyArray<{ heading: string; body: string }>;
 }
-
-const TODAY_ISO = () => new Date().toISOString().slice(0, 10);
 
 export function SignBundleComposerDialog({
   open,
@@ -102,12 +102,10 @@ export function SignBundleComposerDialog({
   const [partyBLabel, setPartyBLabel] = useState(() => (isVi ? initialPreset.partyBLabelVi : initialPreset.partyBLabelEn));
   const [partyAName, setPartyAName] = useState(() => orgName?.trim() ?? '');
   const [partyBName, setPartyBName] = useState('');
-  const [effectiveDate, setEffectiveDate] = useState(TODAY_ISO);
+  const [effectiveDate, setEffectiveDate] = useState(() => formatLocalIsoDate());
   const [contractValue, setContractValue] = useState('');
   const [currency, setCurrency] = useState<SignContractCurrency>('VND');
-  const [savedPresets, setSavedPresets] = useState<SignSavedCustomPacketPreset[]>(() =>
-    loadSavedCustomPacketPresets(resolvedOrgScope),
-  );
+  const [savedPresets, setSavedPresets] = useState<SignSavedCustomPacketPreset[]>([]);
   const [presetSaveName, setPresetSaveName] = useState('');
   const [vyPending, setVyPending] = useState(false);
   const [vyReview, setVyReview] = useState<VyBundleReviewState | null>(null);
@@ -116,11 +114,40 @@ export function SignBundleComposerDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const wasOpenRef = useRef(false);
+  const lastOrgScopeRef = useRef<string | null | undefined>(resolvedOrgScope);
+  const vyRequestSeqRef = useRef(0);
 
+  // Reset all org-scoped form and AI state whenever the active organization changes so no Party/value/Vy data carries across tenants.
+  useEffect(() => {
+    if (lastOrgScopeRef.current !== resolvedOrgScope) {
+      lastOrgScopeRef.current = resolvedOrgScope;
+      vyRequestSeqRef.current += 1;
+      const defaultPreset = SIGN_VERTICAL_PACKET_PRESETS[0]!;
+      setSelectedPresetId(defaultPreset.id);
+      setDocs(buildComposerDocsFromPreset(defaultPreset));
+      setBundleTitle(isVi ? defaultPreset.titleVi : defaultPreset.titleEn);
+      setPartyALabel(isVi ? defaultPreset.partyALabelVi : defaultPreset.partyALabelEn);
+      setPartyBLabel(isVi ? defaultPreset.partyBLabelVi : defaultPreset.partyBLabelEn);
+      setPartyAName(orgName?.trim() ?? '');
+      setPartyBName('');
+      setEffectiveDate(formatLocalIsoDate());
+      setContractValue('');
+      setCurrency('VND');
+      setPresetSaveName('');
+      setVyPending(false);
+      setVyReview(null);
+      setVyNotice(null);
+      setFormError(null);
+      setSavedPresets(open ? loadSavedCustomPacketPresets(resolvedOrgScope) : []);
+    }
+  }, [resolvedOrgScope, orgName, isVi, open]);
+
+  // Lazy-load org saved presets and refresh local default date / org name only when the dialog opens.
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setSavedPresets(loadSavedCustomPacketPresets(resolvedOrgScope));
       setPartyAName((prev) => prev || (orgName?.trim() ?? ''));
+      setEffectiveDate((prev) => prev || formatLocalIsoDate());
       setFormError(null);
       setVyNotice(null);
     }
@@ -131,6 +158,13 @@ export function SignBundleComposerDialog({
   const amountValidation = useMemo(() => parseComposerContractValue(contractValue), [contractValue]);
   const selectionValidation = useMemo(() => validateComposerSelection(docs), [docs]);
 
+  const invalidateVyReview = () => {
+    vyRequestSeqRef.current += 1;
+    setVyPending(false);
+    setVyReview(null);
+    setVyNotice(null);
+  };
+
   const applyVerticalPreset = (preset: SignVerticalPacketPresetDef) => {
     setSelectedPresetId(preset.id);
     setDocs(buildComposerDocsFromPreset(preset));
@@ -138,51 +172,65 @@ export function SignBundleComposerDialog({
     setPartyALabel(isVi ? preset.partyALabelVi : preset.partyALabelEn);
     setPartyBLabel(isVi ? preset.partyBLabelVi : preset.partyBLabelEn);
     setFormError(null);
-    setVyReview(null);
-    setVyNotice(null);
+    invalidateVyReview();
   };
 
   const applySavedPreset = (preset: SignSavedCustomPacketPreset) => {
     setSelectedPresetId('custom');
     setDocs(buildComposerDocsFromKinds(preset.documentKinds, preset.id));
     setBundleTitle(preset.name);
+    setPartyALabel(t('neutralPartyALabel'));
+    setPartyBLabel(t('neutralPartyBLabel'));
     setCurrency(preset.currency);
     setFormError(null);
-    setVyReview(null);
-    setVyNotice(null);
+    invalidateVyReview();
   };
 
   const handleAddDoc = (kind: SignStarterTemplateKind) => {
+    setSelectedPresetId('custom');
     setDocs((prev) => addComposerDocument(prev, kind));
     setFormError(null);
+    invalidateVyReview();
   };
 
   const handleRemoveDoc = (docId: string) => {
+    setSelectedPresetId('custom');
     setDocs((prev) => removeComposerDocument(prev, docId));
     setFormError(null);
+    invalidateVyReview();
   };
 
   const handleMoveDoc = (index: number, direction: 'up' | 'down') => {
+    setSelectedPresetId('custom');
     setDocs((prev) => reorderComposerDocument(prev, index, direction));
+    invalidateVyReview();
   };
 
   const handleSavePreset = () => {
-    const cleanName = presetSaveName.trim();
+    const cleanName = neutralizeClientContractText(presetSaveName).slice(0, SIGN_CUSTOM_PRESET_NAME_MAX);
     if (!cleanName || !selectionValidation.ok) return;
-    const updated = saveCustomPacketPreset(resolvedOrgScope, {
+    const result = saveCustomPacketPreset(resolvedOrgScope, {
       name: cleanName,
       documentKinds: docs.map((doc) => doc.kind),
       currency,
     });
-    setSavedPresets(updated);
+    setSavedPresets(result.presets);
     setPresetSaveName('');
-    toast(t('presetSavedToast', { name: cleanName }));
+    if (result.persisted) {
+      toast(t('presetSavedToast', { name: cleanName }));
+    } else {
+      toast(t('storageBlockedNotice'), 'error');
+    }
   };
 
   const handleDeletePreset = (preset: SignSavedCustomPacketPreset) => {
-    const updated = deleteCustomPacketPreset(resolvedOrgScope, preset.id);
-    setSavedPresets(updated);
-    toast(t('presetDeletedToast', { name: preset.name }));
+    const result = deleteCustomPacketPreset(resolvedOrgScope, preset.id);
+    setSavedPresets(result.presets);
+    if (result.persisted) {
+      toast(t('presetDeletedToast', { name: preset.name }));
+    } else {
+      toast(t('storageBlockedNotice'), 'error');
+    }
   };
 
   const handleAskVy = async () => {
@@ -191,6 +239,10 @@ export function SignBundleComposerDialog({
       setFormError(t('invalidAmountError'));
       return;
     }
+    const reqSeq = vyRequestSeqRef.current + 1;
+    vyRequestSeqRef.current = reqSeq;
+    const pinnedOrg = resolvedOrgScope ?? null;
+
     setVyPending(true);
     setVyNotice(null);
     setFormError(null);
@@ -218,6 +270,10 @@ export function SignBundleComposerDialog({
         instructions,
       });
 
+      if (vyRequestSeqRef.current !== reqSeq || (pinnedOrg !== null && lastOrgScopeRef.current !== pinnedOrg)) {
+        return;
+      }
+
       if (res.ai !== 'used') {
         setVyNotice(t('vyUnavailableNotice'));
         return;
@@ -232,9 +288,13 @@ export function SignBundleComposerDialog({
         })),
       });
     } catch {
-      setVyNotice(t('vyUnavailableNotice'));
+      if (vyRequestSeqRef.current === reqSeq) {
+        setVyNotice(t('vyUnavailableNotice'));
+      }
     } finally {
-      setVyPending(false);
+      if (vyRequestSeqRef.current === reqSeq) {
+        setVyPending(false);
+      }
     }
   };
 
@@ -253,6 +313,7 @@ export function SignBundleComposerDialog({
       return;
     }
 
+    const pinnedOrg = resolvedOrgScope ?? getCurrentOrg();
     busyRef.current = true;
     setSubmittingMode(mode);
     setFormError(null);
@@ -264,7 +325,7 @@ export function SignBundleComposerDialog({
         ? isVi
           ? activePreset.descriptionVi
           : activePreset.descriptionEn
-        : undefined;
+        : docs.map((doc) => (isVi ? doc.labelVi : doc.labelEn)).join(' + ');
 
       const result = await executeComposedBundleAction({
         mode,
@@ -282,14 +343,19 @@ export function SignBundleComposerDialog({
           effectiveDate,
         },
         maxBytes: SIGN_PACKET_MAX_BYTES,
+        isContextActive: () => {
+          if (pinnedOrg === null) return true;
+          const liveOrg = getCurrentOrg();
+          return liveOrg === null || liveOrg === pinnedOrg;
+        },
         api: {
           renderStarterContractPdf: signApi.renderStarterContractPdf,
-          uploadSignPdf,
+          uploadSignPdf: (file) => uploadSignPdf(file, pinnedOrg),
           createTemplate: signApi.createTemplate,
           addTemplateDocument: signApi.addTemplateDocument,
           setTemplateRoles: signApi.setTemplateRoles,
           setTemplateFields: signApi.setTemplateFields,
-          createEnvelope: signApi.createEnvelope,
+          createEnvelope: (payload) => signApi.createEnvelope(payload, pinnedOrg),
           addEnvelopeDocument: signApi.addEnvelopeDocument,
           addSigner: signApi.addSigner,
           setFields: signApi.setFields,
@@ -297,7 +363,11 @@ export function SignBundleComposerDialog({
       });
 
       if (!result.ok) {
-        if (result.code === 'SIZE_LIMIT_EXCEEDED') {
+        if (result.code === 'ORG_CONTEXT_CHANGED') {
+          const msg = t('orgContextChangedError');
+          setFormError(msg);
+          toast(msg, 'error');
+        } else if (result.code === 'SIZE_LIMIT_EXCEEDED') {
           const msg = t('sizeLimitExceeded', { maxMb: '25' });
           setFormError(msg);
           toast(msg, 'error');
@@ -311,13 +381,15 @@ export function SignBundleComposerDialog({
         return;
       }
 
+      const fallbackSuffix = result.usedOfflineFallback ? ` ${t('offlineFallbackToastSuffix')}` : '';
+
       if (result.mode === 'template') {
         await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
         toast(
-          t('templateCreatedToast', {
+          `${t('templateCreatedToast', {
             title: bundleTitle.trim(),
             docs: String(result.documentCount),
-          }),
+          })}${fallbackSuffix}`,
         );
         await onTemplateCreated?.(result.templateId, selectedPresetId);
         onOpenChange(false);
@@ -326,10 +398,10 @@ export function SignBundleComposerDialog({
 
       await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
       toast(
-        t('draftCreatedToast', {
+        `${t('draftCreatedToast', {
           title: bundleTitle.trim(),
           docs: String(result.documentCount),
-        }),
+        })}${fallbackSuffix}`,
       );
       await onDraftCreated?.(result.envelopeId, selectedPresetId);
       onOpenChange(false);
@@ -345,6 +417,7 @@ export function SignBundleComposerDialog({
 
   const isSubmitting = submittingMode !== null;
   const canSubmit = canWrite && !isSubmitting && selectionValidation.ok && amountValidation.ok && bundleTitle.trim().length > 0;
+  const amountErrorId = `${idPrefix}-amount-error`;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -408,7 +481,7 @@ export function SignBundleComposerDialog({
                   >
                     <button
                       type="button"
-                      className="min-h-11 py-1 text-xs font-medium text-foreground hover:underline"
+                      className="min-h-11 rounded-md py-1 text-xs font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => applySavedPreset(preset)}
                       data-testid={`bundle-saved-preset-${preset.id}`}
                     >
@@ -423,7 +496,7 @@ export function SignBundleComposerDialog({
                         aria-label={t('deletePresetAria', { name: preset.name })}
                         onClick={() => handleDeletePreset(preset)}
                       >
-                        x
+                        ×
                       </Button>
                     ) : null}
                   </div>
@@ -609,6 +682,7 @@ export function SignBundleComposerDialog({
                   value={contractValue}
                   placeholder={t('contractValuePlaceholder')}
                   aria-invalid={!amountValidation.ok}
+                  aria-describedby={!amountValidation.ok ? amountErrorId : undefined}
                   onChange={(e) => setContractValue(e.target.value)}
                   className="min-h-11 text-xs"
                   data-testid="bundle-composer-value-input"
@@ -632,7 +706,7 @@ export function SignBundleComposerDialog({
             </div>
 
             {!amountValidation.ok ? (
-              <div data-testid="bundle-composer-amount-error">
+              <div id={amountErrorId} data-testid="bundle-composer-amount-error">
                 <ErrorText>{t('invalidAmountError')}</ErrorText>
               </div>
             ) : null}
@@ -643,32 +717,39 @@ export function SignBundleComposerDialog({
             <p className="font-medium text-foreground">{t('completenessHeading')}</p>
 
             {recommendations.length > 0 ? (
-              <ul className="space-y-1.5">
-                {recommendations.map((rec) => (
-                  <li
-                    key={rec.reasonCode}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-2"
-                    data-testid={`bundle-recommendation-${rec.kind}`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <p className="font-medium text-foreground">{isVi ? rec.labelVi : rec.labelEn}</p>
-                      <p className="text-[11px] text-muted-foreground">
-                        {isVi ? rec.rationaleVi : rec.rationaleEn}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11 shrink-0"
-                      disabled={docs.length >= SIGN_PACKET_MAX_DOCS || isSubmitting}
-                      onClick={() => handleAddDoc(rec.kind)}
+              <div className="space-y-1.5">
+                {docs.length >= SIGN_PACKET_MAX_DOCS ? (
+                  <p className="text-[11px] text-muted-foreground" data-testid="bundle-composer-max-replace-hint">
+                    {t('maxDocsReplaceHint', { max: String(SIGN_PACKET_MAX_DOCS) })}
+                  </p>
+                ) : null}
+                <ul className="space-y-1.5">
+                  {recommendations.map((rec) => (
+                    <li
+                      key={rec.reasonCode}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-2"
+                      data-testid={`bundle-recommendation-${rec.kind}`}
                     >
-                      {t('addSuggestedButton')}
-                    </Button>
-                  </li>
-                ))}
-              </ul>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-medium text-foreground">{isVi ? rec.labelVi : rec.labelEn}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {isVi ? rec.rationaleVi : rec.rationaleEn}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 shrink-0"
+                        disabled={docs.length >= SIGN_PACKET_MAX_DOCS || isSubmitting}
+                        onClick={() => handleAddDoc(rec.kind)}
+                      >
+                        {t('addSuggestedButton')}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : (
               <p className="text-muted-foreground" data-testid="bundle-composer-completeness-ok">
                 {t('completenessAllGood')}
@@ -752,7 +833,7 @@ export function SignBundleComposerDialog({
                   variant="outline"
                   size="sm"
                   className="min-h-11 shrink-0"
-                  disabled={!presetSaveName.trim() || !selectionValidation.ok || isSubmitting}
+                  disabled={!neutralizeClientContractText(presetSaveName) || !selectionValidation.ok || isSubmitting}
                   onClick={handleSavePreset}
                   data-testid="bundle-composer-save-preset-btn"
                 >

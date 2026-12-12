@@ -20,6 +20,7 @@ import {
   buildComposerDocsFromPreset,
   deleteCustomPacketPreset,
   executeComposedBundleAction,
+  formatLocalIsoDate,
   getVerticalPacketPreset,
   loadSavedCustomPacketPresets,
   parseComposerContractValue,
@@ -140,6 +141,12 @@ describe('sign-packet-presets vertical catalog & composer engine (Slice 70)', ()
       expect(preset.titleVi).not.toMatch(/[\u2013\u2014]/);
       expect(preset.titleEn).not.toMatch(/[\u2013\u2014]/);
     }
+
+    // Distribution pack aligns Party A = Buyer/Distributor and Party B = Seller/Supplier to match goods_purchase.
+    const dist = getVerticalPacketPreset('distribution_logistics');
+    expect(dist.partyALabelEn).toContain('Buyer');
+    expect(dist.partyBLabelEn).toContain('Seller');
+    expect(formatLocalIsoDate(new Date(2026, 11, 12, 1, 30, 0))).toBe('2026-12-12');
   });
 
   it('adds, removes, and reorders documents while enforcing 2-5 doc bounds and 25 MiB byte cap', () => {
@@ -236,6 +243,7 @@ describe('sign-packet-presets vertical catalog & composer engine (Slice 70)', ()
     const fullItPack = buildComposerDocsFromPreset(getVerticalPacketPreset('it_web_delivery'));
     expect(recommendMissingPacketDocuments(fullItPack)).toEqual([]);
 
+    // Even at max 5 docs, missing companions are still surfaced so the user knows what is absent.
     const fiveDocs = buildComposerDocsFromKinds([
       'service_agreement',
       'goods_purchase',
@@ -243,19 +251,22 @@ describe('sign-packet-presets vertical catalog & composer engine (Slice 70)', ()
       'office_house_lease',
       'business_cooperation',
     ]);
-    expect(recommendMissingPacketDocuments(fiveDocs)).toEqual([]);
+    expect(recommendMissingPacketDocuments(fiveDocs).map((r) => r.kind)).toEqual([
+      'nda_mutual',
+      'acceptance_minutes',
+    ]);
   });
 
   it('stores and isolates org-scoped custom presets safely without PII and handles SSR gracefully', () => {
-    // SSR null storage never throws
+    // SSR null storage never throws and honestly reports persisted: false
     expect(loadSavedCustomPacketPresets('demo-org', { storage: null })).toEqual([]);
-    expect(
-      saveCustomPacketPreset(
-        'demo-org',
-        { name: 'SSR Safe Pack', documentKinds: ['service_agreement', 'nda_mutual'] },
-        { storage: null },
-      ),
-    ).toHaveLength(1);
+    const ssrSave = saveCustomPacketPreset(
+      'demo-org',
+      { name: 'SSR Safe Pack', documentKinds: ['service_agreement', 'nda_mutual'] },
+      { storage: null },
+    );
+    expect(ssrSave.presets).toHaveLength(1);
+    expect(ssrSave.persisted).toBe(false);
 
     const storage = createMemoryStorage();
     const saved = saveCustomPacketPreset(
@@ -267,9 +278,10 @@ describe('sign-packet-presets vertical catalog & composer engine (Slice 70)', ()
       },
       { storage, now: new Date('2026-12-12T06:00:00Z') },
     );
-    expect(saved).toHaveLength(1);
-    expect(saved[0]!.name).not.toContain('{{');
-    expect(saved[0]!.currency).toBe('USD');
+    expect(saved.persisted).toBe(true);
+    expect(saved.presets).toHaveLength(1);
+    expect(saved.presets[0]!.name).not.toContain('{{');
+    expect(saved.presets[0]!.currency).toBe('USD');
 
     // Tenant isolation: org-beta cannot read org-alpha presets, empty org scope stores nothing
     expect(loadSavedCustomPacketPresets('org-beta', { storage })).toEqual([]);
@@ -294,7 +306,8 @@ describe('sign-packet-presets vertical catalog & composer engine (Slice 70)', ()
     expect(afterCap).toHaveLength(SIGN_CUSTOM_PRESETS_MAX);
 
     const afterDelete = deleteCustomPacketPreset('org-alpha', afterCap[0]!.id, { storage });
-    expect(afterDelete).toHaveLength(SIGN_CUSTOM_PRESETS_MAX - 1);
+    expect(afterDelete.persisted).toBe(true);
+    expect(afterDelete.presets).toHaveLength(SIGN_CUSTOM_PRESETS_MAX - 1);
 
     // Corrupted JSON degrades cleanly to empty list
     storage.setItem('ludy.sign.packetPresets.v1:org-corrupt', '{bad-json');
@@ -335,7 +348,14 @@ describe('sign-packet-presets vertical catalog & composer engine (Slice 70)', ()
       api,
     });
 
-    expect(draftRes).toEqual({ ok: true, mode: 'draft', envelopeId: 'env-70', documentCount: 3 });
+    expect(draftRes).toEqual({
+      ok: true,
+      mode: 'draft',
+      envelopeId: 'env-70',
+      documentCount: 3,
+      usedOfflineFallback: true,
+      offlineFallbackCount: 3,
+    });
     expect(api.uploadSignPdf).toHaveBeenCalledTimes(3);
     expect(api.createEnvelope).toHaveBeenCalledTimes(1);
     expect(api.addEnvelopeDocument).toHaveBeenCalledTimes(2);
@@ -355,13 +375,31 @@ describe('sign-packet-presets vertical catalog & composer engine (Slice 70)', ()
       api,
     });
 
-    expect(templateRes).toEqual({ ok: true, mode: 'template', templateId: 'tpl-70', documentCount: 3 });
+    expect(templateRes).toEqual({
+      ok: true,
+      mode: 'template',
+      templateId: 'tpl-70',
+      documentCount: 3,
+      usedOfflineFallback: true,
+      offlineFallbackCount: 3,
+    });
     expect(api.createTemplate).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'draft', copyRolesAndFields: false }),
     );
     expect(api.addTemplateDocument).toHaveBeenCalledTimes(2);
     expect(api.setTemplateRoles).toHaveBeenCalledTimes(1);
     expect(api.setTemplateFields).toHaveBeenCalledTimes(1);
+
+    // Aborts cleanly if org context switches before upload
+    const orgSwitchedRes = await executeComposedBundleAction({
+      mode: 'draft',
+      title: 'Org Switch Guard Test',
+      docs,
+      shared: { isVi: true },
+      api,
+      isContextActive: () => false,
+    });
+    expect(orgSwitchedRes).toEqual({ ok: false, code: 'ORG_CONTEXT_CHANGED' });
 
     // Enforces byte budget before uploading anything
     const tooSmallCapRes = await executeComposedBundleAction({

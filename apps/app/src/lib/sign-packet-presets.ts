@@ -321,10 +321,10 @@ export const SIGN_VERTICAL_PACKET_PRESETS: readonly SignVerticalPacketPresetDef[
     titleEn: 'B2B Distribution & Logistics Pack',
     descriptionVi: 'Ký hợp đồng đại lý phân phối, đơn mua bán hàng hóa và biên bản kiểm nhận giao hàng trong một bộ.',
     descriptionEn: 'Combine distribution cooperation, goods purchase terms, and delivery acceptance in one packet.',
-    partyALabelVi: 'Bên A (Nhà cung cấp / Tổng đại lý)',
-    partyALabelEn: 'Party A (Supplier / Principal)',
-    partyBLabelVi: 'Bên B (Đại lý / Đối tác phân phối)',
-    partyBLabelEn: 'Party B (Distributor / Partner)',
+    partyALabelVi: 'Bên A (Bên mua / Đại lý phân phối)',
+    partyALabelEn: 'Party A (Buyer / Distributor)',
+    partyBLabelVi: 'Bên B (Bên bán / Nhà cung cấp)',
+    partyBLabelEn: 'Party B (Seller / Supplier)',
     documents: [
       {
         kind: 'business_cooperation',
@@ -495,6 +495,13 @@ export interface SignBundleSharedVariablesInput {
   readonly effectiveDate?: string | undefined;
 }
 
+export function formatLocalIsoDate(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function buildComposerDocVariablesList(
   docs: readonly SignComposerDocItem[],
   shared: SignBundleSharedVariablesInput,
@@ -503,13 +510,15 @@ export function buildComposerDocVariablesList(
   const effectiveDate =
     shared.effectiveDate && ISO_DATE_PATTERN.test(shared.effectiveDate.trim())
       ? shared.effectiveDate.trim()
-      : new Date().toISOString().slice(0, 10);
+      : formatLocalIsoDate();
 
   const parsedValue = parseComposerContractValue(shared.contractValue);
   const normalizedValue = parsedValue.ok ? parsedValue.normalized : null;
 
-  const fallbackPartyA = shared.partyALabel?.trim() || (shared.isVi ? 'Công ty Bên A' : 'Party A Company');
-  const fallbackPartyB = shared.partyBLabel?.trim() || (shared.isVi ? 'Đối tác Bên B' : 'Party B Counterparty');
+  const fallbackPartyA =
+    neutralizeClientContractText(shared.partyALabel ?? '') || (shared.isVi ? 'Công ty Bên A' : 'Party A Company');
+  const fallbackPartyB =
+    neutralizeClientContractText(shared.partyBLabel ?? '') || (shared.isVi ? 'Đối tác Bên B' : 'Party B Counterparty');
   const partyAName = (neutralizeClientContractText(shared.partyAName ?? '') || fallbackPartyA).slice(0, 200);
   const partyBName = (neutralizeClientContractText(shared.partyBName ?? '') || fallbackPartyB).slice(0, 200);
 
@@ -591,7 +600,7 @@ const MINUTES_KINDS: ReadonlySet<SignStarterTemplateKind> = new Set([
 export function recommendMissingPacketDocuments(
   docs: readonly SignComposerDocItem[],
 ): SignPacketRecommendation[] {
-  if (docs.length === 0 || docs.length >= SIGN_PACKET_MAX_DOCS) {
+  if (docs.length === 0) {
     return [];
   }
 
@@ -763,13 +772,13 @@ function persistCustomPacketPresets(
   orgScope: string | null | undefined,
   presets: readonly SignSavedCustomPacketPreset[],
   storage: StorageLike | null,
-): void {
+): boolean {
   const key = buildCustomPacketPresetsStorageKey(orgScope);
-  if (!key || !storage) return;
+  if (!key || !storage) return false;
   try {
     if (presets.length === 0) {
       storage.removeItem?.(key);
-      return;
+      return true;
     }
     storage.setItem(
       key,
@@ -778,9 +787,15 @@ function persistCustomPacketPresets(
         presets: presets.slice(0, SIGN_CUSTOM_PRESETS_MAX),
       }),
     );
+    return true;
   } catch {
-    // Ignore browser quota or private-mode storage errors cleanly.
+    return false;
   }
+}
+
+export interface CustomPacketPresetMutationResult {
+  readonly presets: SignSavedCustomPacketPreset[];
+  readonly persisted: boolean;
 }
 
 export function saveCustomPacketPreset(
@@ -791,25 +806,26 @@ export function saveCustomPacketPreset(
     currency?: SignContractCurrency | undefined;
   },
   opts?: { storage?: StorageLike | null | undefined; now?: Date | undefined },
-): SignSavedCustomPacketPreset[] {
+): CustomPacketPresetMutationResult {
   const storage = opts?.storage === undefined ? getDefaultStorage() : opts.storage;
   const existing = loadSavedCustomPacketPresets(orgScope, { storage });
   const cleanName = neutralizeClientContractText(input.name).slice(0, SIGN_CUSTOM_PRESET_NAME_MAX);
-  if (!cleanName) return existing;
+  if (!cleanName) return { presets: existing, persisted: false };
   if (input.documentKinds.length < SIGN_PACKET_MIN_DOCS || input.documentKinds.length > SIGN_PACKET_MAX_DOCS) {
-    return existing;
+    return { presets: existing, persisted: false };
   }
   const validKinds: SignStarterTemplateKind[] = [];
   for (const kind of input.documentKinds) {
-    if (!VALID_DOC_KINDS.has(kind)) return existing;
+    if (!VALID_DOC_KINDS.has(kind)) return { presets: existing, persisted: false };
     validKinds.push(kind);
   }
 
-  const nowIso = (opts?.now ?? new Date()).toISOString();
+  const nowDate = opts?.now ?? new Date();
+  const nowIso = nowDate.toISOString();
   const normalizedKey = cleanName.toLocaleLowerCase();
   const existingMatch = existing.find((item) => item.name.toLocaleLowerCase() === normalizedKey);
   const nextEntry: SignSavedCustomPacketPreset = {
-    id: existingMatch?.id ?? `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    id: existingMatch?.id ?? `preset-${nowDate.getTime().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
     name: cleanName,
     documentKinds: validKinds,
     currency: input.currency === 'USD' ? 'USD' : 'VND',
@@ -817,20 +833,20 @@ export function saveCustomPacketPreset(
   };
 
   const merged = [nextEntry, ...existing.filter((item) => item.id !== nextEntry.id)].slice(0, SIGN_CUSTOM_PRESETS_MAX);
-  persistCustomPacketPresets(orgScope, merged, storage);
-  return merged;
+  const persisted = persistCustomPacketPresets(orgScope, merged, storage);
+  return { presets: merged, persisted };
 }
 
 export function deleteCustomPacketPreset(
   orgScope: string | null | undefined,
   presetId: string,
   opts?: { storage?: StorageLike | null | undefined },
-): SignSavedCustomPacketPreset[] {
+): CustomPacketPresetMutationResult {
   const storage = opts?.storage === undefined ? getDefaultStorage() : opts.storage;
   const existing = loadSavedCustomPacketPresets(orgScope, { storage });
   const next = existing.filter((item) => item.id !== presetId);
-  persistCustomPacketPresets(orgScope, next, storage);
-  return next;
+  const persisted = persistCustomPacketPresets(orgScope, next, storage);
+  return { presets: next, persisted };
 }
 
 export interface ComposedBundleExecutionApi {
@@ -862,9 +878,32 @@ export interface ComposedBundleExecutionApi {
 }
 
 export type ComposedBundleExecutionResult =
-  | { readonly ok: true; readonly mode: 'template'; readonly templateId: string; readonly documentCount: number }
-  | { readonly ok: true; readonly mode: 'draft'; readonly envelopeId: string; readonly documentCount: number }
-  | { readonly ok: false; readonly code: 'TOO_FEW_DOCS' | 'TOO_MANY_DOCS' | 'INVALID_AMOUNT' | 'TITLE_REQUIRED' | 'SIZE_LIMIT_EXCEEDED' };
+  | {
+      readonly ok: true;
+      readonly mode: 'template';
+      readonly templateId: string;
+      readonly documentCount: number;
+      readonly usedOfflineFallback: boolean;
+      readonly offlineFallbackCount: number;
+    }
+  | {
+      readonly ok: true;
+      readonly mode: 'draft';
+      readonly envelopeId: string;
+      readonly documentCount: number;
+      readonly usedOfflineFallback: boolean;
+      readonly offlineFallbackCount: number;
+    }
+  | {
+      readonly ok: false;
+      readonly code:
+        | 'TOO_FEW_DOCS'
+        | 'TOO_MANY_DOCS'
+        | 'INVALID_AMOUNT'
+        | 'TITLE_REQUIRED'
+        | 'SIZE_LIMIT_EXCEEDED'
+        | 'ORG_CONTEXT_CHANGED';
+    };
 
 export async function executeComposedBundleAction(input: {
   mode: 'template' | 'draft';
@@ -874,7 +913,13 @@ export async function executeComposedBundleAction(input: {
   shared: SignBundleSharedVariablesInput;
   api: ComposedBundleExecutionApi;
   maxBytes?: number | undefined;
+  /** Optional tenant/session guard checked before each network step; returns false to abort cleanly. */
+  isContextActive?: (() => boolean) | undefined;
 }): Promise<ComposedBundleExecutionResult> {
+  const checkContext = (): boolean => (input.isContextActive ? input.isContextActive() : true);
+  if (!checkContext()) {
+    return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+  }
   const cleanTitle = neutralizeClientContractText(input.title).slice(0, 200);
   if (!cleanTitle) {
     return { ok: false, code: 'TITLE_REQUIRED' };
@@ -890,8 +935,12 @@ export async function executeComposedBundleAction(input: {
 
   const variablesList = buildComposerDocVariablesList(input.docs, input.shared);
   const renderedDocs: Array<{ docLabel: string; filename: string; bytes: Uint8Array; pageCount: number }> = [];
+  let offlineFallbackCount = 0;
 
   for (let idx = 0; idx < input.docs.length; idx += 1) {
+    if (!checkContext()) {
+      return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+    }
     const doc = input.docs[idx]!;
     const variables = variablesList[idx]!;
     const docLabel = input.shared.isVi ? doc.labelVi : doc.labelEn;
@@ -904,6 +953,7 @@ export async function executeComposedBundleAction(input: {
         pageCount: Math.max(1, rendered.pageCount),
       });
     } catch {
+      offlineFallbackCount += 1;
       const fallbackFilename = `${doc.kind.replace(/_/g, '-')}-${idx + 1}.pdf`;
       renderedDocs.push({
         docLabel,
@@ -924,6 +974,9 @@ export async function executeComposedBundleAction(input: {
 
   const uploadedDocs: Array<{ docLabel: string; fileId: string; pageCount: number }> = [];
   for (const doc of renderedDocs) {
+    if (!checkContext()) {
+      return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+    }
     const copy = new Uint8Array(doc.bytes.byteLength);
     copy.set(doc.bytes);
     const pdfFile = new File([copy], doc.filename, { type: 'application/pdf' });
@@ -935,11 +988,17 @@ export async function executeComposedBundleAction(input: {
     });
   }
 
+  if (!checkContext()) {
+    return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+  }
+
   const firstDoc = uploadedDocs[0]!;
   const partyALabel =
-    input.shared.partyALabel?.trim() || (input.shared.isVi ? 'Bên A (Đơn vị gửi)' : 'Party A (Sender)');
+    neutralizeClientContractText(input.shared.partyALabel ?? '') ||
+    (input.shared.isVi ? 'Bên A (Đơn vị gửi)' : 'Party A (Sender)');
   const partyBLabel =
-    input.shared.partyBLabel?.trim() || (input.shared.isVi ? 'Bên B (Đối tác)' : 'Party B (Counterparty)');
+    neutralizeClientContractText(input.shared.partyBLabel ?? '') ||
+    (input.shared.isVi ? 'Bên B (Đối tác)' : 'Party B (Counterparty)');
 
   if (input.mode === 'template') {
     const created = await input.api.createTemplate({
@@ -952,6 +1011,9 @@ export async function executeComposedBundleAction(input: {
     });
 
     for (let idx = 1; idx < uploadedDocs.length; idx += 1) {
+      if (!checkContext()) {
+        return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+      }
       const doc = uploadedDocs[idx]!;
       await input.api.addTemplateDocument({
         templateId: created.templateId,
@@ -960,6 +1022,9 @@ export async function executeComposedBundleAction(input: {
       });
     }
 
+    if (!checkContext()) {
+      return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+    }
     await input.api.setTemplateRoles(
       created.templateId,
       buildComposerTemplateRoles({ partyALabel, partyBLabel }),
@@ -978,6 +1043,8 @@ export async function executeComposedBundleAction(input: {
       mode: 'template',
       templateId: created.templateId,
       documentCount: uploadedDocs.length,
+      usedOfflineFallback: offlineFallbackCount > 0,
+      offlineFallbackCount,
     };
   }
 
@@ -991,6 +1058,9 @@ export async function executeComposedBundleAction(input: {
     { documentId: null, docIndex: 1, pageNumber: firstDoc.pageCount },
   ];
   for (let idx = 1; idx < uploadedDocs.length; idx += 1) {
+    if (!checkContext()) {
+      return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
+    }
     const doc = uploadedDocs[idx]!;
     const added = await input.api.addEnvelopeDocument({
       envelopeId: createdEnvelope.envelopeId,
@@ -1002,6 +1072,10 @@ export async function executeComposedBundleAction(input: {
       docIndex: idx + 1,
       pageNumber: doc.pageCount,
     });
+  }
+
+  if (!checkContext()) {
+    return { ok: false, code: 'ORG_CONTEXT_CHANGED' };
   }
 
   const partyAName = (neutralizeClientContractText(input.shared.partyAName ?? '') || partyALabel).slice(0, 200);
@@ -1040,5 +1114,7 @@ export async function executeComposedBundleAction(input: {
     mode: 'draft',
     envelopeId: createdEnvelope.envelopeId,
     documentCount: uploadedDocs.length,
+    usedOfflineFallback: offlineFallbackCount > 0,
+    offlineFallbackCount,
   };
 }

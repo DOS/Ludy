@@ -37400,6 +37400,12 @@ export const vi = {
       templateCreatedToast: 'Đã lưu mẫu nháp "{title}" ({docs} tài liệu).',
       sizeLimitExceeded: 'Tổng dung lượng PDF vượt giới hạn {maxMb} MB cho một bộ tài liệu.',
       docCountBadge: '{count} tệp',
+      neutralPartyALabel: 'Bên A (Đơn vị gửi)',
+      neutralPartyBLabel: 'Bên B (Đối tác)',
+      maxDocsReplaceHint: 'Bộ đã đạt tối đa {max} tệp. Bỏ bớt 1 tệp nếu muốn thêm tài liệu gợi ý bên dưới.',
+      orgContextChangedError: 'Tổ chức đang chọn vừa thay đổi. Đã dừng tạo bộ tài liệu để tránh ghi nhầm sang tổ chức khác.',
+      storageBlockedNotice: 'Trình duyệt đang chặn lưu cục bộ. Gói tùy chỉnh chỉ giữ trong phiên hiện tại.',
+      offlineFallbackToastSuffix: 'Một số tệp dùng bản PDF rút gọn ngoại tuyến, vui lòng rà soát điều khoản trước khi gửi.',
     },
     ceremonyPreview: {
       triggerButton: 'Xem trước bản đã điền',
