@@ -41,10 +41,19 @@ describe('wake read faults', () => {
     expect(counts['email.mcp.campaigns|parse|CONTRACT']).toBe(1);
   });
 
-  it('does not count an app that is off or a grant without the scope', async () => {
+  it('counts an answer of nothing and an Ads answer without its list, and accepts an empty list', async () => {
+    await engageWakeFeed(runtimeOf((name) => (name === 'ads.mcp.flags' ? {} : null))).read(grant, plan);
+    expect(wakeReadFaultCounts()['kernel.wake.conversations|parse|EMPTY']).toBe(1);
+    expect(wakeReadFaultCounts()['ads.mcp.flags|parse|CONTRACT']).toBe(1);
+    resetWakeReadFaults();
+    await engageWakeFeed(runtimeOf((name) => (name === 'ads.mcp.flags' ? { flags: [] } : null))).read(grant, plan);
+    expect(wakeReadFaultCounts()['ads.mcp.flags|parse|CONTRACT']).toBeUndefined();
+  });
+
+  it('does not count an app that is off, a module not installed or a grant without the scope', async () => {
     const feed = engageWakeFeed(
       runtimeOf((name) => {
-        throw new DomainError(name.startsWith('crm.') ? 'MODULE_OFF' : 'MCP_WAKE_SCOPE', 403, 'not available');
+        throw new DomainError(name.startsWith('crm.') ? 'MODULE_OFF' : name.startsWith('social.') ? 'QUERY_NOT_FOUND' : 'MCP_WAKE_SCOPE', 403, 'not available');
       }),
     );
     await feed.read(grant, plan);

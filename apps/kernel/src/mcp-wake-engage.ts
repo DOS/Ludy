@@ -281,12 +281,18 @@ export function resetWakeReadFaults(): void {
   faultLoggedAt.clear();
 }
 
-// An error that says nothing is wrong: the app is off for the org (MODULE_OFF), or the grant does not hold the wake type's scope (MCP_WAKE_SCOPE), which is how a coworker without the line's scope is left out.
-const expectedRefusal = (error: unknown): boolean => error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MCP_WAKE_SCOPE');
+// An error that says nothing is wrong: the app is off for the org (MODULE_OFF), or the grant does not hold the wake type's scope (MCP_WAKE_SCOPE), which is how a coworker without the line's scope is left out, or the module is not installed on this deployment (QUERY_NOT_FOUND, LUDY_MODULES).
+const expectedRefusal = (error: unknown): boolean => error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MCP_WAKE_SCOPE' || error.code === 'QUERY_NOT_FOUND');
 
 async function readOrNull<T>(runtime: Runtime, name: string, input: unknown, grant: WakeGrant, plan: McpWakeLinePlan): Promise<T | null> {
   try {
-    return await runtime.query<T>(name, input, { actor: grantActor(grant, plan), orgId: grant.orgId });
+    const answer = await runtime.query<T>(name, input, { actor: grantActor(grant, plan), orgId: grant.orgId });
+    // An answer of nothing is not a read that was refused: null is how the caller tells those apart, so it is counted as an answer that does not fit.
+    if (answer === null || answer === undefined) {
+      noteWakeReadFault(name, 'parse', 'EMPTY', grant);
+      return null;
+    }
+    return answer;
   } catch (error) {
     if (!expectedRefusal(error)) noteWakeReadFault(name, 'refused', error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error', grant);
     return null;
@@ -471,6 +477,8 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
       }
       if (ads) {
         const raw = await readOrNull<{ flags?: unknown }>(runtime, 'ads.mcp.flags', {}, grant, plan);
+        // An empty list is a valid answer; an answer without the list is not.
+        if (raw !== null && !Array.isArray(raw.flags)) noteWakeReadFault('ads.mcp.flags', 'parse', 'CONTRACT', grant);
         const flags = Array.isArray(raw?.flags) ? raw.flags.flatMap((f) => parsedOrNote('ads.mcp.flags', grant, zAdsFlag, f) ?? []) : [];
         out.push(...adsItems(flags, grant.orgId));
       }
