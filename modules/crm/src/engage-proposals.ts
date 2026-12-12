@@ -9,6 +9,7 @@ import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
 import { bookingCancel, bookingCreate, bookingMove } from './bookings.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
+import { orderZnsNotify } from './order-zns.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
 import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
@@ -155,6 +156,23 @@ export const bookingZnsRemindApproved = defineCommand({
   },
 });
 
+export const orderZnsNotifyApproved = defineCommand({
+  name: 'crm.order.zns_notify_approved',
+  input: zApprovedCall(orderZnsNotify.input),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.order_zns_notify',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const queued = await ctx.run<Record<string, unknown>>('crm.order.zns_notify', input.payload);
+    ctx.audit({ approved_command: 'crm.order.zns_notify' });
+    return queued;
+  },
+});
+
 export const orderShipmentCreateApproved = defineCommand({
   name: 'crm.order.shipment_create_approved',
   input: zApprovedCall(orderShipmentCreate.input),
@@ -218,6 +236,7 @@ export const crmEngageProposalCommands = [
   bookingMoveApproved,
   bookingCancelApproved,
   bookingZnsRemindApproved,
+  orderZnsNotifyApproved,
   orderShipmentCreateApproved,
   salesOrderDeliverApproved,
   salesOrderCancelApproved,

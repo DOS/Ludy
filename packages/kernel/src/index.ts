@@ -9,6 +9,7 @@ export * from './today.ts';
 export * from './today-since.ts';
 export * from './invites.ts';
 export * from './mail.ts';
+export { resolvePartyZnsConsents } from './zns-consent.ts';
 export * from './notifications.ts';
 export * from './push.ts';
 export * from './native-push.ts';

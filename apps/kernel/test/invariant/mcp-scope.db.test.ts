@@ -60,6 +60,8 @@ const REACHABLE = [
   // (refused to `ludy.read`-only and member-bound grants at both the query handler and the MCP endpoint). Pinned in test/invariant/mcp-social-media-brand.db.test.ts.
   'social.mcp.media_library:ludy.read',
   'social.mcp.brand_context:ludy.read',
+  // The campaign pack's occasion read (#8177, graduated from SOCIAL_READS in step 1): the pack's occasions as an id, a day, days away and a label name from the date rules, for a company grant holding `ludy.social.draft`; no tenant row. Pinned in test/invariant/mcp-social-occasions.db.test.ts.
+  'social.mcp.occasions:ludy.read',
   // The two Meetings reads of a company grant (#3731, owner decision 2026-11-18, Meetings PO design review): the published results of meetings whose visibility is 'org', nothing else. Their privacy pins
   // are in test/invariant/mcp-meetings-company.db.test.ts and the projection test of the read.
   'meetings.mcp.list:ludy.read',
@@ -126,6 +128,8 @@ const REACHABLE = [
   // The free times of the booking event types (#6490), for a company grant's owner or admin only: per active type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three
   // free slots, the slots the public booking page offers; never a host or co-host id, a location value, a description, a booking, a guest or a busy event. Pinned in engage-mcp-crm.db.test.ts.
   'crm.mcp.booking_slots:ludy.read',
+  // Shared Zalo ZNS cap/usage/enabled order notice types for a company grant's owner or admin only (#8178; graduated from CRM_READS in Step 1). Pinned in test/invariant/mcp-zns-status.db.test.ts.
+  'crm.mcp.zns_status:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -201,7 +205,10 @@ const SIGNALS = [
 // reminder draft. They may join the set one at a time, each when its line and the PO's security review have read what it returns (step 1 of the landing, like the signals above: this list lets a name in, it
 // does not require it). A name outside this list still fails, and so do the checks below on every query that carries `mcp`: never sensitive, streamed, role-less or open to member mode or an extension token.
 // Must never be returned by any of them (each tool PR pins it under test/invariant/): a customer's email or phone, the org's bank account numbers or holders (the reminder read leaves out `payTo`), the lines of an invoice, anything from a query that is `sensitive`.
-const FINANCE_READS: readonly string[] = [];
+// `finance.mcp.marketplace_order` (#8186, step 0): read-only projection of one linked TikTok Shop / marketplace order's status and item lines from `ludy_finance.channel_order` / `channel_order_line` (never buyer name, phone, email, address, or credentials), for a company grant of an owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+const FINANCE_READS: readonly string[] = [
+  'finance.mcp.marketplace_order:ludy.read',
+];
 
 // Graduated into REACHABLE in #4441 (Slice 5c).
 const SIGN_READS: readonly string[] = [];
@@ -215,11 +222,10 @@ const SIGN_READS: readonly string[] = [];
 // test/invariant/ with the query (a test that fails or is skipped before its query exists would fail the invariant job for every later protected PR).
 // `social.mcp.media_library` and `social.mcp.brand_context` (#6819): graduated into REACHABLE in step 1; pinned in test/invariant/mcp-social-media-brand.db.test.ts.
 // `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
-// (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduated into REACHABLE in step 1 (#8177).
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
-  'social.mcp.occasions:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
@@ -235,11 +241,10 @@ const PROPOSAL_READS: readonly string[] = [];
 
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
 // `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
-// `crm.mcp.zns_status:ludy.read` (#8178, step 0): read-only status of the org's shared Zalo ZNS monthly VND cap (decimal strings), usage this month, and enabled order notice types for a company grant's owner or admin only; never returns customer PII, phone numbers, or channel tokens. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180, step 0): ids-only company-grant wake read for `engage.review_ask_due` (partyId, conversationId, source, sourceId, and Vietnam calendar day only; never customer names, review links, messages, ratings, or sentiment), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.mcp.zns_status:ludy.read',
   'crm.wake.review_asks:ludy.read',
 ];
 
@@ -367,11 +372,11 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // #8176: proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel an order, run as the approver once approved.
     'crm.sales_order.deliver_approved': 'ludy.engage.write',
     'crm.sales_order.cancel_approved': 'ludy.engage.write',
+    // #8178: proposal-only twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
+    'crm.order.zns_notify_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
   const PROPOSALS_PENDING: Record<string, string> = {
-    // Step 1 of 2 for #8178: the twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
-    'crm.order.zns_notify_approved': 'ludy.engage.write',
     // Step 1 of 2 for #8182: the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown; it runs only from an approved proposal, as the approver.
     'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
     // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window; it runs only from an approved proposal, as the approver.
@@ -409,7 +414,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'kernel.wake.contact_shares') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'kernel.wake.contact_shares') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
@@ -547,6 +552,36 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
       const memberActor: UserActor = { type: 'user', userId: users.ownerA, aal: 'aal1', mcp: { grantId: memberGrant, clientId: `client-${memberGrant}`, clientName: 'Member client', scopes: ['ludy.read'], kind: 'member' } };
       expect((await refusal(runtime.query('kernel.mcp.zalo_audience', {}, { actor: memberActor, orgId: orgA }))).status).toBe(403);
       expect((await refusal(runtime.query('kernel.mcp.zalo_audience', {}, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+    }
+    // Step 0 (#8186): once finance.mcp.marketplace_order is registered, pin that a company grant of the owner reads the order while the same owner's member-bound grant and browser session are refused 403.
+    if (financeQueries.some((q) => q.name === 'finance.mcp.marketplace_order')) {
+      const orderId = randomUUID();
+      const orderNo = `TT-${randomUUID().slice(0, 12)}`;
+      const memberGrant = randomUUID();
+      await admin(async (c) => {
+        await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
+        await c.query(
+          `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+           VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+          [orgA, memberGrant, users.ownerA, `client-member-${memberGrant}`, `oauth-member-${memberGrant}`],
+        );
+        await c.query(`INSERT INTO ludy_finance.channel_order (org_id, id, platform, order_no) VALUES ($1, $2, 'tiktok_shop', $3)`, [orgA, orderId, orderNo]);
+        await c.query(`INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, item_name, quantity, stage) VALUES ($1, $2, 'SKU-1', 'Sản phẩm thử', 1, 'placed')`, [orgA, orderId]);
+      });
+      try {
+        const companyGrant: UserActor = { type: 'user', userId: users.ownerA, aal: 'aal1', mcp: { grantId: grant, clientId: 'client-1', clientName: 'Test client', scopes: ['ludy.read'], kind: 'company' } };
+        const memberOwner: UserActor = { type: 'user', userId: users.ownerA, aal: 'aal1', mcp: { grantId: memberGrant, clientId: `client-member-${memberGrant}`, clientName: 'Test client', scopes: ['ludy.read'], kind: 'member' } };
+        await expect(runtime.query('finance.mcp.marketplace_order', { platform: 'tiktok_shop', orderNo }, { actor: companyGrant, orgId: orgA })).resolves.toBeDefined();
+        expect((await refusal(runtime.query('finance.mcp.marketplace_order', { platform: 'tiktok_shop', orderNo }, { actor: memberOwner, orgId: orgA }))).status).toBe(403);
+        expect((await refusal(runtime.query('finance.mcp.marketplace_order', { platform: 'tiktok_shop', orderNo }, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+      } finally {
+        await admin(async (c) => {
+          await c.query(`DELETE FROM ludy_finance.channel_order_line WHERE org_id = $1 AND order_id = $2`, [orgA, orderId]);
+          await c.query(`DELETE FROM ludy_finance.channel_order WHERE org_id = $1 AND id = $2`, [orgA, orderId]);
+          await c.query(`DELETE FROM ludy_kernel.agent_grant WHERE org_id = $1 AND id = $2`, [orgA, memberGrant]);
+          await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [orgA]);
+        });
+      }
     }
   });
 

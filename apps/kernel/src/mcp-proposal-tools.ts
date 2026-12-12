@@ -5,9 +5,10 @@
 // client and its host. A person approves it in Ludy (the Inbox); only then does the original command run, as that person, with every check it has (the reply window, the platform's limits, the caps, the kill
 // switch). The tool answers `{ proposalId, status: 'pending' }`: asked, not done. The arguments are the original command's own strict input, checked here before anything runs.
 import { z } from 'zod';
-import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { McpWriteScopeId } from '@ludy/kernel-contract';
+import type { McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
 import { emailEngageProposalCommands } from '@ludy/mod-email';
@@ -111,6 +112,15 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose sending a one-off Zalo ZNS booking reminder',
     description:
       'Proposes sending one Zalo ZNS booking reminder for a confirmed upcoming booking (bookingId from ludy_bookings_list) using the organization\'s fixed Zalo-approved template (never AI text). Only propose when `consentProven` is true in ludy_bookings_list (confirmed by a member or matching a verified Zalo OA shared phone). When `consentProven` is false (an unproven typed phone), do NOT call this tool; propose `ludy_conversation_reply` asking the customer to confirm in Zalo instead. When a person approves, Ludy checks that ZNS reminders are enabled, the phone has proven PDPL consent with a valid Vietnamese mobile number, and both the per-phone monthly ceiling and the organization\'s monthly VND spend cap have room (otherwise it is refused).' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.order.zns_notify_approved',
+    tool: 'ludy_order_zns_notify',
+    title: 'Propose sending a Zalo ZNS order notice',
+    description:
+      'Proposes sending ONE Zalo ZNS order notice (orderId from ludy_sales_orders_list; noticeType: order_confirmed, order_shipped, or order_delivered; optional shipmentId from ludy_order_shipments) using the organization\'s fixed Zalo-approved template (never AI text). Check ludy_zns_status and znsNoticeConsent on ludy_sales_order or ludy_order_shipments first. Only propose when znsNoticeConsent.proven is true (confirmed by a member or matching a verified Zalo OA shared phone) and the notice type is enabled within the shared monthly VND cap; otherwise propose ludy_conversation_reply instead. The shared monthly VND cap is checked at proposal creation, at human approval, and again right before sending.' +
       HOW,
     module: 'crm',
   },
@@ -257,7 +267,31 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
       outputSchema: PROPOSED,
       // Not read only; it changes nothing by itself (a proposal waits), so it is not destructive; a second call is a second proposal, so not idempotent.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-      read: async (args) => await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId }),
+      read: async (args) => {
+        if (spec.command === 'crm.order.zns_notify_approved') {
+          const noticeType = args.noticeType as OrderZnsNoticeType;
+          const znsStatus = await runtime.query<McpZnsStatus>('crm.mcp.zns_status', {}, { actor, orgId });
+          if (!znsStatus.configured) {
+            throw new DomainError('ORDER_ZNS_CAP_NOT_CONFIGURED', 409, 'Hạn mức Zalo ZNS tháng chưa được thiết lập cho tổ chức');
+          }
+          if (!znsStatus.channelActive) {
+            throw new DomainError('BOOKING_ZNS_CHANNEL_INACTIVE', 409, 'Kết nối Zalo OA của thông báo ZNS không còn hoạt động');
+          }
+          const unitCost = znsStatus.orderNoticeCostsVnd[noticeType];
+          if (!znsStatus.enabledOrderNoticeTypes.includes(noticeType) || !unitCost) {
+            throw new DomainError('ORDER_ZNS_DISABLED', 409, 'Loại thông báo đơn hàng Zalo ZNS này chưa được bật cho tổ chức');
+          }
+          if (!znsStatus.monthlyCapVnd || money(znsStatus.spentVnd).plus(money(unitCost)).greaterThan(money(znsStatus.monthlyCapVnd))) {
+            throw new DomainError('BOOKING_ZNS_CAP_REACHED', 409, 'Đã đạt hạn mức chi tiêu Zalo ZNS trong tháng; việc gửi tạm dừng cho đến kỳ sau hoặc khi chủ sở hữu tăng hạn mức', {
+              monthKey: znsStatus.monthKey,
+              spentVnd: znsStatus.spentVnd,
+              monthlyCapVnd: znsStatus.monthlyCapVnd,
+              unitCostVnd: unitCost,
+            });
+          }
+        }
+        return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
+      },
       // A proposal reads no business data, so the daily row budget is not charged.
       rows: () => 0,
     };
