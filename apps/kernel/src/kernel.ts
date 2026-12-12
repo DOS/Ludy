@@ -128,7 +128,7 @@ import {
   signManifest,
   signQueries,
 } from '@ludy/mod-sign';
-import { GoogleAdsConnector, GoogleWriteConnector, LinkedInAdsConnector, MetaAdsConnector, MetaWriteConnector, TikTokAdsConnector, TikTokWriteConnector, XAdsConnector, XAdsRefresher, adActivators, adLaunchWriters, adManagers, adPausers, adPlatforms, adRevokers, adStateReaders, type AdActivator, type AdManager, type AdPauser, type AdPlatform, type AdRevoker, type AdStateReader, type LaunchWriter, type LaunchWritersOptions } from '@ludy/ad-platform';
+import { GoogleAdsConnector, GoogleWriteConnector, LinkedInAdsConnector, MetaAdsConnector, MetaWriteConnector, TikTokAdsConnector, TikTokWriteConnector, XAdsConnector, XAdsRefresher, XWriteConnector, XWriteRefresher, adActivators, adLaunchWriters, adManagers, adPausers, adPlatforms, adRevokers, adStateReaders, type AdActivator, type AdManager, type AdPauser, type AdPlatform, type AdRevoker, type AdStateReader, type LaunchWriter, type LaunchWritersOptions } from '@ludy/ad-platform';
 import { createMisaEInvoiceProvider, createSandboxEInvoiceProvider, misaBlockers, type EInvoiceProvider } from '@ludy/einvoice';
 import { misaTransport } from './einvoice-transport.ts';
 import { createAmisClient, type AmisCallbackKey, type AmisClient, type AmisTransport } from '@ludy/misa-amis';
@@ -569,7 +569,7 @@ export function serverRuntime(
 // OAuth connectors of the providers this deployment has app credentials for (Social plan S6); a provider without
 // them is not offered.
 type ChannelConfig = Pick<Config, 'CHANNEL_SANDBOX' | 'CHANNEL_BLUESKY' | 'CHANNEL_TELEGRAM' | 'CHANNEL_MASTODON' | 'CHANNEL_DISCORD' | 'CHANNEL_WORDPRESS' | 'CHANNEL_THREADS_APP_ID' | 'CHANNEL_THREADS_APP_SECRET' | 'CHANNEL_LINKEDIN_CLIENT_ID' | 'CHANNEL_LINKEDIN_CLIENT_SECRET' | 'CHANNEL_GOOGLE_CLIENT_ID' | 'CHANNEL_GOOGLE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_BUSINESS' | 'CHANNEL_TIKTOK_CLIENT_KEY' | 'CHANNEL_TIKTOK_CLIENT_SECRET' | 'CHANNEL_TIKTOK_VIDEO_LIST' | 'CHANNEL_TIKTOK_INBOX' | 'CHANNEL_X_CLIENT_ID' | 'CHANNEL_X_CLIENT_SECRET' | 'CHANNEL_PINTEREST_APP_ID' | 'CHANNEL_PINTEREST_APP_SECRET' | 'CHANNEL_META_APP_ID' | 'CHANNEL_META_APP_SECRET' | 'CHANNEL_META_ADS_APP_ID' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_ID' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION' | 'CHANNEL_ZALO_APP_ID' | 'CHANNEL_ZALO_APP_SECRET' | 'MARKETPLACE_PROVIDERS'> &
-  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET' | 'CHANNEL_TIKTOK_ADS_WRITE_APP_ID' | 'CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET' | 'CHANNEL_X_ADS_CLIENT_ID' | 'CHANNEL_X_ADS_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
+  Partial<Pick<Config, 'MARKETPLACE_INCOME_PROVIDERS' | 'MARKETPLACE_LAZADA_APP_KEY' | 'MARKETPLACE_LAZADA_APP_SECRET' | 'MARKETPLACE_TIKTOK_APP_KEY' | 'MARKETPLACE_TIKTOK_APP_SECRET' | 'MARKETPLACE_TIKTOK_SERVICE_ID' | 'MARKETPLACE_SHOPEE_PARTNER_ID' | 'MARKETPLACE_SHOPEE_PARTNER_KEY' | 'CHANNEL_INSTAGRAM_APP_ID' | 'CHANNEL_INSTAGRAM_APP_SECRET' | 'CHANNEL_GOOGLE_ADS_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_CLIENT_SECRET' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID' | 'CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET' | 'CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN' | 'CHANNEL_LINKEDIN_ADS_CLIENT_ID' | 'CHANNEL_LINKEDIN_ADS_CLIENT_SECRET' | 'CHANNEL_TIKTOK_ADS_APP_ID' | 'CHANNEL_TIKTOK_ADS_APP_SECRET' | 'CHANNEL_TIKTOK_ADS_WRITE_APP_ID' | 'CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET' | 'CHANNEL_X_ADS_CLIENT_ID' | 'CHANNEL_X_ADS_CLIENT_SECRET' | 'CHANNEL_X_ADS_WRITE_CLIENT_ID' | 'CHANNEL_X_ADS_WRITE_CLIENT_SECRET' | 'CHANNEL_X_METRICS' | 'CHANNEL_LINKEDIN_ANALYTICS' | 'CHANNEL_LINKEDIN_ORGANIZATIONS' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_ID' | 'CHANNEL_LINKEDIN_PAGE_CLIENT_SECRET' | 'BRAND_NAME'>>;
 // The LinkedIn app, for Company Pages too once it has the Community Management API (#1077).
 // The Company Pages app: its own when set (LinkedIn grants the Community Management API only to an app with no other
 // product), the member app otherwise.
@@ -643,6 +643,13 @@ export function tiktokWriteAppShared(
   return Boolean(write) && (write === config.CHANNEL_TIKTOK_ADS_APP_ID || write === config.CHANNEL_TIKTOK_CLIENT_KEY);
 }
 
+export function xWriteAppShared(
+  config: Partial<Pick<Config, 'CHANNEL_X_ADS_WRITE_CLIENT_ID' | 'CHANNEL_X_ADS_CLIENT_ID' | 'CHANNEL_X_CLIENT_ID'>>,
+): boolean {
+  const write = config.CHANNEL_X_ADS_WRITE_CLIENT_ID;
+  return Boolean(write) && (write === config.CHANNEL_X_ADS_CLIENT_ID || write === config.CHANNEL_X_CLIENT_ID);
+}
+
 // Per-provider map of write providers whose OAuth app is shared with a read/Pages app (ADR-0043 point 4):
 // switching running ads off closes clean reading connections only for providers marked true here.
 export function adsWriteAppsShared(
@@ -658,6 +665,9 @@ export function adsWriteAppsShared(
         | 'CHANNEL_TIKTOK_ADS_WRITE_APP_ID'
         | 'CHANNEL_TIKTOK_ADS_APP_ID'
         | 'CHANNEL_TIKTOK_CLIENT_KEY'
+        | 'CHANNEL_X_ADS_WRITE_CLIENT_ID'
+        | 'CHANNEL_X_ADS_CLIENT_ID'
+        | 'CHANNEL_X_CLIENT_ID'
       >
     >,
 ): Readonly<Record<string, boolean>> {
@@ -665,6 +675,7 @@ export function adsWriteAppsShared(
     metawrite_ads: metaWriteAppShared(config),
     ...(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID ? { googlewrite_ads: googleWriteAppShared(config) } : {}),
     ...(config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID ? { tiktokwrite_ads: tiktokWriteAppShared(config) } : {}),
+    ...(config.CHANNEL_X_ADS_WRITE_CLIENT_ID ? { xwrite_ads: xWriteAppShared(config) } : {}),
   };
 }
 
@@ -930,12 +941,20 @@ const tiktokWriteCredentials = (config: TikTokWriteConfig) =>
     ? { appId: config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, appSecret: config.CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET }
     : undefined;
 
+type XWriteConfig = Partial<Pick<Config, 'CHANNEL_X_ADS_WRITE_CLIENT_ID' | 'CHANNEL_X_ADS_WRITE_CLIENT_SECRET'>>;
+
+const xWriteCredentials = (config: XWriteConfig) =>
+  config.CHANNEL_X_ADS_WRITE_CLIENT_ID && config.CHANNEL_X_ADS_WRITE_CLIENT_SECRET
+    ? { clientId: config.CHANNEL_X_ADS_WRITE_CLIENT_ID, clientSecret: config.CHANNEL_X_ADS_WRITE_CLIENT_SECRET }
+    : undefined;
+
 // The one call of an ad platform's writer that removes the app's permissions at the platform, by the provider id of the connection whose token is held (#2296,
 // W2-1, ADR-0043 point 4): the narrowed view the revoke sweep is given, never the writer. A write token is proved with the secret of the write app and a read
 // token that holds a spend permission with the secret of the read ads app, each the app that issued it.
-export function adRevokersOf(config: Pick<Config, 'ADS_SANDBOX' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'> & GoogleWriteConfig & TikTokWriteConfig): Readonly<Record<string, AdRevoker>> {
+export function adRevokersOf(config: Pick<Config, 'ADS_SANDBOX' | 'CHANNEL_META_ADS_APP_SECRET' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'> & GoogleWriteConfig & TikTokWriteConfig & XWriteConfig): Readonly<Record<string, AdRevoker>> {
   const google = googleWriteCredentials(config);
   const tiktok = tiktokWriteCredentials(config);
+  const x = xWriteCredentials(config);
   return adRevokers({
     sandbox: config.ADS_SANDBOX === 'true',
     meta: {
@@ -945,15 +964,17 @@ export function adRevokersOf(config: Pick<Config, 'ADS_SANDBOX' | 'CHANNEL_META_
     },
     ...(google ? { google } : {}),
     ...(tiktok ? { tiktok: { writeAppId: tiktok.appId, writeAppSecret: tiktok.appSecret } } : {}),
+    ...(x ? { x } : {}),
   });
 }
 
-type AdsLiveWriteConfig = Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'> & GoogleWriteConfig & TikTokWriteConfig;
+type AdsLiveWriteConfig = Pick<Config, 'ADS_SANDBOX' | 'ADS_LIVE_LAUNCH' | 'CHANNEL_META_ADS_WRITE_APP_SECRET' | 'CHANNEL_META_GRAPH_VERSION'> & GoogleWriteConfig & TikTokWriteConfig & XWriteConfig;
 
 function adLiveWriteOptions(config: AdsLiveWriteConfig): LaunchWritersOptions {
   if (config.ADS_LIVE_LAUNCH !== 'true') return { sandbox: config.ADS_SANDBOX === 'true' };
   const google = googleWriteCredentials(config);
   const tiktok = tiktokWriteCredentials(config);
+  const x = xWriteCredentials(config);
   return {
     sandbox: config.ADS_SANDBOX === 'true',
     ...(config.CHANNEL_META_ADS_WRITE_APP_SECRET
@@ -961,11 +982,12 @@ function adLiveWriteOptions(config: AdsLiveWriteConfig): LaunchWritersOptions {
       : {}),
     ...(google ? { google } : {}),
     ...(tiktok ? { tiktok } : {}),
+    ...(x ? { x } : {}),
   };
 }
 
 // The calls of a launch of an ad platform's writer, by the provider id of the write connection (#2296, W2-3, ADR-0043 points 2 to 5): the narrowed view the launch
-// job is given, never the writer. The offline sandbox's when ADS_SANDBOX is on; Meta's, Google's, and TikTok's only when the deployment has their write credentials AND ADS_LIVE_LAUNCH is on
+// job is given, never the writer. The offline sandbox's when ADS_SANDBOX is on; Meta's, Google's, TikTok's, and X's only when the deployment has their write credentials AND ADS_LIVE_LAUNCH is on
 // (default off, refused on a public deployment): with it off a launch on a live account stays queued, untouched. Every object the job creates is paused.
 export function adWritersOf(config: AdsLiveWriteConfig): Readonly<Record<string, LaunchWriter>> {
   return adLaunchWriters(adLiveWriteOptions(config));
@@ -1043,6 +1065,11 @@ export function channelConnectors(config: Omit<ChannelConfig, 'CHANNEL_SANDBOX'>
   if (tiktokWrite) {
     connectors.tiktokwrite_ads = new TikTokWriteConnector(tiktokWrite);
   }
+  // X Ads accounts, the connection that can run ads (ADR-0043, #8085, slice W6c): separate OAuth 2.0 PKCE client for running X Ads.
+  const xWrite = xWriteCredentials(config);
+  if (xWrite) {
+    connectors.xwrite_ads = new XWriteConnector(xWrite);
+  }
   const zalo = zaloApp(config);
   if (zalo) connectors.zalo_oa = new ZaloOaConnector(zalo);
   if (config.CHANNEL_THREADS_APP_ID && config.CHANNEL_THREADS_APP_SECRET) connectors.threads = new ThreadsConnector({ appId: config.CHANNEL_THREADS_APP_ID, appSecret: config.CHANNEL_THREADS_APP_SECRET });
@@ -1109,6 +1136,9 @@ export function channelRefreshers(config: ChannelConfig): Record<string, Refresh
   if (x) refreshers.x = new XRefresher(x);
   if (config.CHANNEL_X_ADS_CLIENT_ID && config.CHANNEL_X_ADS_CLIENT_SECRET) {
     refreshers.x_ads = new XAdsRefresher({ clientId: config.CHANNEL_X_ADS_CLIENT_ID, clientSecret: config.CHANNEL_X_ADS_CLIENT_SECRET });
+  }
+  if (config.CHANNEL_X_ADS_WRITE_CLIENT_ID && config.CHANNEL_X_ADS_WRITE_CLIENT_SECRET) {
+    refreshers.xwrite_ads = new XWriteRefresher({ clientId: config.CHANNEL_X_ADS_WRITE_CLIENT_ID, clientSecret: config.CHANNEL_X_ADS_WRITE_CLIENT_SECRET });
   }
   const pinterest = pinterestApp(config);
   if (pinterest) refreshers.pinterest = new PinterestRefresher(pinterest);

@@ -37,6 +37,7 @@ describe('the state view', () => {
       ),
     ).toEqual(['googlewrite_ads']);
     expect(Object.keys(adStateReaders({ tiktok: { appId: '7123456789012345678', appSecret: 'tt-secret' } }))).toEqual(['tiktokwrite_ads']);
+    expect(Object.keys(adStateReaders({ x: { clientId: 'xads_write_client_012345', clientSecret: 'xads-write-secret' } }))).toEqual(['xwrite_ads']);
     expect(Object.isFrozen(adStateReaders({ sandbox: true }))).toBe(true);
   });
 

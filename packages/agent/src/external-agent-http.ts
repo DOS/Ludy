@@ -1011,18 +1011,37 @@ const PROVISION_SCOPE = 'agents:provision';
 const PROVISION_ROLE = 'vy';
 const PROVISIONABLE_COWORKER_KEY = 'gm';
 const PROVISION_NAME_MAX_CHARS = 64;
+const PROVISION_EXTERNAL_ID_MAX_CHARS = 128;
 
 interface ProvisionedAgent {
   agentId: string;
+  grantId?: string | undefined;
   status: string;
 }
 
+function readOptionalProvisionId(record: Record<string, unknown>, keys: readonly string[], label: string): string | undefined {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val !== 'string') continue;
+    const trimmed = val.trim();
+    if (trimmed === '') continue;
+    if (trimmed.length > PROVISION_EXTERNAL_ID_MAX_CHARS || hasAsciiControlChars(trimmed)) {
+      throw new ExternalAgentHttpError(502, `Provisioning endpoint returned invalid ${label}`, { retryable: false });
+    }
+    return trimmed;
+  }
+  return undefined;
+}
+
 function readProvisionedAgent(raw: Record<string, unknown>): ProvisionedAgent {
-  const agentId = readOptionalString(raw, 'agent_id', 'agentId');
+  const agentId = readOptionalProvisionId(raw, ['agent_id', 'agentId'], 'agent_id');
   if (agentId === undefined) {
     throw new ExternalAgentHttpError(502, 'Provisioning endpoint response missing agent_id', { retryable: false });
   }
-  return { agentId, status: readOptionalString(raw, 'status') ?? 'provisioning' };
+  const status = readOptionalString(raw, 'status') ?? 'provisioning';
+  // A pending or gone agent has no active grant to wire; omit any grant_id in those states.
+  const grantId = status === 'pending' || status === 'gone' ? undefined : readOptionalProvisionId(raw, ['grant_id', 'grantId'], 'grant_id');
+  return { agentId, ...(grantId !== undefined ? { grantId } : {}), status };
 }
 
 export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfig, deps: ExternalAgentHttpDeps = {}): AgentProvisioningPort & { close(): void } {
@@ -1134,21 +1153,24 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
 
   // The org's live agent of the role (null when there is none), whether one is still pending, the ids of the role's agents the gateway says are gone, and whether the list says it is only a part of the org's
   // agents (a page with more after it: any of the usual next-page markers), in which case a missing agent proves nothing.
-  async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: string | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
+  async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: ProvisionedAgent | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const raw = await request('GET', `/v1/apps/orgs/${orgSegment}/agents`, undefined, signal);
     const data = Array.isArray(raw?.data) ? raw.data : [];
-    let live: string | null = null;
+    let live: ProvisionedAgent | null = null;
     let pending = false;
     const gone = new Set<string>();
     for (const item of data) {
       if (!isRecord(item) || readOptionalString(item, 'role') !== PROVISION_ROLE) continue;
-      const status = readOptionalString(item, 'status');
-      const agentId = readOptionalString(item, 'agent_id', 'agentId');
+      const status = readOptionalString(item, 'status') ?? 'provisioning';
+      const agentId = readOptionalProvisionId(item, ['agent_id', 'agentId'], 'agent_id');
       if (agentId === undefined) continue;
       if (status === 'gone') gone.add(agentId);
       else if (status === 'pending') pending = true;
-      else live ??= agentId;
+      else {
+        const grantId = readOptionalProvisionId(item, ['grant_id', 'grantId'], 'grant_id');
+        live ??= { agentId, ...(grantId !== undefined ? { grantId } : {}), status };
+      }
     }
     const partial = raw !== null && (raw.has_more === true || ['next_cursor', 'nextCursor', 'next_page_token', 'next'].some((key) => typeof raw[key] === 'string' && (raw[key] as string) !== '' ));
     return { live, pending, gone, partial };
@@ -1158,8 +1180,8 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     async provisionOrgDefault(input: ProvisionOrgDefaultInput): Promise<ProvisionOrgDefaultResult> {
       requireGm(input.coworkerKey);
       const agent = await ensureAgent(input.orgId, input.displayName, input.signal);
-      // The gateway makes the org's grant with the agent but its answer carries no grant id: it stays null until one is supplied.
-      return { externalAgentId: agent.agentId, externalGrantId: input.grantId ?? null, status: 'active' };
+      // Prefer the active grant_id returned by the gateway (#7289); fall back to any caller-supplied grantId or null when omitted.
+      return { externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.grantId ?? null, status: 'active' };
     },
 
     async setEntitlement(input: SetEntitlementInput): Promise<SetEntitlementResult> {
@@ -1167,7 +1189,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       const base = { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status };
       if (input.status === 'active') {
         const agent = await ensureAgent(input.orgId, undefined, input.signal);
-        return { ...base, externalAgentId: agent.agentId, externalGrantId: input.externalGrantId ?? null };
+        return { ...base, externalAgentId: agent.agentId, externalGrantId: agent.grantId ?? input.externalGrantId ?? null };
       }
       if (input.status === 'suspended') {
         // A suspension keeps the agent: Ludy stops chat turns itself, so nothing is destroyed and nothing is called.
@@ -1177,7 +1199,7 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       const found = await findAgent(input.orgId, input.signal);
       // An agent that is still being made cannot be ended yet: this is an answer about the org, so the caller keeps the row and tries again after its backoff instead of losing track of the agent.
       if (found.live === null && found.pending) throw new ExternalAgentHttpError(409, 'The org agent is still being provisioned', { errorCode: 'agent_pending', retryable: true });
-      const agentId = found.live;
+      const agentId = found.live?.agentId ?? null;
       if (agentId !== null) {
         const orgSegment = encodePathSegment(input.orgId, 'orgId');
         await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);
