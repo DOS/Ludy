@@ -4,7 +4,13 @@
 //   - buildDealProjectKickoffDefaults decimal.js prefill & DealProjectKickoffModal SSR rendering
 //   - ProjectTimeTab unbilled summary, billed/unbilled badges, and draft-invoice button gating.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { Deal, ProjectTimeInvoiceHandoffResult, ProjectTimeSummaryResult } from '@ludy/kernel-contract';
+import type {
+  Deal,
+  ProjectTemplateListResult,
+  ProjectTemplateSummary,
+  ProjectTimeInvoiceHandoffResult,
+  ProjectTimeSummaryResult,
+} from '@ludy/kernel-contract';
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -22,14 +28,18 @@ const state = vi.hoisted(() => ({
   templates: [
     {
       id: 'client-onboarding',
-      builtinKey: 'client-onboarding',
       source: 'builtin',
+      builtinKey: 'client-onboarding',
       name: 'Triển khai khách hàng mới',
       description: 'Quy trình kickoff và bàn giao',
+      status: 'active',
+      tasks: [],
       taskCount: 6,
+      canManage: false,
       createdAt: null,
+      updatedAt: null,
     },
-  ],
+  ] as ProjectTemplateSummary[],
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -67,7 +77,10 @@ vi.mock('../src/lib/api.ts', async () => {
             queryFn: () => {
               const joined = path.join('.');
               if (joined === 'projects.timeSummary') return Promise.resolve(state.timeSummary);
-              if (joined === 'projects.listTemplates') return Promise.resolve({ templates: state.templates });
+              if (joined === 'projects.listTemplates') {
+                const res: ProjectTemplateListResult = { templates: state.templates, canWrite: true };
+                return Promise.resolve(res);
+              }
               return Promise.resolve({});
             },
           });
@@ -194,9 +207,10 @@ describe('CRM Won Deal -> DealProjectKickoffModal prefill & rendering (Refs #834
   });
 
   it('renders prefilled DealProjectKickoffModal with deal title, linked client, budget, and starter templates', () => {
+    const templateList: ProjectTemplateListResult = { templates: state.templates, canWrite: true };
     state.queryClient.setQueryData(
       orpc.projects.listTemplates.queryOptions({ input: { language: 'vi' } }).queryKey,
-      { templates: state.templates },
+      templateList,
     );
 
     const html = renderToStaticMarkup(
