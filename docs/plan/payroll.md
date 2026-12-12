@@ -376,3 +376,24 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S21-1` | [#8267](https://github.com/DOS/Ludy/issues/8267) | Probation 30/60-day milestone queue & Zalo OA / Telegram PDPL reminders | none |
 | `S21-2` | [#8268](https://github.com/DOS/Ludy/issues/8268) | Offboarding cross-module pre-exit readiness, Zalo/Telegram clearance notices & final payroll sync | none |
 | `S21-3` | [#8269](https://github.com/DOS/Ludy/issues/8269) | Stage 21 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S21-1` (#8267), `S21-2` (#8268) |
+
+## 18. Stage 22: SME Recruiting & Onboarding Automation
+
+- **Owner decision (2026-12-12, `ask_question` popup `A1`):** Automate Vietnam SME hiring from job posting and interview follow-up through 1-click conversion into active employee & contract records without duplicate manual entry.
+- **Fit & smallest slice:**
+  - **One-person setup-free defaults (`S22-1`):** Built-in deterministic **VN SME JD Template Catalog** (`HR_SME_JD_TEMPLATES`: 6 core roles including General Accountant, Sales/CS, HR & Admin, Store Cashier/Warehouse, Software Engineer, Marketing Content) with localized role descriptions, interview criteria hints, default `payFunction`, `contractType`, and Labor Code Art. 25 probation cap defaults; **Interview & Pipeline Follow-up Queue** (`hr.recruiting.follow_up_queue`) surfacing upcoming interviews (`<= 24h`), overdue scorecards (`> 24h` post-interview with zero `interview_scorecard`), and offer-accepted candidates awaiting hire conversion; plus 1-click PDPL-safe manager/interviewer/HR reminders (`hr.recruiting.reminders.send`, `R2/external`) via `ludy_hr.chat_delivery` (`/o/<slug>/hr/recruiting?candidateId=...`).
+  - **1-click Offer & Pre-boarding Handover (`S22-2`):** Read-only `hr.recruiting.candidate.hire_preview` aggregating accepted `ludy_hr.job_offer` terms and masked `ludy_hr.preboarding_invite` SubjectVault readiness; enhanced `hr.recruiting.candidate.hire` defaulting omitted salary/start/contract/probation fields from accepted offer (clamping probation to `<= 60` inclusive calendar days per Art. 25(2)), preserving SubjectVault `employee_id = invite.id` (or reusing existing approved `preboarding_invite.employee_id`) so sealed CCCD/tax/BHXH/bank credentials transfer with **zero duplicate employee rows** and **zero unsealing**, and marking `preboarding_invite.status = 'approved'`.
+  - **AI part:** Template lookup, pipeline queue evaluation, PDPL chat dispatch, SubjectVault sealing handover, and Labor Code Art. 25 bounds run 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** remains available through existing metered endpoints (`hr.recruiting.jd_draft.authorize`, `hr.recruiting.cv.extract.request`, `hr.recruiting.invite_draft.context`) with human approval before saving.
+- **Schema & Security:**
+  - Zero database migrations required: reuses `ludy_hr.job_opening`, `candidate`, `interview_scorecard`, `job_offer`, `preboarding_invite`, `payroll_employee`, `payroll_employment`, `chat_delivery`, and `member_chat_link`.
+  - Multi-legal-entity scoping enforced via `legalEntityScopeSql` + `assertLegalEntityAllowed` (cross-tenant 404, cross-LE 403), `inLeScope` channel scoping, and `HR_CHAT_SUMMARY_META_KEYS` non-PII guard (never leaks candidate email, phone, CCCD, CV notes, or offered salary into chat payloads).
+
+### Stage 22 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S22-1` | [#8389](https://github.com/DOS/Ludy/issues/8389) | VN SME JD templates catalog, interview follow-up queue & PDPL chat reminders | none |
+| `S22-2` | [#8390](https://github.com/DOS/Ludy/issues/8390) | 1-click Offer & Pre-boarding handover (`hire_preview` + SubjectVault-safe `candidate.hire`) | none |
+| `S22-3` | [#8391](https://github.com/DOS/Ludy/issues/8391) | Stage 22 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S22-1` (#8389), `S22-2` (#8390) |
