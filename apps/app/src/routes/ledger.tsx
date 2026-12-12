@@ -800,7 +800,7 @@ export function LedgerPage() {
   const picked = search.account ?? null;
   const setPicked = (account: string) => setSearch({ account });
   const period = ledgerPeriodKey(choice);
-  const report = useQuery({ ...orpc.ledger.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready });
+  const report = useQuery({ ...orpc.ledger.period.queryOptions({ input: { period, legalEntityId: entity.legalEntityId } }), enabled: entity.ready && tab !== 'statements' });
   const data = report.data;
   // The trial balance, general ledger and party tabs wait for this report. The statements tab runs its own query, so a
   // period too large for the ledger report (PERIOD_TOO_LARGE) still gets its statements.

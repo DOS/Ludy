@@ -18,7 +18,7 @@ import { IntegrationProbeButton } from '../components/integration-probe-button.t
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { decodeSymbol, einvoiceCardShown, fieldIsSecret, seriesKindOf, seriesOf, STATE_KEYS, templateWord } from '../lib/einvoice-connections.ts';
+import { connectFieldKey, decodeSymbol, einvoiceCardShown, fieldIsSecret, seriesKindOf, seriesOf, STATE_KEYS, templateWord } from '../lib/einvoice-connections.ts';
 import type { Role } from '../lib/members.ts';
 
 const refresh = async () => {
@@ -220,10 +220,11 @@ function ConnectForm({ providers, entities }: { providers: readonly EInvoiceProv
         )}
         {provider.connectFields.map((name, index) => {
           const fieldId = `${fieldsPrefix}-${index}`;
+          const labelKey = connectFieldKey(name);
           return (
             <div key={name} className="flex flex-col gap-1">
               <Label htmlFor={fieldId} className="text-xs font-normal text-muted-foreground">
-                {name}
+                {labelKey ? t(labelKey) : t('connectFields.fallback', { index: String(index + 1) })}
               </Label>
               <Input
                 id={fieldId}

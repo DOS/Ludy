@@ -22,6 +22,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { DateInput } from './date-input.tsx';
 import { DataTable, Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 
 const NUM = 'text-right tabular-nums';
@@ -340,22 +341,20 @@ export function StockLotsSection({
               </div>
               <div className="space-y-1">
                 <Label htmlFor="stock-lot-mfg">{t('manufactureDate')}</Label>
-                <Input
+                <DateInput
                   id="stock-lot-mfg"
-                  className="min-h-11"
-                  type="date"
+                  inputClassName="min-h-11"
                   value={editingLot.manufactureDate}
-                  onChange={(e) => setEditingLot((s) => (s ? { ...s, manufactureDate: e.target.value } : s))}
+                  onChange={(next) => setEditingLot((s) => (s ? { ...s, manufactureDate: next } : s))}
                 />
               </div>
               <div className="space-y-1">
                 <Label htmlFor="stock-lot-exp">{t('expiryDate')}</Label>
-                <Input
+                <DateInput
                   id="stock-lot-exp"
-                  className="min-h-11"
-                  type="date"
+                  inputClassName="min-h-11"
                   value={editingLot.expiryDate}
-                  onChange={(e) => setEditingLot((s) => (s ? { ...s, expiryDate: e.target.value } : s))}
+                  onChange={(next) => setEditingLot((s) => (s ? { ...s, expiryDate: next } : s))}
                 />
               </div>
               <div className="space-y-1">
@@ -441,12 +440,11 @@ export function StockLotsSection({
             </div>
             <div className="space-y-1">
               <Label htmlFor="stock-lot-move-date">{t('moveDate')}</Label>
-              <Input
+              <DateInput
                 id="stock-lot-move-date"
-                className="min-h-11"
-                type="date"
+                inputClassName="min-h-11"
                 value={moveDate}
-                onChange={(e) => setMoveDate(e.target.value)}
+                onChange={setMoveDate}
               />
             </div>
             <div className="space-y-1">
