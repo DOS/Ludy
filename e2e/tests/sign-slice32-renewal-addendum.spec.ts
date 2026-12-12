@@ -202,12 +202,12 @@ test.describe('eSign Slice 32: 1-click renewal addendum with duration chips & 3-
       addMonthsUtcIso(expectedSmartEffective, 12),
     );
 
-    // Tap +6m and +24m duration chips and verify >= 44px tap targets.
+    // Tap +6m and +24m duration chips and verify >= 44px tap targets once the dialog zoom-in settles.
     const chip6m = dialog.getByTestId('followup-duration-6m');
     const chip24m = dialog.getByTestId('followup-duration-24m');
-    const box6m = await chip6m.boundingBox();
-    expect(box6m).not.toBeNull();
-    expect(box6m!.height).toBeGreaterThanOrEqual(44);
+    await expect
+      .poll(async () => (await chip6m.boundingBox())?.height ?? 0, { timeout: 5_000 })
+      .toBeGreaterThanOrEqual(44);
 
     await chip6m.click();
     await expect(dialog.getByTestId('followup-new-expiry-input')).toHaveValue(
