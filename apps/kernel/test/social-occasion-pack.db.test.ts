@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -64,6 +64,15 @@ suite('social occasion pack on PostgreSQL (#8177)', () => {
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...socialCommands], queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries] });
   });
 
+  // The command takes today from the clock and only works within the 21 days before the day (as the button does), so each test sets the day it is on; only Date is faked.
+  const today = (iso: string) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(iso));
+  };
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   afterAll(async () => {
     await pool?.end();
     if (!ADMIN) return;
@@ -84,6 +93,7 @@ suite('social occasion pack on PostgreSQL (#8177)', () => {
   it('sets up the label, the mark and three labelled drafts once, and finds them again when pressed twice', async () => {
     const o = await org();
     await channel(o.orgId, o.owner);
+    today('2027-01-20T05:00:00Z');
     const exec = <T>(user: string, name: string, input: unknown) => rt.execute<T>(name, input, { actor: asUser(user), orgId: o.orgId });
     const first = await exec<{ labelId: string; noteId: string; postIds: string[]; labelName: string }>(o.member, 'social.occasion.pack_create', { occasion: 'tet', on: '2027-02-06' });
     expect(first.labelName).toBe('Tết 2027');
@@ -101,16 +111,46 @@ suite('social occasion pack on PostgreSQL (#8177)', () => {
 
   it('makes the label and the mark but no draft when the org has no usable channel', async () => {
     const o = await org();
+    today('2027-11-10T05:00:00Z');
     const out = await rt.execute<{ postIds: string[]; labelName: string }>('social.occasion.pack_create', { occasion: 'black_friday', on: '2027-11-26' }, { actor: asUser(o.owner), orgId: o.orgId });
     expect(out).toMatchObject({ postIds: [], labelName: 'Black Friday 2027' });
   });
 
   it('refuses a day that is not the occasion\'s own, an unknown occasion and a viewer', async () => {
     const o = await org();
+    today('2027-01-20T05:00:00Z');
     const run = (user: string, input: unknown) => rt.execute('social.occasion.pack_create', input, { actor: asUser(user), orgId: o.orgId });
     await expect(run(o.owner, { occasion: 'tet', on: '2027-02-07' })).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID' });
     await expect(run(o.owner, { occasion: 'women_day', on: '2027-03-09' })).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID' });
     await expect(run(o.owner, { occasion: 'valentine', on: '2027-02-14' })).rejects.toBeDefined();
     await expect(run(o.viewer, { occasion: 'tet', on: '2027-02-06' })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('works only from 21 days before the day until the day itself, in Vietnam\'s day, whatever year the caller names', async () => {
+    const o = await org();
+    const run = (input: unknown) => rt.execute('social.occasion.pack_create', input, { actor: asUser(o.owner), orgId: o.orgId });
+    // 22 days ahead, a year ahead and the day after are all refused; 21 days ahead and the day itself are allowed.
+    today('2027-01-15T05:00:00Z');
+    await expect(run({ occasion: 'tet', on: '2027-02-06' })).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID' });
+    today('2026-02-01T05:00:00Z');
+    await expect(run({ occasion: 'tet', on: '2027-02-06' })).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID' });
+    today('2027-02-07T05:00:00Z');
+    await expect(run({ occasion: 'tet', on: '2027-02-06' })).rejects.toMatchObject({ code: 'OCCASION_DATE_INVALID' });
+    today('2027-01-16T05:00:00Z');
+    await expect(run({ occasion: 'tet', on: '2027-02-06' })).resolves.toMatchObject({ labelName: 'Tết 2027' });
+    today('2027-02-06T05:00:00Z');
+    await expect(run({ occasion: 'tet', on: '2027-02-06' })).resolves.toMatchObject({ labelName: 'Tết 2027' });
+  });
+
+  it('does not count an archived draft as the pack being done: the pack can be made again once the live drafts are gone', async () => {
+    const o = await org();
+    await channel(o.orgId, o.owner);
+    today('2027-01-20T05:00:00Z');
+    const exec = <T>(name: string, input: unknown) => rt.execute<T>(name, input, { actor: asUser(o.owner), orgId: o.orgId });
+    const first = await exec<{ postIds: string[] }>('social.occasion.pack_create', { occasion: 'tet', on: '2027-02-06' });
+    expect(first.postIds).toHaveLength(3);
+    for (const postId of first.postIds) await exec('social.post.archive', { postId });
+    const again = await exec<{ postIds: string[] }>('social.occasion.pack_create', { occasion: 'tet', on: '2027-02-06' });
+    expect(again.postIds).toHaveLength(3);
   });
 });

@@ -981,6 +981,9 @@ export const zEngageProposalAbout = z.object({
     'recipientMismatch',
     'conversationMoved',
     'targetComment',
+    'packPosts',
+    'packNotes',
+    'packIdeas',
     'shareInfoTitle',
     'shareInfoSubtitle',
   ]),
@@ -2674,6 +2677,8 @@ export const zSocialLabel = z.object({
   color: z.enum(SOCIAL_LABEL_COLORS),
   createdBy: zId,
   postCount: z.number().int(),
+  // The posts that carry it and are not archived (the occasion pack's button counts these, #8177).
+  livePostCount: z.number().int().optional(),
   startsOn: z.string().nullable(),
   endsOn: z.string().nullable(),
   utmCampaign: z.string().nullable(),
