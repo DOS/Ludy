@@ -3947,6 +3947,9 @@ export function SignEnvelopeDetailPage() {
               testId="sign-detail-completion-kit-section"
             >
               <SignCompletionHandoffKit
+                // Remount once the member loads, so the kit reads that member's remembered draft instead of keeping
+                // the defaults it started with while the scope was unknown.
+                key={currentUserId ?? 'member-loading'}
                 envelope={envelope}
                 signers={signers}
                 orgName={orgQuery.data?.name}

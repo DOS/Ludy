@@ -147,13 +147,13 @@ let completionKitDraftScope: string | null = null;
 /**
  * The sidebar section unmounts the kit when collapsed, so the person's choices and note are kept per envelope for the
  * session. The store is scoped to the org and member (`<slug>:<userId>`): a different scope, a sign-out or an org switch
- * clears it, so an edited note never shows up for another member or org on a shared browser (#8381).
+ * clears it, so an edited note never shows up for another member or org on a shared browser (#8381). While the member is
+ * still loading (no scope yet) the store is left alone: nothing is read, written or cleared.
  */
-function syncCompletionKitScope(scope: string | null | undefined) {
-  const next = scope ?? null;
-  if (next !== completionKitDraftScope) {
+function syncCompletionKitScope(scope: string) {
+  if (scope !== completionKitDraftScope) {
     completionKitDrafts.clear();
-    completionKitDraftScope = next;
+    completionKitDraftScope = scope;
   }
 }
 
@@ -161,6 +161,7 @@ export function getCompletionKitDraft(
   scope: string | null | undefined,
   envelopeId: string,
 ): CompletionKitDraftState | undefined {
+  if (!scope) return undefined;
   syncCompletionKitScope(scope);
   return completionKitDrafts.get(envelopeId);
 }
@@ -170,6 +171,7 @@ export function rememberCompletionKitDraft(
   envelopeId: string,
   state: CompletionKitDraftState,
 ): void {
+  if (!scope) return;
   syncCompletionKitScope(scope);
   completionKitDrafts.delete(envelopeId);
   completionKitDrafts.set(envelopeId, state);

@@ -269,6 +269,7 @@ describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
     expect(route).toContain('isSaveAsTemplateEligible(');
     expect(route).toContain('orgName={orgQuery.data?.name}');
     expect(route).toContain('draftScope={');
+    expect(route).toContain("key={currentUserId ?? 'member-loading'}");
     expect(route).toContain('clearCompletionKitDrafts();');
     const dialog = readFileSync(new URL('../src/components/sign/save-as-template-dialog.tsx', import.meta.url), 'utf8');
     expect(dialog).toContain('copyRolesAndFields: true');
@@ -326,6 +327,13 @@ describe('completion kit Vy note and draft store (#8381)', () => {
     expect(completionKitDraftCount()).toBe(20);
     expect(getCompletionKitDraft('acme:u1', 'env-0')).toBeUndefined();
     expect(getCompletionKitDraft('acme:u1', 'env-24')).toEqual(state);
+
+    // While the member is still loading (no scope), the store is neither read, written nor cleared.
+    expect(getCompletionKitDraft(null, 'env-24')).toBeUndefined();
+    rememberCompletionKitDraft(undefined, 'env-99', state);
+    expect(completionKitDraftCount()).toBe(20);
+    expect(getCompletionKitDraft('acme:u1', 'env-24')).toEqual(state);
+    expect(getCompletionKitDraft('acme:u1', 'env-99')).toBeUndefined();
   });
 });
 
