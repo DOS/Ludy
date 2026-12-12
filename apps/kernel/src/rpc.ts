@@ -4184,6 +4184,10 @@ export function createRpcHandler(
         quietCustomers: os.crm.nextSteps.quietCustomers.handler(({ context }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.quiet_customers.list', {}, { actor, orgId })),
         ),
+        dueBackCustomers: os.crm.nextSteps.dueBackCustomers.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.due_back.list', {}, { actor, orgId })),
+        ),
+        snoozeDueBack: os.crm.nextSteps.snoozeDueBack.handler(crmCommand('crm.due_back.snooze')),
         done: os.crm.nextSteps.done.handler(crmCommand('crm.next_step.done')),
         snooze: os.crm.nextSteps.snooze.handler(crmCommand('crm.next_step.snooze')),
         draft: os.crm.nextSteps.draft.handler(({ context, input }) =>

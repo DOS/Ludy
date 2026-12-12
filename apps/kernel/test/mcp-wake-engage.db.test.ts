@@ -377,13 +377,13 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.social.draft']));
     expect(asked).toEqual(['kernel.wake.conversations', 'social.wake.facts']);
-    // Engage's scope asks the inbox, leads, contact shares, the CRM's four reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183).
+    // Engage's scope asks the inbox, leads, contact shares, the CRM's five reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183, #8179).
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write']));
-    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.review_asks', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
+    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.review_asks', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write', 'ludy.social.draft'], ['social']));
-    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns']);
+    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns']);
 
     const o = await org();
     for (let n = 0; n < 25; n += 1) await o.thread({ kind: 'direct', sinceMinutes: 6 * 60 + n });
