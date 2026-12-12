@@ -1,0 +1,630 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 21 (S21-1, #8267): Probation 30/60-day milestone due queue & Zalo OA / Telegram / Slack PDPL reminders DB tests.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createDb, createPool, type Db } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  HR_CHAT_SUMMARY_META_KEYS,
+  vietnamToday,
+  type HrProbationDueQueueView,
+  type HrProbationRemindersResult,
+  type HrSelfChatLinkState,
+  type HrWritten,
+} from '@ludy/kernel-contract';
+import {
+  CredentialVault,
+  Runtime,
+  SUBJECT_WRAP_INFO,
+  SubjectVault,
+  parseVaultKey,
+  type UserActor,
+} from '@ludy/kernel-runtime';
+import { addCalendarDaysIso } from '@ludy/l10n-vn';
+import { hrCommands, hrQueries } from '@ludy/mod-hr';
+import { type HrChatJobDeps } from '../src/hr-chat-job.ts';
+import {
+  HrChatSaveBudget,
+  HrChatTestBudget,
+  saveHrChatChannel,
+  type HrChatDeps,
+} from '../src/hr-chat-save.ts';
+import { runHrChatSweep } from '../src/hr-chat-sweep.ts';
+import { createSessionStatusSource } from '../src/sessions.ts';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+// Synthetic test-only fixtures built from parts so secret scanners stay quiet.
+const TG_TOKEN = ['123456789', 'AAFakeTelegramTokenForStage21TestOnly'].join(':');
+const ZALO_OA_TOKEN = ['zaloOaTestToken', 'Stage21Only', '000111222'].join('_');
+const ZALO_USER_ID = '9876543210987654321';
+const SLACK_PATH = ['services', 'T0000000A', 'B0000000B', 'stage21testsecretxyz'].join('/');
+const SLACK_URL = `https://hooks.slack.com/${SLACK_PATH}`;
+
+suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)', () => {
+  const dbName = `ludy_test_hr21a_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let adminPool: pg.Pool;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let workerDb: Db;
+  let runtime: Runtime;
+  let worker: Runtime;
+
+  let orgId = '';
+  let orgSlug = '';
+  let legalEntityId = '';
+  let legalEntityBId = '';
+  let otherOrgId = '';
+  let otherEntityId = '';
+  let deptAId = '';
+  let deptBId = '';
+  const users: Record<string, string> = {};
+
+  const vaultKey = parseVaultKey(randomBytes(32).toString('base64'));
+  const vault = new CredentialVault([vaultKey]);
+  const subjectVault = new SubjectVault(vault.deriveKeys(SUBJECT_WRAP_INFO));
+
+  const asUser = (who: string): UserActor => ({
+    type: 'user',
+    userId: users[who] as string,
+    aal: 'aal1',
+    sessionId: randomUUID(),
+  });
+  const exec = <O = unknown>(who: string, name: string, input: unknown = {}, targetOrg = orgId) =>
+    runtime.execute<O>(name, input, { actor: asUser(who), orgId: targetOrg });
+  const query = <O = unknown>(who: string, name: string, input: unknown = {}, targetOrg = orgId) =>
+    runtime.query<O>(name, input, { actor: asUser(who), orgId: targetOrg });
+
+  const tgRequests: Array<{ url: string; body: string }> = [];
+  const zaloRequests: Array<{ url: string; body: string }> = [];
+  const slackRequests: Array<{ url: string; body: string }> = [];
+
+  const mockTelegramFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    const body = String(init?.body ?? '');
+    tgRequests.push({ url: input, body });
+    if (input.endsWith('/getMe')) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { id: 1, is_bot: true, username: 'ludy_hr21_bot' } }),
+        { status: 200 },
+      );
+    }
+    if (input.endsWith('/getChat')) {
+      return new Response(
+        JSON.stringify({ ok: true, result: { id: -1001234567890, type: 'supergroup', title: 'HR Ops' } }),
+        { status: 200 },
+      );
+    }
+    if (input.endsWith('/getChatMember')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: { status: 'administrator', can_post_messages: true, can_send_messages: true },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 201 } }), { status: 200 });
+  };
+
+  const mockZaloFetch = async (input: string, init?: RequestInit): Promise<Response> => {
+    zaloRequests.push({ url: input, body: String(init?.body ?? '') });
+    return new Response(
+      JSON.stringify({ error: 0, message: 'Success', data: { message_id: 'zalo-21-1' } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const mockSlackFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    slackRequests.push({ url, body: String(init?.body ?? '') });
+    return new Response('ok', { status: 200 });
+  };
+
+  const apiDeps = (): HrChatDeps => ({
+    runtime,
+    broker: vault,
+    publicUrl: 'https://app.ludy.test',
+    fetch: mockTelegramFetch,
+    saves: new HrChatSaveBudget(1000),
+    tests: new HrChatTestBudget(1000),
+  });
+
+  const jobDeps = (): HrChatJobDeps => ({
+    runtime: worker,
+    broker: vault,
+    publicUrl: 'https://app.ludy.test',
+    telegramFetch: mockTelegramFetch,
+    zaloFetch: mockZaloFetch,
+    slackFetch: mockSlackFetch as typeof fetch,
+  });
+
+  async function createEmployeeWithProbation(args: {
+    name: string;
+    departmentId?: string | null;
+    legalEntityId?: string;
+    effectiveFrom: string;
+    probationEndOn: string | null;
+    userId?: string | null;
+  }): Promise<string> {
+    const created = await exec<HrWritten>('owner', 'hr.payroll.employee.add', {
+      ...(args.legalEntityId ? { legalEntityId: args.legalEntityId } : {}),
+      ...(args.departmentId ? { departmentId: args.departmentId } : {}),
+      displayName: args.name,
+      employment: {
+        effectiveFrom: args.effectiveFrom,
+        contractType: 'fixed_term',
+        termMonths: 12,
+        region: 'I',
+        baseWage: '18000000',
+        payFunction: 'admin',
+        ...(args.probationEndOn
+          ? {
+              probationRoleTier: 'college_or_above' as const,
+              probationEndOn: args.probationEndOn,
+              probationWage: '15500000',
+            }
+          : {}),
+      },
+    });
+    if (args.userId) {
+      await exec('owner', 'hr.payroll.employee.link_member', {
+        employeeId: created.employeeId,
+        userId: args.userId,
+      });
+    }
+    return created.employeeId;
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
+
+    const login = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
+    adminPool = createPool({ connectionString: adminUrl, max: 2, resetOnRelease: false });
+    appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
+    pools.push(adminPool, appPool, workerPool);
+    workerDb = createDb(workerPool);
+
+    const defs = {
+      commands: [...kernelCommands, ...hrCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
+    };
+    runtime = new Runtime(createDb(appPool), {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      subjectVault,
+      readAuditKey: randomBytes(32),
+      stepUp: 'required',
+    }).register(defs);
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, subjectVault }).register(defs);
+
+    for (const key of ['owner', 'scopedAdmin', 'mgrZalo', 'mgrNoOptIn', 'member', 'viewer', 'otherOwner']) {
+      users[key] = await upsertIdentity(createDb(appPool), {
+        issuer: 'hr21',
+        subject: key,
+        email: `${key}@hr21.test`,
+        name: `User ${key}`,
+      });
+    }
+
+    const createdOrg = await createOrg(runtime, asUser('owner'), 'Cong ty Stage 21');
+    orgId = createdOrg.orgId;
+    orgSlug = createdOrg.slug;
+
+    const otherOrg = await createOrg(runtime, asUser('otherOwner'), 'Cong ty Khac 21');
+    otherOrgId = otherOrg.orgId;
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'viewer')`,
+      [orgId, users.scopedAdmin, users.mgrZalo, users.mgrNoOptIn, users.member, users.viewer],
+    );
+
+    const leRowA = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
+      [orgId],
+    );
+    legalEntityId = leRowA.rows[0]!.id;
+
+    const leRowB = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default) VALUES ($1, 'Chi nhanh B', false) RETURNING id`,
+      [orgId],
+    );
+    legalEntityBId = leRowB.rows[0]!.id;
+
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, legal_entity_id, role)
+       VALUES ($1, $2, $3, 'admin')`,
+      [orgId, users.scopedAdmin, legalEntityId],
+    );
+
+    const otherLe = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 LIMIT 1`,
+      [otherOrgId],
+    );
+    otherEntityId = otherLe.rows[0]!.id;
+
+    const dA = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.department (org_id, legal_entity_id, name, manager_user_id)
+       VALUES ($1, $2, 'Kinh doanh', $3) RETURNING id`,
+      [orgId, legalEntityId, users.mgrZalo],
+    );
+    deptAId = dA.rows[0]!.id;
+
+    const dB = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.department (org_id, legal_entity_id, name, manager_user_id)
+       VALUES ($1, $2, 'Van hanh', $3) RETURNING id`,
+      [orgId, legalEntityBId, users.mgrNoOptIn],
+    );
+    deptBId = dB.rows[0]!.id;
+
+    // Link manager users to active employee records so hr.self.chat_link.save is permitted.
+    await createEmployeeWithProbation({
+      name: 'Tran Quan Ly Zalo',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(vietnamToday(), -400)!,
+      probationEndOn: null,
+      userId: users.mgrZalo,
+    });
+    await createEmployeeWithProbation({
+      name: 'Le Quan Ly Chua Link',
+      departmentId: deptBId,
+      legalEntityId: legalEntityBId,
+      effectiveFrom: addCalendarDaysIso(vietnamToday(), -400)!,
+      probationEndOn: null,
+      userId: users.mgrNoOptIn,
+    });
+  }, 300_000);
+
+  beforeEach(async () => {
+    tgRequests.length = 0;
+    zaloRequests.length = 0;
+    slackRequests.length = 0;
+    await adminPool.query('DELETE FROM ludy_hr.chat_delivery WHERE org_id = $1', [orgId]);
+    await adminPool.query('DELETE FROM ludy_hr.member_chat_link WHERE org_id = $1', [orgId]);
+    await adminPool.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
+    await adminPool.query('DELETE FROM ludy_hr.probation_review WHERE org_id = $1', [orgId]);
+    await adminPool.query(
+      `DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1 AND user_id IS NULL`,
+      [orgId],
+    );
+  });
+
+  afterAll(async () => {
+    await Promise.all(pools.map((p) => p.end()));
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('computes 30-day check-in, 7d warning, and due/overdue milestones, excludes pass reviews, and tracks extended_until', async () => {
+    const today = vietnamToday();
+
+    // 1. 30-day check-in candidate: 60d span, effectiveFrom = today - 28 -> day30 = today + 2
+    const empDay30 = await createEmployeeWithProbation({
+      name: 'Nguyen Van 30 Ngay',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -28)!,
+      probationEndOn: addCalendarDaysIso(today, 32)!,
+    });
+
+    // 2. End 7d warning candidate: probationEndOn = today + 5
+    const empWarn = await createEmployeeWithProbation({
+      name: 'Tran Thi Sap Het Han',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -55)!,
+      probationEndOn: addCalendarDaysIso(today, 5)!,
+    });
+
+    // 3. Overdue candidate: probationEndOn = today - 3
+    const empOverdue = await createEmployeeWithProbation({
+      name: 'Le Van Qua Han',
+      departmentId: deptBId,
+      legalEntityId: legalEntityBId,
+      effectiveFrom: addCalendarDaysIso(today, -63)!,
+      probationEndOn: addCalendarDaysIso(today, -3)!,
+    });
+
+    // 4. Short 30-day probation outside end warning window (effectiveFrom = today - 10, end = today + 20 -> span 30 <= 35) -> excluded
+    await createEmployeeWithProbation({
+      name: 'Pham Ngan Han',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -10)!,
+      probationEndOn: addCalendarDaysIso(today, 20)!,
+    });
+
+    // 5. Passed probation employee -> excluded
+    const empPassed = await createEmployeeWithProbation({
+      name: 'Hoang Da Dat',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -60)!,
+      probationEndOn: addCalendarDaysIso(today, -1)!,
+    });
+    await exec('owner', 'hr.probation.decide', {
+      employeeId: empPassed,
+      periodStart: addCalendarDaysIso(today, -60)!,
+      periodEnd: addCalendarDaysIso(today, -1)!,
+      probationEndOn: addCalendarDaysIso(today, -1)!,
+      decision: 'pass',
+      reviewNote: 'Hoan thanh tot thu viec',
+    });
+
+    // 6. Extended probation employee -> remains active tracking extended_until!
+    const empExtend = await createEmployeeWithProbation({
+      name: 'Vo Gia Han',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -60)!,
+      probationEndOn: addCalendarDaysIso(today, -1)!,
+    });
+    const newExtendedUntil = addCalendarDaysIso(today, 6)!;
+    await exec('owner', 'hr.probation.decide', {
+      employeeId: empExtend,
+      periodStart: addCalendarDaysIso(today, -60)!,
+      periodEnd: addCalendarDaysIso(today, -1)!,
+      probationEndOn: addCalendarDaysIso(today, -1)!,
+      decision: 'extend',
+      extendedUntil: newExtendedUntil,
+      reviewNote: 'Gia han them 7 ngay de danh gia them',
+    });
+
+    const queue = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
+      horizonDays: 14,
+    });
+    expect(queue.totalPending).toBe(4);
+    expect(queue.overdueCount).toBe(1);
+    expect(queue.endWarningCount).toBe(2);
+    expect(queue.day30Count).toBe(1);
+    expect(queue.adminChannelReady).toBe(false);
+
+    // Sorted by urgency (due_or_overdue -> end_7d_warning -> day_30_checkin) and milestoneDate asc
+    expect(queue.items.map((i) => i.employeeId)).toEqual([empOverdue, empWarn, empExtend, empDay30]);
+    expect(queue.items[0]!.milestone).toBe('due_or_overdue');
+    expect(queue.items[0]!.daysRemaining).toBe(-3);
+    expect(queue.items[1]!.milestone).toBe('end_7d_warning');
+    expect(queue.items[1]!.daysRemaining).toBe(5);
+    expect(queue.items[2]!.milestone).toBe('end_7d_warning');
+    expect(queue.items[2]!.probationEndOn).toBe(newExtendedUntil);
+    expect(queue.items[2]!.milestoneDate).toBe(newExtendedUntil);
+    expect(queue.items[3]!.milestone).toBe('day_30_checkin');
+    expect(queue.items[3]!.milestoneDate).toBe(addCalendarDaysIso(today, 2)!);
+    expect(queue.items[3]!.daysRemaining).toBe(2);
+
+    // Milestone filter returns filtered items while preserving summary counts
+    const onlyDay30 = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
+      milestone: 'day_30_checkin',
+    });
+    expect(onlyDay30.totalPending).toBe(4);
+    expect(onlyDay30.items).toHaveLength(1);
+    expect(onlyDay30.items[0]!.employeeId).toBe(empDay30);
+  });
+
+  it('dispatches PDPL link-only Zalo OA & Slack reminders, deduplicates idempotently, and delivers via worker sweep', async () => {
+    const today = vietnamToday();
+    const empZalo = await createEmployeeWithProbation({
+      name: 'Nguyen Salary 25000000',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -62)!,
+      probationEndOn: addCalendarDaysIso(today, -2)!,
+    });
+    const empFallback = await createEmployeeWithProbation({
+      name: 'Tran CCCD 079123456789',
+      departmentId: deptBId,
+      legalEntityId: legalEntityBId,
+      effectiveFrom: addCalendarDaysIso(today, -55)!,
+      probationEndOn: addCalendarDaysIso(today, 4)!,
+    });
+
+    // Save Zalo OA channel + opt-in mgrZalo; no Slack/Telegram yet -> empFallback should be skippedNoChannel
+    const zaloCh = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+      { kind: 'zalo_oa', label: 'HR Zalo OA', oaAccessToken: ZALO_OA_TOKEN },
+    );
+    await exec<HrSelfChatLinkState>('mgrZalo', 'hr.self.chat_link.save', {
+      channelId: zaloCh.id,
+      externalChatId: ZALO_USER_ID,
+      consentAccepted: true,
+    });
+
+    // Verify queue recognizes mgrZalo opt-in and adminChannelReady = false (since only zalo_oa exists)
+    const queueBefore = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {});
+    expect(queueBefore.adminChannelReady).toBe(false);
+    expect(queueBefore.items.find((i) => i.employeeId === empZalo)?.hasManagerChatOptIn).toBe(true);
+    expect(queueBefore.items.find((i) => i.employeeId === empFallback)?.hasManagerChatOptIn).toBe(false);
+
+    // Dry run queues nothing
+    const dryRes = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {
+      dryRun: true,
+    });
+    expect(dryRes.dryRun).toBe(true);
+    expect(dryRes.candidatesCount).toBe(2);
+    expect(dryRes.queuedCount).toBe(0);
+    expect(dryRes.skippedNoChannelCount).toBe(1);
+
+    // Live send: empZalo -> Zalo OA manager delivery; empFallback -> skippedNoChannel
+    const firstSend = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {});
+    expect(firstSend.dryRun).toBe(false);
+    expect(firstSend.candidatesCount).toBe(2);
+    expect(firstSend.queuedCount).toBe(1);
+    expect(firstSend.deduplicatedCount).toBe(0);
+    expect(firstSend.skippedNoChannelCount).toBe(1);
+    expect(firstSend.items.find((i) => i.employeeId === empZalo)).toMatchObject({
+      queuedChannels: 1,
+      deduplicated: false,
+      skippedNoChannel: false,
+    });
+    expect(firstSend.items.find((i) => i.employeeId === empFallback)).toMatchObject({
+      queuedChannels: 0,
+      deduplicated: false,
+      skippedNoChannel: true,
+    });
+
+    // Now add Slack org fallback channel & re-send -> empZalo deduplicates, empFallback queues to Slack!
+    await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+      { kind: 'slack', label: 'HR Slack', webhookUrl: SLACK_URL },
+    );
+    const secondSend = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {});
+    expect(secondSend.queuedCount).toBe(1);
+    expect(secondSend.deduplicatedCount).toBe(1);
+    expect(secondSend.skippedNoChannelCount).toBe(0);
+
+    // Third send deduplicates both
+    const thirdSend = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {});
+    expect(thirdSend.queuedCount).toBe(0);
+    expect(thirdSend.deduplicatedCount).toBe(2);
+
+    // Verify PDPL-safe DB rows: zero employee display names, zero salary/CCCD, valid summary_meta keys, valid dedupe_key & deep link
+    const deliveries = await adminPool.query<{
+      recipient_user_id: string | null;
+      kind: string;
+      dedupe_key: string;
+      deep_link_path: string;
+      summary_meta: Record<string, unknown>;
+    }>(
+      `SELECT recipient_user_id, kind, dedupe_key, deep_link_path, summary_meta
+       FROM ludy_hr.chat_delivery
+       WHERE org_id = $1 AND kind = 'probation_milestone_reminder'
+       ORDER BY created_at ASC`,
+      [orgId],
+    );
+    expect(deliveries.rows).toHaveLength(2);
+
+    const allowedKeys = new Set<string>(HR_CHAT_SUMMARY_META_KEYS);
+    for (const row of deliveries.rows) {
+      expect(Object.keys(row.summary_meta).every((k) => allowedKeys.has(k))).toBe(true);
+      const rawJson = JSON.stringify(row.summary_meta);
+      expect(rawJson).not.toContain('Nguyen Salary');
+      expect(rawJson).not.toContain('25000000');
+      expect(rawJson).not.toContain('079123456789');
+      expect(rawJson).not.toContain('15500000');
+    }
+
+    const zaloDelivery = deliveries.rows.find((d) => d.recipient_user_id === users.mgrZalo)!;
+    expect(zaloDelivery.dedupe_key).toBe(
+      `prob_rem:${empZalo}:due_or_overdue:${addCalendarDaysIso(today, -2)!}`,
+    );
+    expect(zaloDelivery.deep_link_path).toBe(`/o/${orgSlug}/hr/employees?employeeId=${empZalo}&tab=probation`);
+
+    const slackDelivery = deliveries.rows.find((d) => d.recipient_user_id === null)!;
+    expect(slackDelivery.dedupe_key).toBe(
+      `prob_rem:${empFallback}:end_7d_warning:${addCalendarDaysIso(today, 4)!}`,
+    );
+    expect(slackDelivery.deep_link_path).toBe(`/o/${orgSlug}/hr/employees?employeeId=${empFallback}&tab=probation`);
+
+    // Worker sweep delivers both Zalo OA and Slack link-only messages
+    const swept = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(swept.sent).toBe(2);
+    expect(zaloRequests).toHaveLength(1);
+    expect(slackRequests).toHaveLength(1);
+    expect(zaloRequests[0]!.body).toContain(empZalo);
+    expect(zaloRequests[0]!.body).not.toContain('25000000');
+    expect(slackRequests[0]!.body).toContain(empFallback);
+    expect(slackRequests[0]!.body).not.toContain('079123456789');
+
+    // Also verify Telegram manager opt-in routing & delivery for a day_30_checkin candidate
+    const tgCh = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+      { kind: 'telegram', label: 'HR Telegram', botToken: TG_TOKEN, chatId: '-1001234567890' },
+    );
+    await exec<HrSelfChatLinkState>('mgrNoOptIn', 'hr.self.chat_link.save', {
+      channelId: tgCh.id,
+      externalChatId: '555666777',
+      consentAccepted: true,
+    });
+    const empTgDay30 = await createEmployeeWithProbation({
+      name: 'Pham Telegram Checkin',
+      departmentId: deptBId,
+      legalEntityId: legalEntityBId,
+      effectiveFrom: addCalendarDaysIso(today, -27)!,
+      probationEndOn: addCalendarDaysIso(today, 33)!,
+    });
+    const tgSend = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {
+      employeeIds: [empTgDay30],
+    });
+    expect(tgSend.queuedCount).toBe(1);
+    tgRequests.length = 0;
+    const tgSwept = await runHrChatSweep({ ...jobDeps(), workerDb });
+    expect(tgSwept.sent).toBe(1);
+    const tgSent = tgRequests.filter((r) => r.url.endsWith('/sendMessage'));
+    expect(tgSent).toHaveLength(1);
+    expect(tgSent[0]!.body).toContain(empTgDay30);
+    expect(tgSent[0]!.body).toContain('555666777');
+    expect(tgSent[0]!.body).not.toContain('Pham Telegram Checkin');
+  });
+
+  it('enforces cross-tenant 404, legal-entity scope 403/filtering, and blocks member/viewer with 403', async () => {
+    const today = vietnamToday();
+    const empA = await createEmployeeWithProbation({
+      name: 'Nhan vien LE A',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -58)!,
+      probationEndOn: addCalendarDaysIso(today, 2)!,
+    });
+    await createEmployeeWithProbation({
+      name: 'Nhan vien LE B',
+      departmentId: deptBId,
+      legalEntityId: legalEntityBId,
+      effectiveFrom: addCalendarDaysIso(today, -58)!,
+      probationEndOn: addCalendarDaysIso(today, 2)!,
+    });
+
+    // Member and viewer are rejected with 403 FORBIDDEN
+    await expect(query('member', 'hr.probation.due_queue', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(query('viewer', 'hr.probation.due_queue', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(exec('member', 'hr.probation.reminders.send', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(exec('viewer', 'hr.probation.reminders.send', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Cross-tenant legalEntityId -> 404 HR_LEGAL_ENTITY_NOT_FOUND
+    await expect(
+      query('owner', 'hr.probation.due_queue', { legalEntityId: otherEntityId }),
+    ).rejects.toMatchObject({ code: 'HR_LEGAL_ENTITY_NOT_FOUND', status: 404 });
+    await expect(
+      exec('owner', 'hr.probation.reminders.send', { legalEntityId: otherEntityId }),
+    ).rejects.toMatchObject({ code: 'HR_LEGAL_ENTITY_NOT_FOUND', status: 404 });
+
+    // LE-scoped admin only sees LE A when legalEntityId is omitted, and gets 403 for LE B
+    const scopedQueue = await query<HrProbationDueQueueView>('scopedAdmin', 'hr.probation.due_queue', {});
+    expect(scopedQueue.items.map((i) => i.employeeId)).toEqual([empA]);
+    await expect(
+      query('scopedAdmin', 'hr.probation.due_queue', { legalEntityId: legalEntityBId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      exec('scopedAdmin', 'hr.probation.reminders.send', { legalEntityId: legalEntityBId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+  });
+});

@@ -62,6 +62,7 @@ import { HrContractNd337Notice, HrContractSignHandoff } from '../components/hr-c
 import { HrContractRenewalDrawer } from '../components/hr-contract-renewal-drawer.tsx';
 import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
+import { HrProbationQueuePanel } from '../components/hr-probation-queue-panel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
@@ -1861,6 +1862,7 @@ export function Detail({
   orgTaxCode,
   orgAddress,
   onOpenRenewal,
+  initialProbationOpen = false,
 }: {
   employeeId: string;
   owner: boolean;
@@ -1872,6 +1874,7 @@ export function Detail({
   orgTaxCode?: string | null;
   orgAddress?: string | null;
   onOpenRenewal?: (employeeId: string, mode?: HrContractRenewalMode) => void;
+  initialProbationOpen?: boolean;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
@@ -1924,7 +1927,10 @@ export function Detail({
   const [confirmErase, setConfirmErase] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [severanceOpen, setSeveranceOpen] = useState(false);
-  const [probationOpen, setProbationOpen] = useState(false);
+  const [probationOpen, setProbationOpen] = useState(initialProbationOpen);
+  useEffect(() => {
+    if (initialProbationOpen) setProbationOpen(true);
+  }, [initialProbationOpen]);
   const [addendumOpen, setAddendumOpen] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
@@ -2899,6 +2905,16 @@ function readInitialFocus(): HrEmployeesFocus {
   return focus === 'probation' || focus === 'expiring' ? focus : '';
 }
 
+function readInitialEmployeeTarget(): { employeeId: string | null; openProbation: boolean } {
+  if (typeof window === 'undefined') return { employeeId: null, openProbation: false };
+  const params = new URLSearchParams(window.location.search);
+  const employeeId = params.get('employeeId');
+  return {
+    employeeId: employeeId && /^[0-9a-f-]{36}$/i.test(employeeId) ? employeeId : null,
+    openProbation: params.get('tab') === 'probation',
+  };
+}
+
 function hasRenewalAlert(row: Pick<HrEmployeeSummary, 'status' | 'current' | 'contractAlerts'>): boolean {
   if (row.status !== 'active' || row.current === null) return false;
   return row.contractAlerts.some(
@@ -2974,7 +2990,11 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   });
   const [adding, setAdding] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(() => readInitialEmployeeTarget().employeeId);
+  const [probationOpenEmployeeId, setProbationOpenEmployeeId] = useState<string | null>(() => {
+    const init = readInitialEmployeeTarget();
+    return init.openProbation ? init.employeeId : null;
+  });
   const allRows: readonly HrEmployeeSummary[] = list.data ?? [];
   const rows = allRows.filter((row) => matchesFocusFilter(row, focusFilter));
   const lifecycleCount = allRows.filter((row) => hasRenewalAlert(row)).length;
@@ -3093,6 +3113,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               onFocusSelect={(focus) => setFocusFilter(focus)}
             />
           )}
+          {manager && (
+            <HrProbationQueuePanel
+              entities={entities}
+              onReviewEmployee={(empId) => {
+                setOpen(empId);
+                setProbationOpenEmployeeId(empId);
+              }}
+            />
+          )}
           {adding && <AddForm departments={activeDepartments} entities={entities} onClose={() => setAdding(false)} />}
           {open && (
             <Detail
@@ -3106,7 +3135,11 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               orgTaxCode={org.data?.taxCode ?? null}
               orgAddress={org.data?.address ?? null}
               onOpenRenewal={openRenewal}
-              onClose={() => setOpen(null)}
+              initialProbationOpen={probationOpenEmployeeId === open}
+              onClose={() => {
+                setOpen(null);
+                setProbationOpenEmployeeId(null);
+              }}
             />
           )}
           {(focusFilter !== '' || lifecycleCount > 0) && (
