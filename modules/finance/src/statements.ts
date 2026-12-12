@@ -20,13 +20,14 @@ import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
 import { zId, zLedgerPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { chartAccounts } from './accounts.ts';
+import { chartAccounts, mergeChart, type OrgAccountRow, type Tt133AccountRow } from './accounts.ts';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import type { BookExportUnit } from './book-export-chrome.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { buildB03Direct, type B03DirectReport, type CashFlowEntry } from './domain/b03-cash-flow.ts';
 import { buildB09Notes, type B09NotesReport, type B09PartyInfo, type B09RawRow } from './domain/b09-notes.ts';
-import { ledgerPeriod, type LedgerPeriod } from './domain/ledger-reports.ts';
+import { ledgerPeriod, trialBalance, type LedgerPeriod, type PeriodLine, type TrialBalance } from './domain/ledger-reports.ts';
 import { comparisonPlan, type ComparisonPlan } from './domain/statement-comparison.ts';
 import { CLOSING_ACCOUNT, buildB01, buildB02, type ReportEntry, type ReportLine, type ReportLineDef, type UnmappedBalance } from './domain/tt133-reports.ts';
 import { b01For, b02LinesFor, type StatementsRegime } from './domain/tt99-reports.ts';
@@ -136,34 +137,6 @@ function monthBounds(isoDate: string): { monthStart: string; isMonthEnd: boolean
     monthStart: `${isoDate.slice(0, 7)}-01`,
     isMonthEnd: day === lastDay,
   };
-}
-
-function digitPrefixRange(prefix: string): { lower: string; upper: string | null } {
-  if (!/^[0-9]+$/.test(prefix)) throw new Error(`invalid account prefix: ${prefix}`);
-  for (let i = prefix.length - 1; i >= 0; i--) {
-    const code = prefix.charCodeAt(i);
-    if (code < 57) {
-      return { lower: prefix, upper: prefix.slice(0, i) + String.fromCharCode(code + 1) };
-    }
-  }
-  return { lower: prefix, upper: null };
-}
-
-function prefixLike(prefix: string) {
-  if (!/^[0-9]+$/.test(prefix)) throw new Error(`invalid account prefix: ${prefix}`);
-  return sql.lit(`${prefix}%`);
-}
-
-// Leakproof bytewise (COLLATE pg_catalog.ucs_basic) B-tree range predicate (>= lower AND < upper) paired with LIKE for exactness.
-// PostgreSQL RLS (security_barrier) forbids pushing non-leakproof LIKE into an index scan key,
-// whereas text >= and < with COLLATE pg_catalog.ucs_basic are leakproof, immune to numeric ICU collations (where '1121' >= '113'),
-// and push directly into our COLLATE pg_catalog.ucs_basic B-tree indexes.
-function prefixConditionSql(col: ReturnType<typeof sql.ref>, prefix: string) {
-  const { lower, upper } = digitPrefixRange(prefix);
-  const like = prefixLike(prefix);
-  return upper !== null
-    ? sql<boolean>`(${col} COLLATE pg_catalog.ucs_basic >= ${sql.lit(lower)} AND ${col} COLLATE pg_catalog.ucs_basic < ${sql.lit(upper)} AND ${col} LIKE ${like})`
-    : sql<boolean>`(${col} COLLATE pg_catalog.ucs_basic >= ${sql.lit(lower)} AND ${col} LIKE ${like})`;
 }
 
 function partitionAccountPrefixes(prefixes?: readonly string[]): {
@@ -599,16 +572,172 @@ async function readStatements(
   return { body, sums, plan, regime: books.regime, setup };
 }
 
-// The statements of one legal entity (#1280), without the comparison columns: what the HTKK export reads for the year
-// and the year before it.
-export async function financialStatements(
+export interface HtkkYearStatements {
+  regime: StatementsRegime;
+  mixedCharts: boolean;
+  current?: {
+    b01: { lines: StatementLine[]; balanced: boolean; unmappedCount: number };
+    b02: { lines: StatementLine[]; unmappedCount: number };
+    b03?: { lines: ReportLine[] };
+  };
+  previous?: {
+    b01: { lines: StatementLine[]; balanced: boolean; unmappedCount: number };
+    b02: { lines: StatementLine[]; unmappedCount: number };
+    b03?: { lines: ReportLine[] };
+  };
+  trialBalance?: TrialBalance;
+}
+
+// Single-snapshot read for HTKK year-end filings (#8361): reads opening (as of year-1 end), current-year
+// turnover (tagged with reversal and 911 closing flag), previous-year B02, chart accounts, and optional B03
+// cash flows in ONE SQL statement so each fiscal year's ledger balances are scanned once instead of three times.
+export async function loadHtkkYearStatements(
   ctx: QueryContext,
-  periodText: string,
+  year: number,
   legalEntityId: string,
-  fiscalYearEndMonth?: number,
-  options?: { includeCashFlow?: boolean },
-): Promise<StatementsBody> {
-  return (await readStatements(ctx, periodText, legalEntityId, false, fiscalYearEndMonth, options)).body;
+  fiscalYearEndMonth: number,
+  options: { includeCashFlow?: boolean } = {},
+): Promise<HtkkYearStatements> {
+  const period = ledgerPeriod(String(year), fiscalYearEndMonth);
+  const plan = comparisonPlan(period, fiscalYearEndMonth);
+  if (!plan.startOfYear || !plan.lastYear) {
+    throw new DomainError('INVALID', 422, 'Năm xuất báo cáo HTKK phải từ 2001 trở đi');
+  }
+  const spans = [
+    { from: period.from, to: period.to },
+    { from: plan.lastYear.from, to: plan.lastYear.to },
+    { from: plan.startOfYear, to: plan.startOfYear },
+  ];
+  const books = await statementsBooks(ctx, legalEntityId, period.to, spans);
+  if (books.regime === 'tt99' || books.mixedCharts) {
+    return { regime: books.regime, mixedCharts: books.mixedCharts };
+  }
+
+  const startQuery = balances(ctx, legalEntityId, null, plan.startOfYear, false);
+  // B02 only reads revenue, income and expense accounts (classes 5..8), so restrict the prior-year scan to those prefixes.
+  const lastYearQuery = balances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, true, ['5', '6', '7', '8']);
+  const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
+  const isClosing = sql<boolean>`EXISTS (
+    SELECT 1 FROM ludy_finance.journal_line AS c
+    WHERE c.org_id = j.org_id AND c.entry_id = j.id
+      AND ${prefixConditionSql(sql.ref('c.account_code'), CLOSING_ACCOUNT)}
+  )`;
+  const yearTurnoverQuery = ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .innerJoin('ludy_finance.journal_entry as j', (join) => join.onRef('j.org_id', '=', 'l.org_id').onRef('j.id', '=', 'l.entry_id'))
+    .leftJoin('ludy_kernel.party as dp', (join) => join.onRef('dp.org_id', '=', 'l.org_id').onRef('dp.id', '=', 'l.party_id'))
+    .select('l.account_code')
+    .select(kept.as('party_id'))
+    .select((eb) => [
+      sql<boolean>`j.reverses_entry_id IS NOT NULL`.as('reversal'),
+      isClosing.as('is_closing'),
+      eb.fn.sum<string | null>('l.debit').as('debit'),
+      eb.fn.sum<string | null>('l.credit').as('credit'),
+    ])
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', legalEntityId)
+    .where('j.org_id', '=', ctx.orgId)
+    .where('j.legal_entity_id', '=', legalEntityId)
+    .where('j.entry_date', '>=', period.from)
+    .where('j.entry_date', '<=', period.to)
+    .groupBy(['l.account_code', kept, sql`j.reverses_entry_id IS NOT NULL`, isClosing]);
+
+  const tt133 = ctx.trx.selectFrom('ludy_finance.account').select(['code', 'name', 'parent_code']);
+  const own = ctx.trx.selectFrom('ludy_finance.org_account').select(['code', 'name', 'parent_code', 'root_code', 'active']).where('org_id', '=', ctx.orgId);
+
+  const includeB03 = options.includeCashFlow === true;
+  const cashOpen = includeB03 ? cashOpeningSql(ctx, legalEntityId, period.from, period.to) : sql<string>`'0'::text`;
+  const cashLines = includeB03 ? cashEntriesSql(ctx, legalEntityId, period.from, period.to) : sql<RawCashLine[]>`'[]'::json`;
+  const lastCashOpen = includeB03 ? cashOpeningSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<string>`'0'::text`;
+  const lastCashLines = includeB03 ? cashEntriesSql(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to) : sql<RawCashLine[]>`'[]'::json`;
+
+  type YearTurnoverRow = BalanceRow & { is_closing: boolean };
+  interface HtkkSnapshotRow {
+    tt133: Tt133AccountRow[];
+    own: OrgAccountRow[];
+    start: BalanceRow[];
+    year_turnover: YearTurnoverRow[];
+    last_year: BalanceRow[];
+    cash_opening: string;
+    cash_lines: RawCashLine[];
+    last_cash_opening: string;
+    last_cash_lines: RawCashLine[];
+  }
+
+  const { rows } = await sql<HtkkSnapshotRow>`
+    SELECT
+      (SELECT coalesce(json_agg(json_build_object('code', a.code, 'name', a.name, 'parent_code', a.parent_code)), '[]'::json) FROM ${tt133} AS a) AS tt133,
+      (SELECT coalesce(json_agg(json_build_object('code', a.code, 'name', a.name, 'parent_code', a.parent_code, 'root_code', a.root_code, 'active', a.active)), '[]'::json) FROM ${own} AS a) AS own,
+      (SELECT coalesce(json_agg(json_build_object('account_code', s.account_code, 'party_id', s.party_id, 'reversal', s.reversal, 'debit', s.debit::text, 'credit', s.credit::text) ORDER BY s.account_code), '[]'::json) FROM ${startQuery} AS s) AS start,
+      (SELECT coalesce(json_agg(json_build_object('account_code', y.account_code, 'party_id', y.party_id, 'reversal', y.reversal, 'is_closing', y.is_closing, 'debit', y.debit::text, 'credit', y.credit::text) ORDER BY y.account_code), '[]'::json) FROM ${yearTurnoverQuery} AS y) AS year_turnover,
+      (SELECT coalesce(json_agg(json_build_object('account_code', ly.account_code, 'party_id', ly.party_id, 'reversal', ly.reversal, 'debit', ly.debit::text, 'credit', ly.credit::text) ORDER BY ly.account_code), '[]'::json) FROM ${lastYearQuery} AS ly) AS last_year,
+      ${cashOpen} AS cash_opening,
+      ${cashLines} AS cash_lines,
+      ${lastCashOpen} AS last_cash_opening,
+      ${lastCashLines} AS last_cash_lines
+  `.execute(ctx.trx);
+
+  const row = rows[0];
+  if (!row) throw new Error('the HTKK statements snapshot returned no row');
+
+  const defs = b02LinesFor(books.regime);
+  const setup = b01For(books.regime);
+  const startRows = row.start ?? [];
+  const yearRows = row.year_turnover ?? [];
+  const lastYearRows = row.last_year ?? [];
+
+  const previousB01 = buildB01(asEntries(startRows, plan.startOfYear, legalEntityId), legalEntityId, plan.startOfYear, 'VND', setup);
+  const currentB01 = buildB01(asEntries([...startRows, ...yearRows], period.to, legalEntityId), legalEntityId, period.to, 'VND', setup);
+  const currentB02 = buildB02(
+    asEntries(
+      yearRows.filter((r) => !r.is_closing),
+      period.from,
+      legalEntityId,
+    ),
+    legalEntityId,
+    period.from,
+    period.to,
+    'VND',
+    defs,
+  );
+  const previousB02 = buildB02(asEntries(lastYearRows, plan.lastYear.from, legalEntityId), legalEntityId, plan.lastYear.from, plan.lastYear.to, 'VND', defs);
+
+  const currentB03 = includeB03 ? buildB03Direct(row.cash_opening ?? '0', groupCashEntries(row.cash_lines ?? [])) : undefined;
+  const previousB03 = includeB03 ? buildB03Direct(row.last_cash_opening ?? '0', groupCashEntries(row.last_cash_lines ?? [])) : undefined;
+
+  const chart = [...mergeChart(row.tt133 ?? [], row.own ?? []).values()]
+    .map((a) => ({ code: a.code, name: a.name, parentCode: a.parentCode }))
+    .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  const opening = startRows.map((o) => ({ accountCode: o.account_code, partyId: o.party_id, debit: o.debit ?? '0', credit: o.credit ?? '0' }));
+  const periodLines: PeriodLine[] = yearRows.map((y, i) => ({
+    entryId: `sum-${i}`,
+    entryDate: period.to,
+    reference: null,
+    description: '',
+    reversal: y.reversal,
+    lineNo: i,
+    accountCode: y.account_code,
+    partyId: y.party_id,
+    debit: y.debit ?? '0',
+    credit: y.credit ?? '0',
+  }));
+  const tb = trialBalance(chart, opening, periodLines);
+
+  return {
+    regime: books.regime,
+    mixedCharts: books.mixedCharts,
+    current: {
+      b01: { lines: withTotals(currentB01.lines, setup.defs), balanced: currentB01.balanced, unmappedCount: currentB01.unmapped.length },
+      b02: { lines: withTotals(currentB02.lines, defs), unmappedCount: currentB02.unmapped.length },
+      ...(currentB03 ? { b03: { lines: currentB03.lines } } : {}),
+    },
+    previous: {
+      b01: { lines: withTotals(previousB01.lines, setup.defs), balanced: previousB01.balanced, unmappedCount: previousB01.unmapped.length },
+      b02: { lines: withTotals(previousB02.lines, defs), unmappedCount: previousB02.unmapped.length },
+      ...(previousB03 ? { b03: { lines: previousB03.lines } } : {}),
+    },
+    trialBalance: tb,
+  };
 }
 
 // The same with the comparison columns (#2090), for the screen and the workbook.

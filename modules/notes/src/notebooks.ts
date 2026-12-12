@@ -26,7 +26,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { notesManifest } from './manifest.ts';
 import { lockNotebook, lockNotebookReorder } from './locks.ts';
-import { NOTE_SUMMARY_COLUMNS, hasWholeOrgScope, noteSummaryRow } from './notes.ts';
+import { NOTE_SUMMARY_COLUMNS, hasWholeOrgScope, loadLastEditedByNames, noteSummaryRow } from './notes.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -872,14 +872,15 @@ export const noteBacklinks = defineQuery({
       .limit(BACKLINK_SCAN_LIMIT)
       .execute();
 
-    const matched: NoteSummary[] = [];
+    const matchedRows: typeof candidates = [];
     for (const row of candidates) {
       if (noteMatchesBacklink(row.body, target)) {
-        matched.push(noteSummaryRow(row, userId));
-        if (matched.length >= input.limit) break;
+        matchedRows.push(row);
+        if (matchedRows.length >= input.limit) break;
       }
     }
-    return matched;
+    const editorNames = await loadLastEditedByNames(ctx.trx, matchedRows);
+    return matchedRows.map((row) => noteSummaryRow(row, userId, editorNames));
   },
 });
 

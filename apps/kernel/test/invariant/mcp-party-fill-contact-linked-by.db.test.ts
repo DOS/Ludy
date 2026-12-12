@@ -37,6 +37,8 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
   let convLinkedA = '';
   let convOtherPartyA = '';
   let convB = '';
+  // Step 0 (#8311): true once the per-field trust-mark migration (`ludy_kernel.party.email_trust`) has landed.
+  let hasTrustCols = false;
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);
@@ -83,7 +85,7 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
   }
 
   // A fresh thread of its own identity (a link made by the twin cascades to a thread of the same identity), with no customer.
-  async function newThread(): Promise<string> {
+  async function newThread(body?: string): Promise<string> {
     const identity = randomUUID();
     const conversation = randomUUID();
     await q(`INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'facebook', $3, 'Khách lạ')`, [orgA, identity, `u-${identity}`]);
@@ -92,6 +94,13 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
        VALUES ($1, $2, $3, 'direct', $4, $5, NULL, 1, now(), now())`,
       [orgA, conversation, channelA, `t-${conversation}`, identity],
     );
+    if (body) {
+      await q(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body, tainted, author_identity_id)
+         VALUES ($1, $2, $3, $4, 'direct', 1, 'in', now(), 'contact', $5, true, $6)`,
+        [orgA, randomUUID(), conversation, channelA, body, identity],
+      );
+    }
     return conversation;
   }
 
@@ -106,6 +115,17 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
+    hasTrustCols =
+      (
+        await q<{ ok: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'ludy_kernel' AND c.relname = 'party' AND a.attname = 'email_trust' AND NOT a.attisdropped
+           ) AS ok`,
+        )
+      ).rows[0]?.ok === true;
     await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
     const url = new URL(adminUrl);
     url.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
@@ -171,7 +191,7 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
     const g = await grant(orgA, users.ownerA);
     const actor = mcpActor(users.ownerA, g);
     const party = await createParty(orgA, { name: 'Chị Hoa' });
-    const thread = await newThread();
+    const thread = await newThread('Sdt 0911000111, email ke-la@example.com');
 
     // The connected app links the stranger's thread to the customer through the twin.
     await runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: thread, partyId: party }, { actor, orgId: orgA });
@@ -189,7 +209,7 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
     expect((await partyRow(party))?.phone).toBe('0911000111');
   });
 
-  it('refuses a raw link with no mark (it fails closed as an app link) and still fills from an unlinked thread', async () => {
+  it('refuses a raw link with no mark (it fails closed as an app link) and handles unlinked threads per #8221/#8311', async () => {
     const g = await grant(orgA, users.ownerA);
     const actor = mcpActor(users.ownerA, g);
     const party = await createParty(orgA, { name: 'Anh Nam' });
@@ -199,13 +219,25 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
        VALUES ($1, $2, $3, 'direct', 't-bare', $4, $5, 1, now(), now())`,
       [orgA, bare, channelA, identA, party],
     );
-    const unlinked = await newThread();
+    await q(
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body, tainted, author_identity_id)
+       VALUES ($1, $2, $3, $4, 'direct', 1, 'in', now(), 'contact', 'Email nam@example.com', true, $5)`,
+      [orgA, randomUUID(), bare, channelA, identA],
+    );
+    const unlinked = await newThread('Email nam@example.com');
     expect(await markOf(bare)).toBe('grant');
     expect((await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: party, conversationId: bare, email: 'nam@example.com' }, { actor, orgId: orgA }))).code).toBe('CONVERSATION_LINK_UNCONFIRMED');
     expect((await partyRow(party))?.email).toBeNull();
 
-    const done = await runtime.execute<{ filledFields: string[] }>('kernel.mcp.party_fill_contact', { partyId: party, conversationId: unlinked, email: 'nam@example.com' }, { actor, orgId: orgA });
-    expect(done.filledFields).toEqual(['email']);
+    if (hasTrustCols) {
+      // Once #8311 Step 1 lands, an unlinked thread can no longer silently fill a contact via the direct R1 command.
+      const errUnlinked = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: party, conversationId: unlinked, email: 'nam@example.com' }, { actor, orgId: orgA }));
+      expect([errUnlinked.status, errUnlinked.code]).toEqual([409, 'CONVERSATION_NOT_LINKED']);
+      expect((await partyRow(party))?.email).toBeNull();
+    } else {
+      const done = await runtime.execute<{ filledFields: string[] }>('kernel.mcp.party_fill_contact', { partyId: party, conversationId: unlinked, email: 'nam@example.com' }, { actor, orgId: orgA });
+      expect(done.filledFields).toEqual(['email']);
+    }
   });
 
   it('keeps a customer and a mark together: the tie check exists and is validated', async () => {
