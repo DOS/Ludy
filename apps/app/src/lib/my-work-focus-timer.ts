@@ -279,7 +279,7 @@ export function advanceFocusPhase(
   const nextMode: MyWorkFocusMode =
     options.nextMode ??
     (session.mode === 'focus'
-      ? completedPomodoros > 0 && completedPomodoros % LONG_BREAK_EVERY_POMODOROS === 0
+      ? countCompletion && completedPomodoros > 0 && completedPomodoros % LONG_BREAK_EVERY_POMODOROS === 0
         ? 'long_break'
         : 'short_break'
       : 'focus');

@@ -1235,23 +1235,29 @@ export function MyWorkPage() {
   const [focusSyncPending, setFocusSyncPending] = useState(false);
   const focusSessionRef = useRef<MyWorkFocusSession | null>(focusSession);
   const focusSyncBusyRef = useRef(false);
+  const focusSyncCountRef = useRef(0);
+  const focusPendingStopRef = useRef<Promise<void> | null>(null);
+  const focusSlugRef = useRef(slug);
   const prevFocusSlugRef = useRef(slug);
   useEffect(() => {
     focusSessionRef.current = focusSession;
   }, [focusSession]);
   useEffect(() => {
+    focusSlugRef.current = slug;
     if (prevFocusSlugRef.current === slug) return;
     prevFocusSlugRef.current = slug;
     const restored = readFocusSession(slug);
     focusSessionRef.current = restored;
+    focusSyncCountRef.current = 0;
+    setFocusSyncPending(false);
     setFocusSession(restored);
     setFocusOverlayOpen(false);
     setFocusNowMs(Date.now());
-    if (restored && restored.mode === 'focus') {
-      setPreferredFocusMinutes(
-        Math.min(FOCUS_CUSTOM_MAX_MINUTES, Math.max(FOCUS_CUSTOM_MIN_MINUTES, Math.round(restored.durationSeconds / 60))),
-      );
-    }
+    setPreferredFocusMinutes(
+      restored && restored.mode === 'focus'
+        ? Math.min(FOCUS_CUSTOM_MAX_MINUTES, Math.max(FOCUS_CUSTOM_MIN_MINUTES, Math.round(restored.durationSeconds / 60)))
+        : 25,
+    );
   }, [slug]);
   const shortcutsOpenRef = useRef(false);
   useEffect(() => {
@@ -1771,34 +1777,67 @@ export function MyWorkPage() {
     void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
   };
 
-  const stopProjectTimeForFocus = async (projectId: string, entryId: string) => {
-    if (!writer || !projectsActive) return;
+  const stopProjectTimeForFocus = (projectId: string, entryId: string): Promise<void> => {
+    if (!writer || !projectsActive) return Promise.resolve();
+    const originSlug = slug;
+    focusSyncCountRef.current += 1;
     setFocusSyncPending(true);
-    try {
-      await clientForOrg(slug).projects.stopTime({
-        projectId,
-        entryId,
-        idempotencyKey: crypto.randomUUID(),
-      });
-      refreshProjectTimeQueries();
-      toast(t('focus.syncStoppedToast'), 'success');
-    } catch (err) {
-      toast(t('focus.syncStopErrorToast', { reason: errorMessage(err) }), 'error');
-    } finally {
-      const latest = focusSessionRef.current;
-      if (latest && latest.activeTimeEntryId === entryId) {
-        commitFocusSession({ ...latest, activeTimeEntryId: null });
+    const prevStop = focusPendingStopRef.current;
+    const run = (async () => {
+      if (prevStop) {
+        await prevStop;
       }
-      setFocusSyncPending(false);
-    }
+      try {
+        await clientForOrg(originSlug).projects.stopTime({
+          projectId,
+          entryId,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        refreshProjectTimeQueries();
+        toast(t('focus.syncStoppedToast'), 'success');
+      } catch (err) {
+        toast(t('focus.syncStopErrorToast', { reason: errorMessage(err) }), 'error');
+      } finally {
+        if (focusSlugRef.current === originSlug) {
+          focusSyncCountRef.current = Math.max(0, focusSyncCountRef.current - 1);
+          setFocusSyncPending(focusSyncCountRef.current > 0);
+        }
+      }
+    })();
+    focusPendingStopRef.current = run;
+    void run.finally(() => {
+      if (focusPendingStopRef.current === run) {
+        focusPendingStopRef.current = null;
+      }
+    });
+    return run;
   };
 
   const startProjectTimeForFocus = async (projectId: string, taskId: string) => {
     if (!writer || !projectsActive || focusSyncBusyRef.current) return;
+    const originSlug = slug;
     focusSyncBusyRef.current = true;
+    focusSyncCountRef.current += 1;
     setFocusSyncPending(true);
     try {
-      const res = await clientForOrg(slug).projects.startTime({
+      if (focusPendingStopRef.current) {
+        await focusPendingStopRef.current;
+      }
+      const beforeStart = focusSessionRef.current;
+      if (
+        focusSlugRef.current !== originSlug ||
+        !beforeStart ||
+        beforeStart.targetKind !== 'task' ||
+        beforeStart.targetId !== taskId ||
+        beforeStart.projectId !== projectId ||
+        !beforeStart.running ||
+        beforeStart.mode !== 'focus' ||
+        !beforeStart.syncProjectTime ||
+        beforeStart.activeTimeEntryId !== null
+      ) {
+        return;
+      }
+      const res = await clientForOrg(originSlug).projects.startTime({
         projectId,
         taskId,
         stopExisting: false,
@@ -1806,6 +1845,7 @@ export function MyWorkPage() {
       });
       const latest = focusSessionRef.current;
       if (
+        focusSlugRef.current === originSlug &&
         latest &&
         latest.targetKind === 'task' &&
         latest.targetId === taskId &&
@@ -1820,7 +1860,7 @@ export function MyWorkPage() {
       } else {
         // Focus session was paused, closed, or switched while startTime was in flight: stop cleanly.
         try {
-          await clientForOrg(slug).projects.stopTime({
+          await clientForOrg(originSlug).projects.stopTime({
             projectId,
             entryId: res.entry.id,
             idempotencyKey: crypto.randomUUID(),
@@ -1832,13 +1872,18 @@ export function MyWorkPage() {
       }
     } catch (err) {
       toast(t('focus.syncErrorToast', { reason: errorMessage(err) }), 'error');
-      const latest = focusSessionRef.current;
-      if (latest && latest.targetKind === 'task' && latest.targetId === taskId && latest.activeTimeEntryId === null) {
-        commitFocusSession({ ...latest, syncProjectTime: false });
+      if (focusSlugRef.current === originSlug) {
+        const latest = focusSessionRef.current;
+        if (latest && latest.targetKind === 'task' && latest.targetId === taskId && latest.activeTimeEntryId === null) {
+          commitFocusSession({ ...latest, syncProjectTime: false });
+        }
       }
     } finally {
       focusSyncBusyRef.current = false;
-      setFocusSyncPending(false);
+      if (focusSlugRef.current === originSlug) {
+        focusSyncCountRef.current = Math.max(0, focusSyncCountRef.current - 1);
+        setFocusSyncPending(focusSyncCountRef.current > 0);
+      }
     }
   };
 
@@ -1870,6 +1915,14 @@ export function MyWorkPage() {
 
   useEffect(() => {
     if (!focusSession || !focusSession.running || focusRemainingSeconds > 0) return;
+    if (
+      focusSession.mode === 'focus' &&
+      focusSession.activeTimeEntryId &&
+      focusSession.projectId &&
+      (me.isPending || work.isPending)
+    ) {
+      return;
+    }
     const now = Date.now();
     if (focusSession.mode === 'focus') {
       if (focusSession.activeTimeEntryId && focusSession.projectId) {
@@ -1896,7 +1949,7 @@ export function MyWorkPage() {
     });
     commitFocusSession(next);
     toast(t('focus.breakCompleteToast'), 'success');
-  }, [focusSession, focusRemainingSeconds, preferredFocusMinutes]);
+  }, [focusSession, focusRemainingSeconds, preferredFocusMinutes, me.isPending, work.isPending, writer, projectsActive]);
 
   const startFocusForTarget = (target: {
     targetKind: 'todo' | 'task';
@@ -2080,7 +2133,7 @@ export function MyWorkPage() {
       : undefined;
   const canCompleteFocusTarget =
     focusSession !== null &&
-    (focusSession.targetKind === 'task' || (focusSession.targetKind === 'todo' && Boolean(focusTargetTodo)));
+    (focusSession.targetKind === 'task' || (writer && focusSession.targetKind === 'todo' && Boolean(focusTargetTodo)));
 
   const handleFocusCompleteTarget = () => {
     const cur = focusSessionRef.current;
@@ -2089,7 +2142,7 @@ export function MyWorkPage() {
       void stopProjectTimeForFocus(cur.projectId, cur.activeTimeEntryId);
     }
     if (cur.targetKind === 'todo') {
-      if (focusTargetTodo) {
+      if (writer && focusTargetTodo) {
         act.mutate({
           what: 'complete',
           todoId: focusTargetTodo.id,

@@ -320,8 +320,7 @@ export function MyWorkFocusBar({
 
   return (
     <>
-      <aside
-        role="region"
+      <section
         aria-label={t('focus.barRegionLabel')}
         data-testid="my-work-focus-bar"
         className="fixed right-4 bottom-4 left-4 z-40 rounded-xl border border-border bg-popover/95 p-3 text-popover-foreground shadow-lg backdrop-blur-sm sm:left-auto sm:w-[27rem] sm:max-w-[calc(100vw-2rem)]"
@@ -427,7 +426,7 @@ export function MyWorkFocusBar({
             )}
           </div>
         </div>
-      </aside>
+      </section>
 
       <Dialog open={overlayOpen} onOpenChange={onOverlayOpenChange}>
         <DialogContent

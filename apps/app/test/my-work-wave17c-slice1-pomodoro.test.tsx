@@ -191,6 +191,13 @@ describe('my-work-focus-timer pure helpers', () => {
     expect(after4.durationSeconds).toBe(LONG_BREAK_SECONDS);
     expect(after4.running).toBe(true);
     expect(after4.startedAtMs).toBe(5000);
+
+    // Skipping focus #5 (completedPomodoros === 4, completed: false) enters short break, not duplicate long break
+    const fifthFocus: MyWorkFocusSession = { ...base, completedPomodoros: 4 };
+    const skippedFifth = advanceFocusPhase(fifthFocus, { completed: false });
+    expect(skippedFifth.completedPomodoros).toBe(4);
+    expect(skippedFifth.mode).toBe('short_break');
+    expect(skippedFifth.durationSeconds).toBe(SHORT_BREAK_SECONDS);
   });
 
   it('persists, isolates per org slug, validates, and clears localStorage sessions', () => {

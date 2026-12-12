@@ -227,7 +227,7 @@ export function MyWorkToolbar({
               type="button"
               size="xs"
               variant={focusActive ? 'secondary' : 'outline'}
-              aria-pressed={focusActive ? true : undefined}
+              aria-haspopup={focusActive ? 'dialog' : undefined}
               data-testid="my-work-toolbar-focus-btn"
               onClick={onStartFocus}
               className="gap-1.5 tabular-nums max-md:min-h-11"
