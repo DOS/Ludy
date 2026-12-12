@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SME Costing & Profitability Hub (/o/$slug/accounting/costing, Wave 70b, Refs #8126):
 // Per-SKU, per-Customer, and per-Channel gross margin analysis with MoM delta, loss/thin margin
-// badges, 1-click formula-safe CSV export, and optional Ly Finance Drawer handoff.
+// badges, 1-click formula-safe CSV export, and optional Vy Drawer handoff.
 // Works 100% deterministically with AI off.
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -26,7 +26,9 @@ import {
   PageHeader,
 } from '../components/ui.tsx';
 import { orpc } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatMoney } from '../lib/format.ts';
+import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 
 type CostingTab = 'sku' | 'customer' | 'channel';
@@ -73,6 +75,7 @@ export function FinanceCostingPage() {
   const t = useTranslations('financeCosting');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
+  const gmName = useCoworkerNames().gm;
 
   const today = useMemo(() => new Date(), []);
   const months = useMemo(() => closeMonths(today), [today]);
@@ -195,9 +198,10 @@ export function FinanceCostingPage() {
     URL.revokeObjectURL(url);
   };
 
-  const handleAskLy = () => {
-    const trigger = document.querySelector<HTMLButtonElement>('[data-testid="ly-drawer-trigger"]');
-    trigger?.click();
+  const handleAskVy = () => {
+    dispatchOpenVyDrawer({
+      prompt: t('askVyPrompt', { month, dimension: t(`tabs.${activeTab}`) }),
+    });
   };
 
   return (
@@ -238,10 +242,10 @@ export function FinanceCostingPage() {
               variant="secondary"
               size="sm"
               className="min-h-11"
-              onClick={handleAskLy}
-              data-testid="costing-ask-ly"
+              onClick={handleAskVy}
+              data-testid="costing-ask-vy"
             >
-              {t('askLyAction')}
+              {t('askVyAction', { name: gmName })}
             </Button>
           </div>
         }

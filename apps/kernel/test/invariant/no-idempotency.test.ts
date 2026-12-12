@@ -91,6 +91,10 @@ const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempote
     reason: 'returns a one-time plaintext 256-bit capability share token stored only as SHA-256 hash (#8344)',
     expires: '2027-01-31',
   },
+  'projects.intake_form.create': {
+    reason: 'returns a one-time plaintext 256-bit capability intake form token stored only as SHA-256 hash (#8342)',
+    expires: '2027-01-31',
+  },
 };
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.

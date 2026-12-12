@@ -88,6 +88,8 @@ export const EXPORT_TABLES = {
   'kernel.conversation_draft': { from: 'ludy_kernel.conversation_draft', omit: [] },
   'kernel.saved_reply': { from: 'ludy_kernel.saved_reply', omit: [] },
   'kernel.conversation_note': { from: 'ludy_kernel.conversation_note', omit: [] },
+  // Zalo OA share-info Decree 13 consent records (#8183): exported with conversation history, deleted on contact erasure and org purge.
+  'kernel.contact_share_consent': { from: 'ludy_kernel.contact_share_consent', omit: [] },
   // Zalo OA follower broadcasts (#8182): per-OA cap/cooldown settings, broadcast drafts and sent ledger, and opt-out records (omitting deployment-keyed external_user_id_hash).
   'kernel.zalo_broadcast_config': { from: 'ludy_kernel.zalo_broadcast_config', omit: [] },
   'kernel.zalo_broadcast': { from: 'ludy_kernel.zalo_broadcast', omit: [] },

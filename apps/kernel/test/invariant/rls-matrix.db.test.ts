@@ -187,8 +187,7 @@ const PENDING_TABLES = new Set<string>([
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #8183 (Zalo OA share-info card, step 0): Decree 13 consent record and pending phone/name/address suggestion for a Zalo OA share-info submission (scoped through its conversation). Lands before its table.
-  'ludy_kernel.contact_share_consent',
+  // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
@@ -204,6 +203,12 @@ const PENDING_TABLES = new Set<string>([
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
   // #7715 / #7716 Step 0 (Projects Comms Wave 15G): Slice 1 (#7717) graduated project_comms_channel, project_comms_message,
   // project_comms_read, and project_comms_thread under #2604 project_visibility and briefing_sealed_closed.
+  // #8340 (Wave 17D Slice 2, step 0): isolated Project Comms message file/image attachments (<= 25MB, BlobStore key projects/<org_id>/<id>, #2604 project_visibility + user/system read). Lands before its migration.
+  'ludy_projects.project_comms_attachment',
+  // #8340 (Wave 17D Slice 2, step 0): author-only personal Comms message bookmarks per (org_id, user_id, message_id). Lands before its migration.
+  'ludy_projects.project_comms_bookmark',
+  // #8342 (Wave 17F Slice 1, step 0): per-project shareable public intake form links (256-bit token_hash, allowlisted fields, expiry/revocation, #2604 project_visibility). Lands before its migration.
+  'ludy_projects.project_intake_form',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -416,6 +421,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_automation_proposal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_comms_attachment', () => 'false'], // Projects Comms v2 Wave 17D (#8340); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_comms_bookmark', () => 'false'], // Author-only personal Comms message bookmarks (#8340); owner-only in user context, agent contexts read none.
   ['ludy_projects.project_comms_channel', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_message', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_read', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
@@ -423,6 +430,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_custom_field', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_intake_form', () => 'false'], // Projects Client Portal v2 Wave 17F (#8342); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_milestone', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
@@ -682,6 +690,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.todo_filter', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
+  // Author-only personal Comms message bookmarks (#8340, Wave 17D Slice 2): read and written by that member alone in a user context; the system context sees and changes none of it.
+  ['ludy_projects.project_comms_bookmark', 'false'],
   // Per-member starred envelope state (#7358 / #7353 Slice 15a): read and written by that member alone in a user context; the system context sees and changes none of it.
   ['ludy_sign.envelope_star', 'false'],
   // A member's saved signature and initials (#3817): read and written by that member alone in a user context; the system context sees and changes none of it.
@@ -776,6 +786,7 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_comms_attachment',
   'ludy_projects.project_comms_channel',
   'ludy_projects.project_comms_message',
   'ludy_projects.project_comms_read',
@@ -807,6 +818,7 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_comms_channel', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_message', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_read', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1369,6 +1381,15 @@ const projectsCommsThreadRow = (o: { id: string; owner: string }, projectId: str
   pinned: 'false',
   created_by: o.owner,
   message_count: 0,
+});
+const projectsCommsMessageRow = (o: { id: string; owner: string }, projectId: string, threadId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  project_id: projectId,
+  thread_id: threadId,
+  author_user_id: o.owner,
+  body: 'RLS matrix message body',
+  reactions: '{}',
 });
 const projectsTaskSetup = (o: { id: string; owner: string }) => {
   const project = projectsProjectRow(o);
@@ -7369,6 +7390,60 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Comms v2 Wave 17D Slice 2 (#8340, step 0): isolated per-message file/image attachment metadata (BlobStore key projects/<org_id>/<id>, <= 25MB, #2604 project_visibility + user/system read); lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_comms_attachment': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const channel = projectsCommsChannelRow(o, project.id);
+      const thread = projectsCommsThreadRow(o, project.id, channel.id);
+      const message = projectsCommsMessageRow(o, project.id, thread.id);
+      const id = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_comms_channel', values: channel },
+          { table: 'ludy_projects.project_comms_thread', values: thread },
+          { table: 'ludy_projects.project_comms_message', values: message },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          project_id: project.id,
+          thread_id: thread.id,
+          message_id: message.id,
+          uploaded_by: o.owner,
+          filename: 'screenshot.png',
+          content_type: 'image/png',
+          size_bytes: 128,
+          sha256: hex64(),
+          storage_key: `projects/${o.id}/${id}`,
+        },
+      };
+    },
+  },
+  // Projects Comms v2 Wave 17D Slice 2 (#8340, step 0): author-only personal bookmark per (org_id, user_id, message_id); lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_comms_bookmark': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const channel = projectsCommsChannelRow(o, project.id);
+      const thread = projectsCommsThreadRow(o, project.id, channel.id);
+      const message = projectsCommsMessageRow(o, project.id, thread.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.project_comms_channel', values: channel },
+          { table: 'ludy_projects.project_comms_thread', values: thread },
+          { table: 'ludy_projects.project_comms_message', values: message },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          user_id: o.owner,
+          message_id: message.id,
+        },
+      };
+    },
+  },
   // Projects Comms Wave 15G Slice 1 (#7715 / #7716 Step 0 / #7717): per-project async comms channel under #2604 project_visibility; lands in PENDING_TABLES before its migration.
   'ludy_projects.project_comms_channel': {
     update: { set: 'name = name', blindSet: "name = 'RLS matrix channel'" },
@@ -7518,6 +7593,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           goal_id: goal.id,
           project_id: project.id,
+        },
+      };
+    },
+  },
+  // Projects Client Portal v2 Wave 17F Slice 1 (#8342, step 0): per-project shareable public intake form link (256-bit token_hash, allowlisted fields, expiry/revocation, #2604 project_visibility); lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_intake_form': {
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          title: 'RLS matrix intake form',
+          token_hash: hex64(),
+          created_by: o.owner,
         },
       };
     },

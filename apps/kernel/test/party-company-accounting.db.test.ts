@@ -286,6 +286,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_crm.party_zns_consent.party_id',
       // Email contact points (#542, Email E5) attach email/phone contact points to a party without reading party.kind.
       'ludy_kernel.contact_point.party_id',
+      // Zalo OA share-info Decree 13 consent records (#8183) attach consent proofs to a party without reading party.kind.
+      'ludy_kernel.contact_share_consent.party_id',
       // Recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892) store an optional counterparty reference for draft vouchers without reading party.kind.
       'ludy_finance.recurring_expense_template.party_id',
       // A project's optional client link (#8346, Wave 17B Slice 1; Refs #8338) only names the customer party (person or organization) and never reads party.kind.

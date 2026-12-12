@@ -571,6 +571,35 @@ export class ZaloConversations implements ConversationAdapter {
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'ZALO_NO_TOKEN' };
     // Zalo has no comment API we found: only a private chat is answered here.
     if (input.kind !== 'direct') return { kind: 'rejected', error: 'bad_request', code: 'ZALO_DIRECT_ONLY' };
+    if (input.shareInfoCard) {
+      const title = input.shareInfoCard.title.trim();
+      const subtitle = input.shareInfoCard.subtitle.trim();
+      if (title.length === 0 || title.length > 100 || subtitle.length === 0 || subtitle.length > 300) {
+        return { kind: 'rejected', error: 'bad_request', code: 'ZALO_SHARE_INFO_INVALID' };
+      }
+      try {
+        const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
+          base: API_V3,
+          json: {
+            recipient: { user_id: input.contactId },
+            message: {
+              attachment: {
+                type: 'template',
+                payload: {
+                  template_type: 'request_user_info',
+                  elements: [{ title, subtitle }],
+                },
+              },
+            },
+          },
+          timeoutMs: 15_000,
+        });
+        const id = typeof data?.message_id === 'string' && data.message_id ? data.message_id : null;
+        return id ? { kind: 'accepted', externalId: id } : { kind: 'unknown', code: 'ZALO_NO_MESSAGE_ID' };
+      } catch (error) {
+        return conversationError(error);
+      }
+    }
     if (input.text.length === 0 || input.text.length > ZALO_REPLY_MAX) return { kind: 'rejected', error: 'bad_request', code: 'ZALO_TEXT_LENGTH' };
     try {
       const data = await this.client.api<{ message_id?: unknown } | null>('POST', 'oa/message/cs', s.accessToken, {
