@@ -25,7 +25,7 @@ suite('re-depreciation of a reversed month (#6715)', () => {
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
-  type Org = { orgId: string; owner: string; member: string };
+  type Org = { orgId: string; owner: string; admin: string; member: string };
   let o: Org;
   let b: Org;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -54,7 +54,7 @@ suite('re-depreciation of a reversed month (#6715)', () => {
     const create = (input: FixedAssetCreate) => run<{ assetId: string }>('finance.fixed_asset.create', input);
     const list = () => rt.query<FixedAsset[]>('finance.fixed_assets.list', {}, { actor: asUser(org.member), orgId: org.orgId });
     const end = (assetId: string, month: string, disposal?: 'disposed' | 'written_off') =>
-      run<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) });
+      run<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) }, org.admin);
     // Reverses the entry of the latest line of `assetId` for `month`.
     const reverseMonth = async (assetId: string, month: string) => {
       const row = await admin(async (c) =>
@@ -105,9 +105,9 @@ suite('re-depreciation of a reversed month (#6715)', () => {
     const makeOrg = async (label: string): Promise<Org> => {
       const owner = await person(`${label}-owner`);
       const { orgId } = await createOrg(rt, asUser(owner), `Org ${label} ${randomUUID().slice(0, 6)}`);
-      const org = { orgId, owner, member: await person(`${label}-member`) };
-      // A second approver, so the owner may approve what the member asked for (P10, four-eyes).
+      // A second approver, so the owner may approve what the admin asked for (P10, four-eyes).
       const second = await person(`${label}-admin`);
+      const org = { orgId, owner, admin: second, member: await person(`${label}-member`) };
       for (const [user, role] of [
         [org.member, 'member'],
         [second, 'admin'],
@@ -252,5 +252,16 @@ suite('re-depreciation of a reversed month (#6715)', () => {
     await B.approve(second.proposalId);
     expect((await B.lines(drill, '2026-05')).map((l) => l.generation)).toEqual([1, 2]);
     expect((await B.lines(grinder, '2026-05')).map((l) => l.generation)).toEqual([1]);
+  });
+
+  it('counts distinct months on disposal so a re-posted month never bypasses an unposted month (#8439)', async () => {
+    const B = kit(b);
+    const cutter = (await B.create(machine({ name: 'Máy cắt 2 gen', cost: '12000000', months: 12, startMonth: '2026-07' }))).assetId;
+    await B.postMonth('2026-07');
+    await B.reverseMonth(cutter, '2026-07');
+    await B.postMonth('2026-07');
+    expect((await B.lines(cutter, '2026-07')).map((l) => l.generation)).toEqual([1, 2]);
+    // Two rows exist for 2026-07 (gen 1 and gen 2), but 2026-08 has not been posted: disposal through 2026-08 must be refused.
+    await expect(B.end(cutter, '2026-08', 'disposed')).rejects.toMatchObject({ code: 'ASSET_DEPRECIATION_OPEN', status: 409 });
   });
 });

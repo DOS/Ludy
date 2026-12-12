@@ -160,7 +160,7 @@ suite('brought-forward depreciation against 214 of the opening entry (#6792)', (
 
     it('still counts an asset that was stopped after the opening date: it was in 214 at that date', async () => {
       await ask(o, 'finance.depreciation.record', { month: '2026-01' });
-      await rt.execute('finance.fixed_asset.end', { assetId: second, month: '2026-01', reason: 'Bán đi' }, { actor: asUser(o.member), orgId: o.orgId });
+      await rt.execute('finance.fixed_asset.end', { assetId: second, month: '2026-01', reason: 'Bán đi' }, { actor: asUser(o.owner), orgId: o.orgId });
       expect(await check(o)).toMatchObject({ accounts: [{ account: '2141', registered: '58000000', opening: '48000000', difference: '10000000' }], open: 1 });
     });
   });
