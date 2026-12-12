@@ -721,9 +721,9 @@ export function buildAccountingHandoverMinutesHtml(
         sectionChecklist: '4. Danh mục hạng mục cần bổ sung trước khóa sổ',
         allComplete:
           'Toàn bộ hợp đồng trong kỳ đã vượt qua kiểm tra đầy đủ chứng từ kế toán.',
-        sectionVy: '5. Ghi chú rà soát từ trợ lý Vy (tham khảo)',
+        sectionVy: '5. Ghi chú rà soát từ Vy (tham khảo)',
         vyDisclaimer:
-          'Nội dung tóm tắt do trợ lý Vy đề xuất mang tính tham khảo; kế toán đối chiếu chứng từ gốc trước khi hạch toán.',
+          'Nội dung tóm tắt do Vy đề xuất mang tính tham khảo; kế toán đối chiếu chứng từ gốc trước khi hạch toán.',
         sigPrepared: 'Người lập biểu',
         sigAccountant: 'Kế toán trưởng',
         sigDirector: 'Giám đốc',
