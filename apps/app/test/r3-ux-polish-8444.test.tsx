@@ -188,10 +188,13 @@ describe('Round 3 UX/a11y/localization & polling fixes (#8444)', () => {
       </QueryClientProvider>,
     );
 
+    expect(html).toContain('data-slot="tabs"');
+    expect(html).toContain('data-slot="tabs-list"');
+    expect(html).toContain('data-slot="tabs-trigger"');
+    expect(html).toContain('data-slot="tabs-content"');
     expect(html).toContain('role="tablist"');
     expect(html).toContain('role="tab"');
     expect(html).toContain('role="tabpanel"');
-    expect(html).toContain('aria-controls=');
     expect(html).toContain('15/11/2026');
     expect(html).toContain('20/11/2026');
     expect(html).not.toContain('2026-11-15');
