@@ -39276,7 +39276,7 @@ export const en = {
     askLy: 'Ask Ly how to fix',
     truncation: {
       title: 'Risk control scan was truncated at the item limit',
-      invoices: 'Only the newest {scanned} of {total} purchase invoices in this period were scanned ({skipped} older invoices skipped). This period cannot be marked clean until remaining invoices are reviewed.',
+      invoices: 'Scanned only the newest {scanned}/{total} purchase invoices ({skipped} older skipped). Cannot mark this period clean while truncated.',
       proposals: 'Showing only the oldest {scanned} of {total} stale pending proposals ({skipped} more not listed).',
       partialBadge: 'Partial scan',
     },
@@ -39315,9 +39315,9 @@ export const en = {
       },
       missingTaxCode: {
         title: 'Purchases >= {threshold} missing tax code',
-        description: 'Supplier purchase documents with VND equivalent of {threshold} or more (or foreign-currency invoices missing a VND exchange rate) whose supplier has no tax code recorded.',
-        statutoryCurrent: 'Statutory basis: 5,000,000 VND threshold applies from 2025-07-01 under Law on VAT 48/2024/QH15 Art. 14 and Decree 181/2025/ND-CP Art. 26 (20,000,000 VND prior under Decree 209/2013/ND-CP Art. 9 and Circular 219/2013/TT-BTC Art. 15).',
-        statutoryLegacy: 'Statutory basis: 20,000,000 VND threshold applies to periods before 2025-07-01 under Decree 209/2013/ND-CP Art. 9 and Circular 219/2013/TT-BTC Art. 15 (5,000,000 VND from 2025-07-01 under Law 48/2024/QH15 and Decree 181/2025/ND-CP).',
+        description: 'Purchase invoices equivalent to {threshold} or more (or foreign invoices missing a VND rate) where the supplier has no tax code.',
+        statutoryCurrent: 'Statutory basis: 5,000,000 VND from 2025-07-01 under Law on VAT 48/2024/QH15 Art. 14 and Decree 181/2025/ND-CP Art. 26.',
+        statutoryLegacy: 'Statutory basis: 20,000,000 VND before 2025-07-01 under Decree 209/2013/ND-CP Art. 9 and Circular 219/2013/TT-BTC Art. 15.',
         emptyTitle: 'All high-value suppliers have tax codes',
         emptyBody: 'Every purchase document of {threshold} or more in this period has a supplier tax code.',
         emptyTruncatedTitle: 'Cannot confirm full tax-code coverage for the period',

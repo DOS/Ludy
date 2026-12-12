@@ -154,7 +154,10 @@ export const financeRiskControlSummaryQuery = defineQuery({
         invoiceNumber: row.invoice_number,
         invoiceDate: row.invoice_date,
         // Foreign-currency purchase_document rows store the original currency face value in
-        // foreign_total, the conversion rate in exchange_rate, and the booked VND equivalent in total.
+        // foreign_total, the conversion rate in exchange_rate, and the booked VND equivalent in total
+        // (enforced jointly by CHECK constraint purchase_document_foreign_amounts). If an unconstrained
+        // non-VND row ever lacks exchange_rate/foreign_total, leave totalVnd null so we flag missing FX
+        // rather than silently comparing raw foreign face value against a VND threshold.
         total: isVnd ? row.total : (row.foreign_total ?? row.total),
         currency,
         totalVnd: isVnd ? row.total : row.exchange_rate !== null && row.foreign_total !== null ? row.total : null,

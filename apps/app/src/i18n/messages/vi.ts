@@ -39280,7 +39280,7 @@ export const vi = {
     askLy: 'Hỏi Ly cách xử lý',
     truncation: {
       title: 'Dữ liệu kiểm soát rủi ro bị cắt bớt do vượt giới hạn quét',
-      invoices: 'Chỉ kiểm tra được {scanned}/{total} hóa đơn mua vào mới nhất trong kỳ ({skipped} hóa đơn cũ hơn chưa được quét). Kỳ này không thể đánh giá là an toàn cho tới khi các hóa đơn còn lại được rà soát.',
+      invoices: 'Chỉ quét {scanned}/{total} hóa đơn mua mới nhất ({skipped} hóa đơn cũ chưa quét). Không thể kết luận an toàn khi dữ liệu bị cắt bớt.',
       proposals: 'Chỉ hiển thị {scanned}/{total} đề xuất chờ duyệt quá hạn cũ nhất ({skipped} đề xuất khác chưa được liệt kê).',
       partialBadge: 'Quét chưa đủ',
     },
@@ -39319,9 +39319,9 @@ export const vi = {
       },
       missingTaxCode: {
         title: 'Mua hàng từ {threshold} thiếu mã số thuế',
-        description: 'Chứng từ mua hàng có giá trị quy đổi từ {threshold} trở lên (hoặc hóa đơn ngoại tệ thiếu tỷ giá quy đổi VND) nhưng nhà cung cấp chưa có mã số thuế.',
-        statutoryCurrent: 'Căn cứ pháp lý: ngưỡng 5.000.000 đ áp dụng từ 01/07/2025 theo Điều 14 Luật Thuế GTGT 48/2024/QH15 và Điều 26 Nghị định 181/2025/NĐ-CP (kỳ trước 01/07/2025 áp dụng 20.000.000 đ theo NĐ 209/2013/NĐ-CP và TT 219/2013/TT-BTC).',
-        statutoryLegacy: 'Căn cứ pháp lý: ngưỡng 20.000.000 đ áp dụng cho kỳ trước 01/07/2025 theo Điều 9 Nghị định 209/2013/NĐ-CP và Điều 15 Thông tư 219/2013/TT-BTC (từ 01/07/2025 áp dụng 5.000.000 đ theo Luật 48/2024/QH15 và NĐ 181/2025/NĐ-CP).',
+        description: 'Hóa đơn mua quy đổi từ {threshold} (hoặc hóa đơn ngoại tệ thiếu tỷ giá VND) nhưng nhà cung cấp chưa có mã số thuế.',
+        statutoryCurrent: 'Căn cứ pháp lý: 5.000.000 đ từ 01/07/2025 theo Điều 14 Luật Thuế GTGT 48/2024/QH15 và Điều 26 Nghị định 181/2025/NĐ-CP.',
+        statutoryLegacy: 'Căn cứ pháp lý: 20.000.000 đ trước 01/07/2025 theo Điều 9 Nghị định 209/2013/NĐ-CP và Điều 15 Thông tư 219/2013/TT-BTC.',
         emptyTitle: 'Đầy đủ mã số thuế nhà cung cấp',
         emptyBody: 'Tất cả chứng từ mua hàng từ {threshold} trong kỳ đều đã có mã số thuế nhà cung cấp.',
         emptyTruncatedTitle: 'Chưa thể xác nhận đầy đủ mã số thuế cho cả kỳ',
