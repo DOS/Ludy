@@ -73,6 +73,7 @@ test('a clean bank match is asked for and approved in one action, then listed wi
 
   await test.step('one action asks for the voucher and approves it', async () => {
     await page.getByTestId('match-clean-action').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Lập và duyệt', exact: true }).click();
     // The step-up of the invoice's approval may have gone stale; if so the page asks again and sends the batch by itself.
     const prompt = page.getByRole('button', { name: 'Xác nhận' });
     const summary = page.getByTestId('match-summary');
