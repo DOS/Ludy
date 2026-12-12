@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Notes N8 (#1677, ADR-0037, ADR-0049): status check and explicit human acceptance commands for AI summary and suggested to-dos.
-import { sql } from 'kysely';
+import { sql, type Expression, type SqlBool } from 'kysely';
 import { z } from 'zod';
 import { busyOf, workingHoursOf } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
@@ -771,7 +771,7 @@ export const notesVyKnowledgeSearch = defineQuery({
       // Defense-in-depth on top of PG SELECT RLS: caller sees only own private notes + shared org notes.
       .where((eb) => eb.or([eb('author_user_id', '=', userId), eb('visibility', '=', 'org')]))
       .where((eb) => {
-        const predicates = [sql<boolean>`note.search @@ ludy_kernel.search_query(${questionSlice})`];
+        const predicates: Expression<SqlBool>[] = [sql<boolean>`note.search @@ ludy_kernel.search_query(${questionSlice})`];
         if (rankQuery !== questionSlice) {
           predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${rankQuery})`);
         }

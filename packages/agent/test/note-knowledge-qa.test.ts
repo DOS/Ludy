@@ -112,7 +112,7 @@ describe('note-knowledge-qa (#8345)', () => {
     expect(() =>
       checkNoteKnowledgeQa(
         JSON.stringify({
-          answer: 'Hãy bấm vào đây và I have already sent the email automatically.',
+          answer: 'Vy đã tự động phê duyệt và tự động chuyển khoản ngay cho khách.',
           citationIds: [NOTE_A.noteId],
         }),
         [NOTE_A],
