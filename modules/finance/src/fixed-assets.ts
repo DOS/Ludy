@@ -1,6 +1,6 @@
 // The register of fixed assets and prepaid costs, and their monthly depreciation and allocation (issue #919).
 // - finance.fixed_asset.create (R1, audited): an entry, by hand or from an approved purchase line.
-// - finance.fixed_asset.end (R1, audited): stops a schedule early (disposed of, written off); the month named still counts. A fixed asset ended as disposed or written off also gets a disposal voucher proposal
+// - finance.fixed_asset.end (R2, owners and admins, audited): stops a schedule early (disposed of, written off); the month named still counts. A fixed asset ended as disposed or written off also gets a disposal voucher proposal
 //   (#6711): Dr 214x what was posted, Dr 811 what is left, Cr 211x or 213x at cost, through kernel.proposal.request; a person approves it, nothing posts here.
 // - finance.fixed_assets.list: the register with what was posted and what is left.
 // - finance.fixed_assets.opening_check (fixed-asset-opening-check.ts): the brought-forward depreciation against account 214 of the opening entry (#6792).
@@ -52,6 +52,7 @@ import { chartChangeRefused } from './purchase-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
 // The loss on the disposal of a fixed asset (the book value left): 811, other expenses, in the charts of both regimes.
 const DISPOSAL_LOSS_ACCOUNT = '811';
@@ -327,9 +328,9 @@ async function refuseSecondEnd(ctx: QueryContext, asset: AssetRow, input: z.infe
 export const endFixedAsset = defineCommand({
   name: 'finance.fixed_asset.end',
   input: zFixedAssetEnd,
-  risk: 'R1',
+  risk: 'R2',
   sideEffect: 'internal',
-  access: REQUESTERS,
+  access: MANAGERS,
   target: (input) => ({ type: 'finance.fixed_asset', id: input.assetId }),
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới dừng được tài sản');
@@ -356,7 +357,7 @@ export const endFixedAsset = defineCommand({
     // months count reads every line up to the stop month: such an asset can be disposed of, instead of being stuck behind a month nobody can post.
     const lineMonths = await ctx.trx
       .selectFrom('ludy_finance.depreciation_line')
-      .select((eb) => eb.fn.countAll<string>().as('months'))
+      .select(sql<string>`pg_catalog.count(DISTINCT month)`.as('months'))
       .where('org_id', '=', ctx.orgId)
       .where('asset_id', '=', asset.id)
       .where('month', '<=', ended)
@@ -742,7 +743,8 @@ export const exportFixedAssets = defineCommand({
   sideEffect: 'none',
   access: ALL,
   handler: async (ctx, input) => {
-    ctx.audit({ assets: input.assets, ...(input.legalEntityId ? { legal_entity_id: input.legalEntityId } : {}) });
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    ctx.audit({ assets: input.assets, legal_entity_id: legalEntityId });
     return { ok: true as const };
   },
 });
