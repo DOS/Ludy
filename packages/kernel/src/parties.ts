@@ -322,7 +322,7 @@ export async function createPartyAs(ctx: CommandContext, input: z.infer<typeof z
 }
 
 // Fills a missing email and/or phone on an existing party from an Inbox conversation (#6626): validates format deterministically,
-// verifies the conversation exists in the org and belongs to this party (or is unlinked), refuses merged duplicates and erased
+// verifies the conversation exists in the org and belongs to this party (or is unlinked; a link a connected app made is refused until a person confirms it, #8221), refuses merged duplicates and erased
 // contacts, and refuses completely without writing if any requested field already has a value on file. Audit and timeline stay PII-free.
 export async function fillPartyContactFromConversation(
   ctx: CommandContext,
@@ -351,7 +351,7 @@ export async function fillPartyContactFromConversation(
 
   const conversation = await ctx.trx
     .selectFrom('ludy_kernel.conversation')
-    .select(['id', 'party_id'])
+    .select(['id', 'party_id', 'party_linked_by'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', conversationId)
     .forUpdate()
@@ -359,6 +359,14 @@ export async function fillPartyContactFromConversation(
   if (!conversation) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy hội thoại này');
   if (conversation.party_id !== null && conversation.party_id.toLowerCase() !== partyId) {
     throw new DomainError('CONVERSATION_PARTY_MISMATCH', 409, 'Hội thoại này đang gắn với một liên hệ khác');
+  }
+  // A thread a connected app linked to this contact (#8188) proves nothing about whose email or phone a message holds: only a link a person made (or confirmed in the Inbox) lets a fill rest on it.
+  if (conversation.party_id !== null && conversation.party_linked_by !== 'person') {
+    throw new DomainError(
+      'CONVERSATION_LINK_UNCONFIRMED',
+      409,
+      'Hội thoại này do ứng dụng AI gắn với liên hệ, chưa có người xác nhận: hãy xác nhận liên kết trong Hộp thư rồi mới bổ sung thông tin liên hệ',
+    );
   }
 
   const party = await ctx.trx
