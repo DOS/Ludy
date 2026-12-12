@@ -625,8 +625,11 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
   const mergedItems = useMemo(() => mergeConversationPages(pages.data?.pages ?? []), [pages.data]);
   const items = accessDenied ? EMPTY_CONVERSATION_PAGES : mergedItems;
   const pageCount = accessDenied ? 0 : (pages.data?.pages.length ?? 0);
+  // A search that read all of its window may have missed an older message (#8202): the first page says so.
+  const searchPartial = !accessDenied && pages.data?.pages[0]?.searchPartial === true;
   return {
     items,
+    searchPartial,
     pageCount,
     loaded: !accessDenied && enabled && pages.data !== undefined && !verifying,
     isPending: !accessDenied && (!enabled || (pages.data === undefined && pages.isPending) || verifying),

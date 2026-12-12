@@ -203,6 +203,8 @@ const PENDING_TABLES = new Set<string>([
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
+  // #8318 (per-org switch to turn an occasion campaign pack wake off, step 0): tenant table of switched-off pack occasions under apply_tenant_rls (NO_UPDATE: insert and delete only). Lands before its table.
+  'ludy_social.occasion_off',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -750,6 +752,8 @@ const APPEND_ONLY = new Set<string>([
 const NO_UPDATE = new Set<string>([
   // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
   'ludy_email.audience_member',
+  // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.
+  'ludy_social.occasion_off',
 ]);
 // Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
@@ -1019,6 +1023,8 @@ const mailMessageRow = (o: { id: string }) => ({
 const ZERO_HASH = `sha256:${'0'.repeat(64)}`;
 const MUTE_KINDS = ['review_requested', 'decided', 'failed', 'comment'] as const;
 const muteRows = new Map<string, number>();
+const OCCASION_OFF_IDS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
+const occasionOffRows = new Map<string, number>();
 // Gapless numbering (ADR-0021 §2, #1401): a series counter, of the org's default legal entity (filled by the table's
 // trigger), for a document type of its own, so each row is a new series.
 const numberSeriesRow = (o: { id: string }) => ({ org_id: o.id, id: randomUUID(), doc_type: `rls_${tag()}`, period_key: '2026', next_number: 2 });
@@ -8638,6 +8644,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const n = muteRows.get(o.id) ?? 0;
       muteRows.set(o.id, n + 1);
       return { row: { org_id: o.id, user_id: o.owner, kind: MUTE_KINDS[n === 0 ? 0 : 1 + ((n - 1) % (MUTE_KINDS.length - 1))] ?? 'comment' } };
+    },
+  },
+  // An occasion of the campaign pack an org switched off (#8318): one row per org and occasion (PRIMARY KEY (org_id, id),
+  // UNIQUE (org_id, occasion)). An org's first row (the seeded one) takes the first occasion, every later row (a probe, rolled back) another one.
+  'ludy_social.occasion_off': {
+    make: (o) => {
+      const n = occasionOffRows.get(o.id) ?? 0;
+      occasionOffRows.set(o.id, n + 1);
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          occasion: OCCASION_OFF_IDS[n === 0 ? 0 : 1 + ((n - 1) % (OCCASION_OFF_IDS.length - 1))] ?? 'women_day',
+        },
+      };
     },
   },
   'ludy_social.post': { make: (o) => ({ row: socialPostRow(o) }) },

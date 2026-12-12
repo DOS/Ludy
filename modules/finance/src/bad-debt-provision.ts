@@ -11,6 +11,7 @@ import type { MemberRole } from '@ludy/db';
 import { BAD_DEBT_ROWS_MAX, zBadDebtProvisionInput, type BadDebtProvision, type BadDebtProvisionInput } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { buildBadDebtProvision, overrideProblem, ruleFor } from './domain/bad-debt-provision.ts';
 import { canonical } from './domain/money.ts';
 import { receivableReview } from './receivable-review.ts';
@@ -26,7 +27,7 @@ async function provisionBalance(ctx: QueryContext, entity: string, asOf: string)
     SELECT sum(l.credit - l.debit) AS balance
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
-    WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND l.account_code LIKE ${`${PROVISION_ACCOUNT}%`} AND j.entry_date <= ${asOf}::date`.execute(ctx.trx);
+    WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND ${prefixConditionSql(sql.ref('l.account_code'), PROVISION_ACCOUNT)} AND j.entry_date <= ${asOf}::date`.execute(ctx.trx);
   return canonical(new Decimal(rows[0]?.balance ?? '0'));
 }
 
