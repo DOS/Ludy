@@ -224,6 +224,36 @@ suite('stock costing methods (#7039)', () => {
     const periods = await query<StockPeriod[]>(o, 'finance.stock.periods', { legalEntityId: o.entityId });
     expect(periods[0]).toMatchObject({ month: '2026-01', costingMethod: 'fifo' });
 
+    // Stock count preview respects FIFO costing and closed-month openingLayers (#8440).
+    const preview = await query<Array<{ itemId: string; bookQuantity: string; averageCost: string | null }>>(o, 'finance.stock_count.preview', {
+      legalEntityId: o.entityId,
+      countDate: '2026-02-20',
+    });
+    expect(preview[0]).toMatchObject({
+      itemId: item,
+      bookQuantity: '2',
+      averageCost: report2[0]?.unitCost,
+    });
+    expect(preview[0]?.averageCost).not.toBe('174285.714286');
+
+    // Stock card on a closed month keeps its in-month moves; on an open month scans from the closed cutoff (#8440).
+    const card1 = await query<{ openingQuantity: string; closingQuantity: string; provisional: boolean; moves: unknown[] }>(o, 'finance.stock.card', {
+      itemId: item,
+      month: '2026-01',
+    });
+    expect(card1.provisional).toBe(false);
+    expect(card1.closingQuantity).toBe('3');
+    expect(card1.moves.length).toBeGreaterThan(0);
+
+    const card2 = await query<{ openingQuantity: string; closingQuantity: string; provisional: boolean; moves: unknown[] }>(o, 'finance.stock.card', {
+      itemId: item,
+      month: '2026-02',
+    });
+    expect(card2.provisional).toBe(true);
+    expect(card2.openingQuantity).toBe('3');
+    expect(card2.closingQuantity).toBe('2');
+    expect(card2.moves).toHaveLength(2);
+
     // Excel export produces a valid XLSX (ZIP magic bytes 'PK') with costing method metadata.
     const bytes = await buildStockWorkbook('2026-02', report2, null, 'demo');
     expect(bytes.byteLength).toBeGreaterThan(100);

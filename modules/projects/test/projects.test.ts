@@ -163,7 +163,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 137 commands and 73 queries with consistent module prefix', () => {
+  it('exports all 137 commands and 74 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.automation.dispatch',
       'projects.automation.proposal.approve',
@@ -323,6 +323,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',
+      'projects.budget.health_inputs',
+      'projects.budget.retainer_rollover',
       'projects.comms.ai_digest_source',
       'projects.comms.channel.list',
       'projects.comms.inbox.list',
@@ -358,6 +360,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
+      'projects.portfolio.overview',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
       'projects.project.get',

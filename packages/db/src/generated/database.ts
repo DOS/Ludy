@@ -560,6 +560,7 @@ export interface AdsAdAutoboostPostTable {
   launch_id: string | null;
   amount: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  refusal: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_ads.ad_autoboost_rule */
@@ -7189,6 +7190,9 @@ export interface ProjectsProjectTable {
   budget_currency: Generated<string>;
   budget_hours: string | null;
   client_party_id: string | null;
+  start_on: string | null;
+  target_on: string | null;
+  health_status: string | null;
 }
 
 /** ludy_projects.project_task_field_value */

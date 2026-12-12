@@ -974,6 +974,21 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.contractor_payout.notes': { kind: 'free_text', handling: 'erase', reason: "Optional free-text notes on a contractor payout (#7406 Stage 16a); hr.contractor.erase clears it once the 10-year retention has passed" },
   'ludy_projects.project.name': { kind: 'free_text', handling: 'erase', reason: "A project's title, which may name a person: mentions are replaced with a redaction marker" },
   'ludy_projects.project.description': { kind: 'free_text', handling: 'erase', reason: "A project's description, which may name a person: mentions are replaced with a redaction marker" },
+  'ludy_projects.project.health_status': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Project portfolio health status enum (on_track, at_risk, off_track); describes project delivery state, not personal data',
+  },
+  'ludy_projects.project.start_on': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Optional project schedule start calendar date; describes project timeline, not personal data',
+  },
+  'ludy_projects.project.target_on': {
+    kind: 'other',
+    handling: 'not_personal',
+    reason: 'Optional project schedule target calendar date; describes project timeline, not personal data',
+  },
   'ludy_projects.project.template_tasks': {
     kind: 'free_text',
     handling: 'erase',
