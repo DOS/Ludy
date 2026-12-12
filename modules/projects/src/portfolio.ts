@@ -95,6 +95,7 @@ export const projectsPortfolioOverview = defineQuery({
       .where('p.org_id', '=', ctx.orgId)
       .where('p.is_template', '=', false)
       .where('p.owner_user_id', 'is not', null)
+      .limit(PROJECT_LIST_LIMIT)
       .execute();
     const visibleOwnerIds = visibleOwnerRows
       .map((r) => r.owner_user_id)
@@ -221,6 +222,7 @@ export const projectsPortfolioOverview = defineQuery({
         .orderBy(sql`target_on ASC NULLS LAST`)
         .orderBy('sort_key', 'asc')
         .orderBy('id', 'asc')
+        .limit(2000)
         .execute(),
       // Batched decimal.js budget burn summaries.
       loadProjectBudgetSummariesBatch(

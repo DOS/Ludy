@@ -395,7 +395,7 @@ export function ProjectsPage() {
         ...(portfolioIncludeArchived ? { includeArchived: true } : {}),
         ...(portfolioHealth !== 'all' ? { healthStatus: portfolioHealth } : {}),
         ...(portfolioOwner ? { ownerUserId: portfolioOwner } : {}),
-        ...(debouncedPortfolioSearch ? { search: debouncedPortfolioSearch } : {}),
+        ...(debouncedPortfolioSearch ? { search: debouncedPortfolioSearch.slice(0, 120) } : {}),
       },
     }),
     enabled: workspaceTab === 'projects' && projectsViewMode !== 'cards',

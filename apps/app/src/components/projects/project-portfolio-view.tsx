@@ -326,7 +326,7 @@ export function ProjectPortfolioView({
           toast.error(errorMessage(err));
         },
         onSettled: () => {
-          setSavingProjectId(null);
+          setSavingProjectId((curr) => (curr === project.id ? null : curr));
         },
       },
     );
@@ -356,7 +356,7 @@ export function ProjectPortfolioView({
           toast.error(errorMessage(err));
         },
         onSettled: () => {
-          setSavingProjectId(null);
+          setSavingProjectId((curr) => (curr === projectId ? null : curr));
         },
       },
     );
@@ -450,6 +450,7 @@ export function ProjectPortfolioView({
               aria-label={t('searchLabel')}
               placeholder={tp('filters.searchPlaceholder')}
               value={search}
+              maxLength={120}
               onChange={(e) => onSearchChange(e.target.value)}
               className="min-h-11 md:min-h-9"
               data-testid="portfolio-search-input"
@@ -571,7 +572,13 @@ export function ProjectPortfolioView({
               hint={tp('emptyHint')}
             />
           ) : (
-            <Card className="overflow-hidden">
+            <>
+              {data?.truncated && (
+                <p className="text-xs text-muted-foreground">
+                  {t('truncated', { count: String(projects.length) })}
+                </p>
+              )}
+              <Card className="overflow-hidden">
               <div className="overflow-x-auto">
                 <Table data-testid="portfolio-table">
                   <TableHeader>
@@ -717,6 +724,7 @@ export function ProjectPortfolioView({
                 </Table>
               </div>
             </Card>
+            </>
           )}
         </>
       )}

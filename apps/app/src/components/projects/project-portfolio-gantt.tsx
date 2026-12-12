@@ -151,6 +151,7 @@ export function ProjectPortfolioGantt({
               aria-label={t('searchLabel')}
               placeholder={tp('filters.searchPlaceholder')}
               value={search}
+              maxLength={120}
               onChange={(e) => onSearchChange(e.target.value)}
               className="min-h-11 md:min-h-9"
               data-testid="gantt-search-input"
@@ -229,8 +230,14 @@ export function ProjectPortfolioGantt({
       ) : projects.length === 0 ? (
         <Empty title={tp('emptyTitle')} hint={tp('emptyHint')} />
       ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
+        <>
+          {data?.truncated && (
+            <p className="text-xs text-muted-foreground">
+              {t('truncated', { count: String(projects.length) })}
+            </p>
+          )}
+          <Card className="overflow-hidden">
+            <div className="overflow-x-auto" tabIndex={0}>
             <div className="min-w-[820px]" role="region" aria-label={tp('gantt.ariaLabel')}>
               {/* Header row */}
               <div className="flex border-b border-border bg-muted/30 text-xs font-medium text-muted-foreground">
@@ -429,6 +436,7 @@ export function ProjectPortfolioGantt({
             </div>
           </div>
         </Card>
+        </>
       )}
     </div>
   );

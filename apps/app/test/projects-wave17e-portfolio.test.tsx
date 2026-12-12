@@ -40,7 +40,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  Link: ({ to, children, ...rest }: { to: string; children: ReactNode; [k: string]: unknown }) => (
+  Link: ({ to, params: _params, children, ...rest }: { to: string; params?: unknown; children: ReactNode; [k: string]: unknown }) => (
     <a href={to} {...(rest as object)}>
       {children}
     </a>
