@@ -64,13 +64,12 @@ suite('Social per-org occasion pack wake switch (#8318)', () => {
       );
       const made = makeWakeSecret(vault, orgId, grantId);
       await rt.execute('kernel.mcp.wake.set', { grantId, url: 'https://hooks.example.com/ludy', credential: made.credential, schedule: 'off', enabled: true }, { actor: asUser(owner), orgId });
-      await rows("UPDATE ludy_kernel.agent_grant_wake SET next_due_at = now() - interval '1 minute' WHERE org_id = $1 AND grant_id = $2", [orgId, grantId]);
       return grantId;
     };
-    const due = (grantId: string) => rows("UPDATE ludy_kernel.agent_grant_wake SET next_due_at = now() - interval '1 minute' WHERE org_id = $1 AND grant_id = $2", [orgId, grantId]);
+    const due = (grantId: string) => rows("UPDATE ludy_kernel.agent_grant_wake SET signals_checked_at = now() - interval '6 minutes' WHERE org_id = $1 AND grant_id = $2", [orgId, grantId]);
     const deliveries = (grantId: string) =>
       rows<{ type: string; body: { data: Record<string, string> } }>(
-        'SELECT event_type AS type, payload AS body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND grant_id = $2 ORDER BY created_at, id',
+        'SELECT type, body FROM ludy_kernel.agent_wake_delivery WHERE org_id = $1 AND grant_id = $2 ORDER BY created_at, id',
         [orgId, grantId],
       );
     return { orgId, owner, admin, member, viewer, wakeUp, due, deliveries };

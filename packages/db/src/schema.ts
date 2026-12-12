@@ -1285,6 +1285,9 @@ export type SocialChannelOptionTable = Refine<
 >;
 export type SocialNotificationTable = Refine<G.SocialNotificationTable, { kind: ColumnType<SocialNotificationKind, SocialNotificationKind, never> }>;
 export type SocialNotificationMuteTable = Refine<G.SocialNotificationMuteTable, { kind: ColumnType<SocialNotificationKind, SocialNotificationKind, never> }>;
+export const SOCIAL_OCCASION_OFF_OCCASIONS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
+type SocialOccasionOffOccasion = (typeof SOCIAL_OCCASION_OFF_OCCASIONS)[number];
+export type SocialOccasionOffTable = Refine<G.SocialOccasionOffTable, { occasion: ColumnType<SocialOccasionOffOccasion, SocialOccasionOffOccasion, never> }>;
 export type SocialCalendarNoteTable = Refine<G.SocialCalendarNoteTable, { color: Generated<SocialLabelColor> }>;
 export type SocialMediaAttributionTable = Refine<G.SocialMediaAttributionTable, { provider: SocialMediaAttributionProvider }>;
 export type SocialWatermarkTable = Refine<G.SocialWatermarkTable, { corner: SocialWatermarkCorner }>;
@@ -3745,6 +3748,7 @@ type Refined = Tables<{
   'ludy_social.channel_option': SocialChannelOptionTable;
   'ludy_social.notification': SocialNotificationTable;
   'ludy_social.notification_mute': SocialNotificationMuteTable;
+  'ludy_social.occasion_off': SocialOccasionOffTable;
   'ludy_social.calendar_note': SocialCalendarNoteTable;
   'ludy_social.media_attribution': SocialMediaAttributionTable;
   'ludy_social.watermark': SocialWatermarkTable;

@@ -23,6 +23,7 @@ export function OccasionsCard({ canEdit }: { canEdit: boolean }) {
   if (current.isLoading) return <Spinner />;
 
   const offSet = new Set<SocialPackOccasion>(current.data?.off ?? []);
+  const readFailed = Boolean(current.error && !current.data);
 
   return (
     <div className="space-y-2.5" data-testid="social-occasions-card">
@@ -38,7 +39,7 @@ export function OccasionsCard({ canEdit }: { canEdit: boolean }) {
               <span className="min-w-0 text-foreground">{name}</span>
               <Switch
                 checked={checked}
-                disabled={!canEdit || (set.isPending && !pendingThis)}
+                disabled={!canEdit || readFailed || (set.isPending && !pendingThis)}
                 aria-label={t('settings.switchLabel', { name })}
                 aria-busy={pendingThis ? true : undefined}
                 onCheckedChange={(enabled) => {

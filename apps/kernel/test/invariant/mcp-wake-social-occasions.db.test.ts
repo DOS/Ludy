@@ -2,8 +2,8 @@
 // Invariant pins for `social.wake.occasions` and `ludy_social.occasion_off` (#8318, follow-up of #8177):
 // - exact ids-only projection (`{ off: SocialPackOccasion[] }`), closed enum values, zero tenant text / canary / ids leaked;
 // - company grant holding only `['ludy.read']` of an owner or admin reads only its own org's switched-off occasions;
-// - cross-org grant rejected with 401 MCP_GRANT_INVALID;
-// - member-bound grant, demoted-to-member company grant, and browser sessions (owner, admin, member, viewer) rejected with 403;
+// - cross-org grant and demoted-to-member company grant rejected with 401 MCP_GRANT_INVALID;
+// - member-bound grant (owner or member) and browser sessions (owner, admin, member, viewer) rejected with 403;
 // - database refuses unknown occasion words (CHECK constraint) and UPDATE on ludy_social.occasion_off by ludy_tenant (REVOKE UPDATE).
 // Part of the invariant suite: self-contained fixtures only, never imports helpers outside test/invariant/.
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -142,18 +142,20 @@ suite('social.wake.occasions and ludy_social.occasion_off invariants (#8318)', (
     // Org A grant asked in org B is refused 401 MCP_GRANT_INVALID.
     await expect(worker.query('social.wake.occasions', {}, { actor: ownerActorA, orgId: b.orgId })).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
 
-    // Member-bound grant of owner is refused 403.
-    const memberBoundA = await a.grant(a.owner, ['ludy.read'], 'member');
-    await expect(rt.query('social.wake.occasions', {}, { actor: a.actor(a.owner, memberBoundA, ['ludy.read'], 'member'), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
+    // Member-bound grants (owner or member) are refused 403.
+    const memberBoundOwnerA = await a.grant(a.owner, ['ludy.read'], 'member');
+    await expect(rt.query('social.wake.occasions', {}, { actor: a.actor(a.owner, memberBoundOwnerA, ['ludy.read'], 'member'), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
+    const memberBoundMemberA = await a.grant(a.member, ['ludy.read'], 'member');
+    await expect(rt.query('social.wake.occasions', {}, { actor: a.actor(a.member, memberBoundMemberA, ['ludy.read'], 'member'), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
 
-    // Company grant belonging to a member is refused 403.
-    const memberCompanyGrantA = await a.grant(a.member, ['ludy.read']);
-    await expect(worker.query('social.wake.occasions', {}, { actor: a.actor(a.member, memberCompanyGrantA, ['ludy.read']), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
-
-    // Browser sessions of every role are refused 403 (they use social.occasion.off_list instead).
+    // Browser sessions of every role (owner, admin, member, viewer) are refused 403 (they use social.occasion.off_list instead).
     for (const userId of [a.owner, a.adminUser, a.member, a.viewer]) {
       await expect(rt.query('social.wake.occasions', {}, { actor: asUser(userId), orgId: a.orgId })).rejects.toMatchObject({ status: 403 });
     }
+
+    // Demoting the consenting admin of a company grant to member revokes standing (401 MCP_GRANT_INVALID).
+    await rows("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [a.orgId, a.adminUser]);
+    await expect(worker.query('social.wake.occasions', {}, { actor: adminActorA, orgId: a.orgId })).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
   });
 
   it('enforces closed occasion enum CHECK constraint and REVOKE UPDATE for ludy_tenant at the database layer', async () => {
@@ -165,13 +167,10 @@ suite('social.wake.occasions and ludy_social.occasion_off invariants (#8318)', (
       rows('INSERT INTO ludy_social.occasion_off (org_id, occasion) VALUES ($1, $2)', [o.orgId, 'christmas']),
     ).rejects.toMatchObject({ code: '23514' });
 
-    // UPDATE as ludy_app (ludy_tenant) is rejected with permission denied (42501).
+    // UPDATE as ludy_app (ludy_tenant) is rejected with permission denied (42501) at privilege check before RLS.
     const c = await appPool.connect();
     try {
-      await c.query('BEGIN');
-      await c.query("SELECT set_config('ludy.org_id', $1, true), set_config('ludy.actor_type', 'user', true), set_config('ludy.actor_id', $2, true)", [o.orgId, o.owner]);
       await expect(c.query("UPDATE ludy_social.occasion_off SET occasion = 'tet' WHERE org_id = $1", [o.orgId])).rejects.toMatchObject({ code: '42501' });
-      await c.query('ROLLBACK');
     } finally {
       c.release();
     }
