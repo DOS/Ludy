@@ -99,6 +99,83 @@ export interface RenewalPlanCaveats {
   renewalsMissing?: boolean | undefined;
   /** A loader hit its row limit: later rows may be missing. */
   truncated?: boolean | undefined;
+  /** The installment list failed to load: the plan has no installments (#8400). */
+  installmentsMissing?: boolean | undefined;
+}
+
+/** The installment buckets the calendar reads: only what is still to collect (#8400). */
+export const RENEWAL_CALENDAR_INSTALLMENT_BUCKETS = ['overdue', 'due_soon', 'pending'] as const;
+export type RenewalCalendarInstallmentBucket = (typeof RENEWAL_CALENDAR_INSTALLMENT_BUCKETS)[number];
+/** The server's row cap per installment or renewal page. */
+export const RENEWAL_CALENDAR_SOURCE_LIMIT = 100;
+
+export interface PendingInstallmentPage {
+  items: readonly SignInstallmentPortfolioItem[];
+  totalMatched: number;
+}
+
+export interface PendingInstallmentsResult {
+  items: SignInstallmentPortfolioItem[];
+  /** A bucket matched more rows than one page returned. */
+  truncated: boolean;
+}
+
+/**
+ * Loads the installments still to collect, one page per pending bucket (overdue, due soon, pending), so paid and
+ * waived rows never use up the row cap (#8400). Rows are deduplicated by id.
+ */
+export async function loadPendingCalendarInstallments(
+  fetchPage: (bucket: RenewalCalendarInstallmentBucket) => Promise<PendingInstallmentPage>,
+): Promise<PendingInstallmentsResult> {
+  const pages = await Promise.all(RENEWAL_CALENDAR_INSTALLMENT_BUCKETS.map((bucket) => fetchPage(bucket)));
+  const seen = new Set<string>();
+  const items: SignInstallmentPortfolioItem[] = [];
+  let truncated = false;
+  for (const page of pages) {
+    if (page.totalMatched > page.items.length) truncated = true;
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+  }
+  return { items, truncated };
+}
+
+export interface RenewalCalendarLoadStateInput {
+  installmentsError: boolean;
+  renewalsError: boolean;
+  /** False when the renewals source is not wired at all (not loading, no data). */
+  renewalsAvailable: boolean;
+}
+
+export interface RenewalCalendarLoadState {
+  /** Nothing could load: show the full error instead of the calendar. */
+  isError: boolean;
+  installmentsMissing: boolean;
+  renewalsMissing: boolean;
+}
+
+/**
+ * One failing source degrades the calendar to a partial view with a note; only when no source loaded is it an
+ * error (#8400).
+ */
+export function resolveRenewalCalendarLoadState(input: RenewalCalendarLoadStateInput): RenewalCalendarLoadState {
+  const renewalsUsable = input.renewalsAvailable && !input.renewalsError;
+  if (input.installmentsError && !renewalsUsable) {
+    return { isError: true, installmentsMissing: true, renewalsMissing: input.renewalsError };
+  }
+  return {
+    isError: false,
+    installmentsMissing: input.installmentsError,
+    renewalsMissing: input.renewalsError,
+  };
+}
+
+/** `#2 - Phase 2`, or just `#2` when the installment has no label (#8400). */
+export function installmentRowLabel(seq: number, label: string | null | undefined): string {
+  const trimmed = label?.trim() ?? '';
+  return trimmed ? `#${String(seq)} - ${trimmed}` : `#${String(seq)}`;
 }
 
 export interface BuildRenewalCalendarInput {
@@ -372,7 +449,7 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
       dateKind: 'due',
       envelopeId: inst.envelopeId,
       envelopeTitle: inst.envelopeTitle.trim(),
-      label: `#${String(inst.seq)} - ${inst.label.trim()}`,
+      label: installmentRowLabel(inst.seq, inst.label),
       counterpartyName: inst.signerName?.trim() || inst.signerEmail?.trim() || '',
       amount: amountString(inst.amount, currency),
       currency,
@@ -742,6 +819,13 @@ export function buildRenewalPlanText(
       locale === 'en'
         ? 'Note: renewals and deposits could not be loaded, so they are missing from this plan.'
         : 'Lưu ý: không tải được danh sách gia hạn và khoản cọc, kế hoạch này chưa có các mục đó.',
+    );
+  }
+  if (caveats.installmentsMissing) {
+    lines.push(
+      locale === 'en'
+        ? 'Note: installments could not be loaded, so they are missing from this plan.'
+        : 'Lưu ý: không tải được các kỳ thu trả góp, kế hoạch này chưa có các kỳ đó.',
     );
   }
   if (caveats.truncated) {
