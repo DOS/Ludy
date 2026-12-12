@@ -164,7 +164,7 @@ describe('Wave 17F Client Portal v2 UI & helpers (#8342)', () => {
   it('uses POST-only JSON bodies with no-referrer for intake and deliverable download helpers', async () => {
     const token = 'c'.repeat(43);
     const attId = '00000000-0000-4000-8000-000000000031';
-    const seen: Array<{ url: string; method?: string; referrerPolicy?: string }> = [];
+    const seen: Array<{ url: string; method?: string | undefined; referrerPolicy?: string | undefined }> = [];
 
     const mockFetch: typeof fetch = async (input, init) => {
       seen.push({
