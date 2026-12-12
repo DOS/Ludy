@@ -16,11 +16,17 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { AiEfficiencyStrip } from '../components/ai-efficiency-strip.tsx';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CodeText, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { XmlPreviewDrawer } from '../components/xml-preview-drawer.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient, uploadDocument } from '../lib/api.ts';
+import {
+  FINANCE_INTAKE_UPLOAD_CONCURRENCY,
+  uploadIntakeFilesWithConcurrency,
+  type IntakeUploadProgress,
+} from '../lib/finance-intake-upload.ts';
 import { toast } from '../lib/toast.ts';
 
 const UNIVERSAL_ACCEPT =
@@ -41,6 +47,12 @@ function isForbiddenError(err: unknown): boolean {
   return e.status === 403 || e.code === 'FORBIDDEN';
 }
 
+class DuplicateIntakeUploadError extends Error {
+  constructor() {
+    super('duplicate_intake_upload');
+  }
+}
+
 function confidenceBadgeVariant(tier: IntakeItemContract['confidenceTier']): 'success' | 'secondary' | 'outline' {
   if (tier === 'high') return 'success';
   if (tier === 'medium') return 'secondary';
@@ -59,7 +71,7 @@ export function IntakePage() {
   const uploadingRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
-  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadProgress, setUploadProgress] = useState<IntakeUploadProgress | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Slide-over XML preview drawer state
@@ -105,9 +117,7 @@ export function IntakePage() {
       if (files.length === 0 || uploadingRef.current) return;
       uploadingRef.current = true;
       setUploadError(null);
-      setUploadingCount(files.length);
-      let uploaded = 0;
-      const failed: string[] = [];
+      setUploadProgress({ completed: 0, total: files.length });
       try {
         let batchId = selectedBatchId;
         if (!batchId) {
@@ -119,21 +129,30 @@ export function IntakePage() {
           setActiveBatchId(created.id);
         }
 
-        for (const file of files) {
-          let duplicateUpload = false;
-          try {
+        const targetBatchId = batchId;
+        const { uploaded, failed } = await uploadIntakeFilesWithConcurrency({
+          files,
+          concurrency: FINANCE_INTAKE_UPLOAD_CONCURRENCY,
+          onProgress: (progress) => setUploadProgress(progress),
+          uploadOne: async (file) => {
             const ingested = await uploadDocument(file, legalEntityId);
-            duplicateUpload = ingested.duplicate;
-            await client.financeIntake.itemAdd({
-              batchId,
-              fileId: ingested.fileId,
-            });
-            uploaded += 1;
-          } catch (err) {
-            const msg = duplicateUpload && isForbiddenError(err) ? t('uploadDuplicate') : errorMessage(err);
-            failed.push(`${file.name}: ${msg}`);
-          }
-        }
+            try {
+              await client.financeIntake.itemAdd({
+                batchId: targetBatchId,
+                fileId: ingested.fileId,
+              });
+            } catch (err) {
+              if (ingested.duplicate && isForbiddenError(err)) {
+                throw new DuplicateIntakeUploadError();
+              }
+              throw err;
+            }
+          },
+          formatError: (file, err) => {
+            const msg = err instanceof DuplicateIntakeUploadError ? t('uploadDuplicate') : errorMessage(err);
+            return `${file.name}: ${msg}`;
+          },
+        });
         if (uploaded > 0) {
           toast(t('uploadSuccess', { count: String(uploaded) }), 'success');
         }
@@ -145,7 +164,7 @@ export function IntakePage() {
         setUploadError(errorMessage(err));
       } finally {
         uploadingRef.current = false;
-        setUploadingCount(0);
+        setUploadProgress(null);
       }
     },
     [selectedBatchId, legalEntityId, refreshIntake, t],
@@ -160,6 +179,17 @@ export function IntakePage() {
     },
     [handleFiles],
   );
+
+  const createBatchMutation = useMutation({
+    mutationFn: async (entityId: string | undefined) => client.financeIntake.batchCreate({ legalEntityId: entityId }),
+    onSuccess: async (created) => {
+      setActiveBatchId(created.id);
+      await refreshIntake();
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
+    },
+  });
 
   const approveBatchMutation = useMutation({
     mutationFn: async (batchId: string) => client.financeIntake.approveBatch({ batchId }),
@@ -216,13 +246,12 @@ export function IntakePage() {
               type="button"
               variant="outline"
               className="min-h-11"
-              onClick={async () => {
-                try {
-                  const created = await client.financeIntake.batchCreate({ legalEntityId });
-                  setActiveBatchId(created.id);
-                  await refreshIntake();
-                } catch (err) {
-                  toast(errorMessage(err), 'error');
+              loading={createBatchMutation.isPending}
+              disabled={createBatchMutation.isPending}
+              data-testid="new-batch-btn"
+              onClick={() => {
+                if (!createBatchMutation.isPending) {
+                  createBatchMutation.mutate(legalEntityId);
                 }
               }}
             >
@@ -272,9 +301,15 @@ export function IntakePage() {
                 void handleFiles(picked);
               }}
             />
-            {uploadingCount > 0 ? (
+            {uploadProgress ? (
               <div className="flex items-center gap-2 text-sm text-foreground">
-                <Spinner /> <span>{t('uploadingFiles', { count: String(uploadingCount) })}</span>
+                <Spinner />{' '}
+                <span>
+                  {t('uploadingFiles', {
+                    completed: String(uploadProgress.completed),
+                    total: String(uploadProgress.total),
+                  })}
+                </span>
               </div>
             ) : (
               <div className="space-y-1">
@@ -300,15 +335,28 @@ export function IntakePage() {
               </p>
               <p className="text-xs text-subtle-foreground">{t('cleanGroupHint')}</p>
             </div>
-            <Button
-              type="button"
-              className="min-h-11"
+            <ConfirmDialog
               disabled={approveBatchMutation.isPending}
-              data-testid="approve-clean-batch-btn"
-              onClick={() => approveBatchMutation.mutate(selectedBatchId)}
+              title={t('approveConfirmTitle', { count: String(cleanHighCount) })}
+              description={t('approveConfirmDesc', { count: String(cleanHighCount) })}
+              confirm={t('approveConfirmBtn', { count: String(cleanHighCount) })}
+              render={
+                <Button
+                  type="button"
+                  className="min-h-11"
+                  loading={approveBatchMutation.isPending}
+                  disabled={approveBatchMutation.isPending}
+                  data-testid="approve-clean-batch-btn"
+                />
+              }
+              onConfirm={() => {
+                if (!approveBatchMutation.isPending) {
+                  approveBatchMutation.mutate(selectedBatchId);
+                }
+              }}
             >
               {t('approveCleanGroup', { count: String(cleanHighCount) })}
-            </Button>
+            </ConfirmDialog>
           </CardContent>
         </Card>
       ) : null}
@@ -515,16 +563,31 @@ export function IntakePage() {
                       <TableCell>{t(`targetKinds.${rule.targetKind}`)}</TableCell>
                       {canManageRules ? (
                         <TableCell className="text-right">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="min-h-11"
+                          <ConfirmDialog
+                            destructive
                             disabled={deleteRuleMutation.isPending}
-                            onClick={() => deleteRuleMutation.mutate(rule.id)}
+                            title={t('deleteRuleConfirmTitle')}
+                            description={t('deleteRuleConfirmDesc', { matchText: rule.matchText })}
+                            confirm={t('deleteRuleConfirmBtn')}
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="min-h-11"
+                                loading={deleteRuleMutation.isPending && deleteRuleMutation.variables === rule.id}
+                                disabled={deleteRuleMutation.isPending}
+                                data-testid={`delete-rule-btn-${rule.id}`}
+                              />
+                            }
+                            onConfirm={() => {
+                              if (!deleteRuleMutation.isPending) {
+                                deleteRuleMutation.mutate(rule.id);
+                              }
+                            }}
                           >
                             {t('deleteRuleBtn')}
-                          </Button>
+                          </ConfirmDialog>
                         </TableCell>
                       ) : null}
                     </TableRow>
