@@ -614,7 +614,7 @@ export const CONVERSATION_SEARCH_DAYS = 90;
 // n x PER_THREAD to (n + 1) x PER_THREAD), in the newest CONVERSATION_SEARCH_OLDER_THREADS threads, so the search reaches the CONVERSATION_SEARCH_DEPTH_MAX newest messages of a thread and
 // no further. A press costs at most OLDER_THREADS x (n + 1) x PER_THREAD message index rows, row security on each, and stops there.
 export const CONVERSATION_SEARCH_OLDER_PAGES = 4;
-export const CONVERSATION_SEARCH_OLDER_THREADS = 200;
+export const CONVERSATION_SEARCH_OLDER_THREADS = 100;
 export const CONVERSATION_SEARCH_DEPTH_MAX = CONVERSATION_SEARCH_PER_THREAD * (CONVERSATION_SEARCH_OLDER_PAGES + 1);
 export const zConversationList = z.strictObject({
   status: zConversationStatus.optional(),
