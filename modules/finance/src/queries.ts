@@ -141,9 +141,17 @@ function correctionOf(r: { correction_kind: CorrectionKind | null; corrected_ser
     : null;
 }
 
+export const DOCUMENTS_LIST_MAX = 1000;
+
 // Recorded documents as the documents screen shows them: one legal entity's in a date range, or one by id in
 // whichever entity the caller's scope reaches (the le_scope row policy decides).
-async function loadDocuments(ctx: QueryContext, filter: { legalEntityId: string; from?: string | undefined; to?: string | undefined } | { id: string }) {
+async function loadDocumentsPage(
+  ctx: QueryContext,
+  filter:
+    | { legalEntityId: string; from?: string | undefined; to?: string | undefined; limit?: number | undefined; before?: string | undefined }
+    | { id: string },
+) {
+  const limit = 'id' in filter ? 1 : (filter.limit ?? DOCUMENTS_LIST_MAX);
   let query = ctx.trx
     .selectFrom('ludy_finance.purchase_document as d')
     .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
@@ -182,19 +190,34 @@ async function loadDocuments(ctx: QueryContext, filter: { legalEntityId: string;
     .orderBy('d.invoice_date', 'desc')
     .orderBy('d.created_at', 'desc')
     .orderBy('d.id', 'desc')
-    .limit(1000);
+    .limit('id' in filter ? 1 : limit + 1);
   if ('id' in filter) query = query.where('d.id', '=', filter.id);
   else {
     query = query.where('d.legal_entity_id', '=', filter.legalEntityId);
     if (filter.from) query = query.where('d.invoice_date', '>=', filter.from);
     if (filter.to) query = query.where('d.invoice_date', '<=', filter.to);
+    if (filter.before) {
+      const cursor = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', filter.legalEntityId)
+        .where('id', '=', filter.before)
+        .executeTakeFirst();
+      if (!cursor) throw new DomainError('DOCUMENT_CURSOR_NOT_FOUND', 404, 'Không tìm thấy chứng từ để đọc tiếp');
+      query = query.where(
+        sql<boolean>`(d.invoice_date, d.created_at, d.id) < (SELECT c.invoice_date, c.created_at, c.id FROM ludy_finance.purchase_document AS c WHERE c.org_id = ${ctx.orgId} AND c.id = ${filter.before})`,
+      );
+    }
   }
   const rows = await query.execute();
+  const truncated = !('id' in filter) && rows.length > limit;
+  const pageRows = truncated ? rows.slice(0, limit) : rows;
   const correctedBy = await correctionsOf(
     ctx,
-    rows.map((r) => r.id),
+    pageRows.map((r) => r.id),
   );
-  return rows.map((r) => ({
+  const items = pageRows.map((r) => ({
     id: r.id,
     direction: r.direction,
     partyId: r.party_id,
@@ -220,14 +243,31 @@ async function loadDocuments(ctx: QueryContext, filter: { legalEntityId: string;
     corrects: correctionOf(r),
     correctedBy: correctedBy.get(r.id) ?? [],
   }));
+  const nextCursor = truncated ? (items[items.length - 1]?.id ?? null) : null;
+  return { items, truncated, nextCursor };
 }
 
 // Recorded documents, purchases and sales (issue #313) together, newest first.
+// Supports optional keyset cursor (`before`), `limit`, and `paginated: true` (returns `{ items, truncated, nextCursor }` via LIMIT + 1 detection).
+// Default (without `paginated: true`) returns the plain array for backwards compatibility.
 export const documentsList = defineQuery({
   name: 'finance.documents.list',
-  input: zRange,
+  input: zRange.extend({
+    limit: z.number().int().positive().max(DOCUMENTS_LIST_MAX).optional(),
+    before: zId.optional(),
+    paginated: z.boolean().optional(),
+  }),
   access: ALL,
-  handler: async (ctx, input) => loadDocuments(ctx, { legalEntityId: await resolveLegalEntity(ctx, input.legalEntityId), from: input.from, to: input.to }),
+  handler: async (ctx, input) => {
+    const page = await loadDocumentsPage(ctx, {
+      legalEntityId: await resolveLegalEntity(ctx, input.legalEntityId),
+      from: input.from,
+      to: input.to,
+      limit: input.limit,
+      before: input.before,
+    });
+    return input.paginated ? page : page.items;
+  },
 });
 
 // One recorded document, for a record that names it (a note's link, #1672). A document of a legal entity outside the
@@ -237,7 +277,8 @@ export const documentGet = defineQuery({
   input: z.object({ id: zId }),
   access: ALL,
   handler: async (ctx, input) => {
-    const [document] = await loadDocuments(ctx, { id: input.id });
+    const { items } = await loadDocumentsPage(ctx, { id: input.id });
+    const [document] = items;
     if (!document) throw new DomainError('DOCUMENT_NOT_FOUND', 404, 'Không tìm thấy chứng từ');
     return document;
   },

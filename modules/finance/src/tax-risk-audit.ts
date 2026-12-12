@@ -19,6 +19,7 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
@@ -29,7 +30,7 @@ import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { monthBounds, monthOver, portalPeriods, type MonthBounds } from './domain/month-close.ts';
 import { salesNumberGaps } from './domain/number-gaps.ts';
-import { balanceOf, closeCheckApplies, WAITING_SHORTAGE_ACCOUNT } from './domain/stock-close-check.ts';
+import { closeCheckApplies, WAITING_SHORTAGE_ACCOUNT } from './domain/stock-close-check.ts';
 import {
   MANAGERIAL_PNL_TOP_LIMIT_DEFAULT,
   MANAGERIAL_PNL_TOP_LIMIT_MAX,
@@ -39,6 +40,7 @@ import {
   type ManagerialPnlChannelInput,
   type ManagerialPnlCustomerInput,
   type ManagerialPnlLedgerLine,
+  type ManagerialPnlOverflowInput,
   type ManagerialPnlReport,
   type ManagerialPnlSkuInput,
   type TaxRiskAuditReport,
@@ -207,16 +209,12 @@ async function readOpenStaffAdvances(ctx: QueryContext, entity: string, b: Month
     SELECT pg_catalog.count(*)::text AS n
     FROM (
       SELECT ${kept} AS party_id, pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit) AS balance
-      FROM ludy_finance.journal_entry j
-      CROSS JOIN LATERAL (
-        SELECT jl.party_id, jl.debit, jl.credit
-        FROM ludy_finance.journal_line jl
-        WHERE jl.org_id = j.org_id AND jl.entry_id = j.id
-          AND jl.account_code LIKE '141%'
-      ) l
-      LEFT JOIN ludy_kernel.party dp ON dp.org_id = j.org_id AND dp.id = l.party_id
-      WHERE j.org_id = ${ctx.orgId}::uuid
-        AND j.legal_entity_id = ${entity}::uuid
+      FROM ludy_finance.journal_line l
+      JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
+      LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${entity}::uuid
+        AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
         AND j.entry_date <= ${b.last}::date
       GROUP BY ${kept}
     ) g
@@ -240,15 +238,11 @@ async function readPayrollLedgerFacts(
     SELECT
       COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE l.account_code LIKE '334%'), 0)::text AS net_334,
       COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE l.account_code LIKE '3382%' OR l.account_code LIKE '3383%' OR l.account_code LIKE '3384%' OR l.account_code LIKE '3386%'), 0)::text AS net_338
-    FROM ludy_finance.journal_entry e
-    CROSS JOIN LATERAL (
-      SELECT jl.account_code, jl.debit, jl.credit
-      FROM ludy_finance.journal_line jl
-      WHERE jl.org_id = e.org_id AND jl.entry_id = e.id
-        AND (jl.account_code LIKE '334%' OR jl.account_code LIKE '338%')
-    ) l
-    WHERE e.org_id = ${ctx.orgId}::uuid
-      AND e.legal_entity_id = ${entity}::uuid
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND (${prefixConditionSql(sql.ref('l.account_code'), '334')} OR ${prefixConditionSql(sql.ref('l.account_code'), '338')})
       AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
 
   const { rows: revRows } = await sql<{ n: string }>`
@@ -354,20 +348,17 @@ async function readStockLedgerFacts(
   const hasStockActivity = moveRows[0]?.has_any === true || closedPeriod !== undefined;
   const stockCloseOpen = monthOver(b, today) && laterClosed === undefined && moveRows[0]?.pending_close === true;
 
-  const { rows: shortageRows } = await sql<{ debit: string; credit: string }>`
-    SELECT l.debit::text AS debit, l.credit::text AS credit
-    FROM ludy_finance.journal_entry e
-    CROSS JOIN LATERAL (
-      SELECT jl.debit, jl.credit
-      FROM ludy_finance.journal_line jl
-      WHERE jl.org_id = e.org_id AND jl.entry_id = e.id
-        AND jl.account_code = ${WAITING_SHORTAGE_ACCOUNT}
-    ) l
-    WHERE e.org_id = ${ctx.orgId}::uuid
-      AND e.legal_entity_id = ${entity}::uuid
+  const { rows: shortageRows } = await sql<{ balance_1381: string }>`
+    SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text AS balance_1381
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND l.account_code COLLATE pg_catalog.ucs_basic = ${WAITING_SHORTAGE_ACCOUNT}
       AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
 
-  const balance1381 = balanceOf(shortageRows);
+  const raw1381 = money(shortageRows[0]?.balance_1381 ?? '0').toDecimalPlaces(0).toFixed();
+  const balance1381 = raw1381 === '-0' ? '0' : raw1381;
   const waitingShortage1381Applies = closeCheckApplies(regime, balance1381);
 
   if (!closedPeriod) {
@@ -395,15 +386,11 @@ async function readStockLedgerFacts(
 
   const { rows: inv156Rows } = await sql<{ balance_156: string }>`
     SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0)::text AS balance_156
-    FROM ludy_finance.journal_entry e
-    CROSS JOIN LATERAL (
-      SELECT jl.debit, jl.credit
-      FROM ludy_finance.journal_line jl
-      WHERE jl.org_id = e.org_id AND jl.entry_id = e.id
-        AND jl.account_code LIKE '156%'
-    ) l
-    WHERE e.org_id = ${ctx.orgId}::uuid
-      AND e.legal_entity_id = ${entity}::uuid
+    FROM ludy_finance.journal_line l
+    JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND ${prefixConditionSql(sql.ref('l.account_code'), '156')}
       AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
 
   const { rows: cogs632Rows } = await sql<{ cogs_632: string }>`
@@ -808,13 +795,15 @@ async function readSkuBreakdown(
   entity: string,
   b: MonthBounds,
   stockPeriodId: string | null,
-): Promise<ManagerialPnlSkuInput[]> {
+): Promise<{ items: ManagerialPnlSkuInput[]; overflow: ManagerialPnlOverflowInput | null }> {
   const { rows } = await sql<{
-    item_id: string;
-    sku_code: string;
-    item_name: string;
+    item_id: string | null;
+    sku_code: string | null;
+    item_name: string | null;
     net_revenue: string;
     cogs: string;
+    is_overflow: boolean;
+    overflow_count: string;
   }>`
     WITH doc_rev AS (
       SELECT
@@ -871,29 +860,62 @@ async function readSkuBreakdown(
       SELECT item_id FROM doc_rev
       UNION SELECT item_id FROM mkt_rev
       UNION SELECT item_id FROM cogs_by_item
+    ),
+    ranked AS (
+      SELECT
+        ai.item_id,
+        si.code AS sku_code,
+        si.name AS item_name,
+        (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) AS net_revenue,
+        COALESCE(cb.cogs, 0) AS cogs,
+        pg_catalog.row_number() OVER (ORDER BY (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) DESC, si.code ASC, ai.item_id ASC) AS rn
+      FROM all_items ai
+      JOIN ludy_finance.stock_item si
+        ON si.org_id = ${ctx.orgId}::uuid AND si.id = ai.item_id
+      LEFT JOIN doc_rev dr ON dr.item_id = ai.item_id
+      LEFT JOIN mkt_rev mr ON mr.item_id = ai.item_id
+      LEFT JOIN cogs_by_item cb ON cb.item_id = ai.item_id
+      WHERE (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) <> 0 OR COALESCE(cb.cogs, 0) <> 0
     )
     SELECT
-      ai.item_id,
-      si.code AS sku_code,
-      si.name AS item_name,
-      (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0))::text AS net_revenue,
-      COALESCE(cb.cogs, 0)::text AS cogs
-    FROM all_items ai
-    JOIN ludy_finance.stock_item si
-      ON si.org_id = ${ctx.orgId}::uuid AND si.id = ai.item_id
-    LEFT JOIN doc_rev dr ON dr.item_id = ai.item_id
-    LEFT JOIN mkt_rev mr ON mr.item_id = ai.item_id
-    LEFT JOIN cogs_by_item cb ON cb.item_id = ai.item_id
-    ORDER BY (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) DESC, si.code ASC, ai.item_id ASC
-    LIMIT ${BREAKDOWN_SQL_CAP}`.execute(ctx.trx);
+      item_id,
+      sku_code,
+      item_name,
+      net_revenue::text AS net_revenue,
+      cogs::text AS cogs,
+      false AS is_overflow,
+      '0'::text AS overflow_count
+    FROM ranked
+    WHERE rn <= ${BREAKDOWN_SQL_CAP}
+    UNION ALL
+    SELECT
+      NULL::uuid AS item_id,
+      NULL::text AS sku_code,
+      NULL::text AS item_name,
+      COALESCE(pg_catalog.sum(net_revenue), 0)::text AS net_revenue,
+      COALESCE(pg_catalog.sum(cogs), 0)::text AS cogs,
+      true AS is_overflow,
+      pg_catalog.count(*)::text AS overflow_count
+    FROM ranked
+    WHERE rn > ${BREAKDOWN_SQL_CAP}
+    HAVING pg_catalog.count(*) > 0`.execute(ctx.trx);
 
-  return rows.map((r) => ({
-    itemId: r.item_id,
-    skuCode: r.sku_code,
-    itemName: r.item_name,
-    netRevenue: r.net_revenue,
-    cogs: r.cogs,
-  }));
+  const items: ManagerialPnlSkuInput[] = [];
+  let overflow: ManagerialPnlOverflowInput | null = null;
+  for (const r of rows) {
+    if (r.is_overflow) {
+      overflow = { count: Number(r.overflow_count), netRevenue: r.net_revenue, cogs: r.cogs };
+    } else if (r.item_id !== null && r.sku_code !== null && r.item_name !== null) {
+      items.push({
+        itemId: r.item_id,
+        skuCode: r.sku_code,
+        itemName: r.item_name,
+        netRevenue: r.net_revenue,
+        cogs: r.cogs,
+      });
+    }
+  }
+  return { items, overflow };
 }
 
 async function readCustomerBreakdown(
@@ -902,12 +924,14 @@ async function readCustomerBreakdown(
   b: MonthBounds,
   regime: 'tt133' | 'tt99',
   stockPeriodId: string | null,
-): Promise<ManagerialPnlCustomerInput[]> {
+): Promise<{ items: ManagerialPnlCustomerInput[]; overflow: ManagerialPnlOverflowInput | null }> {
   const { rows } = await sql<{
-    party_id: string;
-    customer_name: string;
+    party_id: string | null;
+    customer_name: string | null;
     net_revenue: string;
     cogs: string;
+    is_overflow: boolean;
+    overflow_count: string;
   }>`
     WITH live_entries AS (
       SELECT
@@ -998,26 +1022,57 @@ async function readCustomerBreakdown(
           WHERE rm.org_id = m.org_id AND rm.reverses_move_id = m.id
         )
       GROUP BY COALESCE(dp.duplicate_of, pd.party_id)
+    ),
+    ranked AS (
+      SELECT
+        rp.party_id,
+        p.name AS customer_name,
+        rp.net_revenue,
+        COALESCE(cp.cogs, 0) AS cogs,
+        pg_catalog.row_number() OVER (ORDER BY rp.net_revenue DESC, rp.party_id ASC) AS rn
+      FROM rev_by_party rp
+      JOIN ludy_kernel.party p
+        ON p.org_id = ${ctx.orgId}::uuid AND p.id = rp.party_id
+      LEFT JOIN cogs_by_party cp ON cp.party_id = rp.party_id
+      WHERE rp.net_revenue <> 0 OR COALESCE(cp.cogs, 0) <> 0
     )
     SELECT
-      rp.party_id,
-      p.name AS customer_name,
-      rp.net_revenue::text AS net_revenue,
-      COALESCE(cp.cogs, 0)::text AS cogs
-    FROM rev_by_party rp
-    JOIN ludy_kernel.party p
-      ON p.org_id = ${ctx.orgId}::uuid AND p.id = rp.party_id
-    LEFT JOIN cogs_by_party cp ON cp.party_id = rp.party_id
-    ORDER BY rp.net_revenue DESC, rp.party_id ASC
-    LIMIT ${BREAKDOWN_SQL_CAP}`.execute(ctx.trx);
+      party_id,
+      customer_name,
+      net_revenue::text AS net_revenue,
+      cogs::text AS cogs,
+      false AS is_overflow,
+      '0'::text AS overflow_count
+    FROM ranked
+    WHERE rn <= ${BREAKDOWN_SQL_CAP}
+    UNION ALL
+    SELECT
+      NULL::uuid AS party_id,
+      NULL::text AS customer_name,
+      COALESCE(pg_catalog.sum(net_revenue), 0)::text AS net_revenue,
+      COALESCE(pg_catalog.sum(cogs), 0)::text AS cogs,
+      true AS is_overflow,
+      pg_catalog.count(*)::text AS overflow_count
+    FROM ranked
+    WHERE rn > ${BREAKDOWN_SQL_CAP}
+    HAVING pg_catalog.count(*) > 0`.execute(ctx.trx);
 
-  return rows.map((r) => ({
-    partyId: r.party_id,
-    duplicateOf: null,
-    customerName: r.customer_name,
-    netRevenue: r.net_revenue,
-    cogs: r.cogs,
-  }));
+  const items: ManagerialPnlCustomerInput[] = [];
+  let overflow: ManagerialPnlOverflowInput | null = null;
+  for (const r of rows) {
+    if (r.is_overflow) {
+      overflow = { count: Number(r.overflow_count), netRevenue: r.net_revenue, cogs: r.cogs };
+    } else if (r.party_id !== null && r.customer_name !== null) {
+      items.push({
+        partyId: r.party_id,
+        duplicateOf: null,
+        customerName: r.customer_name,
+        netRevenue: r.net_revenue,
+        cogs: r.cogs,
+      });
+    }
+  }
+  return { items, overflow };
 }
 
 export async function financeManagerialPnlPeriod(
@@ -1042,7 +1097,7 @@ export async function financeManagerialPnlPeriod(
     .executeTakeFirst();
   const stockPeriodId = stockPeriod?.id ?? null;
 
-  const [lines, previousLines, channels, skus, customers] = await Promise.all([
+  const [lines, previousLines, channels, skuBreakdown, customerBreakdown] = await Promise.all([
     readPnlLedgerLines(ctx, entity, b.from, b.last),
     readPnlLedgerLines(ctx, entity, prevB.from, prevB.last),
     readChannelBreakdown(ctx, entity, b, books.regime, stockPeriodId),
@@ -1059,8 +1114,10 @@ export async function financeManagerialPnlPeriod(
     lines,
     previousLines,
     channels,
-    skus,
-    customers,
+    skus: skuBreakdown.items,
+    customers: customerBreakdown.items,
+    skuOverflow: skuBreakdown.overflow,
+    customerOverflow: customerBreakdown.overflow,
   });
 }
 

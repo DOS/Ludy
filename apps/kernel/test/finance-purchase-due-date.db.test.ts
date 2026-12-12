@@ -376,4 +376,48 @@ suite('purchase payment due_date (#4395)', () => {
     expect(xml.detail.payload.invoice.dueDateSource).toBeUndefined();
     expect(xml.detail.payload.checks.map((c) => c.code)).not.toContain('duplicate.found');
   });
+
+  it('supports LIMIT + 1 truncation detection and keyset cursor pagination on finance.documents.list (#8361)', async () => {
+    const p1 = await ingestAndPropose(orgA, owner, '9010', '<HanThanhToan>2026-10-20</HanThanhToan>');
+    const p2 = await ingestAndPropose(orgA, owner, '9011', '<HanThanhToan>2026-10-21</HanThanhToan>');
+    const d1 = await runtime.execute<{ documentId: string }>(
+      'kernel.proposal.approve',
+      { id: p1.id, revision: p1.detail.revision, acceptUnverifiedSignature: true },
+      { actor: asMfa(adminUser), orgId: orgA },
+    );
+    const d2 = await runtime.execute<{ documentId: string }>(
+      'kernel.proposal.approve',
+      { id: p2.id, revision: p2.detail.revision, acceptUnverifiedSignature: true },
+      { actor: asMfa(adminUser), orgId: orgA },
+    );
+
+    const all = await runtime.query<Array<{ id: string }>>('finance.documents.list', {}, { actor: asUser(owner), orgId: orgA });
+    expect(all.some((d) => d.id === d1.documentId)).toBe(true);
+    expect(all.some((d) => d.id === d2.documentId)).toBe(true);
+
+    const page1 = await runtime.query<{ items: Array<{ id: string }>; truncated: boolean; nextCursor: string | null }>(
+      'finance.documents.list',
+      { limit: 1, paginated: true },
+      { actor: asUser(owner), orgId: orgA },
+    );
+    expect(page1.items).toHaveLength(1);
+    expect(page1.truncated).toBe(true);
+    expect(page1.nextCursor).toBe(page1.items[0]!.id);
+
+    const page2 = await runtime.query<{ items: Array<{ id: string }>; truncated: boolean; nextCursor: string | null }>(
+      'finance.documents.list',
+      { limit: 1, before: page1.nextCursor!, paginated: true },
+      { actor: asUser(owner), orgId: orgA },
+    );
+    expect(page2.items).toHaveLength(1);
+    expect(page2.items[0]!.id).not.toBe(page1.items[0]!.id);
+
+    await expect(
+      runtime.query(
+        'finance.documents.list',
+        { limit: 1, before: '00000000-0000-4000-8000-000000000099', paginated: true },
+        { actor: asUser(owner), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'DOCUMENT_CURSOR_NOT_FOUND' });
+  });
 });
