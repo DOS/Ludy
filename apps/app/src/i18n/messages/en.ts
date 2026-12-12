@@ -39426,7 +39426,7 @@ export const en = {
       downloading: 'Verifying...',
       downloadError: 'Could not verify or download this receipt.',
       uploadTitle: 'Archive a new filing receipt',
-      noPermissionHint: 'Only users with tax filing permission (finance.vat.file) can archive receipts.',
+      noPermissionHint: 'You need tax filing permission for this organization to archive receipts.',
       fileLabel: 'Electronic receipt file (PDF or XML, max 10 MB)',
       fileHint: 'Select the official TB01/AC or eTax .pdf or .xml receipt.',
       invalidFileType: 'Only PDF or XML files (.pdf, .xml) are supported.',
