@@ -442,7 +442,7 @@ suite('conversation personal-data lookup and erasure flows (#3669)', () => {
     expect(byVerifiedEmail.items.map((x) => x.identityId)).toEqual([personFb]);
 
     // 2. Unverified AI-filled email/phone on a party does not cross-link that party's threads to a stranger's personal-data lookup.
-    const aiFilledParty = await seedParty(o.orgId, 'Khách Bị Điền AI', 'unverified-pd@example.test', '0900000002');
+    const aiFilledParty = await seedParty(o.orgId, 'Khách Bị Điền AI', 'unverified-pd@example.test', '0900000003');
     await rows(
       `UPDATE ludy_kernel.party SET email_trust = 'unverified', phone_trust = 'unverified' WHERE org_id = $1 AND id = $2`,
       [o.orgId, aiFilledParty],
@@ -460,7 +460,7 @@ suite('conversation personal-data lookup and erasure flows (#3669)', () => {
 
     const byUnverifiedPhone = await rt.execute<ConversationPersonalDataResult>(
       'kernel.conversation.personal_data_find',
-      { value: '0900000002' },
+      { value: '0900000003' },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(byUnverifiedPhone.items).toEqual([]);

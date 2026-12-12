@@ -406,7 +406,7 @@ export async function conversationShowsContact(
   trx: Transaction<Database>,
   orgId: string,
   conversationId: string,
-  wanted: { email?: string; phone?: string },
+  wanted: { email?: string | undefined; phone?: string | undefined },
 ): Promise<ConversationContactEvidence> {
   const conv = await trx
     .selectFrom('ludy_kernel.conversation as c')
