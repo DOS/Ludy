@@ -35,7 +35,7 @@ export const STATUSES: readonly ConversationStatus[] = ['new', 'pending', 'resol
 // Lists and the open thread are read again this often (the stream's hints do not carry conversations yet).
 export const POLL_MS = 6_000;
 // How often typing in the reply box tells the server (it takes one mark in 20 seconds, and a mark lives 60).
-const COMPOSING_EVERY_MS = 25_000;
+const COMPOSING_EVERY_MS = 30_000;
 
 export interface PostRef {
   connectionId: string;

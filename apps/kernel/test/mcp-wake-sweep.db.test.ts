@@ -7,6 +7,7 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
@@ -231,6 +232,38 @@ suite('the wake-up sweep and delivery (#3024, step b)', () => {
     expect(done).toMatchObject({ signals: 0, failures: 0 });
     expect(await deliveries(grantId)).toEqual([]);
     expect((await wakeRow(grantId)).signals_checked_at).not.toBeNull();
+  });
+
+  it('looks at a quiet grant every fifteen minutes and keeps five for one with news or a wake sent lately (#8201, P5)', async () => {
+    const { grantId } = await wakeUp();
+    const sent: Array<{ orgId: string; id: string }> = [];
+    let present: WakeItem[] = [];
+    const sweep = sweeper(() => present, sent);
+    const checkedAhead = async () => Number((await admin((c) => c.query(`SELECT extract(epoch FROM (signals_checked_at - now())) AS secs FROM ludy_kernel.agent_grant_wake WHERE grant_id = $1`, [grantId]))).rows[0]?.secs);
+    const dueIds = async () => (await sql<{ grant_id: string }>`SELECT grant_id FROM ludy_kernel.mcp_wake_due(200)`.execute(workerDb)).rows.map((r) => r.grant_id);
+    // Nothing is there and nothing was sent: the look is stamped ten minutes ahead, so the grant is not due for fifteen.
+    await sweep();
+    expect(await checkedAhead()).toBeGreaterThan(9 * 60);
+    expect(await dueIds()).not.toContain(grantId);
+    // A stamp two minutes old is not due; one six minutes old is (the five-minute gate itself is unchanged).
+    await stampPast(grantId, 'signals_checked_at', '2 minutes');
+    expect(await dueIds()).not.toContain(grantId);
+    await stampPast(grantId, 'signals_checked_at', '6 minutes');
+    expect(await dueIds()).toContain(grantId);
+    // News: one wake is stored and the look keeps the five-minute cadence.
+    present = [item(1)];
+    await sweep();
+    expect(await deliveries(grantId)).toHaveLength(1);
+    expect(await checkedAhead()).toBeLessThanOrEqual(0);
+    // Nothing new, but a wake was stored a minute ago: still five minutes, not fifteen.
+    await stampPast(grantId, 'signals_checked_at', '6 minutes');
+    await sweep();
+    expect(await checkedAhead()).toBeLessThanOrEqual(0);
+    // Thirty-one minutes after that wake the grant is quiet again and backs off.
+    await admin((c) => c.query(`UPDATE ludy_kernel.agent_wake_delivery SET created_at = now() - interval '31 minutes' WHERE grant_id = $1`, [grantId]));
+    await stampPast(grantId, 'signals_checked_at', '6 minutes');
+    await sweep();
+    expect(await checkedAhead()).toBeGreaterThan(9 * 60);
   });
 
   it('sends the day a schedule fell due, once, and moves it to its next time', async () => {
