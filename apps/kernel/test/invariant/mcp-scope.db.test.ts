@@ -447,6 +447,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
   let appUrl = '';
   const pools: pg.Pool[] = [];
   let runtime: Runtime;
+  const runtimeQueries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...signQueries, ...socialQueries];
   let orgA = '';
   let orgB = '';
   const users = { ownerA: '', adminA: '', memberA: '', ownerB: '' };
@@ -508,7 +509,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     // No session source: a grant's standing is checked whatever the deployment's session mode.
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
-      queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...signQueries, ...socialQueries],
+      queries: runtimeQueries,
     });
     for (const key of Object.keys(users) as Array<keyof typeof users>) {
       users[key] = await upsertIdentity(db, { issuer: 'mcp-scope', subject: key, email: `${key}@mcp-scope.test`, name: null });
@@ -532,7 +533,7 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     const about = await runtime.query<{ orgName: string; clientName: string }>('kernel.mcp.about', {}, { actor: mcp(users.ownerA, grant), orgId: orgA });
     expect(about).toMatchObject({ orgName: 'Org A', clientName: 'Test client' });
     // Every other registered query that takes an empty input is closed (rule mcp_scope), whoever the user is and whatever their role: the check precedes the role check.
-    const registered = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...signQueries].map((q) => q.name);
+    const registered = runtimeQueries.map((q) => q.name);
     const closed = queries.filter((q) => registered.includes(q.name) && (q as { mcp?: unknown }).mcp === undefined && q.input.safeParse({}).success && q.stream !== true);
     expect(closed.length).toBeGreaterThan(20);
     for (const q of closed) {
