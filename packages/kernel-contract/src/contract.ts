@@ -64,6 +64,7 @@ export type ContractRouter = {
   portalList: typeof financeContractParts.portalList;
   portalSync: typeof financeContractParts.portalSync;
   missingInvoices: typeof financeContractParts.missingInvoices;
+  cashCount: typeof financeContractParts.cashCount;
   financeCashForecast: typeof financeContractParts.financeCashForecast;
   financeAskBooks: typeof financeContractParts.financeAskBooks;
   financeOverview: typeof financeContractParts.financeOverview;
@@ -157,6 +158,7 @@ export const contract: ContractRouter = {
   portalList: financeContractParts.portalList,
   portalSync: financeContractParts.portalSync,
   missingInvoices: financeContractParts.missingInvoices,
+  cashCount: financeContractParts.cashCount,
   financeCashForecast: financeContractParts.financeCashForecast,
   financeAskBooks: financeContractParts.financeAskBooks,
   financeOverview: financeContractParts.financeOverview,
