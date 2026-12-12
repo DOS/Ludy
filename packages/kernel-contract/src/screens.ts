@@ -74,6 +74,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/risk-control', app: 'finance', find: 'riskControl' },
     // Circular 78/96 Form 01/TNDN: purchases without invoice schedule (Wave 70d, #8128).
     { path: 'accounting/form-01-tndn', app: 'finance', find: 'form01Tndn' },
+    // Reversed & Voided Voucher Recovery Hub (Wave 70c): review voided invoices and reversed vouchers, recreate safe drafts.
+    { path: 'accounting/recovery', app: 'finance', find: 'voucherRecovery' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".
     { path: 'documents', app: 'finance', find: 'documentsAll' },
     // The first tab of Sổ sách (Bút toán, Sổ sách, Tài sản; lean nav F2, #4792), in "Thêm".

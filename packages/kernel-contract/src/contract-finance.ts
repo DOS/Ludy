@@ -38,6 +38,7 @@ import {
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';
+import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -1466,5 +1467,9 @@ export const financeContractParts = {
   // MISA-style Risk Control hub summary (Wave 70a, #8125): read-only, scoped by org and legal entity.
   financeRiskControl: {
     summary: oc.input(zFinanceRiskControlSummaryInput).output(zFinanceRiskControlSummary),
+  },
+  // Reversed & Voided Voucher Recovery Hub (Wave 70c, #8127): read-only, scoped by org and legal entity.
+  financeRecovery: {
+    voidedList: oc.input(zFinanceRecoveryVoidedListInput.optional()).output(zFinanceRecoveryVoidedListResult),
   },
 };
