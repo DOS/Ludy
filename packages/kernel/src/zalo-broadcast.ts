@@ -1616,9 +1616,10 @@ const zaloBroadcastOptOutRecord = defineCommand({
       )
       ON CONFLICT (org_id, channel_connection_id, external_user_id_hash) DO NOTHING`.execute(ctx.trx);
 
+    const optOutKind = input.reason === 'unfollow' ? 'unfollow' : 'stop_request';
     ctx.audit({
       channel_connection_id: input.channelConnectionId,
-      opt_out_reason: input.reason,
+      opt_out_reason: optOutKind,
     });
     return { recorded: true };
   },
