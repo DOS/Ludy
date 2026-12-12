@@ -128,6 +128,10 @@ function wrap(locale: 'vi' | 'en', node: ReactNode) {
   );
 }
 
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;');
+}
+
 describe('Wave 17F Slice 3a: ProjectTriageVyPanel & i18n (Refs #8342)', () => {
   beforeEach(() => {
     state.queryClient.clear();
@@ -144,8 +148,8 @@ describe('Wave 17F Slice 3a: ProjectTriageVyPanel & i18n (Refs #8342)', () => {
     expect(viHtml).toContain('data-testid="project-triage-vy-panel"');
     expect(viHtml).toContain('data-testid="vy-triage-assist-trigger"');
     expect(viHtml).toContain('data-testid="vy-triage-reply-trigger"');
-    expect(viHtml).toContain(viMessages.projects.triage.vyIntake.assistBtn);
-    expect(viHtml).toContain(viMessages.projects.triage.vyIntake.replyBtn);
+    expect(viHtml).toContain(escapeHtml(viMessages.projects.triage.vyIntake.assistBtn));
+    expect(viHtml).toContain(escapeHtml(viMessages.projects.triage.vyIntake.replyBtn));
     expect(viHtml).toContain('min-h-11');
 
     const enHtml = renderToStaticMarkup(
@@ -154,8 +158,8 @@ describe('Wave 17F Slice 3a: ProjectTriageVyPanel & i18n (Refs #8342)', () => {
         <ProjectTriageVyPanel orgSlug="demo-org" itemId={ITEM_ID} canApplyToForm={false} />,
       ),
     );
-    expect(enHtml).toContain(en.projects.triage.vyIntake.assistBtn);
-    expect(enHtml).toContain(en.projects.triage.vyIntake.replyBtn);
+    expect(enHtml).toContain(escapeHtml(en.projects.triage.vyIntake.assistBtn));
+    expect(enHtml).toContain(escapeHtml(en.projects.triage.vyIntake.replyBtn));
   });
 
   it('mounts ProjectTriageVyPanel inside ProjectTriagePanel even when AI is off and for read-only viewers', () => {
@@ -170,8 +174,8 @@ describe('Wave 17F Slice 3a: ProjectTriageVyPanel & i18n (Refs #8342)', () => {
       wrap('vi', <ProjectTriagePanel orgSlug="demo-org" projectId={PROJECT_ID} />),
     );
     expect(html).toContain('data-testid="project-triage-vy-panel"');
-    expect(html).toContain(viMessages.projects.triage.vyIntake.assistBtn);
-    expect(html).toContain(viMessages.projects.triage.vyIntake.replyBtn);
+    expect(html).toContain(escapeHtml(viMessages.projects.triage.vyIntake.assistBtn));
+    expect(html).toContain(escapeHtml(viMessages.projects.triage.vyIntake.replyBtn));
   });
 
   it('registers commands.projects.triage.vy_inputs and enforces a11y + no-em-dash invariants', () => {
