@@ -3,7 +3,7 @@
 --   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270517080000, adding UPDATE-only `ludy_crm.booking` (no-show mark/undo or manual deal link).
 --   2. Register `engage.booking_no_show` in `ludy_kernel.mcp_wake_event_type` (ids + Vietnam day only).
 --   3. Restate `ludy_kernel.engage_proposal_erase_gone()` whole from 20270521100000 to preserve `kernel.conversation.request_info_approved` and sweep `crm.booking.rebook_invite_approved` on erased bookings/parties.
---   4. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270521100000 (APPROVAL_POLICY_VERSION 31)
+--   4. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270522100000 (APPROVAL_POLICY_VERSION 32, preserving `social.occasion.pack_apply_approved`)
 --      and register `crm.booking.rebook_invite_approved` in `ludy_kernel.mcp_proposal_command`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -258,7 +258,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                          'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                          'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
-                         'social.post.submit_approved', 'social.variant.schedule_approved',
+                         'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
                          'email.campaign.schedule_approved',
                          'ads.launch.stop_approved', 'ads.pause_all_approved', 'ads.object.pause_approved', 'ads.object.archive_approved',
                          'ads.budget.lower_approved', 'ads.schedule.shorten_approved', 'ads.manage.cancel_approved') AS is_engage
@@ -280,7 +280,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                        'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
-                       'social.post.submit_approved', 'social.variant.schedule_approved',
+                       'social.post.submit_approved', 'social.variant.schedule_approved', 'social.occasion.pack_apply_approved',
                        'email.campaign.schedule_approved',
                        'ads.launch.stop_approved', 'ads.pause_all_approved', 'ads.object.pause_approved', 'ads.object.archive_approved',
                        'ads.budget.lower_approved', 'ads.schedule.shorten_approved', 'ads.manage.cancel_approved')

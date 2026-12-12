@@ -149,6 +149,8 @@ export const socialToday = defineQuery({
       const labelled = await ctx.trx
         .selectFrom('ludy_social.label as l')
         .innerJoin('ludy_social.post_label as pl', (j) => j.onRef('pl.org_id', '=', 'l.org_id').onRef('pl.label_id', '=', 'l.id'))
+        // An archived draft does not make the pack "done": the line stays until a post that is still live carries the label.
+        .innerJoin('ludy_social.post as p', (j) => j.onRef('p.org_id', '=', 'pl.org_id').onRef('p.id', '=', 'pl.post_id').on('p.archived_at', 'is', null))
         .select('pl.id')
         .where('l.org_id', '=', ctx.orgId)
         .where(sql<boolean>`lower(l.name) = lower(${packLabelName(o.id, o.date)})`)
