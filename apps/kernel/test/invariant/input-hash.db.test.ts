@@ -642,4 +642,156 @@ suite('keyed input hash on PostgreSQL (#1732)', () => {
     expect(checked.get(memberTriageKey)).toEqual({ value: { item: { id: triageId, title: '[REDACTED]', description: null, declineReason: null } } });
     expect(checked.get(memberPaymentKey)).toEqual({ value: { payload: { partyId: supplierPartyId, last4: '****' } } });
   });
+
+  it('enforces owner-only RBAC and scrubs all cached project comms idempotency payloads (#8040)', async () => {
+    const channelId = randomUUID();
+    const threadId = randomUUID();
+    const msg1Id = randomUUID();
+    const msg2Id = randomUUID();
+    const kChanCreate = randomUUID();
+    const kChanUpdate = randomUUID();
+    const kThreadCreate = randomUUID();
+    const kThreadUpdate = randomUUID();
+    const kMsgCreate = randomUUID();
+    const kMsgUpdate = randomUUID();
+    const kMsgReact = randomUUID();
+    const kMsgConvert = randomUUID();
+    const kOtherOrg = randomUUID();
+
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response) VALUES
+         ($1, $2, $3, 'projects.comms.channel.create', 'x', $4::jsonb),
+         ($1, $2, $5, 'projects.comms.channel.update', 'x', $6::jsonb),
+         ($1, $2, $7, 'projects.comms.thread.create', 'x', $8::jsonb),
+         ($1, $2, $9, 'projects.comms.thread.update', 'x', $10::jsonb),
+         ($1, $2, $11, 'projects.comms.message.create', 'x', $12::jsonb),
+         ($1, $2, $13, 'projects.comms.message.update', 'x', $14::jsonb),
+         ($1, $2, $15, 'projects.comms.message.react', 'x', $16::jsonb),
+         ($1, $2, $17, 'projects.comms.message.convert_to_task', 'x', $18::jsonb),
+         ($19, $20, $21, 'projects.comms.channel.create', 'x', $22::jsonb)`,
+        [
+          orgs.a,
+          `user:${users.member}`,
+          kChanCreate,
+          JSON.stringify({ value: { channel: { id: channelId, name: 'PII Channel', description: 'PII Desc' } } }),
+          kChanUpdate,
+          JSON.stringify({ value: { channel: { id: channelId, name: 'PII Channel 2', description: 'PII Desc 2' } } }),
+          kThreadCreate,
+          JSON.stringify({ value: { thread: { id: threadId, channelId, channelName: 'PII Channel', title: 'PII Thread' }, message: { id: msg1Id, body: 'PII Body 1' } } }),
+          kThreadUpdate,
+          JSON.stringify({ value: { thread: { id: threadId, channelId, channelName: 'PII Channel', title: 'PII Thread 2' } } }),
+          kMsgCreate,
+          JSON.stringify({ value: { thread: { id: threadId, channelId, channelName: 'PII Channel', title: 'PII Thread' }, message: { id: msg2Id, body: 'PII Body 2' } } }),
+          kMsgUpdate,
+          JSON.stringify({ value: { message: { id: msg2Id, body: 'PII Body 2 edited' } } }),
+          kMsgReact,
+          JSON.stringify({ value: { message: { id: msg2Id, body: 'PII Body 2 edited' } } }),
+          kMsgConvert,
+          JSON.stringify({ value: { thread: { id: threadId, channelId, channelName: 'PII Channel', title: 'PII Thread' }, message: { id: msg2Id, body: 'PII Body 2 edited' } } }),
+          orgs.b,
+          `user:${users.ownerB}`,
+          kOtherOrg,
+          JSON.stringify({ value: { channel: { id: channelId, name: 'Org B Channel', description: 'Org B Desc' } } }),
+        ],
+      ),
+    );
+
+    const app = createDbClient({ connectionString: appUrl }, dbIds);
+    const workerClient = createDbClient({ connectionString: workerUrl }, dbIds);
+    await app.connect();
+    await workerClient.connect();
+    try {
+      // Member is refused on owner-only comms scrub helper.
+      await app.query('BEGIN');
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.member, orgs.a)]);
+      await app.query('SAVEPOINT member_comms_scrub');
+      await expect(
+        app.query('SELECT ludy_kernel.idempotency_scrub_personal_data_comms($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])', [
+          [channelId],
+          ['[REDACTED]'],
+          [''],
+          [threadId],
+          ['[REDACTED]'],
+          [msg1Id, msg2Id],
+          ['[REDACTED]', '[REDACTED]'],
+        ]),
+      ).rejects.toMatchObject({ code: '42501', message: expect.stringMatching(/IDEMPOTENCY_SCRUB_FORBIDDEN/) });
+      await app.query('ROLLBACK TO SAVEPOINT member_comms_scrub');
+      await app.query('COMMIT');
+
+      // Worker role has no EXECUTE privilege on the comms scrub helper.
+      await workerClient.query('BEGIN');
+      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgs.a]);
+      await workerClient.query('SAVEPOINT worker_comms_scrub');
+      await expect(
+        workerClient.query('SELECT ludy_kernel.idempotency_scrub_personal_data_comms($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])', [
+          [channelId],
+          ['[REDACTED]'],
+          [''],
+          [],
+          [],
+          [],
+          [],
+        ]),
+      ).rejects.toMatchObject({ code: '42501' });
+      await workerClient.query('ROLLBACK TO SAVEPOINT worker_comms_scrub');
+      await workerClient.query('COMMIT');
+
+      // Owner gets 22023 on mismatched array cardinalities, and succeeds when valid.
+      await app.query('BEGIN');
+      await app.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgs.a, contextToken(users.ownerA, orgs.a)]);
+      await app.query('SAVEPOINT invalid_comms_scrub');
+      await expect(
+        app.query('SELECT ludy_kernel.idempotency_scrub_personal_data_comms($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])', [
+          [channelId],
+          ['[REDACTED]'],
+          [],
+          [],
+          [],
+          [],
+          [],
+        ]),
+      ).rejects.toMatchObject({ code: '22023', message: expect.stringMatching(/IDEMPOTENCY_SCRUB_INVALID/) });
+      await app.query('ROLLBACK TO SAVEPOINT invalid_comms_scrub');
+
+      const scrubbed = await app.query<{ n: number }>(
+        'SELECT ludy_kernel.idempotency_scrub_personal_data_comms($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS n',
+        [[channelId], ['[REDACTED]'], ['[REDACTED]'], [threadId], ['[REDACTED]'], [msg1Id, msg2Id], ['[REDACTED]', '[REDACTED]']],
+      );
+      expect(scrubbed.rows[0]?.n).toBeGreaterThanOrEqual(8);
+      await app.query('COMMIT');
+    } finally {
+      await app.query('ROLLBACK').catch(() => {});
+      await workerClient.query('ROLLBACK').catch(() => {});
+      await app.end();
+      await workerClient.end();
+    }
+
+    const checked = await admin(async (c) => {
+      const r = await c.query<{ key: string; response: Record<string, unknown> }>(
+        'SELECT key, response FROM ludy_kernel.idempotency_key WHERE key = ANY($1::text[])',
+        [[kChanCreate, kChanUpdate, kThreadCreate, kThreadUpdate, kMsgCreate, kMsgUpdate, kMsgReact, kMsgConvert, kOtherOrg]],
+      );
+      return new Map(r.rows.map((row) => [row.key, row.response]));
+    });
+    expect(checked.get(kChanCreate)).toEqual({ value: { channel: { id: channelId, name: '[REDACTED]', description: '[REDACTED]' } } });
+    expect(checked.get(kChanUpdate)).toEqual({ value: { channel: { id: channelId, name: '[REDACTED]', description: '[REDACTED]' } } });
+    expect(checked.get(kThreadCreate)).toEqual({
+      value: { thread: { id: threadId, channelId, channelName: '[REDACTED]', title: '[REDACTED]' }, message: { id: msg1Id, body: '[REDACTED]' } },
+    });
+    expect(checked.get(kThreadUpdate)).toEqual({
+      value: { thread: { id: threadId, channelId, channelName: '[REDACTED]', title: '[REDACTED]' } },
+    });
+    expect(checked.get(kMsgCreate)).toEqual({
+      value: { thread: { id: threadId, channelId, channelName: '[REDACTED]', title: '[REDACTED]' }, message: { id: msg2Id, body: '[REDACTED]' } },
+    });
+    expect(checked.get(kMsgUpdate)).toEqual({ value: { message: { id: msg2Id, body: '[REDACTED]' } } });
+    expect(checked.get(kMsgReact)).toEqual({ value: { message: { id: msg2Id, body: '[REDACTED]' } } });
+    expect(checked.get(kMsgConvert)).toEqual({
+      value: { thread: { id: threadId, channelId, channelName: '[REDACTED]', title: '[REDACTED]' }, message: { id: msg2Id, body: '[REDACTED]' } },
+    });
+    // Cross-tenant org B row must stay untouched.
+    expect(checked.get(kOtherOrg)).toEqual({ value: { channel: { id: channelId, name: 'Org B Channel', description: 'Org B Desc' } } });
+  });
 });
