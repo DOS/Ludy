@@ -11,6 +11,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'crm.nextStepsMore', params: { count: 4 } },
   { key: 'crm.dealClosesToday', params: {} },
   { key: 'crm.booking', params: { time: '14:30' } },
+  { key: 'crm.customersDueBack', params: { count: 2 } },
 ];
 
 // The keys come from the read at run time, so the translator is used with plain text keys.

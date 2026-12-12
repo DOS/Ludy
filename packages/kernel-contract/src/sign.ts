@@ -5435,6 +5435,9 @@ export const zSignTemplateSuggestFieldsInput = z.strictObject({
     .max(SIGN_MAX_PAGES)
     .optional(),
   language: z.enum(['vi', 'en']).optional(),
+  // Send a neutral title to the model instead of the template's own (#8426): a
+  // template saved from a sent contract can carry the counterparty's name.
+  omitTitle: z.boolean().optional(),
 });
 export type SignTemplateSuggestFieldsInput = z.infer<typeof zSignTemplateSuggestFieldsInput>;
 

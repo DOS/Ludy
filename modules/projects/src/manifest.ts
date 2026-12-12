@@ -289,8 +289,8 @@ export const projectsManifest = defineModule({
         { name: 'pii', description: 'pii' },
       ),
       project_comms_message: columns(
-        ['org_id', 'id', 'project_id', 'thread_id', 'author_user_id', 'mentions', 'linked_task_id', 'reactions', 'edited_at', 'deleted_at', 'created_at', 'updated_at'],
-        { body: 'pii' },
+        ['org_id', 'id', 'project_id', 'thread_id', 'author_user_id', 'mentions', 'linked_task_id', 'reactions', 'edited_at', 'deleted_at', 'created_at', 'updated_at', 'scheduled_for', 'published_at'],
+        { body: 'pii', search: 'pii' },
       ),
       project_comms_read: columns([
         'org_id',

@@ -39,6 +39,10 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+vi.mock('../src/components/notes-panel.tsx', () => ({
+  notesInstalled: () => true,
+}));
+
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   Link: ({ to, params: _params, children, ...rest }: { to: string; params?: unknown; children: ReactNode; [k: string]: unknown }) => (
