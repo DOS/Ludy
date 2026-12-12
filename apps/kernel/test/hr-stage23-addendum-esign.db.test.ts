@@ -156,6 +156,36 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
     return { fileId, envelopeId: env.envelopeId };
   }
 
+  async function ingestSyntheticPdfAndCreateEnvelope(
+    o: Awaited<ReturnType<typeof setupOrg>>,
+    actorId: string,
+    title: string,
+    sourceKind: 'hr_contract' | 'standalone',
+    sourceId?: string,
+  ): Promise<{ fileId: string; envelopeId: string }> {
+    const pdfBytes = Buffer.from(`%PDF-1.4\n% ${title} ${randomUUID()}\n%%EOF\n`, 'utf8');
+    const hash = sha256Hex(pdfBytes);
+    const storageKey = fileKey(o.orgId, hash);
+    const generation = await store.put(storageKey, new Uint8Array(pdfBytes), 'application/pdf');
+    const { fileId } = await o.exec<{ fileId: string }>(actorId, 'kernel.file.ingest', {
+      filename: `test-${hash.slice(0, 8)}.pdf`,
+      contentType: 'application/pdf',
+      sizeBytes: pdfBytes.byteLength,
+      sha256: hash,
+      storageKey,
+      generation,
+      source: 'sign_document',
+    });
+    const env = await o.exec<{ envelopeId: string }>(actorId, 'sign.envelope.create', {
+      title,
+      sourceKind,
+      ...(sourceKind === 'hr_contract' && sourceId !== undefined ? { sourceId } : {}),
+      sourceFileId: fileId,
+      routingMode: 'sequential',
+    });
+    return { fileId, envelopeId: env.envelopeId };
+  }
+
   async function setEnvelopeStatus(
     orgId: string,
     envelopeId: string,
@@ -314,10 +344,10 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
 
     // Issue addendum -> invalid sourceKind or wrong sourceId envelope is rejected cleanly (422).
     await o.exec(o.owner, 'hr.addendum.issue', { addendumId: draftAddendum.addendumId });
-    const { envelopeId: envStandalone } = await ingestPdfAndCreateEnvelope(
+    const { envelopeId: envStandalone } = await ingestSyntheticPdfAndCreateEnvelope(
       o,
       o.owner,
-      draftAddendum.addendumId,
+      'Standalone test envelope',
       'standalone',
     );
     await expect(
@@ -327,10 +357,10 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       }),
     ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_SOURCE_MISMATCH', status: 422 });
 
-    const { envelopeId: envWrongSourceId } = await ingestPdfAndCreateEnvelope(
+    const { envelopeId: envWrongSourceId } = await ingestSyntheticPdfAndCreateEnvelope(
       o,
       o.owner,
-      draftAddendum.addendumId,
+      'Wrong sourceId HR envelope',
       'hr_contract',
       randomUUID(),
     );
@@ -341,10 +371,10 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       }),
     ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_SOURCE_MISMATCH', status: 422 });
 
-    const { envelopeId: envEmployeeSourceId } = await ingestPdfAndCreateEnvelope(
+    const { envelopeId: envEmployeeSourceId } = await ingestSyntheticPdfAndCreateEnvelope(
       o,
       o.owner,
-      draftAddendum.addendumId,
+      'Employee sourceId HR envelope',
       'hr_contract',
       empId,
     );
@@ -355,10 +385,10 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       }),
     ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_SOURCE_MISMATCH', status: 422 });
 
-    const { envelopeId: envNullSourceId } = await ingestPdfAndCreateEnvelope(
+    const { envelopeId: envNullSourceId } = await ingestSyntheticPdfAndCreateEnvelope(
       o,
       o.owner,
-      draftAddendum.addendumId,
+      'Null sourceId HR envelope',
       'hr_contract',
       randomUUID(),
     );
