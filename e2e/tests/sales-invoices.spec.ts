@@ -77,6 +77,7 @@ test('reads the test series, drafts a sales invoice with the amounts computed by
 
   await test.step('it is deleted while it is a draft', async () => {
     await page.getByTestId('invoice-delete').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Xóa bản nháp' }).click();
     await expect(page.getByTestId('invoice-draft')).toHaveCount(0);
     await expect(page.getByText('Chưa có bản nháp hóa đơn nào')).toBeVisible();
   });

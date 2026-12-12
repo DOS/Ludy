@@ -27,6 +27,7 @@ test('lock a month, see a posting into it refused, then unlock it with a reason'
     await expect(page.getByText('Chưa khóa sổ tháng nào.', { exact: false })).toBeVisible();
     await page.getByLabel('Tháng khóa sổ').fill('2026-09');
     await page.getByRole('button', { name: 'Khóa sổ tháng 09/2026' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Khóa sổ tháng 09/2026' }).click();
     await expect(page.getByText('Đã khóa sổ đến hết ngày 30/09/2026', { exact: false })).toBeVisible();
     await expect(page.getByText(`Thay đổi gần nhất: ${email}`, { exact: false })).toBeVisible();
     // The next lock can only name October.
