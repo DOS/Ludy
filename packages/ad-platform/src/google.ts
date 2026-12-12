@@ -64,21 +64,27 @@ export interface GoogleAdsAppConfig {
   clientSecret: string;
 }
 
-// What each account's connection seals: the refresh token. The access token is never stored (it lives an hour).
+// What each account's connection seals: the refresh token (direct mode), or a transient pre-resolved access token (hub mode).
 interface GoogleAdsSecret {
-  refreshToken: string;
+  refreshToken?: string;
+  accessToken?: string;
 }
 
-function parseSecret(secret: string): GoogleAdsSecret {
+function parseSecret(secret: string, allowAccessToken = false): GoogleAdsSecret {
   let parsed: unknown;
   try {
     parsed = JSON.parse(secret);
   } catch {
     throw new AdPlatformError('token_expired', 'BAD_SECRET');
   }
-  const token = (parsed as { refreshToken?: unknown } | null)?.refreshToken;
-  if (typeof token !== 'string' || !token) throw new AdPlatformError('token_expired', 'BAD_SECRET');
-  return { refreshToken: token };
+  const obj = parsed as { refreshToken?: unknown; accessToken?: unknown } | null;
+  const refreshToken = typeof obj?.refreshToken === 'string' && obj.refreshToken ? obj.refreshToken : undefined;
+  if (refreshToken) return { refreshToken };
+  if (allowAccessToken) {
+    const accessToken = typeof obj?.accessToken === 'string' && obj.accessToken ? obj.accessToken : undefined;
+    if (accessToken) return { accessToken };
+  }
+  throw new AdPlatformError('token_expired', 'BAD_SECRET');
 }
 
 // A failure of Google's servers: the HTTP status and what the answer names (a status word, an error code of the Ads API, an OAuth error, a retry delay).
@@ -169,17 +175,24 @@ interface TokenAnswer {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+type GoogleAdsClientConfig = GoogleAdsAppConfig | { hubBacked: true; clientId?: string; clientSecret?: string };
+
 // What the platform and the connector share: the project's client, the token endpoint, and the two Ads API requests.
 class GoogleAdsClient {
   private readonly fetch: Fetch;
-  private readonly app: GoogleAdsAppConfig;
+  private readonly app: { clientId: string; clientSecret: string };
   private readonly version: string;
 
-  constructor(app: GoogleAdsAppConfig, fetchImpl?: Fetch, version: string = GOOGLE_ADS_API_VERSION) {
-    if (!CLIENT_ID.test(app.clientId)) throw new Error('invalid Google client id');
-    if (!app.clientSecret) throw new Error('missing Google client secret');
+  constructor(app: GoogleAdsClientConfig, fetchImpl?: Fetch, version: string = GOOGLE_ADS_API_VERSION) {
+    const hubBacked = 'hubBacked' in app && app.hubBacked === true;
+    const clientId = app.clientId ?? '';
+    const clientSecret = app.clientSecret ?? '';
+    if (!hubBacked) {
+      if (!CLIENT_ID.test(clientId)) throw new Error('invalid Google client id');
+      if (!clientSecret) throw new Error('missing Google client secret');
+    }
     if (!/^v\d{1,3}(\.\d{1,2})?$/.test(version)) throw new Error('invalid Google Ads API version');
-    this.app = app;
+    this.app = { clientId, clientSecret };
     this.fetch = googleHostsOnly(fetchImpl);
     this.version = version;
   }
@@ -190,6 +203,7 @@ class GoogleAdsClient {
 
   // The token endpoint: a code for tokens, or a refresh token for an access token.
   async token(form: Record<string, string>): Promise<TokenAnswer> {
+    if (!this.app.clientId || !this.app.clientSecret) throw new AdPlatformError('token_expired', 'BAD_SECRET');
     const response = await this.fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -206,6 +220,12 @@ class GoogleAdsClient {
     const answer = await this.token({ grant_type: 'refresh_token', refresh_token: refreshToken });
     if (typeof answer.access_token !== 'string' || !answer.access_token) throw new AdPlatformError('transient', 'NO_ACCESS_TOKEN');
     return answer.access_token;
+  }
+
+  async resolveAccessToken(parsed: GoogleAdsSecret): Promise<string> {
+    if (parsed.accessToken) return parsed.accessToken;
+    if (parsed.refreshToken) return this.accessToken(parsed.refreshToken);
+    throw new AdPlatformError('token_expired', 'BAD_SECRET');
   }
 
   // The accounts the signed-in person can reach directly (resource names `customers/<ten digits>`).
@@ -411,11 +431,11 @@ async function readableAccounts(client: GoogleAdsClient, accessToken: string, on
   return out;
 }
 
-export interface GoogleAdsPlatformOptions extends GoogleAdsAppConfig {
+export type GoogleAdsPlatformOptions = GoogleAdsClientConfig & {
   fetch?: Fetch;
   now?: () => Date;
   version?: string;
-}
+};
 
 // The accounts a refresh token reaches, and the daily figures of one: every request is a read and the token never leaves here.
 export class GoogleAdsPlatform implements AdPlatform {
@@ -423,28 +443,30 @@ export class GoogleAdsPlatform implements AdPlatform {
   readonly hosts = GOOGLE_ADS_HOSTS;
   readonly capabilities = GOOGLE_CAPABILITIES;
   private readonly client: GoogleAdsClient;
+  private readonly hubBacked: boolean;
   private readonly now: () => Date;
 
   constructor(options: GoogleAdsPlatformOptions) {
+    this.hubBacked = 'hubBacked' in options && options.hubBacked === true;
     this.client = new GoogleAdsClient(options, options.fetch, options.version);
     this.now = options.now ?? (() => new Date());
   }
 
   async accounts(secret: string, externalAccountId?: string): Promise<AdPlatformAccount[]> {
-    const { refreshToken } = parseSecret(secret);
+    const parsed = parseSecret(secret, this.hubBacked);
     if (externalAccountId !== undefined && !GOOGLE_CUSTOMER_ID.test(externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     try {
-      return await readableAccounts(this.client, await this.client.accessToken(refreshToken), externalAccountId ? [externalAccountId] : undefined);
+      return await readableAccounts(this.client, await this.client.resolveAccessToken(parsed), externalAccountId ? [externalAccountId] : undefined);
     } catch (error) {
       throw googleAdsError(error, this.now);
     }
   }
 
   async readDaily(secret: string, externalAccountId: string, range: { from: string; to: string }): Promise<AdDailyRow[]> {
-    const { refreshToken } = parseSecret(secret);
+    const parsed = parseSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(externalAccountId) || !DAY.test(range.from) || !DAY.test(range.to) || range.from > range.to) throw new AdPlatformError('bad_request', 'BAD_RANGE');
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       // Account level first, then campaign level: the same days, each as its own rows.
       const account = (await this.client.search(accessToken, externalAccountId, customerQuery(range.from, range.to))).map((r) => rowOf(r, 'account', externalAccountId));
       const campaign = (await this.client.search(accessToken, externalAccountId, campaignQuery(range.from, range.to))).map((r) => rowOf(r, 'campaign', externalAccountId));
@@ -455,12 +477,12 @@ export class GoogleAdsPlatform implements AdPlatform {
   }
 
   async listInvoices(secret: string, externalAccountId: string, range: { fromMonth: string; toMonth: string }): Promise<AdPlatformInvoice[]> {
-    const { refreshToken } = parseSecret(secret);
+    const parsed = parseSecret(secret, this.hubBacked);
     if (!GOOGLE_CUSTOMER_ID.test(externalAccountId) || !MONTH.test(range.fromMonth) || !MONTH.test(range.toMonth) || range.fromMonth > range.toMonth) {
       throw new AdPlatformError('bad_request', 'BAD_RANGE');
     }
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const setupRows = await this.client.search(accessToken, externalAccountId, BILLING_SETUP_QUERY);
       const setupIds: string[] = [];
       for (const row of setupRows) {

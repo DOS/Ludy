@@ -50,6 +50,7 @@ import { EnvelopeApprovalCard } from '../components/sign/envelope-approval-card.
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
 import { EnvelopeAttachmentChecklistCard } from '../components/sign/envelope-attachment-checklist-card.tsx';
 import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
+import { RenewalTermsCompareCard } from '../components/sign/renewal-terms-compare-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
 import { CloneEnvelopeDialog } from '../components/sign/clone-envelope-dialog.tsx';
@@ -74,6 +75,7 @@ import {
 } from '../components/sign/signer-panel.tsx';
 import { SignCounterQrDialog } from '../components/sign/sign-counter-qr-dialog.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
+import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseSheet, VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
@@ -2818,6 +2820,35 @@ export function SignEnvelopeDetailPage() {
         sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
       />
 
+      {isDraft ? (
+        <BusinessHoursSendPanel
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          envelopeStatus={envelope.status}
+          orgId={noticeOrg}
+          userId={currentUserId}
+          signerNames={assignableSigners.map((signer) => signer.name)}
+          canSendNow={
+            readinessIssue === null &&
+            ((canEditDraft && configuredApproversCount === 0 && approvalStatus === 'none') ||
+              (canChangeDraft &&
+                canManageLinks &&
+                approvalStatus === 'approved' &&
+                !approvalContentStale &&
+                !sendMutation.isPending))
+          }
+          sendPending={sendMutation.isPending}
+          sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
+          onSendNow={
+            canEditDraft && configuredApproversCount === 0 && approvalStatus === 'none'
+              ? () => setSendDialogOpen(true)
+              : canChangeDraft && canManageLinks && approvalStatus === 'approved' && !approvalContentStale
+                ? () => void sendMutation.mutate()
+                : undefined
+          }
+        />
+      ) : null}
+
       {envelope.isDirectLink ? (
         <Card data-testid="sign-envelope-intake-check-card">
           <CardHeader className="pb-2">
@@ -3956,6 +3987,12 @@ export function SignEnvelopeDetailPage() {
             envelopeId={envelope.id}
             parentEnvelopeId={envelope.parentEnvelopeId ?? null}
             onCompareWithPrevious={(parentId) => setDiffParentId(parentId)}
+          />
+          <RenewalTermsCompareCard
+            orgSlug={slug}
+            envelope={envelope}
+            currentDeposit={detailQuery.data?.deposit ?? null}
+            onOpenPdfDiff={(parentId) => setDiffParentId(parentId)}
           />
         </div>
       </TabsContent>

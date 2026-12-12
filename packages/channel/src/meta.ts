@@ -154,7 +154,7 @@ export class Graph {
   private readonly appSecret: string;
   private readonly fetch: Fetch;
 
-  constructor(appSecret: string, version: string = META_DEFAULT_GRAPH_VERSION, fetchImpl?: Fetch) {
+  constructor(appSecret: string = '', version: string = META_DEFAULT_GRAPH_VERSION, fetchImpl?: Fetch) {
     if (!/^v\d{1,3}\.\d{1,2}$/.test(version)) throw new Error('invalid Graph API version');
     this.version = version;
     this.appSecret = appSecret;
@@ -173,7 +173,9 @@ export class Graph {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (options.token) {
       headers.authorization = `Bearer ${options.token}`;
-      params.appsecret_proof = createHmac('sha256', this.appSecret).update(options.token).digest('hex');
+      if (this.appSecret !== '') {
+        params.appsecret_proof = createHmac('sha256', this.appSecret).update(options.token).digest('hex');
+      }
     }
     let body: string | FormData | undefined;
     if (options.form) {

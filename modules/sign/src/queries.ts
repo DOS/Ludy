@@ -79,6 +79,7 @@ import { signVaultQueries } from './vault.ts';
 import { signPageTextQueries } from './page-text.ts';
 import { signPartyBriefQueries } from './party-brief-summary.ts';
 import { SIGN_STUCK_VIEWED_MS, signPulseQueries } from './pulse.ts';
+import { signAnalyticsQueries } from './analytics.ts';
 
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -2545,4 +2546,5 @@ export const signQueries = [
   ...signReminderQueries,
   ...signPartyBriefQueries,
   ...signPulseQueries,
+  ...signAnalyticsQueries,
 ];

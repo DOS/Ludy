@@ -21,8 +21,8 @@ export const COWORKER_PROVISION_RECENT_DAYS = 7;
 export const COWORKER_PROVISION_ORGS_PER_PASS = 20;
 // Hand-off queue entries one pass tries at most (#7291): the agents of orgs whose purge deleted the entitlement row; they share the gateway's call budget with the orgs above.
 export const COWORKER_AGENT_END_PER_PASS = 10;
-// A queue entry that has failed this many tries (about two hours of backoff) is logged once as stuck, so an operator sees it (docs/runbooks/org-offboarding.md).
-export const COWORKER_AGENT_END_STUCK_AFTER = 6;
+// An org (or a queue entry) that has failed this many tries (about two hours of backoff) is logged once as stuck, so an operator sees it (docs/runbooks/org-offboarding.md).
+export const COWORKER_STUCK_AFTER = 6;
 // The name the gateway gives the org's assistant.
 const DEFAULT_NAME = 'Vy';
 
@@ -42,19 +42,54 @@ function stopsThePass(error: unknown): boolean {
   return error.status === 401 || error.status === 402 || error.status === 403 || error.status === 429 || error.status >= 500 || error.errorCode === 'app_not_provisionable' || error.errorCode === 'provision_limit_reached';
 }
 
-// Retry backoff, kept in memory by the worker process (a restart starts clean, which is fine: the sweep is idempotent). An org that failed waits 5 minutes, then 10, 20 ... up to an hour
-// before its next try; a pass the gateway stopped makes the whole sweep wait the same way. A success clears the org, a clean pass clears the gateway wait.
+// Retry backoff. An org that failed waits 5 minutes, then 10, 20 ... up to an hour before its next try; the count and the next try time are kept in the database
+// (ludy_kernel.coworker_provision_retry, written by worker-only definers, #7659), so a restart keeps every wait and the due list never returns an org that waits, whatever
+// the number of stuck orgs: they cannot starve ready ones. A success clears the org. A pass the gateway stopped makes the whole sweep wait the same way, kept in memory
+// (a restart starts clean, which is fine: the sweep is idempotent).
 const BACKOFF_BASE_MS = 5 * 60_000;
 const BACKOFF_MAX_MS = 60 * 60_000;
 const backoffMs = (failures: number): number => Math.min(BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1), BACKOFF_MAX_MS);
 
 export interface CoworkerProvisionBackoff {
-  orgs: Map<string, { failures: number; retryAt: number }>;
   gateway: { failures: number; retryAt: number };
+  // Orgs and queue entries already logged as stuck by this worker, so the log fires once when the count first reaches the threshold even if the write of an earlier try was lost.
+  stuckLogged: Set<string>;
 }
 
 export function createCoworkerProvisionBackoff(): CoworkerProvisionBackoff {
-  return { orgs: new Map(), gateway: { failures: 0, retryAt: 0 } };
+  return { gateway: { failures: 0, retryAt: 0 }, stuckLogged: new Set() };
+}
+
+// Writes an org's retry state. A failing write is only logged: it must not end the pass or hide the answer already counted (the next due list simply lists the org again).
+async function recordRetry(workerDb: Db, orgId: string, blame: boolean): Promise<number | null> {
+  try {
+    const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_provision_retry_fail(${orgId}::uuid, ${blame}) AS failures`.execute(workerDb);
+    return rows[0]?.failures ?? null;
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    return null;
+  }
+}
+
+// A success clears the org's retry state. A failing clear is only logged (it must not turn a success into a counted failure); a stale row only delays the org's next listing, never its handling.
+// Answers whether the org had a retry row, that is whether it had failed before.
+async function clearRetry(workerDb: Db, orgId: string): Promise<boolean> {
+  try {
+    const { rows } = await sql<{ cleared: boolean }>`SELECT ludy_kernel.coworker_provision_retry_clear(${orgId}::uuid) AS cleared`.execute(workerDb);
+    return rows[0]?.cleared === true;
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} retry state`, codeOf(error));
+    return false;
+  }
+}
+
+// Tells the org's owners and admins (#7660) that the sweep keeps failing for it, or takes the notice back once it succeeded. A failing notice is only logged: the sweep's own work is done.
+async function noticeStuck(runtime: Runtime, orgId: string, input: { state: 'stuck'; action: 'provision' | 'remove' } | { state: 'recovered' }): Promise<void> {
+  try {
+    await runtime.execute('kernel.coworker.provision.notify', input, { actor: ACTOR, orgId });
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${orgId.slice(0, 8)} notice`, codeOf(error));
+  }
 }
 
 export interface CoworkerProvisionPass {
@@ -79,11 +114,9 @@ export async function sweepCoworkerProvisioning(deps: {
   const backoff = deps.backoff ?? createCoworkerProvisionBackoff();
   const pass: CoworkerProvisionPass = { provisioned: 0, removed: 0, ended: 0, failed: 0, stopped: false };
   if (backoff.gateway.retryAt > now()) return { ...pass, waiting: true };
-  // Asks for the orgs that wait out a backoff too, so a few persistent failures never fill the pass; the pass handles at most COWORKER_PROVISION_ORGS_PER_PASS of the rest.
-  const ask = Math.min(COWORKER_PROVISION_ORGS_PER_PASS + backoff.orgs.size, 500);
-  const { rows } = await sql<{ org_id: string; action: string; external_agent_id: string | null }>`
-    SELECT org_id, action, external_agent_id FROM ludy_kernel.coworker_provision_due(${COWORKER_PROVISION_RECENT_DAYS}::int, ${ask}::int)`.execute(deps.workerDb);
-  const ready = rows.filter((row) => (backoff.orgs.get(row.org_id)?.retryAt ?? 0) <= now()).slice(0, COWORKER_PROVISION_ORGS_PER_PASS);
+  // The due list holds only orgs that do not wait out a backoff, oldest wait first, so the pass handles the first COWORKER_PROVISION_ORGS_PER_PASS of it.
+  const { rows: ready } = await sql<{ org_id: string; action: string; external_agent_id: string | null }>`
+    SELECT org_id, action, external_agent_id FROM ludy_kernel.coworker_provision_due(${COWORKER_PROVISION_RECENT_DAYS}::int, ${COWORKER_PROVISION_ORGS_PER_PASS}::int)`.execute(deps.workerDb);
   let gatewayFailed = false;
   for (const row of ready) {
     // Set while the record step runs, after the gateway answered: an error there is about this org (its own write), so it never ends the pass.
@@ -109,18 +142,28 @@ export async function sweepCoworkerProvisioning(deps: {
         await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'removed', externalAgentId: row.external_agent_id }, { actor: ACTOR, orgId: row.org_id });
         pass.removed += 1;
       }
-      backoff.orgs.delete(row.org_id);
+      // An org that had failed and now succeeded: its stuck notice, if it was told, goes.
+      if (await clearRetry(deps.workerDb, row.org_id)) await noticeStuck(deps.runtime, row.org_id, { state: 'recovered' });
+      backoff.stuckLogged.delete(row.org_id);
     } catch (error) {
       pass.failed += 1;
       console.warn(`[coworker-provision] org ${row.org_id.slice(0, 8)} ${row.action}`, codeOf(error));
       if (!recordStep && stopsThePass(error)) {
-        // The answer is about the gateway, not the org: the org is not blamed, and the whole sweep waits.
+        // The answer is about the gateway, not the org: the org is not blamed (no failure counted) but moves back in line, and the whole sweep waits.
         pass.stopped = true;
         gatewayFailed = true;
+        await recordRetry(deps.workerDb, row.org_id, false);
         break;
       }
-      const failures = (backoff.orgs.get(row.org_id)?.failures ?? 0) + 1;
-      backoff.orgs.set(row.org_id, { failures, retryAt: now() + backoffMs(failures) });
+      const failures = await recordRetry(deps.workerDb, row.org_id, true);
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER && !backoff.stuckLogged.has(row.org_id)) {
+        backoff.stuckLogged.add(row.org_id);
+        console.error(`[coworker-provision] STUCK ${row.action} org ${row.org_id.slice(0, 8)} failures ${failures} code`, codeOf(error));
+      }
+      // The notice is asked for at the sixth failure and every one after it: its key makes a repeat a no-op while it stands, and a notice that could not be written is made on the next failure.
+      if (failures !== null && failures >= COWORKER_STUCK_AFTER && (row.action === 'provision' || row.action === 'remove')) {
+        await noticeStuck(deps.runtime, row.org_id, { state: 'stuck', action: row.action });
+      }
     }
   }
   // The hand-off queue (#7291): the agent ids org_purge moved here before it deleted an org's entitlement row. The purge never called the gateway; this does, through the same port and with the
@@ -142,12 +185,15 @@ export async function sweepCoworkerProvisioning(deps: {
           break;
         }
         const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_agent_end_fail(${entry.org_id}::uuid, ${entry.id}::uuid) AS failures`.execute(deps.workerDb);
-        if (rows[0]?.failures === COWORKER_AGENT_END_STUCK_AFTER) {
-          console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${COWORKER_AGENT_END_STUCK_AFTER} code`, codeOf(error));
+        const endFailures = rows[0]?.failures ?? 0;
+        if (endFailures >= COWORKER_STUCK_AFTER && !backoff.stuckLogged.has(entry.id)) {
+          backoff.stuckLogged.add(entry.id);
+          console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${endFailures} code`, codeOf(error));
         }
         continue;
       }
       await sql`SELECT ludy_kernel.coworker_agent_end_clear(${entry.org_id}::uuid, ${entry.id}::uuid)`.execute(deps.workerDb);
+      backoff.stuckLogged.delete(entry.id);
       pass.ended += 1;
     }
   }

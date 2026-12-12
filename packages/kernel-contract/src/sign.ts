@@ -1199,6 +1199,50 @@ export const zSignPipelinePulseBriefResult = z.strictObject({
 });
 export type SignPipelinePulseBriefResult = z.infer<typeof zSignPipelinePulseBriefResult>;
 
+export const SIGN_ANALYTICS_WINDOWS = [30, 90, 365] as const;
+export type SignAnalyticsWindowDays = (typeof SIGN_ANALYTICS_WINDOWS)[number];
+export const zSignAnalyticsWindowDays = z.union([z.literal(30), z.literal(90), z.literal(365)]);
+
+export const zSignAnalyticsSummaryInput = z.strictObject({
+  windowDays: zSignAnalyticsWindowDays.optional(),
+});
+export type SignAnalyticsSummaryInput = z.infer<typeof zSignAnalyticsSummaryInput>;
+
+export const zSignAnalyticsMetrics = z.strictObject({
+  sentCount: z.number().int().nonnegative(),
+  completedCount: z.number().int().nonnegative(),
+  inProgressCount: z.number().int().nonnegative(),
+  declinedCount: z.number().int().nonnegative(),
+  expiredCount: z.number().int().nonnegative(),
+  completionRatePct: z.string().nullable(),
+  avgTurnaroundHours: z.string().nullable(),
+  medianTurnaroundHours: z.string().nullable(),
+});
+export type SignAnalyticsMetrics = z.infer<typeof zSignAnalyticsMetrics>;
+
+export const zSignAnalyticsStaffRow = zSignAnalyticsMetrics.extend({
+  userId: zId,
+  displayName: z.string(),
+});
+export type SignAnalyticsStaffRow = z.infer<typeof zSignAnalyticsStaffRow>;
+
+export const zSignAnalyticsTemplateRow = zSignAnalyticsMetrics.extend({
+  templateId: zId.nullable(),
+  kind: z.enum(['template', 'standalone']),
+  templateTitle: z.string().nullable(),
+});
+export type SignAnalyticsTemplateRow = z.infer<typeof zSignAnalyticsTemplateRow>;
+
+export const zSignAnalyticsSummaryResult = z.strictObject({
+  windowDays: zSignAnalyticsWindowDays,
+  truncated: z.boolean(),
+  scannedCount: z.number().int().nonnegative(),
+  overall: zSignAnalyticsMetrics,
+  byStaff: z.array(zSignAnalyticsStaffRow),
+  byTemplate: z.array(zSignAnalyticsTemplateRow),
+});
+export type SignAnalyticsSummaryResult = z.infer<typeof zSignAnalyticsSummaryResult>;
+
 export const SIGN_SIGNER_PROGRESS_BUCKETS = [
   'not_opened',
   'opened_not_signed',

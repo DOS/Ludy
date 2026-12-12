@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -147,6 +147,10 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Live Wave 10-11 eSign packages (#8117): fast lazy multi-page PDF rendering with fit-width & page-jump, counter kiosk sequential multi-contract signing queue,
       // live missing-required-fields inline guard & 1-tap jump, 5 ready-to-use multi-file SME contract bundles, clone contract for new counterparty preserving field layout,
       // instant CRM company/MST/address/legal-rep autofill, filter & track pending signing progress by responsible staff.
+      // Live Wave 12 eSign packages (#8141): client-side ceremony draft autosave & 1-tap restore (#8118), pre-submit filled draft review & watermarked unsealed preview download (#8119),
+      // mobile compact reader mode with Vietnamese diacritic-insensitive text search & adjustable font size (#8120).
+      // Live Wave 13 eSign packages (#8191): mobile 3-line plain-language pre-sign summary card (#8142), Vietnam business-hours send advisor & .ics calendar reminder queue (#8143),
+      // completion-rate & turnaround analytics by staff and template with UTF-8 CSV export (#8144).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -206,6 +210,12 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'nhân bản đổi đối tác',
               'tự điền MST từ CRM',
               'lọc tiến độ theo nhân viên',
+              'lưu nháp & khôi phục 1 chạm',
+              'xem lại & tải bản xem trước',
+              'đọc gọn chỉnh cỡ chữ, tìm không dấu',
+              'tóm tắt 3 dòng trước ký',
+              'gợi ý gửi giờ hành chính VN & lịch nhắc .ics',
+              'tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8)',
             ]
           : [
               'Folders',
@@ -264,6 +274,12 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'clone for new counterparty',
               'CRM tax ID autofill',
               'filter progress by staff',
+              'draft autosave & 1-tap restore',
+              'pre-sign review & preview download',
+              'compact reader (font size & accent-free search)',
+              '3-line pre-sign summary',
+              'Vietnam business-hours send advisor & .ics',
+              'completion & speed analytics by staff/template (UTF-8 CSV)',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

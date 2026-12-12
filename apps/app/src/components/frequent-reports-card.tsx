@@ -94,6 +94,12 @@ export function ReportTargetLink({ report, slug, className, testId, children }: 
           {children}
         </Link>
       );
+    case '/o/$slug/accounting/form-01-tndn':
+      return (
+        <Link to="/o/$slug/accounting/form-01-tndn" params={params} className={className} data-testid={testId}>
+          {children}
+        </Link>
+      );
     case '/o/$slug/stock':
       return (
         <Link to="/o/$slug/stock" params={params} className={className} data-testid={testId}>
