@@ -391,7 +391,7 @@ export function HrOffboardingPanel({
               <div className="text-xs font-semibold text-foreground">{t('preExitReadinessTitle')}</div>
               <Badge
                 variant={view.preExitReadiness.blockingItemsCount === 0 ? 'success' : 'warning'}
-                className="tabular-nums"
+                className="h-auto max-w-full py-1 text-left whitespace-normal tabular-nums"
                 data-testid="hr-offboarding-blocking-badge"
               >
                 {view.preExitReadiness.blockingItemsCount === 0
@@ -436,7 +436,7 @@ export function HrOffboardingPanel({
               </Badge>
               <Badge
                 variant={view.preExitReadiness.openSalaryAdvancesCount > 0 ? 'warning' : 'outline'}
-                className="tabular-nums"
+                className="h-auto max-w-full py-1 text-left whitespace-normal tabular-nums"
                 data-testid="hr-offboarding-blocker-advances"
               >
                 {t('blockerAdvances', {
@@ -450,7 +450,7 @@ export function HrOffboardingPanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="min-h-11"
+                className="min-h-11 max-w-full max-sm:h-auto max-sm:whitespace-normal max-sm:py-2 max-sm:text-left"
                 disabled={view.preExitReadiness.blockingItemsCount === 0 || clearanceRemindMut.isPending}
                 loading={clearanceRemindMut.isPending}
                 onClick={() => clearanceRemindMut.mutate()}
@@ -463,7 +463,7 @@ export function HrOffboardingPanel({
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="min-h-11"
+                  className="min-h-11 max-w-full max-sm:h-auto max-sm:whitespace-normal max-sm:py-2 max-sm:text-left"
                   disabled={view.preExitReadiness.draftPayroll.lineId === null || syncSettlementMut.isPending}
                   loading={syncSettlementMut.isPending}
                   onClick={() => syncSettlementMut.mutate(view.preExitReadiness.draftPayroll!.payrollId)}
@@ -481,7 +481,7 @@ export function HrOffboardingPanel({
             {remindResult && (
               <Badge
                 variant={remindResult.queuedCount > 0 ? 'success' : 'secondary'}
-                className="tabular-nums"
+                className="h-auto max-w-full py-1 text-left whitespace-normal tabular-nums"
                 data-testid="hr-offboarding-remind-result"
               >
                 {t('clearanceRemindDone', {
@@ -492,7 +492,11 @@ export function HrOffboardingPanel({
               </Badge>
             )}
             {syncSettlementResult && (
-              <Badge variant="success" className="tabular-nums" data-testid="hr-offboarding-sync-settlement-done">
+              <Badge
+                variant="success"
+                className="h-auto max-w-full py-1 text-left whitespace-normal tabular-nums"
+                data-testid="hr-offboarding-sync-settlement-done"
+              >
                 {t('syncSettlementDone', {
                   month: syncSettlementResult.month,
                   amount: f.money(syncSettlementResult.syncedTotalAmount, 'VND'),
@@ -579,6 +583,7 @@ export function HrOffboardingPanel({
                   <Badge
                     key={asset.id}
                     variant={asset.status === 'assigned' ? 'warning' : 'outline'}
+                    className="h-auto max-w-full py-1 text-left whitespace-normal"
                     data-testid="hr-offboarding-asset-badge"
                   >
                     {`${asset.assetCode} - ${asset.assetName} (${ta(`statuses.${asset.status}`)})`}
