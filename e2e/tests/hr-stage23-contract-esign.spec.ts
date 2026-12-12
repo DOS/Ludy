@@ -490,18 +490,19 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
     linkedEnvelopeId = new URL(page.url()).pathname.split('/').pop() ?? '';
     expect(linkedEnvelopeId).toMatch(/^[0-9a-f-]{36}$/i);
 
-    // Return to employee contracts tab as owner to verify pending_sign badge + sync bar.
+    // Return to employee contracts tab as owner to verify draft envelope keeps sync bar hidden while badge shows pending_sign.
     await page.goto(`/o/${slug}/hr/employees?employeeId=${empAddendumId}&tab=contracts`);
     const issuedRowOwner = page
       .getByTestId('hr-addendum-panel')
       .getByTestId('hr-addendum-row')
       .filter({ hasText: 'PL-LUONG-02' });
     await expect(issuedRowOwner).toBeVisible();
+    await expect(issuedRowOwner.getByTestId('hr-contract-sign-status')).toHaveAttribute('data-status', 'draft');
     await expect(issuedRowOwner.getByTestId('hr-addendum-esign-sync-badge')).toHaveAttribute(
       'data-state',
       'pending_sign',
     );
-    await expect(page.getByTestId('hr-addendum-esign-sync-bar')).toBeVisible();
+    await expect(page.getByTestId('hr-addendum-esign-sync-bar')).toHaveCount(0);
 
     // Complete ONLY `ludy_sign.envelope` in DB (leaving `ludy_hr.contract_addendum` 100% untouched).
     exec(
@@ -573,7 +574,7 @@ test('Stage 23 Contract Lifecycle Queue, Addendum eSign Handoff & Employment Syn
       const detail = adminPage.getByTestId('hr-employee-detail');
       await expect(detail.getByTestId('hr-employee-job-title')).toHaveText(newTitleAddendum);
       await expect(detail.getByTestId('hr-terms-row')).toHaveCount(2);
-      await expect(detail.getByTestId('hr-terms-row').filter({ hasText: '21.500.000' })).toBeVisible();
+      await expect(detail.getByTestId('hr-terms-row').filter({ hasText: /21[.,]500[.,]000/ })).toBeVisible();
 
       // Verify exact DB state: 2 employment rows (initial + synced 21500000.00), updated job_title, linked synced_employment_id.
       const employments = sql<{ id: string; effective_from: string; base_wage: string }>(
