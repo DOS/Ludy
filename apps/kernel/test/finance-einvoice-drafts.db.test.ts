@@ -700,4 +700,16 @@ suite('sales e-invoice drafts (#2500)', () => {
     for (const secret of ['Bí Mật', 'Phố Kín', 'bi.mat@example.test', '012345678901', '987654321098']) expect(events).not.toContain(secret);
     expect(await auditOf(o, 'finance.einvoice_draft.save')).toMatchObject([{ detail: { lines: 2, total: '274000', created: true, hasIdentity: true } }]);
   });
+
+  it('groups lines via Map across multiple drafts and exposes non-enumerable truncated flag (#8441)', async () => {
+    const o = await org();
+    const [series] = (await sync(o)).series;
+    const d1 = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null));
+    const d2 = await execute<Draft>(o, 'finance.einvoice_draft.save', form(series?.id ?? null, { lines: [{ description: 'Dịch vụ tư vấn', unit: 'gói', quantity: '1', unitPrice: '500000', vatRate: '10%' }] }));
+    const listed = await query<Array<{ id: string; total: string; issueCount: number }> & { truncated?: boolean }>(o, 'finance.einvoice_draft.list', {});
+    expect(listed).toHaveLength(2);
+    expect(listed.truncated).toBe(false);
+    expect(listed.find((d) => d.id === d1.id)).toMatchObject({ total: '274000', issueCount: 0 });
+    expect(listed.find((d) => d.id === d2.id)).toMatchObject({ total: '550000', issueCount: 0 });
+  });
 });

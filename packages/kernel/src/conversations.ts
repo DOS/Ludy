@@ -196,6 +196,7 @@ import {
   recordReviewAskSentIfNeeded,
   resolveCanonicalPartyForConversation,
 } from './review-ask-activity.ts';
+import { zaloShareInfoSettingOf } from './zalo-share-info.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -297,10 +298,11 @@ interface MessageRow {
   hide_settled_call_started_at: Date | null;
   platform_removed_at: Date | null;
   is_auto_reply: boolean;
+  template_kind: string | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply',
+  'hidden_at', 'hidden_by', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'template_kind',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -3167,7 +3169,7 @@ export const conversationGet = defineQuery({
     if (!row) throw notFound();
     const messages = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
-      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply'])
+      .select(['id', 'seq', 'direction', 'author_kind', 'author_user_id', 'author_identity_id', 'external_message_id', 'body', 'attachments', 'sent_at', 'send_state', 'send_error_code', 'hidden_at', 'hide_request', 'hide_error_code', 'hide_uncertain', 'hide_rejected', 'platform_removed_at', 'is_auto_reply', 'template_kind'])
       .where('org_id', '=', ctx.orgId)
       .where('conversation_id', '=', input.conversationId)
       .orderBy('seq', 'desc')
@@ -3294,6 +3296,35 @@ export const conversationGet = defineQuery({
           .limit(CONVERSATION_OTHERS_MAX)
           .execute()
       : [];
+    const shareInfoAllowed = Boolean(
+      connection &&
+        connection.status === 'active' &&
+        connection.provider === 'zalo_oa' &&
+        row.kind === 'direct' &&
+        reason === null &&
+        row.reply_window_until !== null &&
+        row.reply_window_until.getTime() > Date.now(),
+    );
+    const consentRow = await ctx.trx
+      .selectFrom('ludy_kernel.contact_share_consent')
+      .select(['id', 'source', 'shared_at', 'purpose_text', 'shared_fields', 'pending_phone', 'pending_phone_status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('conversation_id', '=', input.conversationId)
+      .orderBy('shared_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    const shareConsent: ConversationDetail['shareConsent'] = consentRow
+      ? {
+          id: consentRow.id,
+          source: 'zalo_share_info',
+          sharedAt: consentRow.shared_at.toISOString(),
+          purposeText: consentRow.purpose_text,
+          sharedFields: consentRow.shared_fields.filter((f): f is 'name' | 'phone' | 'address' => f === 'name' || f === 'phone' || f === 'address'),
+          pendingPhone: consentRow.pending_phone,
+          pendingPhoneStatus: consentRow.pending_phone_status as 'none' | 'pending' | 'accepted' | 'dismissed',
+        }
+      : null;
     return {
       conversation,
       others: otherRows.map((o) => ({
@@ -3330,12 +3361,15 @@ export const conversationGet = defineQuery({
           ...(m.hide_uncertain ? { hideUncertain: true } : {}),
           ...(m.hide_uncertain && m.hide_request === null && m.hide_error_code !== null && m.hide_rejected ? { hideRejected: true } : {}),
           removed: m.platform_removed_at !== null,
+          templateKind: m.template_kind === 'zalo_share_info' ? ('zalo_share_info' as const) : null,
           privateReplyConversationId: m.external_message_id ? (privateReplies.get(m.external_message_id) ?? null) : null,
         })),
       notes: notes.map((n) => ({ id: n.id, authorUserId: n.author_user_id, body: n.body, createdAt: n.created_at.toISOString(), actorOrigin: n.actor_origin as 'ui' | 'mcp', tainted: n.tainted })),
       parentId,
       reply: { allowed: reason === null, reason },
       hideAllowed,
+      shareInfoAllowed,
+      shareConsent,
       // A gap the history read could not fill, shown on the threads that were alive after it began.
       gap,
     };
@@ -3910,6 +3944,7 @@ export interface ReplyWork {
   lastInboundAt?: string | null;
   text?: string;
   isAutoReply?: boolean;
+  shareInfoCard?: { title: string; subtitle: string };
 }
 
 const replyCallKey = (messageId: string, attempt: number): string => `conversation.reply:${messageId}:${attempt}`;
@@ -3999,6 +4034,29 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
         return { action: 'none', reason: 'settled' };
       }
     }
+    // Fixed Zalo OA share-info card (#8183): enforce active 48h free window at send time too and read owner-configured copy from DB.
+    let shareInfoCard: { title: string; subtitle: string } | undefined;
+    if (message.template_kind === 'zalo_share_info') {
+      if (connection.provider !== 'zalo_oa' || message.kind !== 'direct') {
+        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'SHARE_INFO_NOT_SUPPORTED' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        return { action: 'none', reason: 'settled' };
+      }
+      if (!threadRow?.reply_window_until || threadRow.reply_window_until.getTime() <= ctx.now.getTime()) {
+        await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'REPLY_WINDOW_CLOSED' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+        return { action: 'none', reason: 'settled' };
+      }
+      // Derive the card copy from the snapshotted message.body so approved copy, sent Zalo request_user_info payload,
+      // and recorded Decree 13 purpose_text stay identical even if settings are edited mid-flight (#8183).
+      const nl = message.body.indexOf('\n');
+      const snapTitle = nl > 0 ? message.body.slice(0, nl).trim() : '';
+      const snapSubtitle = nl > 0 ? message.body.slice(nl + 1).trim() : '';
+      if (snapTitle.length > 0 && snapSubtitle.length > 0) {
+        shareInfoCard = { title: snapTitle, subtitle: snapSubtitle };
+      } else {
+        const setting = await zaloShareInfoSettingOf(ctx);
+        shareInfoCard = { title: setting.title, subtitle: setting.subtitle };
+      }
+    }
     const callKey = replyCallKey(message.id, message.send_attempt);
     await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -4023,6 +4081,7 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
       lastInboundAt: conversation.lastInboundAt ? conversation.lastInboundAt.toISOString() : null,
       text: message.body,
       ...(message.is_auto_reply ? { isAutoReply: true } : {}),
+      ...(shareInfoCard ? { shareInfoCard } : {}),
     };
     },
   });

@@ -151,6 +151,9 @@ import {
   MESSAGE_DIRECTIONS,
   MESSAGE_HIDE_REQUESTS,
   MESSAGE_SEND_STATES,
+  MESSAGE_TEMPLATE_KINDS,
+  CONTACT_SHARE_CONSENT_SOURCES,
+  CONTACT_SHARE_PENDING_PHONE_STATUSES,
   CORRECTION_KINDS,
   DOCUMENT_DIRECTIONS,
   EXCHANGE_RATE_SOURCES,
@@ -883,6 +886,9 @@ const UNIONS = unions({
   'ludy_kernel.conversation_message.hide_request': MESSAGE_HIDE_REQUESTS,
   'ludy_kernel.conversation_message.kind': CONVERSATION_KINDS,
   'ludy_kernel.conversation_message.send_state': MESSAGE_SEND_STATES,
+  'ludy_kernel.conversation_message.template_kind': MESSAGE_TEMPLATE_KINDS,
+  'ludy_kernel.contact_share_consent.source': CONTACT_SHARE_CONSENT_SOURCES,
+  'ludy_kernel.contact_share_consent.pending_phone_status': CONTACT_SHARE_PENDING_PHONE_STATUSES,
   'ludy_kernel.external_call.state': EXTERNAL_CALL_STATES,
   'ludy_kernel.external_call.retry_safety': EXTERNAL_CALL_RETRY_SAFETIES,
   'ludy_kernel.external_call.error_kind': EXTERNAL_CALL_ERROR_KINDS,
@@ -1101,6 +1107,7 @@ function allowedValues(column: string, definition: string): string[] | null | 'u
     new RegExp(`^CHECK \\(\\(${col} = ANY \\(ARRAY\\[(.*)\\]\\)\\)\\)$`),
     new RegExp(`^CHECK \\(\\(\\(${col} IS NULL\\) OR \\(${col} = ANY \\(ARRAY\\[(.*)\\]\\)\\)\\)\\)$`),
     new RegExp(`^CHECK \\(\\(${col} = ('(?:[^']|'')*'::text)\\)\\)$`),
+    new RegExp(`^CHECK \\(\\(\\(${col} IS NULL\\) OR \\(${col} = ('(?:[^']|'')*'::text)\\)\\)\\)$`),
   ];
   for (const shape of shapes) {
     const list = shape.exec(definition)?.[1];

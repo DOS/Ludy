@@ -2,14 +2,16 @@
 // Read-only query for SME Costing & Profitability Hub (Wave 70b, Refs #8126):
 // finance.costing.profitability computes per-SKU, per-Customer, and per-Channel revenue, COGS,
 // gross profit, gross margin %, MoM margin delta, and loss/thin status flags over posted ledger
-// entries (511%/521% revenue, 632% COGS, excluding 911% closing entries and reversed/reversing
-// entries) under caller RLS and resolveLegalEntity.
+// entries (511%/521% revenue, 632% COGS, excluding 911% closing entries, including posted reversals
+// dated in the period so cross-month reversals reconcile with Trial Balance and B02-DNN) under
+// caller RLS and resolveLegalEntity.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { zId, zMonth } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import {
   COSTING_PROFITABILITY_LIMIT_DEFAULT,
   COSTING_PROFITABILITY_LIMIT_MAX,
@@ -21,7 +23,6 @@ import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { monthBounds, type MonthBounds } from './domain/month-close.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { latestRevision } from './source-entry.ts';
 import { statementsBooks } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -60,58 +61,48 @@ async function readLedgerCostingTotals(
     net_revenue: string;
     cogs: string;
   }>`
-    WITH live_entries AS (
+    WITH entry_rollup AS (
       SELECT
-        e.org_id,
         e.id,
-        (
-          SELECT pg_catalog.bool_or(c2.account_code LIKE '521%')
-          FROM ludy_finance.journal_line c2
-          WHERE c2.org_id = e.org_id AND c2.entry_id = e.id
-        ) IS TRUE AS touches_521
+        e.reverses_entry_id IS NOT NULL AS is_reversal,
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) AS touches_911,
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) AS touches_521,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS dr_511,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS cr_511,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS dr_521,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS cr_521,
+        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '632')}), 0) AS net_632
       FROM ludy_finance.journal_entry e
+      JOIN ludy_finance.journal_line jl
+        ON jl.org_id = e.org_id AND jl.entry_id = e.id
       WHERE e.org_id = ${ctx.orgId}::uuid
         AND e.legal_entity_id = ${entity}::uuid
         AND e.entry_date >= ${b.from}::date
         AND e.entry_date <= ${b.last}::date
-        AND e.reverses_entry_id IS NULL
-        AND ${latestRevision('e')}
-        AND NOT EXISTS (
-          SELECT 1 FROM ludy_finance.journal_entry r
-          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
-        )
         AND (
-          SELECT pg_catalog.bool_or(c.account_code LIKE '911%')
-          FROM ludy_finance.journal_line c
-          WHERE c.org_id = e.org_id AND c.entry_id = e.id
-        ) IS NOT TRUE
+          ${prefixConditionSql(sql.ref('jl.account_code'), '511')}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), '521')}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), '632')}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), '911')}
+        )
+      GROUP BY e.id, e.reverses_entry_id
     )
     SELECT
       COALESCE(pg_catalog.sum(
         CASE
-          WHEN l.account_code LIKE '511%' THEN
-            l.credit - CASE WHEN ${regime}::text = 'tt99' AND le.touches_521 THEN 0 ELSE l.debit END
-          WHEN ${regime}::text = 'tt99' AND l.account_code LIKE '521%' THEN -l.debit
-          ELSE 0
+          WHEN er.is_reversal THEN
+            (-er.dr_511)
+            - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE (-er.cr_511) END
+            + CASE WHEN ${regime}::text = 'tt99' THEN er.cr_521 ELSE 0 END
+          ELSE
+            er.cr_511
+            - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE er.dr_511 END
+            - CASE WHEN ${regime}::text = 'tt99' THEN er.dr_521 ELSE 0 END
         END
       ), 0)::text AS net_revenue,
-      COALESCE(pg_catalog.sum(
-        CASE
-          WHEN l.account_code LIKE '632%' THEN l.debit - l.credit
-          ELSE 0
-        END
-      ), 0)::text AS cogs
-    FROM live_entries le
-    CROSS JOIN LATERAL (
-      SELECT jl.account_code, jl.debit, jl.credit
-      FROM ludy_finance.journal_line jl
-      WHERE jl.org_id = le.org_id AND jl.entry_id = le.id
-        AND (
-          jl.account_code LIKE '511%'
-          OR jl.account_code LIKE '521%'
-          OR jl.account_code LIKE '632%'
-        )
-    ) l`.execute(ctx.trx);
+      COALESCE(pg_catalog.sum(er.net_632), 0)::text AS cogs
+    FROM entry_rollup er
+    WHERE er.touches_911 IS NOT TRUE`.execute(ctx.trx);
 
   return {
     revenue: canonical(money(rows[0]?.net_revenue ?? '0')),
@@ -227,70 +218,68 @@ async function readCustomerCostingRows(
     net_revenue: string;
     cogs: string;
   }>`
-    WITH live_entries AS (
+    WITH entry_lines AS (
       SELECT
-        e.org_id,
-        e.id,
-        (
-          SELECT pg_catalog.bool_or(c2.account_code LIKE '521%')
-          FROM ludy_finance.journal_line c2
-          WHERE c2.org_id = e.org_id AND c2.entry_id = e.id
-        ) IS TRUE AS touches_521
+        e.id AS entry_id,
+        e.reverses_entry_id IS NOT NULL AS is_reversal,
+        jl.account_code,
+        jl.debit,
+        jl.credit,
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) OVER (PARTITION BY e.id) AS touches_911,
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) OVER (PARTITION BY e.id) AS touches_521,
+        COALESCE(
+          jl.party_id,
+          CASE
+            WHEN pg_catalog.min(jl.party_id::text) OVER (PARTITION BY e.id) = pg_catalog.max(jl.party_id::text) OVER (PARTITION BY e.id)
+            THEN (pg_catalog.min(jl.party_id::text) OVER (PARTITION BY e.id))::uuid
+          END
+        ) AS resolved_party_id
       FROM ludy_finance.journal_entry e
+      JOIN ludy_finance.journal_line jl
+        ON jl.org_id = e.org_id AND jl.entry_id = e.id
       WHERE e.org_id = ${ctx.orgId}::uuid
         AND e.legal_entity_id = ${entity}::uuid
         AND e.entry_date >= ${b.from}::date
         AND e.entry_date <= ${b.last}::date
-        AND e.reverses_entry_id IS NULL
-        AND ${latestRevision('e')}
-        AND NOT EXISTS (
-          SELECT 1 FROM ludy_finance.journal_entry r
-          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
-        )
-        AND (
-          SELECT pg_catalog.bool_or(c.account_code LIKE '911%')
-          FROM ludy_finance.journal_line c
-          WHERE c.org_id = e.org_id AND c.entry_id = e.id
-        ) IS NOT TRUE
-    ),
-    entry_lines AS (
-      SELECT
-        le.id AS entry_id,
-        le.touches_521,
-        l.account_code,
-        l.debit,
-        l.credit,
-        COALESCE(
-          l.party_id,
-          CASE
-            WHEN pg_catalog.min(l.party_id::text) OVER (PARTITION BY le.id) = pg_catalog.max(l.party_id::text) OVER (PARTITION BY le.id)
-            THEN (pg_catalog.min(l.party_id::text) OVER (PARTITION BY le.id))::uuid
-          END
-        ) AS resolved_party_id
-      FROM live_entries le
-      CROSS JOIN LATERAL (
-        SELECT jl.account_code, jl.debit, jl.credit, jl.party_id
-        FROM ludy_finance.journal_line jl
-        WHERE jl.org_id = le.org_id AND jl.entry_id = le.id
-      ) l
     ),
     rev_by_party AS (
       SELECT
         COALESCE(dp.duplicate_of, el.resolved_party_id) AS party_id,
         COALESCE(pg_catalog.sum(
           CASE
-            WHEN el.account_code LIKE '511%' THEN
-              el.credit - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE el.debit END
-            WHEN ${regime}::text = 'tt99' AND el.account_code LIKE '521%' THEN -el.debit
+            WHEN ${prefixConditionSql(sql.ref('el.account_code'), '511')} THEN
+              CASE
+                WHEN el.is_reversal THEN
+                  (-el.debit) - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE (-el.credit) END
+                ELSE
+                  el.credit - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE el.debit END
+              END
+            WHEN ${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')} THEN
+              CASE WHEN el.is_reversal THEN el.credit ELSE -el.debit END
             ELSE 0
           END
         ), 0) AS net_revenue
       FROM entry_lines el
       LEFT JOIN ludy_kernel.party dp
         ON dp.org_id = ${ctx.orgId}::uuid AND dp.id = el.resolved_party_id
-      WHERE el.resolved_party_id IS NOT NULL
-        AND (el.account_code LIKE '511%' OR (${regime}::text = 'tt99' AND el.account_code LIKE '521%'))
+      WHERE el.touches_911 IS NOT TRUE
+        AND el.resolved_party_id IS NOT NULL
+        AND (${prefixConditionSql(sql.ref('el.account_code'), '511')} OR (${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')}))
       GROUP BY COALESCE(dp.duplicate_of, el.resolved_party_id)
+      HAVING COALESCE(pg_catalog.sum(
+        CASE
+          WHEN ${prefixConditionSql(sql.ref('el.account_code'), '511')} THEN
+            CASE
+              WHEN el.is_reversal THEN
+                (-el.debit) - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE (-el.credit) END
+              ELSE
+                el.credit - CASE WHEN ${regime}::text = 'tt99' AND el.touches_521 THEN 0 ELSE el.debit END
+            END
+          WHEN ${regime}::text = 'tt99' AND ${prefixConditionSql(sql.ref('el.account_code'), '521')} THEN
+            CASE WHEN el.is_reversal THEN el.credit ELSE -el.debit END
+          ELSE 0
+        END
+      ), 0) <> 0
     ),
     cogs_by_party AS (
       ${stockPeriodId !== null
@@ -325,8 +314,9 @@ async function readCustomerCostingRows(
       FROM entry_lines el
       LEFT JOIN ludy_kernel.party dp
         ON dp.org_id = ${ctx.orgId}::uuid AND dp.id = el.resolved_party_id
-      WHERE el.resolved_party_id IS NOT NULL
-        AND el.account_code LIKE '632%'
+      WHERE el.touches_911 IS NOT TRUE
+        AND el.resolved_party_id IS NOT NULL
+        AND ${prefixConditionSql(sql.ref('el.account_code'), '632')}
       GROUP BY COALESCE(dp.duplicate_of, el.resolved_party_id)`}
     )
     SELECT
@@ -362,68 +352,76 @@ async function readChannelCostingRows(
     net_revenue: string;
     ledger_cogs: string;
   }>`
-    WITH live_entries AS (
+    WITH entry_rollup AS (
       SELECT
-        e.org_id,
         e.id,
+        e.reverses_entry_id IS NOT NULL AS is_reversal,
         CASE
-          WHEN e.source_type = ${JOURNAL_VOUCHER_SOURCE} AND cs.platform IS NOT NULL THEN pg_catalog.lower(cs.platform)
-          WHEN e.source_type = ${INVOICE_SOURCE} AND pd.direction = 'sale' THEN 'direct'
+          WHEN COALESCE(orig.source_type, e.source_type) = ${JOURNAL_VOUCHER_SOURCE} AND cs.platform IS NOT NULL THEN pg_catalog.lower(cs.platform)
+          WHEN COALESCE(orig.source_type, e.source_type) = ${INVOICE_SOURCE} AND pd.direction = 'sale' THEN 'direct'
           ELSE NULL
         END AS channel,
-        (
-          SELECT pg_catalog.bool_or(c2.account_code LIKE '521%')
-          FROM ludy_finance.journal_line c2
-          WHERE c2.org_id = e.org_id AND c2.entry_id = e.id
-        ) IS TRUE AS touches_521
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '911')}) AS touches_911,
+        pg_catalog.bool_or(${prefixConditionSql(sql.ref('jl.account_code'), '521')}) AS touches_521,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS dr_511,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '511')}), 0) AS cr_511,
+        COALESCE(pg_catalog.sum(jl.debit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS dr_521,
+        COALESCE(pg_catalog.sum(jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '521')}), 0) AS cr_521,
+        COALESCE(pg_catalog.sum(jl.debit - jl.credit) FILTER (WHERE ${prefixConditionSql(sql.ref('jl.account_code'), '632')}), 0) AS net_632
       FROM ludy_finance.journal_entry e
+      LEFT JOIN ludy_finance.journal_entry orig
+        ON orig.org_id = e.org_id AND orig.id = e.reverses_entry_id
       LEFT JOIN ludy_finance.journal_voucher jv
-        ON jv.org_id = e.org_id AND e.source_type = ${JOURNAL_VOUCHER_SOURCE} AND jv.id = e.source_id
+        ON jv.org_id = e.org_id
+       AND COALESCE(orig.source_type, e.source_type) = ${JOURNAL_VOUCHER_SOURCE}
+       AND jv.id = COALESCE(orig.source_id, e.source_id)
       LEFT JOIN ludy_finance.channel_settlement cs
         ON cs.org_id = e.org_id AND cs.id = jv.settlement_id
       LEFT JOIN ludy_finance.purchase_document pd
-        ON pd.org_id = e.org_id AND e.source_type = ${INVOICE_SOURCE} AND pd.id = e.source_id
+        ON pd.org_id = e.org_id
+       AND COALESCE(orig.source_type, e.source_type) = ${INVOICE_SOURCE}
+       AND pd.id = COALESCE(orig.source_id, e.source_id)
+      JOIN ludy_finance.journal_line jl
+        ON jl.org_id = e.org_id AND jl.entry_id = e.id
       WHERE e.org_id = ${ctx.orgId}::uuid
         AND e.legal_entity_id = ${entity}::uuid
         AND e.entry_date >= ${b.from}::date
         AND e.entry_date <= ${b.last}::date
-        AND e.reverses_entry_id IS NULL
-        AND ${latestRevision('e')}
-        AND NOT EXISTS (
-          SELECT 1 FROM ludy_finance.journal_entry r
-          WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id
-        )
         AND (
-          SELECT pg_catalog.bool_or(c.account_code LIKE '911%')
-          FROM ludy_finance.journal_line c
-          WHERE c.org_id = e.org_id AND c.entry_id = e.id
-        ) IS NOT TRUE
+          ${prefixConditionSql(sql.ref('jl.account_code'), '511')}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), '521')}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), '632')}
+          OR ${prefixConditionSql(sql.ref('jl.account_code'), '911')}
+        )
+      GROUP BY e.id, e.reverses_entry_id, COALESCE(orig.source_type, e.source_type), cs.platform, pd.direction
+    ),
+    by_channel AS (
+      SELECT
+        er.channel,
+        COALESCE(pg_catalog.sum(
+          CASE
+            WHEN er.is_reversal THEN
+              (-er.dr_511)
+              - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE (-er.cr_511) END
+              + CASE WHEN ${regime}::text = 'tt99' THEN er.cr_521 ELSE 0 END
+            ELSE
+              er.cr_511
+              - CASE WHEN ${regime}::text = 'tt99' AND er.touches_521 THEN 0 ELSE er.dr_511 END
+              - CASE WHEN ${regime}::text = 'tt99' THEN er.dr_521 ELSE 0 END
+          END
+        ), 0) AS net_revenue,
+        COALESCE(pg_catalog.sum(er.net_632), 0) AS ledger_cogs
+      FROM entry_rollup er
+      WHERE er.touches_911 IS NOT TRUE
+        AND er.channel IS NOT NULL
+      GROUP BY er.channel
     )
     SELECT
-      le.channel,
-      COALESCE(pg_catalog.sum(
-        CASE
-          WHEN l.account_code LIKE '511%' THEN
-            l.credit - CASE WHEN ${regime}::text = 'tt99' AND le.touches_521 THEN 0 ELSE l.debit END
-          WHEN ${regime}::text = 'tt99' AND l.account_code LIKE '521%' THEN -l.debit
-          ELSE 0
-        END
-      ), 0)::text AS net_revenue,
-      COALESCE(pg_catalog.sum(
-        CASE
-          WHEN l.account_code LIKE '632%' THEN l.debit - l.credit
-          ELSE 0
-        END
-      ), 0)::text AS ledger_cogs
-    FROM live_entries le
-    CROSS JOIN LATERAL (
-      SELECT jl.account_code, jl.debit, jl.credit
-      FROM ludy_finance.journal_line jl
-      WHERE jl.org_id = le.org_id AND jl.entry_id = le.id
-        AND (jl.account_code LIKE '511%' OR jl.account_code LIKE '521%' OR jl.account_code LIKE '632%')
-    ) l
-    WHERE le.channel IS NOT NULL
-    GROUP BY le.channel
+      bc.channel,
+      bc.net_revenue::text AS net_revenue,
+      bc.ledger_cogs::text AS ledger_cogs
+    FROM by_channel bc
+    WHERE bc.net_revenue <> 0 OR bc.ledger_cogs <> 0
     LIMIT ${COSTING_PROFITABILITY_LIMIT_MAX}`.execute(ctx.trx);
 
   const cogsByChannel = new Map<string, string>();

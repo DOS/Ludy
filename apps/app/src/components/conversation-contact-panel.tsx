@@ -6,6 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import type { ConversationShareConsentView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -14,6 +15,7 @@ import { ErrorText } from './ui.tsx';
 import { PaneError, PanelSkeleton } from './conversation-states.tsx';
 import { ContactOtherRow } from './conversation-contact-others.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useFormat } from '../i18n/provider.tsx';
 import { channelKindLabel } from '../lib/conversation-labels.ts';
 import { dismissContactMatch, dismissedContactMatches } from '../lib/conversation-dismissed.ts';
 import { installedModules } from '../lib/org-modules.ts';
@@ -40,6 +42,58 @@ const refresh = () => {
 };
 const SEARCH_PAUSE_MS = 300;
 const MATCHES_STALE_MS = 5 * 60_000;
+
+function ShareConsentCard({ consent, canWrite }: { consent: ConversationShareConsentView; canWrite: boolean }) {
+  const t = useTranslations('conversations');
+  const f = useFormat();
+  const resolve = useMutation({
+    mutationFn: (action: 'accept' | 'dismiss') =>
+      client.conversations.resolveSharePhone({ consentId: consent.id, action }),
+    onSuccess: () => {
+      refresh();
+    },
+  });
+  return (
+    <section className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-xs" data-testid="conversation-share-consent">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Badge variant="outline">{t('shareInfo.consentBadge')}</Badge>
+        <span className="text-muted-foreground">{f.dateTime(consent.sharedAt)}</span>
+      </div>
+      <p className="text-muted-foreground">{t('shareInfo.purposeLine', { text: consent.purposeText })}</p>
+      {consent.pendingPhoneStatus === 'pending' && consent.pendingPhone && (
+        <div className="space-y-2 rounded-md border border-border bg-background p-2" data-testid="conversation-share-pending-phone">
+          <p className="font-medium text-foreground">{t('shareInfo.pendingPhonePrompt', { phone: consent.pendingPhone })}</p>
+          {resolve.error && <ErrorText>{errorMessage(resolve.error)}</ErrorText>}
+          {canWrite && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                className={TOUCH_BUTTON}
+                loading={resolve.isPending}
+                onClick={() => resolve.mutate('accept')}
+                data-testid="conversation-share-phone-accept"
+              >
+                {t('shareInfo.acceptPhone')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={TOUCH_BUTTON}
+                disabled={resolve.isPending}
+                onClick={() => resolve.mutate('dismiss')}
+                data-testid="conversation-share-phone-dismiss"
+              >
+                {t('shareInfo.dismissPhone')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 function subscribeQueryCache(onStoreChange: () => void): () => void {
   const cache = queryClient?.getQueryCache?.();
@@ -396,6 +450,9 @@ export function ContactPanel({
             </TabsTrigger>
           </TabsList>
           <TabsContent value="info" keepMounted className="space-y-4 pt-2">
+            {showPrivatePanel && !hidePanelContent && detail.data.shareConsent && (
+              <ShareConsentCard consent={detail.data.shareConsent} canWrite={canWriteThread} />
+            )}
             {showPrivatePanel && canWriteThread && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
             {canWriteThread && !hidePanelContent && !effectiveError && c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && <ConfirmAppLink conversationId={conversationId} partyId={c.contact.partyId} />}
             {canWriteThread && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmDueBackItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -207,6 +207,23 @@ describe('Engage wake feed helpers', () => {
     expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
     expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
     expect(leadItems({ leads: [] })).toEqual([]);
+  });
+
+  it('turns Zalo OA share-info consent rows into engage.contact_shared events with ids and Vietnam calendar day only (#8183)', () => {
+    const [shareId, conversationId, partyId] = [randomUUID(), randomUUID(), randomUUID()];
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const items = contactShareItems({ shares: [{ shareId, conversationId, partyId, sharedAt: '2026-12-12T18:00:00.000Z' }] });
+    expect(items).toEqual([
+      {
+        type: 'engage.contact_shared',
+        key: `engage_contact_shared:${shareId}:2026-12-13`,
+        data: { conversation_id: conversationId, party_id: partyId, on: '2026-12-13' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
+    expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
+    expect(contactShareItems({ shares: [] })).toEqual([]);
   });
 
   it('turns Google review ask rows into engage.review_ask_due events keyed by party and completion day (#8180)', () => {

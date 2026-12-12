@@ -14,6 +14,7 @@ import { CUSTOMER_PAGE_SIZE, zCustomerCursor, zId, type CustomerPage } from '@lu
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { RECEIVABLE_ACCOUNT } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { canonical, parseDecimal } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -54,7 +55,7 @@ export const customersList = defineQuery({
           .select(sql<string>`sum(l.debit - l.credit)`.as('balance'))
           .where('l.org_id', '=', ctx.orgId)
           .where('l.legal_entity_id', '=', entity)
-          .where('l.account_code', 'like', `${RECEIVABLE_ACCOUNT}%`)
+          .where(prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT))
           .groupBy(kept),
       )
       .selectFrom('ludy_kernel.party as p')

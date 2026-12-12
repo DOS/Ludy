@@ -395,4 +395,73 @@ suite('the Zalo OA webhook on PostgreSQL (#2304)', () => {
     // A reply to a customer of the OA is not a comment: Zalo has no comment API, so hiding is not offered either.
     await expect(api.execute('kernel.conversation.hide', { messageId, hidden: true }, asOwner)).rejects.toMatchObject({ code: 'HIDE_NOT_SUPPORTED' });
   });
+
+  it('sends the fixed request_user_info card inside the 48h window and ingests signed user_submit_info with Decree 13 consent (#8183)', async () => {
+    const asOwner = { actor: { type: 'user' as const, userId: ownerId, aal: 'aal1' as const }, orgId };
+    const now = String(Date.now());
+    const fresh = text('m-share-open', 'Shop ơi tư vấn giúp mình', now, 'u-share-1');
+    expect((await post(app, fresh, signed(fresh, now))).status).toBe(200);
+    expect(await intake()).toEqual({ stored: 1, dropped: 0 });
+    const thread = (await rows<{ id: string }>("SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = 'u-share-1'", [orgId]))[0] as { id: string };
+
+    const cardPayloads: unknown[] = [];
+    const fetchImpl: Fetch = async (_input, init) => {
+      cardPayloads.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ error: 0, message: 'Success', data: { message_id: 'zm-card-8183', user_id: 'u-share-1' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const adapter = new ZaloOaPublisher({ appId: APP_ID, appSecret: 'test-zalo-secret-not-real' }, fetchImpl).conversations;
+    const deps = { runtime: worker, broker: vault, adapter: (provider: string) => (provider === 'zalo_oa' ? adapter : undefined) };
+
+    const sent = await api.execute<{ messageId: string; seq: number }>('kernel.conversation.request_info', { conversationId: thread.id }, asOwner);
+    expect(await runConversationJob(deps, { orgId, messageId: sent.messageId, connectionId, action: 'reply' })).toBe('accepted');
+    expect(cardPayloads).toEqual([
+      {
+        recipient: { user_id: 'u-share-1' },
+        message: {
+          attachment: {
+            type: 'template',
+            payload: {
+              template_type: 'request_user_info',
+              elements: [
+                {
+                  title: 'Chia sẻ thông tin liên hệ',
+                  subtitle: 'Chia sẻ thông tin để shop giao hàng và chăm sóc',
+                },
+              ],
+            },
+          },
+        },
+      },
+    ]);
+
+    const submitTs = String(NOW);
+    const submitBody = JSON.stringify({
+      app_id: APP_ID,
+      event_name: 'user_submit_info',
+      timestamp: submitTs,
+      sender: { id: 'u-share-1' },
+      recipient: { id: 'oa-1' },
+      info: { name: 'Tran Minh An', phone: '0900000111', address: '45 Nguyen Hue, Q1' },
+    });
+    // Unsigned user_submit_info is refused and stores nothing.
+    expect((await post(app, submitBody, {})).status).toBe(401);
+    expect((await post(app, submitBody, signed(submitBody, submitTs))).status).toBe(200);
+    // Replay is deduplicated cleanly.
+    expect((await post(app, submitBody, signed(submitBody, submitTs))).status).toBe(200);
+    await intake();
+
+    const consents = await rows<{ source: string; purpose_text: string; shared_fields: string[]; party_id: string | null }>(
+      'SELECT source, purpose_text, shared_fields, party_id FROM ludy_kernel.contact_share_consent WHERE org_id = $1 AND conversation_id = $2',
+      [orgId, thread.id],
+    );
+    expect(consents).toHaveLength(1);
+    expect(consents[0]).toMatchObject({
+      source: 'zalo_share_info',
+      purpose_text: 'Chia sẻ thông tin để shop giao hàng và chăm sóc',
+      shared_fields: ['name', 'phone', 'address'],
+    });
+    expect(consents[0]!.party_id).toBeTruthy();
+    const party = (await rows<{ name: string; phone: string | null; address: string | null }>('SELECT name, phone, address FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [orgId, consents[0]!.party_id]))[0];
+    expect(party).toEqual({ name: 'Tran Minh An', phone: '0900000111', address: '45 Nguyen Hue, Q1' });
+  });
 });

@@ -297,6 +297,13 @@ export const zEngageWakeLeads = z.strictObject({
 });
 export type EngageWakeLeads = z.infer<typeof zEngageWakeLeads>;
 
+// kernel.wake.contact_shares (#8183): ids-only wake read for Zalo OA share-info submissions in the last 7 days
+// (shareId, conversationId, partyId, sharedAt only; never phone, name, address, or purpose text). Company grants alone.
+export const zEngageWakeContactShares = z.strictObject({
+  shares: z.array(z.strictObject({ shareId: zId, conversationId: zId, partyId: zId, sharedAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeContactShares = z.infer<typeof zEngageWakeContactShares>;
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -319,6 +326,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
+  { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
   { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
