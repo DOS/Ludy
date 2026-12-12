@@ -6,7 +6,7 @@
 // threshold (5M VND from 2025-07-01 under Law on VAT 48/2024/QH15 Art. 14 & Decree 181/2025/ND-CP Art. 26;
 // 20M VND prior under Decree 209/2013/ND-CP Art. 9 & Circular 219/2013/TT-BTC Art. 15), and stale pending
 // finance proposals (> 7 days), with explicit truncation warnings so truncated scans never appear clean.
-// Works 100% deterministically with AI off; optional Ly Drawer trigger when AI is available.
+// Works 100% deterministically with AI off; optional Vy Drawer trigger when AI is available.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState, type ReactNode } from 'react';
@@ -34,7 +34,9 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { Empty, LoadError, MoneyText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { orpc } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { formatMoney } from '../lib/format.ts';
+import { dispatchOpenVyDrawer } from '../lib/home-vy.ts';
 import { closeMonths, defaultCloseMonth } from '../lib/month-close.ts';
 
 const LINK_CLASS = 'inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline';
@@ -51,12 +53,6 @@ function severityBadgeVariant(
   if (severity === 'high') return 'destructive';
   if (severity === 'medium') return 'warning';
   return 'secondary';
-}
-
-function openLyDrawer(): void {
-  if (typeof document === 'undefined') return;
-  const trigger = document.querySelector<HTMLButtonElement>('[data-testid="ly-drawer-trigger"]');
-  if (trigger) trigger.click();
 }
 
 function CrossAuditFixLink({
@@ -119,6 +115,7 @@ export function RiskControlView({ slug }: { slug: string }) {
   const months = useMemo(() => closeMonths(today), [today]);
   const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
+  const gmName = useCoworkerNames().gm;
 
   const queryInput = useMemo(
     () => ({
@@ -155,6 +152,12 @@ export function RiskControlView({ slug }: { slug: string }) {
       ? summary.severityCounts.high + audit.counts.high
       : null;
 
+  const openVyDrawer = () => {
+    dispatchOpenVyDrawer({
+      prompt: t('askVyPrompt', { month: effectiveMonth }),
+    });
+  };
+
   return (
     <PageCanvas>
       <PageHeader
@@ -180,10 +183,10 @@ export function RiskControlView({ slug }: { slug: string }) {
                 type="button"
                 variant="outline"
                 className="min-h-11"
-                onClick={openLyDrawer}
-                data-testid="risk-control-ask-ly"
+                onClick={openVyDrawer}
+                data-testid="risk-control-ask-vy"
               >
-                {t('askLy')}
+                {t('askVy', { name: gmName })}
               </Button>
             ) : null}
           </div>

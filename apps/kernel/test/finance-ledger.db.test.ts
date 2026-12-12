@@ -861,4 +861,17 @@ suite('ledger reports per month, quarter or year (#321)', () => {
     });
     expect(stmt.b09.equity.total).toEqual({ opening: '90000000', increase: '0', decrease: '0', closing: '90000000' });
   });
+
+  it('rejects an unknown or unauthorized legalEntityId on finance.ledger.export (#8441)', async () => {
+    const bogusEntityId = randomUUID();
+    const before = (await exportAudits()).length;
+    await expect(
+      runtime.execute(
+        'finance.ledger.export',
+        { period: '2026-09', lines: 0, legalEntityId: bogusEntityId },
+        { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow();
+    expect(await exportAudits()).toHaveLength(before);
+  });
 });
