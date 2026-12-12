@@ -763,7 +763,7 @@ suite('the public booking page on PostgreSQL (#1318)', () => {
     const verifyAudit = (
       await admin((c) =>
         c.query<{ actor_id: string | null; detail: Record<string, unknown> }>(
-          "SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.confirm_contact' AND target_id = $2",
+          "SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.confirm_contact' AND outcome = 'ok' AND target_id = $2",
           [o.orgId, vipBooking.id],
         ),
       )

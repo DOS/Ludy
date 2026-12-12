@@ -260,7 +260,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     const confirmAudit = (
       await admin((c) =>
         c.query<{ actor_id: string | null; detail: Record<string, unknown> }>(
-          "SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.confirm_zns_consent' AND target_id = $2",
+          "SELECT actor_id, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.confirm_zns_consent' AND outcome = 'ok' AND target_id = $2",
           [o.orgId, consentBooking.id],
         ),
       )
