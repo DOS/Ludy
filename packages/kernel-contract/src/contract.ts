@@ -68,6 +68,7 @@ export type ContractRouter = {
   financeAskBooks: typeof financeContractParts.financeAskBooks;
   financeOverview: typeof financeContractParts.financeOverview;
   financeWorkbench: typeof financeContractParts.financeWorkbench;
+  financeRiskControl: typeof financeContractParts.financeRiskControl;
   financeRecovery: typeof financeContractParts.financeRecovery;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
@@ -81,6 +82,7 @@ export type ContractRouter = {
   financeUnusualEntries: typeof financeContractParts.financeUnusualEntries;
   financeQuarterSummary: typeof financeContractParts.financeQuarterSummary;
   financeCitEstimate: typeof financeContractParts.financeCitEstimate;
+  financeTax: typeof financeContractParts.financeTax;
   financeReceivableReview: typeof financeContractParts.financeReceivableReview;
   financeStaffAdvances: typeof financeContractParts.financeStaffAdvances;
   financeIntake: typeof financeContractParts.financeIntake;
@@ -160,6 +162,7 @@ export const contract: ContractRouter = {
   financeAskBooks: financeContractParts.financeAskBooks,
   financeOverview: financeContractParts.financeOverview,
   financeWorkbench: financeContractParts.financeWorkbench,
+  financeRiskControl: financeContractParts.financeRiskControl,
   financeRecovery: financeContractParts.financeRecovery,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
@@ -173,6 +176,7 @@ export const contract: ContractRouter = {
   financeUnusualEntries: financeContractParts.financeUnusualEntries,
   financeQuarterSummary: financeContractParts.financeQuarterSummary,
   financeCitEstimate: financeContractParts.financeCitEstimate,
+  financeTax: financeContractParts.financeTax,
   financeReceivableReview: financeContractParts.financeReceivableReview,
   financeStaffAdvances: financeContractParts.financeStaffAdvances,
   financeIntake: financeContractParts.financeIntake,

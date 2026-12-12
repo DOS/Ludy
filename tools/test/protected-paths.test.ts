@@ -148,8 +148,10 @@ describe('protected-path detection (G6)', () => {
       'apps/desktop/src/capture/recording-store.ts',
       'apps/desktop/src/capture/recording-sweep.ts',
       'apps/desktop/native/ludy-wasapi-loopback.cpp',
+      'apps/desktop/native/ludy-coreaudio-tap.mm',
       'apps/desktop/entitlements/darwin.plist',
       'apps/desktop/entitlements/darwin-helper.plist',
+      'apps/desktop/entitlements/darwin-native.plist',
       'apps/desktop/scripts/package.mjs',
       'apps/desktop/scripts/package-mac.mjs',
       'apps/desktop/scripts/signing.mjs',
@@ -157,6 +159,7 @@ describe('protected-path detection (G6)', () => {
       'apps/desktop/scripts/build.mjs',
       'apps/desktop/scripts/fuses.mjs',
       'apps/desktop/scripts/build-native.mjs',
+      'apps/desktop/scripts/build-native-mac.mjs',
       'apps/desktop/scripts/smoke-windows.mjs',
       'apps/web/src/auth/login.tsx',
       'supabase/migrations/20261016000000_crove_finance_add_column.sql',
@@ -187,8 +190,12 @@ describe('protected-path detection (G6)', () => {
     expect(classify(['apps/desktop/native/ludy-wasapi-loopback.cpp'])).toEqual([
       { path: 'apps/desktop/native/ludy-wasapi-loopback.cpp', reason: 'desktop native Win32 WASAPI loopback helper' },
     ]);
-    expect(classify(['apps/desktop/scripts/build-native.mjs', 'apps/desktop/scripts/smoke-windows.mjs'])).toEqual([
+    expect(classify(['apps/desktop/native/ludy-coreaudio-tap.mm'])).toEqual([
+      { path: 'apps/desktop/native/ludy-coreaudio-tap.mm', reason: 'desktop native macOS Core Audio process tap helper' },
+    ]);
+    expect(classify(['apps/desktop/scripts/build-native.mjs', 'apps/desktop/scripts/build-native-mac.mjs', 'apps/desktop/scripts/smoke-windows.mjs'])).toEqual([
       { path: 'apps/desktop/scripts/build-native.mjs', reason: 'desktop build and installer packaging' },
+      { path: 'apps/desktop/scripts/build-native-mac.mjs', reason: 'desktop build and installer packaging' },
       { path: 'apps/desktop/scripts/smoke-windows.mjs', reason: 'desktop build and installer packaging' },
     ]);
     expect(classify(['apps/extension/src/auth.ts'])).toEqual([

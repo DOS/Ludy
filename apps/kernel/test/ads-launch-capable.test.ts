@@ -26,6 +26,20 @@ describe('adLaunchCapable (#3675)', () => {
     expect(adLaunchCapable(providersOf({ ADS_LIVE_LAUNCH: 'true', ...googleCreds }), 'meta_ads')).toBe(false);
   });
 
+  it('is false for TikTok while ADS_LIVE_LAUNCH is off and true once it is on with write app credentials (#8084)', () => {
+    expect(adLaunchCapable(providersOf({ CHANNEL_TIKTOK_ADS_WRITE_APP_ID: '7123456789012345678', CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'tt-secret' }), 'tiktok_ads')).toBe(false);
+    expect(adLaunchCapable(providersOf({ ADS_LIVE_LAUNCH: 'true', CHANNEL_TIKTOK_ADS_WRITE_APP_ID: '7123456789012345678', CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'tt-secret' }), 'tiktok_ads')).toBe(true);
+    expect(adLaunchCapable(providersOf({ ADS_LIVE_LAUNCH: 'true', CHANNEL_TIKTOK_ADS_WRITE_APP_ID: '7123456789012345678', CHANNEL_TIKTOK_ADS_WRITE_APP_SECRET: 'tt-secret' }), 'meta_ads')).toBe(false);
+  });
+
+  it('is false for X Ads while ADS_LIVE_LAUNCH is off, and true once both X write credentials and ADS_LIVE_LAUNCH are on (#8085)', () => {
+    const xCreds = { CHANNEL_X_ADS_WRITE_CLIENT_ID: 'xads_write_client_012345', CHANNEL_X_ADS_WRITE_CLIENT_SECRET: 'x'.repeat(32) };
+    expect(adLaunchCapable(providersOf(xCreds), 'x_ads')).toBe(false);
+    expect(adLaunchCapable(providersOf({ ADS_LIVE_LAUNCH: 'true' }), 'x_ads')).toBe(false);
+    expect(adLaunchCapable(providersOf({ ADS_LIVE_LAUNCH: 'true', ...xCreds }), 'x_ads')).toBe(true);
+    expect(adLaunchCapable(providersOf({ ADS_LIVE_LAUNCH: 'true', ...xCreds }), 'meta_ads')).toBe(false);
+  });
+
   it('is true for the sandbox account only where ADS_SANDBOX is on, and never crosses providers', () => {
     expect(adLaunchCapable(providersOf({}), 'sandbox_ads')).toBe(false);
     const sandbox = providersOf({ ADS_SANDBOX: 'true' });

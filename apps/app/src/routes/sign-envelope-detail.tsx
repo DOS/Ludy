@@ -74,6 +74,7 @@ import {
 } from '../components/sign/signer-panel.tsx';
 import { SignCounterQrDialog } from '../components/sign/sign-counter-qr-dialog.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
+import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseSheet, VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
@@ -2817,6 +2818,35 @@ export function SignEnvelopeDetailPage() {
         sendPending={sendMutation.isPending}
         sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
       />
+
+      {isDraft ? (
+        <BusinessHoursSendPanel
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          envelopeStatus={envelope.status}
+          orgId={noticeOrg}
+          userId={currentUserId}
+          signerNames={assignableSigners.map((signer) => signer.name)}
+          canSendNow={
+            readinessIssue === null &&
+            ((canEditDraft && configuredApproversCount === 0 && approvalStatus === 'none') ||
+              (canChangeDraft &&
+                canManageLinks &&
+                approvalStatus === 'approved' &&
+                !approvalContentStale &&
+                !sendMutation.isPending))
+          }
+          sendPending={sendMutation.isPending}
+          sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
+          onSendNow={
+            canEditDraft && configuredApproversCount === 0 && approvalStatus === 'none'
+              ? () => setSendDialogOpen(true)
+              : canChangeDraft && canManageLinks && approvalStatus === 'approved' && !approvalContentStale
+                ? () => void sendMutation.mutate()
+                : undefined
+          }
+        />
+      ) : null}
 
       {envelope.isDirectLink ? (
         <Card data-testid="sign-envelope-intake-check-card">
