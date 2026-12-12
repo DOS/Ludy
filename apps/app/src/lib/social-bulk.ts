@@ -27,6 +27,13 @@ export interface BulkVariant {
   // When it goes out (a retry time, else its queue slot, else its own time, else the post's), and its queue slot.
   effectiveAt: string | null;
   queueSlotAt: string | null;
+  error?: { code?: string | null; action?: string | null } | null;
+  review?: {
+    required: number;
+    approvedBy: readonly string[];
+    client: boolean;
+    clientVerdict: 'approved' | 'changes_requested' | null;
+  };
 }
 export interface BulkPost {
   id: string;
@@ -34,6 +41,7 @@ export interface BulkPost {
   timeZone: string;
   // Its planned time, which a copy moves from when no channel has a time (#1192).
   scheduledAt?: string | null;
+  archivedAt?: string | null;
   variants: readonly BulkVariant[];
 }
 
