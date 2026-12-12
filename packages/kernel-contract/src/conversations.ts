@@ -290,8 +290,9 @@ const normalizeLeadKey = (name: string): string =>
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/đ/g, 'd')
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .join('_');
 
 const cleanLeadLine = (value: string, max: number): string =>
   value
@@ -323,7 +324,8 @@ export function extractLeadContact(fields: readonly ConversationLeadFieldInput[]
       lastName = firstVal;
     } else if (!phone && (key === 'phone_number' || key === 'phone' || key === 'so_dien_thoai' || key === 'sdt' || key === 'mobile' || key === 'work_phone_number')) {
       const cleaned = firstVal.replace(/[^+\d\s().-]/g, '').trim().slice(0, 30);
-      if (cleaned !== '' && /^[+\d][\d\s().-]{0,29}$/.test(cleaned) && phoneKey(cleaned) !== null) phone = cleaned;
+      const digits = cleaned.replace(/\D/g, '');
+      if (digits.length >= 7 && cleaned !== '' && /^[+\d][\d\s().-]{0,29}$/.test(cleaned) && phoneKey(cleaned) !== null) phone = cleaned;
     } else if (!email && (key === 'email' || key === 'work_email')) {
       const candidate = firstVal.trim().toLowerCase();
       if (candidate.length <= 254 && isMailAddress(candidate) && z.email().safeParse(candidate).success) email = candidate;
