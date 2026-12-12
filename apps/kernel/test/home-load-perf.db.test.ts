@@ -190,12 +190,12 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
     const stmtFileId = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
          VALUES
-           ($1, $2, 'social.post', 'social.post.publish', 'pending', 'Social post', '{}'::jsonb),
-           ($1, $3, 'crm.deal', 'crm.deal.create', 'pending', 'CRM deal', '{}'::jsonb),
-           ($4, $5, 'social.post', 'social.post.publish', 'pending', 'Org B post', '{}'::jsonb)`,
-        [orgA.orgId, randomUUID(), randomUUID(), orgB.orgId, randomUUID()],
+           ($1, $2, 'social.post', 'social.post.publish', 'pending', 'Social post', '{}'::jsonb, ARRAY[$3::uuid], '[]'::jsonb),
+           ($1, $4, 'crm.deal', 'crm.deal.create', 'pending', 'CRM deal', '{}'::jsonb, ARRAY[$3::uuid], '[]'::jsonb),
+           ($5, $6, 'social.post', 'social.post.publish', 'pending', 'Org B post', '{}'::jsonb, ARRAY[$7::uuid], '[]'::jsonb)`,
+        [orgA.orgId, randomUUID(), orgA.owner, randomUUID(), orgB.orgId, randomUUID(), orgB.owner],
       );
       const sha = 'a'.repeat(64);
       await c.query(
