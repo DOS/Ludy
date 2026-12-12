@@ -2479,6 +2479,29 @@
       "outputSchemaSha256": "01f9ae0ab9b70605f375d9201042482bbf72d21ce8a35c5efc141af03a1a2b63"
     },
     {
+      "name": "ludy_party_fill_contact_propose",
+      "module": null,
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "conversationId",
+        "email",
+        "partyId",
+        "phone"
+      ],
+      "required": [
+        "conversationId",
+        "partyId"
+      ],
+      "inputSchemaSha256": "5cb4cc3456d901a3790ae48922557e0fc643f12cca5fa60e4e9bf143ec7f2e8b",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
       "name": "ludy_party_timeline",
       "module": null,
       "writeScope": "ludy.engage.write",

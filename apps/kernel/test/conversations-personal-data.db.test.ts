@@ -90,13 +90,15 @@ suite('conversation personal-data lookup and erasure flows (#3669)', () => {
     channelId: string,
     kind: 'comment_thread' | 'direct' | 'email',
     identityId: string | null,
-    opts?: { partyId?: string | null; lastMessageAt?: Date; externalThreadId?: string },
+    opts?: { partyId?: string | null; partyLinkedBy?: 'person' | 'grant' | null; lastMessageAt?: Date; externalThreadId?: string },
   ): Promise<string> {
     const at = (opts?.lastMessageAt ?? new Date()).toISOString();
+    const partyId = opts?.partyId ?? null;
+    const partyLinkedBy = partyId === null ? null : (opts?.partyLinkedBy ?? 'person');
     const [conv] = await rows<{ id: string }>(
-      `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, party_id, status, last_seq, last_message_at, last_inbound_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'new', 1, $7, $7) RETURNING id`,
-      [orgId, channelId, kind, opts?.externalThreadId ?? `thread-${randomUUID().slice(0, 10)}`, identityId, opts?.partyId ?? null, at],
+      `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, status, last_seq, last_message_at, last_inbound_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'new', 1, $8, $8) RETURNING id`,
+      [orgId, channelId, kind, opts?.externalThreadId ?? `thread-${randomUUID().slice(0, 10)}`, identityId, partyId, partyLinkedBy, at],
     );
     return (conv as { id: string }).id;
   }
@@ -416,5 +418,51 @@ suite('conversation personal-data lookup and erasure flows (#3669)', () => {
     const multiItem = res.items.find((x) => x.identityId === multiId);
     expect(multiItem).toBeDefined();
     expect(multiItem?.linkedContactNames).toEqual(['Liên hệ 1', 'Liên hệ 2', 'Liên hệ 3']);
+  });
+
+  it('excludes grant-linked threads and unverified AI-filled contact details from personal_data_find (#8311)', async () => {
+    const o = await makeOrg();
+    const fbCh = await seedChannel(o.orgId, o.owner, 'facebook_page', 'Trang Bảo Vệ');
+
+    // 1. Person-linked vs grant-linked thread on a verified contact: only the person-linked thread is returned.
+    const verifiedParty = await seedParty(o.orgId, 'Khách Đã Xác Minh', 'verified-pd@example.test', '0900000001');
+    const personFb = await seedIdentity(o.orgId, 'facebook_page', 'fb-person-link', 'Khách Người Gắn');
+    const personConv = await seedConversation(o.orgId, fbCh, 'direct', personFb, { partyId: verifiedParty, partyLinkedBy: 'person' });
+    await seedMessage(o.orgId, personConv, fbCh, 'direct', 1, 'in', 'Chào shop', { authorIdentityId: personFb });
+
+    const grantFb = await seedIdentity(o.orgId, 'facebook_page', 'fb-grant-link', 'Khách AI Gắn');
+    const grantConv = await seedConversation(o.orgId, fbCh, 'direct', grantFb, { partyId: verifiedParty, partyLinkedBy: 'grant' });
+    await seedMessage(o.orgId, grantConv, fbCh, 'direct', 1, 'in', 'Tin từ hội thoại AI gắn', { authorIdentityId: grantFb });
+
+    const byVerifiedEmail = await rt.execute<ConversationPersonalDataResult>(
+      'kernel.conversation.personal_data_find',
+      { value: 'verified-pd@example.test' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(byVerifiedEmail.items.map((x) => x.identityId)).toEqual([personFb]);
+
+    // 2. Unverified AI-filled email/phone on a party does not cross-link that party's threads to a stranger's personal-data lookup.
+    const aiFilledParty = await seedParty(o.orgId, 'Khách Bị Điền AI', 'unverified-pd@example.test', '0900000002');
+    await rows(
+      `UPDATE ludy_kernel.party SET email_trust = 'unverified', phone_trust = 'unverified' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, aiFilledParty],
+    );
+    const victimFb = await seedIdentity(o.orgId, 'facebook_page', 'fb-victim', 'Khách Thật', { partyId: aiFilledParty });
+    const victimConv = await seedConversation(o.orgId, fbCh, 'direct', victimFb, { partyId: aiFilledParty, partyLinkedBy: 'person' });
+    await seedMessage(o.orgId, victimConv, fbCh, 'direct', 1, 'in', 'Trao đổi riêng của khách thật', { authorIdentityId: victimFb });
+
+    const byUnverifiedEmail = await rt.execute<ConversationPersonalDataResult>(
+      'kernel.conversation.personal_data_find',
+      { value: 'unverified-pd@example.test' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(byUnverifiedEmail.items).toEqual([]);
+
+    const byUnverifiedPhone = await rt.execute<ConversationPersonalDataResult>(
+      'kernel.conversation.personal_data_find',
+      { value: '0900000002' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(byUnverifiedPhone.items).toEqual([]);
   });
 });

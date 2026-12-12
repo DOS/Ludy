@@ -26,6 +26,7 @@ const KIND_KEYS = [
   'kernel_conversation_reply_privately',
   'kernel_conversation_hide',
   'kernel_conversation_follow_up',
+  'kernel_party_fill_contact',
   'crm_quote_send',
   'crm_quote_accept',
   'crm_booking_create',
@@ -47,7 +48,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'email', 'phone'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -99,6 +100,10 @@ const ABOUT_KEYS = [
   'recipientMismatch',
   'conversationMoved',
   'targetComment',
+  'contactEmailTrust',
+  'contactPhoneTrust',
+  'threadLinkState',
+  'fillEvidence',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
@@ -106,6 +111,10 @@ void ABOUT_KEYS_ARE_ALL;
 const STATE_KEYS = ['draft', 'sent', 'in_review', 'approved', 'scheduled', 'sending', 'paused', 'accepted', 'declined', 'superseded', 'queued', 'launching', 'live', 'needs_attention', 'stopped', 'failed', 'cancelled', 'applied', 'unclear'] as const;
 const CITATION_STATES = ['ok', 'wrong_thread', 'linked_by_app', 'before_send', 'not_customer', 'missing'] as const;
 const isCitationState = (value: string): value is (typeof CITATION_STATES)[number] => (CITATION_STATES as readonly string[]).includes(value);
+const THREAD_LINK_STATES = ['person', 'grant', 'unlinked', 'other_party'] as const;
+const isThreadLinkState = (value: string): value is (typeof THREAD_LINK_STATES)[number] => (THREAD_LINK_STATES as readonly string[]).includes(value);
+const FILL_EVIDENCE_STATES = ['matched', 'missing', 'thread_missing'] as const;
+const isFillEvidenceState = (value: string): value is (typeof FILL_EVIDENCE_STATES)[number] => (FILL_EVIDENCE_STATES as readonly string[]).includes(value);
 const CHANGE_KINDS = ['resume', 'budget_raise', 'schedule_extend', 'pause', 'archive', 'budget_lower', 'schedule_shorten'] as const;
 const SLOT_KEYS = ['campaign', 'ad_set', 'ad_1', 'ad_2', 'ad_3'] as const;
 const isSlotKey = (value: string): value is (typeof SLOT_KEYS)[number] => (SLOT_KEYS as readonly string[]).includes(value);
@@ -208,10 +217,20 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
     return f.value;
   };
   const mismatch = aboutLabels.has('recipientMismatch');
+  const unverifiedEmail = engage.about.some((a) => a.label === 'contactEmailTrust' && a.value === 'unverified');
+  const unverifiedPhone = engage.about.some((a) => a.label === 'contactPhoneTrust' && a.value === 'unverified');
   // Only a proposal still waiting can be refused for it: once sent, rejected or closed the thread has moved on by design (the reply itself is the newer message).
   const moved = status === 'pending' && aboutLabels.has('conversationMoved');
   const threadId = engage.fields.find((f) => f.key === 'conversationId' && UUID_TEXT.test(f.value))?.value;
   const shownFields = engage.fields.filter((f) => !hiddenId(f));
+  const shownAbout = engage.about.filter(
+    (a) =>
+      a.label !== 'recipientMismatch' &&
+      a.label !== 'conversationMoved' &&
+      a.label !== 'contactEmailTrust' &&
+      a.label !== 'contactPhoneTrust' &&
+      (ABOUT_KEYS as readonly string[]).includes(a.label),
+  );
   // A booking's current time is shown in the reader's own clock beside the instant, like the proposed time below; a state in words.
   const aboutValue = (a: { label: string; value: string }): string => {
     if ((ABOUT_MONEY_LABELS as readonly string[]).includes(a.label)) {
@@ -222,6 +241,8 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
     if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState' || a.label === 'campaignState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);
     // A resume sets no number or day: the part of the ad it would start again, in words.
     if (a.label === 'citationState' && isCitationState(a.value)) return t(`engageAboutValue.citation_${a.value}`);
+    if (a.label === 'threadLinkState' && isThreadLinkState(a.value)) return t(`engageAboutValue.thread_link_${a.value}`);
+    if (a.label === 'fillEvidence' && isFillEvidenceState(a.value)) return t(`engageAboutValue.fill_evidence_${a.value}`);
     if (a.label === 'campaignAi' && a.value === 'yes') return t('engageAboutValue.yes');
     if (a.label === 'changeTo' && isSlotKey(a.value)) return t(`engageAboutValue.slot_${a.value}`);
     if (a.label === 'changeKind' && isChangeKind(a.value)) return t(`engageAboutValue.change_${a.value}`);
@@ -245,9 +266,9 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
         <Badge variant="proposal">{t('engageBadge')}</Badge>
       </div>
       <p className="text-sm text-muted-foreground">{t('engageTainted')}</p>
-      {engage.about.length > 0 && (
+      {shownAbout.length > 0 && (
         <dl className="space-y-2 rounded-md border border-border p-3" data-testid="engage-about">
-          {engage.about.filter((a) => a.label !== 'recipientMismatch' && a.label !== 'conversationMoved' && (ABOUT_KEYS as readonly string[]).includes(a.label)).map((a) => (
+          {shownAbout.map((a) => (
             <div key={a.label}>
               <dt className="text-sm text-muted-foreground">{t(`engageAbout.${a.label}`)}</dt>
               <dd className="whitespace-pre-wrap break-words text-base text-foreground" data-testid={`engage-about-${a.label}`}>
@@ -256,6 +277,20 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
             </div>
           ))}
         </dl>
+      )}
+      {unverifiedEmail && (
+        // The contact's email on file was filled by an AI app and nobody has confirmed it yet (#8311).
+        <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" data-testid="engage-contact-email-unverified">
+          <strong className="font-semibold">{t('engageWarning')}: </strong>
+          {t('engageAboutValue.contactEmailUnverified')}
+        </p>
+      )}
+      {unverifiedPhone && (
+        // The contact's phone number on file was filled by an AI app and nobody has confirmed it yet (#8311).
+        <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" data-testid="engage-contact-phone-unverified">
+          <strong className="font-semibold">{t('engageWarning')}: </strong>
+          {t('engageAboutValue.contactPhoneUnverified')}
+        </p>
       )}
       {mismatch && (
         // The address the AI would send to is not the customer's own on file: said in words, not left for the approver to notice.

@@ -171,7 +171,8 @@ export function liveApprovalCommands(): string[] {
 // 26: the proposal-only twin that creates a GHN shipment from a confirmed sales order with the quoted fee shown on the card (crm.order.shipment_create_approved, #6823, in ENGAGE_PROPOSALS) was given its approval policy.
 // 27: the proposal-only twins that mark a sales order line delivered (delivery only, no stock move or COD posting) or cancel a confirmed sales order (crm.sales_order.deliver_approved, crm.sales_order.cancel_approved, #8176, in ENGAGE_PROPOSALS) were given their approval policy.
 // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap (crm.order.zns_notify_approved, #8178, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 28;
+// 29: the proposal-only twin that fills a contact's missing email or phone from an Inbox conversation after human confirmation (kernel.party.fill_contact_approved, #8311, in ENGAGE_PROPOSALS) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 29;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

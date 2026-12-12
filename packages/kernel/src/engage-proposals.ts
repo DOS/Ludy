@@ -7,6 +7,7 @@
 import { hasNamePlaceholder, zApprovedCall } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
 import { conversationFollowUp, conversationHide, conversationReply, conversationReplyPrivately } from './conversations.ts';
+import { partyFillContact } from './parties.ts';
 
 // Only an approved proposal reaches the handler (the runtime's proposal state gate); the approver is a person, never an agent or a grant.
 export function requireApprover(ctx: Pick<CommandContext, 'actor' | 'proposalId'>): void {
@@ -87,4 +88,23 @@ export const conversationFollowUpApproved = defineCommand({
   },
 });
 
-export const conversationProposalCommands = [conversationReplyApproved, conversationReplyPrivatelyApproved, conversationHideApproved, conversationFollowUpApproved];
+// Proposing to fill a contact's missing email or phone from an Inbox thread (#8311): lets Dy propose contact details
+// learned from an unlinked or AI-linked thread, checked against what the thread actually shows and confirmed by a person in one click.
+export const partyFillContactApproved = defineCommand({
+  name: 'kernel.party.fill_contact_approved',
+  input: zApprovedCall(partyFillContact.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'kernel.party_fill_contact',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'kernel.party', id: input.payload.partyId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const filled = await ctx.run<{ partyId: string; version: number; filledFields: Array<'email' | 'phone'> }>('kernel.party.fill_contact', input.payload);
+    ctx.audit({ approved_command: 'kernel.party.fill_contact' });
+    return filled;
+  },
+});
+
+export const conversationProposalCommands = [conversationReplyApproved, conversationReplyPrivatelyApproved, conversationHideApproved, conversationFollowUpApproved, partyFillContactApproved];

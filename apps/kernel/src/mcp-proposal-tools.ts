@@ -68,6 +68,14 @@ const SPECS: readonly ToolSpec[] = [
       HOW,
   },
   {
+    command: 'kernel.party.fill_contact_approved',
+    tool: 'ludy_party_fill_contact_propose',
+    title: 'Propose filling a contact email or phone from a conversation',
+    description:
+      'Proposes filling a missing email and/or phone number on ONE existing contact (partyId from ludy_parties_list) using details that appear in an Inbox conversation (conversationId from ludy_conversations_list), including unlinked or AI-linked threads that ludy_party_fill_contact refuses. Every proposed email or phone must actually appear in the thread\'s verified sender or inbound customer messages, and an existing email or phone is never overwritten. When a person confirms the proposal in one click, the contact details are saved as confirmed.' +
+      HOW,
+  },
+  {
     command: 'crm.quote.send_approved',
     tool: 'ludy_quote_send',
     title: 'Propose sending a quote',

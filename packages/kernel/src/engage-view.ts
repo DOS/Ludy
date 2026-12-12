@@ -5,6 +5,7 @@
 import { sql, type Transaction } from 'kysely';
 import { isEngageProposalKind, markHiddenText, ORDER_ZNS_NOTICE_TYPES, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
+import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
 
 const MAX_FIELDS = 40;
@@ -55,12 +56,14 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return conversationAbout(trx, orgId, p, command);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
+    case 'kernel.party.fill_contact_approved':
+      return partyFillContactAbout(trx, orgId, p);
     case 'crm.booking.create_approved':
       return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
     case 'crm.booking.zns_remind_approved':
-      return bookingAbout(trx, orgId, p);
+      return bookingAbout(trx, orgId, p, command);
     case 'crm.quote.send_approved':
       return quoteAbout(trx, orgId, p);
     case 'crm.quote.accept_approved':
@@ -132,6 +135,69 @@ async function followUpAbout(trx: Transaction<Database>, orgId: string, p: Recor
   return out;
 }
 
+// Filling a contact's missing email or phone from an Inbox conversation (#8311): shows the contact's name, the source thread,
+// whether the thread is already linked by a person, linked by an AI app, unlinked, or linked to someone else, and whether the
+// proposed email/phone actually appears in the thread's sender or inbound customer messages.
+async function partyFillContactAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(p.partyId);
+  const conversationId = idOf(p.conversationId);
+  if (!partyId && !conversationId) return [];
+  const out: About = [];
+  if (partyId) {
+    const party = await trx
+      .selectFrom('ludy_kernel.party')
+      .select(['name'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', partyId)
+      .limit(1)
+      .executeTakeFirst();
+    push(out, 'party', party?.name);
+  }
+  if (!conversationId) return out;
+  const { rows } = await sql<{
+    channel: string | null;
+    provider: string | null;
+    contact: string | null;
+    said: string | null;
+    party_id: string | null;
+    party_linked_by: string | null;
+  }>`
+    SELECT cc.display_name AS channel, cc.provider AS provider, i.display_name AS contact,
+           c.party_id AS party_id, c.party_linked_by AS party_linked_by,
+           (SELECT lm.body FROM ludy_kernel.conversation_message lm
+            WHERE lm.org_id = c.org_id AND lm.conversation_id = c.id AND lm.direction = 'in' AND lm.platform_removed_at IS NULL AND lm.hidden_at IS NULL
+            ORDER BY lm.seq DESC LIMIT 1) AS said
+    FROM ludy_kernel.conversation c
+    LEFT JOIN ludy_kernel.channel_connection cc ON cc.org_id = c.org_id AND cc.id = c.channel_connection_id
+    LEFT JOIN ludy_kernel.conversation_identity i ON i.org_id = c.org_id AND i.id = c.identity_id
+    WHERE c.org_id = ${orgId}::uuid AND c.id = ${conversationId}::uuid
+    LIMIT 1`.execute(trx);
+  const row = rows[0];
+  if (!row) {
+    push(out, 'fillEvidence', 'thread_missing');
+    return out;
+  }
+  if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
+  push(out, 'contact', row.contact);
+  push(out, 'customerMessage', row.said, 600);
+  const linkState =
+    row.party_id === null
+      ? 'unlinked'
+      : partyId && row.party_id.toLowerCase() !== partyId
+        ? 'other_party'
+        : row.party_linked_by === 'person'
+          ? 'person'
+          : 'grant';
+  push(out, 'threadLinkState', linkState);
+  const wantedEmail = typeof p.email === 'string' && p.email.trim() !== '' ? p.email.trim() : undefined;
+  const wantedPhone = typeof p.phone === 'string' && p.phone.trim() !== '' ? p.phone.trim() : undefined;
+  if (wantedEmail !== undefined || wantedPhone !== undefined) {
+    const evidence = await conversationShowsContact(trx, orgId, conversationId, { email: wantedEmail, phone: wantedPhone });
+    push(out, 'fillEvidence', !evidence.found ? 'thread_missing' : evidence.emailMatched && evidence.phoneMatched ? 'matched' : 'missing');
+  }
+  return out;
+}
+
 // Creating a booking for a known contact (#6576): the contact's name and email on file (where the confirmation mail will go) and the event type's title (the proposed time is the payload's `startsAt`, shown beside it).
 async function bookingCreateAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const partyId = idOf(p.partyId);
@@ -140,7 +206,7 @@ async function bookingCreateAbout(trx: Transaction<Database>, orgId: string, p: 
   const party = partyId
     ? await trx
         .selectFrom('ludy_kernel.party')
-        .select(['name', 'email'])
+        .select(['name', 'email', 'email_trust'])
         .where('org_id', '=', orgId)
         .where('id', '=', partyId)
         .where('duplicate_of', 'is', null)
@@ -154,17 +220,31 @@ async function bookingCreateAbout(trx: Transaction<Database>, orgId: string, p: 
   push(out, 'party', party?.name);
   push(out, 'partyEmail', party?.email);
   push(out, 'eventType', eventType?.title);
+  if (party?.email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
   return out;
 }
 
 // The guest, the kind of meeting and the time it holds now (the new time the AI proposes is the payload's `startsAt`, shown beside it).
-async function bookingAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+async function bookingAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>, command = ''): Promise<About> {
   const bookingId = idOf(p.bookingId);
   if (!bookingId) return [];
-  const { rows } = await sql<{ guest: string | null; email: string | null; title: string | null; starts: string | null }>`
-    SELECT b.visitor_name AS guest, b.email AS email, t.title AS title, to_char(b.starts_at AT TIME ZONE 'UTC', ${ISO_UTC}) AS starts
+  const { rows } = await sql<{
+    guest: string | null;
+    email: string | null;
+    phone: string | null;
+    title: string | null;
+    starts: string | null;
+    party_email: string | null;
+    party_email_trust: string | null;
+    party_phone: string | null;
+    party_phone_trust: string | null;
+  }>`
+    SELECT b.visitor_name AS guest, b.email AS email, b.phone AS phone, t.title AS title, to_char(b.starts_at AT TIME ZONE 'UTC', ${ISO_UTC}) AS starts,
+           pa.email AS party_email, pa.email_trust AS party_email_trust, pa.phone AS party_phone, pa.phone_trust AS party_phone_trust
     FROM ludy_crm.booking b
     LEFT JOIN ludy_crm.event_type t ON t.org_id = b.org_id AND t.id = b.event_type_id
+    LEFT JOIN ludy_kernel.party pa0 ON pa0.org_id = b.org_id AND pa0.id = b.party_id
+    LEFT JOIN ludy_kernel.party pa ON pa.org_id = pa0.org_id AND pa.id = coalesce(pa0.duplicate_of, pa0.id)
     WHERE b.org_id = ${orgId}::uuid AND b.id = ${bookingId}::uuid
     LIMIT 1`.execute(trx);
   const row = rows[0];
@@ -174,6 +254,20 @@ async function bookingAbout(trx: Transaction<Database>, orgId: string, p: Record
   push(out, 'guestEmail', row.email);
   push(out, 'eventType', row.title);
   push(out, 'bookingTime', row.starts);
+  if (command === 'crm.booking.zns_remind_approved') {
+    const bKey = row.phone ? canonicalPhoneKey(row.phone) : null;
+    const pKey = row.party_phone ? canonicalPhoneKey(row.party_phone) : null;
+    if (row.party_phone_trust === 'unverified' && (bKey === null || pKey === null || bKey === pKey)) {
+      push(out, 'contactPhoneTrust', 'unverified');
+    }
+  } else if (
+    row.party_email_trust === 'unverified' &&
+    row.email !== null &&
+    row.party_email !== null &&
+    row.email.trim().toLowerCase() === row.party_email.trim().toLowerCase()
+  ) {
+    push(out, 'contactEmailTrust', 'unverified');
+  }
   return out;
 }
 
@@ -181,8 +275,8 @@ async function bookingAbout(trx: Transaction<Database>, orgId: string, p: Record
 async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const quoteId = idOf(p.quoteId);
   if (!quoteId) return [];
-  const { rows } = await sql<{ number: string | null; status: string | null; total: string | null; party: string | null; email: string | null }>`
-    SELECT q.number AS number, q.status AS status, q.total::text AS total, pa.name AS party, pa.email AS email
+  const { rows } = await sql<{ number: string | null; status: string | null; total: string | null; party: string | null; email: string | null; email_trust: string | null }>`
+    SELECT q.number AS number, q.status AS status, q.total::text AS total, pa.name AS party, pa.email AS email, pa.email_trust AS email_trust
     FROM ludy_crm.quote q
     LEFT JOIN ludy_kernel.party pa ON pa.org_id = q.org_id AND pa.id = q.party_id
     WHERE q.org_id = ${orgId}::uuid AND q.id = ${quoteId}::uuid
@@ -197,8 +291,10 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   push(out, 'partyEmail', row.email);
   // An address the AI proposes that is not the customer's own on file is flagged, so the approver does not have to compare the two (#8200). Compared as the mail system does: trimmed, case-insensitive.
   const to = typeof p.to === 'string' ? p.to.trim().toLowerCase() : '';
+  const partyEmail = (row.email ?? '').trim().toLowerCase();
   // Only a send by email goes to an address: by link the address is not used.
-  if (p.via === 'email' && to !== '' && to !== (row.email ?? '').trim().toLowerCase()) push(out, 'recipientMismatch', 'yes');
+  if (p.via === 'email' && to !== '' && to !== partyEmail) push(out, 'recipientMismatch', 'yes');
+  if (p.via === 'email' && row.email_trust === 'unverified' && (to === '' || to === partyEmail)) push(out, 'contactEmailTrust', 'unverified');
   return out;
 }
 
@@ -241,16 +337,22 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
   const orderId = idOf(p.orderId);
   const shipmentId = idOf(p.shipmentId);
   const out: About = [];
+  let partyPhone: string | null = null;
+  let partyPhoneTrust: string | null = null;
   if (orderId) {
-    const { rows } = await sql<{ number: string | null; buyer: string | null }>`
-      SELECT o.number AS number, o.buyer_name AS buyer
+    const { rows } = await sql<{ number: string | null; buyer: string | null; phone: string | null; phone_trust: string | null }>`
+      SELECT o.number AS number, o.buyer_name AS buyer, p.phone AS phone, p.phone_trust AS phone_trust
       FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_kernel.party p0 ON p0.org_id = o.org_id AND p0.id = o.party_id
+      LEFT JOIN ludy_kernel.party p ON p.org_id = p0.org_id AND p.id = coalesce(p0.duplicate_of, p0.id)
       WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
       LIMIT 1`.execute(trx);
     const row = rows[0];
     if (row) {
       push(out, 'order', row.number);
       push(out, 'party', row.buyer);
+      partyPhone = row.phone;
+      partyPhoneTrust = row.phone_trust;
     }
   }
   push(out, 'carrier', 'GHN');
@@ -279,6 +381,14 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       push(out, 'shipmentAddress', s.recipient_address, 300);
       push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
       push(out, 'shipmentWeight', `${s.weight_grams} g`);
+      if (
+        partyPhoneTrust === 'unverified' &&
+        (s.recipient_phone === null ||
+          partyPhone === null ||
+          canonicalPhoneKey(s.recipient_phone) === canonicalPhoneKey(partyPhone))
+      ) {
+        push(out, 'contactPhoneTrust', 'unverified');
+      }
     }
   }
   return out;
@@ -291,8 +401,8 @@ async function orderZnsNotifyAbout(trx: Transaction<Database>, orgId: string, p:
   const rawNoticeType = typeof p.noticeType === 'string' && (ORDER_ZNS_NOTICE_TYPES as readonly string[]).includes(p.noticeType) ? (p.noticeType as OrderZnsNoticeType) : null;
   const out: About = [];
   if (orderId) {
-    const { rows } = await sql<{ number: string | null; buyer: string | null; party_id: string | null; phone: string | null; erased_at: Date | string | null }>`
-      SELECT o.number AS number, o.buyer_name AS buyer, p.id AS party_id, p.phone AS phone, p.erased_at AS erased_at
+    const { rows } = await sql<{ number: string | null; buyer: string | null; party_id: string | null; phone: string | null; phone_trust: string | null; erased_at: Date | string | null }>`
+      SELECT o.number AS number, o.buyer_name AS buyer, p.id AS party_id, p.phone AS phone, p.phone_trust AS phone_trust, p.erased_at AS erased_at
       FROM ludy_crm.sales_order o
       LEFT JOIN ludy_kernel.party p0 ON p0.org_id = o.org_id AND p0.id = o.party_id
       LEFT JOIN ludy_kernel.party p ON p.org_id = p0.org_id AND p.id = coalesce(p0.duplicate_of, p0.id)
@@ -313,6 +423,7 @@ async function orderZnsNotifyAbout(trx: Transaction<Database>, orgId: string, p:
           push(out, 'znsConsent', 'invalid_phone');
         }
       }
+      if (row.phone_trust === 'unverified') push(out, 'contactPhoneTrust', 'unverified');
     }
   }
   if (rawNoticeType) {

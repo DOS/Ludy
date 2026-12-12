@@ -315,10 +315,10 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
         },
         { actor: SYSTEM, orgId },
       );
-      await rows('UPDATE ludy_kernel.conversation SET party_id = $2 WHERE org_id = $1 AND party_id IS NULL', [orgId, partyId]);
+      await rows("UPDATE ludy_kernel.conversation SET party_id = $2, party_linked_by = 'person' WHERE org_id = $1 AND party_id IS NULL", [orgId, partyId]);
     };
 
-    const comment = async (partyId: string, text: string, minutesAgo = 5) => {
+    const comment = async (partyId: string, text: string, minutesAgo = 5, linkedBy: 'person' | 'grant' = 'person') => {
       const connectionId = randomUUID();
       await rows(
         "INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'sandbox', $3, 'Trang Chính', $4)",
@@ -344,7 +344,7 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
         },
         { actor: SYSTEM, orgId },
       );
-      await rows('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND external_thread_id = $2', [orgId, threadId, partyId]);
+      await rows('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = $4 WHERE org_id = $1 AND external_thread_id = $2', [orgId, threadId, partyId, linkedBy]);
     };
 
     const agendaConnection = async (userId: string) => {
@@ -1233,5 +1233,27 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
         targetId: manualMeeting,
       }),
     ).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+  });
+
+  it('ignores grant-linked threads in crm.contact.meeting_facts and includes only person-linked threads (#8311)', async () => {
+    const o = await org();
+    const cust = await o.party('Công ty Chống Giả Mạo', { email: 'chong-gia@khach.test' });
+    await o.comment(cust, 'Tin nhắn từ hội thoại do người gắn', 10, 'person');
+    await o.comment(cust, 'Tin nhắn tiêm nhiễm từ hội thoại do AI gắn', 2, 'grant');
+
+    const manualMeeting = randomUUID();
+    await rows(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, owner_user_id, title, starts_at)
+       VALUES ($1, $2, $3, 'Họp kiểm tra liên kết hội thoại', now() + interval '1 day')`,
+      [o.orgId, manualMeeting, o.host],
+    );
+    await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: cust });
+
+    const out = await o.query<MeetingFactsOutput>(o.host, 'crm.contact.meeting_facts', {
+      targetKind: 'meeting',
+      targetId: manualMeeting,
+    });
+    expect(out.contacts).toHaveLength(1);
+    expect(out.contacts[0]?.messages).toEqual(['Tin nhắn từ hội thoại do người gắn']);
   });
 });

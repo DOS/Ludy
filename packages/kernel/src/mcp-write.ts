@@ -41,7 +41,7 @@ export const mcpPartyCreate = defineCommand({
   sideEffect: 'internal',
   access: ADMINS,
   mcp: { scope: SCOPE },
-  handler: (ctx, input) => createPartyAs(ctx, input, 'external'),
+  handler: (ctx, input) => createPartyAs(ctx, input, 'external', 'unverified'),
 });
 
 // Filling a missing email or phone on an existing contact from an Inbox conversation (#6626): never overwrites existing values, refuses erased or merged contacts, and audits source conversation and field names only.
@@ -53,7 +53,7 @@ export const mcpPartyFillContact = defineCommand({
   access: ADMINS,
   mcp: { scope: SCOPE },
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
-  handler: (ctx, input) => fillPartyContactFromConversation(ctx, input),
+  handler: (ctx, input) => fillPartyContactFromConversation(ctx, input, 'mcp_direct'),
 });
 
 export const mcpEngageWriteCommands = [mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact];

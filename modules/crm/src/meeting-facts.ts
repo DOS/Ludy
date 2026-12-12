@@ -398,6 +398,7 @@ export const contactMeetingFactsQuery = defineQuery({
         JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.party_id = ANY(${partyGroup}::uuid[])
+          AND c.party_linked_by = 'person'
           AND m.direction = 'in'
           AND m.platform_removed_at IS NULL
           AND m.hidden_at IS NULL
