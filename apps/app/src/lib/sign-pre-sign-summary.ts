@@ -40,7 +40,6 @@ export interface PreSignSummaryFieldCounts {
 export interface PreSignSummaryModel {
   line1: {
     senderName: string;
-    documentTitle: string;
     documentCount: number;
     totalPageCount: number;
     roleText: string;
@@ -238,12 +237,11 @@ export function buildPreSignSummary(input: BuildPreSignSummaryInput): PreSignSum
   const isApproverCeremony = input.isApproverCeremony ?? viewState.signerRole === 'approver';
   const fields = input.visibleFields ?? viewState.fields;
 
-  // Line 1: Who & What
+  // Line 1: Who & What (omits viewState.title because the ceremony header renders it in <h1> directly above)
   const senderName =
     viewState.branding?.displayName?.trim() ||
     viewState.orgName.trim() ||
     (locale === 'en' ? 'Sender' : 'Đơn vị gửi');
-  const documentTitle = viewState.title.trim() || (locale === 'en' ? 'Untitled document' : 'Tài liệu ký');
   const documentCount = viewState.documents && viewState.documents.length > 0 ? viewState.documents.length : 1;
   const totalPageCount =
     viewState.documents && viewState.documents.length > 0
@@ -261,8 +259,8 @@ export function buildPreSignSummary(input: BuildPreSignSummaryInput): PreSignSum
 
   const line1Text =
     locale === 'en'
-      ? `${senderName} sent "${documentTitle}" (${documentCount} ${documentCount === 1 ? 'document' : 'documents'}, ${totalPageCount} ${totalPageCount === 1 ? 'page' : 'pages'}) for you as ${roleText}.`
-      : `${senderName} gửi "${documentTitle}" (${documentCount} tài liệu, ${totalPageCount} trang) tới bạn với vai trò ${roleText}.`;
+      ? `Sent by ${senderName} (${documentCount} ${documentCount === 1 ? 'document' : 'documents'}, ${totalPageCount} ${totalPageCount === 1 ? 'page' : 'pages'}) for you as ${roleText}.`
+      : `Do ${senderName} gửi (${documentCount} tài liệu, ${totalPageCount} trang) tới bạn với vai trò ${roleText}.`;
 
   // Line 2: Money / Key Term / Scope
   const requiredFieldCounts = countRequiredFields(fields);
@@ -398,7 +396,6 @@ export function buildPreSignSummary(input: BuildPreSignSummaryInput): PreSignSum
   return {
     line1: {
       senderName,
-      documentTitle,
       documentCount,
       totalPageCount,
       roleText,

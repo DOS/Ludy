@@ -137,8 +137,9 @@ function makeReadyView(overrides: Partial<ReadyPublicSignView> = {}): ReadyPubli
 }
 
 describe('eSign Slice 60: buildPreSignSummary pure helper (#8142)', () => {
-  it('builds Line 1 from branding displayName, packet doc/page counts, and roleLabel', () => {
+  it('builds Line 1 from branding displayName, packet doc/page counts, and roleLabel without duplicating viewState.title', () => {
     const view = makeReadyView({
+      title: 'Hop dong bao mat PIN',
       branding: {
         displayName: 'Sao Mai Studio',
         logoDataUrl: null,
@@ -161,17 +162,16 @@ describe('eSign Slice 60: buildPreSignSummary pure helper (#8142)', () => {
     expect(summaryVi.line1.documentCount).toBe(2);
     expect(summaryVi.line1.totalPageCount).toBe(5);
     expect(summaryVi.line1.roleText).toBe('Bên B');
-    expect(summaryVi.line1.text).toContain('Sao Mai Studio');
-    expect(summaryVi.line1.text).toContain('2 tài liệu, 5 trang');
-    expect(summaryVi.line1.text).toContain('Bên B');
+    expect(summaryVi.line1.text).toBe('Do Sao Mai Studio gửi (2 tài liệu, 5 trang) tới bạn với vai trò Bên B.');
+    expect(summaryVi.line1.text).not.toContain(view.title);
 
     const summaryEn = buildPreSignSummary({
       viewState: view,
       locale: 'en',
       incompleteRequiredCount: 2,
     });
-    expect(summaryEn.line1.text).toContain('2 documents, 5 pages');
-    expect(summaryEn.line1.text).toContain('Sao Mai Studio');
+    expect(summaryEn.line1.text).toBe('Sent by Sao Mai Studio (2 documents, 5 pages) for you as Bên B.');
+    expect(summaryEn.line1.text).not.toContain(view.title);
   });
 
   it('prioritizes verified sharedSummary first sentence or top keyTerm for Line 2', () => {
@@ -449,6 +449,7 @@ describe('eSign Slice 60: CeremonyPreSignSummaryCard & SignCeremonyReadyView SSR
     expect(html).toContain('data-testid="ceremony-pre-sign-summary-jump-btn"');
     expect(html).toContain('data-testid="ceremony-pre-sign-summary-terms-btn"');
     expect(html).toContain('min-h-11');
+    expect(html).not.toContain(baseView.title);
   });
 
   it('mounts CeremonyPreSignSummaryCard in SignCeremonyReadyView and preserves existing terms/summary testids', () => {
