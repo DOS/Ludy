@@ -64,6 +64,10 @@ const REACHABLE = [
   'social.mcp.brand_context:ludy.read',
   // The campaign pack's occasion read (#8177, graduated from SOCIAL_READS in step 1): the pack's occasions as an id, a day, days away and a label name from the date rules, for a company grant holding `ludy.social.draft`; no tenant row. Pinned in test/invariant/mcp-social-occasions.db.test.ts.
   'social.mcp.occasions:ludy.read',
+  // The campaign pack's label and queue slot reads for Uy (#8177, graduated from SOCIAL_READS in step 1): the org's labels (id, plain-line name, colour, period, post count; the name marked tainted) and the open queue slots of one channel
+  // the grant may use (at most 500 slots in 31 days), for a company grant holding `ludy.social.draft`; refused to `ludy.read`-only and member-bound grants. Pinned in test/invariant/mcp-social-pack-reads.db.test.ts.
+  'social.mcp.labels:ludy.read',
+  'social.mcp.queue_slots:ludy.read',
   // The two Meetings reads of a company grant (#3731, owner decision 2026-11-18, Meetings PO design review): the published results of meetings whose visibility is 'org', nothing else. Their privacy pins
   // are in test/invariant/mcp-meetings-company.db.test.ts and the projection test of the read.
   'meetings.mcp.list:ludy.read',
@@ -235,10 +239,6 @@ const SIGN_READS: readonly string[] = [];
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
-  // The campaign pack's label and queue slot reads for Uy (#8177, step 0; graduate in step 1): the org's labels (id, name, colour, period, post count) and the open queue slots of one channel, for a company grant
-  // holding `ludy.social.draft`, refused to `ludy.read`-only and member-bound grants.
-  'social.mcp.labels:ludy.read',
-  'social.mcp.queue_slots:ludy.read',
   'social.wake.occasions:ludy.read',
 ];
 
