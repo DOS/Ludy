@@ -6018,6 +6018,9 @@ export function createRpcHandler(
       list: os.journal.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.journal.list', input, { actor, orgId })),
       ),
+      count: os.journal.count.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.journal.count', input, { actor, orgId })),
+      ),
       get: os.journal.get.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.journal.get', input, { actor, orgId })),
       ),
