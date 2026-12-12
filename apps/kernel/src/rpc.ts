@@ -8933,6 +8933,7 @@ export function createRpcHandler(
     },
     projects: {
       list: os.projects.list.handler(projectsQuery('projects.project.list')),
+      portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
