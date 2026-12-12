@@ -113,6 +113,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.lead_new': { scope: ENGAGE, fields: { conversation_id: 'id', since: 'date' } },
   // Google review ask (#8180; migration 20270517230000): ids, closed source enum, and Vietnam calendar day only; zero links, names, messages, ratings, or sentiment.
   'engage.review_ask_due': { scope: ENGAGE, fields: { party_id: 'id', conversation_id: 'id', source: REVIEW_ASK_SOURCES, source_id: 'id', on: 'date' } },
+  // Zalo OA share-info submission (#8183; migration 20270520160000): conversation id, party id, and Vietnam calendar day only; zero phone, name, address, or purpose text.
+  'engage.contact_shared': { scope: ENGAGE, fields: { conversation_id: 'id', party_id: 'id', on: 'date' } },
   // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },

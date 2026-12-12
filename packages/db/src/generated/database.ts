@@ -261,6 +261,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.channel_access': KernelChannelAccessTable;
   'ludy_kernel.channel_connection': KernelChannelConnectionTable;
   'ludy_kernel.contact_point': KernelContactPointTable;
+  'ludy_kernel.contact_share_consent': KernelContactShareConsentTable;
   'ludy_kernel.conversation': KernelConversationTable;
   'ludy_kernel.conversation_attachment': KernelConversationAttachmentTable;
   'ludy_kernel.conversation_composing': KernelConversationComposingTable;
@@ -4933,6 +4934,29 @@ export interface KernelContactPointTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_kernel.contact_share_consent */
+export interface KernelContactShareConsentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  conversation_id: ColumnType<string, string, NotGranted>;
+  identity_id: ColumnType<string, string, NotGranted>;
+  channel_connection_id: ColumnType<string, string, NotGranted>;
+  party_id: string | null;
+  source: ColumnType<string, string, NotGranted>;
+  event_key: ColumnType<string, string, NotGranted>;
+  purpose_text: ColumnType<string, string, NotGranted>;
+  shared_at: ColumnType<Date, Date | string, NotGranted>;
+  shared_fields: ColumnType<string[], string[] | undefined, NotGranted>;
+  pending_phone: string | null;
+  pending_name: string | null;
+  pending_address: string | null;
+  pending_phone_status: Generated<string>;
+  pending_resolved_by: string | null;
+  pending_resolved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.conversation_attachment */
 export interface KernelConversationAttachmentTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -5050,6 +5074,7 @@ export interface KernelConversationMessageTable {
   hide_uncheckable: Generated<boolean>;
   hide_recheck_after: ColumnType<Date | null, Date | string | null, Date | string | null>;
   is_auto_reply: ColumnType<boolean, boolean | undefined, NotGranted>;
+  template_kind: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -5095,6 +5120,8 @@ export interface KernelConversationSettingTable {
   away_reply_start_minute: Generated<number>;
   away_reply_end_minute: Generated<number>;
   away_reply_channels: Generated<string[]>;
+  zalo_share_info_title: string | null;
+  zalo_share_info_subtitle: string | null;
 }
 
 /** ludy_kernel.conversation */

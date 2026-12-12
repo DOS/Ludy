@@ -340,6 +340,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_order_zns.sql',
       // #8182 (Zalo OA follower broadcast): org_purge restates the full table list with zalo_broadcast, zalo_broadcast_opt_out, and zalo_broadcast_config added before conversation_identity and channel_connection.
       'ludy_kernel_org_purge_zalo_broadcast.sql',
+      // #8183 (Zalo OA share-info card): org_purge restates the full table list with ludy_kernel.contact_share_consent added before conversation_note, conversation, and conversation_identity.
+      'ludy_kernel_org_purge_contact_share_consent.sql',
     ]);
   });
 });
