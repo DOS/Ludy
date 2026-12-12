@@ -658,6 +658,23 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_notes.note_version.title': { kind: 'free_text', handling: 'erase', reason: 'A version snapshot of a shared note: the erasure deletes matching snapshots; snapshots of a private note are counted with the note and deleted with it once the author was told', privateRows: 'unless_shared' },
   'ludy_notes.note_version.body': { kind: 'free_text', handling: 'erase', reason: 'A version snapshot of a shared note: the erasure deletes matching snapshots; snapshots of a private note are counted with the note and deleted with it once the author was told', privateRows: 'unless_shared' },
   'ludy_notes.note_version.tags': { kind: 'free_text', handling: 'erase', reason: 'A version snapshot of a shared note: the erasure deletes matching snapshots; snapshots of a private note are counted with the note and deleted with it once the author was told', privateRows: 'unless_shared', list: true },
+  'ludy_notes.note_share_link.allowed_emails': {
+    kind: 'email_list',
+    handling: 'erase',
+    reason: 'Optional reader email allowlist on a shared note public link (#8344); erased on matching email (and revokes the link if empty)',
+  },
+  'ludy_notes.note_share_otp.email': {
+    kind: 'email',
+    handling: 'erase',
+    machinery: true,
+    reason: 'Ephemeral public note share link OTP challenge address (#8344); erased by ludy_notes.personal_erase_note_share_machinery and swept nightly',
+  },
+  'ludy_notes.note_share_otp.email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    machinery: true,
+    reason: 'Keyed SHA-256 hash on ephemeral public note share link OTP row (#8344); row is deleted together with note_share_otp.email on erasure',
+  },
   // Meetings (ADR-0047 points 7 and 11, issues #2579, #2594): a recording holds voices (its file references are not classified: a column named file_id is shared by every table, and a class on that name would force auditValue on every file fact of the books), and
   // what was said, summarized and promised may name or describe a person. The text columns are free text the finder searches (freeTextMatch): the rows an actor reads
   // are listed like any other (row security keeps an attendees-only meeting and every draft to its readers), and what the owner cannot read is counted per recorder through
@@ -1179,6 +1196,16 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'email_list',
     handling: 'erase',
     reason: 'Optional client email allowlist on a project client portal link; erased on matching email (and revokes the link if empty)',
+  },
+  'ludy_projects.project_intake_form.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Shareable project intake form title, which may name a person or carry an email or number; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_intake_form.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional shareable project intake form description; mentions are replaced with a redaction marker',
   },
   'ludy_projects.portal_task.client_title': {
     kind: 'free_text',
@@ -3231,6 +3258,8 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_issue_template.body_template',
   'ludy_projects.task_attachment.filename',
   'ludy_projects.portal_link.label',
+  'ludy_projects.project_intake_form.title',
+  'ludy_projects.project_intake_form.description',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
   'ludy_projects.portal_feedback.author_name',
@@ -4195,6 +4224,34 @@ export const personalDataErase = defineCommand({
            AND t.allowed_emails IS NOT NULL
            AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
       add('ludy_projects.portal_link.allowed_emails', Number(portalErased.numAffectedRows ?? 0));
+
+      // Public note share link allowed_emails (#8344, Wave 17A Slice 2): remove matching email and revoke in one atomic UPDATE
+      // if removing the email empties the allowlist so a restricted link never degrades into an open link.
+      const noteShareErased = await sql`
+        UPDATE ludy_notes.note_share_link t
+           SET allowed_emails = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN NULL
+                 ELSE ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+               END,
+               revoked_at = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN COALESCE(t.revoked_at, ${ctx.now})
+                 ELSE t.revoked_at
+               END,
+               updated_at = ${ctx.now}
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.allowed_emails IS NOT NULL
+           AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
+      add('ludy_notes.note_share_link.allowed_emails', Number(noteShareErased.numAffectedRows ?? 0));
     }
 
     // Unsealed eSign recipients (#3323, #3427): erase unsealed signers (locking envelope -> signer -> signing_token ->
@@ -4257,6 +4314,11 @@ export const personalDataErase = defineCommand({
       const { rows: portalMachinery } = await sql<{ counts: { otps: number } }>`
         SELECT ludy_projects.personal_erase_portal_machinery(${probe.email}) AS counts`.execute(ctx.trx);
       add('ludy_projects.portal_otp.email', Number(portalMachinery[0]?.counts?.otps ?? 0));
+
+      const { rows: noteShareMachinery } = await sql<{ counts: { otps: number; private_links?: number } }>`
+        SELECT ludy_notes.personal_erase_note_share_machinery(${probe.email}) AS counts`.execute(ctx.trx);
+      add('ludy_notes.note_share_otp.email', Number(noteShareMachinery[0]?.counts?.otps ?? 0));
+      add('ludy_notes.note_share_link.allowed_emails', Number(noteShareMachinery[0]?.counts?.private_links ?? 0));
     }
 
     // The raw body of a bank feed notice that waits for the worker (#4203): a notice whose text mentions the value is deleted (it is only a hint to pull and is deleted, not redacted, so the short-number guard below does not apply to it: a short number can only delete a hint that is rebuilt by the next notice). Through the owner-only definer: the table has no login role grant.
@@ -4984,6 +5046,30 @@ export const personalDataErase = defineCommand({
            AND ${portalLinkLabelMatch}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_projects.portal_link.label', portalLinks.filter((r) => r.label).length);
+
+      const intakeTitleMatch = freeTextMatch(probe, sql.ref('pif.title'));
+      const intakeDescMatch = freeTextMatch(probe, sql.ref('pif.description'));
+      const { rows: intakeForms } = await sql<{ title: boolean; description: boolean }>`
+        UPDATE ludy_projects.project_intake_form pif
+           SET title = CASE
+                         WHEN ${intakeTitleMatch} THEN COALESCE(
+                           NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pif.title'), REDACTED_MARK)}, 120)), ''),
+                           ${REDACTED_MARK}
+                         )
+                         ELSE pif.title
+                       END,
+               description = CASE
+                               WHEN pif.description IS NOT NULL AND ${intakeDescMatch} THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('pif.description'), REDACTED_MARK)}, 2000)
+                               ELSE pif.description
+                             END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_intake_form o
+         WHERE o.org_id = pif.org_id AND o.id = pif.id AND pif.org_id = ${ctx.orgId}::uuid
+           AND (${intakeTitleMatch} OR (pif.description IS NOT NULL AND COALESCE(${intakeDescMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.description IS NOT NULL AND COALESCE(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description`.execute(ctx.trx);
+      add('ludy_projects.project_intake_form.title', intakeForms.filter((r) => r.title).length);
+      add('ludy_projects.project_intake_form.description', intakeForms.filter((r) => r.description).length);
 
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));

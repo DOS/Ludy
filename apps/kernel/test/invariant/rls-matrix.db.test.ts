@@ -192,10 +192,7 @@ const PENDING_TABLES = new Set<string>([
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
-  // #8344 (Wave 17A Slice 2, step 0): public read-only capability share link for shared org notes (token_hash only, strictly forbidden on private notes). Lands before its migration.
-  'ludy_notes.note_share_link',
-  // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges for OTP-gated shared org note links (MACHINERY, zero login role grants). Lands before its migration.
-  'ludy_notes.note_share_otp',
+  // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
@@ -204,8 +201,7 @@ const PENDING_TABLES = new Set<string>([
   // #7715 / #7716 Step 0 (Projects Comms Wave 15G): Slice 1 (#7717) graduated project_comms_channel, project_comms_message,
   // project_comms_read, and project_comms_thread under #2604 project_visibility and briefing_sealed_closed.
   // #8340 (Wave 17D Slice 2): ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark graduated to active RLS checks.
-  // #8342 (Wave 17F Slice 1, step 0): per-project shareable public intake form links (256-bit token_hash, allowlisted fields, expiry/revocation, #2604 project_visibility). Lands before its migration.
-  'ludy_projects.project_intake_form',
+  // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',

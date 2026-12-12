@@ -4,7 +4,9 @@
 //   refused (AGENT_FORBIDDEN) whatever value it names;
 // - outside that context a command names the mark: a person's link names 'person'; a link set with no mark fails closed as 'grant' (a new thread, or a thread that had no customer); no customer clears the mark;
 //   a change of customer that names no mark on a thread that already has one keeps that mark (every command that does this names the mark, so this is pinned, not relied on);
-// - the quote-acceptance citation (crm.quote.accept_approved) accepts only a link a person made, in the handler and in the card's verdict (source pin; the behaviour is in engage-proposals-quote-accept.db.test.ts).
+// - the quote-acceptance citation (crm.quote.accept_approved) accepts only a link a person made, in the handler and in the card's verdict (source pin; the behaviour is in engage-proposals-quote-accept.db.test.ts);
+// - merging conversations (kernel.conversation.merge, #8309) inherits source's customer link or promotes a matching grant link to 'person' only when both threads share the same non-null verified identity;
+//   cross-identity, null-identity and unverified merges never inherit a link or escalate to 'person', and conversation_party_linked_by_tie_ck enforces null-together pairing in SQL.
 // Part of the invariant suite; it imports package code under test, never helpers from outside test/invariant/. Set LUDY_TEST_ADMIN_URL to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -34,6 +36,8 @@ suite('who linked a thread to its customer (#8188)', () => {
   let partyB = '';
   let connectionId = '';
   let identityId = '';
+  let otherIdentityId = '';
+  let workerRuntime: Runtime;
   const pools: pg.Pool[] = [];
 
   async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -112,16 +116,28 @@ suite('who linked a thread to its customer (#8188)', () => {
     url.password = 'test-app-pw';
     const pool = createDbPool({ connectionString: url.toString(), max: 4 }, dbIds);
     pools.push(pool);
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    const workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 2 }, dbIds);
+    pools.push(workerPool);
     const db = createDb(pool);
-    const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] });
+    const registered = { commands: [...kernelCommands], queries: [...kernelQueries({ inboundDomain: 'in.test' })] };
+    const runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registered);
+    workerRuntime = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registered);
     owner = await upsertIdentity(db, { issuer: 'party-linked-by', subject: 'owner', email: 'owner@party-linked-by.test', name: null });
     orgId = (await createOrg(runtime, { type: 'user', userId: owner, aal: 'aal1' }, 'Org A')).orgId;
     connectionId = randomUUID();
     identityId = randomUUID();
+    otherIdentityId = randomUUID();
     partyA = randomUUID();
     partyB = randomUUID();
     await q(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'facebook_page', 'ext-1', 'Trang', $3)`, [orgId, connectionId, owner]);
-    await q(`INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'facebook', 'u-1-12345678', 'Người lạ')`, [orgId, identityId]);
+    await q(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name)
+       VALUES ($1, $2, 'facebook', 'u-1-12345678', 'Người lạ'), ($1, $3, 'facebook', 'u-2-87654321', 'Khách thật')`,
+      [orgId, identityId, otherIdentityId],
+    );
     await q(`INSERT INTO ludy_kernel.party (org_id, id, kind, name, source_trust) VALUES ($1, $2, 'person', 'Khách A', 'user'), ($1, $3, 'person', 'Khách B', 'user')`, [orgId, partyA, partyB]);
   }, 240_000);
 
@@ -206,5 +222,104 @@ suite('who linked a thread to its customer (#8188)', () => {
     // The card says so before it says the citation is fine.
     expect(card).toMatch(/c\.party_linked_by AS linked_by/);
     expect(card).toMatch(/row\.linked_by !== 'person' \? 'linked_by_app' : !row\.after_send/);
+  });
+
+  it('merging conversations never inherits a customer link or escalates party_linked_by to person across identities or unverified senders (#8309)', async () => {
+    const mergeThread = async (opts: {
+      identityId: string | null;
+      partyId: string | null;
+      mark: 'person' | 'grant' | null;
+      senderUnverified?: boolean;
+    }): Promise<string> => {
+      const id = randomUUID();
+      await q(
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, external_post_id, identity_id, party_id, party_linked_by, sender_unverified, last_seq, last_message_at, last_inbound_at)
+         VALUES ($1, $2, $3, 'comment_thread', $4, 'post-merge-8309', $5, $6, $7, $8, 1, now(), now())`,
+        [orgId, id, connectionId, `m-${id}`, opts.identityId, opts.partyId, opts.mark, opts.senderUnverified ?? false],
+      );
+      return id;
+    };
+    const mergeInto = (sourceConversationId: string, targetConversationId: string) =>
+      workerRuntime.execute<{ merged: boolean }>('kernel.conversation.merge', { sourceConversationId, targetConversationId }, { actor: { type: 'system', component: 'conversations' }, orgId });
+
+    // Cross-identity: unlinked stranger target + person-linked customer source must stay unlinked.
+    const crossTarget = await mergeThread({ identityId, partyId: null, mark: null });
+    const crossSource = await mergeThread({ identityId: otherIdentityId, partyId: partyA, mark: 'person' });
+    expect((await mergeInto(crossSource, crossTarget)).merged).toBe(true);
+    expect(await markOf(crossTarget)).toEqual({ party_id: null, party_linked_by: null });
+
+    // Cross-identity: grant-linked target + person-linked source of the same party must NOT escalate to 'person'.
+    const crossGrantTarget = await mergeThread({ identityId, partyId: partyA, mark: 'grant' });
+    const crossPersonSource = await mergeThread({ identityId: otherIdentityId, partyId: partyA, mark: 'person' });
+    expect((await mergeInto(crossPersonSource, crossGrantTarget)).merged).toBe(true);
+    expect(await markOf(crossGrantTarget)).toEqual({ party_id: partyA, party_linked_by: 'grant' });
+
+    // Null identity_id (on target, or on both) must never inherit a customer link.
+    const nullTarget = await mergeThread({ identityId: null, partyId: null, mark: null });
+    const verifiedSource = await mergeThread({ identityId: otherIdentityId, partyId: partyA, mark: 'person' });
+    expect((await mergeInto(verifiedSource, nullTarget)).merged).toBe(true);
+    expect(await markOf(nullTarget)).toEqual({ party_id: null, party_linked_by: null });
+
+    const bothNullTarget = await mergeThread({ identityId: null, partyId: null, mark: null });
+    const bothNullSource = await mergeThread({ identityId: null, partyId: partyA, mark: 'person' });
+    expect((await mergeInto(bothNullSource, bothNullTarget)).merged).toBe(true);
+    expect(await markOf(bothNullTarget)).toEqual({ party_id: null, party_linked_by: null });
+
+    // Unverified sender on source or target, even with the same identity_id, must never inherit or escalate.
+    const unverifiedSourceTarget = await mergeThread({ identityId, partyId: null, mark: null, senderUnverified: false });
+    const unverifiedSource = await mergeThread({ identityId, partyId: partyA, mark: 'person', senderUnverified: true });
+    expect((await mergeInto(unverifiedSource, unverifiedSourceTarget)).merged).toBe(true);
+    expect(await markOf(unverifiedSourceTarget)).toEqual({ party_id: null, party_linked_by: null });
+
+    const unverifiedTarget = await mergeThread({ identityId, partyId: null, mark: null, senderUnverified: true });
+    const verifiedSameSource = await mergeThread({ identityId, partyId: partyA, mark: 'person', senderUnverified: false });
+    expect((await mergeInto(verifiedSameSource, unverifiedTarget)).merged).toBe(true);
+    expect(await markOf(unverifiedTarget)).toEqual({ party_id: null, party_linked_by: null });
+
+    const unverifiedGrantTarget = await mergeThread({ identityId, partyId: partyA, mark: 'grant', senderUnverified: true });
+    const verifiedSameSource2 = await mergeThread({ identityId, partyId: partyA, mark: 'person', senderUnverified: false });
+    expect((await mergeInto(verifiedSameSource2, unverifiedGrantTarget)).merged).toBe(true);
+    expect(await markOf(unverifiedGrantTarget)).toEqual({ party_id: partyA, party_linked_by: 'grant' });
+
+    const verifiedGrantTarget = await mergeThread({ identityId, partyId: partyA, mark: 'grant', senderUnverified: false });
+    const unverifiedSameSource2 = await mergeThread({ identityId, partyId: partyA, mark: 'person', senderUnverified: true });
+    expect((await mergeInto(unverifiedSameSource2, verifiedGrantTarget)).merged).toBe(true);
+    expect(await markOf(verifiedGrantTarget)).toEqual({ party_id: partyA, party_linked_by: 'grant' });
+
+    // Same verified identity: inherits source's party and mark without escalating 'grant'.
+    const samePersonTarget = await mergeThread({ identityId, partyId: null, mark: null });
+    const samePersonSource = await mergeThread({ identityId, partyId: partyA, mark: 'person' });
+    expect((await mergeInto(samePersonSource, samePersonTarget)).merged).toBe(true);
+    expect(await markOf(samePersonTarget)).toEqual({ party_id: partyA, party_linked_by: 'person' });
+
+    const sameGrantTarget = await mergeThread({ identityId, partyId: null, mark: null });
+    const sameGrantSource = await mergeThread({ identityId, partyId: partyA, mark: 'grant' });
+    expect((await mergeInto(sameGrantSource, sameGrantTarget)).merged).toBe(true);
+    expect(await markOf(sameGrantTarget)).toEqual({ party_id: partyA, party_linked_by: 'grant' });
+
+    // Same verified identity + same party promotes grant target to 'person'; different party stays 'grant'.
+    const promoteTarget = await mergeThread({ identityId, partyId: partyA, mark: 'grant' });
+    const promoteSource = await mergeThread({ identityId, partyId: partyA, mark: 'person' });
+    expect((await mergeInto(promoteSource, promoteTarget)).merged).toBe(true);
+    expect(await markOf(promoteTarget)).toEqual({ party_id: partyA, party_linked_by: 'person' });
+
+    const diffPartyTarget = await mergeThread({ identityId, partyId: partyA, mark: 'grant' });
+    const diffPartySource = await mergeThread({ identityId, partyId: partyB, mark: 'person' });
+    expect((await mergeInto(diffPartySource, diffPartyTarget)).merged).toBe(true);
+    expect(await markOf(diffPartyTarget)).toEqual({ party_id: partyA, party_linked_by: 'grant' });
+
+    // Existing person-linked target keeps its own link regardless of source's identity.
+    const keepPersonTarget = await mergeThread({ identityId, partyId: partyA, mark: 'person' });
+    const keepPersonSource = await mergeThread({ identityId: otherIdentityId, partyId: null, mark: null });
+    expect((await mergeInto(keepPersonSource, keepPersonTarget)).merged).toBe(true);
+    expect(await markOf(keepPersonTarget)).toEqual({ party_id: partyA, party_linked_by: 'person' });
+
+    // Null-together CHECK constraint is present and validated in SQL alongside the stamp trigger.
+    const { rows } = await q<{ convalidated: boolean; def: string }>(
+      `SELECT convalidated, pg_catalog.pg_get_constraintdef(oid) AS def FROM pg_catalog.pg_constraint WHERE conname = 'conversation_party_linked_by_tie_ck' AND conrelid = 'ludy_kernel.conversation'::regclass`,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.convalidated).toBe(true);
+    expect(rows[0]?.def).toMatch(/party_id IS NULL.*party_linked_by IS NULL/);
   });
 });

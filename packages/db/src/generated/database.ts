@@ -377,6 +377,7 @@ export interface LudyNotesSchema {
   'ludy_notes.link': NotesLinkTable;
   'ludy_notes.note': NotesNoteTable;
   'ludy_notes.note_meta': NotesNoteMetaTable;
+  'ludy_notes.note_share_link': NotesNoteShareLinkTable;
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
@@ -412,6 +413,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
+  'ludy_projects.project_intake_form': ProjectsProjectIntakeFormTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_member': ProjectsProjectMemberTable;
@@ -6580,6 +6582,21 @@ export interface NotesNoteMetaTable {
   archived_at: ColumnType<Date | null, NotGranted, NotGranted>;
 }
 
+/** ludy_notes.note_share_link */
+export interface NotesNoteShareLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  require_otp: Generated<boolean>;
+  allowed_emails: string[] | null;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.note */
 export interface NotesNoteTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7161,6 +7178,22 @@ export interface ProjectsProjectGoalTable {
   last_checkin_by: string | null;
 }
 
+/** ludy_projects.project_intake_form */
+export interface ProjectsProjectIntakeFormTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  project_id: ColumnType<string, string, NotGranted>;
+  title: string;
+  description: string | null;
+  allowed_fields: ColumnType<unknown, string | undefined, string>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_issue_template */
 export interface ProjectsProjectIssueTemplateTable {
   org_id: string;
@@ -7430,6 +7463,8 @@ export interface ProjectsTaskAttachmentTable {
   sha256: ColumnType<string, string, NotGranted>;
   storage_key: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  portal_curated: Generated<boolean>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.task_dependency */

@@ -86,16 +86,7 @@ interface PendingNoIdempotency {
   // yyyy-mm-dd; the test fails on any later day.
   expires: string;
 }
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'notes.share_link.create': {
-    reason: 'returns a one-time plaintext 256-bit capability share token stored only as SHA-256 hash (#8344)',
-    expires: '2027-01-31',
-  },
-  'projects.intake_form.create': {
-    reason: 'returns a one-time plaintext 256-bit capability intake form token stored only as SHA-256 hash (#8342)',
-    expires: '2027-01-31',
-  },
-};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -131,6 +122,8 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'hr.recruiting.interview_booking.create',
     'meetings.bot.start',
     'meetings.minutes_link.create',
+    'notes.share_link.create',
+    'projects.intake_form.create',
     'sign.bulk.mint_link',
     'sign.direct.otp_mail_data',
     'sign.envelope.send',

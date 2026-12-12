@@ -2366,6 +2366,9 @@ export function createRpcHandler(
           ),
         ),
         renew: os.hr.contract.renew.handler(hrCommand('hr.contract.renew')),
+        addendumTemplates: os.hr.contract.addendumTemplates.handler(hrQuery('hr.contract.addendum_templates')),
+        lifecycleQueue: os.hr.contract.lifecycleQueue.handler(hrQuery('hr.contract.lifecycle_queue')),
+        sendLifecycleReminders: os.hr.contract.sendLifecycleReminders.handler(hrCommand('hr.contract.reminders.send')),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
@@ -3523,6 +3526,11 @@ export function createRpcHandler(
       attachments: {
         list: os.notes.attachments.list.handler(notesQuery('notes.attachment.list')),
         delete: os.notes.attachments.delete.handler(notesCommand('notes.attachment.delete')),
+      },
+      shareLinks: {
+        list: os.notes.shareLinks.list.handler(notesQuery('notes.share_link.list')),
+        create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
+        revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
       },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),
@@ -9139,6 +9147,9 @@ export function createRpcHandler(
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
         attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
         attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
+        attachmentsSetPortalCurated: os.projects.task.attachmentsSetPortalCurated.handler(
+          projectsCommand('projects.attachment.set_portal_curated'),
+        ),
       },
       issue: {
         triageSuggest: os.projects.issue.triageSuggest.handler(({ context, input }) =>
@@ -10412,6 +10423,15 @@ export function createRpcHandler(
             );
           }),
         ),
+      },
+      intakeForms: {
+        list: os.projects.intakeForms.list.handler(projectsQuery('projects.intake_form.list')),
+        create: os.projects.intakeForms.create.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.intake_form.create', input, { actor, orgId }),
+          ),
+        ),
+        revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
       delivery: {

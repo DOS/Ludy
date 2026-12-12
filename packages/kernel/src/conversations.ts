@@ -1758,12 +1758,42 @@ const mergesOfIngest = new WeakMap<object, ConversationMergeDone[]>();
 // - a member who had read the whole target gets a mark that covers as much of the source as they had read; one who had not keeps theirs, so the merged
 //   messages show as unread for them (an unread mark is never invented away);
 // - notes follow their thread; private-reply threads that pointed at the source point at the target; the thread's contact (identity) stays the target's,
-//   and the assignee and the party come from the target, else from the source; the status is the more urgent of the two (a resolved target is reopened only by a customer's message newer than its
-//   resolution); the target's draft goes stale, since the thread has new messages the draft did not answer;
+//   and the assignee comes from the target, else from the source; the party (and party_linked_by) comes from the target, or from the source only when both
+//   threads share the same non-null verified identity (cross-identity or unverified merges never inherit a customer link or escalate party_linked_by to 'person');
+//   the status is the more urgent of the two (a resolved target is reopened only by a customer's message newer than its resolution); the target's draft goes stale,
+//   since the thread has new messages the draft did not answer;
 // - the source's own drafts (a decided draft holds lengths only) and its typing marks go with it; its contact identity stays, and stays the author of its messages
 //   (the thread's own contact is the target's).
 // A source that is already gone is not an error (a replay). Not for a pair of threads of other connections or kinds, and not for a thread with itself;
 // `samePost` (the manual command) also asks both to be under the same post, which the intake leaves to the platform's own ids.
+// Resolves the merged thread's customer link and provenance (#8309): the merged thread keeps target's identity,
+// so source's customer link may be inherited (or promote a matching grant link to 'person') only when both
+// threads share the same non-null verified identity. Every other cross-identity or unverified case fails closed.
+function resolveMergedConversationParty(
+  target: Pick<ConversationRow, 'identity_id' | 'sender_unverified' | 'party_id' | 'party_linked_by'>,
+  source: Pick<ConversationRow, 'identity_id' | 'sender_unverified' | 'party_id' | 'party_linked_by'>,
+): { partyId: string | null; partyLinkedBy: ConversationRow['party_linked_by'] } {
+  const sameIdentity =
+    target.identity_id !== null &&
+    source.identity_id === target.identity_id &&
+    !target.sender_unverified &&
+    !source.sender_unverified;
+  if (target.party_id !== null) {
+    const promoted = sameIdentity && source.party_id === target.party_id && source.party_linked_by === 'person';
+    return {
+      partyId: target.party_id,
+      partyLinkedBy: target.party_linked_by === 'person' || promoted ? 'person' : 'grant',
+    };
+  }
+  if (!sameIdentity || source.party_id === null) {
+    return { partyId: null, partyLinkedBy: null };
+  }
+  return {
+    partyId: source.party_id,
+    partyLinkedBy: source.party_linked_by === 'person' ? 'person' : 'grant',
+  };
+}
+
 async function mergeConversationInto(ctx: CommandContext, sourceId: string, targetId: string, samePost = false): Promise<ConversationMergeDone | null> {
   if (sourceId === targetId) throw new DomainError('CONVERSATION_MERGE_INVALID', 400, 'Không gộp một hội thoại với chính nó');
   // Both rows in id order, so two merges of the same pair never wait for each other crosswise.
@@ -1833,14 +1863,15 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
       : undefined;
     if (!fresh) status = 'resolved';
   }
+  const mergedParty = resolveMergedConversationParty(target, source);
   await ctx.trx
     .updateTable('ludy_kernel.conversation')
     .set({
       last_seq: offset + source.last_seq,
       last_message_at: newer(target.last_message_at, source.last_message_at),
       last_inbound_at: newer(target.last_inbound_at, source.last_inbound_at),
-      party_id: target.party_id ?? source.party_id,
-      party_linked_by: target.party_id ? target.party_linked_by : source.party_linked_by,
+      party_id: mergedParty.partyId,
+      party_linked_by: mergedParty.partyLinkedBy,
       assignee_user_id: target.assignee_user_id ?? source.assignee_user_id,
       status,
       ...(status === 'resolved' ? {} : { resolved_at: null, resolved_by: null }),
