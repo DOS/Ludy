@@ -524,12 +524,14 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
     getNextPageParam: nextConversationCursor,
   });
   const listKeyId = JSON.stringify(listOptions.queryKey);
+  const searching = typeof input.q === 'string' && input.q.trim() !== '';
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === listKeyId ? denied.error : null;
   const pages = useInfiniteQuery({
     ...listOptions,
     enabled: enabled && !paused && !currentDenied,
-    refetchInterval: enabled && !paused && !currentDenied ? POLL_MS : false,
+    // A list of search results is not read again on a timer (#8202): the search runs on what the person typed, and a refresh on coming back to the tab or a change of the text reads it again.
+    refetchInterval: enabled && !paused && !currentDenied && !searching ? POLL_MS : false,
     refetchOnWindowFocus: enabled && !paused && !currentDenied,
     refetchOnReconnect: enabled && !paused && !currentDenied,
   });

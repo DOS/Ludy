@@ -33,7 +33,12 @@ import {
   GOOGLE_BUSINESS_POLL_OVERLAP_MS,
   GOOGLE_BUSINESS_POLL_RETRY_MINUTES,
   GOOGLE_BUSINESS_REVIEW_SCOPE,
+  GOOGLE_REVIEW_LINK_SQL_PATTERN,
   LEAD_CONTACT_DEFAULT_NAME,
+  REVIEW_ASK_ACTIVITY_KIND,
+  REVIEW_ASK_COOLDOWN_DAYS,
+  containsGoogleReviewLink,
+  hasGoogleReviewLinkMarker,
   extractLeadContact,
   formatLeadBody,
   googleBusinessPollDelayMinutes,
@@ -177,9 +182,15 @@ import { DomainError, conversationKey, defineCommand, defineQuery, newConversati
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
-import { createMailMessage } from './mail.ts';
+import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
 import { createPartyAs } from './parties.ts';
+import {
+  activeGooglePlaceIds,
+  lockCanonicalPartyReviewAsk,
+  recordReviewAskSentIfNeeded,
+  resolveCanonicalPartyForConversation,
+} from './review-ask-activity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -2666,6 +2677,7 @@ async function ingestEvent(
           .where('key', '=', replyCallKey(privateOurs.id, privateOurs.send_attempt))
           .where('state', 'in', ['started', 'ambiguous'])
           .execute();
+        await recordReviewAskSentIfNeeded(ctx, privateOurs.id);
         return 'stored';
       }
     }
@@ -2806,6 +2818,7 @@ async function ingestEvent(
         .where('key', '=', replyCallKey(ours.id, ours.send_attempt))
         .where('state', 'in', ['started', 'ambiguous'])
         .execute();
+      await recordReviewAskSentIfNeeded(ctx, ours.id);
       return 'stored';
     }
   }
@@ -3332,6 +3345,178 @@ async function draftContactName(ctx: CommandContext, conversation: Pick<Conversa
   return contactNameOf({ partyName: party?.name ?? null, displayName: identity?.display_name ?? null });
 }
 
+// Re-checks opt-out, Messenger 24-hour window, 180-day cooldown, and in-flight review asks inside the send/retry
+// transaction before queueing any reply carrying one of the org's active Google review links (#8180).
+async function assertReviewAskAllowedBeforeSend(
+  ctx: CommandContext,
+  conversation: { kind: string; last_inbound_at: Date | null; party_id: string | null; identity_id: string | null },
+  connection: { provider: string },
+  body: string | null,
+  excludeMessageId?: string,
+): Promise<void> {
+  if (!body || !hasGoogleReviewLinkMarker(body)) return;
+  const allowedPlaceIds = await activeGooglePlaceIds(ctx);
+  if (!containsGoogleReviewLink(body, allowedPlaceIds)) return;
+
+  // Meta's extended 7-day HUMAN_AGENT tag is only for customer-initiated support replies, never proactive review asks.
+  if (
+    connection.provider === 'facebook_page' &&
+    conversation.kind === 'direct' &&
+    (conversation.last_inbound_at === null || ctx.now.getTime() - conversation.last_inbound_at.getTime() > 24 * HOUR_MS)
+  ) {
+    throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá 24 giờ cho phép gửi lời mời đánh giá qua Messenger');
+  }
+
+  // Even for an unlinked email thread, check marketing/all suppression on the recipient identity address.
+  if (conversation.kind === 'email' && conversation.identity_id) {
+    const directSuppressed = await sql<{ ok: boolean }>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM ludy_kernel.conversation_identity ci
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND ci.external_user_id IS NOT NULL
+         AND pg_catalog.btrim(ci.external_user_id) <> ''
+         AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+        WHERE ci.org_id = ${ctx.orgId}::uuid
+          AND ci.id = ${conversation.identity_id}::uuid
+          AND ci.provider = 'email'
+          AND ci.erased_at IS NULL
+      ) AS ok`.execute(ctx.trx);
+    if (directSuppressed.rows[0]?.ok) {
+      throw new DomainError('REVIEW_ASK_OPTED_OUT', 409, 'Khách hàng này đã từ chối nhận tin mời đánh giá');
+    }
+  }
+
+  const canonicalId = await resolveCanonicalPartyForConversation(ctx, conversation);
+  if (!canonicalId) return;
+
+  await lockCanonicalPartyReviewAsk(ctx, canonicalId);
+
+  const suppressed = await sql<{ ok: boolean }>`
+    WITH party_members AS (
+      SELECT p.id AS member_party_id, p.email AS member_email
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.erased_at IS NULL
+        AND (COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid OR p.company_id = ${canonicalId}::uuid)
+    )
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM party_members pm
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND pm.member_email IS NOT NULL
+         AND pg_catalog.btrim(pm.member_email) <> ''
+         AND ms.to_hash = ludy_kernel.mail_address_hash(pm.member_email)
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM party_members pm
+        JOIN ludy_kernel.contact_point cp
+          ON cp.org_id = ${ctx.orgId}::uuid
+         AND cp.party_id = pm.member_party_id
+         AND cp.kind = 'email'
+         AND cp.erased_at IS NULL
+         AND cp.value_norm IS NOT NULL
+         AND pg_catalog.btrim(cp.value_norm) <> ''
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM party_members pm
+        JOIN ludy_kernel.conversation_identity ci
+          ON ci.org_id = ${ctx.orgId}::uuid
+         AND ci.party_id = pm.member_party_id
+         AND ci.provider = 'email'
+         AND ci.erased_at IS NULL
+         AND ci.external_user_id IS NOT NULL
+         AND pg_catalog.btrim(ci.external_user_id) <> ''
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM party_members pm
+        JOIN ludy_kernel.conversation c
+          ON c.org_id = ${ctx.orgId}::uuid
+         AND c.party_id = pm.member_party_id
+        JOIN ludy_kernel.conversation_identity ci
+          ON ci.org_id = ${ctx.orgId}::uuid
+         AND ci.id = c.identity_id
+         AND ci.provider = 'email'
+         AND ci.erased_at IS NULL
+         AND ci.external_user_id IS NOT NULL
+         AND pg_catalog.btrim(ci.external_user_id) <> ''
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'marketing')
+         AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+      )
+    ) AS ok`.execute(ctx.trx);
+  if (suppressed.rows[0]?.ok) {
+    throw new DomainError('REVIEW_ASK_OPTED_OUT', 409, 'Khách hàng này đã từ chối nhận tin mời đánh giá');
+  }
+  const unsubscribed = await unsubscribedEmailPartyIds(ctx, [canonicalId]);
+  if (unsubscribed.has(canonicalId)) {
+    throw new DomainError('REVIEW_ASK_OPTED_OUT', 409, 'Khách hàng này đã từ chối nhận tin mời đánh giá');
+  }
+
+  const cooldownCutoff = new Date(ctx.now.getTime() - REVIEW_ASK_COOLDOWN_DAYS * 24 * HOUR_MS);
+  const askedRecently = await sql<{ ok: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_kernel.party p
+      JOIN ludy_kernel.activity a
+        ON a.org_id = ${ctx.orgId}::uuid
+       AND a.record_type = 'kernel.party'
+       AND a.record_id = p.id
+       AND a.kind = ${REVIEW_ASK_ACTIVITY_KIND}
+       AND a.occurred_at >= ${cooldownCutoff}::timestamptz
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.erased_at IS NULL
+        AND (COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid OR p.company_id = ${canonicalId}::uuid)
+    ) AS ok`.execute(ctx.trx);
+  if (askedRecently.rows[0]?.ok) {
+    throw new DomainError('REVIEW_ASK_ALREADY_SENT', 409, 'Khách hàng này đã được mời đánh giá trong 180 ngày gần đây');
+  }
+
+  // Prevent concurrent approvals across two threads of the same canonical customer from both queueing an ask.
+  const inFlight = await sql<{ body: string | null }>`
+    SELECT m.body
+    FROM ludy_kernel.party p
+    JOIN ludy_kernel.conversation c
+      ON c.org_id = ${ctx.orgId}::uuid
+     AND c.party_id = p.id
+    JOIN ludy_kernel.conversation_message m
+      ON m.org_id = c.org_id
+     AND m.conversation_id = c.id
+     AND m.direction = 'out'
+     AND m.send_state IN ('queued', 'sending', 'unknown')
+     AND m.body ILIKE ${GOOGLE_REVIEW_LINK_SQL_PATTERN}
+     AND (${excludeMessageId ?? null}::uuid IS NULL OR m.id <> ${excludeMessageId ?? null}::uuid)
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.erased_at IS NULL
+      AND (COALESCE(p.duplicate_of, p.id) = ${canonicalId}::uuid OR p.company_id = ${canonicalId}::uuid)
+    LIMIT 20`.execute(ctx.trx);
+  if (inFlight.rows.some((r) => typeof r.body === 'string' && containsGoogleReviewLink(r.body, allowedPlaceIds))) {
+    throw new DomainError('REVIEW_ASK_ALREADY_SENT', 409, 'Khách hàng này đã có lời mời đánh giá đang được gửi');
+  }
+}
+
 export function conversationReplyCommand(options: ConversationQuotaOptions = {}) {
   const orgBudget = normalizeYoutubeOrgDailyBudget(options.youtubeOrgDailyBudget);
   return defineCommand({
@@ -3371,6 +3556,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
     if (input.lastSeenSeq !== conversation.last_seq) {
       throw new DomainError('CONVERSATION_MOVED', 409, 'Hội thoại vừa có tin mới, hãy đọc lại trước khi trả lời', { lastSeq: String(conversation.last_seq) });
     }
+    await assertReviewAskAllowedBeforeSend(ctx, conversation, connection, input.body);
     const seq = conversation.last_seq + 1;
     const message = await ctx.trx
       .insertInto('ludy_kernel.conversation_message')
@@ -3982,6 +4168,7 @@ export const conversationReplyRecord = defineCommand({
         .execute();
       await call({ state: 'succeeded', external_ref: callRefOf(ownChannel?.provider, result.externalId) });
       await countYoutubeReplyUnits(ctx, message.channel_connection_id);
+      await recordReviewAskSentIfNeeded(ctx, message.id);
       return { state: 'sent' };
     }
     if (result.kind === 'rejected') {
@@ -4079,6 +4266,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
         .where('key', '=', replyCallKey(message.id, message.send_attempt))
         .where('state', '=', 'ambiguous')
         .execute();
+      await recordReviewAskSentIfNeeded(ctx, message.id);
       ctx.audit({ message_id: message.id, action: 'mark_sent' });
       return { messageId: message.id, state: 'sent' };
     }
@@ -4094,7 +4282,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
     if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
     const thread = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['kind', 'reply_window_until', 'last_inbound_at', 'last_seq', 'external_thread_id'])
+      .select(['id', 'kind', 'reply_window_until', 'last_inbound_at', 'last_seq', 'external_thread_id', 'party_id', 'identity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.conversation_id)
       .executeTakeFirst();
@@ -4107,6 +4295,10 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
     const businessBlock = thread ? await businessReplyBlock(ctx, message.channel_connection_id, connection.provider, thread.external_thread_id, thread.reply_window_until, ctx.now.getTime()) : null;
     if (businessBlock) throw businessBlockError(businessBlock);
     if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'reply', orgBudget);
+    // Lock conversation BEFORE assertReviewAskAllowedBeforeSend (which acquires the canonical-party advisory lock)
+    // to match conversationReply's lock order and prevent AB/BA deadlocks on email retries (#8180).
+    const lockedConversation = message.kind === 'email' ? await lockConversation(ctx, message.conversation_id) : null;
+    if (thread) await assertReviewAskAllowedBeforeSend(ctx, lockedConversation ?? thread, connection, message.body, message.id);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       // A new attempt has no platform id yet: the earlier attempt's id would let its late status mark this one (and a failed attempt keeps none a status could use).
@@ -4115,7 +4307,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       .where('id', '=', message.id)
       .execute();
     // An email goes out again as a new mail of the pipeline; any other channel as a new call of the worker.
-    if (message.kind === 'email') await queueEmailReply(ctx, await lockConversation(ctx, message.conversation_id), message.id, message.body);
+    if (lockedConversation) await queueEmailReply(ctx, lockedConversation, message.id, message.body);
     else await ctx.emit(REPLY_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id });
     ctx.audit({ message_id: message.id, action: 'retry', attempt: message.send_attempt + 1 });
     return { messageId: message.id, state: 'queued' };
