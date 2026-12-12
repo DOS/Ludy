@@ -16,7 +16,7 @@ export function OccasionsCard({ canEdit }: { canEdit: boolean }) {
     mutationFn: (vars: { occasion: SocialPackOccasion; enabled: boolean }) => client.social.occasions.set(vars),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: orpc.social.occasions.off.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.today.list.queryKey() });
+      void queryClient.invalidateQueries({ queryKey: orpc.today.list.key() });
     },
   });
 
