@@ -1,5 +1,7 @@
 # Wave 68: Ly Agentic Action Drafts, AI Export Builder, Efficiency Metrics & ND123 Adjustment Drafts
 
+> **Partially superseded (Owner Decision 2026-12-12, [#1210](https://github.com/DOS/Ludy/issues/1210)):** Only **Vy** (`gm`) is conversational across Ludy. The Wave 68a interactive Ly chat drawer surface (`LyOpsDrawer` and its draft action cards) was removed in [#8430](https://github.com/DOS/Ludy/issues/8430). Non-chat operational capabilities in Waves 68b, 68c, and 68d (Excel export templates, AI efficiency metrics, and ND123 adjustment drafts) remain active.
+
 > Owner approval: 2026-12-11 (Wave 68). Design only: no code, contract, or migration is changed in this document. Clean-room AGPL design that runs with `docker compose up` and zero DOS-only dependencies.
 
 ## 1. Problem, Inspiration, and OPC/SME Fit
@@ -27,7 +29,7 @@ Wave 68 requires **zero new SQL migrations** and **zero shared-core edits**. All
 
 ### 2.1 Goal and Bounded-Autonomy Contract
 
-Users often know what finance task they want to start in plain Vietnamese or English (for example, "thu 15tr khach ABC chuyen khoan" or "chi 2.5 trieu tien dien thang 11") without wanting to hunt for the right route and manually fill every field. Wave 68a lets Ly turn a natural-language request inside the Ly Finance Copilot drawer ([apps/app/src/components/ly-ops-drawer.tsx](../../apps/app/src/components/ly-ops-drawer.tsx)) into a structured **Draft Action Card** that pre-fills the target Finance screen or form for human review.
+Users often know what finance task they want to start in plain Vietnamese or English (for example, "thu 15tr khach ABC chuyen khoan" or "chi 2.5 trieu tien dien thang 11") without wanting to hunt for the right route and manually fill every field. Wave 68a lets Ly turn a natural-language request inside the Ly Finance Copilot drawer (`apps/app/src/components/ly-ops-drawer.tsx`, removed in [#8430](https://github.com/DOS/Ludy/issues/8430)) into a structured **Draft Action Card** that pre-fills the target Finance screen or form for human review.
 
 **Hard safety invariant: ZERO write tools.** Wave 68a never invokes a mutation command, never posts a voucher, and never writes to tenant tables. Accepting a Draft Action Card only navigates to the target screen with pre-filled form state so the human verifies every field and explicitly submits through the existing `Runtime.execute()` command.
 
@@ -55,7 +57,7 @@ Any intent key outside `LY_ACTION_INTENTS` is rejected deterministically.
 
 ### 2.4 UI Surface (`ly-ops-drawer.tsx` and `ly-action-card.tsx`)
 
-- Renders a Draft Action Card in [apps/app/src/components/ly-ops-drawer.tsx](../../apps/app/src/components/ly-ops-drawer.tsx) (extending [apps/app/src/components/ly-action-card.tsx](../../apps/app/src/components/ly-action-card.tsx)) with `<CoworkerAttribution>` naming **Ly**, `<ProposalSurface>` dashed framing, clearly labeled extracted fields (intent, counterparty hint, `tabular-nums` VND amount, payment method, memo), and a badge indicating Tier 1 deterministic vs. Tier 2 AI draft.
+- Renders a Draft Action Card in `apps/app/src/components/ly-ops-drawer.tsx` (extending `apps/app/src/components/ly-action-card.tsx`, both removed in [#8430](https://github.com/DOS/Ludy/issues/8430)) with `<CoworkerAttribution>` naming **Ly**, `<ProposalSurface>` dashed framing, clearly labeled extracted fields (intent, counterparty hint, `tabular-nums` VND amount, payment method, memo), and a badge indicating Tier 1 deterministic vs. Tier 2 AI draft.
 - Primary action ("Open pre-filled form" / "Mo bieu mau da dien san") navigates to the target Finance screen with validated query/state pre-fill; secondary action dismisses the card. Zero automatic submission.
 
 ## 3. Wave 68b: AI-Assisted Custom Excel Export Template Builder

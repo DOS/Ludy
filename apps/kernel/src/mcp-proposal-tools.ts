@@ -76,6 +76,14 @@ const SPECS: readonly ToolSpec[] = [
       HOW,
   },
   {
+    command: 'kernel.conversation.request_info_approved',
+    tool: 'ludy_conversation_request_info',
+    title: 'Propose sending the Zalo OA share-info card',
+    description:
+      'Proposes sending the organization\'s fixed Zalo OA share-info card (request_user_info) in a Zalo OA direct thread (conversationId from ludy_conversations_list) so the customer can share their name, phone, and address with Decree 13 consent. Takes no custom text: the card always uses the fixed owner-configured title and subtitle stored in Ludy settings, never AI text. Only available on active Zalo OA direct threads inside the 48-hour free reply window; refused at approval otherwise.' +
+      HOW,
+  },
+  {
     command: 'crm.quote.send_approved',
     tool: 'ludy_quote_send',
     title: 'Propose sending a quote',

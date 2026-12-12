@@ -21,6 +21,14 @@ import {
 } from './tasks-from-source.ts';
 import { projectWeeklyStatusSendMail, projectWeeklyStatusShareNote, projectWeeklyStatusSource } from './weekly-status.ts';
 import {
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
+} from './budget-health.ts';
+import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
   projectTaskRecurrenceGet,
@@ -543,6 +551,12 @@ export {
   projectTaskAttachmentDownloadMeta,
   projectTaskAttachmentList,
   type ProjectTaskAttachmentDownloadMeta,
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
 };
 export {
   projectArchive,
@@ -653,6 +667,8 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeSummary,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
+  projectBudgetRetainerRollover,
+  projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
   ...projectDeliveryAnalyticsQueries,

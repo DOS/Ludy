@@ -245,6 +245,8 @@ export interface McpPartyRow {
   sourceTrust: 'external' | 'user' | 'system';
   // Proven PDPL Zalo ZNS notice consent state (#8178, #8197): proven flag, valid VN mobile flag, and last 3 phone digits only.
   znsNoticeConsent: ZnsNoticeConsent;
+  // Boolean existence flag for Decree 13 Zalo OA share-info consent (#8183); never exposes proof/purpose text.
+  hasShareConsent: boolean;
 }
 export interface McpParties {
   parties: McpPartyRow[];
@@ -297,12 +299,20 @@ export const mcpParties = defineQuery({
       WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ${input.limit}`.execute(ctx.trx);
-    const [count, consents] = await Promise.all([
+    const partyIds = found.rows.map((r) => r.id);
+    const [count, consents, shareConsentRows] = await Promise.all([
       sql<{ n: number }>`
         SELECT count(*)::int AS n FROM ludy_kernel.party p
         WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx),
       resolvePartyZnsConsents(ctx, found.rows),
+      partyIds.length > 0
+        ? sql<{ party_id: string }>`
+            SELECT DISTINCT cs.party_id
+            FROM ludy_kernel.contact_share_consent cs
+            WHERE cs.org_id = ${ctx.orgId}::uuid AND cs.party_id = ANY(${partyIds}::uuid[])`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as Array<{ party_id: string }> }),
     ]);
+    const shareConsentedParties = new Set(shareConsentRows.rows.map((r) => r.party_id));
     const total = count.rows[0]?.n ?? 0;
     const parties = found.rows.map((r) => {
       const c = consents.get(r.id);
@@ -322,6 +332,7 @@ export const mcpParties = defineQuery({
           validPhone: c?.validPhone ?? false,
           phoneLast3: c?.phoneLast3 ?? null,
         },
+        hasShareConsent: shareConsentedParties.has(r.id),
       };
     });
     return { parties, total, truncated: total > parties.length };

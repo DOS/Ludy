@@ -13,6 +13,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { Decimal, RECEIVABLE_ACCOUNT, money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { canonical } from './domain/money.ts';
 import { loadCustomers } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
@@ -108,7 +109,7 @@ export const partyInvoiceSummaryQuery = defineQuery({
       .select(keptExpr.as('kept'))
       .select((eb) => eb.fn.max('je.entry_date').as('last_paid_date'))
       .where('l.org_id', '=', ctx.orgId)
-      .where('l.account_code', 'like', `${RECEIVABLE_ACCOUNT}%`)
+      .where(prefixConditionSql(sql.ref('l.account_code'), RECEIVABLE_ACCOUNT))
       .where('l.credit', '>', '0')
       .where('je.reverses_entry_id', 'is', null)
       .where('je.source_type', 'not in', ['finance.purchase_document', 'finance.opening_balance'])

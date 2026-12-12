@@ -130,6 +130,7 @@ describe('RiskControlView (#8259)', () => {
     expect(html).toContain('Quét chưa đủ');
     expect(html).toContain('48/2024/QH15');
     expect(html).toContain('181/2025/NĐ-CP');
+    expect(html).not.toContain('data-testid="risk-control-ask-vy"');
     expect(html).not.toContain('data-testid="risk-control-ask-ly"');
   });
 

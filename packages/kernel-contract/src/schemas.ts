@@ -981,6 +981,8 @@ export const zEngageProposalAbout = z.object({
     'recipientMismatch',
     'conversationMoved',
     'targetComment',
+    'shareInfoTitle',
+    'shareInfoSubtitle',
   ]),
   value: z.string(),
 });

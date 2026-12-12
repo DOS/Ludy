@@ -40,6 +40,7 @@ const ENGAGE_PROPOSAL_KINDS = new Set([
   'kernel.conversation_reply_privately',
   'kernel.conversation_hide',
   'kernel.conversation_follow_up',
+  'kernel.conversation_request_info',
   'kernel.zalo_broadcast_send',
   'crm.quote_send',
   'crm.quote_accept',
