@@ -403,6 +403,25 @@ export type ChannelConnectionStatus = (typeof CHANNEL_CONNECTION_STATUSES)[numbe
 // no Kysely type: only the credential_* definers reach it.
 export type ChannelConnectionTable = Refine<G.KernelChannelConnectionTable, { status: Generated<ChannelConnectionStatus> }>;
 
+// Zalo OA follower broadcast (#8182): drafts, per-OA monthly cap and cooldown settings, and keyed-hash opt-outs.
+export const ZALO_BROADCAST_STATUSES = ['draft', 'queued', 'sending', 'sent', 'failed', 'unknown', 'cancelled'] as const;
+type ZaloBroadcastStatus = (typeof ZALO_BROADCAST_STATUSES)[number];
+export const ZALO_BROADCAST_ORIGINS = ['human', 'ai'] as const;
+type ZaloBroadcastOrigin = (typeof ZALO_BROADCAST_ORIGINS)[number];
+export const ZALO_BROADCAST_OPT_OUT_REASONS = ['unfollow', 'stop_request', 'manual'] as const;
+type ZaloBroadcastOptOutReason = (typeof ZALO_BROADCAST_OPT_OUT_REASONS)[number];
+
+type ZaloBroadcastConfigTable = G.KernelZaloBroadcastConfigTable;
+type ZaloBroadcastOptOutTable = Refine<G.KernelZaloBroadcastOptOutTable, { reason: ZaloBroadcastOptOutReason }>;
+type ZaloBroadcastTable = Refine<
+  G.KernelZaloBroadcastTable,
+  {
+    status: Generated<ZaloBroadcastStatus>;
+    origin: Generated<ZaloBroadcastOrigin>;
+    actor_origin: Generated<ActorOrigin>;
+  }
+>;
+
 // The ledger of visible calls to outside services (Social plan §3.4): a call is recorded as started before it is made.
 export const EXTERNAL_CALL_STATES = ['started', 'succeeded', 'failed', 'ambiguous'] as const;
 export type ExternalCallState = (typeof EXTERNAL_CALL_STATES)[number];
@@ -2683,6 +2702,10 @@ export const PROJECT_STATUSES = ['active', 'on_hold', 'done', 'archived'] as con
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 export const PROJECT_VISIBILITIES = ['org', 'private'] as const;
 export type ProjectVisibility = (typeof PROJECT_VISIBILITIES)[number];
+export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retainer'] as const;
+export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
+export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
+export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
 export type ProjectColumnStatus = (typeof PROJECT_COLUMN_STATUSES)[number];
 export const PROJECT_COLUMN_COLORS = ['neutral', 'primary', 'warning', 'proposal', 'success', 'destructive'] as const;
@@ -2702,6 +2725,8 @@ export type ProjectsProjectTable = Refine<
   {
     status: Generated<ProjectStatus>;
     visibility: Generated<ProjectVisibility>;
+    billing_mode: ProjectBillingMode | null;
+    budget_currency: Generated<ProjectBudgetCurrency>;
   }
 >;
 
@@ -3628,6 +3653,9 @@ type Refined = Tables<{
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
+  'ludy_kernel.zalo_broadcast': ZaloBroadcastTable;
+  'ludy_kernel.zalo_broadcast_config': ZaloBroadcastConfigTable;
+  'ludy_kernel.zalo_broadcast_opt_out': ZaloBroadcastOptOutTable;
   'ludy_finance.purchase_document': PurchaseDocumentTable;
   'ludy_finance.journal_entry': JournalEntryTable;
   'ludy_finance.org_account': OrgAccountTable;

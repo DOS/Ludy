@@ -39,3 +39,13 @@ export async function lockNote(ctx: Pick<QueryContext, 'trx' | 'orgId'>, noteId:
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
   }
 }
+
+export async function lockNotesInOrder(ctx: Pick<QueryContext, 'trx' | 'orgId'>, noteIds: readonly string[]): Promise<void> {
+  if (noteIds.length === 0) return;
+  const sorted = [...new Set(noteIds.map((id) => id.toLowerCase()))].sort();
+  const orgPrefix = `notes.note:${ctx.orgId.toLowerCase()}:`;
+  for (const id of sorted) {
+    const lockKey = `${orgPrefix}${id}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+  }
+}

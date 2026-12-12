@@ -344,6 +344,119 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       expect((await list(o, o.lan, { q: 'gia ao thun' })).conversations).toEqual([]);
     });
 
+    it('searches a 50,000-message inbox through the newest messages of each thread, as the reader, finds a code by its tail, says when older messages were not searched, and bounds a reader who may read nothing (#8202)', async () => {
+      const o = await org();
+      await ingest(o, [event('direct', 'win1', 'Cho mình hỏi giá áo thun cotton', 'Nguyễn Thị Hoa'), event('direct', 'win2', 'Đơn hàng giảm 50% còn không', 'Trần Văn Bình')]);
+      const thread = (await rows<{ id: string; channel_connection_id: string; kind: string; seq: number }>(
+        `SELECT c.id, c.channel_connection_id, c.kind, c.last_seq AS seq FROM ludy_kernel.conversation c WHERE c.org_id = $1 AND c.external_thread_id = 'win1'`,
+        [o.orgId],
+      ))[0];
+      expect(thread).toBeDefined();
+      // 50,000 messages, newest first by g: the words asked for sit at g = 3 (among the newest 20 of the thread) and g = 49000 (far outside them).
+      await rows(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
+         SELECT $1, $2, $3, $4, $5 + g, 'in', now() - make_interval(secs => g), 'contact',
+                CASE g WHEN 3 THEN 'Anh ơi cho em xin mã đơn DH4321X Zymurgy nhé'
+                       WHEN 49000 THEN 'Tin cũ nhắc tới Quixotic từ lâu rồi'
+                       ELSE 'Tin nhắn số ' || g || ' về giao hàng và thanh toán' END
+         FROM generate_series(1, 50000) AS g`,
+        [o.orgId, thread?.id, thread?.channel_connection_id, thread?.kind, thread?.seq],
+      );
+      await rows('ANALYZE ludy_kernel.conversation_message');
+      const names = async (user: string, q: string) => (await list(o, user, { q })).conversations.map((c) => c.contact.displayName).sort();
+      const started = Date.now();
+      // A code is found by its tail (a substring, not a word start), by case and marks too.
+      expect(await names(o.owner, '321x zymurgy')).toEqual(['Nguyễn Thị Hoa']);
+      expect(await names(o.owner, 'MA DON dh4321')).toEqual(['Nguyễn Thị Hoa']);
+      // A message older than the newest messages of its thread is not searched, and the answer says so; one inside them is found.
+      const old = await list(o, o.owner, { q: 'quixotic' });
+      expect(old.conversations).toEqual([]);
+      expect(old.searchPartial).toBe(true);
+      expect((await list(o, o.owner, { q: 'zymurgy' })).searchPartial).toBe(true);
+      expect(Date.now() - started).toBeLessThan(20_000);
+      // A message older than the days of the search is not searched either (the index applies the days before row security).
+      await rows(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
+         VALUES ($1, $2, $3, $4, $5, 'in', now() - interval '120 days', 'contact', 'Tin rất cũ nhắc tới Ozymandias')`,
+        [o.orgId, thread?.id, thread?.channel_connection_id, thread?.kind, (thread?.seq ?? 0) + 50001],
+      );
+      expect((await list(o, o.owner, { q: 'ozymandias' })).conversations).toEqual([]);
+      // A reader who may not read private messages finds nothing by them, within a time bound even though row security hides every row of the window from them, and the result of the search is
+      // the reader's own read of the same window.
+      const lanStarted = Date.now();
+      expect(await names(o.lan, 'zymurgy')).toEqual([]);
+      expect(Date.now() - lanStarted).toBeLessThan(10_000);
+      const plain = async (user: string, needle: string) =>
+        asMember(o.orgId, user, async (c) =>
+          (await c.query<{ conversation_id: string }>(
+            `SELECT DISTINCT w.conversation_id FROM (SELECT conversation_id, body FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $3 ORDER BY sent_at DESC, seq DESC, id DESC LIMIT 20) w
+              WHERE ludy_kernel.search_fold(w.body) LIKE $2`,
+            [o.orgId, `%${needle}%`, thread?.id],
+          )).rows.map((r) => r.conversation_id),
+        );
+      expect(await plain(o.lan, 'zymurgy')).toEqual([]);
+      expect(await plain(o.desk, 'zymurgy')).toEqual([thread?.id]);
+      expect(await names(o.desk, 'zymurgy')).toEqual(['Nguyễn Thị Hoa']);
+      // The newest messages of a thread are read off conversation_message_recent_idx in its own order, with no sort of the thread's messages.
+      const plan = await asMember(o.orgId, o.owner, async (c) => {
+        await c.query('SET LOCAL enable_seqscan = off');
+        await c.query('SET LOCAL enable_sort = off');
+        const res = await c.query<{ 'QUERY PLAN': string }>(
+          'EXPLAIN SELECT conversation_id, body FROM ludy_kernel.conversation_message WHERE org_id = $1::uuid AND conversation_id = $2::uuid ORDER BY sent_at DESC, seq DESC, id DESC LIMIT 20',
+          [o.orgId, thread?.id],
+        );
+        return res.rows.map((r) => r['QUERY PLAN']).join('\n');
+      });
+      expect(plan).toContain('conversation_message_recent_idx');
+    }, 180_000);
+
+    it('searches older messages one slice per press, newest 200 threads, to rank 100 and no further, within a time bound for the owner and a restricted member, and refuses a page outside 1 to 4 (#8202)', async () => {
+      const o = await org();
+      // 249 filler threads, then the thread the words sit in (the newest, so inside the 200 newest threads of an older press).
+      for (let i = 0; i < 249; i += 50) {
+        await ingest(o, Array.from({ length: Math.min(50, 249 - i) }, (_, j) => event('direct', `olt-${i + j}`, 'Xin chào', `Khách số ${i + j}`)));
+      }
+      await ingest(o, [event('direct', 'olt-target', 'Xin chào', 'Lê Văn Mốc')]);
+      // Each thread gets 110 older messages, one a minute apart, ranks 1 to 110 below its newest. The words sit at rank 50 (page 2), 95 (page 4) and 105 (past the cap).
+      await rows(
+        `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
+         SELECT c.org_id, c.id, c.channel_connection_id, c.kind, 1000 + g, 'in', now() - make_interval(mins => 10 + g), 'contact',
+                CASE WHEN c.external_thread_id = 'olt-target' AND g = 50 THEN 'Dặn em về Quokkazzz nhé'
+                     WHEN c.external_thread_id = 'olt-target' AND g = 95 THEN 'Còn Wombatzzz nữa'
+                     WHEN c.external_thread_id = 'olt-target' AND g = 105 THEN 'Và Numbatzzz'
+                     ELSE 'Tin cũ số ' || g END
+         FROM ludy_kernel.conversation c CROSS JOIN generate_series(1, 110) AS g
+         WHERE c.org_id = $1 AND c.external_thread_id LIKE 'olt-%'`,
+        [o.orgId],
+      );
+      await rows('ANALYZE ludy_kernel.conversation_message');
+      const older = async (user: string, q: string, olderPage?: number) =>
+        (await list(o, user, { q, ...(olderPage === undefined ? {} : { olderPage }) })).conversations.map((c) => c.contact.displayName);
+      // The first read looks at the newest 20 only: none of the three is there, and it says it did not look further.
+      for (const q of ['quokkazzz', 'wombatzzz', 'numbatzzz']) expect(await older(o.owner, q)).toEqual([]);
+      expect((await list(o, o.owner, { q: 'quokkazzz' })).searchPartial).toBe(true);
+      // Each press reads the next 20 ranks: rank 50 is in page 2 (ranks 40 to 59), rank 95 in page 4 (80 to 99), rank 105 is never read.
+      expect(await older(o.owner, 'quokkazzz', 1)).toEqual([]);
+      expect(await older(o.owner, 'quokkazzz', 2)).toEqual(['Lê Văn Mốc']);
+      expect(await older(o.owner, 'wombatzzz', 3)).toEqual([]);
+      expect(await older(o.owner, 'wombatzzz', 4)).toEqual(['Lê Văn Mốc']);
+      for (const page of [1, 2, 3, 4]) expect(await older(o.owner, 'numbatzzz', page)).toEqual([]);
+      // A press lists only what its slice matched: the names are the first read's.
+      expect(await older(o.owner, 'Lê Văn', 1)).toEqual([]);
+      // A page outside 1 to 4 is refused, not clamped.
+      for (const bad of [0, 5, 1.5, -1]) await expect(list(o, o.owner, { q: 'quokkazzz', olderPage: bad })).rejects.toBeTruthy();
+      // The deepest press stays within a time bound for the owner and for a member whose every row goes through the full policy; a member who reads none gets nothing, at once.
+      const started = Date.now();
+      expect(await older(o.owner, 'wombatzzz', 4)).toEqual(['Lê Văn Mốc']);
+      expect(Date.now() - started).toBeLessThan(12_000);
+      const deskStarted = Date.now();
+      expect(await older(o.desk, 'wombatzzz', 4)).toEqual(['Lê Văn Mốc']);
+      expect(Date.now() - deskStarted).toBeLessThan(12_000);
+      const lanStarted = Date.now();
+      expect(await older(o.lan, 'wombatzzz', 4)).toEqual([]);
+      expect(Date.now() - lanStarted).toBeLessThan(5_000);
+    }, 180_000);
+
     it('lists the customer’s other threads that the reader may read, with the words of none they may not read', async () => {
       const o = await org();
       // One customer writes in a comment thread and in a private message.

@@ -33,6 +33,7 @@ import {
   zEngageWakeChannels,
   zEngageWakeConversations,
   zEngageWakeCrm,
+  zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeEmail,
@@ -43,6 +44,7 @@ import {
   type EngageWakeChannels,
   type EngageWakeConversations,
   type EngageWakeCrm,
+  type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
   type EngageWakeEmail,
@@ -159,6 +161,19 @@ export function crmShipmentItems(read: EngageWakeCrmShipments): LineWakeItem[] {
     out.push(item('engage.order_unshipped', o.orderId, o.confirmedOn, { order_id: o.orderId, confirmed_on: o.confirmedOn }));
   }
   return out;
+}
+
+// Google review ask wake rule (crm.wake.review_asks, #8180): once per (party, completion day) window.
+export function crmReviewAskItems(read: EngageWakeCrmReviewAsks): LineWakeItem[] {
+  return read.items.map((r) =>
+    item('engage.review_ask_due', r.partyId, r.on, {
+      party_id: r.partyId,
+      conversation_id: r.conversationId,
+      source: r.source,
+      source_id: r.sourceId,
+      on: r.on,
+    }),
+  );
 }
 
 // Social's wave 2 rules (social.wake.facts): a failed post (one wake per channel's variant and day) and a queue that dipped (a new dip after a refill is a new instant, so a new window).
@@ -280,7 +295,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -394,6 +409,46 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           (p) => p.shipmentUpdates.length >= ENGAGE_WAKE_ROWS_MAX || p.ordersUnshipped.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (shipments) out.push(...crmShipmentItems(shipments));
+        // Google review ask (#8180): eligible delivered orders (3 days) and attended bookings (1 day).
+        // `ludy_kernel.mail_suppression` carries `mcp_sealed_closed`, so post-filter partyIds through SYSTEM-only
+        // `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        if (inboxOn) {
+          const reviewAsks = await readPages<EngageWakeCrmReviewAsks>(
+            runtime,
+            'crm.wake.review_asks',
+            {},
+            grant,
+            plan,
+            (raw) => {
+              const parsed = zEngageWakeCrmReviewAsks.safeParse(raw);
+              return parsed.success ? parsed.data : null;
+            },
+            (pages) => ({ items: pages.flatMap((p) => p.items) }),
+            (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+          );
+          if (reviewAsks && reviewAsks.items.length > 0) {
+            const uniquePartyIds = [...new Set(reviewAsks.items.map((r) => r.partyId))];
+            const suppressed = new Set<string>();
+            let suppressionOk = true;
+            try {
+              for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+                const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+                const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                  'kernel.mail.suppressed_parties',
+                  { partyIds: chunk },
+                  { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+                );
+                for (const id of res.suppressedPartyIds) suppressed.add(id);
+              }
+            } catch {
+              console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping review asks`);
+              suppressionOk = false;
+            }
+            if (suppressionOk) {
+              out.push(...crmReviewAskItems({ items: reviewAsks.items.filter((r) => !suppressed.has(r.partyId)) }));
+            }
+          }
+        }
       }
       // A channel's sign-in is the Social app's: with it off no coworker is woken about one (ADR-0053). The engage-scope grant hears it, as the Home flag shows it to the owner.
       if (engage && inboxOn) {

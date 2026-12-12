@@ -3,9 +3,9 @@
 // not fit (an amount of more than 18 digits) is left out instead of being sent wrong. The database side (each rule fires once, who is woken) is in mcp-wake-engage.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import type { AdsFlag } from '@ludy/kernel-contract';
+import { containsGoogleReviewLink, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -207,6 +207,52 @@ describe('Engage wake feed helpers', () => {
     expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
     expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
     expect(leadItems({ leads: [] })).toEqual([]);
+  });
+
+  it('turns Google review ask rows into engage.review_ask_due events keyed by party and completion day (#8180)', () => {
+    const [partyA, convA, orderId, partyB, convB, bookingId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmReviewAskItems({
+      items: [
+        { partyId: partyA, conversationId: convA, source: 'order', sourceId: orderId, on: '2026-12-09' },
+        { partyId: partyB, conversationId: convB, source: 'booking', sourceId: bookingId, on: '2026-12-11' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.review_ask_due',
+        key: `engage_review_ask_due:${partyA}:2026-12-09`,
+        data: { party_id: partyA, conversation_id: convA, source: 'order', source_id: orderId, on: '2026-12-09' },
+      },
+      {
+        type: 'engage.review_ask_due',
+        key: `engage_review_ask_due:${partyB}:2026-12-11`,
+        data: { party_id: partyB, conversation_id: convB, source: 'booking', source_id: bookingId, on: '2026-12-11' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmReviewAskItems({ items: [] })).toEqual([]);
+  });
+
+  it('matches Google review links across query suffixes, fragments, param order, and case without prefix false positives (#8180)', () => {
+    const placeId = 'ChIJN1t_tDeuEmsRUsoyG83fr8180';
+    const allowed = new Set([placeId]);
+    expect(containsGoogleReviewLink(`Mời bạn đánh giá: https://search.google.com/local/writereview?placeid=${placeId}`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?placeid=${placeId}&hl=vi`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?placeid=${placeId}#review`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?hl=vi&placeid=${placeId}`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`(http://Search.Google.Com/Local/WriteReview?hl=vi&PLACEID=${placeId}&utm_source=ludy#top).`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`https://search.google.com:443/local/writereview?placeid=${placeId}`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`http://search.google.com:80/local/writereview?placeid=${placeId}`, allowed)).toBe(true);
+    // Reject non-default port, prefix match, wrong Place ID case, wrong host, or unlisted Place ID.
+    expect(containsGoogleReviewLink(`https://search.google.com:8443/local/writereview?placeid=${placeId}`, allowed)).toBe(false);
+    expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId}EXTRA`, allowed)).toBe(false);
+    expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId.toLowerCase()}`, allowed)).toBe(false);
+    expect(containsGoogleReviewLink(`https://evil.example/local/writereview?placeid=${placeId}`, allowed)).toBe(false);
+    expect(containsGoogleReviewLink('https://search.google.com/local/writereview?placeid=ChIJOtherLocation123456', allowed)).toBe(false);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

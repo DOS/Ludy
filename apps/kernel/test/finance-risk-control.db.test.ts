@@ -439,7 +439,7 @@ suite('finance.risk_control.summary (#8125)', () => {
       legalEntityId: orgA.defaultEntityId,
       partyId: vendorNoMst,
       invoiceNumber: 'INV-4M',
-      invoiceDate: '2026-08-14',
+      invoiceDate: '2026-08-11',
       subtotal: '4000000',
     });
     await seedPurchaseDoc({

@@ -21,7 +21,7 @@ const CANARY = 'BÍ MẬT-3860';
 // A character a person cannot see or that breaks the line, but a model reads.
 const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
+const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'marketplaceOrderNo', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
 const MESSAGE_KEYS = ['authorKind', 'authorName', 'body', 'bodyTruncated', 'direction', 'hidden', 'id', 'images', 'removed', 'sendErrorCode', 'sendState', 'sentAt', 'seq', 'tainted'];
 
 interface Thread {
