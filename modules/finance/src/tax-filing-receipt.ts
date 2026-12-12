@@ -6,6 +6,7 @@
 // - finance.tax_filing_receipt.meta (read-only query returning blob metadata for readVerified download)
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
+import { readAccessibleOrgFile } from '@ludy/kernel';
 import { zId } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -15,11 +16,13 @@ import {
   type BlobStore,
 } from '@ludy/kernel-runtime';
 import {
+  TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES,
   TAX_FILING_RECEIPT_CONTENT_TYPES,
   TAX_FILING_RECEIPT_MAX_BYTES,
   TAX_FILING_RETURN_KINDS,
   computeSupersededReceiptMap,
-  isAllowedReceiptContentType,
+  isAllowedReceiptFileSource,
+  isCompatibleReceiptContentType,
   isValidIsoDate,
   isValidSha256Hex,
   isValidTaxFilingPeriod,
@@ -104,15 +107,20 @@ export const taxFilingReceiptRecord = defineCommand({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     ctx.permissionEntity(legalEntityId);
 
-    const file = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'sha256', 'content_type', 'size_bytes'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.fileId)
-      .executeTakeFirst();
-
-    if (!file) {
+    // Enforce the same org file access gate as kernel.file.get (including ludy_sign.can_read_sign_file
+    // 404 parity for sealed HR/eSign files and original_deleted_at) before checking source/creator/digest (#8257).
+    const file = await readAccessibleOrgFile(ctx, input.fileId);
+    if (file.id !== input.fileId) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp biên nhận trong kho lưu trữ');
+    }
+    if (!isAllowedReceiptFileSource(file.source)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ được gắn tệp chứng từ đã tải lên trực tiếp làm biên nhận nộp thuế');
+    }
+    if (!file.created_by || file.created_by !== ctx.actor.userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người đã tải tệp lên mới được gắn tệp đó làm biên nhận nộp thuế');
+    }
+    if (file.upload_entity_id !== null && file.upload_entity_id !== legalEntityId) {
+      throw new DomainError('FORBIDDEN', 403, 'Tệp đã tải lên thuộc pháp nhân khác với biên nhận nộp thuế');
     }
     if (file.sha256.toLowerCase() !== input.fileSha256) {
       throw new DomainError('INVALID', 422, 'Mã băm SHA-256 của tệp biên nhận không khớp với bản đã tải lên');
@@ -121,8 +129,8 @@ export const taxFilingReceiptRecord = defineCommand({
     if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > TAX_FILING_RECEIPT_MAX_BYTES) {
       throw new DomainError('INVALID', 422, 'Kích thước tệp biên nhận phải lớn hơn 0 và không vượt quá 10 MB');
     }
-    if (file.content_type && !isAllowedReceiptContentType(file.content_type)) {
-      throw new DomainError('INVALID', 422, 'Định dạng tệp biên nhận chỉ hỗ trợ PDF hoặc XML');
+    if (!isCompatibleReceiptContentType(file.content_type, input.contentType)) {
+      throw new DomainError('INVALID', 422, 'Định dạng tệp biên nhận chỉ hỗ trợ PDF hoặc XML và phải khớp với tệp đã tải lên');
     }
 
     const supersedesReceiptId = input.supersedesReceiptId ?? null;
@@ -233,33 +241,45 @@ export const taxFilingReceiptList = defineQuery({
     const limit = input.limit ?? 50;
 
     let q = ctx.trx
-      .selectFrom('ludy_finance.tax_filing_receipt')
+      .selectFrom('ludy_finance.tax_filing_receipt as r')
+      .innerJoin('ludy_kernel.file as f', (join) =>
+        join.onRef('f.org_id', '=', 'r.org_id').onRef('f.id', '=', 'r.file_id'),
+      )
       .select([
-        'id',
-        'legal_entity_id',
-        'period',
-        'return_kind',
-        'file_id',
-        'file_sha256',
-        'file_name',
-        'content_type',
-        'receipt_number',
-        'submitted_on',
-        'supersedes_receipt_id',
-        'recorded_by',
-        'created_at',
+        'r.id',
+        'r.legal_entity_id',
+        'r.period',
+        'r.return_kind',
+        'r.file_id',
+        'r.file_sha256',
+        'r.file_name',
+        'r.content_type',
+        'r.receipt_number',
+        'r.submitted_on',
+        'r.supersedes_receipt_id',
+        'r.recorded_by',
+        'r.created_at',
       ])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.legal_entity_id', '=', legalEntityId)
+      .where('f.source', 'in', [...TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES])
+      .where('f.created_by', 'is not', null)
+      .whereRef('f.sha256', '=', 'r.file_sha256')
+      .where((eb) =>
+        eb.or([
+          eb('f.upload_entity_id', 'is', null),
+          eb('f.upload_entity_id', '=', eb.ref('r.legal_entity_id')),
+        ]),
+      )
+      .orderBy('r.created_at', 'desc')
+      .orderBy('r.id', 'desc')
       .limit(limit);
 
     if (input.period) {
-      q = q.where('period', '=', input.period);
+      q = q.where('r.period', '=', input.period);
     }
     if (input.returnKind) {
-      q = q.where('return_kind', '=', input.returnKind);
+      q = q.where('r.return_kind', '=', input.returnKind);
     }
 
     const rows = await q.execute();
@@ -337,48 +357,61 @@ export const taxFilingReceiptMeta = defineQuery({
   input: zTaxFilingReceiptMetaInput,
   access: ALL,
   handler: async (ctx, input): Promise<TaxFilingReceiptMeta> => {
-    const row = await ctx.trx
-      .selectFrom('ludy_finance.tax_filing_receipt as r')
-      .innerJoin('ludy_kernel.file as f', (join) =>
-        join.onRef('f.org_id', '=', 'r.org_id').onRef('f.id', '=', 'r.file_id'),
-      )
+    const receipt = await ctx.trx
+      .selectFrom('ludy_finance.tax_filing_receipt')
       .select([
-        'r.id',
-        'r.legal_entity_id',
-        'r.period',
-        'r.return_kind',
-        'r.file_id',
-        'r.file_name',
-        'r.content_type',
-        'r.file_sha256',
-        'f.storage_key',
-        'f.generation',
-        'f.size_bytes',
+        'id',
+        'legal_entity_id',
+        'period',
+        'return_kind',
+        'file_id',
+        'file_name',
+        'content_type',
+        'file_sha256',
       ])
-      .where('r.org_id', '=', ctx.orgId)
-      .where('r.id', '=', input.receiptId)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.receiptId)
       .executeTakeFirst();
 
-    if (!row) {
+    if (!receipt) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy biên nhận nộp thuế');
     }
 
-    const sizeBytes = Number(row.size_bytes);
-    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    // Fail closed through the exact kernel.file.get gate (including ludy_sign.can_read_sign_file 404 parity)
+    // and re-verify source/entity/file-ID/SHA-256 binding so pre-existing restricted links can never leak (#8257).
+    const file = await readAccessibleOrgFile(ctx, receipt.file_id);
+    if (file.id !== receipt.file_id) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp biên nhận nộp thuế');
+    }
+    if (!isAllowedReceiptFileSource(file.source) || !file.created_by) {
+      throw new DomainError('FORBIDDEN', 403, 'Tệp gắn với biên nhận nộp thuế không thuộc phạm vi chứng từ hợp lệ');
+    }
+    if (file.upload_entity_id !== null && file.upload_entity_id !== receipt.legal_entity_id) {
+      throw new DomainError('FORBIDDEN', 403, 'Tệp biên nhận nộp thuế thuộc pháp nhân khác');
+    }
+    if (file.sha256.toLowerCase() !== receipt.file_sha256.toLowerCase()) {
+      throw new DomainError('INVALID', 422, 'Mã băm SHA-256 của tệp biên nhận không khớp với bản lưu trữ');
+    }
+    if (!isCompatibleReceiptContentType(file.content_type, receipt.content_type)) {
+      throw new DomainError('INVALID', 422, 'Định dạng tệp biên nhận chỉ hỗ trợ PDF hoặc XML và phải khớp với bản lưu trữ');
+    }
+
+    const sizeBytes = Number(file.size_bytes);
+    if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > TAX_FILING_RECEIPT_MAX_BYTES) {
       throw new DomainError('INVALID', 422, 'Kích thước tệp biên nhận không hợp lệ');
     }
 
     return {
-      receiptId: row.id,
-      legalEntityId: row.legal_entity_id,
-      period: row.period,
-      returnKind: row.return_kind,
-      fileId: row.file_id,
-      fileName: row.file_name,
-      contentType: row.content_type,
-      sha256: row.file_sha256,
-      storageKey: row.storage_key,
-      generation: row.generation,
+      receiptId: receipt.id,
+      legalEntityId: receipt.legal_entity_id,
+      period: receipt.period,
+      returnKind: receipt.return_kind,
+      fileId: file.id,
+      fileName: receipt.file_name,
+      contentType: receipt.content_type,
+      sha256: file.sha256.toLowerCase(),
+      storageKey: file.storage_key,
+      generation: file.generation,
       sizeBytes,
     };
   },

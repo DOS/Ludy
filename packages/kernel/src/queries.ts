@@ -734,28 +734,82 @@ export const inboundText = defineQuery({
   },
 });
 
+const SIGN_FILE_SOURCES: ReadonlySet<string> = new Set([
+  'sign_document',
+  'sign_sealed',
+  'sign_certificate',
+  'sign_attachment',
+  'sign_deposit_qr',
+  'sign_template_docx',
+]);
+
+export function isSignFileSource(source: string): boolean {
+  return SIGN_FILE_SOURCES.has(source);
+}
+
+export interface AccessibleOrgFile {
+  id: string;
+  filename: string;
+  content_type: string;
+  storage_key: string;
+  generation: string | null;
+  sha256: string;
+  size_bytes: string;
+  source: string;
+  created_by: string | null;
+  upload_entity_id: string | null;
+}
+
+// Shared org file access gate matching kernel.file.get: verifies org ownership, runs ludy_sign.can_read_sign_file
+// for confidential eSign artifacts (404 non-existence parity), and rejects files whose original bytes were deleted.
+export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'orgId'>, fileId: string): Promise<AccessibleOrgFile> {
+  const file = await ctx.trx
+    .selectFrom('ludy_kernel.file')
+    .select([
+      'id',
+      'filename',
+      'content_type',
+      'storage_key',
+      'generation',
+      'sha256',
+      'size_bytes',
+      'source',
+      'created_by',
+      'upload_entity_id',
+      'original_deleted_at',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', fileId)
+    .executeTakeFirst();
+  if (!file) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+  // Confidential eSign artifacts (such as source_kind = 'hr_contract' PDFs, certificates, signer attachments, and deposit QR images, #3553/#3818/#4723) are gated by
+  // ludy_sign.can_read_sign_file so unauthorized workspace members receive the same 404 as a missing file.
+  if (isSignFileSource(file.source)) {
+    const { rows } = await sql<{ allowed: boolean }>`SELECT ludy_sign.can_read_sign_file(${file.id}::uuid) AS allowed`.execute(ctx.trx);
+    if (!rows[0]?.allowed) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+  }
+  // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
+  if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');
+  const { original_deleted_at: _deleted, ...rest } = file;
+  return rest;
+}
+
 export const fileGet = defineQuery({
   name: 'kernel.file.get',
   input: z.object({ id: zId }),
   access: ALL,
   handler: async (ctx, input) => {
-    const file = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type', 'storage_key', 'generation', 'sha256', 'size_bytes', 'source', 'original_deleted_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.id)
-      .executeTakeFirst();
-    if (!file) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
-    // Confidential eSign artifacts (such as source_kind = 'hr_contract' PDFs, certificates, signer attachments, and deposit QR images, #3553/#3818/#4723) are gated by
-    // ludy_sign.can_read_sign_file so unauthorized workspace members receive the same 404 as a missing file.
-    if (file.source === 'sign_document' || file.source === 'sign_sealed' || file.source === 'sign_certificate' || file.source === 'sign_attachment' || file.source === 'sign_deposit_qr' || file.source === 'sign_template_docx') {
-      const { rows } = await sql<{ allowed: boolean }>`SELECT ludy_sign.can_read_sign_file(${file.id}::uuid) AS allowed`.execute(ctx.trx);
-      if (!rows[0]?.allowed) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
-    }
-    // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
-    if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');
-    const { original_deleted_at: _deleted, ...rest } = file;
-    return rest;
+    const file = await readAccessibleOrgFile(ctx, input.id);
+    return {
+      id: file.id,
+      filename: file.filename,
+      content_type: file.content_type,
+      storage_key: file.storage_key,
+      generation: file.generation,
+      sha256: file.sha256,
+      size_bytes: file.size_bytes,
+      source: file.source,
+    };
   },
 });
 

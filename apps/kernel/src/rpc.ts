@@ -6282,16 +6282,41 @@ export function createRpcHandler(
         download: os.financeMonthEnd.taxFilingReceipts.download.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const meta = await runtime.query<TaxFilingReceiptMeta>('finance.tax_filing_receipt.meta', input, { actor, orgId });
+            // Defense-in-depth (#8257): enforce kernel.file.get (can_read_sign_file + original_deleted_at) and
+            // exact file ID + SHA-256 + storage binding at the RPC edge before reading bytes.
+            const file = await runtime.query<{
+              id: string;
+              sha256: string;
+              storage_key: string;
+              generation: string | null;
+              size_bytes: string;
+              source: string;
+            }>('kernel.file.get', { id: meta.fileId }, { actor, orgId });
+            if (
+              file.id !== meta.fileId ||
+              file.source !== 'upload' ||
+              file.sha256.toLowerCase() !== meta.sha256.toLowerCase() ||
+              file.storage_key !== meta.storageKey ||
+              file.generation !== meta.generation ||
+              Number(file.size_bytes) !== meta.sizeBytes
+            ) {
+              throw new DomainError('FORBIDDEN', 403, 'Tệp biên nhận nộp thuế không khớp với bản lưu trữ hợp lệ');
+            }
             if (!store) {
               throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
             }
-            const bytes = await readVerifiedTaxFilingReceipt(store, meta);
+            const bytes = await readVerifiedTaxFilingReceipt(store, {
+              ...meta,
+              sha256: file.sha256.toLowerCase(),
+              storageKey: file.storage_key,
+              generation: file.generation,
+            });
             return {
               receiptId: meta.receiptId,
               fileName: meta.fileName,
               contentType: meta.contentType,
               sizeBytes: meta.sizeBytes,
-              sha256: meta.sha256,
+              sha256: file.sha256.toLowerCase(),
               contentBase64: Buffer.from(bytes).toString('base64'),
             };
           }),
