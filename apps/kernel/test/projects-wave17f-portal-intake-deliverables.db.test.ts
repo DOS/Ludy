@@ -12,7 +12,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type PersonalDataErasure } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   PORTAL_SESSION_HEADER,
   PROJECT_INTAKE_PAGE_PREFIX,
@@ -679,7 +679,7 @@ suite('Wave 17F Client Portal v2: Public Intake Forms, Curated Deliverable Downl
       orgId,
       false,
     );
-    const erased = await runtime.execute<PersonalDataErasure>(
+    const erased = await runtime.execute<{ erased: Array<{ column: string; rows: number }> }>(
       'kernel.personal_data.erase',
       { value: 'pdpl17f@example.com' },
       { actor: asMfa('owner'), orgId, idempotencyKey: randomUUID() },
