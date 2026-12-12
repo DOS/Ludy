@@ -117,7 +117,7 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
       .where('d.legal_entity_id', '=', legalEntityId)
       .where('d.period_month', '<', beforeDate);
     if (codes !== undefined) {
-      q = q.where('d.account_code', 'in', codes as string[]);
+      q = q.where(sql<boolean>`d.account_code COLLATE pg_catalog.ucs_basic IN (${sql.join(codes)})`);
     } else {
       q = q.where(sql<boolean>`d.account_code NOT LIKE '131%'`).where(sql<boolean>`d.account_code NOT LIKE '331%'`);
     }
@@ -135,11 +135,11 @@ function openingBalances(ctx: QueryContext, legalEntityId: string, beforeDate: s
       .where('l.org_id', '=', ctx.orgId)
       .where('l.legal_entity_id', '=', legalEntityId);
     if (codes !== undefined) {
-      q = q.where('l.account_code', 'in', codes as string[]);
+      q = q.where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic IN (${sql.join(codes)})`);
     } else {
       q = q
-        .where('l.account_code', '>=', sql.lit(prefix))
-        .where('l.account_code', '<', sql.lit(upper))
+        .where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic >= ${sql.lit(prefix)}`)
+        .where(sql<boolean>`l.account_code COLLATE pg_catalog.ucs_basic < ${sql.lit(upper)}`)
         .where('l.account_code', 'like', sql.lit(`${prefix}%`));
     }
     return q

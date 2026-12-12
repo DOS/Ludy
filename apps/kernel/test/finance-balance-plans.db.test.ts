@@ -14,9 +14,9 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { CashForecast, FinanceHomeMoney, FinanceOverview } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
-import { financeCommands, financeQueries, type FinancialStatements, type LedgerReport } from '@ludy/mod-finance';
+import { balances, financeCommands, financeQueries, type FinancialStatements, type LedgerReport } from '@ludy/mod-finance';
 import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -241,102 +241,60 @@ suite('finance balance rollup plans and parity (#8171)', () => {
       expect(seqScans, `${label}: unexpected Seq Scan in ${JSON.stringify(nodes)}`).toEqual([]);
     };
 
-    // 1. Opening / B01 non-131/331 rollup from period_balance_delta.
-    const b01RollupNodes = await explainNodes(
-      perfOrgId,
-      `SELECT d.account_code, NULL::uuid AS party_id, false AS reversal, sum(d.debit) AS debit, sum(d.credit) AS credit
-       FROM ludy_finance.period_balance_delta AS d
-       WHERE d.org_id = $1::uuid
-         AND d.legal_entity_id = $2::uuid
-         AND d.period_month <= $3::date
-         AND d.account_code NOT LIKE '131%'
-         AND d.account_code NOT LIKE '331%'
-       GROUP BY d.account_code`,
-      [perfOrgId, perfEntityId, '2025-03-01'],
-    );
-    assertNoSeqScan('B01 non-party rollup', b01RollupNodes);
+    const balanceCtx = { trx: db, orgId: perfOrgId } as unknown as QueryContext;
+    const explainBalances = (from: string | null, to: string, withoutClosing: boolean, prefixes?: readonly string[]) => {
+      const compiled = balances(balanceCtx, perfEntityId, from, to, withoutClosing, prefixes).compile();
+      return explainNodes(perfOrgId, compiled.sql, [...compiled.parameters]);
+    };
     const deltaIndexes = new Set(['period_balance_delta_month_idx', 'period_balance_delta_acct_pat_idx', 'period_balance_delta_balance_idx']);
+    const entryDateIndexes = new Set(['journal_entry_entity_date_idx', 'journal_entry_date_idx']);
+
+    // 1. Real B01 as-of month-end query from balances(): non-131/331 via period_balance_delta UNION ALL 131%/331% via journal_line_entity_acct_pat_idx.
+    const b01Nodes = await explainBalances(null, '2025-03-31', false);
+    assertNoSeqScan('B01 as-of month-end balances()', b01Nodes);
     expect(
-      b01RollupNodes.some((n) => n.indexName !== null && deltaIndexes.has(n.indexName)),
-      `B01 non-party rollup should use period_balance_delta index, got ${JSON.stringify(b01RollupNodes)}`,
+      b01Nodes.some((n) => n.indexName !== null && deltaIndexes.has(n.indexName)),
+      `B01 month-end should use period_balance_delta index, got ${JSON.stringify(b01Nodes)}`,
+    ).toBe(true);
+    expect(
+      b01Nodes.some((n) => n.indexName === 'journal_line_entity_acct_pat_idx'),
+      `B01 month-end 131%/331% branches should use journal_line_entity_acct_pat_idx, got ${JSON.stringify(b01Nodes)}`,
     ).toBe(true);
 
-    // 2. 111%/112% cash rollup from period_balance_delta using leakproof range predicates under RLS.
-    const cashRollupNodes = await explainNodes(
-      perfOrgId,
-      `SELECT d.account_code, NULL::uuid AS party_id, false AS reversal, sum(d.debit) AS debit, sum(d.credit) AS credit
-       FROM ludy_finance.period_balance_delta AS d
-       WHERE d.org_id = $1::uuid
-         AND d.legal_entity_id = $2::uuid
-         AND d.period_month <= $3::date
-         AND ((d.account_code >= '111' AND d.account_code < '112' AND d.account_code LIKE '111%')
-           OR (d.account_code >= '112' AND d.account_code < '113' AND d.account_code LIKE '112%'))
-       GROUP BY d.account_code`,
-      [perfOrgId, perfEntityId, '2025-03-01'],
-    );
-    assertNoSeqScan('111%/112% cash rollup', cashRollupNodes);
+    // 2. Real 111%/112% cash rollup from balances() using leakproof COLLATE pg_catalog.ucs_basic range predicates under RLS (no journal_line scan).
+    const cashRollupNodes = await explainBalances(null, '2025-03-31', false, ['111', '112']);
+    assertNoSeqScan('111%/112% cash balances()', cashRollupNodes);
     expect(
       cashRollupNodes.some((n) => n.indexName !== null && deltaIndexes.has(n.indexName)),
       `111%/112% cash rollup should use period_balance_delta index, got ${JSON.stringify(cashRollupNodes)}`,
     ).toBe(true);
-
-    // 3. 131%/331% party read from journal_line using leakproof >=/< range predicates under RLS (Index Only Scan on journal_line_entity_acct_pat_idx).
-    const partyNodes = await explainNodes(
-      perfOrgId,
-      `SELECT jl.account_code, COALESCE(dp.duplicate_of, jl.party_id) AS party_id,
-              j.reverses_entry_id IS NOT NULL AS reversal, sum(jl.debit) AS debit, sum(jl.credit) AS credit
-       FROM ludy_finance.journal_line AS jl
-       INNER JOIN ludy_finance.journal_entry AS j ON j.org_id = jl.org_id AND j.id = jl.entry_id
-       LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = jl.org_id AND dp.id = jl.party_id
-       WHERE jl.org_id = $1::uuid
-         AND jl.legal_entity_id = $2::uuid
-         AND jl.account_code >= '131' AND jl.account_code < '132' AND jl.account_code LIKE '131%'
-         AND j.org_id = $1::uuid
-         AND j.legal_entity_id = $2::uuid
-         AND j.entry_date <= $3::date
-       GROUP BY jl.account_code, COALESCE(dp.duplicate_of, jl.party_id), j.reverses_entry_id IS NOT NULL
-       UNION ALL
-       SELECT jl.account_code, COALESCE(dp.duplicate_of, jl.party_id) AS party_id,
-              j.reverses_entry_id IS NOT NULL AS reversal, sum(jl.debit) AS debit, sum(jl.credit) AS credit
-       FROM ludy_finance.journal_line AS jl
-       INNER JOIN ludy_finance.journal_entry AS j ON j.org_id = jl.org_id AND j.id = jl.entry_id
-       LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = jl.org_id AND dp.id = jl.party_id
-       WHERE jl.org_id = $1::uuid
-         AND jl.legal_entity_id = $2::uuid
-         AND jl.account_code >= '331' AND jl.account_code < '332' AND jl.account_code LIKE '331%'
-         AND j.org_id = $1::uuid
-         AND j.legal_entity_id = $2::uuid
-         AND j.entry_date <= $3::date
-       GROUP BY jl.account_code, COALESCE(dp.duplicate_of, jl.party_id), j.reverses_entry_id IS NOT NULL`,
-      [perfOrgId, perfEntityId, '2025-03-31'],
-    );
-    assertNoSeqScan('131%/331% party read', partyNodes);
     expect(
-      partyNodes.some((n) => n.indexName === 'journal_line_entity_acct_pat_idx'),
-      `131%/331% read should use journal_line_entity_acct_pat_idx, got ${JSON.stringify(partyNodes)}`,
+      cashRollupNodes.some((n) => n.relationName === 'journal_line'),
+      `111%/112% month-end cash rollup should not touch journal_line, got ${JSON.stringify(cashRollupNodes)}`,
+    ).toBe(false);
+
+    // 3. Real mid-month as-of query from balances(): period_balance_delta (< monthStart) UNION ALL partial current month UNION ALL 131%/331%.
+    const midMonthNodes = await explainBalances(null, '2025-03-15', false);
+    assertNoSeqScan('mid-month as-of balances()', midMonthNodes);
+    expect(
+      midMonthNodes.some((n) => n.indexName !== null && deltaIndexes.has(n.indexName)),
+      `mid-month as-of should use period_balance_delta index, got ${JSON.stringify(midMonthNodes)}`,
+    ).toBe(true);
+    expect(
+      midMonthNodes.some((n) => n.indexName !== null && entryDateIndexes.has(n.indexName)),
+      `mid-month partial branch should use journal_entry date index, got ${JSON.stringify(midMonthNodes)}`,
+    ).toBe(true);
+    expect(
+      midMonthNodes.some((n) => n.indexName === 'journal_line_entity_acct_pat_idx'),
+      `mid-month 131%/331% branches should use journal_line_entity_acct_pat_idx, got ${JSON.stringify(midMonthNodes)}`,
     ).toBe(true);
 
-    // 4. Period [from, to] read (B02 / partial month) using journal_entry_entity_date_idx.
-    const periodNodes = await explainNodes(
-      perfOrgId,
-      `SELECT l.account_code, COALESCE(dp.duplicate_of, l.party_id) AS party_id,
-              j.reverses_entry_id IS NOT NULL AS reversal, sum(l.debit) AS debit, sum(l.credit) AS credit
-       FROM ludy_finance.journal_line AS l
-       INNER JOIN ludy_finance.journal_entry AS j ON j.org_id = l.org_id AND j.id = l.entry_id
-       LEFT JOIN ludy_kernel.party AS dp ON dp.org_id = l.org_id AND dp.id = l.party_id
-       WHERE l.org_id = $1::uuid
-         AND l.legal_entity_id = $2::uuid
-         AND j.org_id = $1::uuid
-         AND j.legal_entity_id = $2::uuid
-         AND j.entry_date >= $3::date
-         AND j.entry_date <= $4::date
-       GROUP BY l.account_code, COALESCE(dp.duplicate_of, l.party_id), j.reverses_entry_id IS NOT NULL`,
-      [perfOrgId, perfEntityId, '2025-03-01', '2025-03-31'],
-    );
-    assertNoSeqScan('period [from, to] read', periodNodes);
+    // 4. Real B02 period [from, to] query (withoutClosing = true, with NOT EXISTS 911% filter) using journal_entry date index.
+    const b02Nodes = await explainBalances('2025-03-01', '2025-03-31', true);
+    assertNoSeqScan('B02 period [from, to] balances()', b02Nodes);
     expect(
-      periodNodes.some((n) => n.indexName === 'journal_entry_entity_date_idx' || n.indexName === 'journal_entry_date_idx'),
-      `period [from, to] read should use journal_entry date index, got ${JSON.stringify(periodNodes)}`,
+      b02Nodes.some((n) => n.indexName !== null && entryDateIndexes.has(n.indexName)),
+      `B02 period [from, to] read should use journal_entry date index, got ${JSON.stringify(b02Nodes)}`,
     ).toBe(true);
   }, 300_000);
 
@@ -377,11 +335,11 @@ suite('finance balance rollup plans and parity (#8171)', () => {
     await post('2025-01-18', [{ account: '131', debit: '4000000', party: customerDup }, { account: '5111', credit: '4000000' }], 'Ban hang KH trung');
     await post('2025-01-20', [{ account: '6422', debit: '3000000' }, { account: '331', credit: '3000000', party: vendor }], 'Chi phi NCC');
     const jan22 = await post('2025-01-22', [{ account: '6422', debit: '1500000' }, { account: '1111', credit: '1500000' }], 'Chi phi sai');
-    await post('2025-01-25', [{ account: '1111', debit: '1500000' }, { account: '6422', credit: '1500000' }], 'Dao chi phi sai', jan22);
+    await post('2025-01-25', [{ account: '6422', credit: '1500000' }, { account: '1111', debit: '1500000' }], 'Dao chi phi sai', jan22);
     const jan28 = await post('2025-01-28', [{ account: '6422', debit: '2000000' }, { account: '1121', credit: '2000000' }], 'Chi phi dao thang sau');
 
     // Month 2 (2025-02): cross-month reversal, duplicate-party receipt netting into customer advance, supplier payment, sale, and 911 closing.
-    await post('2025-02-05', [{ account: '1121', debit: '2000000' }, { account: '6422', credit: '2000000' }], 'Dao chi phi thang 1', jan28);
+    await post('2025-02-05', [{ account: '6422', credit: '2000000' }, { account: '1121', debit: '2000000' }], 'Dao chi phi thang 1', jan28);
     await post('2025-02-10', [{ account: '1121', debit: '17000000' }, { account: '131', credit: '17000000', party: customerKept }], 'Thu tien KH (gom ca KH trung va tra truoc)');
     await post('2025-02-12', [{ account: '331', debit: '1200000', party: vendor }, { account: '1121', credit: '1200000' }], 'Tra tien NCC');
     await post('2025-02-20', [{ account: '1111', debit: '5000000' }, { account: '5111', credit: '5000000' }], 'Ban hang tien mat');

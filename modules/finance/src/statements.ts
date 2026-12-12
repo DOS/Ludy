@@ -154,15 +154,16 @@ function prefixLike(prefix: string) {
   return sql.lit(`${prefix}%`);
 }
 
-// Leakproof B-tree range predicate (>= lower AND < upper) paired with LIKE for exactness.
+// Leakproof bytewise (COLLATE pg_catalog.ucs_basic) B-tree range predicate (>= lower AND < upper) paired with LIKE for exactness.
 // PostgreSQL RLS (security_barrier) forbids pushing non-leakproof LIKE into an index scan key,
-// whereas text >= and < are leakproof and push directly into standard B-tree indexes.
+// whereas text >= and < with COLLATE pg_catalog.ucs_basic are leakproof, immune to numeric ICU collations (where '1121' >= '113'),
+// and push directly into our COLLATE pg_catalog.ucs_basic B-tree indexes.
 function prefixConditionSql(col: ReturnType<typeof sql.ref>, prefix: string) {
   const { lower, upper } = digitPrefixRange(prefix);
   const like = prefixLike(prefix);
   return upper !== null
-    ? sql<boolean>`(${col} >= ${sql.lit(lower)} AND ${col} < ${sql.lit(upper)} AND ${col} LIKE ${like})`
-    : sql<boolean>`(${col} >= ${sql.lit(lower)} AND ${col} LIKE ${like})`;
+    ? sql<boolean>`(${col} COLLATE pg_catalog.ucs_basic >= ${sql.lit(lower)} AND ${col} COLLATE pg_catalog.ucs_basic < ${sql.lit(upper)} AND ${col} LIKE ${like})`
+    : sql<boolean>`(${col} COLLATE pg_catalog.ucs_basic >= ${sql.lit(lower)} AND ${col} LIKE ${like})`;
 }
 
 function partitionAccountPrefixes(prefixes?: readonly string[]): {
