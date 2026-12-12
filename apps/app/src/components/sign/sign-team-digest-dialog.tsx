@@ -35,6 +35,8 @@ import {
   buildTeamDigestText,
   TEAM_DIGEST_SIGNER_BUCKETS,
   TEAM_DIGEST_UNASSIGNED,
+  teamDigestSendersUnknown,
+  teamDigestSignersTruncated,
   vnYmdFromIso,
   type TeamDigest,
   type TeamDigestCaveats,
@@ -317,6 +319,11 @@ export function SignTeamDigestPanel({
           <AlertDescription className="text-xs">{t('truncatedNote')}</AlertDescription>
         </Alert>
       ) : null}
+      {caveats.sendersUnknown ? (
+        <Alert data-testid="sign-team-digest-senders-unknown">
+          <AlertDescription className="text-xs">{t('sendersUnknownNote')}</AlertDescription>
+        </Alert>
+      ) : null}
 
       {vy ? (
         <div data-testid="sign-team-digest-vy" className="space-y-2 rounded-md border border-border bg-muted/20 p-3">
@@ -452,12 +459,14 @@ export function SignTeamDigestDialog({ open, onOpenChange, slug, canUseVy = fals
     queryKey: ['sign', 'team-digest', orgKey, 'signers'],
     queryFn: async () => {
       const pages = await Promise.all(
-        TEAM_DIGEST_SIGNER_BUCKETS.map((bucket) =>
-          signApi.getSignerProgress({ bucket, limit: RENEWAL_CALENDAR_SOURCE_LIMIT }),
-        ),
+        TEAM_DIGEST_SIGNER_BUCKETS.map(async (bucket) => {
+          const page = await signApi.getSignerProgress({ bucket, limit: RENEWAL_CALENDAR_SOURCE_LIMIT });
+          return { bucket, items: page.items, counts: page.counts };
+        }),
       );
       const items: SignSignerProgressItem[] = pages.flatMap((page) => page.items);
-      return { items, truncated: pages.some((page) => page.items.length >= RENEWAL_CALENDAR_SOURCE_LIMIT) };
+      // The server counts every row in a bucket, so a page shorter than its count was cut off.
+      return { items, truncated: teamDigestSignersTruncated(pages) };
     },
     enabled: open && signersSupported,
     retry: false,
@@ -486,6 +495,7 @@ export function SignTeamDigestDialog({ open, onOpenChange, slug, canUseVy = fals
   const signersError = signersSupported && signersQuery.isError;
   const installmentsError = installmentsSupported && installmentsQuery.isError;
   const renewalsError = renewalsSupported && renewalsQuery.isError;
+  const envelopesError = envelopesSupported && envelopesQuery.isError;
   const isLoading =
     (signersSupported && signersQuery.isLoading) ||
     (installmentsSupported && installmentsQuery.isLoading) ||
@@ -496,19 +506,6 @@ export function SignTeamDigestDialog({ open, onOpenChange, slug, canUseVy = fals
 
   const installmentsData = installmentsQuery.data;
   const renewalItems = renewalsQuery.data?.items;
-  const caveats: TeamDigestCaveats = useMemo(
-    () => ({
-      signersMissing: signersError,
-      installmentsMissing: installmentsError,
-      renewalsMissing: renewalsError,
-      truncated:
-        Boolean(signersQuery.data?.truncated) ||
-        (installmentsData !== undefined && installmentsData.totalMatched > installmentsData.items.length) ||
-        (renewalItems !== undefined && renewalItems.length >= RENEWAL_CALENDAR_SOURCE_LIMIT),
-    }),
-    [signersError, installmentsError, renewalsError, signersQuery.data, installmentsData, renewalItems],
-  );
-
   const digest = useMemo(
     () =>
       buildTeamDigest({
@@ -522,6 +519,38 @@ export function SignTeamDigestDialog({ open, onOpenChange, slug, canUseVy = fals
         members,
       }),
     [t, installmentsData, signersQuery.data, renewalItems, renewalsQuery.data, envelopesQuery.data, members],
+  );
+
+  const paymentCount = digest.staff.reduce((sum, staff) => sum + staff.overduePayments.length, 0);
+  const caveats: TeamDigestCaveats = useMemo(
+    () => ({
+      signersMissing: signersError,
+      installmentsMissing: installmentsError,
+      renewalsMissing: renewalsError,
+      truncated:
+        Boolean(signersQuery.data?.truncated) ||
+        (installmentsData !== undefined && installmentsData.totalMatched > installmentsData.items.length) ||
+        (renewalItems !== undefined && renewalItems.length >= RENEWAL_CALENDAR_SOURCE_LIMIT),
+      // Payments map to a sender through the latest completed contracts; say so when that list is incomplete.
+      sendersUnknown: teamDigestSendersUnknown({
+        paymentCount,
+        envelopesSupported,
+        envelopesFailed: envelopesError,
+        envelopes: envelopesQuery.data,
+      }),
+    }),
+    [
+      signersError,
+      installmentsError,
+      renewalsError,
+      signersQuery.data,
+      installmentsData,
+      renewalItems,
+      paymentCount,
+      envelopesSupported,
+      envelopesError,
+      envelopesQuery.data,
+    ],
   );
 
   // Results are kept per org they were asked for, so a late reply never shows on another business.

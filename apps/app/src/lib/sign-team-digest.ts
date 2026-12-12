@@ -122,6 +122,8 @@ export interface TeamDigestCaveats {
   installmentsMissing?: boolean | undefined;
   renewalsMissing?: boolean | undefined;
   truncated?: boolean | undefined;
+  /** The sender list was cut off or failed, so some payments may sit in the unassigned group. */
+  sendersUnknown?: boolean | undefined;
 }
 
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -555,6 +557,34 @@ function staffSectionLines(staff: TeamDigestStaff, locale: TeamDigestLocale): st
   return lines;
 }
 
+/** True when the server counted more rows in a pending signer bucket than the page it returned. */
+export function teamDigestSignersTruncated(
+  pages: readonly {
+    bucket: TeamDigestSignerBucket;
+    items: readonly unknown[];
+    counts?: Partial<Record<TeamDigestSignerBucket, number>> | null | undefined;
+  }[],
+): boolean {
+  return pages.some((page) => (page.counts?.[page.bucket] ?? 0) > page.items.length);
+}
+
+/**
+ * True when payments may sit in the unassigned group only because the sender list was incomplete:
+ * the completed contract list failed, was cut off, or is not available, and there are payments to map.
+ */
+export function teamDigestSendersUnknown(input: {
+  paymentCount: number;
+  envelopesSupported: boolean;
+  envelopesFailed: boolean;
+  envelopes?: { items: readonly unknown[]; hasMore?: boolean | undefined; totalCount?: number | undefined } | null | undefined;
+}): boolean {
+  if (input.paymentCount <= 0) return false;
+  if (!input.envelopesSupported || input.envelopesFailed) return true;
+  const page = input.envelopes;
+  if (!page) return false;
+  return page.hasMore === true || (page.totalCount ?? 0) > page.items.length;
+}
+
 function caveatLines(caveats: TeamDigestCaveats, locale: TeamDigestLocale): string[] {
   const lines: string[] = [];
   if (caveats.signersMissing) {
@@ -583,6 +613,13 @@ function caveatLines(caveats: TeamDigestCaveats, locale: TeamDigestLocale): stri
       locale === 'en'
         ? 'Note: only the first 100 items of each source were read, so later items may be missing.'
         : 'Lưu ý: chỉ đọc 100 mục đầu của mỗi nguồn, có thể thiếu mục về sau.',
+    );
+  }
+  if (caveats.sendersUnknown) {
+    lines.push(
+      locale === 'en'
+        ? 'Note: the sender of some payments is unknown, so they may be listed under System / former member.'
+        : 'Lưu ý: chưa rõ người gửi của một số khoản thu, khoản đó có thể nằm ở nhóm Hệ thống / Thành viên cũ.',
     );
   }
   return lines;

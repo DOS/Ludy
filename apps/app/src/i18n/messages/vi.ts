@@ -37454,6 +37454,7 @@ export const vi = {
       installmentsPartialError: 'Không tải được các kỳ thu quá hạn. Bản tin chưa có phần này.',
       renewalsPartialError: 'Không tải được danh sách gia hạn và khoản cọc. Bản tin chưa có phần này.',
       truncatedNote: 'Bản tin chỉ đọc 100 mục đầu của mỗi nguồn, nên có thể thiếu mục về sau.',
+      sendersUnknownNote: 'Chưa rõ người gửi của một số khoản thu, nên khoản đó có thể nằm ở nhóm Hệ thống / Thành viên cũ.',
       emptyTitle: 'Tuần này nhóm chưa có việc cần theo dõi',
       emptyHint: 'Khi có người chờ ký, khoản thu quá hạn hoặc hợp đồng sắp gia hạn trong 30 ngày, việc sẽ hiện ở đây theo từng người.',
       summaryLine: '{signers, plural, other {# chờ ký}}, {payments, plural, other {# khoản quá hạn}}, {renewals, plural, other {# sắp gia hạn}}.',

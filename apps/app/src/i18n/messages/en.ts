@@ -37450,6 +37450,7 @@ export const en = {
       installmentsPartialError: 'Could not load overdue installments. The digest leaves this part out.',
       renewalsPartialError: 'Could not load renewals and deposits. The digest leaves this part out.',
       truncatedNote: 'The digest reads only the first 100 items of each source, so later items may be missing.',
+      sendersUnknownNote: 'The sender of some payments is unknown, so they may be listed under System / former member.',
       emptyTitle: 'Nothing for the team to chase this week',
       emptyHint: 'Pending signers, overdue payments and renewals due in the next 30 days show here, grouped by person.',
       summaryLine: '{signers, plural, one {# pending signer} other {# pending signers}}, {payments, plural, one {# overdue payment} other {# overdue payments}}, {renewals, plural, one {# renewal due} other {# renewals due}}.',

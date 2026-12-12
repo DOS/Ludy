@@ -34,6 +34,8 @@ import {
   buildTeamDigest,
   buildTeamDigestText,
   sumTeamDigestByCurrency,
+  teamDigestSendersUnknown,
+  teamDigestSignersTruncated,
   vnYmdFromIso,
   type TeamDigest,
 } from '../src/lib/sign-team-digest.ts';
@@ -436,6 +438,48 @@ describe('team digest copy texts', () => {
     expect(mergeTeamDigestVyLines(null, ['b1'])).toEqual(['b1']);
     expect(mergeTeamDigestVyLines(undefined, undefined)).toEqual([]);
     expect(teamDigestVyLinesFromDraft('- one\n\n* two\nthree\nfour')).toEqual(['one', 'two', 'three']);
+  });
+
+  it('flags unknown senders when the completed contract list failed or was cut off, in every copy and on screen', () => {
+    const page = { items: ENVELOPES };
+    expect(teamDigestSendersUnknown({ paymentCount: 5, envelopesSupported: true, envelopesFailed: false, envelopes: page })).toBe(false);
+    expect(
+      teamDigestSendersUnknown({ paymentCount: 5, envelopesSupported: true, envelopesFailed: false, envelopes: { ...page, hasMore: true } }),
+    ).toBe(true);
+    expect(
+      teamDigestSendersUnknown({ paymentCount: 5, envelopesSupported: true, envelopesFailed: false, envelopes: { ...page, totalCount: 140 } }),
+    ).toBe(true);
+    expect(teamDigestSendersUnknown({ paymentCount: 5, envelopesSupported: true, envelopesFailed: true })).toBe(true);
+    expect(teamDigestSendersUnknown({ paymentCount: 5, envelopesSupported: false, envelopesFailed: false })).toBe(true);
+    // No payments to map: nothing can be misattributed.
+    expect(teamDigestSendersUnknown({ paymentCount: 0, envelopesSupported: true, envelopesFailed: true })).toBe(false);
+
+    const digest = sampleDigest();
+    const caveats = { sendersUnknown: true };
+    expect(buildTeamDigestText(digest, 'en', { caveats })).toContain(
+      'Note: the sender of some payments is unknown, so they may be listed under System / former member.',
+    );
+    for (const staff of digest.staff) {
+      expect(buildStaffDigestText(staff, digest.todayYmd, 'vi', caveats)).toContain(
+        'Lưu ý: chưa rõ người gửi của một số khoản thu, khoản đó có thể nằm ở nhóm Hệ thống / Thành viên cũ.',
+      );
+    }
+    expect(buildStaffDigestText(staffOf(digest, STAFF_LAN), digest.todayYmd, 'vi')).not.toContain('chưa rõ người gửi');
+
+    const html = renderWith(<SignTeamDigestPanel digest={digest} caveats={caveats} />);
+    expect(html).toContain('data-testid="sign-team-digest-senders-unknown"');
+    expect(renderWith(<SignTeamDigestPanel digest={digest} />)).not.toContain('sign-team-digest-senders-unknown');
+  });
+
+  it('treats a signer bucket as cut off only when the server counted more rows than it returned', () => {
+    const counts = { all: 120, not_opened: 100, opened_not_signed: 3, expiring_soon: 0, signed: 17 };
+    const hundred = Array.from({ length: 100 }, (_, index) => index);
+    expect(teamDigestSignersTruncated([{ bucket: 'not_opened', items: hundred, counts }])).toBe(false);
+    expect(
+      teamDigestSignersTruncated([{ bucket: 'not_opened', items: hundred, counts: { ...counts, not_opened: 101 } }]),
+    ).toBe(true);
+    expect(teamDigestSignersTruncated([{ bucket: 'opened_not_signed', items: [1, 2], counts }])).toBe(true);
+    expect(teamDigestSignersTruncated([{ bucket: 'expiring_soon', items: [] }])).toBe(false);
   });
 });
 
