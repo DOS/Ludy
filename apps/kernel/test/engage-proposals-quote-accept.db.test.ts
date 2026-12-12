@@ -372,7 +372,7 @@ suite('the quote acceptance twin (#6820)', () => {
     await h.q('ALTER TABLE ludy_kernel.conversation DISABLE TRIGGER party_linked_by_stamp');
     await h.q('UPDATE ludy_kernel.conversation SET party_linked_by = NULL WHERE org_id = $1 AND id = ANY($2::uuid[])', [h.orgId, [byPerson.conversation, byApp.conversation]]);
     await h.q('ALTER TABLE ludy_kernel.conversation ENABLE ALWAYS TRIGGER party_linked_by_stamp');
-    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270516050000_ludy_kernel_conversation_party_linked_by_backfill.sql', import.meta.url)), 'utf8');
+    const file = readFileSync(fileURLToPath(new URL('../../../supabase/migrations/20270516090000_ludy_kernel_conversation_party_linked_by_backfill.sql', import.meta.url)), 'utf8');
     const backfill = file.slice(file.indexOf('WITH grant_links'));
     await h.q(backfill);
     await h.q(backfill);

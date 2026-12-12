@@ -6,7 +6,7 @@
 --   2. A trigger stamps it from the sealed context and never from what a statement says: in the engage write context every new or changed link is 'grant'. Outside it a command
 --      names the value (a person's link: 'person'; an inherited link keeps its source's); a party set with no value fails closed as 'grant'; no party clears the mark.
 --      It is named so that it fires after agent_write_guard (alphabetical), which therefore judges the statement the command wrote, not the stamp.
--- The check is added NOT VALID and the backfill of the old rows (with the validation and the bounded audit scan) is the next file, 20270516050000, so this one holds its lock only for the
+-- The check is added NOT VALID and the backfill of the old rows (with the validation and the bounded audit scan) is the next file, 20270516090000, so this one holds its lock only for the
 -- column, the grant and the trigger. Until that file runs a link of an old thread has no mark, which the citation refuses (only 'person' counts). Idempotent.
 SET LOCAL lock_timeout = '2s';
 

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- Backfill of conversation.party_linked_by (#8188), after 20270516040000 added the column, the check and the stamp. Kept apart so the audit_event scan and the validation do not run under the
+-- Backfill of conversation.party_linked_by (#8188), after 20270516080000 added the column, the check and the stamp. Kept apart so the audit_event scan and the validation do not run under the
 -- lock the column took.
 --   1. The check is validated (every old row is null, so it passes).
 --   2. An existing link stays 'person' unless the audit trail shows the MCP twin made it, on that thread or on a sibling of the same customer that took it in the twin's cascade. The audit scan is bounded
