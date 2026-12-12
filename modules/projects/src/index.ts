@@ -11,7 +11,16 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
-import { projectsPortfolioOverview } from './portfolio.ts';
+import {
+  projectsPortfolioExecutiveBriefInputs,
+  projectsPortfolioOverview,
+  type ProjectPortfolioExecutiveBriefInputs,
+} from './portfolio.ts';
+export {
+  projectsPortfolioExecutiveBriefInputs,
+  projectsPortfolioOverview,
+  type ProjectPortfolioExecutiveBriefInputs,
+};
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
 import {
   tasksFromSourceConfirm,
@@ -399,7 +408,9 @@ import {
   projectTriageQueries,
   projectTriageReopen,
   projectTriageSnooze,
+  projectTriageVyInputs,
   type ProjectTriageAssistSource,
+  type ProjectTriageVyInputsSource,
 } from './triage.ts';
 import { roadmapSignalCommands, roadmapSignalQueries } from './roadmap-signals.ts';
 export {
@@ -411,6 +422,7 @@ export {
 } from './roadmap-mail.ts';
 export {
   type ProjectTriageAssistSource,
+  type ProjectTriageVyInputsSource,
   projectTriageAccept,
   projectTriageAssistSource,
   projectTriageCreate,
@@ -419,6 +431,7 @@ export {
   projectTriageMerge,
   projectTriageReopen,
   projectTriageSnooze,
+  projectTriageVyInputs,
 };
 export {
   type RoadmapAiChangelogSource,
@@ -651,6 +664,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectUnassignedTasks,
   projectTaskProjects,
   projectsToday,
+  projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,

@@ -19,7 +19,7 @@
 //   engage.channel_broken           a Social or messaging channel whose sign-in expired or broke (kernel.wake.channels)  window: the day the status changed
 //   social.post_failed              a post a channel failed to publish, in the last week (social.wake.facts)           window: the day it failed
 //   social.queue_low                a queue that ran low and told the team (social.wake.facts)                         window: the day of the dip
-//   social.occasion_ahead           an occasion of the campaign pack (Tết, 8/3, 20/10, Black Friday) is three weeks away (pure date rules, no read)   window: the occasion's day
+//   social.occasion_ahead           an occasion of the campaign pack (Tết, 8/3, 20/10, Black Friday) is three weeks away (social.wake.occasions filters switched-off occasions)   window: the occasion's day
 //   ads.pace_over                   a monthly cap on course to be passed (from ads.mcp.flags, as the Ads screen)       window: the month
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
@@ -34,11 +34,13 @@ import {
   zEngageWakeContactShares,
   zEngageWakeConversations,
   zEngageWakeCrm,
+  zEngageWakeCrmDueBack,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeEmail,
   zEngageWakeLeads,
+  zEngageWakeOccasions,
   zEngageWakeSocial,
   zAdsFlag,
   type AdsFlag,
@@ -46,6 +48,7 @@ import {
   type EngageWakeContactShares,
   type EngageWakeConversations,
   type EngageWakeCrm,
+  type EngageWakeCrmDueBack,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
@@ -178,6 +181,20 @@ export function crmReviewAskItems(read: EngageWakeCrmReviewAsks): LineWakeItem[]
   );
 }
 
+// Customer due-back wake rule (crm.wake.due_back, #8179): once per (party, event type, due window) via composite seen-key.
+export function crmDueBackItems(read: EngageWakeCrmDueBack): LineWakeItem[] {
+  return read.items.map((r) => ({
+    type: 'engage.customer_due_back',
+    key: `engage_customer_due_back:${r.partyId}:${r.eventTypeId}:${r.dueOn}`,
+    data: {
+      party_id: r.partyId,
+      event_type_id: r.eventTypeId,
+      last_booking_id: r.lastBookingId,
+      due_on: r.dueOn,
+    },
+  }));
+}
+
 // Social's wave 2 rules (social.wake.facts): a failed post (one wake per channel's variant and day) and a queue that dipped (a new dip after a refill is a new instant, so a new window).
 export function socialItems(read: EngageWakeSocial): LineWakeItem[] {
   const out: LineWakeItem[] = [];
@@ -200,10 +217,13 @@ export const OCCASION_KEY_IDS: Readonly<Record<SocialPackOccasion, string>> = Ob
   black_friday: '00000000-0000-4000-8000-0000000000a4',
 });
 
-// The occasion campaign pack (#8177): the occasions whose wake is open on `now`'s day in Vietnam (three weeks ahead, and a week more for a late sweep), from the pure date rules of the Social module (the lunar calendar
-// included, no date typed by hand). Every grant is offered the same answer, and the "seen" rule sends each occasion once: the carried data is the occasion word and its day.
-export function occasionItems(now: Date): LineWakeItem[] {
-  return packOccasionsDue(vietnamDayOf(now)).map((o) => ({ type: 'social.occasion_ahead', key: wakeKey('social.occasion_ahead', OCCASION_KEY_IDS[o.id], o.date), data: { occasion: o.id, on: o.date } }));
+// The occasion campaign pack (#8177, #8318): the occasions whose wake is open on `now`'s day in Vietnam (three weeks ahead, and a week more for a late sweep), from the pure date rules of the Social module (the lunar
+// calendar included, no date typed by hand), skipping any occasion the org switched off. The "seen" rule sends each occasion once: the carried data is the occasion word and its day.
+export function occasionItems(now: Date, off: ReadonlySet<SocialPackOccasion> | readonly SocialPackOccasion[] = []): LineWakeItem[] {
+  const muted = off instanceof Set ? off : new Set(off);
+  return packOccasionsDue(vietnamDayOf(now))
+    .filter((o) => !muted.has(o.id))
+    .map((o) => ({ type: 'social.occasion_ahead', key: wakeKey('social.occasion_ahead', OCCASION_KEY_IDS[o.id], o.date), data: { occasion: o.id, on: o.date } }));
 }
 
 // A channel whose sign-in expired or broke (kernel.wake.channels), once for the day its status changed.
@@ -350,7 +370,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -492,6 +512,44 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             }
           }
         }
+        // Customer due-back reminder per booking type (#8179): ids and dueOn calendar day only.
+        // `ludy_kernel.mail_suppression` carries `mcp_sealed_closed`, so post-filter partyIds through SYSTEM-only
+        // `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const dueBack = await readPages<EngageWakeCrmDueBack>(
+          runtime,
+          'crm.wake.due_back',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeCrmDueBack.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (dueBack && dueBack.items.length > 0) {
+          const uniquePartyIds = [...new Set(dueBack.items.map((r) => r.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping due-back customers`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
+          }
+        }
       }
       // A channel's sign-in is the Social app's: with it off no coworker is woken about one (ADR-0053). The engage-scope grant hears it, as the Home flag shows it to the owner.
       if (engage && inboxOn) {
@@ -545,10 +603,15 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           (pages) => ({ postsFailed: pages.flatMap((p) => p.postsFailed), queuesLow: pages.flatMap((p) => p.queuesLow) }),
           (p) => p.postsFailed.length >= ENGAGE_WAKE_ROWS_MAX || p.queuesLow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
-        if (facts) {
-          out.push(...socialItems(facts));
-          // The campaign pack's occasions: a date rule with no read of its own, so it rides the Social facts read: an org without the Social module or its entitlement (no facts) hears nothing for a tool it cannot see.
-          out.push(...occasionItems(now()));
+        if (facts) out.push(...socialItems(facts));
+        // The campaign pack's occasions (#8177, #8318): read the org's off switches only when a pack wake window is open;
+        // fail closed when the read is unavailable (including Social module off/unentitled) or malformed so a switched-off occasion never wakes Uy.
+        const current = now();
+        if (packOccasionsDue(vietnamDayOf(current)).length > 0) {
+          const raw = await readOrNull<unknown>(runtime, 'social.wake.occasions', {}, grant, plan);
+          const parsed = raw === null ? null : zEngageWakeOccasions.safeParse(raw);
+          if (parsed?.success) out.push(...occasionItems(current, parsed.data.off));
+          else if (parsed) console.warn(`[mcp-wake-engage] social.wake.occasions for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
         }
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).

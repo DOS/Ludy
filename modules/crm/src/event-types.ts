@@ -35,6 +35,7 @@ const COLUMNS = [
   'host_user_id',
   'assignment',
   'co_host_user_ids',
+  'due_back_days',
   'active',
   'created_at',
   'updated_at',
@@ -56,6 +57,7 @@ interface Row {
   host_user_id: string;
   assignment: EventTypeAssignment;
   co_host_user_ids: string[];
+  due_back_days: number | null;
   active: boolean;
   created_at: Date | string;
   updated_at: Date | string;
@@ -78,6 +80,7 @@ function view(r: Row): EventType {
     hostUserId: r.host_user_id,
     assignment: r.assignment,
     coHostUserIds: r.co_host_user_ids,
+    dueBackDays: r.due_back_days,
     active: r.active,
     createdAt: new Date(r.created_at).toISOString(),
     updatedAt: new Date(r.updated_at).toISOString(),
@@ -99,6 +102,7 @@ const columnsOf = (input: EventTypeInput) => ({
   host_user_id: input.hostUserId,
   assignment: input.assignment,
   co_host_user_ids: input.coHostUserIds,
+  due_back_days: input.dueBackDays,
 });
 
 function userOf(actor: QueryContext['actor']): string {

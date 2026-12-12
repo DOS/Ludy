@@ -49,6 +49,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
         children,
       ),
     useParams: () => ({ slug: routerState.slug, id: routerState.id }),
+    useSearch: () => ({}),
     useNavigate: () => vi.fn(),
   };
 });

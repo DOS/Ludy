@@ -7,6 +7,13 @@ export const OCCASION_IDS: ReadonlySet<string> = new Set(OCCASIONS.map((o) => o.
 // A post for an occasion is planned this many days before it, at 09:00.
 export const LEAD_DAYS = 3;
 
+// Remove campaign pack occasions the org switched off (#8318); non-pack occasions stay untouched.
+export function filterOffPackOccasions<T extends { id: string }>(items: readonly T[], off: readonly string[]): T[] {
+  if (off.length === 0) return [...items];
+  const muted = new Set(off);
+  return items.filter((item) => !muted.has(item.id));
+}
+
 // When a post for an occasion on `date` (YYYY-MM-DD, local) is planned: LEAD_DAYS before at 09:00; when that has gone
 // by, the next full hour, as long as it is not after the occasion's day; null once the day is over.
 export function occasionStart(date: string, now: Date = new Date()): Date | null {

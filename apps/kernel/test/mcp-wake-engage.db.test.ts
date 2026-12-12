@@ -367,7 +367,8 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
   it('asks nothing of a grant for a line whose scope it does not hold, and sends at most twenty events of a type in a pass, the rest in the next', async () => {
     const asked: string[] = [];
     const spy = { query: async (name: string) => { asked.push(name); throw new Error('not asked'); } } as unknown as Runtime;
-    const feed = engageWakeFeed(spy);
+    // Pin a date outside the four pack occasion wake windows so the quiet-day assertion is deterministic year-round (#8318).
+    const feed = engageWakeFeed(spy, () => new Date('2026-06-15T05:00:00.000Z'));
     const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
     const plan = (scopes: string[], appsOff: string[] = []) => ({ kind: 'company' as const, scopes, appsOff, unansweredHours: 4, replyWindowHours: 3, quoteDays: 5 });
     expect(await feed.read(grant, plan(['ludy.read']))).toEqual([]);
@@ -377,13 +378,21 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.social.draft']));
     expect(asked).toEqual(['kernel.wake.conversations', 'social.wake.facts']);
-    // Engage's scope asks the inbox, leads, contact shares, the CRM's four reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183).
+    // Inside a pack occasion wake window (Tết 2027), social.wake.occasions is queried for Social grants and skipped when Social is off (#8318).
+    const occasionFeed = engageWakeFeed(spy, () => new Date('2027-01-16T05:00:00.000Z'));
+    asked.length = 0;
+    await occasionFeed.read(grant, plan(['ludy.read', 'ludy.social.draft']));
+    expect(asked).toEqual(['kernel.wake.conversations', 'social.wake.facts', 'social.wake.occasions']);
+    asked.length = 0;
+    await occasionFeed.read(grant, plan(['ludy.read', 'ludy.social.draft'], ['social']));
+    expect(asked).toEqual([]);
+    // Engage's scope asks the inbox, leads, contact shares, the CRM's five reads, the channels and Email; a Social that is switched off leaves out the inbox, leads, contact shares, review asks, the channels and Social's own read (#6818, #8176, #8175, #8180, #8183, #8179).
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write']));
-    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.review_asks', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
+    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.review_asks', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns', 'kernel.wake.channels', 'kernel.wake.contact_shares', 'kernel.wake.conversations', 'kernel.wake.leads']);
     asked.length = 0;
     await feed.read(grant, plan(['ludy.read', 'ludy.engage.write', 'ludy.social.draft'], ['social']));
-    expect([...asked].sort()).toEqual(['crm.wake.facts', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns']);
+    expect([...asked].sort()).toEqual(['crm.wake.due_back', 'crm.wake.facts', 'crm.wake.shipments', 'crm.wake.signals', 'email.mcp.campaigns']);
 
     const o = await org();
     for (let n = 0; n < 25; n += 1) await o.thread({ kind: 'direct', sinceMinutes: 6 * 60 + n });

@@ -19,6 +19,14 @@ import {
   zProjectCommsMessageMutateResult,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
+  zProjectCommsScheduledCancelInput,
+  zProjectCommsScheduledCancelResult,
+  zProjectCommsScheduledListInput,
+  zProjectCommsScheduledListResult,
+  zProjectCommsScheduledUpdateInput,
+  zProjectCommsScheduledUpdateResult,
+  zProjectCommsSearchInput,
+  zProjectCommsSearchResult,
   zProjectCommsThreadCreateInput,
   zProjectCommsThreadCreateResult,
   zProjectCommsThreadDigestInput,
@@ -63,6 +71,8 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectPortfolioExecutiveBriefInput,
+  zProjectPortfolioExecutiveBriefResult,
   zProjectPortfolioOverviewInput,
   zProjectPortfolioOverviewResult,
   zProjectMemberMutate,
@@ -397,12 +407,16 @@ import {
 import {
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
   validProjectTriageSourcePair,
+  zProjectIntakeReplyDraftInput,
+  zProjectIntakeReplyDraftResult,
   zProjectTriageAcceptInput,
   zProjectTriageAcceptResult,
   zProjectTriageAssistInput,
   zProjectTriageAssistResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
+  zProjectTriageIntakeAssistInput,
+  zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
   zProjectTriageListResult,
   zProjectTriageMergeInput,
@@ -1020,6 +1034,7 @@ export const adsContract = {
 export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
   portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
+  portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),
@@ -1205,6 +1220,16 @@ export const projectsContract = {
     inbox: {
       list: oc.input(zProjectCommsInboxListInput).output(zProjectCommsInboxListResult),
     },
+    search: oc.input(zProjectCommsSearchInput).output(zProjectCommsSearchResult),
+    scheduled: {
+      list: oc.input(zProjectCommsScheduledListInput).output(zProjectCommsScheduledListResult),
+      update: oc
+        .input(zProjectCommsScheduledUpdateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsScheduledUpdateResult),
+      cancel: oc
+        .input(zProjectCommsScheduledCancelInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsScheduledCancelResult),
+    },
   },
   savedView: {
     list: oc.input(zProjectSavedViewListInput).output(zProjectSavedViewListResult),
@@ -1382,6 +1407,8 @@ export const projectsContract = {
     .output(zProjectTimeUnmarkBilledResult),
   retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
+  triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
+  intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),
   triage: {
     create: oc
       .input(

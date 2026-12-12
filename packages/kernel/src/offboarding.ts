@@ -342,6 +342,7 @@ export const EXPORT_TABLES = {
   'social.media_archive': { from: 'ludy_social.media_archive', omit: [] },
   'social.media_attribution': { from: 'ludy_social.media_attribution', omit: [] },
   'social.media_tag': { from: 'ludy_social.media_tag', omit: [] },
+  'social.occasion_off': { from: 'ludy_social.occasion_off', omit: [] },
   'social.post_label': { from: 'ludy_social.post_label', omit: [] },
   'social.post_version': { from: 'ludy_social.post_version', omit: [] },
   'social.publish_hold': { from: 'ludy_social.publish_hold', omit: [] },
@@ -392,7 +393,11 @@ export const EXPORT_TABLES = {
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_comms_channel': { from: 'ludy_projects.project_comms_channel', omit: [] },
   'projects.project_comms_thread': { from: 'ludy_projects.project_comms_thread', omit: [] },
-  'projects.project_comms_message': { from: 'ludy_projects.project_comms_message', omit: [] },
+  // Exclude unpublished author-private scheduled comms drafts (#8340) and derived tsvector column from org exports.
+  'projects.project_comms_message': {
+    from: '(SELECT m.* FROM ludy_projects.project_comms_message m WHERE m.scheduled_for IS NULL OR m.published_at IS NOT NULL)',
+    omit: ['search'],
+  },
   'projects.project_custom_field': { from: 'ludy_projects.project_custom_field', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },

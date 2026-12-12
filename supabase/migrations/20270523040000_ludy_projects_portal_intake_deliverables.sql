@@ -13,9 +13,9 @@
 --       - ludy_projects.portal_deliverable_download(text,uuid,text)
 --   * ludy_projects.portal_link_open(text,text): add curated deliverables list, embedded non-OTP
 --     intakeForm metadata, and existing public eSign acceptance links on completed deliverables.
---   * ludy_kernel.org_purge restated from 20270521110000_ludy_kernel_org_purge_contact_share_consent.sql
---     preserving ludy_notes.todo_filter and ludy_kernel.contact_share_consent and adding
---     ludy_projects.project_intake_form ahead of project.
+--   * ludy_kernel.org_purge restated from 20270522220000_ludy_kernel_org_purge_occasion_off.sql
+--     preserving ludy_notes.todo_filter, ludy_kernel.contact_share_consent, and ludy_social.occasion_off,
+--     and adding ludy_projects.project_intake_form ahead of project.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
 
@@ -1553,9 +1553,9 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_open(text, text) TO ludy_app;
 
 -- ---------------------------------------------------------------------------
--- 9. ludy_kernel.org_purge restatement (cumulative on 20270521110000)
---    Preserves ludy_notes.todo_filter + ludy_kernel.contact_share_consent and
---    adds ludy_projects.project_intake_form ahead of project.
+-- 9. ludy_kernel.org_purge restatement (cumulative on 20270522220000)
+--    Preserves ludy_notes.todo_filter, ludy_kernel.contact_share_consent, and
+--    ludy_social.occasion_off, adding ludy_projects.project_intake_form ahead of project.
 -- ---------------------------------------------------------------------------
 
 -- migration-lint: cross-module #8342 adds ludy_projects.project_intake_form to ludy_kernel.org_purge
@@ -1637,6 +1637,7 @@ DECLARE
     'ludy_social.post_label', 'ludy_social.queue_slot', 'ludy_social.queue', 'ludy_social.label',
     'ludy_social.link_preview', 'ludy_social.media_tag', 'ludy_social.metric_snapshot',
     'ludy_social.notification', 'ludy_social.notification_mail_off', 'ludy_social.notification_mute',
+    'ludy_social.occasion_off',
     'ludy_social.post_comment', 'ludy_social.post_media', 'ludy_social.post_version', 'ludy_social.publish_hold', 'ludy_social.report_link',
     'ludy_social.report_schedule_run', 'ludy_social.report_schedule', 'ludy_social.review_feedback',
     'ludy_social.review_link_post', 'ludy_social.review_link', 'ludy_social.short_link_click',

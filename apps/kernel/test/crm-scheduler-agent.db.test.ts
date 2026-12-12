@@ -64,6 +64,7 @@ suite('the crm.scheduler agent on PostgreSQL (#1434)', () => {
     hostUserId,
     assignment: 'single',
     coHostUserIds: [],
+    dueBackDays: null,
   });
 
   // An org whose owner hosts a type with the template installed, and a member who reads tasks.

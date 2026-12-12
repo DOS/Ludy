@@ -17,6 +17,7 @@ export type EventTypeLocationKind = (typeof EVENT_TYPE_LOCATION_KINDS)[number];
 export const EVENT_TYPE_ASSIGNMENTS = ['single', 'round_robin', 'collective'] as const;
 export type EventTypeAssignment = (typeof EVENT_TYPE_ASSIGNMENTS)[number];
 export const EVENT_TYPE_CO_HOSTS_MAX = 9;
+export const EVENT_TYPE_DUE_BACK_DAYS_MAX = 365;
 
 export const EVENT_TYPE_SLUG_MAX = 60;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -50,6 +51,8 @@ export const zEventTypeInput = z.strictObject({
   hostUserId: zId,
   assignment: z.enum(EVENT_TYPE_ASSIGNMENTS).default('single'),
   coHostUserIds: z.array(zId).max(EVENT_TYPE_CO_HOSTS_MAX).default([]),
+  // Optional positive return cadence in days (#8179): overrides the customer's personal previous gap (and works after a single attended booking).
+  dueBackDays: z.number().int().min(1).max(EVENT_TYPE_DUE_BACK_DAYS_MAX).nullable().default(null),
 });
 export type EventTypeInput = z.infer<typeof zEventTypeInput>;
 

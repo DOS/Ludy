@@ -68,6 +68,7 @@ suite('team event types on PostgreSQL (#1373)', () => {
     hostUserId,
     assignment: 'single',
     coHostUserIds: [],
+    dueBackDays: null,
     ...over,
   });
 

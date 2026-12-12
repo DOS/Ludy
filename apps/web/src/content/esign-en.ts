@@ -36,7 +36,7 @@ export const esignEn: EsignCopy = {
     items: [
       {
         id: 'templates-and-drafting',
-        title: '9 SME templates, bundles & clause snippets',
+        title: '9 SME templates; save a sent contract as one',
         lead: 'Industry packet presets, 1-tap multi-doc bundle, 1-click acceptance & liquidation drafts.',
         points: [
           'Reusable clause snippets, CRM tax ID autofill & clone for new counterparty',
@@ -73,7 +73,7 @@ export const esignEn: EsignCopy = {
       {
         id: 'obligations-playbook-and-vy',
         title: 'Renewal calendar, 1-tap Zalo/SMS & playbook',
-        lead: `Conversion pulse, stuck >48h filter, Deposit Radar, obligation task reminders & 3-line ${N.gm}.`,
+        lead: 'Conversion pulse, stuck >48h filter, obligation task reminders & weekly staff digest for Zalo.',
         points: [
           'Side-by-side old-vs-new diff (value, dates/gaps, deposit/bank, installments)',
           '6 rules (value/VAT, 8%), 1-click renewal addendum & filter progress by staff',
@@ -139,7 +139,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do signers via Zalo or counter QR need an account?',
-        a: 'No. Signers use Zalo (PIN) or zero-login customer status portal with compact reader (font size & accent-free search), pre-sign review & preview download.',
+        a: 'No. Zalo (PIN) or zero-login customer status portal; sign with VI/EN switch, compact reader (font size & accent-free search), pre-sign review & preview download.',
       },
       {
         q: 'Does everything keep working when AI is switched off?',

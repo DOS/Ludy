@@ -3,6 +3,8 @@
 // plus the #8381 polish items: Vy never silently replaces a note the person edited, the kit draft store is scoped and
 // cleared on sign-out or org switch, the org name reaches the handoff kit, and the Slice 69 dossier print tab is styled
 // through the app's same-origin stylesheet (its blob: tab inherits `style-src 'self'`, which blocks inline styles).
+// #8426 follow-ups: saving opens the new template, the copied invite subject and message are reviewed or cleared, Vy's
+// check gets no counterparty name, the missing field check is per role, and the dossier tab has no inline <style>.
 import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -13,6 +15,7 @@ import type { SignCounterpartyGroup } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { parseSignTemplatesSearch } from '../src/lib/sign-templates-search.ts';
 import {
   clearCompletionKitDrafts,
   completionKitDraftCount,
@@ -87,13 +90,17 @@ vitest.mock('@ludy/ui/components/dialog', async () => {
 });
 
 const {
+  SAVE_AS_TEMPLATE_MESSAGE_MAX,
+  SAVE_AS_TEMPLATE_SUBJECT_MAX,
   SAVE_AS_TEMPLATE_TITLE_MAX,
   SaveAsTemplateDialog,
   buildSaveAsTemplateTitle,
   classifySaveAsTemplateError,
   isSaveAsTemplateEligible,
   missingSuggestedTemplateFields,
+  pickSuggestionTargetRole,
   placeSuggestedField,
+  reviewedTemplateText,
 } = await import('../src/components/sign/save-as-template-dialog.tsx');
 
 const DASH_RE = /[\u2013\u2014]/;
@@ -155,6 +162,65 @@ describe('save as template helpers (#8404)', () => {
     expect(classifySaveAsTemplateError('boom')).toBe('other');
   });
 
+  it('maps the server status guard to its own message (#8426)', () => {
+    expect(classifySaveAsTemplateError({ code: 'SIGN_ENVELOPE_NOT_ACTIVE' })).toBe('notActive');
+    expect(classifySaveAsTemplateError({ status: 409, code: 'SIGN_ENVELOPE_NOT_ACTIVE' })).toBe('notActive');
+    expect(classifySaveAsTemplateError({ code: 'BAD_REQUEST', data: { code: 'SIGN_ENVELOPE_NOT_ACTIVE' } })).toBe(
+      'notActive',
+    );
+  });
+
+  it('sends the reviewed invite text trimmed and capped, and null when cleared (#8426)', () => {
+    expect(reviewedTemplateText('  Mời ký hợp đồng  ', SAVE_AS_TEMPLATE_SUBJECT_MAX)).toBe('Mời ký hợp đồng');
+    expect(reviewedTemplateText('', SAVE_AS_TEMPLATE_SUBJECT_MAX)).toBeNull();
+    expect(reviewedTemplateText('   \n  ', SAVE_AS_TEMPLATE_MESSAGE_MAX)).toBeNull();
+    expect(reviewedTemplateText('a'.repeat(SAVE_AS_TEMPLATE_SUBJECT_MAX + 5), SAVE_AS_TEMPLATE_SUBJECT_MAX)).toHaveLength(
+      SAVE_AS_TEMPLATE_SUBJECT_MAX,
+    );
+  });
+
+  it('adds suggested fields to the outside party role, else the first signer, never a CC copy (#8426)', () => {
+    const cc = { id: 'r-cc', signerRole: 'cc', fixedUserId: null };
+    const member = { id: 'r-member', signerRole: 'signer', fixedUserId: 'u-1' };
+    const outside = { id: 'r-out', signerRole: 'signer', fixedUserId: null };
+    expect(pickSuggestionTargetRole([cc, member, outside])?.id).toBe('r-out');
+    expect(pickSuggestionTargetRole([cc, member])?.id).toBe('r-member');
+    expect(pickSuggestionTargetRole([cc])).toBeNull();
+    expect(pickSuggestionTargetRole([])).toBeNull();
+  });
+
+  it('checks signature and date per role, so one party never hides the other party missing one (#8426)', () => {
+    const existing = [
+      { fieldKey: 'party_a_sig', fieldType: 'signature', label: 'Chữ ký', templateRoleId: 'role-a' },
+      { fieldKey: 'party_a_date', fieldType: 'date', label: 'Ngày ký', templateRoleId: 'role-a' },
+      { fieldKey: 'full_name', fieldType: 'text', label: 'Họ tên', templateRoleId: 'role-a' },
+    ];
+    const suggestions = [
+      suggestion('signature', 'signature', 'Chữ ký'),
+      suggestion('date', 'date', 'Ngày ký'),
+      suggestion('full_name', 'text', 'Họ tên'),
+    ];
+    // Role B has no signature or date yet: both stay listed; a field key the template has stays covered.
+    expect(missingSuggestedTemplateFields(existing, suggestions, 'role-b').map((f) => f.fieldKey)).toEqual([
+      'signature',
+      'date',
+    ]);
+    // Role A already has them.
+    expect(missingSuggestedTemplateFields(existing, suggestions, 'role-a')).toEqual([]);
+    // Without a target role, a field of that type on any role counts (the earlier behavior).
+    expect(missingSuggestedTemplateFields(existing, suggestions)).toEqual([]);
+    expect(missingSuggestedTemplateFields(existing, suggestions, null)).toEqual([]);
+  });
+
+  it('reads only a UUID template deep link from the templates page search (#8426)', () => {
+    expect(parseSignTemplatesSearch({ template: '01900000-0000-7000-8000-0000000074AB' })).toEqual({
+      template: '01900000-0000-7000-8000-0000000074ab',
+    });
+    expect(parseSignTemplatesSearch({ template: 'not-a-uuid' })).toEqual({});
+    expect(parseSignTemplatesSearch({ template: 42 })).toEqual({});
+    expect(parseSignTemplatesSearch({})).toEqual({});
+  });
+
   it('trims the default title and caps it to the server limit', () => {
     expect(buildSaveAsTemplateTitle('  Hợp đồng dịch vụ (mẫu)  ')).toBe('Hợp đồng dịch vụ (mẫu)');
     const long = 'a'.repeat(SAVE_AS_TEMPLATE_TITLE_MAX + 40);
@@ -212,7 +278,7 @@ describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
     signerCount: 2,
     fieldCount: 5,
     onSaved: () => undefined,
-    onOpenTemplates: () => undefined,
+    onOpenTemplate: () => undefined,
   };
 
   it('renders the form with the default template title, counts and labelled inputs (vi)', () => {
@@ -228,6 +294,26 @@ describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
     expect(html).toContain(viCatalog.sign.saveAsTemplate.submitLabel);
     expect(html).not.toContain('sign-save-as-template-saved');
     expect(html).not.toContain('sign-save-as-template-error');
+  });
+
+  it('prefills the copied invite subject and message for review, with a clear button (#8426)', () => {
+    aiState.status = 'ready';
+    const html = render(
+      <SaveAsTemplateDialog {...baseProps} envelopeSubject="Mời Minh Anh ký hợp đồng" envelopeMessage="Chào Minh Anh" />,
+    );
+    expect(html).toContain('data-testid="sign-save-as-template-subject"');
+    expect(html).toContain('value="Mời Minh Anh ký hợp đồng"');
+    expect(html).toContain('data-testid="sign-save-as-template-message"');
+    expect(html).toContain('Chào Minh Anh');
+    expect(html).toContain(viCatalog.sign.saveAsTemplate.inviteLegend);
+    expect(html).toContain(viCatalog.sign.saveAsTemplate.inviteHint);
+    expect(html).toContain(viCatalog.sign.saveAsTemplate.subjectLabel);
+    expect(html).toContain(viCatalog.sign.saveAsTemplate.messageLabel);
+    expect(html).toContain('data-testid="sign-save-as-template-clear-invite"');
+    expect(html).toContain('max-md:min-h-11');
+    const empty = render(<SaveAsTemplateDialog {...baseProps} envelopeSubject={null} envelopeMessage={null} />);
+    expect(empty).toContain('data-testid="sign-save-as-template-subject"');
+    expect(empty).not.toContain('sign-save-as-template-clear-invite');
   });
 
   it('renders in English too', () => {
@@ -296,6 +382,14 @@ describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
     expect(dialog).toContain('blockedReason={null}');
     expect(dialog).toContain("aiAvailability.status === 'budgetStop'");
     expect(dialog).toContain('submittingRef.current');
+    // #8426: Vy's check gets a neutral title, saving opens the new template through a validated deep link.
+    expect(dialog).toContain('omitTitle: true');
+    expect(dialog).toContain('onOpenTemplate(savedTemplateId)');
+    expect(dialog).toContain('data-testid="sign-save-as-template-open-template"');
+    expect(route).toContain('search: { template: templateId }');
+    expect(route).toContain('envelopeSubject={envelope.subject}');
+    const router = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
+    expect(router).toContain('validateSearch: parseSignTemplatesSearch');
   });
 });
 
@@ -366,7 +460,7 @@ describe('counterparty dossier print tab styling and open flow (#8381)', () => {
     latestActivityAt: '2026-12-10T09:00:00.000Z',
   };
 
-  function dossierHtml(stylesheetHrefs?: readonly string[]) {
+  function dossierHtml(stylesheetHrefs?: readonly string[], target?: 'tab' | 'file') {
     const dossiers = buildCounterpartyDossiers({ groups: [group], todayYmd: '2026-12-12' });
     return buildCounterpartyDossierPrintHtml({
       dossier: dossiers[0]!,
@@ -374,8 +468,27 @@ describe('counterparty dossier print tab styling and open flow (#8381)', () => {
       locale: 'vi',
       generatedAtIso: '2026-12-12T09:00:00.000Z',
       stylesheetHrefs,
+      target,
     });
   }
+
+  it('gives the blob: tab no inline <style> (no CSP console violation) and the downloaded file its style (#8426)', () => {
+    const tab = dossierHtml(['https://app.example.test/assets/index.css'], 'tab');
+    expect(tab).not.toContain('<style');
+    expect(tab).not.toContain('unsafe-inline');
+    expect(tab).toContain("style-src 'self';");
+    expect(tab).toContain('<link rel="stylesheet" href="https://app.example.test/assets/index.css">');
+    expect(tab).toContain('class="kpis mb-2 grid grid-cols-4 gap-1.5"');
+    expect(tab).not.toContain('style="');
+    const file = dossierHtml([], 'file');
+    expect(file).toContain('<style>');
+    expect(file).toContain('@page { size: A4 portrait; margin: 10mm; }');
+    expect(file).toContain("style-src 'self' 'unsafe-inline'");
+    expect(file).not.toContain('<link rel="stylesheet"');
+    const panel = readFileSync(new URL('../src/components/sign/sign-counterparty-dossier-panel.tsx', import.meta.url), 'utf8');
+    expect(panel).toContain("target: 'tab'");
+    expect(panel).toContain("target: 'file', stylesheetHrefs: []");
+  });
 
   it('adds a CSP meta, same-origin stylesheet links and utility classes, and keeps the inline style for the file', () => {
     const html = dossierHtml(['https://app.example.test/assets/index.css', 'javascript:alert(1)']);
@@ -469,5 +582,51 @@ describe('counterparty dossier print tab styling and open flow (#8381)', () => {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
     }
+  });
+
+  it('downloads the file variant, not the tab variant, when the tab is blocked (#8426)', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const blobs: Blob[] = [];
+    const fakeAnchor = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click: vitest.fn(),
+      remove: vitest.fn(),
+    };
+    vitest.useFakeTimers();
+    try {
+      Object.defineProperty(globalThis, 'window', { value: { open: () => null }, configurable: true });
+      Object.defineProperty(globalThis, 'document', {
+        value: { createElement: () => fakeAnchor, body: { append: vitest.fn() } },
+        configurable: true,
+      });
+      URL.createObjectURL = vitest.fn((blob: Blob) => {
+        blobs.push(blob);
+        return `blob:dossier-${String(blobs.length)}`;
+      });
+      URL.revokeObjectURL = vitest.fn();
+      expect(openPrintableCounterpartyDossier('<html>tab</html>', 'dossier.html', '<html>file</html>')).toBe(false);
+      // The tab's Blob URL is let go at once; the anchor downloads the file variant.
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:dossier-1');
+      expect(fakeAnchor.href).toBe('blob:dossier-2');
+      expect(fakeAnchor.download).toBe('dossier.html');
+      expect(fakeAnchor.click).toHaveBeenCalledTimes(1);
+      vitest.advanceTimersByTime(1000);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:dossier-2');
+    } finally {
+      vitest.useRealTimers();
+      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+      Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true });
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+    expect(blobs).toHaveLength(2);
+    expect(await blobs[0]!.text()).toBe('<html>tab</html>');
+    expect(await blobs[1]!.text()).toBe('<html>file</html>');
   });
 });

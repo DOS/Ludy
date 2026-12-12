@@ -1275,9 +1275,30 @@ function DraftNote({ draft }: { draft: EInvoiceDraftSummary }) {
   if (draft.errorCode === null) return null;
   return (
     <p className="mt-1 text-xs text-warning" data-testid="invoice-error">
-      {isDraftError(draft.errorCode) ? t(`draftErrors.${draft.errorCode}`) : draft.errorCode}
+      {isDraftError(draft.errorCode) ? t(`draftErrors.${draft.errorCode}`) : t('draftErrors.UNKNOWN')}
     </p>
   );
+}
+
+// Stepped polling interval for in-flight e-invoice drafts: issued drafts awaiting original files only poll while
+// errorCode is null, and polling backs off and stops after 20 ticks so deferred provider fetches never hammer the server.
+export function einvoiceDraftsPollInterval(
+  drafts: readonly Pick<EInvoiceDraftSummary, 'state' | 'evidenceStored' | 'errorCode'>[] | undefined,
+  attempt: number,
+): number | false {
+  const hasInFlight =
+    drafts?.some(
+      (d) =>
+        d.state === 'submitting' ||
+        d.state === 'pending' ||
+        (d.state === 'issued' && !d.evidenceStored && d.errorCode === null),
+    ) ?? false;
+  if (!hasInFlight) return false;
+  if (attempt <= 5) return 3000;
+  if (attempt <= 10) return 6000;
+  if (attempt <= 15) return 15000;
+  if (attempt <= 20) return 30000;
+  return false;
 }
 
 function EodTransmissionBadge({ draft }: { draft: EInvoiceDraftSummary }) {
@@ -1348,11 +1369,27 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   const seriesQuery = useQuery(orpc.einvoice.series.list.queryOptions());
   // The Integrations section of Settings draws only where the deployment offers a provider or the sandbox, so the link to it does too (#3602).
   const providers = useQuery(orpc.einvoice.providers.queryOptions());
-  // An invoice on its way (being sent, waiting for the tax authority, issued with its original still to store) is looked at again every few seconds, until it settles.
+  // An invoice on its way (being sent, waiting for the tax authority, or issued with its original still to store and no error yet)
+  // is looked at again with stepped backoff until it settles.
+  const pollAttemptsRef = useRef(0);
+  const pollLastFetchCountRef = useRef(0);
   const drafts = useQuery({
     ...orpc.einvoice.drafts.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready,
-    refetchInterval: (query) => (query.state.data?.some((d) => d.state === 'submitting' || d.state === 'pending' || (d.state === 'issued' && !d.evidenceStored)) ? 3000 : false),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (einvoiceDraftsPollInterval(data, 1) === false) {
+        pollAttemptsRef.current = 0;
+        pollLastFetchCountRef.current = 0;
+        return false;
+      }
+      const fetchCount = query.state.dataUpdateCount + query.state.errorUpdateCount;
+      if (fetchCount !== pollLastFetchCountRef.current) {
+        pollLastFetchCountRef.current = fetchCount;
+        pollAttemptsRef.current += 1;
+      }
+      return einvoiceDraftsPollInterval(data, pollAttemptsRef.current);
+    },
   });
   const [editing, setEditing] = useState<FormState | null>(null);
   const [editingMode, setEditingMode] = useState<'standard' | 'quick_retail'>('standard');

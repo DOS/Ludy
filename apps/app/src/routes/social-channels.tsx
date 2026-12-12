@@ -48,6 +48,7 @@ import { isAdOAuthProvider } from '../lib/ads.ts';
 import { getConfig } from '../lib/auth.ts';
 import { YoutubeCommentsPanel } from '../components/youtube-comments-panel.tsx';
 import { CalendarFeedCard } from '../components/social-calendar-feed.tsx';
+import { OccasionsCard } from '../components/social-occasions-card.tsx';
 import { PlanReviewCard } from '../components/social-plan-review.tsx';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 import { connectSplit, isMessagingOnly, lastSocialList, minuteLabel, parseMinute, providerName, zoneLabel } from '../lib/social.ts';
@@ -727,6 +728,9 @@ export function SocialChannelsPage() {
             </SettingDisclosureRow>
             <SettingDisclosureRow title={t('reportBranding.title')} hint={t('reportBranding.hint')}>
               <ReportBrandingCard canEdit={isAdmin} />
+            </SettingDisclosureRow>
+            <SettingDisclosureRow title={t('occasions.settings.title')} hint={t(aiOn ? 'occasions.settings.hint' : 'occasions.settings.hintNoAi')}>
+              <OccasionsCard canEdit={isAdmin} />
             </SettingDisclosureRow>
           </section>
 

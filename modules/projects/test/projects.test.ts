@@ -136,6 +136,9 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.reason).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.payload).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.decision_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.search).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.scheduled_for).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.published_at).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
@@ -165,7 +168,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 140 commands and 75 queries with consistent module prefix', () => {
+  it('exports all 153 commands and 90 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -191,6 +194,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.message.create',
       'projects.comms.message.react',
       'projects.comms.message.update',
+      'projects.comms.scheduled.cancel',
+      'projects.comms.scheduled.publish_due',
+      'projects.comms.scheduled.update',
       'projects.comms.thread.create',
       'projects.comms.thread.mark_read',
       'projects.comms.thread.update',
@@ -333,6 +339,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.comms.ai_digest_source',
       'projects.comms.channel.list',
       'projects.comms.inbox.list',
+      'projects.comms.scheduled.list',
+      'projects.comms.search',
       'projects.comms.thread.get',
       'projects.comms.thread.list',
       'projects.custom_field.ai_fill_source',
@@ -366,6 +374,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
+      'projects.portfolio.executive_brief_inputs',
       'projects.portfolio.overview',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
@@ -399,6 +408,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.timeline',
       'projects.today',
       'projects.triage.list',
+      'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.weekly_status_source',

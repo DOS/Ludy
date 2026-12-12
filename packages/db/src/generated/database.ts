@@ -495,6 +495,7 @@ export interface LudySocialSchema {
   'ludy_social.notification': SocialNotificationTable;
   'ludy_social.notification_mail_off': SocialNotificationMailOffTable;
   'ludy_social.notification_mute': SocialNotificationMuteTable;
+  'ludy_social.occasion_off': SocialOccasionOffTable;
   'ludy_social.post': SocialPostTable;
   'ludy_social.post_approval': SocialPostApprovalTable;
   'ludy_social.post_comment': SocialPostCommentTable;
@@ -890,6 +891,7 @@ export interface CrmBookingTable {
   party_unverified: Generated<boolean>;
   party_verified_by: string | null;
   party_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  due_back_snoozed_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -1007,6 +1009,7 @@ export interface CrmEventTypeTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   assignment: Generated<string>;
   co_host_user_ids: Generated<string[]>;
+  due_back_days: number | null;
 }
 
 /** ludy_crm.import_batch */
@@ -6992,6 +6995,9 @@ export interface ProjectsProjectCommsMessageTable {
   deleted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  search: ColumnType<string | null, never, never>;
+  scheduled_for: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  published_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_projects.project_comms_read */
@@ -8544,6 +8550,15 @@ export interface SocialNotificationTable {
   detail: ColumnType<unknown, string | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   read_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_social.occasion_off */
+export interface SocialOccasionOffTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  occasion: ColumnType<string, string, NotGranted>;
+  updated_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_social.post_approval */

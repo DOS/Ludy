@@ -24,6 +24,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { Decimal, money, toMoney } from '@ludy/l10n-vn';
+import { MCP_DAILY_DRAFT_LIMIT_MESSAGE } from './mcp-engage-write.ts';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -792,7 +793,7 @@ export function marketingReportTools(
       }
       const wait = await chargeDailyDraft(grantId);
       if (wait > 0) {
-        throw new DomainError('RATE_LIMITED', 429, 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ UTC', { retryAfterSeconds: wait, what: 'daily_drafts' });
+        throw new DomainError('RATE_LIMITED', 429, MCP_DAILY_DRAFT_LIMIT_MESSAGE, { retryAfterSeconds: wait, what: 'daily_drafts' });
       }
 
       // Server-side authoritative month-summary read + deterministic figure check (never trusts AI-supplied numbers).
