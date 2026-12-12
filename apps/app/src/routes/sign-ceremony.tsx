@@ -30,6 +30,7 @@ import {
   getBrandedCtaAttributes,
   SignBrandedFooter,
   SignBrandedHeader,
+  SignPublicHeaderActions,
 } from '../components/sign/sign-public-branding.tsx';
 import { SignaturePadModal } from '../components/sign/signature-pad-modal.tsx';
 import { StampPadModal } from '../components/sign/stamp-pad-modal.tsx';
@@ -708,11 +709,21 @@ export function SignCeremonyQrEndedCard({ title }: { title: string }) {
   );
 }
 
+// A page-level load error as a message key (and the failed request's error, if any), translated at render (#8406).
+interface CeremonyViewError {
+  key: 'invalidTitle' | 'invalidHint';
+  cause?: unknown;
+}
+
 export function SignCeremonyPage() {
   const t = useTranslations('sign.ceremony');
   const tDraft = useTranslations('sign.ceremonyDraft');
   const tQr = useTranslations('sign.qrHandoff');
   const tComments = useTranslations('sign.comments');
+  // The latest QR translator for the poll callback (#8406): a new `tQr` after a language switch must never restart the
+  // QR poll.
+  const tQrRef = useRef(tQr);
+  tQrRef.current = tQr;
 
   const [inPersonMode, setInPersonMode] = useState<boolean>(() => {
     const inPerson = hasInPersonQueryFlag();
@@ -741,15 +752,25 @@ export function SignCeremonyPage() {
   const [tokenEpoch, setTokenEpoch] = useState(0);
   const [viewState, setViewState] = useState<PublicSignViewState | null>(null);
   const [loadingView, setLoadingView] = useState(false);
-  const [viewError, setViewError] = useState<string | null>(null);
+  // Kept as a message key (plus the failed request's error) and translated at render, so it follows the language switch.
+  const [viewError, setViewError] = useState<CeremonyViewError | null>(null);
   const [activeDocKey, setActiveDocKey] = useState('doc-1');
   const pdfCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const pdfLoadGenRef = useRef(0);
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
-  const [pdfError, setPdfError] = useState<string | null>(null);
+  // True when the PDF failed to load; shown as t('invalidHint') at render so it follows the language switch.
+  const [pdfError, setPdfError] = useState(false);
   const [pdfRendered, setPdfRendered] = useState(false);
   const [viewerRenderError, setViewerRenderError] = useState<string | null>(null);
+  // Translated on every render, so a language switch (#8406) re-renders these errors in the new language; loadView
+  // therefore needs no translator and never re-runs on a switch.
+  const viewErrorText = viewError
+    ? viewError.cause !== undefined
+      ? publicErrorMessage(viewError.cause, t(viewError.key))
+      : t(viewError.key)
+    : null;
+  const pdfErrorText = pdfError ? t('invalidHint') : null;
 
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
@@ -846,7 +867,7 @@ export function SignCeremonyPage() {
     setViewState(null);
     setLoadingView(false);
     setViewError(null);
-    setPdfError(null);
+    setPdfError(false);
     setPdfBytes(null);
     setLoadingPdf(false);
     setPdfRendered(false);
@@ -910,7 +931,7 @@ export function SignCeremonyPage() {
     setLoadingView(true);
     setSubmitting(false);
     setViewError(null);
-    setPdfError(null);
+    setPdfError(false);
     setPdfBytes(null);
     setPdfRendered(false);
     setViewerRenderError(null);
@@ -1037,7 +1058,7 @@ export function SignCeremonyPage() {
               }),
             );
           } else {
-            setPdfError(t('invalidHint'));
+            setPdfError(true);
           }
         } finally {
           if (requestGenRef.current === requestId && pdfLoadGenRef.current === pdfGen) {
@@ -1051,9 +1072,9 @@ export function SignCeremonyPage() {
         forgetSignToken();
       }
       if (error instanceof PublicSignError && error.status !== 404) {
-        setViewError(t('invalidTitle'));
+        setViewError({ key: 'invalidTitle' });
       } else {
-        setViewError(t('invalidHint'));
+        setViewError({ key: 'invalidHint' });
       }
       setViewState(null);
     } finally {
@@ -1061,7 +1082,7 @@ export function SignCeremonyPage() {
         setLoadingView(false);
       }
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     if (!token) return;
@@ -1249,7 +1270,7 @@ export function SignCeremonyPage() {
       consentChecked,
       pdfBytes,
       loadingPdf,
-      pdfError,
+      pdfError: pdfErrorText,
       viewerRenderError,
       pdfRendered,
     });
@@ -1443,7 +1464,7 @@ export function SignCeremonyPage() {
         setActiveDocKey,
         setPageNumber,
         clearErrors: () => {
-          setPdfError(null);
+          setPdfError(false);
           setViewerRenderError(null);
         },
         setPdfRendered,
@@ -1465,12 +1486,12 @@ export function SignCeremonyPage() {
               }),
             );
           } else {
-            setPdfError(t('invalidHint'));
+            setPdfError(true);
           }
         },
       });
     },
-    [token, viewState, readyDocs, inPersonMode, t, pageNumber, pdfBytes, pdfRendered],
+    [token, viewState, readyDocs, inPersonMode, pageNumber, pdfBytes, pdfRendered],
   );
 
   const handleJumpToNext = () => {
@@ -1758,7 +1779,7 @@ export function SignCeremonyPage() {
     viewState,
     isInPerson,
     hasToken: Boolean(token),
-    viewError,
+    viewError: viewErrorText,
   });
 
   const readyTitle = viewState?.state === 'ready' ? viewState.title : null;
@@ -1796,7 +1817,7 @@ export function SignCeremonyPage() {
         setPendingDraft(null);
         setDraftAutosaveArmed(false);
         setPdfBytes(null);
-        setQrHandoffEndedTitle(readyTitle ?? tQr('qrEndedTitle'));
+        setQrHandoffEndedTitle(readyTitle ?? tQrRef.current('qrEndedTitle'));
         setViewState(null);
       },
       onTimeout: () => {
@@ -1804,7 +1825,7 @@ export function SignCeremonyPage() {
         setQrPollTimedOut(true);
       },
     });
-  }, [qrOpen, qrHandoffEligible, token, readyTitle, tQr]);
+  }, [qrOpen, qrHandoffEligible, token, readyTitle]);
 
   const qrSigningUrl = qrHandoffEligible && token ? buildSigningUrl(token) : '';
   const activeBranding = viewState?.branding ?? null;
@@ -1826,21 +1847,19 @@ export function SignCeremonyPage() {
           ) : null
         }
         rightContent={
-          <span className="text-xs leading-relaxed text-muted-foreground">
-            {isInPerson ? t('inPersonSecurityNote') : t('securityNote')}
-          </span>
+          <SignPublicHeaderActions note={isInPerson ? t('inPersonSecurityNote') : t('securityNote')} />
         }
       />
 
       <main className="mx-auto w-full max-w-3xl flex-1 overflow-x-clip px-3 py-5 pb-28 sm:px-6">
         {qrHandoffEndedTitle !== null ? (
           <SignCeremonyQrEndedCard title={qrHandoffEndedTitle} />
-        ) : !token || viewError ? (
+        ) : !token || viewErrorText ? (
           <Card className="mx-auto max-w-lg text-center" data-testid="sign-ceremony-invalid">
             <CardHeader className="py-6">
               <CeremonyStatusIcon kind="link-off" tone="muted" />
               <CardTitle className="text-lg">{t('invalidTitle')}</CardTitle>
-              <CardDescription>{viewError || t('invalidHint')}</CardDescription>
+              <CardDescription>{viewErrorText || t('invalidHint')}</CardDescription>
             </CardHeader>
           </Card>
         ) : loadingView ? (
@@ -2030,7 +2049,7 @@ export function SignCeremonyPage() {
             onSelectDocument={(docKey, nextPage) => void handleSelectDocument(docKey, nextPage)}
             pdfBytes={pdfBytes}
             loadingPdf={loadingPdf}
-            pdfError={pdfError}
+            pdfError={pdfErrorText}
             viewerRenderError={viewerRenderError}
             pageNumber={pageNumber}
             scale={scale}
@@ -2143,7 +2162,7 @@ export function SignCeremonyPage() {
                           }),
                         );
                       } else {
-                        setViewError(publicErrorMessage(err, t('invalidTitle')));
+                        setViewError({ key: 'invalidTitle', cause: err });
                         setViewState(null);
                       }
                     }

@@ -18,6 +18,7 @@ import {
   getBrandedCtaAttributes,
   SignBrandedFooter,
   SignBrandedHeader,
+  SignPublicHeaderActions,
 } from '../components/sign/sign-public-branding.tsx';
 import { ErrorText, ListSkeleton, ScreenTitle } from '../components/ui.tsx';
 import {
@@ -811,11 +812,13 @@ export function SignDirectPage() {
 
   const [viewState, setViewState] = useState<PublicDirectSignViewState | null>(null);
   const [loadingView, setLoadingView] = useState(false);
-  const [viewError, setViewError] = useState<string | null>(null);
+  // Load failures are flags shown as t('invalidHint') at render, so they follow the language switch (#8406) and loadView
+  // needs no translator: a switch must never re-run it (that would refetch without the OTP claim and reset the page).
+  const [viewError, setViewError] = useState(false);
 
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
-  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(0.95);
 
@@ -844,10 +847,10 @@ export function SignDirectPage() {
     setOtpSessionToken(null);
     setViewState(null);
     setLoadingView(false);
-    setViewError(null);
+    setViewError(false);
     setPdfBytes(null);
     setLoadingPdf(false);
-    setPdfError(null);
+    setPdfError(false);
     setPageNumber(1);
     setOtpEmail('');
     setOtpCode('');
@@ -890,8 +893,8 @@ export function SignDirectPage() {
       const requestId = ++requestGenRef.current;
       const session = linkSessionRef.current;
       setLoadingView(true);
-      setViewError(null);
-      setPdfError(null);
+      setViewError(false);
+      setPdfError(false);
       setPdfBytes(null);
       try {
         const view = await publicDirectSignApi.view(activeToken, activeClaim);
@@ -923,7 +926,7 @@ export function SignDirectPage() {
                 requireEmailOtp: true,
               });
             } else {
-              setPdfError(t('invalidHint'));
+              setPdfError(true);
             }
           } finally {
             if (requestGenRef.current === requestId && linkSessionRef.current === session) {
@@ -936,7 +939,7 @@ export function SignDirectPage() {
         if (error instanceof PublicSignError && error.status === 404) {
           forgetDirectSignToken();
         }
-        setViewError(t('invalidHint'));
+        setViewError(true);
         setViewState(null);
       } finally {
         if (requestGenRef.current === requestId && linkSessionRef.current === session) {
@@ -944,7 +947,7 @@ export function SignDirectPage() {
         }
       }
     },
-    [t],
+    [],
   );
 
   useEffect(() => {
@@ -975,7 +978,7 @@ export function SignDirectPage() {
       if (linkSessionRef.current !== session) return;
       if (error instanceof PublicSignError && error.status === 404) {
         forgetDirectSignToken();
-        setViewError(t('invalidHint'));
+        setViewError(true);
         setViewState(null);
         return;
       }
@@ -1023,7 +1026,7 @@ export function SignDirectPage() {
       if (linkSessionRef.current !== session) return;
       if (error instanceof PublicSignError && error.status === 404) {
         forgetDirectSignToken();
-        setViewError(t('invalidHint'));
+        setViewError(true);
         setViewState(null);
         return;
       }
@@ -1094,7 +1097,7 @@ export function SignDirectPage() {
       }
       if (error instanceof PublicSignError && error.status === 404) {
         forgetDirectSignToken();
-        setViewError(t('invalidHint'));
+        setViewError(true);
         setViewState(null);
         return;
       }
@@ -1113,7 +1116,7 @@ export function SignDirectPage() {
       <SignBrandedHeader
         branding={viewState?.branding}
         orgName={viewState?.orgName}
-        rightContent={<span className="text-xs leading-relaxed text-muted-foreground">{t('securityNote')}</span>}
+        rightContent={<SignPublicHeaderActions note={t('securityNote')} />}
       />
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-3 py-5 pb-20 sm:px-6">
@@ -1121,7 +1124,7 @@ export function SignDirectPage() {
           <Card data-testid="sign-direct-invalid">
             <CardHeader>
               <CardTitle>{t('invalidTitle')}</CardTitle>
-              <CardDescription>{viewError || t('invalidHint')}</CardDescription>
+              <CardDescription>{t('invalidHint')}</CardDescription>
             </CardHeader>
           </Card>
         ) : loadingView ? (
@@ -1160,7 +1163,7 @@ export function SignDirectPage() {
             startError={startError}
             pdfBytes={pdfBytes}
             loadingPdf={loadingPdf}
-            pdfError={pdfError}
+            pdfError={pdfError ? t('invalidHint') : null}
             pageNumber={pageNumber}
             scale={scale}
             onNameChange={(value) => {

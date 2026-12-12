@@ -4,6 +4,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { cn } from '@ludy/ui/lib/utils';
 import { brandName } from '../../i18n/brand.ts';
+import { LocaleSwitcher } from '../../i18n/provider.tsx';
 import {
   sanitizeSignPublicBranding,
   signBrandAccentStyle,
@@ -81,6 +82,24 @@ export function SignBrandedHeader({
         {rightContent}
       </div>
     </header>
+  );
+}
+
+// Right side of the public signing header (#8406): the page's security note plus the Vietnamese/English switch, so a
+// foreign counterparty can read the signing UI in English. The switch only changes the UI language in this browser
+// (localStorage, see i18n/runtime.ts); it calls no API, and the document itself is never translated. SegmentedControl
+// gives 44px targets on a phone, arrow-key roving focus and a labelled radiogroup.
+export function SignPublicHeaderActions({ note }: { note?: ReactNode }) {
+  return (
+    <div
+      className="flex min-w-0 items-center justify-between gap-3 sm:justify-end"
+      data-testid="sign-public-header-actions"
+    >
+      {note ? <span className="min-w-0 text-xs leading-relaxed text-muted-foreground">{note}</span> : null}
+      <div className="shrink-0" data-testid="sign-public-locale-switcher">
+        <LocaleSwitcher />
+      </div>
+    </div>
   );
 }
 
