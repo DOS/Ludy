@@ -414,15 +414,15 @@ export const mcpPropose = defineCommand({
 // grant for a thread replaces that grant's older pending replies for the same thread: they expire, as a proposal does when nobody decides (pending to expired with the day, no decider, no note), so the Inbox
 // shows one reply per thread to decide and the app needs no way to withdraw its own. It runs here, as the system, in the worker's pass that follows the proposal (within the notice sweep), and not in the sealed
 // proposal context, which writes the one proposal row and nothing else and stays so. Only this grant's own pending replies of the same command and thread, only older ones, and a person's decision is never
-// overridden (a decided proposal is not pending). Returns how many it expired.
+// overridden (a decided proposal is not pending). Returns the ids it expired (the caller puts them in its audit row, ids only).
 const SUPERSEDED_COMMANDS: readonly string[] = ['kernel.conversation.reply_approved'];
 async function supersedeOlderReplies(
   ctx: CommandContext,
   proposal: { id: string; command: string; requested_by_grant: string | null; payload: unknown },
-): Promise<number> {
-  if (!SUPERSEDED_COMMANDS.includes(proposal.command) || proposal.requested_by_grant === null) return 0;
+): Promise<string[]> {
+  if (!SUPERSEDED_COMMANDS.includes(proposal.command) || proposal.requested_by_grant === null) return [];
   const thread = proposal.payload && typeof proposal.payload === 'object' ? (proposal.payload as { conversationId?: unknown }).conversationId : undefined;
-  if (typeof thread !== 'string') return 0;
+  if (typeof thread !== 'string') return [];
   // Older is judged by the database (created_at to the microsecond, then id), and the thread by its lower-case id, as the command's input accepts either spelling.
   const older = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
@@ -436,7 +436,7 @@ async function supersedeOlderReplies(
     .orderBy('id')
     .forUpdate()
     .execute();
-  if (older.length === 0) return 0;
+  if (older.length === 0) return [];
   const ids = older.map((r) => r.id);
   await ctx.trx
     .updateTable('ludy_kernel.proposal')
@@ -446,9 +446,8 @@ async function supersedeOlderReplies(
     .where('id', 'in', ids)
     .execute();
   // Ids only. No `kernel.proposal.decided` wake: the app made the replacement itself and learns of it from its own call, so waking it for the old one would be noise.
-  ctx.audit({ superseded_proposal_ids: ids, replaced_by: proposal.id });
   for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI');
-  return ids.length;
+  return ids;
 }
 
 // Telling the approvers (E5, #4180, owner decision 2026-11-19, "Cho làm, việc lớn chờ duyệt"): a proposal of an AI coworker waits for an owner or an admin, and nothing else would tell them it is there.
@@ -488,7 +487,7 @@ export const mcpProposalNotify = defineCommand({
     });
     await ctx.trx.updateTable('ludy_kernel.proposal').set({ approvers_told_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', proposal.id).execute();
     // Counts only: who was told is the notification table's, and the proposal's content is never read here.
-    ctx.audit({ approvers: approvers.length, sent, superseded });
+    ctx.audit({ approvers: approvers.length, sent, superseded: superseded.length, ...(superseded.length > 0 ? { superseded_proposal_ids: superseded } : {}) });
     return { sent };
   },
 });
