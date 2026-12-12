@@ -8,14 +8,37 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { TODAY_ITEMS_MAX, vietnamToday, zTodayItems, type TodayItem, type TodayTitle } from '@ludy/kernel-contract';
+import {
+  TODAY_ITEMS_MAX,
+  vietnamToday,
+  zTodayItems,
+  type ProjectBillingMode,
+  type ProjectBudgetCurrency,
+  type TodayItem,
+  type TodayTitle,
+} from '@ludy/kernel-contract';
+import { computeProjectBudgetSummaryFromTotals, effectiveProjectBudgetBurnFloorInt } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { canManageProject } from './shared.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 const DAY_MS = 86_400_000;
 const PROJECT_TODAY_ROW_LIMIT = 500;
+const PROJECT_TODAY_BUDGET_LIMIT = 200;
+const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
+
+export interface ProjectTodayBudgetRow {
+  projectId: string;
+  ownerUserId: string | null;
+  billingMode: ProjectBillingMode | null;
+  budgetAmount: string | null;
+  budgetCurrency: ProjectBudgetCurrency;
+  budgetHours: string | null;
+  billableMinutes: number;
+  spentAmount: string;
+}
 
 export interface ProjectTodayRow {
   taskId: string;
@@ -35,6 +58,7 @@ export interface ProjectTodayRow {
 interface PrioritizedItem {
   priority: number;
   sortMs: number;
+  dedupeKey: string;
   taskId: string;
   projectId: string;
   item: TodayItem;
@@ -64,7 +88,13 @@ function overdueTitle(isMine: boolean, overdueDays: number): TodayTitle {
  */
 export function projectsTodayItemsOf(
   rows: readonly ProjectTodayRow[],
-  options: { userId: string; role: MemberRole | null; now: Date; totalCount?: number | undefined },
+  options: {
+    userId: string;
+    role: MemberRole | null;
+    now: Date;
+    totalCount?: number | undefined;
+    budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
+  },
 ): TodayItem[] {
   const { userId, role, now } = options;
   if (role === null || role === 'viewer') return [];
@@ -74,6 +104,62 @@ export function projectsTodayItemsOf(
   const stuckCutoffMs = nowMs - STUCK_WAITING_DAYS * DAY_MS;
 
   const prioritized: PrioritizedItem[] = [];
+
+  for (const budgetRow of options.budgetRows ?? []) {
+    if (!canManageProject(role, userId, budgetRow.ownerUserId)) continue;
+    const summary = computeProjectBudgetSummaryFromTotals(
+      {
+        billingMode: budgetRow.billingMode,
+        budgetAmount: budgetRow.budgetAmount,
+        budgetCurrency: budgetRow.budgetCurrency,
+        budgetHours: budgetRow.budgetHours,
+      },
+      {
+        billableMinutes: budgetRow.billableMinutes,
+        spentAmount: budgetRow.spentAmount,
+      },
+    );
+    if (summary.status !== 'warning_80' && summary.status !== 'over_100') continue;
+    const pct = effectiveProjectBudgetBurnFloorInt(summary);
+    if (pct === null) continue;
+    const includeMoney = summary.budgetAmount !== null && TODAY_AMOUNT_RE.test(summary.spentAmount);
+    const href = `/projects/${budgetRow.projectId}?view=time`;
+    if (summary.status === 'over_100') {
+      prioritized.push({
+        priority: -1,
+        sortMs: -pct,
+        dedupeKey: `budget:${budgetRow.projectId}`,
+        taskId: '',
+        projectId: budgetRow.projectId,
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: `budget-over:${budgetRow.projectId}`,
+          title: { key: 'projects.budgetExceeded', params: { pct } },
+          severity: 'block',
+          ...(includeMoney ? { amount: summary.spentAmount, currency: summary.currency } : {}),
+          href,
+        },
+      });
+    } else {
+      prioritized.push({
+        priority: 1,
+        sortMs: -pct,
+        dedupeKey: `budget:${budgetRow.projectId}`,
+        taskId: '',
+        projectId: budgetRow.projectId,
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: `budget-warn:${budgetRow.projectId}`,
+          title: { key: 'projects.budgetWarning', params: { pct } },
+          severity: 'warn',
+          ...(includeMoney ? { amount: summary.spentAmount, currency: summary.currency } : {}),
+          href,
+        },
+      });
+    }
+  }
 
   for (const row of rows) {
     if (row.status === 'done' || row.status === 'cancelled') continue;
@@ -112,6 +198,7 @@ export function projectsTodayItemsOf(
       prioritized.push({
         priority: 0,
         sortMs: dueMs,
+        dedupeKey: `task:${row.taskId}`,
         taskId: row.taskId,
         projectId: row.projectId,
         item: {
@@ -128,6 +215,7 @@ export function projectsTodayItemsOf(
       prioritized.push({
         priority: 1,
         sortMs: -blockedCount,
+        dedupeKey: `task:${row.taskId}`,
         taskId: row.taskId,
         projectId: row.projectId,
         item: {
@@ -145,6 +233,7 @@ export function projectsTodayItemsOf(
       prioritized.push({
         priority: 2,
         sortMs: updatedMs,
+        dedupeKey: `task:${row.taskId}`,
         taskId: row.taskId,
         projectId: row.projectId,
         item: {
@@ -160,6 +249,7 @@ export function projectsTodayItemsOf(
       prioritized.push({
         priority: 3,
         sortMs: dueMs ?? (Number.isNaN(createdMs) ? 0 : createdMs),
+        dedupeKey: `task:${row.taskId}`,
         taskId: row.taskId,
         projectId: row.projectId,
         item: {
@@ -175,6 +265,7 @@ export function projectsTodayItemsOf(
       prioritized.push({
         priority: 4,
         sortMs: dueMs,
+        dedupeKey: `task:${row.taskId}`,
         taskId: row.taskId,
         projectId: row.projectId,
         item: {
@@ -199,10 +290,10 @@ export function projectsTodayItemsOf(
   );
 
   const deduped: TodayItem[] = [];
-  const seenTasks = new Set<string>();
+  const seenKeys = new Set<string>();
   for (const entry of prioritized) {
-    if (seenTasks.has(entry.taskId)) continue;
-    seenTasks.add(entry.taskId);
+    if (seenKeys.has(entry.dedupeKey)) continue;
+    seenKeys.add(entry.dedupeKey);
     deduped.push(entry.item);
   }
 
@@ -310,49 +401,119 @@ export const projectsToday = defineQuery({
       .where('p.status', '=', 'active')
       .where(sql<boolean>`((${isOverdueExpr}) OR (${isBottleneckExpr}) OR (${isWaitingStuckExpr}) OR (${isVacantItemExpr}) OR (${isDueTodayExpr}))`);
 
-    const rows = await base
-      .select([
-        't.id as taskId',
-        'pt.project_id as projectId',
-        'p.owner_user_id as ownerUserId',
-        't.status',
-        't.due',
-        't.updated_at as updatedAt',
-        't.created_at as createdAt',
-        't.assignee_position_id as assigneePositionId',
-        'pos.holder_user_id as holderUserId',
-        'pos.holder_agent_id as holderAgentId',
-        'pos.status as positionStatus',
-        sql<number>`dep.blocked_count`.as('blockedCount'),
-      ])
-      .orderBy(
-        sql`CASE
-          WHEN ${isOverdueExpr} THEN 0
-          WHEN ${isBottleneckExpr} THEN 1
-          WHEN ${isWaitingStuckExpr} THEN 2
-          WHEN ${isVacantItemExpr} THEN 3
-          ELSE 4
-        END ASC`,
-      )
-      .orderBy(
-        sql`CASE
-          WHEN NOT (${isOverdueExpr}) AND (${isBottleneckExpr}) THEN -dep.blocked_count
-          ELSE 0
-        END ASC`,
-      )
-      .orderBy(
-        sql`CASE
-          WHEN ${isOverdueExpr} THEN t.due
-          WHEN ${isBottleneckExpr} THEN COALESCE(t.due, t.created_at)
-          WHEN ${isWaitingStuckExpr} THEN t.updated_at
-          WHEN ${isVacantItemExpr} THEN COALESCE(t.due, t.created_at)
-          ELSE t.due
-        END ASC`,
-      )
-      .orderBy('t.id', 'asc')
-      .orderBy('pt.project_id', 'asc')
-      .limit(PROJECT_TODAY_ROW_LIMIT)
-      .execute();
+    const isBudgetManagerExpr =
+      ctx.role === 'owner' || ctx.role === 'admin'
+        ? sql<boolean>`TRUE`
+        : sql<boolean>`p.owner_user_id = ${userId}`;
+
+    const [rows, budgetAggRes] = await Promise.all([
+      base
+        .select([
+          't.id as taskId',
+          'pt.project_id as projectId',
+          'p.owner_user_id as ownerUserId',
+          't.status',
+          't.due',
+          't.updated_at as updatedAt',
+          't.created_at as createdAt',
+          't.assignee_position_id as assigneePositionId',
+          'pos.holder_user_id as holderUserId',
+          'pos.holder_agent_id as holderAgentId',
+          'pos.status as positionStatus',
+          sql<number>`dep.blocked_count`.as('blockedCount'),
+        ])
+        .orderBy(
+          sql`CASE
+            WHEN ${isOverdueExpr} THEN 0
+            WHEN ${isBottleneckExpr} THEN 1
+            WHEN ${isWaitingStuckExpr} THEN 2
+            WHEN ${isVacantItemExpr} THEN 3
+            ELSE 4
+          END ASC`,
+        )
+        .orderBy(
+          sql`CASE
+            WHEN NOT (${isOverdueExpr}) AND (${isBottleneckExpr}) THEN -dep.blocked_count
+            ELSE 0
+          END ASC`,
+        )
+        .orderBy(
+          sql`CASE
+            WHEN ${isOverdueExpr} THEN t.due
+            WHEN ${isBottleneckExpr} THEN COALESCE(t.due, t.created_at)
+            WHEN ${isWaitingStuckExpr} THEN t.updated_at
+            WHEN ${isVacantItemExpr} THEN COALESCE(t.due, t.created_at)
+            ELSE t.due
+          END ASC`,
+        )
+        .orderBy('t.id', 'asc')
+        .orderBy('pt.project_id', 'asc')
+        .limit(PROJECT_TODAY_ROW_LIMIT)
+        .execute(),
+      sql<{
+        project_id: string;
+        owner_user_id: string | null;
+        billing_mode: string | null;
+        budget_amount: string | null;
+        budget_currency: string;
+        budget_hours: string | null;
+        billable_minutes: number;
+        spent_amount: string;
+      }>`
+        SELECT
+          p.id AS project_id,
+          p.owner_user_id,
+          p.billing_mode,
+          p.budget_amount::text AS budget_amount,
+          p.budget_currency,
+          p.budget_hours::text AS budget_hours,
+          COALESCE(agg.billable_minutes, 0)::int AS billable_minutes,
+          COALESCE(agg.spent_amount, 0)::text AS spent_amount
+        FROM ludy_projects.project p
+        LEFT JOIN LATERAL (
+          SELECT
+            pg_catalog.sum(CASE WHEN te.billable THEN te.duration_minutes ELSE 0 END) AS billable_minutes,
+            pg_catalog.sum(
+              CASE
+                WHEN te.billable AND te.hourly_rate IS NOT NULL
+                THEN pg_catalog.round((te.duration_minutes::numeric * te.hourly_rate) / 60, 2)
+                ELSE 0
+              END
+            ) AS spent_amount
+          FROM ludy_projects.time_entry te
+          WHERE te.org_id = p.org_id
+            AND te.project_id = p.id
+            AND te.ended_at IS NOT NULL
+            AND te.duration_minutes IS NOT NULL
+            AND (
+              te.task_id IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_kernel.task t
+                WHERE t.org_id = te.org_id
+                  AND t.id = te.task_id
+              )
+            )
+        ) agg ON TRUE
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND (p.budget_amount IS NOT NULL OR p.budget_hours IS NOT NULL)
+          AND ${isBudgetManagerExpr}
+        ORDER BY p.updated_at DESC, p.id ASC
+        LIMIT ${PROJECT_TODAY_BUDGET_LIMIT}`.execute(ctx.trx),
+    ]);
+
+    const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      billingMode: r.billing_mode as ProjectBillingMode | null,
+      budgetAmount: r.budget_amount,
+      budgetCurrency: r.budget_currency as ProjectBudgetCurrency,
+      budgetHours: r.budget_hours,
+      billableMinutes: Number(r.billable_minutes ?? 0),
+      spentAmount: r.spent_amount ?? '0',
+    }));
 
     let totalCount: number | undefined;
     if (rows.length === PROJECT_TODAY_ROW_LIMIT) {
@@ -364,6 +525,7 @@ export const projectsToday = defineQuery({
       userId,
       role: ctx.role,
       now,
+      budgetRows,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },

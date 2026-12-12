@@ -13,16 +13,19 @@ import {
   vietnamToday,
   zEngageWakeCrm,
   zEngageWakeCrmInput,
+  zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeOffsetInput,
   type EngageWakeCrm,
+  type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { queryQuietCustomers } from './quiet-customers.ts';
+import { queryDueReviewAsks } from './review-asks.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const DAY_MS = 86_400_000;
@@ -194,4 +197,33 @@ export const crmWakeShipments = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments];
+// Google review ask wake facts (#8180, ADR-0051 decision 13): ids, closed source enum, and Vietnam calendar day only.
+// Never returns customer names, review links, messages, ratings, or sentiment. Company grants of owner/admin alone.
+// Mail suppression is post-filtered outside `mcp_company` via `kernel.mail.suppressed_parties` in `mcp-wake-engage.ts` (fail-closed).
+const crmWakeReviewAsks = defineQuery({
+  name: 'crm.wake.review_asks',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmReviewAsks> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const items = await queryDueReviewAsks(ctx, {
+      limit: ENGAGE_WAKE_ROWS_MAX,
+      offset: input.offset,
+      includeMailSuppression: false,
+    });
+    return zEngageWakeCrmReviewAsks.parse({
+      items: items.map((r) => ({
+        partyId: r.partyId,
+        conversationId: r.conversationId,
+        source: r.source,
+        sourceId: r.sourceId,
+        on: r.on,
+      })),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks];

@@ -32,6 +32,9 @@ const modulesState = vi.hoisted(() => ({
   installed: ['sign', 'social', 'crm'] as string[],
 }));
 
+// Live-clock component render tests compare envelope.expiresAt against Date.now(); keep fixture expiry safely in the future (#8333).
+const FUTURE_EXPIRES_AT = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
@@ -320,7 +323,7 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
       <SignExtendExpiryDialog
         open
         onOpenChange={vi.fn()}
-        currentExpiresAt="2026-12-12T10:00:00.000Z"
+        currentExpiresAt={FUTURE_EXPIRES_AT}
         autoRemindBeforeExpiry
         expectedVersion={3}
         onSubmit={vi.fn()}
@@ -341,7 +344,7 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
         envelopeId="env-1"
         envelopeStatus="sent"
         canEdit
-        expiresAt="2026-12-12T10:00:00.000Z"
+        expiresAt={FUTURE_EXPIRES_AT}
         canExtendExpiry
         onOpenExtendExpiry={vi.fn()}
       />,
@@ -497,7 +500,7 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
           sealStatus: null,
           sourceKind: 'standalone',
           sourceId: null,
-          expiresAt: '2026-12-12T10:00:00.000Z',
+          expiresAt: FUTURE_EXPIRES_AT,
           reminderMaxCount: 4,
         }}
         signers={[SAMPLE_LINK_SIGNER]}
@@ -526,7 +529,7 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
           sealStatus: null,
           sourceKind: 'standalone',
           sourceId: null,
-          expiresAt: '2026-12-12T10:00:00.000Z',
+          expiresAt: FUTURE_EXPIRES_AT,
         }}
         signers={[SAMPLE_LINK_SIGNER]}
         canManageLinks
@@ -656,7 +659,7 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
         inspectStatus: 'passed',
         sealStatus: null,
         pageCount: 1,
-        expiresAt: '2026-12-15T10:00:00.000Z',
+        expiresAt: FUTURE_EXPIRES_AT,
         autoRemindBeforeExpiry: true,
         autoRemindCadenceEnabled: true,
         reminderFirstDays: 2,
@@ -704,7 +707,7 @@ describe('eSign Slice 11B-b: Zalo OA remind/completed, Vy draft, org default exp
           documentSha256: 'a'.repeat(64),
           prevEventHash: null,
           eventHash: 'b'.repeat(64),
-          payload: { kind: 'expiry_extended', expiresAt: '2026-12-15T10:00:00.000Z' },
+          payload: { kind: 'expiry_extended', expiresAt: FUTURE_EXPIRES_AT },
           occurredAt: '2026-12-05T08:30:00.000Z',
         },
       ],

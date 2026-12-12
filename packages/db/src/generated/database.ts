@@ -4912,6 +4912,7 @@ export interface KernelChannelConnectionTable {
   refresh_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hide_uncertain_cursor: string | null;
   hide_uncertain_pages: ColumnType<unknown, string | undefined, string>;
+  place_id: string | null;
 }
 
 /** ludy_kernel.contact_point */
@@ -6505,6 +6506,9 @@ export interface NotesNoteTable {
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
   ai_coworker: ColumnType<string | null, string | null, NotGranted>;
   mcp_dedupe_key: ColumnType<string | null, string | null, NotGranted>;
+  editable_by_org: Generated<boolean>;
+  parent_note_id: string | null;
+  last_edited_by: string | null;
 }
 
 /** ludy_notes.note_template */
@@ -7098,6 +7102,11 @@ export interface ProjectsProjectTable {
   cycle_duration_weeks: Generated<number>;
   points_enabled: Generated<boolean>;
   visibility: Generated<string>;
+  billing_mode: string | null;
+  budget_amount: string | null;
+  budget_currency: Generated<string>;
+  budget_hours: string | null;
+  client_party_id: string | null;
 }
 
 /** ludy_projects.project_task_field_value */

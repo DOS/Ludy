@@ -3,8 +3,19 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { detectPreviewAdjustmentKind, parseEInvoiceXmlPreview } from '../src/lib/einvoice-xml-preview.ts';
-import { XML_PREVIEW_MAX_BYTES, capXmlForDisplay, filterXmlLines } from '../src/lib/xml-preview-helpers.ts';
+import {
+  detectPreviewAdjustmentKind,
+  isXmlInvoiceFile,
+  parseEInvoiceXmlPreview,
+} from '../src/lib/einvoice-xml-preview.ts';
+import {
+  XML_PREVIEW_MAX_BYTES,
+  capXmlForDisplay,
+  filterXmlLines,
+  resolvePreviewFileTypeBadgeKey,
+} from '../src/lib/xml-preview-helpers.ts';
+import { en as enMessages } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
 const DRAWER_SOURCE = readFileSync(
   fileURLToPath(new URL('../src/components/xml-preview-drawer.tsx', import.meta.url)),
@@ -250,5 +261,64 @@ describe('Wave 68d ND123 TTHDLQuan & TChat=3 XML preview parser', () => {
     expect(parsed?.relatedInvoice).toBeNull();
     expect(parsed?.tradeDiscountLineCount).toBe(0);
     expect(parsed ? detectPreviewAdjustmentKind(parsed) : null).toBeNull();
+  });
+});
+
+describe('Issue #8359 XML Preview Drawer localized file-type badges', () => {
+  it('maps XML, PDF, Excel, CSV, image, ZIP, and fallback content types to localized badge keys', () => {
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: true, contentType: 'application/xml', filename: 'hd.xml' })).toBe('nd123Xml');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'text/xml; charset=utf-8', filename: 'hd.xml' })).toBe('nd123Xml');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'application/pdf', filename: 'hd.pdf' })).toBe('pdf');
+    expect(
+      resolvePreviewFileTypeBadgeKey({
+        isXml: false,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        filename: 'sao-ke.xlsx',
+      }),
+    ).toBe('excel');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'application/vnd.ms-excel', filename: 'sao-ke.xls' })).toBe('excel');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'text/csv; charset=utf-8', filename: 'bank.csv' })).toBe('csv');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'image/png', filename: 'receipt.png' })).toBe('image');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'image/jpeg', filename: 'receipt.jpg' })).toBe('image');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'application/zip', filename: 'batch.zip' })).toBe('zip');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'application/octet-stream', filename: 'scan.pdf' })).toBe('pdf');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'application/octet-stream', filename: 'unknown.bin' })).toBe('other');
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: '', filename: '' })).toBe('other');
+  });
+
+  it('classifies OOXML Excel workbooks as excel instead of ND123 XML via isXmlInvoiceFile', () => {
+    const xlsxMeta = {
+      filename: 'sao-ke.xlsx',
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
+    const isXml = isXmlInvoiceFile(xlsxMeta);
+    expect(isXml).toBe(false);
+    expect(resolvePreviewFileTypeBadgeKey({ isXml, ...xlsxMeta })).toBe('excel');
+
+    const xmlMeta = {
+      filename: 'hoa-don.xml',
+      contentType: 'application/xml; charset=utf-8',
+    };
+    expect(isXmlInvoiceFile(xmlMeta)).toBe(true);
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: isXmlInvoiceFile(xmlMeta), ...xmlMeta })).toBe('nd123Xml');
+  });
+
+  it('does not render raw contentType or hardcoded ND123 XML in XmlPreviewDrawer badges', () => {
+    expect(DRAWER_SOURCE).not.toMatch(/>ND123 XML</);
+    expect(DRAWER_SOURCE).not.toMatch(/\{contentType\}</);
+    expect(DRAWER_SOURCE).toContain('resolvePreviewFileTypeBadgeKey');
+    expect(DRAWER_SOURCE).toContain('drawer.fileTypes.');
+  });
+
+  it('has concise localized file-type labels with vi/en key parity', () => {
+    const viTypes = viMessages.financeIntake.drawer.fileTypes;
+    const enTypes = enMessages.financeIntake.drawer.fileTypes;
+    expect(Object.keys(viTypes).sort()).toEqual(Object.keys(enTypes).sort());
+    expect(viTypes.nd123Xml).toBe('Hóa đơn XML (NĐ 123)');
+    expect(viTypes.pdf).toBe('PDF');
+    expect(viTypes.excel).toBe('Excel');
+    expect(viTypes.image).toBe('Ảnh');
+    expect(enTypes.nd123Xml).toBe('ND123 XML Invoice');
+    expect(enTypes.image).toBe('Image');
   });
 });

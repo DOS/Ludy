@@ -61,6 +61,8 @@ import { SignPacketManager } from '../components/sign/sign-packet-manager.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignHandoverPackageCard } from '../components/sign/sign-handover-package-card.tsx';
+import { SignCompletionHandoffKit } from '../components/sign/sign-completion-handoff-kit.tsx';
+import { isCompletionHandoffEligible } from '../lib/sign-completion-handoff.ts';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
@@ -3919,6 +3921,20 @@ export function SignEnvelopeDetailPage() {
               testId="sign-detail-handover-section"
             >
               <SignHandoverPackageCard envelope={envelope} />
+            </DetailSidebarSection>
+          ) : null}
+
+          {isCompletionHandoffEligible(envelope) ? (
+            <DetailSidebarSection
+              key={`${envelope.id}-completion-kit`}
+              title={t('completionKit.sectionTitle')}
+              testId="sign-detail-completion-kit-section"
+            >
+              <SignCompletionHandoffKit
+                envelope={envelope}
+                signers={signers}
+                canUseAi={Boolean(roleHere && roleHere !== 'viewer')}
+              />
             </DetailSidebarSection>
           ) : null}
 

@@ -148,6 +148,12 @@ const REACHABLE = [
   // GHN shipment tracking wake read (#8176, ADR-0051 decision 13), graduated from step 0 (#8210): ids, closed tracking status word, and Vietnam days only for engage.shipment_update and engage.order_unshipped.
   // Never returns tracking codes, customer names, phone numbers, addresses, or money; company grants alone. Pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
   'crm.wake.shipments:ludy.read',
+  // Google review ask wake read and review link read (#8180, graduated from step 0 #8303):
+  // - `crm.wake.review_asks`: ids, closed source enum (`order` | `booking`), and Vietnam calendar day only for `engage.review_ask_due` (never customer names, review links, messages, ratings, or sentiment).
+  // - `kernel.mcp.review_links`: active Google Business Profile location review links (`https://search.google.com/local/writereview?placeid=<id>`) with `tainted: true` only (never tokens, external account ids, or customer PII).
+  // Both are owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
+  'crm.wake.review_asks:ludy.read',
+  'kernel.mcp.review_links:ludy.read',
   'social.wake.facts:ludy.read',
   'kernel.wake.channels:ludy.read',
   // Meta Lead Ads wake read for Dy (#8175 PR 2, graduated from Step 0 #8246): newly arrived open `kind = 'lead'` threads in the last 24 hours,
@@ -226,6 +232,10 @@ const SIGN_READS: readonly string[] = [];
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
+  // The campaign pack's label and queue slot reads for Uy (#8177, step 0; graduate in step 1): the org's labels (id, name, colour, period, post count) and the open queue slots of one channel, for a company grant
+  // holding `ludy.social.draft`, refused to `ludy.read`-only and member-bound grants.
+  'social.mcp.labels:ludy.read',
+  'social.mcp.queue_slots:ludy.read',
 ];
 
 // Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
@@ -242,19 +252,17 @@ const PROPOSAL_READS: readonly string[] = [];
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
 // `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
 // `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
-// `crm.wake.review_asks:ludy.read` (#8180, step 0): ids-only company-grant wake read for `engage.review_ask_due` (partyId, conversationId, source, sourceId, and Vietnam calendar day only; never customer names, review links, messages, ratings, or sentiment), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.wake.review_asks:ludy.read',
 ];
 
 // Graduated into REACHABLE in #8175 PR 2 Step 1 (`kernel.wake.leads:ludy.read`, step 0 was #8246); the list stays, empty, as the other graduated lists do.
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
-// #8180 (Google review ask, step 0): `kernel.mcp.review_links:ludy.read` returns the org's active Google Business Profile location review links only (connectionId, plainLine displayName, `https://search.google.com/local/writereview?placeid=<id>`, `tainted: true`; never tokens, external account ids, or customer PII), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `kernel.mcp.review_links:ludy.read` (#8180): graduated into REACHABLE in Step 1 (step 0 was #8303); pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 // #8182 (Zalo OA follower broadcast, step 0): `kernel.mcp.zalo_audience:ludy.read` returns counts-only follower audience estimates by recency (excluding unfollows and opt-outs) plus OA cap/cooldown status for company grants (owner/admin only); never returns names, user IDs, phones, or message bodies. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const KERNEL_READS_PENDING: readonly string[] = [
-  'kernel.mcp.review_links:ludy.read',
   'kernel.mcp.zalo_audience:ludy.read',
 ];
 

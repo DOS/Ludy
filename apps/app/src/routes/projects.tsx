@@ -109,6 +109,7 @@ import { ProjectTriagePanel } from '../components/project-triage-panel.tsx';
 import { ProjectTasksFromSourceDialog } from '../components/project-tasks-from-source-dialog.tsx';
 import { ProjectTemplateDialog } from '../components/project-template-dialog.tsx';
 import { ProjectTimeTab } from '../components/project-time-panel.tsx';
+import { ProjectBudgetPill } from '../components/projects/project-budget-card.tsx';
 import { ProjectWeeklyStatus } from '../components/project-weekly-status.tsx';
 import { ProjectWorkloadPanel } from '../components/project-workload-panel.tsx';
 import {
@@ -1980,6 +1981,10 @@ export function ProjectDetailView({
                   </Badge>
                 )
               )}
+              <ProjectBudgetPill
+                summary={project.budgetSummary}
+                onClick={() => handleViewChange('time')}
+              />
             </div>
           </div>
 

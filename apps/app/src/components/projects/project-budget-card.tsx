@@ -1,0 +1,572 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Optional Project Budget vs Actual Burn Card, header pill, and collapsible budget form (Wave 17B Slice 1, Refs #8346, Refs #8338).
+import { useMutation } from '@tanstack/react-query';
+import {
+  PROJECT_BILLING_MODES,
+  PROJECT_BUDGET_CURRENCIES,
+  type ProjectBillingMode,
+  type ProjectBudgetCurrency,
+  type ProjectBudgetStatus,
+  type ProjectBudgetSummary,
+} from '@ludy/kernel-contract';
+import { Decimal, effectiveProjectBudgetBurnFloorInt, money } from '@ludy/l10n-vn';
+import { useId, useState, type FormEvent } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { cn } from '@ludy/ui/lib/utils';
+import { ErrorText } from '../ui.tsx';
+import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+
+const BUDGET_AMOUNT_PATTERN = /^\d{1,16}(\.\d{1,2})?$/;
+const BUDGET_HOURS_PATTERN = /^\d{1,8}(\.\d{1,2})?$/;
+const ZERO = new Decimal(0);
+const HUNDRED = new Decimal(100);
+
+export interface ProjectBudgetDraft {
+  billingMode: '' | ProjectBillingMode;
+  budgetCurrency: ProjectBudgetCurrency;
+  budgetAmount: string;
+  budgetHours: string;
+}
+
+export function isValidBudgetAmountInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  return BUDGET_AMOUNT_PATTERN.test(trimmed);
+}
+
+export function isValidBudgetHoursInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  return BUDGET_HOURS_PATTERN.test(trimmed);
+}
+
+/** Clamps a decimal burn percentage string into 0..100 for progress bar rendering without float drift. */
+export function budgetBurnBarWidthPct(pct: string | null): string {
+  if (pct === null) return '0';
+  try {
+    const d = money(pct);
+    if (d.lessThanOrEqualTo(ZERO)) return '0';
+    if (d.greaterThanOrEqualTo(HUNDRED)) return '100';
+    return d.toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+  } catch {
+    return '0';
+  }
+}
+
+export function budgetBurnBarTone(pct: string | null, status: ProjectBudgetStatus): string {
+  if (pct !== null) {
+    try {
+      const d = money(pct);
+      if (d.greaterThanOrEqualTo(HUNDRED)) return 'bg-destructive';
+      if (d.greaterThanOrEqualTo(new Decimal(80))) return 'bg-warning';
+      return 'bg-primary';
+    } catch {
+      return 'bg-primary';
+    }
+  }
+  if (status === 'over_100') return 'bg-destructive';
+  if (status === 'warning_80') return 'bg-warning';
+  return 'bg-primary';
+}
+
+function formatSignedRemaining(
+  raw: string,
+  locale: 'vi' | 'en',
+): { isOver: boolean; formatted: string } {
+  const dec = money(raw);
+  const isOver = dec.isNegative();
+  const absStr = dec.abs().toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+  return { isOver, formatted: formatDecimalMoney(absStr, locale) };
+}
+
+function formatPctLocale(pct: string, locale: 'vi' | 'en'): string {
+  return formatDecimalMoney(pct, locale, false);
+}
+
+function statusBadgeVariant(status: ProjectBudgetStatus): 'destructive' | 'warning' | 'success' | 'outline' {
+  if (status === 'over_100') return 'destructive';
+  if (status === 'warning_80') return 'warning';
+  if (status === 'healthy') return 'success';
+  return 'outline';
+}
+
+function statusTranslationKey(status: ProjectBudgetStatus): 'statusOver' | 'statusWarning' | 'statusHealthy' {
+  if (status === 'over_100') return 'statusOver';
+  if (status === 'warning_80') return 'statusWarning';
+  return 'statusHealthy';
+}
+
+export function ProjectBudgetPill({
+  summary,
+  onClick,
+}: {
+  summary: ProjectBudgetSummary | undefined;
+  onClick?: (() => void) | undefined;
+}) {
+  const t = useTranslations('projects.budget');
+  if (!summary?.hasBudget) return null;
+
+  const flooredPct = effectiveProjectBudgetBurnFloorInt(summary);
+  const label = flooredPct !== null ? t('pillLabel', { pct: String(flooredPct) }) : t('pillConfigured');
+  const toneClass =
+    summary.status === 'over_100'
+      ? 'border-destructive/40 bg-destructive/10 text-destructive'
+      : summary.status === 'warning_80'
+        ? 'border-warning/40 bg-warning/10 text-warning'
+        : 'border-border bg-muted/40 text-foreground';
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        data-testid="project-budget-pill"
+        className={cn(
+          'inline-flex min-h-11 items-center gap-1 rounded-full border px-2 text-xs font-medium tabular-nums transition-colors hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-5',
+          toneClass,
+        )}
+      >
+        <span>{label}</span>
+      </button>
+    );
+  }
+
+  return (
+    <Badge variant={statusBadgeVariant(summary.status)} className="h-5 px-2 text-xs tabular-nums" data-testid="project-budget-pill">
+      {label}
+    </Badge>
+  );
+}
+
+export function ProjectBudgetCard({
+  summary,
+  canManage = false,
+  onEdit,
+}: {
+  summary: ProjectBudgetSummary;
+  canManage?: boolean;
+  onEdit?: (() => void) | undefined;
+}) {
+  const t = useTranslations('projects.budget');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
+
+  if (!summary.hasBudget) return null;
+
+  const amountRemaining = summary.remainingAmount !== null ? formatSignedRemaining(summary.remainingAmount, locale) : null;
+  const hoursRemaining = summary.remainingHours !== null ? formatSignedRemaining(summary.remainingHours, locale) : null;
+  const amountBarWidth = budgetBurnBarWidthPct(summary.burnPct);
+  const hoursBarWidth = budgetBurnBarWidthPct(summary.hoursBurnPct);
+  const amountBarNum = Number(amountBarWidth);
+  const hoursBarNum = Number(hoursBarWidth);
+
+  return (
+    <Card padding="sm" className="space-y-3" data-testid="project-budget-card">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold text-foreground">{t('sectionTitle')}</h3>
+          {summary.billingMode !== null && (
+            <Badge variant="brand" className="text-xs" data-testid="project-budget-billing-mode">
+              {t(`billingModes.${summary.billingMode}`)}
+            </Badge>
+          )}
+          {summary.status !== 'none' && (
+            <Badge variant={statusBadgeVariant(summary.status)} className="text-xs" data-testid="project-budget-status-badge">
+              {t(statusTranslationKey(summary.status))}
+            </Badge>
+          )}
+        </div>
+        {canManage && onEdit && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onEdit}
+            className="min-h-11 text-xs md:min-h-8"
+            data-testid="project-budget-edit-btn"
+          >
+            {t('editBtn')}
+          </Button>
+        )}
+      </div>
+
+      {summary.budgetAmount !== null && (
+        <div className="space-y-1.5" data-testid="project-budget-amount-section">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">{t('spentLabel')}</p>
+              <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="project-budget-spent">
+                {formatDecimalMoney(summary.spentAmount, locale)} {summary.currency}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">{t('budgetCapLabel')}</p>
+              <p className="mt-0.5 text-sm font-semibold text-foreground tabular-nums" data-testid="project-budget-cap">
+                {formatDecimalMoney(summary.budgetAmount, locale)} {summary.currency}
+              </p>
+            </div>
+            {amountRemaining && (
+              <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                <p className="text-xs text-muted-foreground">
+                  {amountRemaining.isOver ? t('overBudgetLabel') : t('remainingLabel')}
+                </p>
+                <p
+                  className={cn(
+                    'mt-0.5 text-sm font-semibold tabular-nums',
+                    amountRemaining.isOver ? 'text-destructive' : 'text-foreground',
+                  )}
+                  data-testid="project-budget-remaining"
+                >
+                  {amountRemaining.formatted} {summary.currency}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {summary.burnPct !== null && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t('budgetCapLabel')}</span>
+                <span className="font-medium text-foreground tabular-nums" data-testid="project-budget-burn-pct">
+                  {t('burnPctLabel', { pct: formatPctLocale(summary.burnPct, locale) })}
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label={t('progressAriaAmount')}
+                aria-valuenow={Math.round(amountBarNum)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-2 w-full overflow-hidden rounded-full bg-muted"
+                data-testid="project-budget-amount-bar"
+              >
+                <div
+                  className={cn('h-full rounded-full transition-all', budgetBurnBarTone(summary.burnPct, summary.status))}
+                  style={{ width: `${amountBarWidth}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {summary.budgetHours !== null && (
+        <div className="space-y-1.5" data-testid="project-budget-hours-section">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-muted-foreground">{t('hoursProgressLabel')}</span>
+            <span className="font-medium text-foreground tabular-nums" data-testid="project-budget-hours-value">
+              {t('hoursValue', {
+                used: formatDecimalHours(summary.hoursUsed, locale),
+                budget: formatDecimalHours(summary.budgetHours, locale),
+              })}
+              {summary.hoursBurnPct !== null && (
+                <>
+                  {' · '}
+                  {t('burnPctLabel', { pct: formatPctLocale(summary.hoursBurnPct, locale) })}
+                </>
+              )}
+              {hoursRemaining && hoursRemaining.isOver && (
+                <>
+                  {' · '}
+                  <span className="text-destructive">
+                    {t('overBudgetLabel')} {hoursRemaining.formatted} h
+                  </span>
+                </>
+              )}
+            </span>
+          </div>
+          {summary.hoursBurnPct !== null && (
+            <div
+              role="progressbar"
+              aria-label={t('progressAriaHours')}
+              aria-valuenow={Math.round(hoursBarNum)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className="h-2 w-full overflow-hidden rounded-full bg-muted"
+              data-testid="project-budget-hours-bar"
+            >
+              <div
+                className={cn('h-full rounded-full transition-all', budgetBurnBarTone(summary.hoursBurnPct, summary.status))}
+                style={{ width: `${hoursBarWidth}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {summary.budgetAmount === null && summary.budgetHours === null && (
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {t('hoursUsedOnly', { used: formatDecimalHours(summary.hoursUsed, locale) })}
+        </p>
+      )}
+
+      {money(summary.unbilledAmount).greaterThan(ZERO) && (
+        <p className="text-xs text-muted-foreground tabular-nums">
+          {t('unbilledNote', {
+            amount: formatDecimalMoney(summary.unbilledAmount, locale),
+            currency: summary.currency,
+          })}
+        </p>
+      )}
+    </Card>
+  );
+}
+
+export function ProjectBudgetFields({
+  idPrefix,
+  draft,
+  disabled,
+  amountError,
+  hoursError,
+  onChange,
+}: {
+  idPrefix: string;
+  draft: ProjectBudgetDraft;
+  disabled: boolean;
+  amountError: boolean;
+  hoursError: boolean;
+  onChange: (next: ProjectBudgetDraft) => void;
+}) {
+  const t = useTranslations('projects.budget');
+
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-billing-mode`} className="text-xs">
+          {t('billingModeLabel')}
+        </Label>
+        <NativeSelect
+          id={`${idPrefix}-billing-mode`}
+          className="w-full text-xs [&>select]:min-h-11"
+          disabled={disabled}
+          value={draft.billingMode}
+          onChange={(e) => onChange({ ...draft, billingMode: e.target.value as '' | ProjectBillingMode })}
+          data-testid="project-budget-billing-mode-select"
+        >
+          <NativeSelectOption value="">{t('billingModeUnset')}</NativeSelectOption>
+          {PROJECT_BILLING_MODES.map((mode) => (
+            <NativeSelectOption key={mode} value={mode}>
+              {t(`billingModes.${mode}`)}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-currency`} className="text-xs">
+          {t('currencyLabel')}
+        </Label>
+        <NativeSelect
+          id={`${idPrefix}-currency`}
+          className="w-full text-xs [&>select]:min-h-11"
+          disabled={disabled}
+          value={draft.budgetCurrency}
+          onChange={(e) => onChange({ ...draft, budgetCurrency: e.target.value as ProjectBudgetCurrency })}
+          data-testid="project-budget-currency-select"
+        >
+          {PROJECT_BUDGET_CURRENCIES.map((code) => (
+            <NativeSelectOption key={code} value={code}>
+              {code}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-amount`} className="text-xs">
+          {t('budgetAmountLabel')}
+        </Label>
+        <Input
+          id={`${idPrefix}-amount`}
+          type="text"
+          inputMode="decimal"
+          disabled={disabled}
+          placeholder={t('budgetAmountPlaceholder')}
+          value={draft.budgetAmount}
+          aria-invalid={amountError}
+          className="min-h-11 tabular-nums"
+          onChange={(e) => onChange({ ...draft, budgetAmount: e.target.value })}
+          data-testid="project-budget-amount-input"
+        />
+        {amountError && <p className="text-xs text-destructive">{t('invalidAmountError')}</p>}
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor={`${idPrefix}-hours`} className="text-xs">
+          {t('budgetHoursLabel')}
+        </Label>
+        <Input
+          id={`${idPrefix}-hours`}
+          type="text"
+          inputMode="decimal"
+          disabled={disabled}
+          placeholder={t('budgetHoursPlaceholder')}
+          value={draft.budgetHours}
+          aria-invalid={hoursError}
+          className="min-h-11 tabular-nums"
+          onChange={(e) => onChange({ ...draft, budgetHours: e.target.value })}
+          data-testid="project-budget-hours-input"
+        />
+        {hoursError && <p className="text-xs text-destructive">{t('invalidHoursError')}</p>}
+      </div>
+    </div>
+  );
+}
+
+function draftFromSummary(summary: ProjectBudgetSummary | undefined): ProjectBudgetDraft {
+  return {
+    billingMode: summary?.billingMode ?? '',
+    budgetCurrency: summary?.currency ?? 'VND',
+    budgetAmount: summary?.budgetAmount ?? '',
+    budgetHours: summary?.budgetHours ?? '',
+  };
+}
+
+/**
+ * Time-tab budget section: shows ProjectBudgetCard when configured, or a minimal collapsible
+ * "Set budget" trigger for managers when unset (zero extra chrome for projects without budgets).
+ */
+export function ProjectBudgetSection({
+  projectId,
+  summary,
+  canManage,
+}: {
+  projectId: string;
+  summary: ProjectBudgetSummary | undefined;
+  canManage: boolean;
+}) {
+  const t = useTranslations('projects.budget');
+  const idPrefix = useId();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<ProjectBudgetDraft>(() => draftFromSummary(summary));
+  const [amountError, setAmountError] = useState(false);
+  const [hoursError, setHoursError] = useState(false);
+
+  const updateBudget = useMutation(
+    orpc.projects.update.mutationOptions({
+      onSuccess: () => {
+        setEditing(false);
+        void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
+      },
+    }),
+  );
+
+  const openEditor = () => {
+    setDraft(draftFromSummary(summary));
+    setAmountError(false);
+    setHoursError(false);
+    updateBudget.reset();
+    setEditing(true);
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!canManage || updateBudget.isPending) return;
+    const validAmount = isValidBudgetAmountInput(draft.budgetAmount);
+    const validHours = isValidBudgetHoursInput(draft.budgetHours);
+    setAmountError(!validAmount);
+    setHoursError(!validHours);
+    if (!validAmount || !validHours) return;
+
+    updateBudget.mutate({
+      projectId,
+      billingMode: draft.billingMode === '' ? null : draft.billingMode,
+      budgetCurrency: draft.budgetCurrency,
+      budgetAmount: draft.budgetAmount.trim() === '' ? null : draft.budgetAmount.trim(),
+      budgetHours: draft.budgetHours.trim() === '' ? null : draft.budgetHours.trim(),
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  const handleClear = () => {
+    if (!canManage || updateBudget.isPending) return;
+    updateBudget.mutate({
+      projectId,
+      billingMode: null,
+      budgetAmount: null,
+      budgetHours: null,
+      idempotencyKey: crypto.randomUUID(),
+    });
+  };
+
+  if (editing && canManage) {
+    return (
+      <Card padding="sm" className="space-y-3" data-testid="project-budget-editor">
+        <div className="space-y-0.5">
+          <h3 className="text-sm font-semibold text-foreground">{t('sectionTitle')}</h3>
+          <p className="text-xs text-muted-foreground">{t('optionalHint')}</p>
+        </div>
+        {updateBudget.error && <ErrorText>{errorMessage(updateBudget.error)}</ErrorText>}
+        <form onSubmit={handleSubmit} noValidate className="space-y-3">
+          <ProjectBudgetFields
+            idPrefix={idPrefix}
+            draft={draft}
+            disabled={updateBudget.isPending}
+            amountError={amountError}
+            hoursError={hoursError}
+            onChange={(next) => {
+              setDraft(next);
+              if (amountError && isValidBudgetAmountInput(next.budgetAmount)) setAmountError(false);
+              if (hoursError && isValidBudgetHoursInput(next.budgetHours)) setHoursError(false);
+            }}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" loading={updateBudget.isPending} className="min-h-11" data-testid="project-budget-save-btn">
+                {t('saveBtn')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={updateBudget.isPending}
+                onClick={() => setEditing(false)}
+                className="min-h-11"
+              >
+                {t('cancelBtn')}
+              </Button>
+            </div>
+            {summary?.hasBudget && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={updateBudget.isPending}
+                onClick={handleClear}
+                className="min-h-11 text-xs text-destructive"
+                data-testid="project-budget-clear-btn"
+              >
+                {t('clearBtn')}
+              </Button>
+            )}
+          </div>
+        </form>
+      </Card>
+    );
+  }
+
+  if (summary?.hasBudget) {
+    return <ProjectBudgetCard summary={summary} canManage={canManage} onEdit={canManage ? openEditor : undefined} />;
+  }
+
+  if (!canManage) return null;
+
+  return (
+    <div className="flex justify-end">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={openEditor}
+        className="min-h-11 text-xs text-muted-foreground hover:text-foreground md:min-h-8"
+        data-testid="project-budget-configure-btn"
+      >
+        {t('configureBtn')}
+      </Button>
+    </div>
+  );
+}
