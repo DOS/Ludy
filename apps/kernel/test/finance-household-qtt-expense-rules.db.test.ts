@@ -323,10 +323,9 @@ suite('household QTT Decree 68 expense rules and audited overrides (#6782)', () 
     const w = await qtt(o);
     expect(w.flaggedExpenses).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ reference: 'PC00001', reason: 'cash_over_5m', amount: '6000000' }),
-        expect.objectContaining({ reference: 'BN00001', reason: 'fines', amount: '5500000' }),
+        expect.objectContaining({ reference: 'PC00001', reason: 'cash_over_5m', reasons: ['cash_over_5m'], amount: '6000000' }),
+        expect.objectContaining({ reference: 'BN00001', reason: 'fines', reasons: ['fines'], amount: '5500000' }),
       ]),
     );
-    expect(w.flaggedExpenses.find((f) => f.reference === 'BN00001' && f.reason === 'cash_over_5m')).toBeUndefined();
   });
 });

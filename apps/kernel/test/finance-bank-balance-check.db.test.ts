@@ -426,22 +426,26 @@ suite('bank ledger vs statement balance check (#6771)', () => {
     });
   });
 
-  it('excludes manual bank vouchers with an active bank_line_voucher_link from manualVoucherCount (#8355)', async () => {
-    const bidv = await importRows('1121.BIDV', entityA, '2026-10', [
-      makeRow('2026-10-05', '7000000', '', '7000000', 'BIDV-1', 'Thu tien hang'),
-      // Second line left unbooked so the account is mismatched and diagnose runs countManualVouchersBatch.
-      makeRow('2026-10-12', '2000000', '', '9000000', 'BIDV-2', 'Thu them chua ghi so'),
+  it('excludes manual bank vouchers with an active bank_line_voucher_link only on the linked bank account (#8355)', async () => {
+    const bidv = await importRows('1121.BIDV', entityB, '2026-11', [
+      makeRow('2026-11-05', '', '7000000', '3000000', 'BIDV-B1', 'Chuyen noi bo sang ACB'),
+      // Second line left unbooked so 1121.BIDV is mismatched and diagnose runs countManualVouchersBatch.
+      makeRow('2026-11-12', '2000000', '', '5000000', 'BIDV-B2', 'Thu them chua ghi so'),
+    ]);
+    await importRows('1121.ACB', entityB, '2026-11', [
+      // Unlinked statement on 1121.ACB that does not match the 7,000,000 manual transfer debit.
+      makeRow('2026-11-05', '1000000', '', '1000000', 'ACB-B1', 'So du khac'),
     ]);
 
-    // Post a manual bank_credit voucher (no bankLineId) matching BIDV-1.
+    // Post a manual bank_debit internal-transfer voucher (Cr 1121.BIDV, Dr 1121.ACB, no bankLineId).
     await postBankVoucher({
-      type: 'bank_credit',
-      date: '2026-10-05',
+      type: 'bank_debit',
+      date: '2026-11-05',
       cashAccount: '1121.BIDV',
-      counterAccount: '511',
+      counterAccount: '1121.ACB',
       amount: '7000000',
-      description: 'Thu tien hang nhap tay',
-      legalEntityId: entityA,
+      description: 'Chuyen noi bo nhap tay',
+      legalEntityId: entityB,
     });
 
     const voucherId = (
@@ -450,42 +454,48 @@ suite('bank ledger vs statement balance check (#6771)', () => {
           `SELECT id FROM ludy_finance.cash_voucher
            WHERE org_id = $1 AND legal_entity_id = $2 AND cash_account = '1121.BIDV' AND amount = 7000000
            ORDER BY created_at DESC LIMIT 1`,
-          [o.orgId, entityA],
+          [o.orgId, entityB],
         ),
       )
     ).rows[0]?.id as string;
     expect(voucherId).toBeTruthy();
 
-    // Before linking: manual voucher is counted.
+    // Before linking: manual voucher is counted on both 1121.BIDV and 1121.ACB.
     const beforeLink = await rt.query<BankBalanceCheck>(
       'finance.bank.balance_check',
-      { month: '2026-10', bankAccount: '1121.BIDV', legalEntityId: entityA },
+      { month: '2026-11', legalEntityId: entityB },
       { actor: asUser(o.member), orgId: o.orgId },
     );
-    expect(beforeLink.accounts[0]).toMatchObject({
-      bankAccount: '1121.BIDV',
+    expect(beforeLink.accounts.find((a) => a.bankAccount === '1121.BIDV')).toMatchObject({
+      matched: false,
+      manualVoucherCount: 1,
+    });
+    expect(beforeLink.accounts.find((a) => a.bankAccount === '1121.ACB')).toMatchObject({
       matched: false,
       manualVoucherCount: 1,
     });
 
-    // Link via bank_line_voucher_link (unlinked_at IS NULL): must be excluded from manualVoucherCount.
+    // Link via bank_line_voucher_link on 1121.BIDV: excluded on 1121.BIDV, still counted on unlinked 1121.ACB.
     const linked = await rt.execute<{ linkId: string }>(
       'finance.bank.link_voucher',
-      { bankLineId: bidv['BIDV-1']!, voucherId, legalEntityId: entityA },
+      { bankLineId: bidv['BIDV-B1']!, voucherId, legalEntityId: entityB },
       { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
     const whileLinked = await rt.query<BankBalanceCheck>(
       'finance.bank.balance_check',
-      { month: '2026-10', bankAccount: '1121.BIDV', legalEntityId: entityA },
+      { month: '2026-11', legalEntityId: entityB },
       { actor: asUser(o.member), orgId: o.orgId },
     );
-    expect(whileLinked.accounts[0]).toMatchObject({
-      bankAccount: '1121.BIDV',
+    expect(whileLinked.accounts.find((a) => a.bankAccount === '1121.BIDV')).toMatchObject({
       matched: false,
       manualVoucherCount: 0,
     });
+    expect(whileLinked.accounts.find((a) => a.bankAccount === '1121.ACB')).toMatchObject({
+      matched: false,
+      manualVoucherCount: 1,
+    });
 
-    // Unlink (unlinked_at IS NOT NULL): must be counted as a manual voucher again.
+    // Unlink (unlinked_at IS NOT NULL): must be counted as a manual voucher on 1121.BIDV again.
     await rt.execute(
       'finance.bank.unlink_voucher',
       { linkId: linked.linkId },
@@ -493,7 +503,7 @@ suite('bank ledger vs statement balance check (#6771)', () => {
     );
     const afterUnlink = await rt.query<BankBalanceCheck>(
       'finance.bank.balance_check',
-      { month: '2026-10', bankAccount: '1121.BIDV', legalEntityId: entityA },
+      { month: '2026-11', bankAccount: '1121.BIDV', legalEntityId: entityB },
       { actor: asUser(o.member), orgId: o.orgId },
     );
     expect(afterUnlink.accounts[0]).toMatchObject({
