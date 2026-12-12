@@ -1017,9 +1017,9 @@ suite('the payment of a pay run on PostgreSQL (#2532)', () => {
   });
 
   it('batches finance.bank.payroll_matches with parity against single-line payroll_match and enforces cross-org isolation (#8170)', async () => {
-    const o = await org('tt133', 'standard');
+    const o = await org('tt133', 'trio');
     const otherOrg = await org('tt133', 'solo');
-    const { totals } = await postedRun(o);
+    const { totals } = await postedRun(o, 'trio');
     const otherPosted = await postedRun(otherOrg);
     const insurance = money(totals.employeeInsurance).plus(totals.employerInsurance).toFixed(0);
     const [netLine, insLine, plainLine, otherAmtLine, inflowLine] = await statement(o, [
