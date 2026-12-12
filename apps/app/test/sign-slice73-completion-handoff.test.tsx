@@ -127,7 +127,7 @@ function render(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
-      <IntlProvider locale={locale} messages={catalog(locale)}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
         {node}
       </IntlProvider>
     </QueryClientProvider>,
