@@ -3256,6 +3256,11 @@ export function createRpcHandler(
             generateHrJdDraft(hrStage7fAi, hrJdDraftPorts(orgId, actor), orgId, actor.userId, input),
           ),
         ),
+        jdTemplates: os.hr.recruiting.jdTemplates.handler(hrQuery('hr.recruiting.jd_templates')),
+        followUpQueue: os.hr.recruiting.followUpQueue.handler(hrQuery('hr.recruiting.follow_up_queue')),
+        sendFollowUpReminders: os.hr.recruiting.sendFollowUpReminders.handler(
+          hrCommand('hr.recruiting.reminders.send'),
+        ),
         interviewers: {
           list: os.hr.recruiting.interviewers.list.handler(({ context }) =>
             inHr(context, (orgId, actor) => runtime.query('hr.recruiting.interviewers.list', {}, { actor, orgId })),
