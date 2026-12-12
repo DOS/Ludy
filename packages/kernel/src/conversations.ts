@@ -3007,14 +3007,11 @@ export const conversationList = defineQuery({
     if (input.q) {
       // The customer's name, the contact's name, or any message of the thread, ignoring case, Vietnamese marks and punctuation (search_fold, as the
       // contacts' search does). Text that folds to nothing (only punctuation) is no search: every thread stays. The folded text is matched with LIKE's own
-      // characters escaped, so a fold that keeps one cannot widen the match. The words of the messages are found through conversation_message_search_idx
-      // (a GIN index over search_vector(body): every word of the text starts a word of the message), and only those few messages are then checked with the
-      // exact folded text, so a phrase still has to appear as typed; the subquery does not depend on the thread, so it runs once for the org and not once per thread (#8202).
+      // characters escaped, so a fold that keeps one cannot widen the match.
       const needle = sql`'%' || replace(replace(replace(ludy_kernel.search_fold(${input.q}), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'`;
       where.push(sql`(ludy_kernel.search_fold(${input.q}) = '' OR ludy_kernel.search_fold(COALESCE(i.display_name, '')) LIKE ${needle} ESCAPE '\\'
         OR ludy_kernel.search_fold(COALESCE(p.name, '')) LIKE ${needle} ESCAPE '\\'
-        OR c.id IN (SELECT sm.conversation_id FROM ludy_kernel.conversation_message sm WHERE sm.org_id = ${ctx.orgId}::uuid
-                   AND ludy_kernel.search_vector(sm.body) @@ ludy_kernel.search_query(${input.q})
+        OR EXISTS (SELECT 1 FROM ludy_kernel.conversation_message sm WHERE sm.org_id = c.org_id AND sm.conversation_id = c.id
                    AND ludy_kernel.search_fold(sm.body) LIKE ${needle} ESCAPE '\\'))`);
     }
     if (input.posts) {

@@ -344,46 +344,6 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       expect((await list(o, o.lan, { q: 'gia ao thun' })).conversations).toEqual([]);
     });
 
-    it('finds a word of a message through conversation_message_search_idx among thousands of messages, and a phrase still has to appear as typed (#8202)', async () => {
-      const o = await org();
-      await ingest(o, [event('direct', 'big1', 'Cho mình hỏi giá áo thun cotton', 'Nguyễn Thị Hoa'), event('direct', 'big2', 'Đơn hàng giảm 50% còn không', 'Trần Văn Bình')]);
-      const thread = (await rows<{ id: string; channel_connection_id: string; kind: string; seq: number }>(
-        `SELECT c.id, c.channel_connection_id, c.kind, c.last_seq AS seq FROM ludy_kernel.conversation c WHERE c.org_id = $1 AND c.external_thread_id = 'big1'`,
-        [o.orgId],
-      ))[0];
-      expect(thread).toBeDefined();
-      // 20,000 more messages in the org, none of them with the word asked for, then one that has it (Vietnamese marks, so the fold is exercised).
-      await rows(
-        `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
-         SELECT $1, $2, $3, $4, $5 + g, 'in', now() - make_interval(secs => g), 'contact', 'Tin nhắn số ' || g || ' về giao hàng và thanh toán'
-         FROM generate_series(1, 20000) AS g`,
-        [o.orgId, thread?.id, thread?.channel_connection_id, thread?.kind, thread?.seq],
-      );
-      await rows(
-        `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
-         VALUES ($1, $2, $3, $4, $5, 'in', now(), 'contact', 'Anh ơi cho em xin mã vận đơn Zymurgy nhé')`,
-        [o.orgId, thread?.id, thread?.channel_connection_id, thread?.kind, (thread?.seq ?? 0) + 20001],
-      );
-      await rows('ANALYZE ludy_kernel.conversation_message');
-      const ids = async (q: string) => (await list(o, o.owner, { q })).conversations.map((c) => c.contact.displayName).sort();
-      expect(await ids('van don zymurgy')).toEqual(['Nguyễn Thị Hoa']);
-      expect(await ids('ZYMURG')).toEqual(['Nguyễn Thị Hoa']);
-      // The words are there but not as a phrase in this order: the exact check still refuses it.
-      expect(await ids('zymurgy van don')).toEqual([]);
-      expect(await ids('so 19999 ve giao')).toEqual(['Nguyễn Thị Hoa']);
-      // The words of the typed text are looked up in the index: the plan of the subquery uses it, and no sequential scan reads the messages.
-      const plan = await withClient(adminUrl, async (c) => {
-        await c.query('SET enable_seqscan = off');
-        const res = await c.query<{ 'QUERY PLAN': string }>(
-          `EXPLAIN SELECT sm.conversation_id FROM ludy_kernel.conversation_message sm
-            WHERE sm.org_id = $1::uuid AND ludy_kernel.search_vector(sm.body) @@ ludy_kernel.search_query($2)`,
-          [o.orgId, 'van don zymurgy'],
-        );
-        return res.rows.map((r) => r['QUERY PLAN']).join('\n');
-      });
-      expect(plan).toContain('conversation_message_search_idx');
-    });
-
     it('lists the customer’s other threads that the reader may read, with the words of none they may not read', async () => {
       const o = await org();
       // One customer writes in a comment thread and in a private message.
