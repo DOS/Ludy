@@ -2,9 +2,10 @@
 // the values and their sources are in domain/vat-01gtgt-xml.ts and docs/integrations/htkk-01gtgt-xml.md.
 import { vietnamToday } from '@ludy/kernel-contract';
 import { DomainError } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { addSideTotals, form01Indicators } from './domain/vat-return.ts';
 import { HtkkAmountError, buildForm01Xml, type Vat01Values } from './domain/vat-01gtgt-xml.ts';
-import type { VatDeclaration, VatReport } from './vat.ts';
+import type { VatDeclaration, VatInvoiceView, VatReport } from './vat.ts';
 
 // Where [22] of the file comes from (#1400), for the export's audit row: the previous filed return's [43], an amount
 // the accountant typed on the VAT screen, or 0 for want of a previous return.
@@ -31,12 +32,53 @@ export function xmlCarryForward(report: Pick<VatReport, 'carryForward'>, typed: 
   return { amount, source: amount === previous.amount ? fallback : 'edited' };
 }
 
+// Output invoices (main and supplementary) with VAT in the 'other' rate bucket, which no indicator includes (#8166).
+export function invoicesWithOtherRateVat(report: Pick<VatReport, 'output' | 'supplementary'>): VatInvoiceView[] {
+  return [...report.output.documents, ...report.supplementary.documents].filter((d) => d.rates.some((r) => r.rate === 'other' && !money(r.vat).isZero()));
+}
+
+const VND_GROUPS = /\B(?=(\d{3})+(?!\d))/g;
+const otherVat = (d: VatInvoiceView) => d.rates.filter((r) => r.rate === 'other').reduce((sum, r) => sum.plus(money(r.vat)), money(0));
+const invoiceLine = (d: VatInvoiceView) => {
+  const [year, month, day] = d.issueDate.split('-');
+  return `${d.series ? `${d.series}-` : ''}${d.number} (${day}/${month}/${year}, ${d.partyName}, thuế ${otherVat(d).toDecimalPlaces(0).toFixed(0).replace(VND_GROUPS, '.')} đồng)`;
+};
+const SHOWN_INVOICES = 10;
+
+/**
+ * Refuses the file while any output invoice has VAT in the 'other' bucket (#8166): [28] = [31] + [33] leaves it out, so
+ * the return would under-declare output VAT without a word. Two causes, two messages: a rate Ludy cannot read (fixable
+ * in Ludy) and a KHAC rate (valid on the invoice, but Ludy has no 01/GTGT indicator for it, so the accountant enters
+ * it by hand in HTKK). The Excel working stays available.
+ */
+function assertNoOtherRateVat(report: Pick<VatReport, 'output' | 'supplementary'>): void {
+  const invoices = invoicesWithOtherRateVat(report);
+  if (invoices.length === 0) return;
+  const shown = invoices.slice(0, SHOWN_INVOICES).map(invoiceLine).join('; ');
+  const more = invoices.length > SHOWN_INVOICES ? ` và ${invoices.length - SHOWN_INVOICES} hóa đơn khác` : '';
+  const khac = invoices.filter((d) => d.otherRate === 'khac');
+  const unreadable = invoices.filter((d) => d.otherRate !== 'khac');
+  const parts = [`Không xuất tệp XML vì thuế GTGT của ${invoices.length} hóa đơn bán ra không nằm trong chỉ tiêu nào và tờ khai sẽ khai thiếu: ${shown}${more}.`];
+  if (unreadable.length > 0) {
+    parts.push(
+      `${unreadable.length} hóa đơn có thuế suất trống hoặc Ludy không đọc được: nếu hóa đơn còn là đề xuất chờ duyệt, sửa thuế suất ngay trong đề xuất; nếu đã ghi sổ, hủy bút toán rồi ghi lại hóa đơn với đúng thuế suất.`,
+    );
+  }
+  if (khac.length > 0) {
+    parts.push(
+      `${khac.length} hóa đơn dùng thuế suất khác (KHAC): Ludy chưa biết đưa thuế suất này vào chỉ tiêu nào của tờ khai 01/GTGT. Hãy lập tờ khai trong HTKK và nhập tay các hóa đơn đó; bảng tính Excel của kỳ vẫn dùng được.`,
+    );
+  }
+  throw new DomainError('OTHER_RATE_VAT', 422, parts.join(' '));
+}
+
 export function buildVat01Xml(declaration: VatDeclaration, today: string = vietnamToday(), values: Vat01XmlOptions = {}): string {
   // A return names the taxpayer; a blank name would write an empty <tenNNT/> that GDT may refuse, so refuse it here.
   if (declaration.taxpayer.name.replace(/\s+/g, ' ').trim() === '') {
     throw new DomainError('TAXPAYER_NAME_REQUIRED', 422, 'Tổ chức chưa có tên. Nhập tên tổ chức trong Cài đặt rồi xuất lại.');
   }
   const { report } = declaration;
+  assertNoOtherRateVat(report);
   const hasSupplementary = report.supplementary.documents.length > 0;
   const indicators = hasSupplementary
     ? form01Indicators(report.input.totals, addSideTotals(report.output.totals, report.supplementary.totals))

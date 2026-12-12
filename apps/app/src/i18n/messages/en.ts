@@ -17311,6 +17311,14 @@ export const en = {
     indicatorsTitle: 'Form 01/GTGT indicators',
     indicatorsNote: 'Accountant sets [25] and [36]-[43]; 8% VAT goes in [32]-[33].',
     indicatorsNoteInfo: 'Indicator [25] (deductible input VAT) and those from [36] on are for your accountant to decide. Sales at the reduced 8% rate go in [32] and [33] with the VAT reduction appendix. Voided documents are left out.',
+    otherVat: {
+      title: '{amount} of output VAT on {count} invoices is in no indicator, so the return would under-declare it. The XML file cannot be exported yet.',
+      fixUnreadableInfo: 'Invoices with a blank or unreadable rate: fix the rate in the pending proposal; if it is already posted, reverse its entry and record the invoice again with the right rate.',
+      fixKhacInfo: 'Invoices with another rate (KHAC): Ludy does not yet know which 01/GTGT indicator takes this rate. Prepare the return in HTKK and enter those invoices by hand; the Excel working stays available.',
+      khacTag: 'other rate',
+      openSales: 'Open sales invoices',
+      exportBlocked: 'Some sales invoices have no known VAT rate; deal with them before exporting the XML.',
+    },
     otherSales: '{amount} of sales have no known VAT rate, so no indicator includes them. Check those invoices before you file.',
     ratesTitle: 'Totals by VAT rate',
     saleOn: 'sold {date}',
@@ -29114,6 +29122,7 @@ export const en = {
       TAX_CODE_REQUIRED: 'This legal entity has no tax code yet. Set it in Settings, then try again.',
       PERIOD_KIND_MISMATCH: 'Your organization files VAT by a different period kind, so this XML cannot be exported. Pick a period of the filing kind, or change the VAT filing period in Settings.',
       TAXPAYER_NAME_REQUIRED: 'Your organization has no name yet. Set it in Settings, then export again.',
+      OTHER_RATE_VAT: 'Some sales invoices have no known VAT rate, so the XML file cannot be exported. Open the VAT screen to see them.',
       // Ludy Social and connected channels.
       POST_NOT_FOUND: 'This post was not found',
       POST_ARCHIVED: 'This post is archived; restore it before editing it, sending it for review or scheduling it',

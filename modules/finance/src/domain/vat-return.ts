@@ -17,7 +17,7 @@
 //   the reduction on the appendix of the decree.
 // The rules are data (the tables below), so a correction is a change to the data, not to the code.
 import { VAT_PERIOD_PATTERN, VAT_RATES } from '@ludy/kernel-contract';
-import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import { Decimal, money, parseVatRate, type DecimalValue, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 
 // The rate buckets of an invoice line (VAT_RATES, shared with the API contract). KCT: not subject to VAT ("không
@@ -317,4 +317,17 @@ export function form01Indicators(input: SideTotals, output: SideTotals): FormInd
     { code: '34', label: 'Tổng doanh thu hàng hóa, dịch vụ bán ra ([34]=[26]+[27])', amount: add(v26, v27) },
     { code: '35', label: 'Tổng thuế GTGT của hàng hóa, dịch vụ bán ra ([35]=[28])', amount: v28 },
   ];
+}
+
+/**
+ * Why an invoice has VAT in the 'other' bucket (#8166): 'khac' when a line or its stored VAT table names a "KHAC" rate
+ * (another rate, valid on the invoice, for which Ludy has no 01/GTGT indicator), else 'unreadable' (blank or not a
+ * rate Ludy reads). A document with no such rate gives null.
+ */
+export type OtherRateCause = 'khac' | 'unreadable';
+
+export function otherRateCause(doc: Pick<VatDocumentInput, 'lines' | 'invoiceRates'>): OtherRateCause | null {
+  const raws = [...doc.lines.map((l) => l.vatRate), ...(doc.invoiceRates ?? []).map((r) => r.rate)].filter((raw) => normalizeVatRate(raw) === 'other');
+  if (raws.length === 0) return null;
+  return raws.some((raw) => parseVatRate(raw).kind === 'other') ? 'khac' : 'unreadable';
 }

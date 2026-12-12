@@ -21,7 +21,7 @@ import { DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSk
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { periodParts } from '../lib/clients.ts';
-import { isZeroAmount } from '../lib/decimal.ts';
+import { fromUnits, isZeroAmount, toUnits } from '../lib/decimal.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { nextVoucherCursor } from '../lib/vouchers.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
@@ -42,6 +42,8 @@ import {
   INDICATOR_GLOSS,
   vatResultOf,
   yearOptions,
+  otherRateVatInvoices,
+  otherRateVatOf,
   type DeductChoice,
   type PeriodChoice,
   type PeriodKind,
@@ -65,6 +67,37 @@ interface Invoice {
   // A replacement or an adjustment invoice (#916): the invoice it corrects, and which date its period follows.
   correction?: { kind: 'replacement' | 'adjustment'; series: string; number: string; basis: 'issue_date' | 'posting_date' } | null;
   postingDate?: string;
+  // Why VAT sits in the 'other' bucket (#8166).
+  otherRate?: 'khac' | 'unreadable' | undefined;
+}
+
+// Output VAT in the 'other' rate bucket is in no form indicator, so the return would under-declare it and the XML export is refused (#8166).
+// The banner is keyed on that VAT, lists each invoice and says how to fix it; a KHAC rate is not fixable in Ludy, so it points to HTKK.
+export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: string }) {
+  const t = useTranslations('vat');
+  const f = useFormat();
+  if (invoices.length === 0) return null;
+  const total = fromUnits(invoices.reduce((sum, d) => sum + toUnits(otherRateVatOf(d)), 0n));
+  const hasKhac = invoices.some((d) => d.otherRate === 'khac');
+  const hasUnreadable = invoices.some((d) => d.otherRate !== 'khac');
+  return (
+    <section role="alert" data-testid="vat-other-rate" className="rounded-md border border-warning p-3 text-sm">
+      <p className="font-medium text-warning">{t('otherVat.title', { amount: f.money(total), count: f.number(invoices.length) })}</p>
+      {hasUnreadable && <p className="mt-1 text-muted-foreground">{t('otherVat.fixUnreadableInfo')}</p>}
+      {hasKhac && <p className="mt-1 text-muted-foreground">{t('otherVat.fixKhacInfo')}</p>}
+      <ul className="mt-2 space-y-1">
+        {invoices.map((d) => (
+          <li key={d.id} className="text-foreground">
+            <span className="font-mono text-xs">{d.series ? `${d.series}-` : ''}{d.number}</span> · {f.date(d.issueDate)} · {d.partyName} · {f.money(otherRateVatOf(d))}
+            {d.otherRate === 'khac' && <span className="ml-1 text-xs text-subtle-foreground">{t('otherVat.khacTag')}</span>}
+          </li>
+        ))}
+      </ul>
+      <Link to="/o/$slug/sales-invoices" params={{ slug }} className="mt-1 inline-flex min-h-11 items-center text-link hover:underline">
+        {t('otherVat.openSales')}
+      </Link>
+    </section>
+  );
 }
 
 // A money cell: right-aligned with tabular figures, under a header DataTable aligns the same way (DESIGN.md §4.3, #2001).
@@ -905,13 +938,16 @@ export function VatPage() {
     kind: filing === 'quarter' ? t('filingQuarterly') : t('filingMonthly'),
     kindOne: filing === 'quarter' ? t('kindQuarter') : t('kindMonth'),
   });
+  // The same bucket's VAT (#8166): the XML is refused while any output invoice carries it.
+  const otherVatInvoices = data ? otherRateVatInvoices(data) : [];
+  const otherVatBlocked = otherVatInvoices.length > 0;
   const xmlButton = (
     <Button
       loading={exportXml.isPending}
       size="lg"
       onClick={() => exportXml.mutate()}
-      disabled={exportXml.isPending || !data || !taxCode || wrongKind || carried === null}
-      title={org.data && !taxCode ? t('exportXmlNeedsTaxCode') : wrongKind ? wrongKindText : undefined}>
+      disabled={exportXml.isPending || !data || !taxCode || wrongKind || carried === null || otherVatBlocked}
+      title={org.data && !taxCode ? t('exportXmlNeedsTaxCode') : wrongKind ? wrongKindText : otherVatBlocked ? t('otherVat.exportBlocked') : undefined}>
       {t('exportXml')}
     </Button>
   );
@@ -1057,7 +1093,13 @@ export function VatPage() {
                     </TableRow>
                   ))}
                 </DataTable>
-                {!isZeroAmount(otherSales) && <p className="mt-2 text-sm text-warning">{t('otherSales', { amount: f.money(otherSales) })}</p>}
+                {otherVatBlocked ? (
+                  <div className="mt-2">
+                    <OtherRateVat invoices={otherVatInvoices} slug={slug} />
+                  </div>
+                ) : (
+                  !isZeroAmount(otherSales) && <p className="mt-2 text-sm text-warning">{t('otherSales', { amount: f.money(otherSales) })}</p>
+                )}
               </section>
 
               <FiledReturn

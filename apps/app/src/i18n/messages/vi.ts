@@ -17310,6 +17310,14 @@ export const vi = {
     indicatorsTitle: 'Chỉ tiêu tờ khai 01/GTGT',
     indicatorsNote: 'Kế toán xác định chỉ tiêu [25] và [36]-[43]; thuế 8% kê ở [32]-[33].',
     indicatorsNoteInfo: 'Chỉ tiêu [25] (thuế GTGT được khấu trừ) và các chỉ tiêu từ [36] do kế toán xác định. Hàng hóa, dịch vụ thuế suất 8% kê khai ở [32], [33] và kèm phụ lục giảm thuế GTGT. Không gồm chứng từ đã hủy.',
+    otherVat: {
+      title: '{amount} thuế GTGT bán ra của {count} hóa đơn không nằm trong chỉ tiêu nào, nên tờ khai sẽ khai thiếu. Chưa xuất được tệp XML.',
+      fixUnreadableInfo: 'Hóa đơn có thuế suất trống hoặc không đọc được: sửa thuế suất trong đề xuất chờ duyệt; nếu đã ghi sổ, hủy bút toán rồi ghi lại hóa đơn với đúng thuế suất.',
+      fixKhacInfo: 'Hóa đơn dùng thuế suất khác (KHAC): Ludy chưa biết đưa thuế suất này vào chỉ tiêu nào của tờ khai 01/GTGT. Hãy lập tờ khai trong HTKK và nhập tay các hóa đơn đó; bảng tính Excel vẫn dùng được.',
+      khacTag: 'thuế suất khác',
+      openSales: 'Mở hóa đơn bán ra',
+      exportBlocked: 'Có hóa đơn bán ra chưa rõ thuế suất; xử lý chúng trước khi xuất XML.',
+    },
     otherSales: '{amount} doanh thu bán ra chưa rõ thuế suất nên không nằm trong chỉ tiêu nào. Hãy kiểm tra các hóa đơn đó trước khi nộp tờ khai.',
     ratesTitle: 'Tổng theo thuế suất',
     saleOn: 'bán ngày {date}',
@@ -29118,6 +29126,7 @@ export const vi = {
       TAX_CODE_REQUIRED: 'Pháp nhân này chưa có mã số thuế. Nhập mã số thuế trong Cài đặt rồi thử lại.',
       PERIOD_KIND_MISMATCH: 'Tổ chức khai thuế GTGT theo kỳ khác nên không xuất được tờ khai XML này. Chọn kỳ đúng loại đã đăng ký, hoặc đổi kỳ khai thuế GTGT trong Cài đặt.',
       TAXPAYER_NAME_REQUIRED: 'Tổ chức chưa có tên. Nhập tên tổ chức trong Cài đặt rồi xuất lại.',
+      OTHER_RATE_VAT: 'Có hóa đơn bán ra chưa rõ thuế suất nên chưa xuất được tệp XML. Mở màn hình Thuế GTGT để xem các hóa đơn đó.',
       // Ludy Social and connected channels.
       POST_NOT_FOUND: 'Không tìm thấy bài đăng này',
       POST_ARCHIVED: 'Bài này đã được lưu trữ; hãy khôi phục bài trước khi sửa, gửi duyệt hay lên lịch',
