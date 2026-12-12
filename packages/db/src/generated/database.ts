@@ -6506,6 +6506,9 @@ export interface NotesNoteTable {
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
   ai_coworker: ColumnType<string | null, string | null, NotGranted>;
   mcp_dedupe_key: ColumnType<string | null, string | null, NotGranted>;
+  editable_by_org: Generated<boolean>;
+  parent_note_id: string | null;
+  last_edited_by: string | null;
 }
 
 /** ludy_notes.note_template */

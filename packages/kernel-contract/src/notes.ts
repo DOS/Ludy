@@ -234,6 +234,8 @@ export const zNoteCreate = z.strictObject({
   body: zBody.default(''),
   tags: zTags.default([]),
   visibility: z.enum(NOTE_VISIBILITIES).default('private'),
+  editableByOrg: z.boolean().optional(),
+  parentNoteId: zId.nullable().optional(),
   notebookId: zId.nullable().optional(),
   tainted: z.boolean().optional(),
   link: zNoteLinkTarget.optional(),
@@ -247,7 +249,7 @@ export const zNoteClip = z.strictObject({
   sourceUrl: zClipSourceUrl.nullable().optional(),
 });
 export type NoteClipInput = z.input<typeof zNoteClip>;
-// The author's edit of the text (or notebook assignment), against the revision they read (NOTE_REVISION_CONFLICT when it moved on).
+// The author's (or Wiki collaborator's) edit of the text, notebook, Wiki toggle, or parent page against the revision read (NOTE_REVISION_CONFLICT when it moved on).
 export const zNoteUpdate = z
   .strictObject({
     noteId: zId,
@@ -256,9 +258,17 @@ export const zNoteUpdate = z
     body: zBody.optional(),
     tags: zTags.optional(),
     notebookId: zId.nullable().optional(),
+    editableByOrg: z.boolean().optional(),
+    parentNoteId: zId.nullable().optional(),
   })
   .refine(
-    (v) => v.title !== undefined || v.body !== undefined || v.tags !== undefined || v.notebookId !== undefined,
+    (v) =>
+      v.title !== undefined ||
+      v.body !== undefined ||
+      v.tags !== undefined ||
+      v.notebookId !== undefined ||
+      v.editableByOrg !== undefined ||
+      v.parentNoteId !== undefined,
     { message: 'At least one note field is required' },
   );
 export type NoteUpdateInput = z.input<typeof zNoteUpdate>;
@@ -410,6 +420,10 @@ export const zNoteSummary = z.object({
   sourceMeetingId: z.string().nullable().optional(),
   sourceKind: z.enum(['summary', 'procedure']).nullable().optional(),
   visibility: z.enum(NOTE_VISIBILITIES),
+  editableByOrg: z.boolean().optional(),
+  parentNoteId: z.string().nullable().optional(),
+  lastEditedBy: z.string().nullable().optional(),
+  lastEditedByName: z.string().nullable().optional(),
   title: z.string(),
   tags: z.array(z.string()),
   pinned: z.boolean(),
