@@ -46,7 +46,7 @@ test('post an invoice of a locked month in the first open month, keeping its inv
     await page.getByRole('tab', { name: 'Kết thúc kỳ' }).click();
     await page.getByLabel('Tháng khóa sổ').fill(LOCKED);
     await page.getByRole('button', { name: `Khóa sổ tháng ${my(LOCKED)}` }).click();
-    await page.getByRole('dialog').getByRole('button', { name: `Khóa sổ tháng ${my(LOCKED)}` }).click();
+    await page.getByRole('dialog').getByRole('button', { name: `Khóa sổ tháng ${my(LOCKED)}`, exact: true }).click();
     await expect(page.getByText(`Đã khóa sổ đến hết ngày ${dmy(LAST_LOCKED_DAY)}`, { exact: false })).toBeVisible();
   });
 
