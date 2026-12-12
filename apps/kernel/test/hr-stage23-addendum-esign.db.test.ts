@@ -356,8 +356,20 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       o.owner,
       draftAddendum.addendumId,
       'hr_contract',
-      undefined,
+      randomUUID(),
     );
+    const nullSourceClient = await adminPool.connect();
+    try {
+      await nullSourceClient.query('BEGIN');
+      await nullSourceClient.query('SET LOCAL session_replication_role = replica');
+      await nullSourceClient.query(
+        `UPDATE ludy_sign.envelope SET source_id = NULL WHERE org_id = $1 AND id = $2`,
+        [o.orgId, envNullSourceId],
+      );
+      await nullSourceClient.query('COMMIT');
+    } finally {
+      nullSourceClient.release();
+    }
     await expect(
       o.exec(o.owner, 'hr.addendum.esign.link', {
         addendumId: draftAddendum.addendumId,
@@ -557,7 +569,7 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       signEnvelopeId: titleEnv,
     });
     await setEnvelopeStatus(o.orgId, titleEnv, 'completed', titleFile);
-    const titleSync = await o.exec<HrAddendumEsignSyncResult>(o.owner, 'hr.addendum.esign.sync', {
+    const titleSync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
       addendumId: titleOnlyAdd.addendumId,
     });
     expect(titleSync.syncedCount).toBe(1);
