@@ -104,58 +104,95 @@ export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: st
 // A money cell: right-aligned with tabular figures, under a header DataTable aligns the same way (DESIGN.md §4.3, #2001).
 const NUM = 'text-right tabular-nums whitespace-nowrap';
 const VAT_TABS = ['return', 'invoices', 'rules'] as const;
+export const VAT_INVOICE_PAGE_SIZE = 50;
 
-export function InvoiceTable({ invoices, partyLabel }: { invoices: Invoice[]; partyLabel: string }) {
+export function InvoiceTable({ invoices, partyLabel, pageSize = VAT_INVOICE_PAGE_SIZE }: { invoices: Invoice[]; partyLabel: string; pageSize?: number }) {
   const t = useTranslations('vat');
+  const tPage = useTranslations('sign.fields');
   const f = useFormat();
+  const [page, setPage] = useState(1);
+  const effectivePageSize = Math.max(1, pageSize);
+  const totalPages = Math.max(1, Math.ceil(invoices.length / effectivePageSize));
+  const currentPage = Math.min(page, totalPages);
+  const visibleInvoices = totalPages > 1 ? invoices.slice((currentPage - 1) * effectivePageSize, currentPage * effectivePageSize) : invoices;
   return (
-    <DataTable numeric={[4, 5]} stacked head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
-      {invoices.flatMap((invoice) =>
-        invoice.rates.map((rate, i) => (
-          <TableRow key={`${invoice.id}-${rate.rate}`}>
-            <TableCell data-label={i === 0 ? t('columns.issueDate') : undefined} className="text-muted-foreground tabular-nums">
-              {i === 0 ? f.date(invoice.issueDate) : ''}
-              {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
-            </TableCell>
-            <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">
-              {/* The second and later rates of an invoice repeat its number and buyer on a phone only, so each card says which invoice it belongs to; the table keeps them blank (#6192). */}
-              {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : <span className="sm:hidden">{`${invoice.series ? `${invoice.series}-` : ''}${invoice.number}`}</span>}
-            </TableCell>
-            <TableCell className="text-foreground">
-              {i === 0 ? (
-                <>
-                  {invoice.partyName}
-                  {invoice.partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{invoice.partyTaxCode}</span>}
-                </>
-              ) : (
-                <span className="sm:hidden">{invoice.partyName}</span>
-              )}
-            </TableCell>
-            <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
-            <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable)}</TableCell>
-            <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat)}</TableCell>
-            <TableCell>
-              {i === 0 && (
-                <div className="flex flex-wrap gap-1">
-                  {invoice.warnings.map((w) => (
-                    <Badge key={w} variant="warning">
-                      {t(`warnings.${w}`)}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-              {/* What a correction invoice corrects and why it counts in this period (#916): a plain note the accountant can read and question, not a warning. */}
-              {i === 0 && invoice.correction && (
-                <p className="mt-1 text-xs text-subtle-foreground" data-testid="vat-correction-note">
-                  {t(`correction.${invoice.correction.kind}`, { original: `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}` })}
-                  {invoice.correction.kind === 'adjustment' ? ` · ${invoice.correction.basis === 'posting_date' && invoice.postingDate ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) }) : t('correction.byIssueDate')}` : ''}
-                </p>
-              )}
-            </TableCell>
-          </TableRow>
-        )),
+    <div>
+      <DataTable numeric={[4, 5]} stacked head={[t('columns.issueDate'), t('columns.number'), partyLabel, t('columns.rate'), t('columns.taxable'), t('columns.vat'), t('columns.notes')]}>
+        {visibleInvoices.flatMap((invoice) =>
+          invoice.rates.map((rate, i) => (
+            <TableRow key={`${invoice.id}-${rate.rate}`}>
+              <TableCell data-label={i === 0 ? t('columns.issueDate') : undefined} className="text-muted-foreground tabular-nums">
+                {i === 0 ? f.date(invoice.issueDate) : ''}
+                {i === 0 && invoice.saleDate && <span className="block text-xs text-subtle-foreground">{t('saleOn', { date: f.date(invoice.saleDate) })}</span>}
+              </TableCell>
+              <TableCell data-label={t('columns.number')} className="font-mono text-xs text-foreground">
+                {/* The second and later rates of an invoice repeat its number and buyer on a phone only, so each card says which invoice it belongs to; the table keeps them blank (#6192). */}
+                {i === 0 ? `${invoice.series ? `${invoice.series}-` : ''}${invoice.number}` : <span className="sm:hidden">{`${invoice.series ? `${invoice.series}-` : ''}${invoice.number}`}</span>}
+              </TableCell>
+              <TableCell className="text-foreground">
+                {i === 0 ? (
+                  <>
+                    {invoice.partyName}
+                    {invoice.partyTaxCode && <span className="block font-mono text-xs text-subtle-foreground">{invoice.partyTaxCode}</span>}
+                  </>
+                ) : (
+                  <span className="sm:hidden">{invoice.partyName}</span>
+                )}
+              </TableCell>
+              <TableCell data-label={t('columns.rate')} className="text-muted-foreground">{t(`rates.${rate.rate}`)}</TableCell>
+              <TableCell data-label={t('columns.taxable')} className={`${NUM} text-foreground`}>{f.money(rate.taxable)}</TableCell>
+              <TableCell data-label={t('columns.vat')} className={`${NUM} text-foreground`}>{f.money(rate.vat)}</TableCell>
+              <TableCell>
+                {i === 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {invoice.warnings.map((w) => (
+                      <Badge key={w} variant="warning">
+                        {t(`warnings.${w}`)}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {/* What a correction invoice corrects and why it counts in this period (#916): a plain note the accountant can read and question, not a warning. */}
+                {i === 0 && invoice.correction && (
+                  <p className="mt-1 text-xs text-subtle-foreground" data-testid="vat-correction-note">
+                    {t(`correction.${invoice.correction.kind}`, { original: `${invoice.correction.series ? `${invoice.correction.series}-` : ''}${invoice.correction.number}` })}
+                    {invoice.correction.kind === 'adjustment' ? ` · ${invoice.correction.basis === 'posting_date' && invoice.postingDate ? t('correction.byPostingDate', { date: f.date(invoice.postingDate) }) : t('correction.byIssueDate')}` : ''}
+                  </p>
+                )}
+              </TableCell>
+            </TableRow>
+          )),
+        )}
+      </DataTable>
+      {totalPages > 1 && (
+        <nav
+          aria-label={tPage('pageNav', { current: f.number(currentPage), total: f.number(totalPages) })}
+          data-testid="vat-invoice-pagination"
+          className="mt-3 flex items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 min-w-11 px-3"
+            disabled={currentPage <= 1}
+            onClick={() => setPage((p) => Math.max(1, Math.min(p, totalPages) - 1))}>
+            {tPage('prevPage')}
+          </Button>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {tPage('pageNav', { current: f.number(currentPage), total: f.number(totalPages) })}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 min-w-11 px-3"
+            disabled={currentPage >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, Math.min(p, totalPages) + 1))}>
+            {tPage('nextPage')}
+          </Button>
+        </nav>
       )}
-    </DataTable>
+    </div>
   );
 }
 
@@ -1154,7 +1191,7 @@ export function VatPage() {
                 ) : data.output.documents.length === 0 ? (
                   <Empty title={t('emptyOutput')} hint={t('emptyOutputHint')} />
                 ) : (
-                  <InvoiceTable invoices={data.output.documents} partyLabel={t('columns.buyer')} />
+                  <InvoiceTable key={`${data.period.period}:${entity.legalEntityId ?? ''}:output`} invoices={data.output.documents} partyLabel={t('columns.buyer')} />
                 )}
               </section>
 
@@ -1163,7 +1200,7 @@ export function VatPage() {
                 {data.input.documents.length === 0 ? (
                   <Empty title={t('emptyInput')} hint={t('emptyInputHint')} />
                 ) : (
-                  <InvoiceTable invoices={data.input.documents} partyLabel={t('columns.seller')} />
+                  <InvoiceTable key={`${data.period.period}:${entity.legalEntityId ?? ''}:input`} invoices={data.input.documents} partyLabel={t('columns.seller')} />
                 )}
               </section>
             </TabsContent>

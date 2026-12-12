@@ -5,7 +5,8 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
-import { VAT_PERIOD_LIMIT, loadVatReport } from '../src/vat.ts';
+import { VAT_PERIOD_LIMIT, loadVatReport, loadVatWorkingTotals } from '../src/vat.ts';
+import { reducedRateWorksheet } from '../src/domain/reduced-rate-appendix.ts';
 
 const ORG = '0192a000-0000-7000-8000-0000000000aa';
 const ENTITY = '0192a000-0000-7000-8000-0000000000bb';
@@ -416,5 +417,225 @@ describe('loadVatReport mapping parity (#613)', () => {
     const { run } = captureVatQuery({ tax_code: null, sales: [] });
     const report = await run('2026-09');
     expect(report.output).toMatchObject({ available: false, documents: [], totals: { taxable: '0', vat: '0', documents: 0 } });
+  });
+
+  it('accepts Jan 2027 8% adjustment/replacement of a Dec 2026 invoice on original rate basis and includes it in the Reduced-Rate Appendix (#8358)', async () => {
+    const { queries, run } = captureVatQuery({
+      purchases: [
+        {
+          id: 'doc-p-adj',
+          party_id: 'party-p1',
+          invoice_date: '2027-01-12',
+          entry_date: '2027-01-12',
+          invoice_series: 'K27TAA',
+          invoice_number: '11',
+          subtotal: '-2000000.0000',
+          vat_amount: '-160000.0000',
+          total: '-2160000.0000',
+          payment_method: 'CK',
+          created_at: '2027-01-12T02:00:00.000Z',
+          name: 'NCC Giảm giá',
+          tax_code: '0101234564',
+          correction_kind: 'adjustment',
+          corrected_series: 'K26TAA',
+          corrected_number: '90',
+          original_invoice_date: '2026-12-28',
+        },
+      ],
+      purchase_lines: [['doc-p-adj', '-2000000.0000', '8%']],
+      sales: [
+        {
+          id: 'doc-s-ret',
+          invoice_date: '2027-01-10',
+          sale_date: null,
+          entry_date: '2027-01-10',
+          invoice_series: 'C27TAA',
+          invoice_number: '1',
+          subtotal: '-5000000.0000',
+          vat_amount: '-400000.0000',
+          total: '-5400000.0000',
+          payment_method: 'CK',
+          created_at: '2027-01-10T02:00:00.000Z',
+          name: 'Khách hàng Trả lại',
+          tax_code: '0109999999',
+          correction_kind: 'adjustment',
+          corrected_series: 'C26TAA',
+          corrected_number: '50',
+          original_invoice_date: '2026-12-20',
+          correction_rate_basis: 'original',
+        },
+        {
+          id: 'doc-s-amt',
+          invoice_date: '2027-01-11',
+          sale_date: null,
+          entry_date: '2027-01-11',
+          invoice_series: 'C27TAA',
+          invoice_number: '2',
+          subtotal: '1000000.0000',
+          vat_amount: '80000.0000',
+          total: '1080000.0000',
+          payment_method: 'CK',
+          created_at: '2027-01-11T02:00:00.000Z',
+          name: 'Khách hàng Đổi giá',
+          tax_code: '0109999999',
+          correction_kind: 'adjustment',
+          corrected_series: 'C26TAA',
+          corrected_number: '51',
+          original_invoice_date: '2026-12-20',
+          correction_rate_basis: 'correction_date',
+        },
+        {
+          id: 'doc-s-plain',
+          invoice_date: '2027-01-15',
+          sale_date: null,
+          entry_date: '2027-01-15',
+          invoice_series: 'C27TAA',
+          invoice_number: '3',
+          subtotal: '1000000.0000',
+          vat_amount: '80000.0000',
+          total: '1080000.0000',
+          payment_method: 'CK',
+          created_at: '2027-01-15T02:00:00.000Z',
+          name: 'Khách hàng Mới 2027',
+          tax_code: '0109999999',
+          correction_kind: null,
+          corrected_series: null,
+          corrected_number: null,
+          original_invoice_date: null,
+          correction_rate_basis: null,
+        },
+      ],
+      sale_lines: [
+        ['doc-s-ret', '-5000000.0000', '8%'],
+        ['doc-s-amt', '1000000.0000', '8%'],
+        ['doc-s-plain', '1000000.0000', '8%'],
+      ],
+    });
+
+    const report = await run('2027-01');
+    const normalizedSql = queries[0]!.sql.replace(/"/g, '');
+    expect(normalizedSql).toContain('corrects_document_id');
+    expect(normalizedSql).toContain('correction_rate_basis');
+
+    expect(report.input.documents[0]?.warnings).not.toContain('reduced_rate_outside_period');
+    const retDoc = report.output.documents.find((d) => d.id === 'doc-s-ret');
+    const amtDoc = report.output.documents.find((d) => d.id === 'doc-s-amt');
+    const plainDoc = report.output.documents.find((d) => d.id === 'doc-s-plain');
+    expect(retDoc?.warnings).not.toContain('reduced_rate_outside_period');
+    expect(amtDoc?.warnings).toContain('reduced_rate_outside_period');
+    expect(plainDoc?.warnings).toContain('reduced_rate_outside_period');
+
+    const appendix = reducedRateWorksheet(report.output.documents);
+    expect(appendix.lines.map((l) => l.number)).toEqual(['1']);
+    expect(appendix.outsidePeriod).toBe(2);
+  });
+
+  it('flags same-day split purchases without MST via partyId fallback in loadVatReport (#8358)', async () => {
+    const partyId = '0192a000-0000-7000-8000-000000000777';
+    const { run } = captureVatQuery({
+      purchases: [
+        {
+          id: 'doc-split-1',
+          party_id: partyId,
+          invoice_date: '2026-09-10',
+          entry_date: '2026-09-10',
+          invoice_series: 'K26TAA',
+          invoice_number: '201',
+          subtotal: '2727273.0000',
+          vat_amount: '272727.0000',
+          total: '3000000.0000',
+          payment_method: 'TM',
+          created_at: '2026-09-10T01:00:00.000Z',
+          name: 'NCC Thiếu MST',
+          tax_code: null,
+          correction_kind: null,
+          corrected_series: null,
+          corrected_number: null,
+        },
+        {
+          id: 'doc-split-2',
+          party_id: partyId,
+          invoice_date: '2026-09-10',
+          entry_date: '2026-09-10',
+          invoice_series: 'K26TAA',
+          invoice_number: '202',
+          subtotal: '2727273.0000',
+          vat_amount: '272727.0000',
+          total: '3000000.0000',
+          payment_method: 'TM',
+          created_at: '2026-09-10T02:00:00.000Z',
+          name: 'NCC Thiếu MST',
+          tax_code: '   ',
+          correction_kind: null,
+          corrected_series: null,
+          corrected_number: null,
+        },
+      ],
+      purchase_lines: [
+        ['doc-split-1', '2727273.0000', '10%'],
+        ['doc-split-2', '2727273.0000', '10%'],
+      ],
+    });
+
+    const report = await run('2026-09');
+    expect(report.paymentChecks.items.map((item) => ({ id: item.documentId, reason: item.reason }))).toEqual([
+      { id: 'doc-split-1', reason: 'same_day_total' },
+      { id: 'doc-split-2', reason: 'same_day_total' },
+    ]);
+    expect(report.input.documents[0]?.warnings).toContain('check_payment');
+    expect(report.input.documents[1]?.warnings).toContain('check_payment');
+  });
+});
+
+describe('loadVatWorkingTotals lightweight SQL (#8358)', () => {
+  it('computes working VAT totals in one SQL aggregate without scanning lines, rates, parties, marks, or vouchers', async () => {
+    const queries: CompiledQuery[] = [];
+    const baseDriver = new DummyDriver();
+    const trx = new Kysely<never>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createIntrospector: (db) => new PostgresIntrospector(db),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createDriver: () => ({
+          init: () => baseDriver.init(),
+          acquireConnection: async () => ({
+            executeQuery: async <R>(compiledQuery: CompiledQuery) => {
+              queries.push(compiledQuery);
+              return { rows: [{ input_vat: '1250000.0000', output_vat: '850000.0000' } as unknown as R] };
+            },
+            streamQuery: async function* <R>(): AsyncIterableIterator<{ rows: R[] }> {
+              yield { rows: [] };
+            },
+          }),
+          beginTransaction: () => baseDriver.beginTransaction(),
+          commitTransaction: () => baseDriver.commitTransaction(),
+          rollbackTransaction: () => baseDriver.rollbackTransaction(),
+          releaseConnection: () => baseDriver.releaseConnection(),
+          destroy: () => baseDriver.destroy(),
+        }),
+      },
+    });
+    const ctx = { orgId: ORG, trx } as unknown as QueryContext;
+    const totals = await loadVatWorkingTotals(ctx, '2026-09', ENTITY);
+    expect(totals).toEqual({
+      period: { period: '2026-09', kind: 'month', from: '2026-09-01', to: '2026-09-30' },
+      input: '1250000',
+      output: '850000',
+    });
+    expect(queries).toHaveLength(1);
+    const normalizedSql = queries[0]!.sql.replace(/"/g, '');
+    expect(normalizedSql).toContain('pg_catalog.sum(d.vat_amount)');
+    for (const skipped of [
+      'ludy_finance.purchase_line',
+      'ludy_finance.purchase_tax_rate',
+      'ludy_finance.input_vat_check',
+      'ludy_finance.supplier_payment',
+      'ludy_finance.cash_voucher',
+      'ludy_kernel.proposal',
+      'ludy_kernel.party',
+      'json_agg',
+    ]) {
+      expect(normalizedSql).not.toContain(skipped);
+    }
   });
 });

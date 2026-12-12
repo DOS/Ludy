@@ -271,6 +271,14 @@ export function findHighValueMissingTaxCode(
   thresholdVnd?: string | undefined,
 ): RiskControlHighValueMissingTaxCodeItem[] {
   const flagged: RiskControlHighValueMissingTaxCodeItem[] = [];
+  const sameDayTotals = new Map<string, ReturnType<typeof money>>();
+  const candidates: Array<{
+    doc: RiskControlPurchaseDocInput;
+    thresholdRule: RiskControlThresholdRule;
+    resolved: ResolvedRiskControlDocVnd;
+    totalVnd: ReturnType<typeof money>;
+    dayKey: string | null;
+  }> = [];
 
   for (const doc of docs) {
     if (doc.voided === true) continue;
@@ -278,7 +286,6 @@ export function findHighValueMissingTaxCode(
     if (hasTaxCode) continue;
 
     const thresholdRule = resolveRiskControlThreshold(doc.invoiceDate, thresholdVnd);
-    const threshold = money(thresholdRule.amount);
     const resolved = resolveRiskControlDocVnd(doc);
 
     if (resolved.missingExchangeRate || resolved.totalVnd === null) {
@@ -306,7 +313,21 @@ export function findHighValueMissingTaxCode(
     }
 
     const totalVnd = money(resolved.totalVnd);
-    if (totalVnd.lessThan(threshold)) continue;
+    const normalizedParty = doc.partyId.trim().toLowerCase();
+    const dayKey = normalizedParty.length > 0 ? `${normalizedParty}\0${doc.invoiceDate}` : null;
+    if (dayKey !== null) {
+      sameDayTotals.set(dayKey, (sameDayTotals.get(dayKey) ?? money(0)).plus(totalVnd));
+    }
+    candidates.push({ doc, thresholdRule, resolved, totalVnd, dayKey });
+  }
+
+  for (const { doc, thresholdRule, resolved, totalVnd, dayKey } of candidates) {
+    const threshold = money(thresholdRule.amount);
+    // Aggregate same-day (partyId, invoiceDate) totals for split purchases without MST (#8358; Decree 181/2025/ND-CP Art. 26).
+    const dayTotal = dayKey !== null ? (sameDayTotals.get(dayKey) ?? totalVnd) : totalVnd;
+    const meetsSingle = totalVnd.greaterThanOrEqualTo(threshold);
+    const meetsSameDay = totalVnd.greaterThan(0) && dayTotal.greaterThanOrEqualTo(threshold);
+    if (!meetsSingle && !meetsSameDay) continue;
     flagged.push({
       documentId: doc.documentId,
       partyId: doc.partyId,
@@ -315,7 +336,7 @@ export function findHighValueMissingTaxCode(
       invoiceDate: doc.invoiceDate,
       // Keep `total` in VND so older open tabs never misdisplay foreign face values as VND;
       // new UI renders `foreignTotal` in `currency` alongside `totalVnd`.
-      total: resolved.totalVnd,
+      total: resolved.totalVnd as string,
       foreignTotal: resolved.currency === BOOK_CURRENCY ? null : resolved.total,
       currency: resolved.currency,
       totalVnd: resolved.totalVnd,

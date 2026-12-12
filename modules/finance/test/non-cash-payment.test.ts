@@ -130,4 +130,29 @@ describe('findPaymentChecks: same-day multi-invoice aggregation (#6646)', () => 
       ]),
     );
   });
+
+  it('groups same-day split purchases without MST by folded partyId (#8358)', () => {
+    const flagged = findPaymentChecks([
+      { id: 'no-mst-1', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: null, partyId: 'PARTY-A' },
+      { id: 'no-mst-2', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: '   ', partyId: ' party-a ' },
+      { id: 'other-party', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: null, partyId: 'party-b' },
+      { id: 'other-day', issueDate: '2026-05-11', total: '3000000', paymentMethod: 'TM', sellerTaxCode: null, partyId: 'party-a' },
+    ]);
+    expect(flagged).toEqual(
+      new Map([
+        ['no-mst-1', 'same_day_total'],
+        ['no-mst-2', 'same_day_total'],
+      ]),
+    );
+  });
+
+  it('does not collide partyId fallback keys with tax-code keys and respects 20M pre-2025-07-01 threshold (#8358)', () => {
+    const flagged = findPaymentChecks([
+      { id: 'tax-key', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: '0101234567', partyId: 'p1' },
+      { id: 'party-key', issueDate: '2026-05-10', total: '3000000', paymentMethod: 'TM', sellerTaxCode: null, partyId: '0101234567' },
+      { id: 'legacy-1', issueDate: '2025-06-30', total: '3000000', paymentMethod: 'TM', sellerTaxCode: null, partyId: 'legacy-p' },
+      { id: 'legacy-2', issueDate: '2025-06-30', total: '3000000', paymentMethod: 'TM', sellerTaxCode: null, partyId: 'legacy-p' },
+    ]);
+    expect(flagged.size).toBe(0);
+  });
 });
