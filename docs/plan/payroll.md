@@ -397,3 +397,24 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S22-1` | [#8389](https://github.com/DOS/Ludy/issues/8389) | VN SME JD templates catalog, interview follow-up queue & PDPL chat reminders | none |
 | `S22-2` | [#8390](https://github.com/DOS/Ludy/issues/8390) | 1-click Offer & Pre-boarding handover (`hire_preview` + SubjectVault-safe `candidate.hire`) | none |
 | `S22-3` | [#8391](https://github.com/DOS/Ludy/issues/8391) | Stage 22 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S22-1` (#8389), `S22-2` (#8390) |
+
+## 19. Stage 23: Contract Lifecycle Queue, Salary Addendum & eSign Sync
+
+- **Owner decision (2026-12-12, `ask_question` popup `A1`):** Automate monthly Vietnam SME contract administration end to end: expiring fixed-term renewal tracking under Labor Code 2019 Art. 20, standardized bilingual salary/title addendum creation, Ludy Ký kết (`eSign`) tracking, and automatic sync into payroll employment terms once signed.
+- **Fit & smallest slice:**
+  - **One-person setup-free defaults (`S23-1`):** Built-in deterministic **VN SME Contract Addendum Template Catalog** (`HR_SME_ADDENDUM_TEMPLATES`: 4 common bilingual VI/EN templates covering periodic salary raise, title/role promotion, allowance adjustment, and contract addendum extension) with 1-click fill in Addendum creation; **Contract Lifecycle & Art. 20 Queue** (`hr.contract.lifecycle_queue`) surfacing active employees with `fixed_term_expiring` (within `horizonDays`, default 30 days, flagging urgent `<= 15` days and Labor Code 2019 Art. 20(2) conversion requirement when `consecutiveFixedTermCount >= 2`), `fixed_term_expired`, and `addendum_pending`; plus PDPL-safe link-only Zalo OA / Telegram / Slack contract reminders (`hr.contract.reminders.send`, `R2/external`) to in-scope `owner | admin` managers or org admin fallback (`/o/<slug>/hr/employees?employeeId=<uuid>&tab=contracts`) carrying zero employee salary or personal data.
+  - **1-click Addendum eSign Bridge & Auto-Employment Sync (`S23-2`):** Additive migration extending `ludy_hr.contract_addendum` (`sign_envelope_id`, `signed_pdf_file_id`, `esign_status`, `synced_employment_id`, `synced_at`) while preserving `ludy_hr.contract_addendum_write_guard()` immutability and PDPL erasure; `hr.addendum.esign.link` (validating `sourceKind = 'hr_contract'` via `sign.envelope.get`) and `hr.addendum.esign.sync` polling pending envelopes and, when `completed`, idempotently appending the updated `ludy_hr.payroll_employment` row (applying `new_pay_rate` via `decimal.js` arithmetic + updating `payroll_employee.job_title` when `new_title` is set, respecting `assertDraftOrNoPayrollRun` and `assertStage6bNotSelfApprover`).
+  - **AI part:** Template catalog, Art. 20 expiration queue, PDPL chat dispatch, eSign linking, and `payroll_employment` sync execute 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** remains available through existing metered `hr.addendum_check` / `hr.addendum.check.read` for clause sanity review before human approval and issuance.
+- **Schema & Security:**
+  - `S23-1` requires zero DB migrations; `S23-2` adds nullable columns and a partial index `(org_id, esign_status)` on `ludy_hr.contract_addendum` (already RLS-guarded by `ludy_kernel.apply_tenant_rls`) with trigger function `SET search_path = pg_catalog, pg_temp`.
+  - Enforces `MANAGERS` (`owner | admin`), `legalEntityScopeSql`, `assertLegalEntityAllowed`, `erased_at IS NULL`, `HR_CHAT_SUMMARY_META_KEYS` zero-PII guard, and `assertStage6bNotSelfApprover`.
+
+### Stage 23 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S23-1` | [#8478](https://github.com/DOS/Ludy/issues/8478) | Contract expiry & Art. 20 queue, SME addendum templates & PDPL Zalo OA reminders | none |
+| `S23-2` | [#8479](https://github.com/DOS/Ludy/issues/8479) | 1-click salary addendum eSign link/sync & auto-update of payroll employment | none |
+| `S23-3` | [#8480](https://github.com/DOS/Ludy/issues/8480) | Stage 23 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S23-1` (#8478), `S23-2` (#8479) |
