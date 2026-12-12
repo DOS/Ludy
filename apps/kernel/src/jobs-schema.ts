@@ -61,7 +61,7 @@ export const QUEUES = {
   crmBookingZnsRemind: 'crm-booking-zns-remind',
   // Created by the Zalo ZNS order notices migration (20270517060000): zero-egress evaluator that runs crm.order.zns_auto_queue (R2 external) from R1 order/shipment events (#8178).
   crmOrderZnsAuto: 'crm-order-zns-auto',
-  // Created by the stale queued ZNS migration (20270520020000): settles Zalo ZNS sends that stayed queued past their timeout as unknown (#8201).
+  // Created by the stale queued ZNS migration (20270521010000): settles Zalo ZNS sends that stayed queued past their timeout as unknown (#8201).
   crmZnsStale: 'crm-zns-stale',
   // Created by the GHN shipping migration (20270509030000) and tracking migration (20270516040000): quotes a GHN shipping fee, creates a GHN shipment, and polls open GHN tracking status (#6823, #8176).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
