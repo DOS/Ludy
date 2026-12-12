@@ -46,7 +46,7 @@ export const PROJECT_TRIAGE_INTAKE_AI_STATES = [
 export type ProjectTriageIntakeAiState = (typeof PROJECT_TRIAGE_INTAKE_AI_STATES)[number];
 export const zProjectTriageIntakeAiState = z.enum(PROJECT_TRIAGE_INTAKE_AI_STATES);
 
-export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual'] as const;
+export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual', 'projects.intake_form'] as const;
 export type ProjectTriageSourceType = (typeof PROJECT_TRIAGE_SOURCE_TYPES)[number];
 export const zProjectTriageSourceType = z.enum(PROJECT_TRIAGE_SOURCE_TYPES);
 

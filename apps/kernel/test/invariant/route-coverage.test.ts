@@ -168,18 +168,18 @@ const PUBLIC: Record<string, string> = {
     'public note share link email OTP request (#8344, Wave 17A Slice 2): optional 6-digit email OTP challenge for OTP-gated shared org note links, zero CAPTCHA (#203), checks org_app_on + entitlement with opaque 404 when link is invalid/revoked/expired, strict per-IP and per-link rate limits, and uniform opaque response against existence or email oracles',
   '/api/notes/share/otp/verify':
     'public note share link email OTP verify (#8344, Wave 17A Slice 2): verifies 6-digit email OTP for OTP-gated shared org note links, checks org_app_on + entitlement with opaque 404, attempt-limited constant-time SHA-256 match, and mints a short-lived signed read claim',
-};
-
-// Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
-// here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
-// not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
   '/api/projects/intake/view':
     'public Projects shareable intake form view (#8342, Wave 17F Slice 1): POST JSON body with 43-char 256-bit capability token (never in URL), stored only as SHA-256 token_hash, optional expiry, revocable, per-IP rate limited, checks org_app_on + entitlement with opaque 404, no-store/no-referrer/noindex headers, returns allowlisted intake form metadata only and zero internal project or org data',
   '/api/projects/intake/submit':
     'public Projects shareable intake form submission (#8342, Wave 17F Slice 1): POST JSON body with 43-char 256-bit capability token (never in URL), zero CAPTCHA (#203), checks org_app_on + entitlement with opaque 404, strict per-IP and per-form rate limits and body size cap, and writes tainted = true rows into ludy_projects.project_triage_item without touching ludy_kernel.task directly',
   '/api/projects/portal/deliverable/download':
     'public Projects client portal curated deliverable download (#8342, Wave 17F Slice 2, ADR-0062): POST JSON body with 43-char 256-bit capability token and attachmentId (never token in GET URL), enforces org_app_on + entitlement opaque 404, optional OTP session cookie/header when allowed_emails is set, strict per-attachment portal opt-in allowlist on allowlisted portal_task items, bounded concurrency, and isolated BlobStore streaming with attachment disposition and no-store/no-referrer/nosniff headers',
+};
+
+// Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
+// here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
+// not exist yet; the stale-list check below skips it, and nothing else does.
+const PENDING: Record<string, string> = {
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

@@ -50,6 +50,7 @@ import { taskDueFromDay } from '../lib/agents.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { toast } from '../lib/toast.ts';
+import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 
 type StatusTab = 'pending' | 'snoozed' | 'resolved';
 
@@ -59,7 +60,9 @@ const STATUS_TAB_VALUES: Record<StatusTab, ProjectTriageStatus[]> = {
   resolved: ['accepted', 'merged', 'declined'],
 };
 
-function sourceTypeKey(sourceType: ProjectTriageSourceType): 'roadmap_item' | 'kernel_conversation' | 'meetings_meeting' | 'manual' {
+function sourceTypeKey(
+  sourceType: ProjectTriageSourceType,
+): 'roadmap_item' | 'kernel_conversation' | 'meetings_meeting' | 'intake_form' | 'manual' {
   switch (sourceType) {
     case 'roadmap.item':
       return 'roadmap_item';
@@ -67,6 +70,8 @@ function sourceTypeKey(sourceType: ProjectTriageSourceType): 'roadmap_item' | 'k
       return 'kernel_conversation';
     case 'meetings.meeting':
       return 'meetings_meeting';
+    case 'projects.intake_form':
+      return 'intake_form';
     default:
       return 'manual';
   }
@@ -151,6 +156,7 @@ export function ProjectTriagePanel({
   const [mergeTargetTaskId, setMergeTargetTaskId] = useState('');
   const [snoozeCustomLocal, setSnoozeCustomLocal] = useState(() => toDatetimeLocalValue(tomorrowMorningIso()));
   const [declineDialogOpen, setDeclineDialogOpen] = useState(false);
+  const [intakeDialogOpen, setIntakeDialogOpen] = useState(false);
   const [declineTargetId, setDeclineTargetId] = useState<string | null>(null);
   const [declineReason, setDeclineReason] = useState('');
 
@@ -592,6 +598,18 @@ export function ProjectTriagePanel({
               ))}
             </NativeSelect>
           )}
+          {projectId && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => setIntakeDialogOpen(true)}
+              data-testid="triage-manage-intake-btn"
+            >
+              {t('manageIntakeBtn')}
+            </Button>
+          )}
           {writableProjects.length > 0 && (
             <Button
               type="button"
@@ -609,6 +627,15 @@ export function ProjectTriagePanel({
           )}
         </div>
       </div>
+
+      {projectId && (
+        <ProjectIntakeFormsDialog
+          open={intakeDialogOpen}
+          onOpenChange={setIntakeDialogOpen}
+          projectId={projectId}
+          canWrite={writableProjects.some((p) => p.id === projectId)}
+        />
+      )}
 
       {listQuery.error && <ErrorText>{errorMessage(listQuery.error)}</ErrorText>}
 

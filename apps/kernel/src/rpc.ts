@@ -2832,6 +2832,10 @@ export function createRpcHandler(
             ),
           ),
         ),
+        esign: {
+          link: os.hr.addendum.esign.link.handler(hrCommand('hr.addendum.esign.link')),
+          sync: os.hr.addendum.esign.sync.handler(hrCommand('hr.addendum.esign.sync')),
+        },
       },
       timeline: {
         get: os.hr.timeline.get.handler(hrQuery('hr.timeline.get')),
@@ -9133,6 +9137,9 @@ export function createRpcHandler(
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
         attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
         attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
+        attachmentsSetPortalCurated: os.projects.task.attachmentsSetPortalCurated.handler(
+          projectsCommand('projects.attachment.set_portal_curated'),
+        ),
       },
       issue: {
         triageSuggest: os.projects.issue.triageSuggest.handler(({ context, input }) =>
@@ -10381,6 +10388,15 @@ export function createRpcHandler(
             );
           }),
         ),
+      },
+      intakeForms: {
+        list: os.projects.intakeForms.list.handler(projectsQuery('projects.intake_form.list')),
+        create: os.projects.intakeForms.create.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.intake_form.create', input, { actor, orgId }),
+          ),
+        ),
+        revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
       delivery: {
