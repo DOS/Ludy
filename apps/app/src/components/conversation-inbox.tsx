@@ -524,12 +524,14 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
     getNextPageParam: nextConversationCursor,
   });
   const listKeyId = JSON.stringify(listOptions.queryKey);
+  const searching = typeof input.q === 'string' && input.q.trim() !== '';
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
   const currentDenied = denied?.id === listKeyId ? denied.error : null;
   const pages = useInfiniteQuery({
     ...listOptions,
     enabled: enabled && !paused && !currentDenied,
-    refetchInterval: enabled && !paused && !currentDenied ? POLL_MS : false,
+    // A list of search results is not read again on a timer (#8202): the search runs on what the person typed, and a refresh on coming back to the tab or a change of the text reads it again.
+    refetchInterval: enabled && !paused && !currentDenied && !searching ? POLL_MS : false,
     refetchOnWindowFocus: enabled && !paused && !currentDenied,
     refetchOnReconnect: enabled && !paused && !currentDenied,
   });
@@ -623,8 +625,11 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
   const mergedItems = useMemo(() => mergeConversationPages(pages.data?.pages ?? []), [pages.data]);
   const items = accessDenied ? EMPTY_CONVERSATION_PAGES : mergedItems;
   const pageCount = accessDenied ? 0 : (pages.data?.pages.length ?? 0);
+  // A search that read all of its window may have missed an older message (#8202): the first page says so.
+  const searchPartial = !accessDenied && pages.data?.pages[0]?.searchPartial === true;
   return {
     items,
+    searchPartial,
     pageCount,
     loaded: !accessDenied && enabled && pages.data !== undefined && !verifying,
     isPending: !accessDenied && (!enabled || (pages.data === undefined && pages.isPending) || verifying),

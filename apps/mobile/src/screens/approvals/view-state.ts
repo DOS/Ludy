@@ -177,6 +177,14 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: 'Một việc bạn phụ trách trong dự án đang chặn {count} việc mở',
     en: 'A task you own in a project is blocking {count} open task(s)',
   },
+  'projects.budgetWarning': {
+    vi: 'Một dự án bạn quản lý đã dùng {pct}% dự toán',
+    en: 'A project you manage has used {pct}% of its budget',
+  },
+  'projects.budgetExceeded': {
+    vi: 'Một dự án bạn quản lý đã chạm {pct}% dự toán',
+    en: 'A project you manage has reached {pct}% of its budget',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

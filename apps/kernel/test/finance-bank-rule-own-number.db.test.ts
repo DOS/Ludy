@@ -206,6 +206,16 @@ suite('the org\'s own account numbers and the learned bank rules (#2484)', () =>
     // Before the number is the org's own, both numbers are the other side's: each line is suggested to the party it was matched to.
     expect((await suggestion('OW2', org.slug, owner)).suggested).toMatchObject({ party: { id: alpha }, reason: 'account' });
     expect((await suggestion('OT2', org.slug, owner)).suggested).toMatchObject({ party: { id: beta }, reason: 'account' });
+    // Batched path (learnedPartiesBatch via finance.bank.match_groups) matches single-row behavior before recording own number (#8357).
+    const batchBefore = await rpc('bank/matchGroups', await tokenFor(owner), { bankAccount: '1121', period: '2026-11' });
+    expect(batchBefore.status).toBe(200);
+    const itemsBefore = [...(batchBefore.body.clean as any[]), ...(batchBefore.body.look as any[])];
+    expect(itemsBefore.map((item) => ({ id: item.line.id, partyId: item.suggested?.party?.id, reason: item.suggested?.reason }))).toEqual(
+      expect.arrayContaining([
+        { id: lineId.OW2, partyId: alpha, reason: 'account' },
+        { id: lineId.OT2, partyId: beta, reason: 'account' },
+      ]),
+    );
     // The owner records the first number as an account of the org's own (Settings).
     expect((await rpc('bankAccountNumbers/set', await tokenFor(owner, { mfa: true }), { bankAccount: '1121', accountNumber: own, idempotencyKey: randomUUID() })).status).toBe(200);
     // The rule stays in the table, but it matches no more; the other number still does.
@@ -214,5 +224,12 @@ suite('the org\'s own account numbers and the learned bank rules (#2484)', () =>
     expect(afterOwn.suggested).toBeNull();
     expect(afterOwn.candidates).toEqual([]);
     expect((await suggestion('OT2', org.slug, owner)).suggested).toMatchObject({ party: { id: beta }, reason: 'account' });
+    // Batched path suppresses the own account and keeps the other party's account in one batched query (#8357).
+    const batchAfter = await rpc('bank/matchGroups', await tokenFor(owner), { bankAccount: '1121', period: '2026-11' });
+    expect(batchAfter.status).toBe(200);
+    const itemsAfter = [...(batchAfter.body.clean as any[]), ...(batchAfter.body.look as any[])];
+    expect(itemsAfter.map((item) => ({ id: item.line.id, partyId: item.suggested?.party?.id, reason: item.suggested?.reason }))).toEqual([
+      { id: lineId.OT2, partyId: beta, reason: 'account' },
+    ]);
   });
 });

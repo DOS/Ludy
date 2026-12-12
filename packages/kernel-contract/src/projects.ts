@@ -224,6 +224,45 @@ export const PROJECT_VISIBILITIES = ['org', 'private'] as const;
 export type ProjectVisibility = (typeof PROJECT_VISIBILITIES)[number];
 export const zProjectVisibility = z.enum(PROJECT_VISIBILITIES);
 
+export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retainer'] as const;
+export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
+export const zProjectBillingMode = z.enum(PROJECT_BILLING_MODES);
+
+export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
+export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const zProjectBudgetCurrency = z.enum(PROJECT_BUDGET_CURRENCIES);
+
+export const PROJECT_BUDGET_STATUSES = ['none', 'healthy', 'warning_80', 'over_100'] as const;
+export type ProjectBudgetStatus = (typeof PROJECT_BUDGET_STATUSES)[number];
+export const zProjectBudgetStatus = z.enum(PROJECT_BUDGET_STATUSES);
+
+export const zProjectBudgetAmount = z
+  .string()
+  .trim()
+  .regex(/^\d{1,16}(\.\d{1,2})?$/, 'non-negative decimal amount up to 2 decimal places');
+
+export const zProjectBudgetHours = z
+  .string()
+  .trim()
+  .regex(/^\d{1,8}(\.\d{1,2})?$/, 'non-negative decimal hours up to 2 decimal places');
+
+export const zProjectBudgetSummary = z.object({
+  billingMode: zProjectBillingMode.nullable(),
+  currency: zProjectBudgetCurrency,
+  budgetAmount: z.string().nullable(),
+  spentAmount: z.string(),
+  unbilledAmount: z.string(),
+  remainingAmount: z.string().nullable(),
+  burnPct: z.string().nullable(),
+  budgetHours: z.string().nullable(),
+  hoursUsed: z.string(),
+  remainingHours: z.string().nullable(),
+  hoursBurnPct: z.string().nullable(),
+  status: zProjectBudgetStatus,
+  hasBudget: z.boolean(),
+});
+export type ProjectBudgetSummary = z.infer<typeof zProjectBudgetSummary>;
+
 // Board columns are the five open/done statuses; cancelled sits behind a filter (ADR-0048 point 2).
 export const BOARD_TASK_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
 export type BoardTaskStatus = (typeof BOARD_TASK_STATUSES)[number];
@@ -390,6 +429,11 @@ export const zProjectCreate = z.strictObject({
   ownerUserId: zId.optional(),
   memberUserIds: z.array(zId).max(200).optional(),
   visibility: zProjectVisibility.optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: zProjectBudgetAmount.nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: zProjectBudgetHours.nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
 });
 export type ProjectCreateInput = z.infer<typeof zProjectCreate>;
 
@@ -404,6 +448,11 @@ export const zProjectUpdate = z.strictObject({
   cyclesEnabled: z.boolean().optional(),
   cycleDurationWeeks: zProjectCycleDurationWeeks.optional(),
   pointsEnabled: z.boolean().optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: zProjectBudgetAmount.nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: zProjectBudgetHours.nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
 });
 export type ProjectUpdateInput = z.infer<typeof zProjectUpdate>;
 
@@ -490,6 +539,11 @@ export const zProjectSummary = z.object({
   cyclesEnabled: z.boolean().optional(),
   cycleDurationWeeks: zProjectCycleDurationWeeks.optional(),
   pointsEnabled: z.boolean().optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: z.string().nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: z.string().nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
   memberCount: z.number().int().nonnegative(),
   openTaskCount: z.number().int().nonnegative(),
   doneTaskCount: z.number().int().nonnegative(),
@@ -513,6 +567,12 @@ export const zProjectDetail = z.object({
   pointsEnabled: z.boolean().optional(),
   githubEnabled: z.boolean().optional(),
   taskKeyPrefix: z.string().nullable().optional(),
+  billingMode: zProjectBillingMode.nullable().optional(),
+  budgetAmount: z.string().nullable().optional(),
+  budgetCurrency: zProjectBudgetCurrency.optional(),
+  budgetHours: z.string().nullable().optional(),
+  clientPartyId: zId.nullable().optional(),
+  budgetSummary: zProjectBudgetSummary.optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
   goals: z.array(zProjectGoalAlignmentBadge).optional(),
@@ -1737,6 +1797,7 @@ export const zProjectTimeSummaryResult = z.object({
   entries: z.array(zProjectTimeEntry),
   totalEntries: z.number().int().nonnegative(),
   hasMore: z.boolean(),
+  budgetSummary: zProjectBudgetSummary.optional(),
 });
 export type ProjectTimeSummaryResult = z.infer<typeof zProjectTimeSummaryResult>;
 
