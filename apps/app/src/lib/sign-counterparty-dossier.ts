@@ -38,7 +38,7 @@ export interface CounterpartyCurrencyTotal {
 
 export interface CounterpartyReceivableItem {
   readonly id: string;
-  readonly kind: 'installment' | 'deposit';
+  readonly kind: 'installment' | 'vietqr';
   readonly envelopeId: string;
   readonly envelopeTitle: string;
   readonly label: string;
@@ -87,6 +87,7 @@ export interface CounterpartyDossierRecord {
   readonly maxDaysOverdue: number;
   readonly pendingObligationCount: number;
   readonly overdueObligationCount: number;
+  readonly lineageTruncated: boolean;
   readonly receivablesState: CounterpartyReceivablesState;
   readonly contracts: readonly CounterpartyDossierContractRow[];
   readonly receivables: readonly CounterpartyReceivableItem[];
@@ -110,10 +111,16 @@ export interface BuildCounterpartyDossiersInput {
   readonly renewalItems?: readonly SignObligationRenewalListItem[] | null | undefined;
   readonly todayYmd?: string | null | undefined;
   /**
-   * When false (e.g., groups list is filtered by search or truncated), never fall back to
-   * matching receivables by display name so another partner sharing the same name cannot leak in.
+   * When false (e.g., groups list is filtered by search or truncated), only match receivables
+   * by verified envelopeId belonging to a loaded chain so cross-partner installments/deposits
+   * can never attach via email or display-name fallback.
    */
-  readonly allowNameFallback?: boolean | undefined;
+  readonly allowIdentityFallback?: boolean | undefined;
+  /**
+   * True when the server truncated the counterparty lineage query (250-envelope scan cap),
+   * so briefs, CSVs, and printable summaries surface that contract totals may be partial.
+   */
+  readonly lineageTruncated?: boolean | undefined;
   /**
    * Explicit status of the optional receivables/deposits data sources so callers never present
    * loading/unavailable/truncated receivables as confirmed zero debt.
@@ -452,7 +459,8 @@ export function buildCounterpartyDossiers(
   const installments = input.installments ?? [];
   const deposits = input.deposits ?? [];
   const renewalItems = input.renewalItems ?? [];
-  const allowNameFallback = input.allowNameFallback ?? true;
+  const allowIdentityFallback = input.allowIdentityFallback ?? true;
+  const lineageTruncated = input.lineageTruncated ?? false;
   const receivablesState = resolveDefaultReceivablesState(input);
 
   const envelopeToGroupKey = new Map<string, string>();
@@ -473,8 +481,12 @@ export function buildCounterpartyDossiers(
     if (normName) nameEntries.push([normName, group.counterpartyKey]);
   }
 
-  const emailToGroupKey = buildUniqueLookup(emailEntries);
-  const nameToGroupKey = allowNameFallback ? buildUniqueLookup(nameEntries) : new Map<string, string>();
+  const emailToGroupKey = allowIdentityFallback
+    ? buildUniqueLookup(emailEntries)
+    : new Map<string, string>();
+  const nameToGroupKey = allowIdentityFallback
+    ? buildUniqueLookup(nameEntries)
+    : new Map<string, string>();
 
   const renewalByEnvelopeId = new Map<string, SignObligationRenewalListItem>();
   for (const item of renewalItems) {
@@ -492,13 +504,13 @@ export function buildCounterpartyDossiers(
   ): string | null => {
     const byEnvelope = envelopeToGroupKey.get(envelopeId);
     if (byEnvelope) return byEnvelope;
+    if (!allowIdentityFallback) return null;
     const normEmail = normalizeLookupKey(signerEmail);
     if (normEmail) {
       // Never fall back to display name when an explicit email is present and does not match,
       // preventing cross-partner misattribution when two partners share a name.
       return emailToGroupKey.get(normEmail) ?? null;
     }
-    if (!allowNameFallback) return null;
     const normName = normalizeLookupKey(signerName);
     if (normName) {
       return nameToGroupKey.get(normName) ?? null;
@@ -571,7 +583,7 @@ export function buildCounterpartyDossiers(
     const list = receivablesByGroup.get(groupKey) ?? [];
     list.push({
       id: depositId,
-      kind: 'deposit',
+      kind: 'vietqr',
       envelopeId: dep.envelopeId,
       envelopeTitle: dep.title.trim(),
       label: 'VietQR',
@@ -747,6 +759,7 @@ export function buildCounterpartyDossiers(
       maxDaysOverdue,
       pendingObligationCount,
       overdueObligationCount,
+      lineageTruncated,
       receivablesState,
       contracts,
       receivables,
@@ -859,19 +872,47 @@ export function sortCounterpartyDossiers(
 }
 
 /**
- * Strips genuine bullet/list markers (`- `, `* `, `• `, `1. `, `2) `) while preserving
- * leading numeric values such as `150.000.000 VND`.
+ * Splits Vy vault answers into up to 3 concise lines. Handles both multiline responses and
+ * single-line responses after server normalization (`checkSignVaultAnswer` collapses newlines
+ * to spaces, so numbered markers `1) ... 2) ... 3) ...` or `• ... • ...` may appear inline),
+ * while preserving leading numeric values such as `150.000.000 VND`.
  */
 export function parseVyBriefLines(answer: string): string[] {
-  const rawLines = answer
+  const newlineLines = answer
     .split(/\r?\n+/)
     .map((line) => line.replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)/, '').trim())
     .filter((line) => line.length > 0);
-  if (rawLines.length > 0) {
-    return rawLines.slice(0, 3);
+  if (newlineLines.length > 1) {
+    return newlineLines.slice(0, 3);
   }
-  const trimmed = answer.trim();
-  return trimmed.length > 0 ? [trimmed] : [];
+
+  const single = answer.trim();
+  if (!single) return [];
+
+  // Handle single-line numbered items produced after server newline collapsing: "1) ... 2) ... 3) ..."
+  if (/(?:^|\s+)1[.)]\s+/.test(single) && /\s+2[.)]\s+/.test(single)) {
+    const parts = single
+      .split(/(?:^|\s+)[1-3][.)]\s+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (parts.length > 1) {
+      return parts.slice(0, 3);
+    }
+  }
+
+  // Handle single-line bullet items using bullet glyph `•`
+  if (single.includes('•')) {
+    const parts = single
+      .split(/\s*•\s+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (parts.length > 1) {
+      return parts.slice(0, 3);
+    }
+  }
+
+  const stripped = single.replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)/, '').trim();
+  return stripped.length > 0 ? [stripped] : [];
 }
 
 /**
@@ -916,10 +957,11 @@ export function buildDeterministicCounterpartyBrief(
   const upcomingDate = dossier.nearestUpcomingExpiryDate ?? dossier.nearestExpiryDate;
 
   if (locale === 'en') {
+    const lineageNote = dossier.lineageTruncated ? ' (latest 250 contracts scanned)' : '';
     const line1 =
       dossier.contractValuesByCurrency.length > 0
-        ? `${dossier.displayName} has ${String(dossier.totalContracts)} contract(s) (${String(dossier.activeCount)} active), confirmed value: ${valueText}.`
-        : `${dossier.displayName} has ${String(dossier.totalContracts)} contract(s) (${String(dossier.activeCount)} active), with no confirmed value recorded yet.`;
+        ? `${dossier.displayName} has ${String(dossier.totalContracts)} contract(s) (${String(dossier.activeCount)} active)${lineageNote}, confirmed value: ${valueText}.`
+        : `${dossier.displayName} has ${String(dossier.totalContracts)} contract(s) (${String(dossier.activeCount)} active)${lineageNote}, with no confirmed value recorded yet.`;
 
     const line2 =
       dossier.expiringCount > 0 || dossier.expiredCount > 0
@@ -940,9 +982,14 @@ export function buildDeterministicCounterpartyBrief(
         dossier.receivablesState === 'partial' ? ' (partial portfolio snapshot).' : '.';
       line3 = `Payment follow-up needed: ${String(dossier.overdueItemCount)} overdue VietQR item(s) totaling ${overdueText} (max ${String(dossier.maxDaysOverdue)}d overdue)${partialSuffix}`;
     } else if (dossier.reportedPaidCount > 0) {
-      line3 = `${String(dossier.reportedPaidCount)} VietQR deposit(s) reported transferred (${reportedText}) awaiting bank reconciliation.`;
+      const partialSuffix =
+        dossier.receivablesState === 'partial' ? ' (partial portfolio snapshot).' : '.';
+      line3 = `${String(dossier.reportedPaidCount)} VietQR payment(s) reported transferred (${reportedText}) awaiting bank reconciliation${partialSuffix}`;
     } else if (dossier.outstandingReceivablesByCurrency.length > 0) {
-      line3 = `Receivables on track: ${outstandingText} outstanding with no overdue VietQR items.`;
+      line3 =
+        dossier.receivablesState === 'partial'
+          ? `Loaded snapshot shows ${outstandingText} outstanding with no overdue items found so far (partial coverage).`
+          : `Receivables on track: ${outstandingText} outstanding with no overdue VietQR items.`;
     } else if (dossier.receivablesState === 'partial') {
       line3 = 'No unpaid VietQR items found in the latest loaded snapshot (partial coverage).';
     } else {
@@ -952,10 +999,11 @@ export function buildDeterministicCounterpartyBrief(
     return [line1, line2, line3];
   }
 
+  const lineageNoteVi = dossier.lineageTruncated ? ' (trong 250 hồ sơ gần nhất)' : '';
   const line1 =
     dossier.contractValuesByCurrency.length > 0
-      ? `${dossier.displayName} có ${String(dossier.totalContracts)} hợp đồng (${String(dossier.activeCount)} đang hiệu lực), giá trị xác nhận: ${valueText}.`
-      : `${dossier.displayName} có ${String(dossier.totalContracts)} hợp đồng (${String(dossier.activeCount)} đang hiệu lực), chưa ghi nhận giá trị xác nhận.`;
+      ? `${dossier.displayName} có ${String(dossier.totalContracts)} hợp đồng (${String(dossier.activeCount)} đang hiệu lực)${lineageNoteVi}, giá trị xác nhận: ${valueText}.`
+      : `${dossier.displayName} có ${String(dossier.totalContracts)} hợp đồng (${String(dossier.activeCount)} đang hiệu lực)${lineageNoteVi}, chưa ghi nhận giá trị xác nhận.`;
 
   const line2 =
     dossier.expiringCount > 0 || dossier.expiredCount > 0
@@ -976,9 +1024,14 @@ export function buildDeterministicCounterpartyBrief(
       dossier.receivablesState === 'partial' ? ' (dữ liệu tổng hợp một phần).' : '.';
     line3 = `Cần nhắc thanh toán: ${String(dossier.overdueItemCount)} khoản VietQR quá hạn, tổng ${overdueText} (trễ tối đa ${String(dossier.maxDaysOverdue)} ngày)${partialSuffix}`;
   } else if (dossier.reportedPaidCount > 0) {
-    line3 = `Có ${String(dossier.reportedPaidCount)} khoản cọc VietQR đã báo chuyển khoản (${reportedText}), đang chờ đối soát sao kê.`;
+    const partialSuffix =
+      dossier.receivablesState === 'partial' ? ' (dữ liệu tổng hợp một phần).' : '.';
+    line3 = `Có ${String(dossier.reportedPaidCount)} khoản VietQR đã báo chuyển khoản (${reportedText}), đang chờ đối soát sao kê${partialSuffix}`;
   } else if (dossier.outstandingReceivablesByCurrency.length > 0) {
-    line3 = `Công nợ đúng hạn: còn ${outstandingText} chưa thu, chưa có khoản VietQR quá hạn.`;
+    line3 =
+      dossier.receivablesState === 'partial'
+        ? `Trong phạm vi dữ liệu đã tải: còn ${outstandingText} chưa thu, chưa thấy khoản quá hạn (dữ liệu một phần).`
+        : `Công nợ đúng hạn: còn ${outstandingText} chưa thu, chưa có khoản VietQR quá hạn.`;
   } else if (dossier.receivablesState === 'partial') {
     line3 = 'Chưa thấy khoản VietQR chưa thu trong phạm vi dữ liệu đã tải (dữ liệu một phần).';
   } else {
@@ -998,14 +1051,30 @@ export function formatCounterpartyBriefCopyText(
     locale === 'en'
       ? `Counterparty dossier: ${dossier.displayName}${dossier.email ? ` (${dossier.email})` : ''}`
       : `Hồ sơ đối tác: ${dossier.displayName}${dossier.email ? ` (${dossier.email})` : ''}`;
-  const note =
-    source === 'ai'
-      ? locale === 'en'
+  const notes: string[] = [];
+  if (source === 'ai') {
+    notes.push(
+      locale === 'en'
         ? '[Drafted by Vy - please verify before sharing]'
-        : '[Gợi ý từ Vy - vui lòng kiểm tra lại trước khi gửi]'
-      : null;
+        : '[Gợi ý từ Vy - vui lòng kiểm tra lại trước khi gửi]',
+    );
+  }
+  if (dossier.lineageTruncated) {
+    notes.push(
+      locale === 'en'
+        ? '[Contract totals reflect the latest 250 envelopes scanned]'
+        : '[Tổng hợp đồng chỉ tính trong 250 hồ sơ gần nhất]',
+    );
+  }
+  if (dossier.receivablesState === 'partial') {
+    notes.push(
+      locale === 'en'
+        ? '[Partial VietQR receivables snapshot - verify full totals in VietQR Receivables]'
+        : '[Dữ liệu công nợ VietQR một phần - kiểm tra đầy đủ ở mục Công nợ VietQR]',
+    );
+  }
   const bullets = lines.map((line, index) => `${String(index + 1)}. ${line.trim()}`);
-  return [heading, ...(note ? [note] : []), ...bullets].join('\n');
+  return [heading, ...notes, ...bullets].join('\n');
 }
 
 export function sanitizeDossierCsvCell(raw: string): string {
@@ -1065,6 +1134,7 @@ export function buildCounterpartyDossierCsv(
           'Overdue VietQR (by currency)',
           'Overdue items',
           'Max days overdue',
+          'Contracts coverage',
           'Receivables coverage',
           'Latest activity',
         ]
@@ -1081,6 +1151,7 @@ export function buildCounterpartyDossierCsv(
           'Quá hạn thanh toán (theo tiền tệ)',
           'Số khoản quá hạn',
           'Quá hạn tối đa (ngày)',
+          'Phạm vi dữ liệu hợp đồng',
           'Phạm vi dữ liệu công nợ',
           'Hoạt động gần nhất',
         ];
@@ -1090,6 +1161,14 @@ export function buildCounterpartyDossierCsv(
   for (const dossier of dossiers) {
     const finLoaded =
       dossier.receivablesState === 'ready' || dossier.receivablesState === 'partial';
+    const contractsCoverageLabel =
+      locale === 'en'
+        ? dossier.lineageTruncated
+          ? 'Partial (latest 250)'
+          : 'Complete'
+        : dossier.lineageTruncated
+          ? 'Một phần (250 hồ sơ gần nhất)'
+          : 'Đầy đủ';
     const row = [
       dossier.displayName,
       dossier.email ?? '',
@@ -1109,6 +1188,7 @@ export function buildCounterpartyDossierCsv(
         : '',
       finLoaded ? String(dossier.overdueItemCount) : '',
       finLoaded ? String(dossier.maxDaysOverdue) : '',
+      contractsCoverageLabel,
       localizedReceivablesStateCsvLabel(dossier.receivablesState, locale),
       dossier.latestActivityAt.slice(0, 10),
     ];
@@ -1323,8 +1403,10 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         colExpiry: 'Expiry',
         colValue: 'Value',
         latestTag: 'Latest terms',
+        lineageTruncatedNotice:
+          'Contract lineage reflects the latest 250 envelopes scanned; older contracts for this partner may not be included.',
         moreContracts: (count: number) =>
-          `+ ${String(count)} additional contract(s) included in KPI totals above; export CSV for the full list.`,
+          `+ ${String(count)} additional contract(s) included in KPI totals above; open this partner dossier in Contract Vault for the full list.`,
         sectionReceivables: '4. VietQR deposits and installments (1-page priority view)',
         colRecType: 'Type',
         colRecItem: 'Contract / Item',
@@ -1332,13 +1414,13 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         colRecStatus: 'Status',
         colRecAmount: 'Amount',
         kindInstallment: 'Installment',
-        kindDeposit: 'Deposit',
+        kindVietQr: 'VietQR payment',
         noReceivables:
           finLoaded
             ? 'No VietQR deposits or installments linked to this counterparty.'
             : 'VietQR receivables data could not be loaded at print time.',
         moreReceivables: (count: number) =>
-          `+ ${String(count)} additional receivable item(s) included in financial totals above; export CSV for full detail.`,
+          `+ ${String(count)} additional receivable item(s) included in financial totals above; open this partner dossier in Contract Vault for full detail.`,
         footerNote:
           'Generated from Ludy Contract Vault. Figures are strictly separated by currency; review source documents before booking or payment follow-up.',
       }
@@ -1365,8 +1447,10 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         colExpiry: 'Ngày hết hạn',
         colValue: 'Giá trị',
         latestTag: 'Hiệu lực mới nhất',
+        lineageTruncatedNotice:
+          'Chuỗi hợp đồng chỉ quét 250 hồ sơ gần nhất; hợp đồng cũ hơn của đối tác có thể chưa được tính vào tổng.',
         moreContracts: (count: number) =>
-          `+ ${String(count)} hợp đồng khác đã tính trong tổng chỉ số ở trên; xuất CSV để xem toàn bộ.`,
+          `+ ${String(count)} hợp đồng khác đã tính trong tổng chỉ số ở trên; mở Hồ sơ đối tác trong Kho hợp đồng để xem danh sách đầy đủ.`,
         sectionReceivables: '4. Đợt thanh toán và đặt cọc VietQR (ưu tiên 1 trang)',
         colRecType: 'Loại',
         colRecItem: 'Hợp đồng / Khoản mục',
@@ -1374,13 +1458,13 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         colRecStatus: 'Trạng thái',
         colRecAmount: 'Số tiền',
         kindInstallment: 'Đợt thanh toán',
-        kindDeposit: 'Đặt cọc',
+        kindVietQr: 'Khoản thu VietQR',
         noReceivables:
           finLoaded
             ? 'Chưa có khoản đặt cọc hoặc đợt thanh toán VietQR gắn với đối tác này.'
             : 'Chưa tải được dữ liệu công nợ VietQR tại thời điểm in.',
         moreReceivables: (count: number) =>
-          `+ ${String(count)} khoản thanh toán khác đã tính trong tổng tài chính ở trên; xuất CSV để xem đầy đủ.`,
+          `+ ${String(count)} khoản thanh toán khác đã tính trong tổng tài chính ở trên; mở Hồ sơ đối tác trong Kho hợp đồng để xem chi tiết đầy đủ.`,
         footerNote:
           'Tạo từ Kho hợp đồng Ludy. Số liệu được tách riêng theo từng loại tiền tệ; vui lòng kiểm tra chứng từ gốc trước khi hạch toán hoặc nhắc thanh toán.',
       };
@@ -1428,7 +1512,7 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
       ? `<tr><td colspan="5" class="empty">${escapeDossierHtml(labels.noReceivables)}</td></tr>`
       : [
           ...printedReceivables.map((item) => {
-            const typeLabel = item.kind === 'deposit' ? labels.kindDeposit : labels.kindInstallment;
+            const typeLabel = item.kind === 'vietqr' ? labels.kindVietQr : labels.kindInstallment;
             const statusLabel = localizedReceivableStatusLabel(item.status, item.daysOverdue, locale);
             const dueLabel = formatDossierDateDisplay(item.dueDate);
             const amountLabel = formatDossierMoney(item.amount, item.currency, locale);
@@ -1455,9 +1539,17 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
   const vyDisclaimerHtml =
     briefSource === 'ai' ? `<p class="muted">${escapeDossierHtml(labels.vyNote)}</p>` : '';
 
-  const coverageBannerHtml = receivablesCoverageNote
-    ? `<div class="warn-box">${escapeDossierHtml(receivablesCoverageNote)}</div>`
-    : '';
+  const warningNotes: string[] = [];
+  if (dossier.lineageTruncated) {
+    warningNotes.push(labels.lineageTruncatedNotice);
+  }
+  if (receivablesCoverageNote) {
+    warningNotes.push(receivablesCoverageNote);
+  }
+  const coverageBannerHtml =
+    warningNotes.length > 0
+      ? `<div class="warn-box">${warningNotes.map((n) => `<div>${escapeDossierHtml(n)}</div>`).join('')}</div>`
+      : '';
 
   return `<!DOCTYPE html>
 <html lang="${lang}">

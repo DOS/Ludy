@@ -490,6 +490,9 @@ export function SignCounterpartyLineagePanel({
   const renewalsTruncated = Boolean(
     renewalsQuery.data && renewalsQuery.data.items.length >= 100,
   );
+  const depositsTruncated = Boolean(
+    renewalsQuery.data && (renewalsQuery.data.deposits?.length ?? 0) >= 100,
+  );
 
   const receivablesState: CounterpartyReceivablesState =
     !canListInstallments && !canListRenewals
@@ -500,6 +503,7 @@ export function SignCounterpartyLineagePanel({
           ? 'unavailable'
           : installmentsTruncated ||
               renewalsTruncated ||
+              depositsTruncated ||
               installmentsFailed ||
               renewalsFailed ||
               !canListInstallments ||
@@ -516,7 +520,8 @@ export function SignCounterpartyLineagePanel({
           ? t('counterpartyDossier.receivablesPartialNotice')
           : null;
 
-  const allowNameFallback = trimmedSearch.length === 0 && !lineageQuery.data?.truncated;
+  const lineageTruncated = Boolean(lineageQuery.data?.truncated);
+  const allowIdentityFallback = trimmedSearch.length === 0 && !lineageTruncated;
 
   const allDossiers = useMemo(
     () =>
@@ -526,7 +531,8 @@ export function SignCounterpartyLineagePanel({
         deposits: renewalsQuery.data?.deposits,
         renewalItems: renewalsQuery.data?.items,
         todayYmd,
-        allowNameFallback,
+        allowIdentityFallback,
+        lineageTruncated,
         receivablesState,
       }),
     [
@@ -535,7 +541,8 @@ export function SignCounterpartyLineagePanel({
       renewalsQuery.data?.deposits,
       renewalsQuery.data?.items,
       todayYmd,
-      allowNameFallback,
+      allowIdentityFallback,
+      lineageTruncated,
       receivablesState,
     ],
   );

@@ -230,7 +230,6 @@ interface VyBriefRequest {
   readonly displayName: string;
   readonly locale: DossierLocale;
   readonly envelopeIds: ReadonlySet<string>;
-  readonly hasCompleted: boolean;
 }
 
 export function SignCounterpartyDossierContent({
@@ -283,17 +282,19 @@ export function SignCounterpartyDossierContent({
           ? td('receivablesPartialNotice')
           : null);
 
-  const canAskVy = typeof signApi.askVault === 'function';
+  // Only offer Vy vault summary when this counterparty has completed contracts,
+  // and always pass status: 'completed' so org-wide portfolio totals never enter Vy's context.
+  const canAskVy = typeof signApi.askVault === 'function' && dossier.completedCount > 0;
 
   const vyMutation = useMutation({
     mutationFn: async (req: VyBriefRequest) => {
       const prompt =
         req.locale === 'en'
-          ? `Summarize active contracts, upcoming renewals, and key obligations strictly for counterparty "${req.displayName}" in 3 concise bullet lines.`
-          : `Tóm tắt trong 3 gạch đầu dòng ngắn gọn các hợp đồng đang hiệu lực, hạn gia hạn và nghĩa vụ chính chỉ riêng của đối tác "${req.displayName}".`;
+          ? `Summarize completed contracts, upcoming renewals, and key obligations strictly for counterparty "${req.displayName}" as 3 concise numbered points formatted "1) ... 2) ... 3) ...".`
+          : `Tóm tắt các hợp đồng đã hoàn tất, hạn gia hạn và nghĩa vụ chính chỉ riêng của đối tác "${req.displayName}" thành đúng 3 ý đánh số dạng "1) ... 2) ... 3) ...".`;
       return signApi.askVault({
         question: prompt.slice(0, 500),
-        ...(req.hasCompleted ? { status: 'completed' as const } : {}),
+        status: 'completed',
         limit: 10,
       });
     },
@@ -422,6 +423,15 @@ export function SignCounterpartyDossierContent({
           {td('briefCopyButton')}
         </Button>
       </div>
+
+      {dossier.lineageTruncated ? (
+        <p
+          data-testid="counterparty-dossier-lineage-truncated"
+          className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+        >
+          {td('lineageTruncatedBanner')}
+        </p>
+      ) : null}
 
       {effectiveCoverageNote ? (
         <p
@@ -559,7 +569,6 @@ export function SignCounterpartyDossierContent({
                     displayName: dossier.displayName,
                     locale,
                     envelopeIds: dossierEnvelopeIds,
-                    hasCompleted: dossier.completedCount > 0,
                   })
                 }
               />
@@ -751,8 +760,8 @@ export function SignCounterpartyDossierContent({
                   return (
                     <TableRow key={item.id} data-testid={`dossier-receivable-row-${item.id}`}>
                       <TableCell>
-                        <Badge variant={item.kind === 'deposit' ? 'outline' : 'secondary'} className="text-xs">
-                          {item.kind === 'deposit' ? td('kindDeposit') : td('kindInstallment')}
+                        <Badge variant={item.kind === 'vietqr' ? 'outline' : 'secondary'} className="text-xs">
+                          {item.kind === 'vietqr' ? td('kindVietQr') : td('kindInstallment')}
                         </Badge>
                       </TableCell>
                       <TableCell className="min-w-0">

@@ -923,6 +923,30 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
         signerName: 'Cong ty Alpha',
         signerEmail: 'alpha@example.com',
       },
+      {
+        // Same signerEmail on an envelope OUTSIDE Alpha's loaded chains -> MUST NOT attach when allowIdentityFallback is false
+        id: '01950000-0000-7000-8000-000000002004',
+        envelopeId: '01950000-0000-7000-8000-000000009666',
+        envelopeTitle: 'Other Chain Addendum Signed By Alpha Contact',
+        envelopeStatus: 'completed',
+        seq: 1,
+        label: 'Dot 1 Cross-Chain',
+        amount: '88000000',
+        currency: 'VND',
+        percent: '40',
+        dueDate: '2026-12-01',
+        dueTrigger: null,
+        paymentCode: 'CK-CROSS-CHAIN',
+        status: 'pending',
+        bucket: 'overdue',
+        paidAt: null,
+        paidNote: null,
+        autoRemindEnabled: false,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        signerName: 'Cong ty Alpha',
+        signerEmail: 'alpha@example.com',
+      },
     ];
 
     const depositsWithReported: readonly SignRadarDepositItem[] = [
@@ -941,7 +965,7 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
         signerName: 'Cong ty Alpha',
       },
       {
-        // Unmatched deposit by name when allowNameFallback is false -> MUST NOT attach
+        // Unmatched deposit by name when allowIdentityFallback is false -> MUST NOT attach
         envelopeId: '01950000-0000-7000-8000-000000009777',
         title: 'Other Alpha Deposit',
         amount: '77000000',
@@ -961,7 +985,7 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
       installments: crossPartnerInstallments,
       deposits: depositsWithReported,
       todayYmd: TODAY_YMD,
-      allowNameFallback: false,
+      allowIdentityFallback: false,
       receivablesState: 'ready',
     });
 
@@ -1080,13 +1104,22 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
     expect(forward).toEqual(['PartnerC', 'PartnerA', 'PartnerB']);
     expect(reversed).toEqual(['PartnerC', 'PartnerA', 'PartnerB']);
 
-    // parseVyBriefLines preserves leading numbers in financial statements
+    // parseVyBriefLines preserves leading numbers and splits single-line server-normalized responses
     expect(
       parseVyBriefLines('1. 150.000.000 VND dang hieu luc\n- 250.20 USD qua han\n125.000.000 VND tong gia tri'),
     ).toEqual([
       '150.000.000 VND dang hieu luc',
       '250.20 USD qua han',
       '125.000.000 VND tong gia tri',
+    ]);
+    expect(
+      parseVyBriefLines(
+        '1) 150.000.000 VND dang hieu luc. 2) Gia han truoc 25/12/2026. 3) Can doi soat 2 khoan.',
+      ),
+    ).toEqual([
+      '150.000.000 VND dang hieu luc.',
+      'Gia han truoc 25/12/2026.',
+      'Can doi soat 2 khoan.',
     ]);
 
     // verifyScopedVyBrief accepts strictly in-scope citations/items and rejects out-of-scope leaks
@@ -1233,8 +1266,25 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
       groups: [bigGroup],
       installments: manyInstallments,
       todayYmd: TODAY_YMD,
+      lineageTruncated: true,
       receivablesState: 'partial',
     });
+    const bigBriefEn = buildDeterministicCounterpartyBrief(bigDossier!, 'en');
+    expect(bigBriefEn[0]).toContain('latest 250 contracts scanned');
+    expect(bigBriefEn[2]).toContain('partial coverage');
+    const bigBriefVi = buildDeterministicCounterpartyBrief(bigDossier!, 'vi');
+    expect(bigBriefVi[0]).toContain('250 hồ sơ gần nhất');
+    expect(bigBriefVi[2]).toContain('dữ liệu một phần');
+
+    const copiedPartial = formatCounterpartyBriefCopyText(bigDossier!, bigBriefEn, 'en', 'deterministic');
+    expect(copiedPartial).toContain('latest 250 envelopes scanned');
+    expect(copiedPartial).toContain('Partial VietQR receivables snapshot');
+
+    const bigCsv = buildCounterpartyDossierCsv([bigDossier!], 'en');
+    expect(bigCsv).toContain('Contracts coverage');
+    expect(bigCsv).toContain('Partial (latest 250)');
+    expect(bigCsv).toContain('Partial snapshot');
+
     const printHtml = buildCounterpartyDossierPrintHtml({
       dossier: bigDossier!,
       orgLabel: 'Acme VN',
@@ -1243,8 +1293,11 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
       receivablesCoverageNote: 'Partial snapshot notice',
     });
     expect(printHtml).toContain('Partial snapshot notice');
+    expect(printHtml).toContain('latest 250 envelopes scanned');
     expect(printHtml).toContain('+ 3 additional contract(s)');
     expect(printHtml).toContain('+ 2 additional receivable item(s)');
+    expect(printHtml).toContain('open this partner dossier in Contract Vault');
+    expect(printHtml).not.toContain('export CSV for');
   });
 
   it('neutralizes CSV formula payloads even after leading whitespace and emits UTF-8 BOM + CRLF', () => {
