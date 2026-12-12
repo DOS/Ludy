@@ -356,10 +356,11 @@ BEGIN
         RETURN OLD;
       END IF;
       IF v_ctx ->> 'kind' = 'mcp_engage_write' AND TG_OP = 'UPDATE'
-         AND TG_TABLE_SCHEMA = 'ludy_kernel' AND TG_TABLE_NAME = 'conversation'
-         AND NEW.party_id IS NOT NULL AND NEW.party_id IS DISTINCT FROM OLD.party_id
-         AND NEW.party_linked_by IS NULL THEN
-        NEW.party_linked_by := 'grant';
+         AND TG_TABLE_SCHEMA = 'ludy_kernel' AND TG_TABLE_NAME = 'conversation' THEN
+        IF NEW.party_id IS NOT NULL AND NEW.party_id IS DISTINCT FROM OLD.party_id
+           AND NEW.party_linked_by IS NULL THEN
+          NEW.party_linked_by := 'grant';
+        END IF;
       END IF;
       RETURN NEW;
     END IF;
