@@ -274,9 +274,15 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     expect(asked).toHaveLength(0);
     expect(await o.stored(fresh.id)).toMatchObject({ prep_state: 'none', prep_summary: null });
     expect(await o.prep(o.host, fresh.id)).toMatchObject({ state: 'off', summary: null, openDeals: { count: 0, items: [] } });
-    // The same visitor books again later: another confirmed booking of the contact makes them known, so the second booking is prepared (facts alone, no deal to write about); the first booking is still upcoming, so it is not among the past ones.
+    // The same email booked again on the public page without a deal link is marked party_unverified (#8197), so the prep sweep skips it until a member confirms the contact link.
     const again = await o.book(6, fresh.email);
     expect(again.partyId).toBe(fresh.partyId);
+    expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 0 });
+    expect(asked).toHaveLength(0);
+    expect(await o.stored(again.id)).toMatchObject({ prep_state: null });
+    expect(await o.prep(o.host, again.id)).toMatchObject({ state: 'off', pastBookings: { count: 0 } });
+    // Once the host confirms the contact link, the second booking is prepared (facts alone, no deal to write about); the first booking is still upcoming, so it is not among the past ones.
+    await o.exec(o.host, 'crm.booking.confirm_contact', { bookingId: again.id });
     expect(await o.sweep(reader)).toEqual({ orgs: 1, prepared: 1 });
     expect(asked).toHaveLength(0);
     expect(await o.stored(again.id)).toMatchObject({ prep_state: 'plain' });
@@ -329,6 +335,10 @@ suite("Dy's brief before a customer booking on PostgreSQL (#6512)", () => {
     await later.shift(-1);
     // This booking is over too, its brief following its time (the meeting just took place): it began between the two.
     await rows("UPDATE ludy_crm.booking SET starts_at = now() - interval '3 hours', ends_at = now() - interval '150 minutes', prep_starts_at = now() - interval '3 hours' WHERE org_id = $1 AND id = $2", [o.orgId, a.id]);
+    // Unverified public email bookings do not count toward the contact's past bookings until a member confirms them (#8197).
+    expect(await o.prep(o.host, a.id)).toMatchObject({ state: 'ai', pastBookings: { count: 0 } });
+    await o.exec(o.host, 'crm.booking.confirm_contact', { bookingId: earlier.id });
+    await o.exec(o.host, 'crm.booking.confirm_contact', { bookingId: later.id });
     const startOfEarlier = (await rows<{ starts_at: Date }>('SELECT starts_at FROM ludy_crm.booking WHERE org_id = $1 AND id = $2', [o.orgId, earlier.id]))[0]!.starts_at;
     const got = await o.prep(o.host, a.id);
     expect(got).toMatchObject({ state: 'ai', pastBookings: { count: 1, lastOn: zonedDate(VN, new Date(startOfEarlier).getTime()) } });

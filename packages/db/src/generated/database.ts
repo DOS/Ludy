@@ -876,6 +876,11 @@ export interface CrmBookingTable {
   zns_consent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   zns_consent_version: string | null;
   zns_consent_source: string | null;
+  zns_consent_confirmed_by: string | null;
+  zns_consent_confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  party_unverified: Generated<boolean>;
+  party_verified_by: string | null;
+  party_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -912,6 +917,7 @@ export interface CrmBookingZnsSendTable {
   requested_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  phone_hash: string | null;
 }
 
 /** ludy_crm.deal_next_step */
