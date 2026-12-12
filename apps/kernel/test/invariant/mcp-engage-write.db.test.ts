@@ -32,6 +32,9 @@ const ADS = 'ludy.ads.draft';
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 const ENGAGE_TABLES = ['ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
+// Step 0 (#8185): `ludy_crm.booking` (narrow UPDATE only: marking an ended confirmed booking `no_show` in the grantor's name or undoing within 24 hours, or linking a deal via `deal_id` + `deal_link_source = 'manual'`; never INSERT, never DELETE, never cancelled -> no_show, never guest/time/rebook columns)
+// is allowed in `mcp_write_row_ok`'s engage branch without being required before Step 1 lands. Kept out of ENGAGE_TABLES here so the sweep below continues to verify INSERT and DELETE refusals on `ludy_crm.booking`; Step 1 graduates it into ENGAGE_TABLES and pins the exact row-level UPDATE shapes.
+const ENGAGE_TABLES_PENDING = ['ludy_crm.booking'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -723,14 +726,16 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     const engageBranch = def.slice(engageIdx, adsIdx);
     const adsBranch = notesIdx === -1 ? def.slice(adsIdx) : def.slice(adsIdx, notesIdx);
     const named = (text: string) => [...text.matchAll(/p_table = '([a-z_]+\.[a-z_]+)'/g)].map((m) => m[1] as string).sort();
-    expect(named(engageBranch)).toStrictEqual([...ENGAGE_TABLES].sort());
+    const namedEngage = named(engageBranch);
+    expect(namedEngage.filter((t) => !ENGAGE_TABLES_PENDING.includes(t))).toStrictEqual([...ENGAGE_TABLES].sort());
+    expect(namedEngage.filter((t) => !ENGAGE_TABLES.includes(t) && !ENGAGE_TABLES_PENDING.includes(t))).toEqual([]);
     expect(named(adsBranch)).toStrictEqual([...ADS_TABLES].sort());
     if (notesIdx !== -1) {
       expect(named(def.slice(notesIdx))).toStrictEqual([...NOTES_DRAFT_TABLES].sort());
     }
     // Every table it names exists in the catalog (a renamed table would otherwise leave a branch that allows nothing, unnoticed).
     const exist = (await q<{ t: string }>(`SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')`)).rows.map((r) => r.t);
-    for (const t of [...ENGAGE_TABLES, ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
+    for (const t of [...ENGAGE_TABLES, ...ENGAGE_TABLES_PENDING, ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
   });
 
   it('never reaches another org: the sealed context of org A writes and updates nothing of org B, whatever the row names', async () => {

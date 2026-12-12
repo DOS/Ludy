@@ -313,11 +313,13 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap was given its approval policy (#8178).
     // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown was given its approval policy (#8182).
     // +1 (#8311): the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`).
-    // Two-step exact pin: #8182 is now graduated at 29; derive the exact bumped version only when the pending #8311 twin is registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes.
+    // +1 (#8185): the proposal-only twin that sends one rebook invite email for a no-show or cancelled booking once a person approves it (`crm.booking.rebook_invite_approved`).
+    // Two-step exact pin: #8182 is now graduated at 29; derive the exact bumped version only when each pending twin is registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes.
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     const hasPartyFillContact = registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved');
-    const expectedPolicyVersion = 29 + Number(hasPartyFillContact);
+    const hasBookingRebookInvite = registeredPolicies.some((p) => p.command === 'crm.booking.rebook_invite_approved');
+    const expectedPolicyVersion = 29 + Number(hasPartyFillContact) + Number(hasBookingRebookInvite);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
