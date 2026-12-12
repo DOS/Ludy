@@ -14,6 +14,7 @@ import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DuplicateHint } from '../components/form-panel.tsx';
 import { FormDialog } from '../components/form-dialog.tsx';
 import { ErrorText, Field, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
@@ -260,19 +261,33 @@ export function BankAccountNumbersCard({ canManage }: { canManage: boolean }) {
                     {entityNames.size > 1 && <span className="text-subtle-foreground"> · {entityNames.get(n.legalEntityId) ?? ''}</span>}
                   </p>
                   <span className="text-subtle-foreground">{n.bankCode ? (bankLabelOf(n.bankCode) ?? n.bankCode) : t('noBank')}</span>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setChanging(n)} aria-label={t('changeBankOf', { number: n.accountNumber })}>
+                  <Button type="button" variant="ghost" size="sm" className="max-md:min-h-11 pointer-coarse:min-h-11" onClick={() => setChanging(n)} aria-label={t('changeBankOf', { number: n.accountNumber })}>
                     {t('changeBank')}
                   </Button>
-                  <Button
-                    loading={clear.isPending && clear.variables?.id === n.id}
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => clear.mutate({ id: n.id, idempotencyKey: crypto.randomUUID() })}
-                    aria-label={t('removeOf', { number: n.accountNumber })}
+                  <ConfirmDialog
+                    destructive
+                    disabled={clear.isPending}
+                    title={t('removeConfirmTitle')}
+                    description={t('removeConfirmDesc', { number: n.accountNumber })}
+                    confirm={t('removeConfirmBtn')}
+                    render={
+                      <Button
+                        loading={clear.isPending && clear.variables?.id === n.id}
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="max-md:min-h-11 pointer-coarse:min-h-11"
+                        aria-label={t('removeOf', { number: n.accountNumber })}
+                      />
+                    }
+                    onConfirm={() => {
+                      if (!clear.isPending) {
+                        clear.mutate({ id: n.id, idempotencyKey: crypto.randomUUID() });
+                      }
+                    }}
                   >
                     {t('remove')}
-                  </Button>
+                  </ConfirmDialog>
                 </li>
               ))}
             </ul>

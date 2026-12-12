@@ -11,6 +11,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ErrorText, RowsSkeleton } from '../components/ui.tsx';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -71,14 +72,14 @@ function StockAccountRow({ account, saved, parents, canManage }: { account: Char
   const own = codes.from === account.code;
   return (
     <li className="py-2 text-sm">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <div className="min-w-0">
           <p className="truncate text-foreground">{accountLabel(account)}</p>
           <p className="text-xs text-subtle-foreground">
             {t('codes', { item: codes.itemCode, warehouse: codes.warehouseCode ?? t('warehouseNone') })}
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {codes.from === null ? (
             <Badge variant="secondary">{t('default')}</Badge>
           ) : (
@@ -87,19 +88,42 @@ function StockAccountRow({ account, saved, parents, canManage }: { account: Char
           {!account.active && <Badge variant="secondary">{t('inactive')}</Badge>}
           {canManage && !editing && (
             <>
-              <Button variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label={t('editOf', { code: account.code })}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => setEditing(true)}
+                aria-label={t('editOf', { code: account.code })}
+              >
                 {t('edit')}
               </Button>
               {own && (
-                <Button
-                  variant="ghost"
-                  size="sm"
+                <ConfirmDialog
+                  destructive
                   disabled={remove.isPending}
-                  onClick={() => remove.mutate({ accountCode: account.code })}
-                  aria-label={t('resetOf', { code: account.code })}
+                  title={t('resetConfirmTitle')}
+                  description={t('resetConfirmDesc', { code: account.code })}
+                  confirm={t('resetConfirmBtn')}
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="max-md:min-h-11 pointer-coarse:min-h-11"
+                      loading={remove.isPending}
+                      disabled={remove.isPending}
+                      aria-label={t('resetOf', { code: account.code })}
+                    />
+                  }
+                  onConfirm={() => {
+                    if (!remove.isPending) {
+                      remove.mutate({ accountCode: account.code });
+                    }
+                  }}
                 >
                   {t('reset')}
-                </Button>
+                </ConfirmDialog>
               )}
             </>
           )}
