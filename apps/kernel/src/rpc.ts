@@ -3190,6 +3190,7 @@ export function createRpcHandler(
           moveStage: os.hr.recruiting.candidates.moveStage.handler(hrCommand('hr.recruiting.candidate.move_stage')),
           scheduleInterview: os.hr.recruiting.candidates.scheduleInterview.handler(hrCommand('hr.recruiting.candidate.schedule_interview')),
           cancelInterview: os.hr.recruiting.candidates.cancelInterview.handler(hrCommand('hr.recruiting.candidate.cancel_interview')),
+          hirePreview: os.hr.recruiting.candidates.hirePreview.handler(hrQuery('hr.recruiting.candidate.hire_preview')),
           hire: os.hr.recruiting.candidates.hire.handler(hrCommand('hr.recruiting.candidate.hire')),
           erase: os.hr.recruiting.candidates.erase.handler(({ context, input }) =>
             inHr(context, async (orgId, actor): Promise<HrCandidateEraseResult> => {
@@ -8936,6 +8937,7 @@ export function createRpcHandler(
     },
     projects: {
       list: os.projects.list.handler(projectsQuery('projects.project.list')),
+      portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
