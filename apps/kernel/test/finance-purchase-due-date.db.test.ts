@@ -418,6 +418,6 @@ suite('purchase payment due_date (#4395)', () => {
         { limit: 1, before: '00000000-0000-4000-8000-000000000099', paginated: true },
         { actor: asUser(owner), orgId: orgA },
       ),
-    ).rejects.toMatchObject({ code: 'DOCUMENT_CURSOR_NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'DOCUMENT_NOT_FOUND' });
   });
 });

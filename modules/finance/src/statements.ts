@@ -572,17 +572,6 @@ async function readStatements(
   return { body, sums, plan, regime: books.regime, setup };
 }
 
-// The statements of one legal entity (#1280), without the comparison columns.
-export async function financialStatements(
-  ctx: QueryContext,
-  periodText: string,
-  legalEntityId: string,
-  fiscalYearEndMonth?: number,
-  options?: { includeCashFlow?: boolean },
-): Promise<StatementsBody> {
-  return (await readStatements(ctx, periodText, legalEntityId, false, fiscalYearEndMonth, options)).body;
-}
-
 export interface HtkkYearStatements {
   regime: StatementsRegime;
   mixedCharts: boolean;
@@ -612,7 +601,7 @@ export async function loadHtkkYearStatements(
   const period = ledgerPeriod(String(year), fiscalYearEndMonth);
   const plan = comparisonPlan(period, fiscalYearEndMonth);
   if (!plan.startOfYear || !plan.lastYear) {
-    throw new DomainError('INVALID_YEAR', 422, 'Năm xuất báo cáo HTKK phải từ 2001 trở đi');
+    throw new DomainError('INVALID', 422, 'Năm xuất báo cáo HTKK phải từ 2001 trở đi');
   }
   const spans = [
     { from: period.from, to: period.to },

@@ -204,7 +204,7 @@ async function loadDocumentsPage(
         .where('legal_entity_id', '=', filter.legalEntityId)
         .where('id', '=', filter.before)
         .executeTakeFirst();
-      if (!cursor) throw new DomainError('DOCUMENT_CURSOR_NOT_FOUND', 404, 'Không tìm thấy chứng từ để đọc tiếp');
+      if (!cursor) throw new DomainError('DOCUMENT_NOT_FOUND', 404, 'Không tìm thấy chứng từ để đọc tiếp');
       query = query.where(
         sql<boolean>`(d.invoice_date, d.created_at, d.id) < (SELECT c.invoice_date, c.created_at, c.id FROM ludy_finance.purchase_document AS c WHERE c.org_id = ${ctx.orgId} AND c.legal_entity_id = ${filter.legalEntityId} AND c.id = ${filter.before})`,
       );
