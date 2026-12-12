@@ -10,7 +10,7 @@
 // - a company grant never reads a member's private items;
 // - a catalog row names an org TABLE with row security and a policy of its own (never a view: a view has no policy, and one that read the sealed member would fail the Vy background net), and never a
 //   relation that holds a note body or a transcript: a note's text reaches no tool, only the member's confirmation puts it anywhere (the V9 rule). Notes therefore enter the catalog as a metadata
-//   table of their own (title, notebook, dates, tags; no body), kept by the note's own commands, never as `ludy_notes.note`;
+//   table of their own (title, notebook, dates, tags; no body), kept by a trigger on `ludy_notes.note` (PO decision on #7656), never as `ludy_notes.note`;
 // - another org's rows, and a sealed member who is not a member of the org, read nothing.
 // The tables are found in the catalog at run time, never listed here, so a row added in step 1 is held to every case without a change to this file.
 // The sealed contexts are written by the superuser (ctx_write) in the exact shape the entries write, then read as ludy_tenant; no entry or tool of the feature is needed.
@@ -120,7 +120,7 @@ suite("what a member-bound MCP grant reads of a member's own private work (#7647
   const catalog = async () => (await sqlAdmin<{ table_name: string }>(`SELECT table_name FROM ludy_kernel.mcp_member_table ORDER BY 1`)).rows.map((r) => r.table_name);
 
   const execAs = (who: string, name: string, input: unknown, org = orgA) => runtime.execute(name, input, { actor: asUser(who), orgId: org });
-  // Notes go through the notes command, so a table kept by the command (the metadata table of step 1) is filled the way it is in use.
+  // Notes go through the notes command, so the metadata table (kept by a trigger on the note, #7656) is filled the way it is in use.
   async function seedNote(org: string, owner: string, visibility: 'private' | 'org') {
     await execAs(owner, 'notes.note.create', { title: `${tag(owner)} ${visibility} note`, body: `${tag(owner)} text of a ${visibility} note`, visibility, tags: [] }, org);
   }

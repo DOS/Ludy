@@ -6,7 +6,20 @@
 //   - the confirmed bookings that start tomorrow (Vietnam's calendar).
 // A read gives at most ENGAGE_WAKE_ROWS_MAX rows of each list from `offset`; the sweep asks for the next page while a list came back full. Never a customer's name, a contact, a deal's title, a quote number, a note, a guest's words or a link: the answer goes through the contract's strict schema before it leaves. It writes nothing and calls no model.
 import { sql } from 'kysely';
-import { ENGAGE_WAKE_LOOKBACK_DAYS, ENGAGE_WAKE_ROWS_MAX, vietnamToday, zEngageWakeCrm, zEngageWakeCrmInput, zEngageWakeCrmSignals, zEngageWakeOffsetInput, type EngageWakeCrm, type EngageWakeCrmSignals } from '@ludy/kernel-contract';
+import {
+  ENGAGE_WAKE_LOOKBACK_DAYS,
+  ENGAGE_WAKE_ROWS_MAX,
+  ENGAGE_WAKE_SHIPMENT_STATUSES,
+  vietnamToday,
+  zEngageWakeCrm,
+  zEngageWakeCrmInput,
+  zEngageWakeCrmShipments,
+  zEngageWakeCrmSignals,
+  zEngageWakeOffsetInput,
+  type EngageWakeCrm,
+  type EngageWakeCrmShipments,
+  type EngageWakeCrmSignals,
+} from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
 import { queryQuietCustomers } from './quiet-customers.ts';
@@ -113,4 +126,72 @@ export const crmWakeSignals = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals];
+// Shipment tracking wake facts (#8176): ids, a closed tracking status word, and Vietnam calendar days only.
+// Never returns tracking codes, recipient names, phone numbers, addresses, or money. Company grants alone.
+export const crmWakeShipments = defineQuery({
+  name: 'crm.wake.shipments',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmShipments> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const unshippedBefore = new Date(now.getTime() - DAY_MS);
+
+    const updates = await sql<{ order_id: string; shipment_id: string; status: string; on: string }>`
+      SELECT s.order_id, s.id AS shipment_id, s.status,
+             (s.status_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS on
+      FROM ludy_crm.sales_order_shipment s
+      JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
+      WHERE s.org_id = ${ctx.orgId}::uuid
+        AND s.carrier = 'ghn'
+        AND s.status IN (${sql.join(ENGAGE_WAKE_SHIPMENT_STATUSES.map((st) => sql`${st}`))})
+        AND s.status_at IS NOT NULL
+        AND s.status_at >= ${since}::timestamptz
+        AND o.status = 'confirmed'
+      ORDER BY s.status_at DESC, s.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    const unshipped = await sql<{ order_id: string; confirmed_on: string }>`
+      SELECT o.id AS order_id,
+             (o.confirmed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS confirmed_on
+      FROM ludy_crm.sales_order o
+      WHERE o.org_id = ${ctx.orgId}::uuid
+        AND o.status = 'confirmed'
+        AND o.confirmed_at <= ${unshippedBefore}::timestamptz
+        AND o.confirmed_at >= ${since}::timestamptz
+        AND EXISTS (
+          SELECT 1 FROM ludy_crm.shipping_carrier_config cfg
+          WHERE cfg.org_id = o.org_id AND cfg.carrier = 'ghn' AND cfg.enabled = true
+        )
+        AND EXISTS (
+          SELECT 1 FROM ludy_crm.sales_order_line l
+          WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_crm.sales_order_delivery d
+              WHERE d.org_id = l.org_id AND d.order_id = l.order_id AND d.line_no = l.line_no AND d.kind = 'delivery'
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_crm.sales_order_delivery r
+                  WHERE r.org_id = d.org_id AND r.reverses_id = d.id AND r.kind = 'reversal'
+                )
+            )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_crm.sales_order_shipment s
+          WHERE s.org_id = o.org_id AND s.order_id = o.id
+            AND s.status NOT IN ('quoting', 'quoted', 'failed', 'cancelled')
+        )
+      ORDER BY o.confirmed_at DESC, o.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    return zEngageWakeCrmShipments.parse({
+      shipmentUpdates: updates.rows.map((r) => ({ orderId: r.order_id, shipmentId: r.shipment_id, status: r.status, on: r.on })),
+      ordersUnshipped: unshipped.rows.map((r) => ({ orderId: r.order_id, confirmedOn: r.confirmed_on })),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments];

@@ -214,8 +214,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   // - projects-github-sweep (egress: 'none') hands queued outbound Done <-> Close/Reopen deliveries to projects-github-outbound, isolated behind opt-in binding enabled through projects.github.binding.save (R2 external) so board drags stay R1 internal.
   [otherSendKey(`${QUEUES.projectsGithubWebhook} handler`, QUEUES.projectsGithubHydrate)]: { command: 'projects.github.binding.save' },
   [otherSendKey(`${QUEUES.projectsGithubSweep} handler`, QUEUES.projectsGithubOutbound)]: { command: 'projects.github.binding.save' },
-  // GHN shipment tracking poll (#8176, step 0): scheduled bounded pass polling GHN order detail for open shipments created via crm.order.shipment_create (R2 external), through the host-allowlisted shippingCarriers adapter.
-  [otherSendKey('startWorker', 'crm-order-shipment-track')]: { command: 'crm.order.shipment_create' },
+  // GHN shipment tracking poll (#8176): scheduled bounded pass polling GHN order detail for open shipments created via crm.order.shipment_create (R2 external), through the host-allowlisted shippingCarriers adapter.
+  [otherSendKey('startWorker', QUEUES.crmOrderShipmentTrack)]: { command: 'crm.order.shipment_create' },
   // GHN fee quote sweep (#8195, step 0): relay pass enqueuing pending 'quoting' rows inserted by crm.mcp.order_shipment_quote (R1 internal) so Dy gets a server-owned GHN fee quote; GHN credentials exist only through kernel.channel.connect (R2 external).
   [otherSendKey('relay', QUEUES.crmOrderShipmentQuote)]: { command: 'kernel.channel.connect' },
 };
@@ -224,7 +224,6 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('startWorker', 'crm-order-shipment-track')]: '#8176',
   [otherSendKey('relay', QUEUES.crmOrderShipmentQuote)]: '#8195',
 };
 

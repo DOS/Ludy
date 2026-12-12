@@ -49,6 +49,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
+import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
 import { SignTemplatePacketManager } from '../components/sign/sign-template-packet-manager.tsx';
 import { SenderSharedSummaryEditor } from '../components/sign/shared-summary-card.tsx';
 import { TemplateApproversCard } from '../components/sign/template-approvers-card.tsx';
@@ -730,6 +731,8 @@ export function DirectLinkCard({
   detail,
   freshDirectUrl,
   orgSlug,
+  orgName,
+  accentColor,
   pending,
   rotating,
   onToggleEnabled,
@@ -745,6 +748,8 @@ export function DirectLinkCard({
   detail: SignTemplateDetail;
   freshDirectUrl: string | null;
   orgSlug?: string | undefined;
+  orgName?: string | null | undefined;
+  accentColor?: string | null | undefined;
   pending: boolean;
   rotating?: boolean;
   onToggleEnabled: (enabled: boolean) => void;
@@ -758,13 +763,23 @@ export function DirectLinkCard({
   intakeError?: string | null | undefined;
 }) {
   const t = useTranslations('sign.templates');
+  const tStandee = useTranslations('sign.standeeKit');
+  const [standeeOpen, setStandeeOpen] = useState(false);
   const eligibility = isDirectLinkEligible(detail);
   const { eligible, reason, nonCcCount } = eligibility;
   const enabled = Boolean(detail.directLink?.enabled);
   const requireEmailOtp = Boolean(detail.directLink?.requireEmailOtp);
   const listedOnPublicHub = Boolean(detail.directLink?.listedOnPublicHub);
   const publicHubUrl = orgSlug ? buildPublicHubUrl(orgSlug) : null;
+  const activePublicHubUrl = listedOnPublicHub && publicHubUrl ? publicHubUrl : null;
+  const canOpenStandeeKit = Boolean(enabled && (activePublicHubUrl || freshDirectUrl));
   const isRotating = rotating ?? pending;
+
+  useEffect(() => {
+    if (!canOpenStandeeKit) {
+      setStandeeOpen(false);
+    }
+  }, [canOpenStandeeKit, detail.template.id]);
 
   return (
     <Card data-testid="sign-tpl-direct-link-card">
@@ -858,7 +873,35 @@ export function DirectLinkCard({
                 ) : (
                   <p className="text-xs text-muted-foreground">{t('directLinkActiveNoSecret')}</p>
                 )}
+
+                {canOpenStandeeKit ? (
+                  <div className="pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      onClick={() => setStandeeOpen(true)}
+                      data-testid="sign-open-standee-kit-btn"
+                    >
+                      {tStandee('openButton')}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
+            ) : null}
+
+            {standeeOpen && canOpenStandeeKit ? (
+              <SignStandeeKitDialog
+                key={detail.template.id}
+                open={standeeOpen}
+                onOpenChange={setStandeeOpen}
+                templateTitle={detail.template.title}
+                orgName={orgName}
+                accentColor={accentColor}
+                publicHubUrl={activePublicHubUrl}
+                freshDirectUrl={freshDirectUrl}
+              />
             ) : null}
 
             {onRunIntakeCheck ? (
@@ -2330,6 +2373,21 @@ export function SignTemplatesPage() {
       ? orpc.org.get.queryOptions()
       : { queryKey: ['org', 'get', 'noop'], queryFn: async () => null, enabled: false },
   );
+  const brandingOrpc = (orpc as { sign?: { branding?: typeof orpc.sign.branding } } | undefined)?.sign?.branding;
+  const signBrandingQuery = useQuery(
+    brandingOrpc
+      ? {
+          ...brandingOrpc.get.queryOptions({ input: {} }),
+          enabled: Boolean(slug),
+          staleTime: 60_000,
+          retry: false,
+        }
+      : {
+          queryKey: ['sign', 'branding', 'get', 'noop'],
+          queryFn: async () => ({ configured: false, branding: null }),
+          enabled: false,
+        },
+  );
   const roleHere = meQuery.data?.orgs.find((o) => o.slug === slug)?.role ?? orgQuery.data?.role ?? null;
   const canWriteSign = Boolean(meQuery.data || orgQuery.data) && Boolean(roleHere && roleHere !== 'viewer');
   const defaultPartyAName = meQuery.data?.orgs.find((o) => o.slug === slug)?.name ?? '';
@@ -3328,6 +3386,12 @@ export function SignTemplatesPage() {
                   detail={detail}
                   freshDirectUrl={freshDirectUrl}
                   orgSlug={slug}
+                  orgName={
+                    signBrandingQuery.data?.branding?.displayName ||
+                    orgQuery.data?.name ||
+                    (defaultPartyAName || undefined)
+                  }
+                  accentColor={signBrandingQuery.data?.branding?.accentColor ?? null}
                   pending={directLinkSetMutation.isPending || directLinkRotateMutation.isPending}
                   rotating={directLinkRotateMutation.isPending}
                   onToggleEnabled={(enabled) => directLinkSetMutation.mutate({ templateId: detail.template.id, enabled })}
