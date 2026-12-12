@@ -19,6 +19,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Empty, ErrorText, MoneyText, Notice, TableSkeleton } from './ui.tsx';
+import { HrPayrollVarianceAiPanel } from './hr-payroll-variance-ai-panel.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
@@ -326,6 +327,12 @@ export function HrPayrollVariancePanel({
           data-testid="hr-variance-kpi-headcount"
         />
       </StatStrip>
+
+      <HrPayrollVarianceAiPanel
+        runId={runId}
+        baselineRunId={data.baselineRun?.id}
+        hasBaseline={data.baselineRun !== null}
+      />
 
       {data.baselineRun === null ? (
         <div data-testid="hr-variance-no-baseline">
