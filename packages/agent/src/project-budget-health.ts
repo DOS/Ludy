@@ -3,12 +3,6 @@
 // Reuses existing 'projects.weekly_status' AI meter under the 'projects' module budget, fences untrusted project/milestone
 // names inside <<< >>>, passes ONLY code-computed decimal.js totals, and always provides 100% deterministic AI-off parity.
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
-import type {
-  ProjectBudgetHealthAiState,
-  ProjectBudgetHealthMetrics,
-  ProjectBudgetHealthRiskStatus,
-  ProjectBudgetScopeCreepReason,
-} from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import { classifyAiError } from './errors.ts';
@@ -31,16 +25,55 @@ export const PROJECT_BUDGET_HEALTH_SENTENCE_MAX = 400;
 export const PROJECT_BUDGET_HEALTH_SUGGESTION_MAX = 600;
 export const PROJECT_BUDGET_HEALTH_MILESTONES_MAX = 5;
 
+export type ProjectBudgetHealthBriefRiskStatus = 'healthy' | 'watch' | 'over_budget';
+export type ProjectBudgetHealthBriefAiState =
+  | 'used'
+  | 'off'
+  | 'paused'
+  | 'forbidden'
+  | 'budget'
+  | 'busy'
+  | 'refused'
+  | 'failed';
+export type ProjectBudgetHealthBriefScopeCreepReason =
+  | 'non_billable_ratio_high'
+  | 'budget_burn_high'
+  | 'overdue_tasks'
+  | 'retainer_overage';
+
+export interface ProjectBudgetHealthBriefMetricsInput {
+  billingMode: 'fixed_fee' | 'time_and_materials' | 'retainer' | null;
+  currency: 'VND' | 'USD' | 'EUR';
+  budgetAmount: string | null;
+  spentAmount: string;
+  invoicedAmount: string;
+  unbilledAmount: string;
+  burnPct: string | null;
+  budgetHours: string | null;
+  billableHours: string;
+  nonBillableHours: string;
+  totalHours: string;
+  hoursBurnPct: string | null;
+  nonBillableRatioPct: string;
+  currentRolloverHours: string | null;
+  currentRolloverAmount: string | null;
+  overageWarning: boolean;
+  overdueTaskCount: number;
+  openTaskCount: number;
+  scopeCreepSignal: boolean;
+  scopeCreepReasons: readonly ProjectBudgetHealthBriefScopeCreepReason[];
+}
+
 export interface ProjectBudgetHealthBriefAgentInput {
   language: 'vi' | 'en';
   projectName: string;
   milestoneLabels: readonly string[];
-  metrics: ProjectBudgetHealthMetrics;
+  metrics: ProjectBudgetHealthBriefMetricsInput;
 }
 
 export interface ProjectBudgetHealthBriefAgentOutput {
-  riskStatus: ProjectBudgetHealthRiskStatus;
-  aiState: ProjectBudgetHealthAiState;
+  riskStatus: ProjectBudgetHealthBriefRiskStatus;
+  aiState: ProjectBudgetHealthBriefAiState;
   usedAi: boolean;
   tainted: boolean;
   summaryBullets: [string, string, string];
@@ -121,8 +154,10 @@ function decimalAllowedForms(raw: string | null | undefined, language: 'vi' | 'e
   const groupedInt = groupIntegerDigits(intPart, groupSep);
   const trimmedFrac = trimTrailingZeros(fracPart);
   const forms = new Set<string>();
-  forms.add(intPart);
-  forms.add(groupedInt);
+  if (trimmedFrac.length === 0) {
+    forms.add(intPart);
+    forms.add(groupedInt);
+  }
   if (fracPart.length > 0) {
     forms.add(`${intPart}.${fracPart}`);
     forms.add(`${intPart}${decSep}${fracPart}`);
@@ -146,7 +181,9 @@ function safeMoney(raw: string | null | undefined): InstanceType<typeof Decimal>
 }
 
 /** Deterministic risk classification owned strictly by code (never overridden by AI). */
-export function resolveProjectBudgetRiskStatus(metrics: ProjectBudgetHealthMetrics): ProjectBudgetHealthRiskStatus {
+export function resolveProjectBudgetRiskStatus(
+  metrics: ProjectBudgetHealthBriefMetricsInput,
+): ProjectBudgetHealthBriefRiskStatus {
   const amountBurn = safeMoney(metrics.burnPct);
   const hoursBurn = safeMoney(metrics.hoursBurnPct);
   if (
@@ -162,7 +199,10 @@ export function resolveProjectBudgetRiskStatus(metrics: ProjectBudgetHealthMetri
   return 'healthy';
 }
 
-function formatScopeReasons(reasons: readonly ProjectBudgetScopeCreepReason[], language: 'vi' | 'en'): string {
+function formatScopeReasons(
+  reasons: readonly ProjectBudgetHealthBriefScopeCreepReason[],
+  language: 'vi' | 'en',
+): string {
   const labels = reasons.map((reason) => {
     if (language === 'en') {
       if (reason === 'non_billable_ratio_high') return 'non-billable ratio above 30%';
@@ -182,7 +222,7 @@ function formatScopeReasons(reasons: readonly ProjectBudgetScopeCreepReason[], l
 export function buildDeterministicProjectBudgetHealthBrief(
   input: ProjectBudgetHealthBriefAgentInput,
 ): {
-  riskStatus: ProjectBudgetHealthRiskStatus;
+  riskStatus: ProjectBudgetHealthBriefRiskStatus;
   summaryBullets: [string, string, string];
   narrative: string;
   draftSuggestion: string | null;

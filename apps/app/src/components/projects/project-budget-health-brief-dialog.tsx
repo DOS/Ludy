@@ -136,6 +136,10 @@ export function ProjectBudgetHealthBriefDialog({
   const handleCopy = async () => {
     const text = suggestionText.trim();
     if (!text) return;
+    if (!navigator.clipboard?.writeText) {
+      setCopyStatus('failed');
+      return;
+    }
     try {
       await navigator.clipboard.writeText(text);
       setCopyStatus('copied');

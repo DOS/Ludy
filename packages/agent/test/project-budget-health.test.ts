@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for @Vy Project Budget & Scope-Creep Risk Brief (Wave 17B Slice 3, Refs #8348, Refs #8338).
-import type { ProjectBudgetHealthMetrics } from '@ludy/kernel-contract';
 import { describe, expect, it } from 'vitest';
 import {
   AiBudgetExhaustedError,
@@ -12,9 +11,10 @@ import {
   resolveProjectBudgetRiskStatus,
   verifyProjectBudgetHealthAiOutput,
   type ProjectBudgetHealthBriefAgentInput,
+  type ProjectBudgetHealthBriefMetricsInput,
 } from '../src/index.ts';
 
-const watchMetrics: ProjectBudgetHealthMetrics = {
+const watchMetrics: ProjectBudgetHealthBriefMetricsInput = {
   billingMode: 'retainer',
   currency: 'VND',
   budgetAmount: '10000000.00',

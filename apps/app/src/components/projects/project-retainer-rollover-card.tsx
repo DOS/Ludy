@@ -120,7 +120,7 @@ export function ProjectRetainerRolloverCard({
             </Alert>
           )}
 
-          <div className="rounded-lg border border-border/60">
+          <div className="overflow-x-auto rounded-lg border border-border/60">
             <Table className="min-w-[34rem] text-xs">
               <TableHeader className="bg-muted/40 text-muted-foreground">
                 <TableRow>
