@@ -258,6 +258,22 @@ describe('Slice 63 sign-archive-organizer pure helpers (#8192)', () => {
     const fixedDate = new Date('2026-12-31T18:30:00Z');
     expect(getCurrentVietnamYear(fixedDate)).toBe(2027);
     expect(getVietnamTodayYmd(fixedDate)).toBe('2027-01-01');
+    expect(getVietnamTodayYmd(new Date('invalid-date'))).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('keeps vi and en archiveOrganizer i18n keys and placeholders in exact parity', () => {
+    const viGroup = catalog('vi').sign.archiveOrganizer;
+    const enGroup = catalog('en').sign.archiveOrganizer;
+    const viKeys = Object.keys(viGroup).sort();
+    const enKeys = Object.keys(enGroup).sort();
+    expect(viKeys).toEqual(enKeys);
+    const extractPlaceholders = (s: string) => Array.from(s.matchAll(/\{(\w+)\}/g), (m) => m[1]!).sort();
+    for (const key of viKeys) {
+      const k = key as keyof typeof viGroup;
+      expect(extractPlaceholders(viGroup[k])).toEqual(extractPlaceholders(enGroup[k]));
+    }
+    expect(viGroup.autoFileSuccessToast).toContain('{moved}');
+    expect(enGroup.autoFileSuccessToast).toContain('{moved}');
   });
 
   it('plans deterministic auto-file assignments for unfiled completed envelopes without mutating inputs', () => {

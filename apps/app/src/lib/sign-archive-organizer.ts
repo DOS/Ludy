@@ -84,11 +84,13 @@ function parseIsoDateParts(isoDate: string | null | undefined): VietnamDateParts
 }
 
 export function getCurrentVietnamYear(now: Date = new Date()): number {
-  return getVietnamDateParts(now)?.year ?? now.getUTCFullYear();
+  const valid = Number.isFinite(now.getTime()) ? now : new Date();
+  return getVietnamDateParts(valid)?.year ?? valid.getUTCFullYear();
 }
 
 export function getVietnamTodayYmd(now: Date = new Date()): string {
-  return getVietnamDateParts(now)?.ymd ?? now.toISOString().slice(0, 10);
+  const valid = Number.isFinite(now.getTime()) ? now : new Date();
+  return getVietnamDateParts(valid)?.ymd ?? valid.toISOString().slice(0, 10);
 }
 
 export function normalizeFolderName(name: string): string {

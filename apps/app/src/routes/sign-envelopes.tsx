@@ -2735,12 +2735,14 @@ export function SignEnvelopesPage() {
 
   const items = envelopesQuery.data?.items ?? [];
   const filtered = filterEnvelopesByTab(items, tab);
-  const hasArchiveFilter =
-    archiveYear !== 'all' || archiveQuarter !== 'all' || archiveFiling !== 'all' || archiveOrigin !== 'all';
   const archiveYears = collectArchiveYears(filtered, getCurrentVietnamYear());
+  const effectiveArchiveYear: 'all' | number =
+    archiveYear === 'all' || archiveYears.includes(archiveYear) ? archiveYear : 'all';
+  const hasArchiveFilter =
+    effectiveArchiveYear !== 'all' || archiveQuarter !== 'all' || archiveFiling !== 'all' || archiveOrigin !== 'all';
   const displayedEnvelopes = isCompletedTab
     ? filterArchiveEnvelopes(filtered, {
-        year: archiveYear,
+        year: effectiveArchiveYear,
         quarter: archiveQuarter,
         filing: archiveFiling,
         origin: archiveOrigin,
@@ -3485,7 +3487,7 @@ export function SignEnvelopesPage() {
           if (nextFolderId && tab === 'renewals') setTab('all');
         }}
         onFoldersChanged={refreshFoldersAndEnvelopes}
-        onOpenArchiveOrganizer={() => setArchiveOrganizerOpen(true)}
+        onOpenArchiveOrganizer={canWriteSign ? () => setArchiveOrganizerOpen(true) : undefined}
       />
 
       <ContractVaultBar
@@ -3733,7 +3735,7 @@ export function SignEnvelopesPage() {
               <NativeSelect
                 size="sm"
                 aria-label={t('archiveOrganizer.filterYearLabel')}
-                value={archiveYear === 'all' ? 'all' : String(archiveYear)}
+                value={effectiveArchiveYear === 'all' ? 'all' : String(effectiveArchiveYear)}
                 onChange={(event) => {
                   const val = event.target.value;
                   if (val === 'all') {
@@ -4684,11 +4686,13 @@ export function SignEnvelopesPage() {
         />
       ) : null}
 
-      {archiveOrganizerOpen ? (
+      {canWriteSign && archiveOrganizerOpen ? (
         <PostSignArchiveOrganizerDialog
+          key={`archive-organizer-${slug}`}
           open={archiveOrganizerOpen}
           onOpenChange={setArchiveOrganizerOpen}
-          envelopes={overviewEnvelopes}
+          orgSlug={slug || undefined}
+          envelopes={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).filter((item) => canActOnEnvelope(item))}
           folders={folders}
           onChanged={refreshFoldersAndEnvelopes}
         />

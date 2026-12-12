@@ -140,7 +140,7 @@ export function SignFoldersBar({
               <FolderPlusIcon className="size-4 shrink-0" />
               <span className="truncate">{t('folders.createButton')}</span>
             </button>
-            {onOpenArchiveOrganizer ? (
+            {canWrite && onOpenArchiveOrganizer ? (
               <Button
                 type="button"
                 variant="outline"

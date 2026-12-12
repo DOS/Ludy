@@ -26,7 +26,7 @@ import {
 } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText } from '../ui.tsx';
-import { errorMessage } from '../../lib/api.ts';
+import { errorMessage, getCurrentOrg } from '../../lib/api.ts';
 import {
   ARCHIVE_BULK_MAX,
   SME_DEPARTMENT_PRESETS,
@@ -45,6 +45,7 @@ import { FolderIcon, FolderPlusIcon } from './sign-icons.tsx';
 export interface PostSignArchiveOrganizerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  orgSlug?: string | undefined;
   envelopes: readonly SignEnvelopeSummary[];
   folders: readonly SignFolderSummary[];
   onChanged: () => Promise<void> | void;
@@ -54,6 +55,7 @@ export interface PostSignArchiveOrganizerDialogProps {
 export function PostSignArchiveOrganizerDialog({
   open,
   onOpenChange,
+  orgSlug,
   envelopes,
   folders,
   onChanged,
@@ -75,19 +77,43 @@ export function PostSignArchiveOrganizerDialog({
   const [summaryText, setSummaryText] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const reqIdRef = useRef(0);
+  const activeOrgRef = useRef(orgSlug);
+  activeOrgRef.current = orgSlug;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      reqIdRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    reqIdRef.current += 1;
+    setBusyAction(null);
+    setErrorText(null);
+    setSummaryText(null);
+  }, [orgSlug]);
 
   useEffect(() => {
     if (open) {
       setErrorText(null);
       setSummaryText(null);
+    } else {
+      reqIdRef.current += 1;
     }
   }, [open]);
+
+  const isContextStillCurrent = (reqId: number, capturedOrg: string | undefined): boolean => {
+    if (!mountedRef.current || reqIdRef.current !== reqId) return false;
+    if (activeOrgRef.current !== capturedOrg) return false;
+    if (capturedOrg && typeof getCurrentOrg === 'function') {
+      const liveOrg = getCurrentOrg();
+      if (liveOrg !== null && liveOrg !== capturedOrg) return false;
+    }
+    return true;
+  };
 
   const quarterPresetNames = useMemo(() => buildFiscalQuarterPresetNames(fiscalYear), [fiscalYear]);
   const smePresetNames = SME_DEPARTMENT_PRESETS[language];
@@ -127,13 +153,15 @@ export function PostSignArchiveOrganizerDialog({
       return;
     }
 
+    const reqId = (reqIdRef.current += 1);
+    const capturedOrg = orgSlug;
     setBusyAction(kind);
     let created = 0;
     let failed = 0;
     let firstError: unknown = null;
     try {
       for (const name of toCreate) {
-        if (!mountedRef.current) return;
+        if (!isContextStillCurrent(reqId, capturedOrg)) return;
         try {
           await signApi.createFolder({ name });
           created += 1;
@@ -142,11 +170,11 @@ export function PostSignArchiveOrganizerDialog({
           if (firstError === null) firstError = err;
         }
       }
-      if (!mountedRef.current) return;
+      if (!isContextStillCurrent(reqId, capturedOrg)) return;
       if (created > 0) {
         await onChanged();
       }
-      if (!mountedRef.current) return;
+      if (!isContextStillCurrent(reqId, capturedOrg)) return;
       if (failed === 0) {
         const msg = t('archiveOrganizer.presetsResultToast', {
           created: String(created),
@@ -163,12 +191,14 @@ export function PostSignArchiveOrganizerDialog({
         toast(msg, 'error');
       }
     } finally {
-      if (mountedRef.current) setBusyAction(null);
+      if (isContextStillCurrent(reqId, capturedOrg)) setBusyAction(null);
     }
   };
 
   const handleConfirmAutoFile = async () => {
     if (busyAction !== null || batchRows.length === 0) return;
+    const reqId = (reqIdRef.current += 1);
+    const capturedOrg = orgSlug;
     setErrorText(null);
     setSummaryText(null);
     setBusyAction('autoFile');
@@ -184,7 +214,7 @@ export function PostSignArchiveOrganizerDialog({
 
     try {
       for (const row of batchRows) {
-        if (!mountedRef.current) return;
+        if (!isContextStillCurrent(reqId, capturedOrg)) return;
         try {
           const normTarget = normalizeFolderName(row.targetFolderName);
           let targetFolderId = row.targetFolderId ?? folderIdByNorm.get(normTarget) ?? null;
@@ -194,6 +224,7 @@ export function PostSignArchiveOrganizerDialog({
             folderIdByNorm.set(normTarget, created.id);
             createdFolders += 1;
           }
+          if (!isContextStillCurrent(reqId, capturedOrg)) return;
           await signApi.setEnvelopeFolder({
             envelopeId: row.envelopeId,
             folderId: targetFolderId,
@@ -205,14 +236,14 @@ export function PostSignArchiveOrganizerDialog({
         }
       }
 
-      if (!mountedRef.current) return;
+      if (!isContextStillCurrent(reqId, capturedOrg)) return;
       if (createdFolders > 0 || moved > 0) {
         await onChanged();
       }
-      if (!mountedRef.current) return;
+      if (!isContextStillCurrent(reqId, capturedOrg)) return;
 
       if (failed === 0) {
-        const msg = t('archiveOrganizer.autoFileSuccessToast', { count: String(moved) });
+        const msg = t('archiveOrganizer.autoFileSuccessToast', { moved: String(moved) });
         setSummaryText(msg);
         toast(msg, 'success');
       } else if (moved > 0) {
@@ -228,7 +259,7 @@ export function PostSignArchiveOrganizerDialog({
         toast(msg, 'error');
       }
     } finally {
-      if (mountedRef.current) setBusyAction(null);
+      if (isContextStillCurrent(reqId, capturedOrg)) setBusyAction(null);
     }
   };
 
