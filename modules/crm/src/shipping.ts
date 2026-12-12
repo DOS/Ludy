@@ -713,9 +713,6 @@ export const orderShipmentSettle = defineCommand({
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
     const isFailed = input.status === 'failed';
-    if (!isFailed && !input.quotedFeeVnd) {
-      throw new DomainError('VALIDATION', 422, 'Thiếu phí vận chuyển GHN khi xác nhận báo phí');
-    }
     const updated = await ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
