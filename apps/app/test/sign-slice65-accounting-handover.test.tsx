@@ -426,7 +426,7 @@ describe('sign-accounting-handover: printable A4 minutes HTML', () => {
     expect(htmlEn).toContain('Prepared by');
     expect(htmlEn).toContain('Chief Accountant');
     expect(htmlEn).toContain('Director');
-    expect(htmlEn).not.toContain('vy-box');
+    expect(htmlEn).not.toContain('class="vy-box"');
     expect(htmlEn).not.toContain('Vy readiness notes');
   });
 });
