@@ -406,14 +406,14 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
       expect(plan).toContain('conversation_message_recent_idx');
     }, 180_000);
 
-    it('searches older messages one slice per press, newest 200 threads, to rank 100 and no further, within a time bound for the owner and a restricted member, and refuses a page outside 1 to 4 (#8202)', async () => {
+    it('searches older messages one slice per press, newest 100 threads, to rank 100 and no further, finishing for the owner and a restricted member, and refuses a page outside 1 to 4 (#8202)', async () => {
       const o = await org();
-      // 249 filler threads, then the thread the words sit in (the newest, so inside the 200 newest threads of an older press).
+      // 249 filler threads, then the thread the words sit in (the newest, so inside the 100 newest threads of an older press).
       for (let i = 0; i < 249; i += 50) {
         await ingest(o, Array.from({ length: Math.min(50, 249 - i) }, (_, j) => event('direct', `olt-${i + j}`, 'Xin chào', `Khách số ${i + j}`)));
       }
       await ingest(o, [event('direct', 'olt-target', 'Xin chào', 'Lê Văn Mốc')]);
-      // The target thread gets 110 older messages, one a minute apart, ranks 1 to 110 below its newest; every other thread gets 30, enough for the scan to cross a page and light enough for a loaded runner.
+      // The 100 newest threads (the target and fillers 150 to 248) get 110 older messages each, one a minute apart, ranks 1 to 110 below the newest, so the deepest press for a restricted member checks 10k rows through row security; older fillers get 30.
       // The words sit at rank 50 (page 2), 95 (page 4) and 105 (past the cap).
       await rows(
         `INSERT INTO ludy_kernel.conversation_message (org_id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body)
@@ -422,7 +422,7 @@ suite('the Inbox: routing a new conversation, the replying marker, availability,
                      WHEN c.external_thread_id = 'olt-target' AND g = 95 THEN 'Còn Wombatzzz nữa'
                      WHEN c.external_thread_id = 'olt-target' AND g = 105 THEN 'Và Numbatzzz'
                      ELSE 'Tin cũ số ' || g END
-         FROM ludy_kernel.conversation c CROSS JOIN LATERAL generate_series(1, CASE WHEN c.external_thread_id = 'olt-target' THEN 110 ELSE 30 END) AS g
+         FROM ludy_kernel.conversation c CROSS JOIN LATERAL generate_series(1, CASE WHEN c.external_thread_id = 'olt-target' THEN 110 WHEN substring(c.external_thread_id FROM 5)::int >= 150 THEN 110 ELSE 30 END) AS g
          WHERE c.org_id = $1 AND c.external_thread_id LIKE 'olt-%'`,
         [o.orgId],
       );
