@@ -38,11 +38,21 @@ import { money } from '@ludy/l10n-vn';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const SUPPLIER_PAYMENT_LIST_MAX = 500;
 
 type Trx = CommandContext['trx'];
 
 const iso = (value: Date | string | null): string | null => (value === null ? null : new Date(value).toISOString());
 const changed = () => new DomainError('SUPPLIER_PAYMENT_CHANGED', 409, 'Tài khoản hoặc hóa đơn đã thay đổi từ lúc đề xuất này được tạo; hãy tạo đề xuất mới');
+const assertVndInvoice = (currency: string): void => {
+  if (currency.trim().toUpperCase() !== 'VND') {
+    throw new DomainError(
+      'SUPPLIER_PAYMENT_FX_UNSUPPORTED',
+      422,
+      'Hóa đơn ngoại tệ không thanh toán qua luồng chi VND; hãy thanh toán qua chứng từ ngoại tệ để hạch toán chênh lệch tỷ giá (515/635)',
+    );
+  }
+};
 
 // The invoice a payment is for: a purchase of the org (not a sale), not voided.
 async function loadInvoice(trx: Trx, orgId: string, id: string) {
@@ -104,10 +114,12 @@ export const supplierPaymentPrepare = defineCommand({
   handler: async (ctx, input) => {
     const invoiceId = input.purchaseDocumentId.toLowerCase();
     const initialDoc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    assertVndInvoice(initialDoc.currency);
     await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    assertVndInvoice(doc.currency);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
       throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
     }
@@ -116,10 +128,11 @@ export const supplierPaymentPrepare = defineCommand({
     await lockSupplierBank(ctx.trx, ctx.orgId, doc.party_id);
     const account = await activeAccount(ctx.trx, ctx.orgId, doc.party_id);
     const amount = money(doc.total).toFixed();
+    const currency = 'VND';
     return {
       kind: SUPPLIER_PAYMENT_KIND,
       command: SUPPLIER_PAYMENT_COMMAND,
-      title: `Chi ${amount} ${doc.currency} cho nhà cung cấp`.slice(0, 300),
+      title: `Chi ${amount} ${currency} cho nhà cung cấp`.slice(0, 300),
       // Parsed here as well as at the approval: a request the approval could not read would sit in the Inbox stuck.
       payload: zSupplierPaymentPayload.parse({
         purchaseDocumentId: invoiceId,
@@ -129,7 +142,7 @@ export const supplierPaymentPrepare = defineCommand({
         last4: account.last4,
         accountAddedOn: vietnamDate(account.created_at),
         amount,
-        currency: doc.currency,
+        currency,
       }),
       // The proposal belongs to the invoice's legal entity (#1538), and its payload does not name it.
       legalEntityId: doc.legal_entity_id,
@@ -152,10 +165,12 @@ export const supplierPaymentRecord = defineCommand({
     if (typeof mfaAt !== 'number' || !Number.isFinite(mfaAt)) throw new DomainError('STEP_UP_REQUIRED', 401, 'Cần xác thực hai lớp gần đây để thực hiện việc này');
     const invoiceId = payload.purchaseDocumentId.toLowerCase();
     const initialDoc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    assertVndInvoice(initialDoc.currency);
     await lockFxPartyBalance(ctx, initialDoc.legal_entity_id, 'purchase', initialDoc.kept_party_id);
     await refuseDuplicate(ctx, invoiceId);
     await lockFxDocument(ctx, invoiceId);
     const doc = await loadInvoice(ctx.trx, ctx.orgId, invoiceId);
+    assertVndInvoice(doc.currency);
     if ((await settledFxAmountsByDocument(ctx, [invoiceId])).has(invoiceId)) {
       throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn này đã được thanh toán qua chứng từ ngoại tệ');
     }
@@ -169,13 +184,14 @@ export const supplierPaymentRecord = defineCommand({
     // "Approve what you saw": the request showed this account (by its row, its last four digits and the day it was added), this supplier and this amount.
     const proposal = await ctx.trx.selectFrom('ludy_kernel.proposal').select('legal_entity_id').where('org_id', '=', ctx.orgId).where('id', '=', ctx.proposalId).executeTakeFirst();
     const amount = money(doc.total).toFixed();
+    const currency = 'VND';
     if (
       doc.party_id !== payload.partyId.toLowerCase() ||
       account.id !== payload.accountId.toLowerCase() ||
       account.last4 !== payload.last4 ||
       vietnamDate(account.created_at) !== payload.accountAddedOn ||
       !money(amount).equals(money(payload.amount)) ||
-      doc.currency !== payload.currency ||
+      payload.currency.trim().toUpperCase() !== currency ||
       proposal?.legal_entity_id !== doc.legal_entity_id
     ) {
       throw changed();
@@ -187,8 +203,8 @@ export const supplierPaymentRecord = defineCommand({
         legal_entity_id: doc.legal_entity_id,
         party_id: doc.party_id,
         purchase_document_id: invoiceId,
-        amount: money(doc.total).toFixed(),
-        currency: doc.currency,
+        amount,
+        currency,
         bank_account_id: account.id,
         number_hash: account.number_hash,
         hash_key_id: account.hash_key_id,
@@ -199,7 +215,7 @@ export const supplierPaymentRecord = defineCommand({
       .returning(['id', 'party_id', 'purchase_document_id', 'amount', 'currency', 'status', 'approved_at', 'payable_after', 'hold_reason', 'confirmed_at', 'confirmed_channel', 'stale_at', 'cancelled_at', 'paid_at', 'exported_at', 'export_count'])
       .executeTakeFirstOrThrow();
     // The party, the invoice, the account and the amount: never the number, the last four digits or the hash.
-    ctx.audit({ paymentId: row.id, partyId: doc.party_id, purchaseDocumentId: invoiceId, accountId: account.id, amount: money(doc.total).toFixed(), currency: doc.currency, holdReason: row.hold_reason });
+    ctx.audit({ paymentId: row.id, partyId: doc.party_id, purchaseDocumentId: invoiceId, accountId: account.id, amount, currency, holdReason: row.hold_reason });
     return toView(row, account.bank_name, account.last4);
   },
 });
@@ -321,7 +337,15 @@ export const supplierPaymentList = defineQuery({
       .select([...PAYMENT_COLUMNS, 'a.bank_name', 'a.last4'])
       .where('p.org_id', '=', ctx.orgId);
     if (input.partyId) query = query.where('p.party_id', '=', input.partyId.toLowerCase());
-    const rows = await query.orderBy('p.approved_at', 'desc').orderBy('p.id').limit(500).execute();
+    const rows = await query.orderBy('p.approved_at', 'desc').orderBy('p.id').limit(SUPPLIER_PAYMENT_LIST_MAX + 1).execute();
+    if (rows.length > SUPPLIER_PAYMENT_LIST_MAX) {
+      throw new DomainError(
+        'SUPPLIER_PAYMENT_LIST_TRUNCATED',
+        422,
+        `Có hơn ${SUPPLIER_PAYMENT_LIST_MAX} khoản chi; hãy lọc theo từng nhà cung cấp để xem đầy đủ`,
+        { limit: SUPPLIER_PAYMENT_LIST_MAX },
+      );
+    }
     return rows.map((r) => toView(r as unknown as PaymentRow, r.bank_name, r.last4));
   },
 });

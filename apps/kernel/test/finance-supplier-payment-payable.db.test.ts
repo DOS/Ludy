@@ -364,4 +364,20 @@ suite('the received invoices that can be asked for payment (#3113 S4b)', () => {
     await payByVoucher(o, { amount: '1000000', date: '2026-10-16' });
     expect((await payable(o)).items).toEqual([]);
   });
+
+  it('excludes unpaid non-VND bills from payable and rejects prepare with SUPPLIER_PAYMENT_FX_UNSUPPORTED (#8439)', async () => {
+    const o = await org();
+    await addAccount(o);
+    const vndDoc = await invoice(o, o.supplier, '1000000', { date: '2026-10-01' });
+    const usdDoc = await invoice(o, o.supplier, '5000000', {
+      date: '2026-10-05',
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '200',
+    });
+
+    // Even with no FX settlement yet, the USD bill is excluded from VND supplier payments while the VND bill stays payable.
+    expect((await payable(o)).items.map((i) => i.purchaseDocumentId)).toEqual([vndDoc]);
+    expect(await refusal(execute(o, 'finance.supplier_payment.prepare', { purchaseDocumentId: usdDoc }))).toBe('SUPPLIER_PAYMENT_FX_UNSUPPORTED');
+  });
 });

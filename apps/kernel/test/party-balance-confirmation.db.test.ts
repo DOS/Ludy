@@ -297,4 +297,51 @@ suite('finance.party.balance_confirmation (#6815)', () => {
       runConfirm(o1, { partyId: randomUUID(), fromDate: '2026-01-01', asOfDate: '2026-12-31' }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
   });
+
+  it('includes an invoice voided after asOfDate in historical openInvoices and excludes it on or after the reversal date (#8439)', async () => {
+    const o = await makeOrg();
+    const customer = await createParty(o, 'Khách Hàng Hủy Sau Kỳ', '0109998888');
+
+    const invId = await postEntry(
+      o,
+      '2026-12-10',
+      [
+        { account: '131', debit: '8000000', party: customer },
+        { account: '511', credit: '8000000' },
+      ],
+      { number: '0123', direction: 'sale', party: customer, subtotal: '8000000' },
+    );
+    // Void the invoice with a reversal journal entry dated 2027-01-05 (after 2026-12-31).
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const revEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2027-01-05', 'Reversal of voided invoice', 'finance.purchase_document_void', $3, $4)`,
+        [o.orgId, revEntryId, invId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '511', '8000000', '0', NULL, $3), ($1, $2, 2, '131', '0', '8000000', $4, $3)`,
+        [o.orgId, revEntryId, o.entity, customer],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason, legal_entity_id)
+         VALUES ($1, $2, $3, 'Hủy sang kỳ sau', $4)`,
+        [o.orgId, invId, revEntryId, o.entity],
+      );
+      await c.query('COMMIT');
+    });
+
+    // As of 2026-12-31, the invoice was not yet voided and must appear in openInvoices.
+    const dec = await runConfirm(o, { partyId: customer, fromDate: '2026-01-01', asOfDate: '2026-12-31' });
+    expect(dec.summary.closingBalance).toBe('8000000');
+    expect(dec.openInvoices).toHaveLength(1);
+    expect(dec.openInvoices[0]).toMatchObject({ id: invId, number: '0123', remaining: '8000000' });
+
+    // As of 2027-01-31, the reversal is in force so closingBalance is 0 and openInvoices is empty.
+    const jan = await runConfirm(o, { partyId: customer, fromDate: '2027-01-01', asOfDate: '2027-01-31' });
+    expect(jan.summary.closingBalance).toBe('0');
+    expect(jan.openInvoices).toEqual([]);
+  });
 });
