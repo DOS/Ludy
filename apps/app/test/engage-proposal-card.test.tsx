@@ -484,6 +484,9 @@ describe('typed renderers on every kind of card (#8200)', () => {
   it('writes money grouped as the locale does and flags in words', () => {
     const ship = KINDS.find((k) => k.kind === 'crm.order_shipment_create')!;
     expect(render('vi', 'pending', ship.view, ship.kind)).toContain('32.832.000');
+    // The currency sign comes with it.
+    expect(render('vi', 'pending', ship.view, ship.kind)).toContain('₫');
+    expect(render('en', 'pending', ship.view, ship.kind)).toContain('₫');
     expect(render('en', 'pending', ship.view, ship.kind)).toContain('32,832,000');
     const hide = KINDS.find((k) => k.kind === 'kernel.conversation_hide')!;
     expect(render('vi', 'pending', hide.view, hide.kind)).toContain('Ẩn bình luận');
@@ -518,6 +521,9 @@ describe('typed renderers on every kind of card (#8200)', () => {
     const vi = render('vi', 'pending', flagged, base.kind);
     expect(vi).toContain('data-testid="engage-recipient-mismatch"');
     expect(vi).toContain('không phải email đã lưu của khách');
+    // A visible prefix, so the row does not rely on colour.
+    expect(vi).toContain('Cảnh báo: ');
+    expect(render('en', 'pending', flagged, base.kind)).toContain('Warning: ');
     expect(render('en', 'pending', flagged, base.kind)).toContain('not the customer');
     expect(render('en', 'pending', base.view, base.kind)).not.toContain('engage-recipient-mismatch');
     expect(vi).not.toContain('engageAbout');
@@ -538,5 +544,38 @@ describe('typed renderers on every kind of card (#8200)', () => {
     }
     expect(verbs.size).toBe(new Set(KINDS.map((k) => k.kind)).size);
     expect(engageApproveKey('crm.unheard_of')).toBe('approveEngage');
+  });
+});
+
+describe('a reply on a thread that has moved on, and the comment of a private reply (#8200)', () => {
+  const THREAD = '6f1c0000-0000-4000-8000-000000000777';
+  const moved: EngageProposalView = {
+    command: 'kernel.conversation.reply_approved',
+    about: [{ label: 'contact', value: 'Trần Thị Khách' }, { label: 'customerMessage', value: 'Còn hàng không shop?' }, { label: 'conversationMoved', value: 'yes' }],
+    fields: [{ key: 'conversationId', value: THREAD, long: false }, { key: 'body', value: 'Dạ còn ạ', long: false }, { key: 'lastSeenSeq', value: '3', long: false }],
+  };
+  it('says the thread has a newer message, links it and shows no id', () => {
+    for (const [locale, words] of [['vi', ['Hội thoại đã có tin mới', 'Mở cuộc trò chuyện', 'Cảnh báo: ']], ['en', ['newer message than the one the AI read', 'Open the conversation', 'Warning: ']]] as const) {
+      const html = render(locale, 'pending', moved, 'kernel.conversation_reply');
+      for (const w of words) expect(html, `${locale} ${w}`).toContain(w);
+      expect(html).toContain('data-testid="engage-conversation-moved"');
+      expect(html).toContain('data-testid="engage-open-thread"');
+      expect(html).not.toContain(THREAD);
+      expect(html).not.toContain('engageAbout');
+    }
+    // A thread that has not moved shows no such note.
+    const fresh = { ...moved, about: moved.about.filter((a) => a.label !== 'conversationMoved') };
+    expect(render('en', 'pending', fresh, 'kernel.conversation_reply')).not.toContain('engage-conversation-moved');
+  });
+  it('names the comment a private reply answers', () => {
+    const priv: EngageProposalView = {
+      command: 'kernel.conversation.reply_privately_approved',
+      about: [{ label: 'channel', value: 'facebook_page: Tiệm Bánh B' }, { label: 'contact', value: 'Trần Thị Khách' }, { label: 'targetComment', value: 'Ship về Đà Nẵng được không?' }],
+      fields: [{ key: 'messageId', value: THREAD, long: false }, { key: 'body', value: 'Dạ được ạ', long: false }],
+    };
+    const vi = render('vi', 'pending', priv, 'kernel.conversation_reply_privately');
+    expect(vi).toContain('Bình luận được trả lời riêng');
+    expect(vi).toContain('Ship về Đà Nẵng được không?');
+    expect(render('en', 'pending', priv, 'kernel.conversation_reply_privately')).toContain('Comment answered privately');
   });
 });

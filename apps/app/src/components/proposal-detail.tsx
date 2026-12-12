@@ -823,6 +823,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
     pending &&
     item.canApprove &&
     !busy &&
+    // A reply on a thread that has moved on is refused by the approval: not offered (the AI writes a new one).
+    !engage?.about.some((a) => a.label === 'conversationMoved') &&
     (plain ? (!issue || !!issueView.data) && (!ads || !adsView.isPending) : !dirty && !!payload && !blocked && unclassified === 0 && (failed === 0 || acceptFailed) && (!unverified || acceptUnverified) && latePostingValid);
   const submitApproval = () => {
     if (!item) return;

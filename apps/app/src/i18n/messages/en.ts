@@ -19784,6 +19784,8 @@ export const en = {
       campaignAi: 'Written by AI',
       citationState: 'Customer message the AI cites',
       recipientMismatch: 'Send to a different address',
+      conversationMoved: 'Conversation has new messages',
+      targetComment: 'Comment answered privately',
     },
     engageAboutValue: {
       citation_ok: 'In this customer\'s thread and written after the quote was sent',
@@ -19818,6 +19820,7 @@ export const en = {
       hidden_true: 'Hide the comment',
       hidden_false: 'Show the comment again',
       recipientMismatch: 'This email address is not the customer\'s email on file: compare it with "Send to" and check it before approving.',
+      conversationMoved: 'The conversation has a newer message than the one the AI read, so approving will be refused. Read it; the AI coworker will write a new reply.',
       slot_campaign: 'The whole campaign',
       slot_ad_set: 'The ad set',
       slot_ad_1: 'Ad 1',
@@ -19833,6 +19836,8 @@ export const en = {
     },
     engageBadge: 'Outside AI app: not trusted',
     engageSubtitle: 'Your AI coworker asks to do this. Nothing happens until you approve; it posts nothing to the books.',
+    engageWarning: 'Warning',
+    engageOpenThread: 'Open the conversation',
     engageApprove: {
       kernel_conversation_reply: 'Send reply',
       kernel_conversation_reply_privately: 'Send private message',
