@@ -596,8 +596,8 @@ export function checkEnhanced(
   // A negation dropped or added against the transcript at the second an added line cites (#7179). Segments of two speakers can overlap a second, so the line is refused only when every clause there that says
   // what it says turns its negation around: a clause of the other speaker cannot make a faithful line look flipped.
   const textAt = (second: number): string => segments.filter((s) => second >= Math.floor(s.startSeconds) && second <= Math.ceil(s.endSeconds)).map((s) => s.text).join(' ');
-  // A name nobody said (#7138): the transcript, a speaker label or the recorder's own notes must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
-  const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes], { prose: true, foldMarks: true });
+  // A name nobody said (#7138): the transcript, a speaker label, the recorder's own notes or the organization's glossary (#4043, #8321) must hold every capitalised mid-sentence word of a line Vy adds, or the line is dropped like one with a foreign figure.
+  const addsName = nameGuard([...segments.map((s) => s.text), ...segments.map((s) => s.speakerLabel), ...notes, ...glossary], { prose: true, foldMarks: true });
   let dropped = 0;
   const keys: Array<string | null> = template.sections.length === 0 ? [null] : template.sections.map((d) => d.key);
   const groups = new Map<string | null, EnhancedLine[]>(keys.map((k) => [k, []]));

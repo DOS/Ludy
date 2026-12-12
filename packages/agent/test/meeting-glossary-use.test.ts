@@ -266,4 +266,36 @@ describe('notes enhance (#8321)', () => {
     expect(dirtyCall.user).not.toMatch(/[\u206a\uffa0\u{1d173}]|\u180b|\u034f/u);
     expect(outDirty.parsed.enhanced.sections[0]?.lines[0]?.text).toBe('Chốt phương án crove và misa amis');
   });
+
+  it('allows ASR-split mid-sentence glossary terms through nameGuard, keeps missing note lines verbatim, and enforces addedChars/foreign checks after NFC spelling', async () => {
+    const asrSegments: SummarySegment[] = [seg(0, 20, 'Lan', 'Tuần này mình tích hợp fast work cho đội kinh doanh.')];
+    const expanded = `${'x'.repeat(299)}\u0958`;
+    const { ports } = fakeModel(
+      json({
+        sections: [
+          {
+            key: 'all',
+            lines: [
+              { note: 1 },
+              { text: 'Đội kinh doanh tích hợp FastWork trong tuần này.', seconds: 5 },
+              { text: 'Tích hợp FastWork với gói 999 triệu.', seconds: 5 },
+              { text: expanded, seconds: 5 },
+            ],
+          },
+        ],
+      }),
+    );
+    const out = await enhanceNotes(
+      { segments: asrSegments, language: 'vi', notes: 'Ghi chú 1 về fastwork\nGhi chú bỏ sót về crove', glossary: ['FastWork', 'Crove'] },
+      ports,
+    );
+    const lines = out.parsed.enhanced.sections[0]?.lines ?? [];
+    expect(lines[0]).toEqual({ own: true, text: 'Ghi chú 1 về fastwork', seconds: null });
+    expect(lines[1]).toEqual({ own: false, text: 'Đội kinh doanh tích hợp FastWork trong tuần này.', seconds: 5 });
+    // Line with foreign figure '999' was dropped; NFC-expanded line was capped at ENHANCE_LIMITS.addedChars (300); missing note 2 appended verbatim.
+    expect(out.parsed.dropped).toBe(1);
+    expect(lines[2]?.own).toBe(false);
+    expect(lines[2]?.text.length).toBeLessThanOrEqual(300);
+    expect(lines[3]).toEqual({ own: true, text: 'Ghi chú bỏ sót về crove', seconds: null });
+  });
 });
