@@ -166,7 +166,7 @@ describe('actions that cannot be taken back ask first', () => {
     expect(calls[0]?.variables).toEqual([{ documentId: 'd1', voucherId: 'v1' }]);
   });
 
-  it('the batch of clean bank matches names the number of lines and the total, asks only on confirm, and a double tap asks once', async () => {
+  it('the batch of clean bank matches names the number of lines and the total, asks only on confirm, and a double tap runs it once (one request per line, not two runs)', async () => {
     const lineOf = (id: string, amount: string) => ({
       group: 'clean',
       bankAccount: '1121',
@@ -185,7 +185,10 @@ describe('actions that cannot be taken back ask first', () => {
     dialog?.onConfirm();
     dialog?.onConfirm();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    // One run asks once per listed line: two lines, two requests. A second run, which the double tap must not start, would make four.
     const asks = clientCalls.filter((c) => c.path === 'inbox.request');
-    expect(asks).toHaveLength(2);
+    const lines = 2;
+    expect(asks).toHaveLength(lines);
+    expect(asks).not.toHaveLength(lines * 2);
   });
 });
