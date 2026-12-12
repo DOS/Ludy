@@ -44,7 +44,18 @@ export interface ProjectPortfolioBriefDialogProps {
   initialBrief?: ProjectPortfolioExecutiveBriefResult | null;
 }
 
-function briefStateNoticeKey(state: ProjectPortfolioExecutiveBriefResult['aiState']): string | null {
+type BriefStateNoticeKey =
+  | 'brief.stateOff'
+  | 'brief.statePaused'
+  | 'brief.stateForbidden'
+  | 'brief.stateBudget'
+  | 'brief.stateBusy'
+  | 'brief.stateUnavailable'
+  | 'brief.stateEmpty';
+
+function briefStateNoticeKey(
+  state: ProjectPortfolioExecutiveBriefResult['aiState'],
+): BriefStateNoticeKey | null {
   switch (state) {
     case 'off':
       return 'brief.stateOff';
