@@ -20,6 +20,7 @@ import {
   OTHER_MODULE_PROVIDER_PREFIXES,
   likePattern,
   zEngageWakeChannels,
+  zEngageWakeContactShares,
   zEngageWakeLeads,
   zEngageWakeOffsetInput,
   zEngageWakeConversations,
@@ -27,6 +28,7 @@ import {
   zEngageWakeRules,
   zTodayItems,
   type EngageWakeChannels,
+  type EngageWakeContactShares,
   type EngageWakeLeads,
   type EngageWakeConversations,
   type EngageWakeRulesView,
@@ -298,4 +300,40 @@ export const wakeLeads = defineQuery({
   },
 });
 
-export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels, wakeLeads];
+// kernel.wake.contact_shares (#8183): Zalo OA share-info submissions in the last 7 days, returning ids and timestamp
+// only (shareId, conversationId, partyId, sharedAt; zero phone, name, address, or purpose text). Company grants alone.
+export const wakeContactShares = defineQuery({
+  name: 'kernel.wake.contact_shares',
+  input: zEngageWakeOffsetInput,
+  access: ADMINS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeContactShares> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const since = new Date(Date.now() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.contact_share_consent')
+      .select(['id', 'conversation_id', 'party_id', 'shared_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('party_id', 'is not', null)
+      .where('shared_at', '>=', since)
+      .orderBy('shared_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(ENGAGE_WAKE_ROWS_MAX)
+      .offset(input.offset)
+      .execute();
+    return zEngageWakeContactShares.parse({
+      shares: rows
+        .filter((r): r is typeof r & { party_id: string } => r.party_id !== null)
+        .map((r) => ({
+          shareId: r.id,
+          conversationId: r.conversation_id,
+          partyId: r.party_id,
+          sharedAt: new Date(r.shared_at).toISOString(),
+        })),
+    });
+  },
+});
+
+export const engageWakeQueries = [conversationWakeRules, wakeConversations, wakeToday, wakeChannels, wakeLeads, wakeContactShares];

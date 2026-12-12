@@ -7,6 +7,7 @@ import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposal
 import type { Database } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
+import { zaloShareInfoSettingOf } from './zalo-share-info.ts';
 
 const MAX_FIELDS = 40;
 const VALUE_MAX = 8000;
@@ -56,6 +57,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return conversationAbout(trx, orgId, p, command);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
+    case 'kernel.conversation.request_info_approved':
+      return requestInfoAbout(trx, orgId, p);
     case 'kernel.zalo.broadcast_send_approved':
       return zaloBroadcastAbout(trx, orgId, p);
     case 'crm.booking.create_approved':
@@ -132,6 +135,16 @@ async function followUpAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'assignee', rows[0]?.title);
   // A seat that is not active is said on the card (approving would fail closed with POSITION_ARCHIVED for an archived one, #4370): the state is one of the seat's own enum words, never a person's text.
   if (rows[0]?.status === 'archived' || rows[0]?.status === 'paused') push(out, 'assigneeState', rows[0].status);
+  return out;
+}
+
+// Sending the fixed Zalo OA share-info card (#8183): shows the thread context plus the org's owner-configured
+// fixed card title and subtitle read directly from ludy_kernel.conversation_setting (never AI text).
+async function requestInfoAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out = await conversationAbout(trx, orgId, p, 'kernel.conversation.request_info_approved');
+  const setting = await zaloShareInfoSettingOf({ trx, orgId });
+  push(out, 'shareInfoTitle', setting.title, 120);
+  push(out, 'shareInfoSubtitle', setting.subtitle, 320);
   return out;
 }
 

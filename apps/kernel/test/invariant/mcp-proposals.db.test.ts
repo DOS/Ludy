@@ -126,13 +126,13 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.order.zns_notify_approved': 'ludy.engage.write',
       // #8182 (graduated from ENGAGE_TWINS_PENDING): the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown (R2: it runs only from an approved proposal, as the approver).
       'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
+      // #8183 (graduated from ENGAGE_TWINS_PENDING): the twin that sends the fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active 48h free reply window (R2: it runs only from an approved proposal, as the approver).
+      'kernel.conversation.request_info_approved': 'ludy.engage.write',
     };
     // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
     const ENGAGE_TWINS_PENDING: Record<string, string> = {
       // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into ENGAGE_TWINS in Step 1.
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
-      // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window (R2: it runs only from an approved proposal, as the approver).
-      'kernel.conversation.request_info_approved': 'ludy.engage.write',
       // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
       'social.occasion.pack_apply_approved': 'ludy.engage.write',
       // Step 0 (#8185): proposal-only twin for Dy to propose sending one rebook invite email (fixed Ludy template, event type's public booking link, optional short note, never to a suppressed address) for a no-show or cancelled booking; graduates into ENGAGE_TWINS in Step 1.
