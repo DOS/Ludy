@@ -148,7 +148,7 @@ export const esignVi = {
       },
       {
         q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?',
-        a: 'Không. Sau ký mới hiện nhắc thu VietQR tự động, hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS (bạn duyệt gửi). Tiền về thẳng bạn.',
+        a: 'Không. QR cọc chỉ hiện cho khách sau ký và tiền về thẳng bạn; nội bộ có nhắc thu VietQR tự động, hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS.',
       },
     ],
   },

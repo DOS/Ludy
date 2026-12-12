@@ -147,7 +147,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
-        a: 'No. Auto VietQR installment reminders, overdue aging queue & 1-tap Zalo/SMS copy (you approve) appear only after signing. Funds go straight to you.',
+        a: 'No. Funds go straight to you and QR never blocks signing; teams get Auto VietQR installment reminders, overdue aging queue & 1-tap Zalo/SMS copy.',
       },
     ],
   },
