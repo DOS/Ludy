@@ -208,10 +208,14 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
     };
   }
 
-  async function deleteOrgEmployees() {
+  async function resetOrgEmployees() {
     await adminPool.query('DELETE FROM ludy_hr.contract_addendum WHERE org_id = $1', [orgId]);
-    await adminPool.query('DELETE FROM ludy_hr.payroll_employment WHERE org_id = $1', [orgId]);
-    await adminPool.query('DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1', [orgId]);
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET status = 'ended', ended_on = COALESCE(ended_on, CURRENT_DATE), department_id = NULL
+        WHERE org_id = $1 AND status <> 'ended' AND erased_at IS NULL`,
+      [orgId],
+    );
   }
 
   beforeAll(async () => {
@@ -327,7 +331,7 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
     await adminPool.query('DELETE FROM ludy_hr.chat_delivery WHERE org_id = $1', [orgId]);
     await adminPool.query('DELETE FROM ludy_hr.member_chat_link WHERE org_id = $1', [orgId]);
     await adminPool.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
-    await deleteOrgEmployees();
+    await resetOrgEmployees();
   });
 
   afterAll(async () => {
@@ -464,7 +468,7 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
       endedOn: today,
     });
 
-    // 7. Erased employee with expiring contract -> excluded
+    // 7. Erased employee with expiring contract -> excluded (end employment first, then set erased_at past 10-year retention guard)
     const empErased = await createEmployeeWithContract({
       name: 'Do Da Xoa PDPL',
       departmentId: deptAdminId,
@@ -474,10 +478,14 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
       contractEndOn: addCalendarDaysIso(today, 5)!,
       fixedTermSequence: 1,
     });
-    await adminPool.query(`UPDATE ludy_hr.payroll_employee SET erased_at = NOW() WHERE org_id = $1 AND id = $2`, [
-      orgId,
-      empErased.employeeId,
-    ]);
+    await exec('owner', 'hr.payroll.employee.end', {
+      employeeId: empErased.employeeId,
+      endedOn: today,
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET erased_at = '2040-01-01T00:00:00Z' WHERE org_id = $1 AND id = $2`,
+      [orgId, empErased.employeeId],
+    );
 
     const queue = await query<HrContractLifecycleQueueView>('owner', 'hr.contract.lifecycle_queue', {
       horizonDays: 30,
