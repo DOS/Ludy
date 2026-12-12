@@ -27,7 +27,7 @@ import {
   projectsQueries,
   type ProjectBudgetHealthInputsSource,
 } from '@ludy/mod-projects';
-import { draftBucket } from '../src/ai-draft-limit.ts';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from '../src/project-budget-health-ai.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -174,7 +174,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     // Month M: 9.00h billable (marked billed) + 12.00h non-billable (excluded from retainer quota burn, drives non-billable ratio)
     const m2Billable = await exec<ProjectTimeMutateResult>(org.orgId, owner.userId, 'projects.time.log', {
       projectId,
-      startedAt: `${m2}-05T02:00:00+07:00`,
+      startedAt: `${m2}-01T02:00:00+07:00`,
       durationMinutes: 540,
       billable: true,
       hourlyRate: '1000000.00',
@@ -187,7 +187,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     });
     await exec<ProjectTimeMutateResult>(org.orgId, owner.userId, 'projects.time.log', {
       projectId,
-      startedAt: `${m2}-06T02:00:00+07:00`,
+      startedAt: `${m2}-01T03:00:00+07:00`,
       durationMinutes: 720,
       billable: false,
       note: 'Họp nội bộ và rà soát kỹ thuật',
@@ -281,6 +281,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     await exec(org.orgId, owner.userId, 'projects.task.create', {
       projectId,
       title: 'Nghiệm thu giao diện',
+      assigneePositionId: null,
       due: '2020-01-15T10:00:00.000Z',
     });
 
@@ -291,7 +292,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     // Log 9h billable (90% burn) + 6h non-billable (40% non-billable ratio -> scope creep!)
     await exec(org.orgId, owner.userId, 'projects.time.log', {
       projectId,
-      startedAt: `${currentMonth}-03T02:00:00+07:00`,
+      startedAt: `${currentMonth}-01T02:00:00+07:00`,
       durationMinutes: 540,
       billable: true,
       hourlyRate: '1000000.00',
@@ -299,7 +300,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     });
     await exec(org.orgId, owner.userId, 'projects.time.log', {
       projectId,
-      startedAt: `${currentMonth}-04T02:00:00+07:00`,
+      startedAt: `${currentMonth}-01T03:00:00+07:00`,
       durationMinutes: 360,
       billable: false,
       note: 'Họp chỉnh yêu cầu ngoài phạm vi',
@@ -325,7 +326,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
 
     // 1) AI-off deterministic path
     const offBrief = await prepareProjectBudgetHealthBrief(
-      projectBudgetHealthAi(null, draftBucket(10, 60)),
+      projectBudgetHealthAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 })),
       org.orgId,
       owner.userId,
       ownerSource,
@@ -348,8 +349,8 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     // 2) Metered @Vy path through InboxReader + AiMeter
     let meteredCalls = 0;
     const fakeMeter: AiMeter = {
-      before: async () => undefined,
-      after: async () => undefined,
+      admit: async () => undefined,
+      record: async () => undefined,
     };
     const reader = new InboxReader(TEST_AI_CONFIG, {
       projectBudgetHealthBrief: async () => {
@@ -369,7 +370,10 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     });
     const aiBrief = await withAiScope({ orgId: org.orgId, meter: fakeMeter }, () =>
       prepareProjectBudgetHealthBrief(
-        projectBudgetHealthAi({ projectBudgetHealthBrief: reader.projectBudgetHealthBrief.bind(reader) }, draftBucket(10, 60)),
+        projectBudgetHealthAi(
+          { projectBudgetHealthBrief: reader.projectBudgetHealthBrief.bind(reader) },
+          new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 }),
+        ),
         org.orgId,
         owner.userId,
         ownerSource,
@@ -394,10 +398,10 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
       projectBudgetHealthAi(
         {
           projectBudgetHealthBrief: async () => {
-            throw new AiBudgetExhaustedError('projects');
+            throw new AiBudgetExhaustedError('module', null);
           },
         },
-        draftBucket(10, 60),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 }),
       ),
       org.orgId,
       owner.userId,
@@ -417,7 +421,10 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
     );
     expect(viewerSource.aiAllowed).toBe(false);
     const viewerBrief = await prepareProjectBudgetHealthBrief(
-      projectBudgetHealthAi({ projectBudgetHealthBrief: reader.projectBudgetHealthBrief.bind(reader) }, draftBucket(10, 60)),
+      projectBudgetHealthAi(
+        { projectBudgetHealthBrief: reader.projectBudgetHealthBrief.bind(reader) },
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 }),
+      ),
       org.orgId,
       viewer.userId,
       viewerSource,
@@ -449,7 +456,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
       },
     );
 
-    const { template } = await exec<{ template: { id: string } }>(orgA.orgId, ownerA.userId, 'projects.template.create', {
+    const { templateId } = await exec<{ templateId: string }>(orgA.orgId, ownerA.userId, 'projects.template.create', {
       name: 'Mẫu dự án Retainer',
       tasks: [{ title: 'Việc mẫu' }],
     });
@@ -472,7 +479,7 @@ suite('Wave 17B Slice 3: Monthly Retainer Rollover & @Vy Budget Risk Brief (Refs
 
     // Templates are refused cleanly
     await expect(
-      query(orgA.orgId, ownerA.userId, 'projects.budget.retainer_rollover', { projectId: template.id }),
+      query(orgA.orgId, ownerA.userId, 'projects.budget.retainer_rollover', { projectId: templateId }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
   });
 });

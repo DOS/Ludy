@@ -186,7 +186,7 @@ describe('project-budget-health coworker (Wave 17B Slice 3, #8348)', () => {
 
     const budgetOut = await draftProjectBudgetHealthBrief(sampleInput, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetOut.aiState).toBe('budget');
