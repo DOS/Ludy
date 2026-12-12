@@ -186,8 +186,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.contact_point',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
-  // #7656 (ludy_my_notes, step 0): the trigger-kept metadata projection of a member's own notes (no body), read by a member grant. Lands before its table.
-  'ludy_notes.note_meta',
+  // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;

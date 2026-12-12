@@ -20,6 +20,7 @@ import {
   FOLLOWUP_SENDS_PER_MEETING_PER_DAY,
   FOLLOWUP_STAMP_MAX,
   followupAddress,
+  followupBilingualFixedWords,
   followupClean,
   followupNoteProblem,
   followupSubjectProblem,
@@ -37,6 +38,7 @@ import {
   type FollowupFacts,
   type FollowupMail,
   type FollowupRecipient,
+  type FollowupSecondary,
   type FollowupSent,
   type FollowupStamp,
   type FollowupStage,
@@ -108,6 +110,7 @@ export interface StageFacts extends Published {
   stamp: FollowupStamp;
   stage: FollowupStage;
   lang: Lang;
+  secondary?: FollowupSecondary | undefined;
 }
 
 async function listAvailableVersions(trx: Trx, orgId: string, meetingId: string, originalLang: Lang): Promise<Lang[]> {
@@ -127,7 +130,7 @@ async function stageFacts(
   orgId: string,
   meetingId: string,
   stage: FollowupStage,
-  opts?: { versionLanguage?: Lang | undefined; originalLang?: Lang | undefined; missingVersionAsStale?: boolean | undefined },
+  opts?: { versionLanguage?: Lang | undefined; bilingual?: boolean | undefined; originalLang?: Lang | undefined; missingVersionAsStale?: boolean | undefined },
 ): Promise<StageFacts | null> {
   const result = await trx
     .selectFrom('ludy_meetings.meeting_result')
@@ -151,23 +154,28 @@ async function stageFacts(
     throw draftNotReviewed();
   }
   const originalLang: Lang = opts?.originalLang ?? 'vi';
-  if (opts?.versionLanguage !== undefined && stage !== 'published') {
+  if ((opts?.versionLanguage !== undefined || opts?.bilingual === true) && stage !== 'published') {
     throw versionStageError();
   }
   const stamp = result ? `${result.id}:${new Date(result.updated_at).toISOString()}` : 'items-only';
   const itemStamps = items.map((i) => `${i.id}:${new Date(i.updated_at).toISOString()}`);
   const itemStampList: FollowupStamp = items.slice(0, FOLLOWUP_STAMP_MAX).map((i) => ({ id: i.id, fp: followupItemFingerprint(i) }));
   const rawDecisions = Array.isArray(result?.decisions) ? (result.decisions as unknown[]) : [];
-  if (opts?.versionLanguage !== undefined && opts.versionLanguage !== originalLang) {
+  const originalFacts: FollowupFacts = {
+    summary: result?.summary ?? '',
+    decisions: rawDecisions.filter((d): d is string => typeof d === 'string'),
+    items: items.map((i) => ({ title: i.title, who: i.who_drafted ?? '', when: i.when_drafted ?? '' })),
+  };
+  const loadVersionFacts = async (targetLang: Lang) => {
     const version = await trx
       .selectFrom('ludy_meetings.minutes_version')
       .select(['id', 'language', 'source_hash', 'published_at', 'body'])
       .where('org_id', '=', orgId)
       .where('meeting_id', '=', meetingId)
-      .where('language', '=', opts.versionLanguage)
+      .where('language', '=', targetLang)
       .executeTakeFirst();
     if (!version) {
-      if (opts.missingVersionAsStale) throw staleFollowup();
+      if (opts?.missingVersionAsStale) throw staleFollowup();
       throw versionNotFound();
     }
     const parsedSegments = zMinutesVersionSegments.parse(version.body);
@@ -187,20 +195,31 @@ async function stageFacts(
       }),
     };
     const versionStamp = [version.language, version.source_hash, new Date(version.published_at).toISOString(), version.id];
+    return { lang: (version.language === 'en' ? 'en' : 'vi') as Lang, facts, versionStamp };
+  };
+  if (opts?.bilingual === true) {
+    const otherLang: Lang = originalLang === 'vi' ? 'en' : 'vi';
+    const second = await loadVersionFacts(otherLang);
     return {
       stage,
       stamp: itemStampList,
-      lang: version.language === 'en' ? 'en' : 'vi',
-      facts,
-      key: sha256Hex(JSON.stringify([stage, stamp, facts, itemStamps, versionStamp])),
+      lang: originalLang,
+      facts: originalFacts,
+      secondary: { lang: second.lang, facts: second.facts },
+      key: sha256Hex(JSON.stringify([stage, stamp, originalFacts, itemStamps, 'bilingual', second.versionStamp, second.facts])),
     };
   }
-  const facts: FollowupFacts = {
-    summary: result?.summary ?? '',
-    decisions: rawDecisions.filter((d): d is string => typeof d === 'string'),
-    items: items.map((i) => ({ title: i.title, who: i.who_drafted ?? '', when: i.when_drafted ?? '' })),
-  };
-  return { stage, stamp: itemStampList, lang: originalLang, facts, key: sha256Hex(JSON.stringify([stage, stamp, facts, itemStamps])) };
+  if (opts?.versionLanguage !== undefined && opts.versionLanguage !== originalLang) {
+    const translated = await loadVersionFacts(opts.versionLanguage);
+    return {
+      stage,
+      stamp: itemStampList,
+      lang: translated.lang,
+      facts: translated.facts,
+      key: sha256Hex(JSON.stringify([stage, stamp, translated.facts, itemStamps, translated.versionStamp])),
+    };
+  }
+  return { stage, stamp: itemStampList, lang: originalLang, facts: originalFacts, key: sha256Hex(JSON.stringify([stage, stamp, originalFacts, itemStamps])) };
 }
 
 async function stageAvailable(trx: Trx, orgId: string, meetingId: string, stage: FollowupStage): Promise<boolean> {
@@ -230,22 +249,23 @@ async function resolveStageFacts(
   requested?: FollowupStage | undefined,
   versionLanguage?: Lang | undefined,
   originalLang: Lang = 'vi',
+  bilingual?: boolean | undefined,
 ): Promise<StageFacts> {
   if (requested === 'published') {
-    const pub = await stageFacts(trx, orgId, meetingId, 'published', { versionLanguage, originalLang });
+    const pub = await stageFacts(trx, orgId, meetingId, 'published', { versionLanguage, bilingual, originalLang });
     if (!pub) throw noSummary();
     return pub;
   }
   if (requested === 'draft') {
-    if (versionLanguage !== undefined) throw versionStageError();
+    if (versionLanguage !== undefined || bilingual === true) throw versionStageError();
     const draft = await stageFacts(trx, orgId, meetingId, 'draft', { originalLang });
     if (!draft) throw noDraft();
     return draft;
   }
-  const pub = await stageFacts(trx, orgId, meetingId, 'published', { versionLanguage, originalLang });
+  const pub = await stageFacts(trx, orgId, meetingId, 'published', { versionLanguage, bilingual, originalLang });
   if (pub) return pub;
   // Published minutes_version never falls back silently to an unpublished draft.
-  if (versionLanguage !== undefined) throw noSummary();
+  if (versionLanguage !== undefined || bilingual === true) throw noSummary();
   const draft = await stageFacts(trx, orgId, meetingId, 'draft', { originalLang });
   if (draft) return draft;
   throw noSummary();
@@ -379,7 +399,7 @@ export const followupDraft = defineQuery({
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can write its follow-up');
     const { lang: originalLang, day } = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
-    const resolved = await resolveStageFacts(ctx.trx, ctx.orgId, input.meetingId, input.stage, input.versionLanguage, originalLang);
+    const resolved = await resolveStageFacts(ctx.trx, ctx.orgId, input.meetingId, input.stage, input.versionLanguage, originalLang, input.bilingual);
     const hasPublished = resolved.stage === 'published' ? true : await stageAvailable(ctx.trx, ctx.orgId, input.meetingId, 'published');
     const hasDraft = resolved.stage === 'draft' ? true : await stageAvailable(ctx.trx, ctx.orgId, input.meetingId, 'draft');
     const availableVersions = await listAvailableVersions(ctx.trx, ctx.orgId, input.meetingId, originalLang);
@@ -395,9 +415,10 @@ export const followupDraft = defineQuery({
       hasPublished,
       hasDraft,
       availableVersions,
+      ...(resolved.secondary ? { bilingual: true, secondary: resolved.secondary } : {}),
       factsKey: resolved.key,
       facts: resolved.facts,
-      words: followupFixedWords(lang, day),
+      words: resolved.secondary ? followupBilingualFixedWords(day) : followupFixedWords(lang, day),
       recipients,
       sendsLeft: Math.max(0, FOLLOWUP_SENDS_PER_MEETING_PER_DAY - (await sendsToday(ctx, input.meetingId))),
     });
@@ -463,12 +484,16 @@ export const followupSend = defineCommand({
     await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
 
     // The facts are rebuilt from the chosen stage now; the recorder reviewed another version when the key differs (or when a draft was published since).
-    if (input.versionLanguage !== undefined && input.stage !== 'published') throw versionStageError();
+    if ((input.versionLanguage !== undefined || input.bilingual === true) && input.stage !== 'published') throw versionStageError();
+    if (input.bilingual === true && input.style === 'personal_note') {
+      throw new DomainError('FOLLOWUP_BILINGUAL_STYLE', 422, 'Thư song ngữ chỉ áp dụng cho bố cục có mục rõ ràng');
+    }
     const { lang: originalLang } = await meetingFacts(ctx.trx, ctx.orgId, input.meetingId);
     let loaded: StageFacts | null;
     if (input.stage === 'published') {
       loaded = await stageFacts(ctx.trx, ctx.orgId, input.meetingId, 'published', {
         versionLanguage: input.versionLanguage,
+        bilingual: input.bilingual,
         originalLang,
         missingVersionAsStale: true,
       });
@@ -514,7 +539,17 @@ export const followupSend = defineCommand({
         const problem = followupWordsProblem(text, max);
         if (problem) throw invalidText(field, problem);
       }
-      payload = { lang, org, batch: batchId, greeting, lead, closing, facts: loaded.facts, stamp: loaded.stamp };
+      payload = {
+        lang,
+        org,
+        batch: batchId,
+        greeting,
+        lead,
+        closing,
+        facts: loaded.facts,
+        ...(loaded.secondary ? { secondary: loaded.secondary } : {}),
+        stamp: loaded.stamp,
+      };
     }
 
     // The recipients: valid mailboxes, each once.
@@ -579,6 +614,7 @@ export const followupSend = defineCommand({
       style: input.style,
       stage: input.stage,
       ...(input.versionLanguage ? { versionLanguage: input.versionLanguage } : {}),
+      ...(loaded.secondary ? { bilingual: true } : {}),
     });
     return { meetingId: input.meetingId, batchId, queued, suppressed };
   },

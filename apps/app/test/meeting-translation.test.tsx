@@ -52,11 +52,20 @@ const translations = (over: Partial<Translations['translations'][number]> = {}):
   ],
 });
 
-function render(opts: { status?: Partial<TranslationStatus> | null; meter?: Record<string, unknown>; mine?: Translations | null; locale?: 'en' | 'vi' } = {}) {
+function render(
+  opts: {
+    status?: Partial<TranslationStatus> | null;
+    meter?: Record<string, unknown>;
+    mine?: Translations | null;
+    versions?: { meetingId: string; from: 'vi' | 'en'; versions: Array<{ language: 'en' | 'vi' | 'zh' | 'ja' | 'ko'; publishedAt: string; segments: Array<{ key: string; text: string }> }> };
+    locale?: 'en' | 'vi';
+  } = {},
+) {
   client.current.clear();
   if (opts.status !== null) client.current.setQueryData(['meetings', 'translation', 'status'], { ...STATUS, ...opts.status });
   client.current.setQueryData(['ai', 'meter'], { ...METER, ...opts.meter });
   if (opts.mine) client.current.setQueryData(['meetings', 'translation', 'get'], opts.mine);
+  if (opts.versions) client.current.setQueryData(['meetings', 'minutesVersion', 'get'], opts.versions);
   const locale = opts.locale ?? 'en';
   return renderToStaticMarkup(
     <QueryClientProvider client={client.current}>
@@ -175,6 +184,25 @@ describe('the language picker (E3, #3186)', () => {
     const english = render({ status: { to: 'en', targets: ['en', 'zh'] }, mine });
     expect(english).toContain('English text of the summary');
     expect(english).not.toContain('摘要的中文翻译');
+  });
+
+  it('tells readers when a shared translation for the selected language is already published so they save AI budget (#8238)', () => {
+    const shared = {
+      meetingId: 'm1',
+      from: 'vi' as const,
+      versions: [{ language: 'en' as const, publishedAt: '2026-12-12T00:00:00Z', segments: [{ key: 'summary', text: 'Shared English.' }] }],
+    };
+    const enHtml = render({ versions: shared, locale: 'en' });
+    expect(enHtml).toContain('data-testid="translation-shared-available"');
+    expect(enHtml).toContain(en.meetings.results.translation.sharedAvailable.replace('{language}', 'English'));
+
+    const viHtml = render({ versions: shared, locale: 'vi' });
+    expect(viHtml).toContain('data-testid="translation-shared-available"');
+    expect(viHtml).toContain(viMessages.meetings.results.translation.sharedAvailable.replace('{language}', 'English'));
+
+    // A different selected language with no published version shows no banner.
+    const zhHtml = render({ status: { to: 'zh', targets: ['en', 'zh'] }, versions: shared, locale: 'en' });
+    expect(zhHtml).not.toContain('data-testid="translation-shared-available"');
   });
 });
 

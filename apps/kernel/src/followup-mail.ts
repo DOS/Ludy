@@ -80,6 +80,38 @@ const itemLine = (item: FollowupStructuredMail['facts']['items'][number], lang: 
   return parts.join(', ');
 };
 
+function cleanFacts(raw: FollowupStructuredMail['facts']) {
+  return {
+    summary: followupClean(raw.summary, false),
+    decisions: raw.decisions.map((d) => followupClean(d, true)).filter((d) => d !== ''),
+    items: raw.items,
+  };
+}
+
+function renderFactsText(raw: FollowupStructuredMail['facts'], lang: 'vi' | 'en'): string[] {
+  const t = LABELS[lang];
+  const facts = cleanFacts(raw);
+  const items = facts.items.map((i) => itemLine(i, lang));
+  return [
+    ...(facts.summary ? ['', `${t.summary}:`, facts.summary] : []),
+    ...(facts.decisions.length > 0 ? ['', `${t.decisions}:`, ...facts.decisions.map((d) => `- ${d}`)] : []),
+    ...(items.length > 0 ? ['', `${t.items}:`, ...items.map((i) => `- ${i}`)] : []),
+  ];
+}
+
+function renderFactsHtml(raw: FollowupStructuredMail['facts'], lang: 'vi' | 'en'): string {
+  const t = LABELS[lang];
+  const facts = cleanFacts(raw);
+  const items = facts.items.map((i) => itemLine(i, lang));
+  return [
+    facts.summary ? `<h3 style="font-size:15px;margin:16px 0 4px">${escapeHtml(t.summary)}</h3>\n${paragraphs(facts.summary)}` : '',
+    facts.decisions.length > 0 ? `<h3 style="font-size:15px;margin:16px 0 4px">${escapeHtml(t.decisions)}</h3>\n<ul>${facts.decisions.map((d) => `<li>${escapeHtml(d)}</li>`).join('')}</ul>` : '',
+    items.length > 0 ? `<h3 style="font-size:15px;margin:16px 0 4px">${escapeHtml(t.items)}</h3>\n<ul>${items.map((i) => `<li>${escapeHtml(i)}</li>`).join('')}</ul>` : '',
+  ]
+    .filter((block) => block !== '')
+    .join('\n');
+}
+
 export function renderFollowupMail(raw: unknown, context: { replyTo: string | null; brand?: string }): { text: string; html: string; replyTo?: string } {
   // Read tolerantly (unknown keys dropped, required keys and types still checked): see zFollowupMailRead (#7251).
   const mail: FollowupMail = zFollowupMailRead.parse(raw);
@@ -95,16 +127,18 @@ ${renderPersonalNoteHtml(body)}
 </body></html>`;
     return { text, html, ...(context.replyTo ? { replyTo: context.replyTo } : {}) };
   }
-  // The facts are the recorder's published text: cleaned here as the items are (no bidi or zero-width characters), then escaped.
-  const facts = { summary: followupClean(mail.facts.summary, false), decisions: mail.facts.decisions.map((d) => followupClean(d, true)).filter((d) => d !== ''), items: mail.facts.items };
-  const items = facts.items.map((i) => itemLine(i, mail.lang));
+  const secondary = mail.secondary;
+  const secondaryLabels = secondary ? LABELS[secondary.lang] : null;
+  const primaryText = renderFactsText(mail.facts, mail.lang);
+  const secondaryText = secondary ? renderFactsText(secondary.facts, secondary.lang) : [];
+  const primaryHtml = renderFactsHtml(mail.facts, mail.lang);
+  const secondaryHtml = secondary ? renderFactsHtml(secondary.facts, secondary.lang) : '';
   const text = [
     mail.greeting,
     '',
     mail.lead,
-    ...(facts.summary ? ['', `${t.summary}:`, facts.summary] : []),
-    ...(facts.decisions.length > 0 ? ['', `${t.decisions}:`, ...facts.decisions.map((d) => `- ${d}`)] : []),
-    ...(items.length > 0 ? ['', `${t.items}:`, ...items.map((i) => `- ${i}`)] : []),
+    ...primaryText,
+    ...(secondaryText.length > 0 ? ['', '---', ...secondaryText] : []),
     '',
     mail.closing,
     '',
@@ -112,17 +146,17 @@ ${renderPersonalNoteHtml(body)}
     mail.org,
     '',
     t.footer(brand),
+    ...(secondaryLabels ? [secondaryLabels.footer(brand)] : []),
   ].join('\n');
   const html = `<!doctype html>
 <html lang="${mail.lang}"><body style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2328">
 <p>${escapeHtml(mail.greeting)}</p>
 ${paragraphs(mail.lead)}
-${facts.summary ? `<h3 style="font-size:15px;margin:16px 0 4px">${escapeHtml(t.summary)}</h3>\n${paragraphs(facts.summary)}` : ''}
-${facts.decisions.length > 0 ? `<h3 style="font-size:15px;margin:16px 0 4px">${escapeHtml(t.decisions)}</h3>\n<ul>${facts.decisions.map((d) => `<li>${escapeHtml(d)}</li>`).join('')}</ul>` : ''}
-${items.length > 0 ? `<h3 style="font-size:15px;margin:16px 0 4px">${escapeHtml(t.items)}</h3>\n<ul>${items.map((i) => `<li>${escapeHtml(i)}</li>`).join('')}</ul>` : ''}
+${primaryHtml}
+${secondary && secondaryHtml ? `<hr style="border:0;border-top:1px solid #d0d7de;margin:20px 0">\n<div lang="${secondary.lang}">\n${secondaryHtml}\n</div>` : ''}
 ${paragraphs(mail.closing)}
 <p>${escapeHtml(t.signoff)}<br>${escapeHtml(mail.org)}</p>
-<p style="font-size:13px;color:#57606a">${escapeHtml(t.footer(brand))}</p>
+<p style="font-size:13px;color:#57606a">${escapeHtml(t.footer(brand))}${secondary && secondaryLabels ? `<br><span lang="${secondary.lang}">${escapeHtml(secondaryLabels.footer(brand))}</span>` : ''}</p>
 </body></html>`;
   return { text, html, ...(context.replyTo ? { replyTo: context.replyTo } : {}) };
 }
