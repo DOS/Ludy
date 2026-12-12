@@ -17217,8 +17217,8 @@ export const vi = {
     indicatorsNoteInfo: 'Chỉ tiêu [25] (thuế GTGT được khấu trừ) và các chỉ tiêu từ [36] do kế toán xác định. Hàng hóa, dịch vụ thuế suất 8% kê khai ở [32], [33] và kèm phụ lục giảm thuế GTGT. Không gồm chứng từ đã hủy.',
     otherVat: {
       title: '{amount} thuế GTGT bán ra của {count} hóa đơn không nằm trong chỉ tiêu nào, nên tờ khai sẽ khai thiếu. Chưa xuất được tệp XML.',
-      fixUnreadable: 'Hóa đơn có thuế suất trống hoặc không đọc được: sửa thuế suất trong đề xuất chờ duyệt; nếu đã ghi sổ, hủy bút toán rồi ghi lại hóa đơn với đúng thuế suất.',
-      fixKhac: 'Hóa đơn dùng thuế suất khác (KHAC): Ludy chưa biết đưa thuế suất này vào chỉ tiêu nào của tờ khai 01/GTGT. Hãy lập tờ khai trong HTKK và nhập tay các hóa đơn đó; bảng tính Excel vẫn dùng được.',
+      fixUnreadableInfo: 'Hóa đơn có thuế suất trống hoặc không đọc được: sửa thuế suất trong đề xuất chờ duyệt; nếu đã ghi sổ, hủy bút toán rồi ghi lại hóa đơn với đúng thuế suất.',
+      fixKhacInfo: 'Hóa đơn dùng thuế suất khác (KHAC): Ludy chưa biết đưa thuế suất này vào chỉ tiêu nào của tờ khai 01/GTGT. Hãy lập tờ khai trong HTKK và nhập tay các hóa đơn đó; bảng tính Excel vẫn dùng được.',
       khacTag: 'thuế suất khác',
       openSales: 'Mở hóa đơn bán ra',
       exportBlocked: 'Có hóa đơn bán ra chưa rõ thuế suất; xử lý chúng trước khi xuất XML.',

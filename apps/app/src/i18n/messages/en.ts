@@ -17218,8 +17218,8 @@ export const en = {
     indicatorsNoteInfo: 'Indicator [25] (deductible input VAT) and those from [36] on are for your accountant to decide. Sales at the reduced 8% rate go in [32] and [33] with the VAT reduction appendix. Voided documents are left out.',
     otherVat: {
       title: '{amount} of output VAT on {count} invoices is in no indicator, so the return would under-declare it. The XML file cannot be exported yet.',
-      fixUnreadable: 'Invoices with a blank or unreadable rate: fix the rate in the pending proposal; if it is already posted, reverse its entry and record the invoice again with the right rate.',
-      fixKhac: 'Invoices with another rate (KHAC): Ludy does not yet know which 01/GTGT indicator takes this rate. Prepare the return in HTKK and enter those invoices by hand; the Excel working stays available.',
+      fixUnreadableInfo: 'Invoices with a blank or unreadable rate: fix the rate in the pending proposal; if it is already posted, reverse its entry and record the invoice again with the right rate.',
+      fixKhacInfo: 'Invoices with another rate (KHAC): Ludy does not yet know which 01/GTGT indicator takes this rate. Prepare the return in HTKK and enter those invoices by hand; the Excel working stays available.',
       khacTag: 'other rate',
       openSales: 'Open sales invoices',
       exportBlocked: 'Some sales invoices have no known VAT rate; deal with them before exporting the XML.',

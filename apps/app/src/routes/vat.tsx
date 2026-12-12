@@ -83,8 +83,8 @@ export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: st
   return (
     <section role="alert" data-testid="vat-other-rate" className="rounded-md border border-warning p-3 text-sm">
       <p className="font-medium text-warning">{t('otherVat.title', { amount: f.money(total), count: f.number(invoices.length) })}</p>
-      {hasUnreadable && <p className="mt-1 text-muted-foreground">{t('otherVat.fixUnreadable')}</p>}
-      {hasKhac && <p className="mt-1 text-muted-foreground">{t('otherVat.fixKhac')}</p>}
+      {hasUnreadable && <p className="mt-1 text-muted-foreground">{t('otherVat.fixUnreadableInfo')}</p>}
+      {hasKhac && <p className="mt-1 text-muted-foreground">{t('otherVat.fixKhacInfo')}</p>}
       <ul className="mt-2 space-y-1">
         {invoices.map((d) => (
           <li key={d.id} className="text-foreground">
