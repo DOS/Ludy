@@ -133,8 +133,11 @@ export async function bioImage(
         SELECT pg_catalog.set_config('ludy_social.bio_file_variant', ${requestedSize}, true) AS _v
       )
       SELECT f.storage_key, f.generation, f.sha256, f.content_type, f.size_bytes
-        FROM _cfg,
-             ludy_social.bio_page_file(${slug}, ${fileId}::uuid) AS f`.execute(db);
+        FROM _cfg
+        CROSS JOIN LATERAL ludy_social.bio_page_file(
+          CASE WHEN _cfg._v IS NOT NULL THEN ${slug} END,
+          ${fileId}::uuid
+        ) AS f`.execute(db);
     return rows[0] ?? null;
   });
   const declaredBytes = file ? Number(file.size_bytes) : 0;
@@ -248,7 +251,7 @@ h1 { font-size: 1.375rem; margin: 0.75rem 0 0.25rem; }
 p.about { color: var(--muted); margin: 0 0 1.5rem; white-space: pre-line; }
 .button { display: block; margin: 0.625rem 0; padding: 0.875rem 1rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--card); color: var(--fg); text-decoration: none; font-weight: 600; min-height: 44px; }
 .button:hover { border-color: var(--field-border); }
-.button:focus-visible, .inquiry input:focus-visible, .inquiry textarea:focus-visible, .inquiry .submit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.button:focus-visible, .post:focus-visible, .inquiry input:focus-visible, .inquiry textarea:focus-visible, .inquiry .submit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.25rem; margin-top: 1.5rem; }
 .post { display: block; aspect-ratio: 1; overflow: hidden; border-radius: 0.375rem; background: var(--line); }
 .post img { width: 100%; height: 100%; object-fit: cover; display: block; }

@@ -231,6 +231,7 @@ export function contrastRatio(hexA: string, hexB: string): number {
 export interface WindowRateLimitDecision {
   readonly allowed: boolean;
   readonly retryAfterSeconds: number;
+  readonly reservationId?: number | undefined;
 }
 
 export interface WindowRateLimiterOptions {
@@ -240,23 +241,31 @@ export interface WindowRateLimiterOptions {
   readonly now?: (() => number) | undefined;
 }
 
+interface WindowStamp {
+  readonly id: number;
+  readonly at: number;
+}
+
 // Bounded rolling-window rate limiter for fair hourly (or arbitrary-window) per-(IP, target) shares.
 // Tracks exact timestamps per key (capped at `limit`), never drops an active key to hand out fresh budget,
 // and fails closed with Retry-After when the map is saturated.
 export class WindowRateLimiter {
-  private readonly entries = new Map<string, number[]>();
+  private readonly entries = new Map<string, WindowStamp[]>();
   private readonly limit: number;
   private readonly windowMs: number;
   private readonly maxKeys: number;
   private readonly now: () => number;
+  private nextId = 1;
   private fullUntil = 0;
 
   constructor(options: WindowRateLimiterOptions) {
     if (!Number.isInteger(options.limit) || options.limit < 1) throw new Error('limit must be a positive integer');
     if (!Number.isInteger(options.windowMs) || options.windowMs < 1000) throw new Error('windowMs must be an integer >= 1000');
+    const maxKeys = options.maxKeys ?? 100_000;
+    if (!Number.isInteger(maxKeys) || maxKeys < 1) throw new Error('maxKeys must be a positive integer');
     this.limit = options.limit;
     this.windowMs = options.windowMs;
-    this.maxKeys = options.maxKeys ?? 100_000;
+    this.maxKeys = maxKeys;
     this.now = options.now ?? Date.now;
   }
 
@@ -264,9 +273,9 @@ export class WindowRateLimiter {
     return this.entries.size;
   }
 
-  private prune(stamps: number[], cutoff: number): number[] {
+  private prune(stamps: WindowStamp[], cutoff: number): WindowStamp[] {
     let i = 0;
-    while (i < stamps.length && stamps[i]! <= cutoff) i += 1;
+    while (i < stamps.length && stamps[i]!.at <= cutoff) i += 1;
     return i === 0 ? stamps : stamps.slice(i);
   }
 
@@ -281,7 +290,7 @@ export class WindowRateLimiter {
       } else {
         this.entries.set(key, active);
         // Key becomes empty when its newest stamp expires.
-        soonest = Math.min(soonest, active[active.length - 1]! + this.windowMs);
+        soonest = Math.min(soonest, active[active.length - 1]!.at + this.windowMs);
       }
     }
     if (this.entries.size < this.maxKeys) return true;
@@ -295,7 +304,7 @@ export class WindowRateLimiter {
     if (!existing) return { allowed: true, retryAfterSeconds: 0 };
     const active = this.prune(existing, now - this.windowMs);
     if (active.length < this.limit) return { allowed: true, retryAfterSeconds: 0 };
-    const waitMs = Math.max(1000, active[0]! + this.windowMs - now);
+    const waitMs = Math.max(1000, active[0]!.at + this.windowMs - now);
     return { allowed: false, retryAfterSeconds: Math.ceil(waitMs / 1000) };
   }
 
@@ -308,19 +317,26 @@ export class WindowRateLimiter {
     const active = existing ? this.prune(existing, now - this.windowMs) : [];
     if (active.length >= this.limit) {
       this.entries.set(key, active);
-      const waitMs = Math.max(1000, active[0]! + this.windowMs - now);
+      const waitMs = Math.max(1000, active[0]!.at + this.windowMs - now);
       return { allowed: false, retryAfterSeconds: Math.ceil(waitMs / 1000) };
     }
-    active.push(now);
+    const id = this.nextId++;
+    active.push({ id, at: now });
     this.entries.set(key, active);
-    return { allowed: true, retryAfterSeconds: 0 };
+    return { allowed: true, retryAfterSeconds: 0, reservationId: id };
   }
 
-  // Refunds the most recent stamp for a key (e.g., when a 422 validation error never reached the DB cap).
-  refund(key: string): void {
+  // Refunds a specific reservation (or the most recent stamp if omitted) when a request never reached the DB cap.
+  refund(key: string, reservationId?: number): void {
     const existing = this.entries.get(key);
     if (!existing || existing.length === 0) return;
-    existing.pop();
+    if (reservationId !== undefined) {
+      const idx = existing.findIndex((s) => s.id === reservationId);
+      if (idx === -1) return;
+      existing.splice(idx, 1);
+    } else {
+      existing.pop();
+    }
     if (existing.length === 0) this.entries.delete(key);
   }
 }
@@ -346,6 +362,7 @@ export class ChallengeStore {
   private readonly maxEntries: number;
 
   constructor(maxEntries = CHALLENGE_MAX_NONCES) {
+    if (!Number.isInteger(maxEntries) || maxEntries < 1) throw new Error('maxEntries must be a positive integer');
     this.maxEntries = maxEntries;
   }
 
@@ -459,6 +476,7 @@ export function solveProofOfWork(token: string, difficulty: number, maxIteration
 
 export function verifyEdgeChallenge(opts: {
   readonly token: string | undefined;
+  readonly expectedKind?: EdgeChallengeKind | undefined;
   readonly answer?: string | undefined;
   readonly nonce?: string | undefined;
   readonly ipKey: string;
@@ -487,6 +505,7 @@ export function verifyEdgeChallenge(opts: {
   if (!parsed || typeof parsed !== 'object') return false;
   const p = parsed as Partial<ChallengePayload>;
   if (p.v !== 1 || typeof p.n !== 'string' || p.n.length < 8 || typeof p.exp !== 'number' || !Number.isFinite(p.exp)) return false;
+  if (opts.expectedKind !== undefined && p.k !== opts.expectedKind) return false;
 
   const nowMs = opts.nowMs ?? Date.now();
   if (nowMs > p.exp) return false;
@@ -534,7 +553,7 @@ export type PublicRateLimitResult =
   | {
       readonly allowed: true;
       readonly challengePassed: boolean;
-      readonly refundFairShare: () => void;
+      readonly refundNotStored: () => void;
     }
   | {
       readonly allowed: false;
@@ -584,6 +603,7 @@ export function rateLimit(c: Context, opts: PublicRateLimitOptions): PublicRateL
     if (opts.challenge) {
       const ok = verifyEdgeChallenge({
         token: opts.challenge.token,
+        expectedKind: opts.challenge.kind,
         answer: opts.challenge.answer,
         nonce: opts.challenge.nonce,
         ipKey: opts.ipKey,
@@ -634,7 +654,7 @@ export function rateLimit(c: Context, opts: PublicRateLimitOptions): PublicRateL
     };
   }
 
-  let tookShare = false;
+  let shareReservationId: number | undefined;
   if (opts.perIpPerTarget) {
     const shareDecision = opts.perIpPerTarget.take(pairKey);
     if (!shareDecision.allowed) {
@@ -649,17 +669,24 @@ export function rateLimit(c: Context, opts: PublicRateLimitOptions): PublicRateL
         challenge: null,
       };
     }
-    tookShare = true;
+    shareReservationId = shareDecision.reservationId;
   }
 
   let refunded = false;
   return {
     allowed: true,
     challengePassed,
-    refundFairShare: () => {
-      if (!tookShare || refunded || !opts.perIpPerTarget) return;
+    // Called when a submission is never stored (422 validation error, 404 disabled page, or DB 54000 cap).
+    // Always refunds the shared per-target bucket so one IP's invalid POSTs cannot starve other visitors.
+    // Refunds the caller's exact hourly fair-share reservation only when not bypassing burst via challenge,
+    // preventing unbounded challenge-assisted 422 loops.
+    refundNotStored: () => {
+      if (refunded) return;
       refunded = true;
-      opts.perIpPerTarget.refund(pairKey);
+      opts.perTarget.refund(opts.target);
+      if (!challengePassed && shareReservationId !== undefined && opts.perIpPerTarget) {
+        opts.perIpPerTarget.refund(pairKey, shareReservationId);
+      }
     },
   };
 }
@@ -686,7 +713,7 @@ export function renderPublicErrorPage(opts: {
   readonly brand?: string | undefined;
 }): string {
   const safeBack =
-    opts.backHref && opts.backHref.startsWith('/') && !opts.backHref.startsWith('//')
+    opts.backHref && opts.backHref.startsWith('/') && !opts.backHref.startsWith('//') && !opts.backHref.includes('\\')
       ? `<p><a class="back" href="${escapeHtml(opts.backHref)}">${escapeHtml(opts.backLabel ?? 'Quay lại trang')}</a></p>`
       : '';
   const footer = opts.brand ? `<footer>${escapeHtml(opts.brand)}</footer>` : '';
@@ -764,6 +791,7 @@ export async function formError(
       'content-type': 'application/problem+json; charset=utf-8',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
       ...(retryAfter ? { 'retry-after': retryAfter } : {}),
       ...options.headers,
     };

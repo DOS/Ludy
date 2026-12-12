@@ -169,23 +169,95 @@ describe('public-edge fair rateLimit and zero-third-party challenge (S5 / F2, #8
     const [aStr, bStr] = math.prompt!.replace(' = ?', '').split(' + ');
     const answer = String(Number(aStr) + Number(bStr));
 
-    // Wrong IP, wrong target, wrong answer, or expired all fail.
-    expect(verifyEdgeChallenge({ token: math.token, answer, ipKey: 'ip-2', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
-    expect(verifyEdgeChallenge({ token: math.token, answer, ipKey: 'ip-1', target: 'slug-2', secret, store, nowMs: now })).toBe(false);
-    expect(verifyEdgeChallenge({ token: math.token, answer: '999', ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
-    expect(verifyEdgeChallenge({ token: math.token, answer, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: math.expiresAt + 1 })).toBe(false);
+    // Wrong IP, wrong target, wrong kind, wrong answer, or expired all fail.
+    expect(verifyEdgeChallenge({ token: math.token, expectedKind: 'pow', answer, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
+    expect(verifyEdgeChallenge({ token: math.token, expectedKind: 'math', answer, ipKey: 'ip-2', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
+    expect(verifyEdgeChallenge({ token: math.token, expectedKind: 'math', answer, ipKey: 'ip-1', target: 'slug-2', secret, store, nowMs: now })).toBe(false);
+    expect(verifyEdgeChallenge({ token: math.token, expectedKind: 'math', answer: '999', ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
+    expect(verifyEdgeChallenge({ token: math.token, expectedKind: 'math', answer, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: math.expiresAt + 1 })).toBe(false);
 
     // Valid answer succeeds once, then replay is rejected.
-    expect(verifyEdgeChallenge({ token: math.token, answer, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(true);
-    expect(verifyEdgeChallenge({ token: math.token, answer, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
+    expect(verifyEdgeChallenge({ token: math.token, expectedKind: 'math', answer, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(true);
+    expect(verifyEdgeChallenge({ token: math.token, expectedKind: 'math', answer, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
 
     // Proof-of-Work challenge (for JSON clients).
     const pow = issueEdgeChallenge({ kind: 'pow', ipKey: 'ip-1', target: 'slug-1', secret, difficulty: 8, nowMs: now });
     expect(pow.kind).toBe('pow');
     expect(pow.difficulty).toBe(8);
     const nonce = solveProofOfWork(pow.token, pow.difficulty!);
-    expect(verifyEdgeChallenge({ token: pow.token, nonce, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(true);
-    expect(verifyEdgeChallenge({ token: pow.token, nonce, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
+    expect(verifyEdgeChallenge({ token: pow.token, expectedKind: 'math', nonce, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
+    expect(verifyEdgeChallenge({ token: pow.token, expectedKind: 'pow', nonce, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(true);
+    expect(verifyEdgeChallenge({ token: pow.token, expectedKind: 'pow', nonce, ipKey: 'ip-1', target: 'slug-1', secret, store, nowMs: now })).toBe(false);
+  });
+
+  it('refunds exact concurrent WindowRateLimiter reservations and prevents challenge-assisted 422 loops from starving perTarget', async () => {
+    let now = 1_700_000_000_000;
+    const win = new WindowRateLimiter({ limit: 2, windowMs: 60_000, now: () => now });
+    const r1 = win.take('k');
+    now += 10_000;
+    const r2 = win.take('k');
+    expect(r1.allowed && r2.allowed).toBe(true);
+    // Refunding the earlier reservation keeps r2's timestamp (at +10s), not r1's (+0s).
+    win.refund('k', r1.reservationId);
+    now += 50_000; // now = +60s: r1 would have expired, r2 (+10s) has NOT expired yet!
+    const r3 = win.take('k');
+    expect(r3.allowed).toBe(true);
+    // Limit is 2, so r2 (+10s) + r3 (+60s) fills the bucket; a 3rd active request is rejected.
+    expect(win.take('k').allowed).toBe(false);
+
+    // One IP looping challenge-assisted 422s hits its own hourly cap without draining perTarget for IP B.
+    const perIp = new RateLimiter({ perMinute: 1, now: () => now });
+    const perTarget = new RateLimiter({ perMinute: 2, now: () => now });
+    const perIpPerTarget = new WindowRateLimiter({ limit: 2, windowMs: 3_600_000, now: () => now });
+    const secret = deriveEdgeChallengeSecret('loop-test-secret');
+    const store = new ChallengeStore();
+    const app = new Hono();
+    app.post('/t', (c) => {
+      const ipKey = c.req.header('x-test-ip') ?? 'ip-a';
+      const rl = rateLimit(c, {
+        ipKey,
+        target: 'shop-x',
+        perIp,
+        perTarget,
+        perIpPerTarget,
+        challenge: {
+          secret,
+          store,
+          kind: 'pow',
+          difficulty: 6,
+          token: c.req.header('x-token'),
+          nonce: c.req.header('x-nonce'),
+          nowMs: now,
+        },
+      });
+      if (!rl.allowed) return c.json(rl, 429);
+      if (c.req.header('x-fail') === '422') {
+        rl.refundNotStored();
+        return c.json({ ok: false }, 422);
+      }
+      return c.json({ ok: true }, 200);
+    });
+
+    // IP A sends 422 on burst 1 (refunded), then hits burst -> challenge -> 422 (NOT refunded for hourly!).
+    expect((await app.request('/t', { method: 'POST', headers: { 'x-test-ip': 'ip-a', 'x-fail': '422' } })).status).toBe(422);
+    for (let i = 0; i < 2; i += 1) {
+      const chalRes = await app.request('/t', { method: 'POST', headers: { 'x-test-ip': 'ip-a', 'x-fail': '422' } });
+      expect(chalRes.status).toBe(429);
+      const body = (await chalRes.json()) as { challenge: { token: string; difficulty: number } };
+      const nonce = solveProofOfWork(body.challenge.token, body.challenge.difficulty);
+      const res = await app.request('/t', {
+        method: 'POST',
+        headers: { 'x-test-ip': 'ip-a', 'x-fail': '422', 'x-token': body.challenge.token, 'x-nonce': nonce },
+      });
+      expect(res.status).toBe(422);
+    }
+    // IP A is now locked out by its hourly cap (2/2), while IP B still gets through (perTarget untouched!).
+    const locked = await app.request('/t', { method: 'POST', headers: { 'x-test-ip': 'ip-a' } });
+    expect(locked.status).toBe(429);
+    const lockedBody = (await locked.json()) as { scope: string; challenge: unknown };
+    expect(lockedBody.scope).toBe('per_ip_target_hour');
+    expect(lockedBody.challenge).toBeNull();
+    expect((await app.request('/t', { method: 'POST', headers: { 'x-test-ip': 'ip-b' } })).status).toBe(200);
   });
 });
 
@@ -248,6 +320,9 @@ describe('public-edge ConcurrencySemaphore (F12, #8199)', () => {
 
     const p1 = startSlow();
     const p2 = startSlow();
+    while (releases.length < 2) {
+      await Promise.resolve();
+    }
     expect(sem.inFlight).toBe(2);
     expect(peak).toBe(2);
 

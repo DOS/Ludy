@@ -158,7 +158,12 @@ export function hashOf(
   v: Pick<VariantRow, 'channel_connection_id' | 'provider' | 'body' | 'title' | 'link_url' | 'settings'> & { media?: unknown; content_frozen?: boolean },
 ): string {
   const content = effectiveContent(post, overrides(v), v.content_frozen ?? false, settingsOf(v));
-  const media = mediaFor(post, v).map((m) => ({ fileId: m.fileId, generation: m.generation, altText: m.altText }));
+  const media = mediaFor(post, v).map((m) => ({
+    fileId: m.fileId,
+    generation: m.generation,
+    altText: m.altText,
+    ...(m.thumbFileId ? { thumbFileId: m.thumbFileId } : {}),
+  }));
   return contentHash([
     { channelConnectionId: v.channel_connection_id, provider: providerOf(v), body: content.body, title: content.title, linkUrl: content.linkUrl, media, settings: settingsOf(v) },
   ]);

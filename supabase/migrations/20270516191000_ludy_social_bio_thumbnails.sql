@@ -54,7 +54,7 @@ BEGIN
     RETURN;
   END IF;
 
-  v_variant := COALESCE(pg_catalog.nullif(pg_catalog.current_setting('ludy_social.bio_file_variant', true), ''), 'full');
+  v_variant := COALESCE(NULLIF(pg_catalog.current_setting('ludy_social.bio_file_variant', true), ''), 'full');
   IF v_variant = 'thumb' AND v_page.show_posts THEN
     SELECT pm.thumb_file_id INTO v_thumb_id
       FROM ludy_social.bio_page_posts(v_page.org_id) x

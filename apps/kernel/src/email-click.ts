@@ -62,13 +62,13 @@ export async function resolveCampaignClickRedirect(
         SELECT pg_catalog.set_config('ludy_email.click_count_enabled', ${countClick ? '1' : '0'}, true) AS _v
       )
       SELECT r.target_url, r.revision
-        FROM _cfg,
-             ludy_email.campaign_click_resolve(
-               ${verified.orgId}::uuid,
-               ${verified.campaignId}::uuid,
-               ${verified.linkId}::uuid,
-               ${verified.urlHash}
-             ) AS r`.execute(db);
+        FROM _cfg
+        CROSS JOIN LATERAL ludy_email.campaign_click_resolve(
+          CASE WHEN _cfg._v IS NOT NULL THEN ${verified.orgId}::uuid END,
+          ${verified.campaignId}::uuid,
+          ${verified.linkId}::uuid,
+          ${verified.urlHash}
+        ) AS r`.execute(db);
     return rows[0] ?? null;
   });
   if (!resolved || !isSafeHttpUrl(resolved.target_url)) return null;

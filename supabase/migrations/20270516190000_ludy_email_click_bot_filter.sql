@@ -55,7 +55,7 @@ BEGIN
     FROM ludy_email.marketing_setting ms
    WHERE ms.org_id = p_org_id;
 
-  v_count_setting := pg_catalog.nullif(pg_catalog.current_setting('ludy_email.click_count_enabled', true), '');
+  v_count_setting := NULLIF(pg_catalog.current_setting('ludy_email.click_count_enabled', true), '');
   IF COALESCE(v_tracking_enabled, false) AND COALESCE(v_count_setting, '1') <> '0' THEN
     UPDATE ludy_email.campaign_link cl
        SET click_count = cl.click_count + 1,

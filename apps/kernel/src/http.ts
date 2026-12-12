@@ -4622,9 +4622,9 @@ export function createHttpApp(deps: HttpDeps) {
         windowMs: 3_600_000,
         now: deps.bioInquiryLimits?.now,
       });
-    const bioInquiryChallengeSecret = deriveEdgeChallengeSecret(
-      deps.bioInquiryLimits?.challengeSecret ?? config.AUTH_JWT_SECRET ?? config.LUDY_CONTEXT_TOKEN_KEY,
-    );
+    // Per-instance secret (unless injected for deterministic tests) binds challenge tokens to this instance's ChallengeStore,
+    // preventing cross-replica replay of single-use tokens.
+    const bioInquiryChallengeSecret = deriveEdgeChallengeSecret(deps.bioInquiryLimits?.challengeSecret);
     const bioInquiryChallengeStore = new ChallengeStore();
     const bioImageSemaphore = deps.bioImageSemaphore ?? new ConcurrencySemaphore({ maxConcurrent: BIO_IMAGE_MAX_CONCURRENT_READS });
     const notFound = (c: Context) => c.text('Không tìm thấy trang này', 404);
@@ -4655,10 +4655,10 @@ export function createHttpApp(deps: HttpDeps) {
       bodyLimit({
         maxSize: BIO_INQUIRY_BODY_MAX,
         onError: async (c) => {
-          const slug = c.req.param('slug');
+          const slug = c.req.param('slug') ?? '';
           const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
           const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
-          const canRenderPage = bioLimit.take(ipKey).allowed;
+          const canRenderPage = isValidBioSlug(slug) && bioLimit.take(ipKey).allowed;
           return formError(
             c,
             canRenderPage ? () => renderBioInquiryPage(slug, { error: message }) : null,
@@ -4758,13 +4758,13 @@ export function createHttpApp(deps: HttpDeps) {
         try {
           const result = await bioInquirySubmit(runtime, slug, inquiryPayload);
           if (!result) {
-            rl.refundFairShare();
+            rl.refundNotStored();
             return notFound(c);
           }
           return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/b/${slug}?inquiry=sent`, 303);
         } catch (error) {
-          if (error instanceof DomainError && error.status === 422) {
-            rl.refundFairShare();
+          if (error instanceof DomainError && (error.status === 422 || error.status === 429)) {
+            rl.refundNotStored();
           }
           const domain = error instanceof DomainError ? error : null;
           const status: 400 | 403 | 404 | 413 | 422 | 429 | 500 | 503 =
@@ -4774,9 +4774,10 @@ export function createHttpApp(deps: HttpDeps) {
           if (status === 500) console.error('[http]', error);
           const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
           const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage = (status === 422 || status === 429) && bioLimit.take(ipKey).allowed;
           return formError(
             c,
-            status === 422 || status === 429 ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,
+            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,
             message,
             {
               status,

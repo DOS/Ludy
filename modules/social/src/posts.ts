@@ -148,9 +148,22 @@ const zChannel = z.strictObject({
 // The files a media list names, in its order, as the hash and the channel rules see them. Every file must be an image
 // or a video of the org uploaded for posts, and one the caller may attach (#1273): not archived (#1302), not another
 // channel's own media (#1081). kept: the files the post or channel already holds, which stay whatever their state.
-async function resolveMedia(ctx: CommandContext, list: z.infer<typeof zMedia>, kept: ReadonlySet<string> = new Set()): Promise<PostMedia[]> {
+const thumbsByFile = (media: readonly PostMedia[]): ReadonlyMap<string, string> =>
+  new Map(media.flatMap((m) => (m.thumbFileId ? [[m.fileId, m.thumbFileId] as const] : [])));
+
+async function resolveMedia(
+  ctx: CommandContext,
+  list: z.infer<typeof zMedia>,
+  kept: ReadonlySet<string> = new Set(),
+  existingThumbs: ReadonlyMap<string, string> = new Map(),
+): Promise<PostMedia[]> {
   if (list.length === 0) return [];
-  const allIds = [...new Set(list.flatMap((m) => (m.thumbFileId ? [m.fileId, m.thumbFileId] : [m.fileId])))];
+  const effectiveThumbFor = (m: z.infer<typeof zMediaItem>): string | null =>
+    m.thumbFileId === undefined ? (existingThumbs.get(m.fileId) ?? null) : (m.thumbFileId ?? null);
+  const allIds = [...new Set(list.flatMap((m) => {
+    const t = effectiveThumbFor(m);
+    return t ? [m.fileId, t] : [m.fileId];
+  }))];
   const files = await ctx.trx
     .selectFrom('ludy_kernel.file')
     .select(['id', 'generation', 'content_type', 'size_bytes', 'source', 'duration_ms', 'image_width', 'image_height'])
@@ -164,9 +177,10 @@ async function resolveMedia(ctx: CommandContext, list: z.infer<typeof zMedia>, k
     // Only images uploaded for posts: an accounting document of the org is never published, whatever its type.
     if (!f || f.source !== 'social') throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh này');
     if (!MEDIA_TYPES.includes(f.content_type)) throw new DomainError('MEDIA_TYPE_UNSUPPORTED', 422, 'Bài đăng chỉ nhận ảnh JPG, PNG, WEBP, video MP4, MOV và tệp PDF');
+    const requestedThumb = effectiveThumbFor(m);
     let thumbFileId: string | null = null;
-    if (m.thumbFileId) {
-      const tf = byId.get(m.thumbFileId);
+    if (requestedThumb) {
+      const tf = byId.get(requestedThumb);
       if (!tf || tf.source !== 'social') throw new DomainError('MEDIA_NOT_FOUND', 404, 'Không tìm thấy ảnh thu nhỏ này');
       if (!SOCIAL_IMAGE_TYPES.includes(tf.content_type)) throw new DomainError('MEDIA_TYPE_UNSUPPORTED', 422, 'Ảnh thu nhỏ chỉ nhận JPG, PNG hoặc WEBP');
       if (Number(tf.size_bytes) > BIO_THUMB_MAX_BYTES) throw new DomainError('THUMBNAIL_TOO_LARGE', 422, 'Ảnh thu nhỏ vượt quá 512 KB');
@@ -708,7 +722,7 @@ async function editPost(ctx: CommandContext, post: PostRow, input: PostEdit): Pr
     link_url: input.linkUrl === undefined ? post.link_url : input.linkUrl,
     time_zone: input.timeZone ?? post.time_zone,
     scheduled_at: input.scheduledAt === undefined ? post.scheduled_at : input.scheduledAt === null ? null : new Date(Date.parse(input.scheduledAt)),
-    media: input.media === undefined ? post.media : await resolveMedia(ctx, input.media, fileIdsOf(post.media)),
+    media: input.media === undefined ? post.media : await resolveMedia(ctx, input.media, fileIdsOf(post.media), thumbsByFile(post.media)),
   };
   const mediaChanged = !sameMedia(post.media, next.media);
   const same =
@@ -787,7 +801,12 @@ async function editVariant(ctx: CommandContext, post: PostRow, v: VariantRow, in
     link_url: input.linkUrl === undefined ? v.link_url : input.linkUrl,
     settings: input.settings ?? settingsOf(v),
     // The files the channel shows now (its own, or the post's) stay attached whatever their state.
-    media: input.media === undefined ? v.media : input.media === null ? null : await resolveMedia(ctx, input.media, fileIdsOf(mediaFor(base(post), v))),
+    media:
+      input.media === undefined
+        ? v.media
+        : input.media === null
+          ? null
+          : await resolveMedia(ctx, input.media, fileIdsOf(mediaFor(base(post), v)), thumbsByFile(mediaFor(base(post), v))),
   };
   if (v.content_frozen || FROZEN.has(v.status)) step(v, { type: 'edit' });
   const columns = { body: next.body, title: next.title, link_url: next.link_url, settings: JSON.stringify(next.settings), media: next.media === null ? null : JSON.stringify(next.media) };

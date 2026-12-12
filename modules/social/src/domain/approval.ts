@@ -12,6 +12,8 @@ export interface HashedMedia {
   fileId: string;
   generation: string | null;
   altText: string | null;
+  // Optional stored grid thumbnail file id (#8199): omitted when null so posts without thumbnails keep identical hashes.
+  thumbFileId?: string | null | undefined;
 }
 
 // An image of a post or variant as the commands keep it: what the hash binds to, plus what the channel rules check.
@@ -23,8 +25,6 @@ export interface PostMedia extends HashedMedia {
   // An image's size as shown, read from its header (#636); null when unknown (a video, an older upload).
   width?: number | null;
   height?: number | null;
-  // Optional stored grid thumbnail file id for bio pages (#8199, <= 512 KiB); null when absent.
-  thumbFileId?: string | null | undefined;
 }
 
 export interface HashedVariant {
