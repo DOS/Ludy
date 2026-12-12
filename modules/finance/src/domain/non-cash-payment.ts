@@ -66,13 +66,16 @@ export interface PaymentCheckInvoice {
   total: Money;
   paymentMethod: string | null;
   sellerTaxCode: string | null;
+  /** Optional fallback supplier key (e.g. partyId) for same-day grouping when sellerTaxCode is blank (#8358). */
+  partyId?: string | null;
 }
 
-// Finds every input invoice that needs proof of non-cash payment checked (#917, #6646):
+// Finds every input invoice that needs proof of non-cash payment checked (#917, #6646, #8358):
 // 1. Single invoice at or above the threshold of its date and not paid by bank ('single').
-// 2. Multiple invoices from the same seller (non-empty trimmed tax code) on the same invoice date whose VAT-included
-//    total reaches the threshold of that date, flagging every non-bank invoice in the group ('same_day_total';
-//    Decree 181/2025/ND-CP Art. 26). Single-invoice flags keep 'single'.
+// 2. Multiple invoices from the same seller on the same invoice date whose VAT-included total reaches the threshold of
+//    that date, flagging every non-bank invoice in the group ('same_day_total'; Decree 181/2025/ND-CP Art. 26). Grouped
+//    by trimmed sellerTaxCode when present, falling back to folded partyId when sellerTaxCode is blank. Single-invoice
+//    flags keep 'single'.
 export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rules?: readonly NonCashThreshold[]): Map<string, PaymentCheckReason> {
   const flagged = new Map<string, PaymentCheckReason>();
   const groups = new Map<string, PaymentCheckInvoice[]>();
@@ -82,8 +85,10 @@ export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rule
       flagged.set(inv.id, 'single');
     }
     const taxCode = inv.sellerTaxCode?.trim() ?? '';
-    if (taxCode.length === 0) continue;
-    const key = `${taxCode}\0${inv.issueDate}`;
+    const foldedParty = taxCode.length === 0 ? fold(inv.partyId?.trim() ?? '') : '';
+    const sellerKey = taxCode.length > 0 ? `tax:${taxCode}` : foldedParty.length > 0 ? `party:${foldedParty}` : '';
+    if (sellerKey.length === 0) continue;
+    const key = `${sellerKey}\0${inv.issueDate}`;
     const list = groups.get(key);
     if (list) {
       list.push(inv);
@@ -100,11 +105,13 @@ export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rule
     let dayTotal = money(0);
     let hasNonBank = false;
     for (const inv of group) {
-      dayTotal = dayTotal.plus(money(inv.total));
-      if (paymentMethodKind(inv.paymentMethod) !== 'bank') hasNonBank = true;
+      const amount = money(inv.total);
+      dayTotal = dayTotal.plus(amount);
+      if (amount.greaterThan(0) && paymentMethodKind(inv.paymentMethod) !== 'bank') hasNonBank = true;
     }
     if (!hasNonBank || !dayTotal.greaterThanOrEqualTo(money(threshold.amount))) continue;
     for (const inv of group) {
+      if (!money(inv.total).greaterThan(0)) continue;
       if (paymentMethodKind(inv.paymentMethod) === 'bank') continue;
       if (!flagged.has(inv.id)) flagged.set(inv.id, 'same_day_total');
     }

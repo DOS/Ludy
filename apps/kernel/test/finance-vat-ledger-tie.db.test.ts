@@ -148,7 +148,12 @@ suite('the VAT working against the ledger (#6766)', () => {
 
   it('nets a credit note: its VAT is negative in the working and posted on the other side of 3331, and the two still tie', async () => {
     await document('sale', '000202', '2026-10-16', '-100000', '-10000', customer, '000201');
-    expect((await tie('2026-10')).output).toEqual({ working: '70000', ledger: '70000', difference: '0' });
+    const tied = await tie('2026-10');
+    expect(tied.output).toEqual({ working: '70000', ledger: '70000', difference: '0' });
+    // Parity check (#8358): lightweight SQL totals in finance.vat.ledger_tie match finance.vat.period exactly.
+    const report = await rt.query<{ input: { totals: { vat: string } }; output: { totals: { vat: string } } }>('finance.vat.period', { period: '2026-10' }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(tied.input.working).toBe(report.input.totals.vat);
+    expect(tied.output.working).toBe(report.output.totals.vat);
   });
 
   it('shows a manual journal on 133 or 3331 as a difference of its own side, and leaves 33312 (the VAT on imports) out of the output', async () => {
