@@ -332,6 +332,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_export_template.sql',
       // #7291 (hand-off queue of gateway agents): org_purge restates the full table list, adding one statement that moves a held gateway agent id to ludy_kernel.coworker_agent_end before the rows go.
       'ludy_kernel_coworker_agent_end.sql',
+      // #7659 (retry state of the org provisioning sweep): org_purge restates the full table list with ludy_kernel.coworker_provision_retry added.
+      'ludy_kernel_coworker_provision_retry.sql',
     ]);
   });
 });
