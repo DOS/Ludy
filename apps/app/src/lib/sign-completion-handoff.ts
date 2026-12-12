@@ -115,6 +115,82 @@ export function cleanCompletionNote(value: string | null | undefined, maxLength 
   return joined.length <= maxLength ? joined : joined.slice(0, maxLength).trimEnd();
 }
 
+/**
+ * What to do with a fresh Vy handoff note (#8381): apply it straight away when the box still holds the rule-based text
+ * or an earlier Vy draft, but ask first when the person has typed their own note, so Vy never silently overwrites it.
+ */
+export function resolveVyNoteDraft(input: {
+  currentDraft: string | null;
+  editedByPerson: boolean;
+  vyText: string;
+}): 'apply' | 'confirm' | 'skip' {
+  const vyText = cleanCompletionNote(input.vyText);
+  if (!vyText) return 'skip';
+  if (!input.editedByPerson || input.currentDraft === null) return 'apply';
+  const current = cleanCompletionNote(input.currentDraft);
+  if (!current || current === vyText) return 'apply';
+  return 'confirm';
+}
+
+export interface CompletionKitDraftState {
+  audience: CompletionHandoffAudience;
+  noteDraft: string | null;
+  noteFromVy: boolean;
+  /** True once the person typed in the note box; Vy then asks before replacing it. */
+  noteEditedByPerson: boolean;
+}
+
+const COMPLETION_KIT_DRAFTS_MAX = 20;
+const completionKitDrafts = new Map<string, CompletionKitDraftState>();
+let completionKitDraftScope: string | null = null;
+
+/**
+ * The sidebar section unmounts the kit when collapsed, so the person's choices and note are kept per envelope for the
+ * session. The store is scoped to the org and member (`<slug>:<userId>`): a different scope, a sign-out or an org switch
+ * clears it, so an edited note never shows up for another member or org on a shared browser (#8381).
+ */
+function syncCompletionKitScope(scope: string | null | undefined) {
+  const next = scope ?? null;
+  if (next !== completionKitDraftScope) {
+    completionKitDrafts.clear();
+    completionKitDraftScope = next;
+  }
+}
+
+export function getCompletionKitDraft(
+  scope: string | null | undefined,
+  envelopeId: string,
+): CompletionKitDraftState | undefined {
+  syncCompletionKitScope(scope);
+  return completionKitDrafts.get(envelopeId);
+}
+
+export function rememberCompletionKitDraft(
+  scope: string | null | undefined,
+  envelopeId: string,
+  state: CompletionKitDraftState,
+): void {
+  syncCompletionKitScope(scope);
+  completionKitDrafts.delete(envelopeId);
+  completionKitDrafts.set(envelopeId, state);
+  while (completionKitDrafts.size > COMPLETION_KIT_DRAFTS_MAX) {
+    const oldest = completionKitDrafts.keys().next().value;
+    if (oldest === undefined) break;
+    completionKitDrafts.delete(oldest);
+  }
+}
+
+/** Drops every remembered kit draft (sign-out, org switch). */
+export function clearCompletionKitDrafts(): void {
+  completionKitDrafts.clear();
+  completionKitDraftScope = null;
+}
+
+/** Test seam: how many drafts the store holds. */
+export function completionKitDraftCount(): number {
+  return completionKitDrafts.size;
+}
+
 /** Returns the lowercase SHA-256 hex digest, or null when the value is missing or malformed. */
 export function normalizeCompletionSha256(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null;

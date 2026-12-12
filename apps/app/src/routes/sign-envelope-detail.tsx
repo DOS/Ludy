@@ -54,6 +54,7 @@ import { RenewalTermsCompareCard } from '../components/sign/renewal-terms-compar
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
 import { CloneEnvelopeDialog } from '../components/sign/clone-envelope-dialog.tsx';
+import { isSaveAsTemplateEligible, SaveAsTemplateDialog } from '../components/sign/save-as-template-dialog.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
 import { RevisionEnvelopeDialog } from '../components/sign/revision-envelope-dialog.tsx';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
@@ -62,7 +63,7 @@ import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { PostSealBridgeCard } from '../components/sign/post-seal-bridge-card.tsx';
 import { SignHandoverPackageCard } from '../components/sign/sign-handover-package-card.tsx';
 import { SignCompletionHandoffKit } from '../components/sign/sign-completion-handoff-kit.tsx';
-import { isCompletionHandoffEligible } from '../lib/sign-completion-handoff.ts';
+import { clearCompletionKitDrafts, isCompletionHandoffEligible } from '../lib/sign-completion-handoff.ts';
 import { SignDepositConfigCard } from '../components/sign/sign-deposit-config-card.tsx';
 import { InstallmentScheduleCard } from '../components/sign/installment-schedule-card.tsx';
 import { SignEnvelopeCadenceCard } from '../components/sign/sign-envelope-cadence-card.tsx';
@@ -599,6 +600,7 @@ export function SignEnvelopeDetailPage() {
   const [smartRemindSignerId, setSmartRemindSignerId] = useState<string | null>(null);
   const [followupOpen, setFollowupOpen] = useState(false);
   const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   const [revisionOpen, setRevisionOpen] = useState(false);
   const [diffParentId, setDiffParentId] = useState<string | null>(null);
   const [vyOpen, setVyOpen] = useState(false);
@@ -965,6 +967,10 @@ export function SignEnvelopeDetailPage() {
   const canDuplicateEnvelope = Boolean(
     envelope && hasWriterRole && !isConfidentialSignSourceKind(envelope.sourceKind),
   );
+  const canSaveAsTemplate = Boolean(
+    envelope &&
+      isSaveAsTemplateEligible({ status: envelope.status, sourceKind: envelope.sourceKind, canWrite: hasWriterRole }),
+  );
 
   const signerDirectoryQuery = useQuery({
     queryKey: ['sign', 'signer-directory', slug],
@@ -1101,6 +1107,8 @@ export function SignEnvelopeDetailPage() {
       if (cancelled) return;
       if (event === 'SIGNED_OUT') {
         clearAllCreatedDocxWarnings();
+        // A handoff note typed on this browser must not survive into the next member's session (#8381).
+        clearCompletionKitDrafts();
       }
       activeVerifiedScopeKey = null;
       detailDocxRetryCountRef.current = 0;
@@ -2637,6 +2645,14 @@ export function SignEnvelopeDetailPage() {
                       {t('cloneDialog.menuTrigger')}
                     </DropdownMenuItem>
                   ) : null}
+                  {canSaveAsTemplate ? (
+                    <DropdownMenuItem
+                      onClick={() => setSaveTemplateOpen(true)}
+                      data-testid="sign-save-as-template-btn"
+                    >
+                      {t('saveAsTemplate.menuTrigger')}
+                    </DropdownMenuItem>
+                  ) : null}
                   {!isDraft && (primarySource?.sourceFileId ?? envelope.sourceFileId) ? (
                     <DropdownMenuItem
                       onClick={() =>
@@ -3933,6 +3949,8 @@ export function SignEnvelopeDetailPage() {
               <SignCompletionHandoffKit
                 envelope={envelope}
                 signers={signers}
+                orgName={orgQuery.data?.name}
+                draftScope={`${slug}:${currentUserId ?? ''}`}
                 canUseAi={Boolean(roleHere && roleHere !== 'viewer')}
               />
             </DetailSidebarSection>
@@ -4490,6 +4508,33 @@ export function SignEnvelopeDetailPage() {
                 params: { slug, id: result.envelopeId },
               });
             }
+          }}
+        />
+      ) : null}
+
+      {saveTemplateOpen && envelope && canSaveAsTemplate ? (
+        <SaveAsTemplateDialog
+          open={saveTemplateOpen}
+          onOpenChange={setSaveTemplateOpen}
+          envelopeId={envelope.id}
+          envelopeTitle={envelope.title}
+          routingMode={envelope.routingMode}
+          signerCount={signers.filter((signer) => signer.signerRole !== 'cc').length}
+          fieldCount={detailQuery.data?.fields.length ?? 0}
+          canUseAi={Boolean(roleHere && roleHere !== 'viewer')}
+          onSaved={() => {
+            void queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
+            toast(t('saveAsTemplate.savedToast'), 'success', {
+              action: {
+                label: t('saveAsTemplate.openTemplateAction'),
+                run: () => {
+                  if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug } });
+                },
+              },
+            });
+          }}
+          onOpenTemplates={() => {
+            if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug } });
           }}
         />
       ) : null}

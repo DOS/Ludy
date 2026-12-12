@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit and SSR tests for eSign Slice 74 (#8404): "Save as template" from a sent, in progress or completed envelope,
+// plus the #8381 polish items: Vy never silently replaces a note the person edited, the kit draft store is scoped and
+// cleared on sign-out or org switch, the org name reaches the handoff kit, and the Slice 69 dossier print tab is styled
+// through the app's same-origin stylesheet (its blob: tab inherits `style-src 'self'`, which blocks inline styles).
+import { readFileSync } from 'node:fs';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { afterEach, describe, expect, it, vi as vitest } from 'vitest';
+import type { SignCounterpartyGroup } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viCatalog } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import {
+  clearCompletionKitDrafts,
+  completionKitDraftCount,
+  getCompletionKitDraft,
+  rememberCompletionKitDraft,
+  resolveVyNoteDraft,
+  type CompletionKitDraftState,
+} from '../src/lib/sign-completion-handoff.ts';
+import {
+  buildCounterpartyDossierPrintHtml,
+  buildCounterpartyDossiers,
+  currentDossierStylesheetHrefs,
+  openPrintableCounterpartyDossier,
+} from '../src/lib/sign-counterparty-dossier.ts';
+
+const aiState = vitest.hoisted(() => ({
+  status: 'ready' as 'ready' | 'off' | 'budgetStop',
+}));
+
+vitest.mock('../src/lib/ai-availability.ts', () => ({
+  useAiAvailability: () => ({
+    status: aiState.status,
+    resetAt: null,
+    percent: null,
+  }),
+}));
+
+vitest.mock('../src/lib/api-base.ts', () => ({
+  apiBase: () => 'http://localhost',
+  apiUrl: (path: string) => path,
+  rpcUrl: () => 'http://localhost/api/rpc',
+}));
+
+vitest.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  return {
+    queryClient: new QC({ defaultOptions: { queries: { retry: false } } }),
+    errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    getCurrentOrg: () => 'acme',
+    takeOrgLeftNotice: () => null,
+  };
+});
+
+vitest.mock('../src/lib/sign-api.ts', () => ({
+  signApi: {
+    createTemplate: vitest.fn(),
+    getTemplate: vitest.fn(),
+    setTemplateFields: vitest.fn(),
+    suggestTemplateFields: vitest.fn(),
+  },
+}));
+
+vitest.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement } = await import('react');
+  const wrap =
+    (tag: string) =>
+    ({ children, ...rest }: { children?: ReactNode | undefined } & Record<string, unknown>) =>
+      createElement(
+        tag,
+        typeof rest['data-testid'] === 'string' ? { 'data-testid': rest['data-testid'] } : null,
+        children,
+      );
+  return {
+    Dialog: wrap('div'),
+    DialogClose: wrap('button'),
+    DialogContent: wrap('div'),
+    DialogDescription: wrap('p'),
+    DialogFooter: wrap('div'),
+    DialogHeader: wrap('div'),
+    DialogTitle: wrap('h2'),
+  };
+});
+
+const {
+  SAVE_AS_TEMPLATE_TITLE_MAX,
+  SaveAsTemplateDialog,
+  buildSaveAsTemplateTitle,
+  classifySaveAsTemplateError,
+  isSaveAsTemplateEligible,
+  missingSuggestedTemplateFields,
+} = await import('../src/components/sign/save-as-template-dialog.tsx');
+
+const DASH_RE = /[\u2013\u2014]/;
+
+function render(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function suggestion(
+  fieldKey: string,
+  fieldType: 'signature' | 'initials' | 'stamp' | 'date' | 'text' | 'number' | 'checkbox',
+  label: string,
+) {
+  return {
+    fieldKey,
+    fieldType,
+    pageNumber: 1,
+    xNorm: 0.1,
+    yNorm: 0.2,
+    wNorm: 0.3,
+    hNorm: 0.05,
+    label,
+    required: true,
+    confidence: null,
+    proposedByAi: false,
+  };
+}
+
+describe('save as template helpers (#8404)', () => {
+  it('offers the action only to writers on a sent, in progress or completed, non-confidential envelope', () => {
+    for (const status of ['sent', 'in_progress', 'completed']) {
+      expect(isSaveAsTemplateEligible({ status, sourceKind: 'manual', canWrite: true })).toBe(true);
+    }
+    for (const status of ['draft', 'declined', 'voided', 'expired', '', null, undefined]) {
+      expect(isSaveAsTemplateEligible({ status, sourceKind: 'manual', canWrite: true })).toBe(false);
+    }
+    expect(isSaveAsTemplateEligible({ status: 'completed', sourceKind: 'hr_contract', canWrite: true })).toBe(false);
+    expect(isSaveAsTemplateEligible({ status: 'sent', sourceKind: 'meeting_minutes', canWrite: true })).toBe(false);
+    expect(isSaveAsTemplateEligible({ status: 'completed', sourceKind: 'manual', canWrite: false })).toBe(false);
+    expect(isSaveAsTemplateEligible({ status: 'completed', sourceKind: null, canWrite: true })).toBe(true);
+  });
+
+  it('sorts createTemplate failures into forbidden, limit and other', () => {
+    expect(classifySaveAsTemplateError({ status: 403, code: 'FORBIDDEN' })).toBe('forbidden');
+    expect(classifySaveAsTemplateError({ code: 'SIGN_FORBIDDEN' })).toBe('forbidden');
+    expect(classifySaveAsTemplateError({ code: 'FORBIDDEN', data: { code: 'SIGN_FORBIDDEN' } })).toBe('forbidden');
+    expect(classifySaveAsTemplateError({ code: 'BAD_REQUEST', data: { code: 'SIGN_PAGE_LIMIT_EXCEEDED' } })).toBe('limit');
+    expect(classifySaveAsTemplateError({ code: 'SIGN_PACKET_SIZE_LIMIT' })).toBe('limit');
+    expect(classifySaveAsTemplateError({ status: 413 })).toBe('limit');
+    expect(classifySaveAsTemplateError(new Error('network down'))).toBe('other');
+    expect(classifySaveAsTemplateError(null)).toBe('other');
+    expect(classifySaveAsTemplateError('boom')).toBe('other');
+  });
+
+  it('trims the default title and caps it to the server limit', () => {
+    expect(buildSaveAsTemplateTitle('  Hợp đồng dịch vụ (mẫu)  ')).toBe('Hợp đồng dịch vụ (mẫu)');
+    const long = 'a'.repeat(SAVE_AS_TEMPLATE_TITLE_MAX + 40);
+    expect(buildSaveAsTemplateTitle(long)).toHaveLength(SAVE_AS_TEMPLATE_TITLE_MAX);
+  });
+
+  it('lists only the suggested fields the template does not have yet', () => {
+    const existing = [
+      { fieldKey: 'party_a_sig', fieldType: 'signature', label: 'Chữ ký Bên A' },
+      { fieldKey: 'Full Name', fieldType: 'text', label: 'Họ và tên' },
+    ];
+    const suggestions = [
+      suggestion('full_name', 'text', 'Họ tên'),
+      suggestion('ho_ten', 'text', 'Ho va ten'),
+      suggestion('signature', 'signature', 'Chữ ký'),
+      suggestion('phone', 'text', 'Số điện thoại'),
+      suggestion('phone', 'text', 'Phone again'),
+      suggestion('date', 'date', 'Ngày ký'),
+      suggestion('', 'text', 'No key'),
+    ];
+    const missing = missingSuggestedTemplateFields(existing, suggestions);
+    expect(missing.map((f) => f.fieldKey)).toEqual(['phone', 'date']);
+    expect(missingSuggestedTemplateFields([...existing, { fieldKey: 'd1', fieldType: 'date' }], suggestions)).toHaveLength(1);
+    expect(missingSuggestedTemplateFields([], [])).toEqual([]);
+  });
+});
+
+describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
+  const baseProps = {
+    open: true,
+    onOpenChange: () => undefined,
+    envelopeId: '01900000-0000-7000-8000-000000007401',
+    envelopeTitle: 'Hợp đồng dịch vụ kế toán',
+    routingMode: 'sequential' as const,
+    signerCount: 2,
+    fieldCount: 5,
+    onSaved: () => undefined,
+    onOpenTemplates: () => undefined,
+  };
+
+  it('renders the form with the default template title, counts and labelled inputs (vi)', () => {
+    aiState.status = 'ready';
+    const html = render(<SaveAsTemplateDialog {...baseProps} />);
+    expect(html).toContain('data-testid="sign-save-as-template-dialog"');
+    expect(html).toContain('value="Hợp đồng dịch vụ kế toán (mẫu)"');
+    expect(html).toContain('data-testid="sign-save-as-template-role-count"');
+    expect(html).toContain('data-testid="sign-save-as-template-field-count"');
+    expect(html).toContain('data-testid="sign-save-as-template-description"');
+    expect(html).toContain('data-testid="sign-save-as-template-submit"');
+    expect(html).toContain(viCatalog.sign.saveAsTemplate.titleLabel);
+    expect(html).toContain(viCatalog.sign.saveAsTemplate.submitLabel);
+    expect(html).not.toContain('sign-save-as-template-saved');
+    expect(html).not.toContain('sign-save-as-template-error');
+  });
+
+  it('renders in English too', () => {
+    const html = render(<SaveAsTemplateDialog {...baseProps} envelopeTitle="Service agreement" />, 'en');
+    expect(html).toContain('value="Service agreement (template)"');
+    expect(html).toContain(en.sign.saveAsTemplate.submitLabel);
+  });
+
+  it('keeps vi and en sign.saveAsTemplate keys, ICU parameters and copy hygiene in parity', () => {
+    const viSection = viCatalog.sign.saveAsTemplate;
+    const enSection = en.sign.saveAsTemplate;
+    const viKeys = Object.keys(viSection).sort();
+    expect(viKeys).toEqual(Object.keys(enSection).sort());
+    const params = (str: string) =>
+      Array.from(str.matchAll(/\{([a-zA-Z0-9_]+)\}/g))
+        .map((m) => m[1]!)
+        .sort();
+    for (const key of viKeys) {
+      const viVal = viSection[key as keyof typeof viSection];
+      const enVal = enSection[key as keyof typeof enSection];
+      expect(params(viVal)).toEqual(params(enVal));
+      for (const text of [viVal, enVal]) {
+        expect(text.length).toBeLessThanOrEqual(200);
+        expect(text).not.toMatch(DASH_RE);
+        expect(text.toLowerCase()).not.toContain('trợ lý');
+        expect(text.toLowerCase()).not.toContain('assistant');
+      }
+    }
+    for (const key of ['vyDraftPendingToast', 'vyDraftPendingTitle', 'vyDraftReplaceButton', 'vyDraftKeepButton'] as const) {
+      expect(viCatalog.sign.completionKit[key]).toBeTruthy();
+      expect(en.sign.completionKit[key]).toBeTruthy();
+    }
+  });
+
+  it('wires the menu item, the dialog, the org name and the sign-out clear into the envelope detail route', () => {
+    const route = readFileSync(new URL('../src/routes/sign-envelope-detail.tsx', import.meta.url), 'utf8');
+    expect(route).toContain('data-testid="sign-save-as-template-btn"');
+    expect(route).toContain('<SaveAsTemplateDialog');
+    expect(route).toContain('isSaveAsTemplateEligible(');
+    expect(route).toContain('orgName={orgQuery.data?.name}');
+    expect(route).toContain('draftScope={');
+    expect(route).toContain('clearCompletionKitDrafts();');
+    const dialog = readFileSync(new URL('../src/components/sign/save-as-template-dialog.tsx', import.meta.url), 'utf8');
+    expect(dialog).toContain('copyRolesAndFields: true');
+    expect(dialog).toContain('sourceEnvelopeId: envelopeId');
+    expect(dialog).toContain('signApi.suggestTemplateFields(');
+  });
+});
+
+describe('completion kit Vy note and draft store (#8381)', () => {
+  afterEach(() => {
+    clearCompletionKitDrafts();
+  });
+
+  it('applies a Vy note to an untouched box and asks before replacing an edited one', () => {
+    expect(resolveVyNoteDraft({ currentDraft: null, editedByPerson: false, vyText: 'Ghi chú của Vy' })).toBe('apply');
+    expect(resolveVyNoteDraft({ currentDraft: 'Ghi chú chuẩn', editedByPerson: false, vyText: 'Ghi chú của Vy' })).toBe(
+      'apply',
+    );
+    expect(resolveVyNoteDraft({ currentDraft: 'Tôi tự viết', editedByPerson: true, vyText: 'Ghi chú của Vy' })).toBe(
+      'confirm',
+    );
+    expect(resolveVyNoteDraft({ currentDraft: '   ', editedByPerson: true, vyText: 'Ghi chú của Vy' })).toBe('apply');
+    expect(resolveVyNoteDraft({ currentDraft: 'Ghi chú của Vy', editedByPerson: true, vyText: 'Ghi chú của Vy' })).toBe(
+      'apply',
+    );
+    expect(resolveVyNoteDraft({ currentDraft: 'Tôi tự viết', editedByPerson: true, vyText: '   ' })).toBe('skip');
+  });
+
+  it('scopes kit drafts to the org and member, clears on sign-out and keeps at most 20', () => {
+    const state: CompletionKitDraftState = {
+      audience: 'accountant',
+      noteDraft: 'Ghi chú riêng',
+      noteFromVy: false,
+      noteEditedByPerson: true,
+    };
+    rememberCompletionKitDraft('acme:u1', 'env-1', state);
+    expect(getCompletionKitDraft('acme:u1', 'env-1')).toEqual(state);
+    // Another member or org on the same browser never sees the note.
+    expect(getCompletionKitDraft('acme:u2', 'env-1')).toBeUndefined();
+    expect(completionKitDraftCount()).toBe(0);
+
+    rememberCompletionKitDraft('beta:u1', 'env-1', state);
+    expect(completionKitDraftCount()).toBe(1);
+    clearCompletionKitDrafts();
+    expect(completionKitDraftCount()).toBe(0);
+    expect(getCompletionKitDraft('beta:u1', 'env-1')).toBeUndefined();
+
+    for (let i = 0; i < 25; i += 1) {
+      rememberCompletionKitDraft('acme:u1', `env-${String(i)}`, state);
+    }
+    expect(completionKitDraftCount()).toBe(20);
+    expect(getCompletionKitDraft('acme:u1', 'env-0')).toBeUndefined();
+    expect(getCompletionKitDraft('acme:u1', 'env-24')).toEqual(state);
+  });
+});
+
+describe('counterparty dossier print tab styling and open flow (#8381)', () => {
+  const group: SignCounterpartyGroup = {
+    counterpartyKey: 'email:partner@example.com',
+    displayName: 'Partner Co',
+    email: 'partner@example.com',
+    totalContracts: 0,
+    activeCount: 0,
+    expiringCount: 0,
+    chains: [],
+    latestActivityAt: '2026-12-10T09:00:00.000Z',
+  };
+
+  function dossierHtml(stylesheetHrefs?: readonly string[]) {
+    const dossiers = buildCounterpartyDossiers({ groups: [group], todayYmd: '2026-12-12' });
+    return buildCounterpartyDossierPrintHtml({
+      dossier: dossiers[0]!,
+      orgLabel: 'Acme',
+      locale: 'vi',
+      generatedAtIso: '2026-12-12T09:00:00.000Z',
+      stylesheetHrefs,
+    });
+  }
+
+  it('adds a CSP meta, same-origin stylesheet links and utility classes, and keeps the inline style for the file', () => {
+    const html = dossierHtml(['https://app.example.test/assets/index.css', 'javascript:alert(1)']);
+    expect(html).toContain('http-equiv="Content-Security-Policy"');
+    expect(html).toContain("style-src 'self' 'unsafe-inline'");
+    expect(html).toContain('<meta name="referrer" content="no-referrer">');
+    expect(html).toContain('<link rel="stylesheet" href="https://app.example.test/assets/index.css">');
+    expect(html).not.toContain('javascript:alert(1)');
+    expect(html).toContain('class="kpis mb-2 grid grid-cols-4 gap-1.5"');
+    expect(html).toContain('class="fin-grid mb-2 grid grid-cols-2 gap-1.5"');
+    expect(html).toContain('<body class="bg-background p-4');
+    expect(html).toContain('<style>');
+    expect(html).not.toContain('style="');
+    expect(html).not.toMatch(DASH_RE);
+  });
+
+  it('adds no stylesheet link when there is none or no browser document', () => {
+    expect(dossierHtml([])).not.toContain('<link rel="stylesheet"');
+    expect(dossierHtml()).not.toContain('<link rel="stylesheet"');
+    expect(currentDossierStylesheetHrefs()).toEqual([]);
+  });
+
+  it('reads only same-origin stylesheet links from the current document', () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        value: { location: { origin: 'https://app.example.test' } },
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          querySelectorAll: () => [
+            { href: 'https://app.example.test/assets/index.css' },
+            { href: 'https://cdn.example.org/evil.css' },
+            { href: 'https://app.example.test/assets/index.css' },
+          ],
+        },
+        configurable: true,
+      });
+      expect(currentDossierStylesheetHrefs()).toEqual(['https://app.example.test/assets/index.css']);
+      Object.defineProperty(globalThis, 'document', { value: {}, configurable: true });
+      expect(currentDossierStylesheetHrefs()).toEqual([]);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+      Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true });
+    }
+  });
+
+  it('downloads with rel=noopener when window.open throws', () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const fakeAnchor = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click: vitest.fn(),
+      remove: vitest.fn(),
+    };
+    vitest.useFakeTimers();
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          open: () => {
+            throw new Error('blocked by sandbox');
+          },
+        },
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        value: { createElement: () => fakeAnchor, body: { append: vitest.fn() } },
+        configurable: true,
+      });
+      URL.createObjectURL = vitest.fn(() => 'blob:dossier-74');
+      URL.revokeObjectURL = vitest.fn();
+      expect(openPrintableCounterpartyDossier('<!DOCTYPE html>', 'dossier.html')).toBe(false);
+      expect(fakeAnchor.href).toBe('blob:dossier-74');
+      expect(fakeAnchor.download).toBe('dossier.html');
+      expect(fakeAnchor.rel).toBe('noopener');
+      expect(fakeAnchor.click).toHaveBeenCalledTimes(1);
+      vitest.advanceTimersByTime(1000);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:dossier-74');
+    } finally {
+      vitest.useRealTimers();
+      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+      Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true });
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+});
