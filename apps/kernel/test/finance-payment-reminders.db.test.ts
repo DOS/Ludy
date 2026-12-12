@@ -962,6 +962,7 @@ suite('customer payment reminders (#2488)', () => {
 
     // Also enforced on Zalo OA channel before any log row is inserted; hidden edited email subject does not block Zalo OA.
     const connId = randomUUID();
+    const identityId = randomUUID();
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
@@ -969,9 +970,14 @@ suite('customer payment reminders (#2488)', () => {
         [o.orgId, connId, o.owner],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, display_name, party_id)
-         VALUES ($1, 'zalo_oa', 'zalo_bec_user', 'Khách 247', $2)`,
-        [o.orgId, p],
+        `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+         VALUES ($1, $2, 'zalo_oa', 'zalo_bec_user', 'Khách 247', $3)`,
+        [o.orgId, identityId, p],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, party_id)
+         VALUES ($1, $2, 'comment_thread', 'zalo_bec_thread', $3, $4)`,
+        [o.orgId, connId, identityId, p],
       );
     });
     await expect(
