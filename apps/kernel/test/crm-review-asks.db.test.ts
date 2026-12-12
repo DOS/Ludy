@@ -244,8 +244,8 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       const startsAt = new Date(endsAt.getTime() - 30 * 60_000);
       const cancelledAt = isCancelled ? new Date(endsAt.getTime() - 3_600_000) : null;
       await rows(
-        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, title, starts_at, ends_at, kind, status, cancelled_at, created_by)
-         VALUES ($1, $2, $3, 'Tư vấn 30 phút', $4, $5, 'booking', $6, $7, $3)`,
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, title, starts_at, ends_at, time_zone, kind, status, cancelled_at, created_by)
+         VALUES ($1, $2, $3, 'Tư vấn 30 phút', $4, $5, 'Asia/Ho_Chi_Minh', 'booking', $6, $7, $3)`,
         [orgId, calEventId, owner, startsAt, endsAt, isCancelled ? 'cancelled' : 'active', cancelledAt],
       );
       await rows(
