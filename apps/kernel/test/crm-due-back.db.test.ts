@@ -86,8 +86,8 @@ suite('customer due-back reminder per booking type (#8179)', () => {
     // Availability so `ludy_booking_slots` has free slots for Dy's end-to-end flow.
     for (let weekday = 1; weekday <= 7; weekday += 1) {
       await rows(
-        `INSERT INTO ludy_kernel.availability_rule (org_id, user_id, weekday, start_min, end_min, time_zone)
-         VALUES ($1, $2, $3, 540, 1020, 'Asia/Ho_Chi_Minh')`,
+        `INSERT INTO ludy_kernel.availability_rule (org_id, user_id, weekday, start_minute, end_minute, time_zone, created_by)
+         VALUES ($1, $2, $3, 540, 1020, 'Asia/Ho_Chi_Minh', $2)`,
         [orgId, owner, weekday],
       );
     }
@@ -189,7 +189,7 @@ suite('customer due-back reminder per booking type (#8179)', () => {
       );
       const made = makeWakeSecret(vault, orgId, grantId);
       await rt.execute('kernel.mcp.wake.set', { grantId, url: 'https://hooks.example.com/ludy', credential: made.credential, schedule: 'off', enabled: true }, { actor: asUser(owner), orgId });
-      await rows(`UPDATE ludy_kernel.agent_grant_wake SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND grant_id = $2`, [orgId, grantId]);
+      await rows(`UPDATE ludy_kernel.agent_grant_wake SET signals_checked_at = now() - interval '6 minutes' WHERE org_id = $1 AND grant_id = $2`, [orgId, grantId]);
       return grantId;
     };
 
@@ -225,8 +225,8 @@ suite('customer due-back reminder per booking type (#8179)', () => {
       u.password = password;
       return u.toString();
     };
-    const appPool = createPool(login('ludy_app', 'test-app-pw'), 4);
-    const workerPool = createPool(login('ludy_worker', 'test-worker-pw'), 4);
+    const appPool = createPool({ connectionString: login('ludy_app', 'test-app-pw'), max: 4 });
+    const workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 4 });
     pools.push(appPool, workerPool);
     workerDb = createDb(workerPool);
     const registered = {
@@ -427,7 +427,7 @@ suite('customer due-back reminder per booking type (#8179)', () => {
     }
 
     // Second sweep inside the same due window must NOT re-wake either customer.
-    await rows(`UPDATE ludy_kernel.agent_grant_wake SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND grant_id = $2`, [a.orgId, grantId]);
+    await rows(`UPDATE ludy_kernel.agent_grant_wake SET signals_checked_at = now() - interval '6 minutes' WHERE org_id = $1 AND grant_id = $2`, [a.orgId, grantId]);
     await sweep();
     const secondPass = (await a.deliveries(grantId)).filter((d) => d.type === 'engage.customer_due_back');
     expect(secondPass).toHaveLength(2);
@@ -503,7 +503,7 @@ suite('customer due-back reminder per booking type (#8179)', () => {
     expect(slots.eventTypes[0]!.slots.length).toBeGreaterThan(0);
 
     // 4. Dy proposes a one-to-one invitation via `ludy_conversation_reply` (`kernel.conversation.reply_approved`) -> stays pending, zero outbound messages sent.
-    const proposed = await rt.execute<{ proposalId: string; status: string }>(
+    const proposed = await rt.execute<{ proposalId: string }>(
       'kernel.conversation.reply_approved',
       {
         payload: {
@@ -514,7 +514,8 @@ suite('customer due-back reminder per booking type (#8179)', () => {
       },
       { actor: asDy, orgId: o.orgId },
     );
-    expect(proposed.status).toBe('pending');
+    const detail = await rt.query<{ revision: number; status: string }>('kernel.inbox.get', { id: proposed.proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(detail.status).toBe('pending');
     const beforeApprove = await rows<{ n: number }>(
       `SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out'`,
       [o.orgId, convId],
@@ -522,7 +523,6 @@ suite('customer due-back reminder per booking type (#8179)', () => {
     expect(beforeApprove[0]!.n).toBe(0);
 
     // 5. A person approves the proposal -> outbound message is created only after approval.
-    const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposed.proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
     await rt.execute('kernel.proposal.approve', { id: proposed.proposalId, revision: detail.revision }, { actor: asMfa(o.owner), orgId: o.orgId });
     const afterApprove = await rows<{ n: number }>(
       `SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out'`,

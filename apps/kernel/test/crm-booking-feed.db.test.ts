@@ -74,6 +74,7 @@ suite('crm booking feed on PostgreSQL (#1382)', () => {
     hostUserId,
     assignment: 'single',
     coHostUserIds: [],
+    dueBackDays: null,
     ...over,
   });
 

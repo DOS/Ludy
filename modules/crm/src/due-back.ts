@@ -15,7 +15,7 @@
 //   5. Due window: `due_on <= today_vn` and `due_on >= today_vn - 60` (60-day lookback so an old backlog is not news;
 //      `due_on` never moves during the window, so Dy is woken at most once per customer and type per due window).
 //   6. Excludes PDPL-erased contacts and opted-out contacts:
-//      - Email unsubscriptions (`ludy_email.subscription.status = 'unsubscribed'`) filtered directly in SQL via
+//      - Email unsubscriptions (status = 'unsubscribed') filtered directly in SQL via
 //        `notUnsubscribedEmailSql` before `LIMIT`/`OFFSET`.
 //      - Mail suppression (`ludy_kernel.mail_suppression`, scope `all`/`marketing`) filtered directly in SQL for browser
 //        queries (`includeMailSuppression: true`), and post-filtered fail-closed outside `mcp_company` via SYSTEM-only
