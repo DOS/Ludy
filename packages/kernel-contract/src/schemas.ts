@@ -969,6 +969,8 @@ export const zEngageProposalAbout = z.object({
     'campaignAi',
     'citationState',
     'recipientMismatch',
+    'conversationMoved',
+    'targetComment',
   ]),
   value: z.string(),
 });

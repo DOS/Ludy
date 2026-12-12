@@ -731,7 +731,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   };
   const partyName = () => (sale ? payload?.buyer.name : payload?.seller.name) || detail.data?.title || '';
   // An ads request posts nothing, and its title is the server's Vietnamese: its toasts name no one and no entry.
-  const approve = useMutation(orpc.inbox.approve.mutationOptions({ onSuccess: () => done(adsLaunch ? t(adsHeldOnly ? 'approvedCampaignHeldToast' : 'approvedCampaignToast', { name: visibleBidi(adsLaunch.plan.name), amount: f.money(adsLaunch.amount, adsLaunch.currency), from: f.date(adsLaunch.plan.startOn) }) : adsManage ? t('approvedAdsManageToast', { amount: f.money(adsManage.amount, adsManage.currency) }) : ads ? t('approvedAdsToast') : issue ? t('approvedIssueToast') : engage ? t('approvedEngageToast') : t('approvedToast', { name: partyName() })) }));
+  // A refused approval (a reply on a thread that moved on while the card was open) re-reads the card, so the note and the link to the thread show.
+  const approve = useMutation(orpc.inbox.approve.mutationOptions({ onError: () => void queryClient.invalidateQueries(), onSuccess: () => done(adsLaunch ? t(adsHeldOnly ? 'approvedCampaignHeldToast' : 'approvedCampaignToast', { name: visibleBidi(adsLaunch.plan.name), amount: f.money(adsLaunch.amount, adsLaunch.currency), from: f.date(adsLaunch.plan.startOn) }) : adsManage ? t('approvedAdsManageToast', { amount: f.money(adsManage.amount, adsManage.currency) }) : ads ? t('approvedAdsToast') : issue ? t('approvedIssueToast') : engage ? t('approvedEngageToast') : t('approvedToast', { name: partyName() })) }));
   const stepUp = isStepUpRequired(approve.error);
   // The dialog closes as soon as the approval is sent again, while the approve button is disabled and cannot take focus: once the request is over, and the page is
   // still here (an ordinary refusal), focus goes back to the button.
@@ -823,6 +824,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
     pending &&
     item.canApprove &&
     !busy &&
+    // A reply on a thread that has moved on is refused by the approval: not offered (the AI writes a new one).
+    !engage?.about.some((a) => a.label === 'conversationMoved') &&
     (plain ? (!issue || !!issueView.data) && (!ads || !adsView.isPending) : !dirty && !!payload && !blocked && unclassified === 0 && (failed === 0 || acceptFailed) && (!unverified || acceptUnverified) && latePostingValid);
   const submitApproval = () => {
     if (!item) return;
