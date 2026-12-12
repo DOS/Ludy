@@ -457,6 +457,24 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     const earlyCount = await sweepProjectsCommsScheduled({ runtime: workerRt, workerDb });
     expect(earlyCount).toBe(0);
 
+    // Org export snapshot for project_comms_message excludes pending unpublished scheduled drafts and omits search (#8340)
+    const exportedLines: Array<Record<string, unknown>> = [];
+    await workerRt.stream(
+      'kernel.org.export.snapshot',
+      { table: 'projects.project_comms_message' },
+      { actor: { type: 'system', component: 'test' }, orgId: org.orgId },
+      async (raw) => {
+        const batch = raw as { lines: string[] };
+        for (const line of batch.lines) {
+          exportedLines.push(JSON.parse(line) as Record<string, unknown>);
+        }
+      },
+    );
+    const exportedIds = exportedLines.map((row) => String(row.id));
+    expect(exportedIds).toContain(threadRes.message.id);
+    expect(exportedIds).not.toContain(scheduled1.message.id);
+    expect(exportedLines.every((row) => !('search' in row))).toBe(true);
+
     // Move scheduled1 due into the past and run worker sweep
     await withAdmin((c) =>
       c.query(

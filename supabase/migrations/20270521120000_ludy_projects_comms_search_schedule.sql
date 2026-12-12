@@ -43,11 +43,58 @@ CREATE INDEX IF NOT EXISTS project_comms_message_author_scheduled_idx
   WHERE scheduled_for IS NOT NULL AND published_at IS NULL AND deleted_at IS NULL;
 
 -- ---------------------------------------------------------------------------
--- 2. Restrictive SELECT RLS: pending scheduled messages visible only to author or system
+-- 2. Restrictive RLS: pending scheduled messages readable/mutable only by author or system
 -- ---------------------------------------------------------------------------
 DROP POLICY IF EXISTS project_comms_message_scheduled_visibility ON ludy_projects.project_comms_message;
 CREATE POLICY project_comms_message_scheduled_visibility ON ludy_projects.project_comms_message
   AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (
+    scheduled_for IS NULL
+    OR published_at IS NOT NULL
+    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND author_user_id = (SELECT ludy_kernel.ctx_user_id())
+    )
+  );
+
+DROP POLICY IF EXISTS project_comms_message_scheduled_insert ON ludy_projects.project_comms_message;
+CREATE POLICY project_comms_message_scheduled_insert ON ludy_projects.project_comms_message
+  AS RESTRICTIVE FOR INSERT TO ludy_tenant
+  WITH CHECK (
+    scheduled_for IS NULL
+    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND author_user_id = (SELECT ludy_kernel.ctx_user_id())
+    )
+  );
+
+DROP POLICY IF EXISTS project_comms_message_scheduled_update ON ludy_projects.project_comms_message;
+CREATE POLICY project_comms_message_scheduled_update ON ludy_projects.project_comms_message
+  AS RESTRICTIVE FOR UPDATE TO ludy_tenant
+  USING (
+    scheduled_for IS NULL
+    OR published_at IS NOT NULL
+    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND author_user_id = (SELECT ludy_kernel.ctx_user_id())
+    )
+  )
+  WITH CHECK (
+    scheduled_for IS NULL
+    OR published_at IS NOT NULL
+    OR (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND author_user_id = (SELECT ludy_kernel.ctx_user_id())
+    )
+  );
+
+DROP POLICY IF EXISTS project_comms_message_scheduled_delete ON ludy_projects.project_comms_message;
+CREATE POLICY project_comms_message_scheduled_delete ON ludy_projects.project_comms_message
+  AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (
     scheduled_for IS NULL
     OR published_at IS NOT NULL

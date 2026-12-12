@@ -34,6 +34,7 @@ import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
 import { shellBadges, unreadNotices } from '../lib/overview.ts';
 import { isPaletteShortcut, searchTerm } from '../lib/palette.ts';
+import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
 import { buildQuickActionEntries, buildRecentPaletteEntries } from '../lib/palette-entries.ts';
 import {
   detailSectionKeyForPath,
@@ -560,6 +561,11 @@ export function OrgLayout() {
             to: '/o/$slug/projects/$id',
             params: { slug, id: hit.projectId },
             search: { view: 'comms', channelId: hit.channelId, threadId: hit.threadId } as never,
+          }).then(() => {
+            notifyProjectViewSelect(hit.projectId, 'comms', {
+              channelId: hit.channelId,
+              threadId: hit.threadId,
+            });
           });
         },
       };

@@ -24,6 +24,7 @@ export async function sweepProjectsCommsScheduled(deps: {
 }): Promise<number> {
   const pageSize = deps.pageSize ?? SWEEP_ORG_PAGE_SIZE;
   const batchLimit = deps.batchLimit ?? SWEEP_MESSAGE_BATCH_LIMIT;
+  const seen = new Set<string>();
   let published = 0;
 
   for (let page = 0; page < SWEEP_MAX_PAGES; page += 1) {
@@ -34,6 +35,8 @@ export async function sweepProjectsCommsScheduled(deps: {
 
     let progressed = 0;
     for (const row of rows) {
+      if (seen.has(row.org_id)) continue;
+      seen.add(row.org_id);
       try {
         if (!(await deps.runtime.appOn(row.org_id, 'projects'))) continue;
         const result = await deps.runtime.execute<ProjectCommsScheduledPublishDueResult>(

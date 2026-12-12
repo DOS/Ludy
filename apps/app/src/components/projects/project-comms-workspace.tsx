@@ -947,13 +947,14 @@ export function ProjectCommsWorkspace({
                           <Input
                             id={`comms-sched-time-${item.id}`}
                             type="datetime-local"
+                            aria-invalid={!editTimeValid}
                             value={editingScheduledLocal}
                             onChange={(e) => setEditingScheduledLocal(e.target.value)}
                             data-testid={`comms-scheduled-edit-time-${item.id}`}
                             className="w-auto max-w-full text-xs max-md:min-h-11"
                           />
                           {!editTimeValid && (
-                            <span className="text-xs text-destructive">{t('comms.scheduleInvalidHint')}</span>
+                            <span role="alert" className="text-xs text-destructive">{t('comms.scheduleInvalidHint')}</span>
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1815,8 +1816,8 @@ export function ProjectCommsWorkspace({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5 text-xs">
                               <span className="font-semibold text-foreground">{authorName}</span>
-                              <time dateTime={msg.createdAt} className="text-muted-foreground tabular-nums">
-                                {f.dateTime(msg.createdAt)}
+                              <time dateTime={msg.publishedAt ?? msg.createdAt} className="text-muted-foreground tabular-nums">
+                                {f.dateTime(msg.publishedAt ?? msg.createdAt)}
                               </time>
                               {msg.editedAt && !msg.deletedAt && (
                                 <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
@@ -2170,13 +2171,14 @@ export function ProjectCommsWorkspace({
                           <Input
                             id={`comms-schedule-input-${activeThread.id}`}
                             type="datetime-local"
+                            aria-invalid={replyScheduleActive && !replyScheduleValid}
                             value={scheduledForLocal}
                             onChange={(e) => setScheduledForLocal(e.target.value)}
                             data-testid="comms-schedule-datetime-input"
                             className="w-auto max-w-full text-xs max-md:min-h-11"
                           />
                           {replyScheduleActive && !replyScheduleValid && (
-                            <span className="text-xs text-destructive" data-testid="comms-schedule-invalid-hint">
+                            <span role="alert" className="text-xs text-destructive" data-testid="comms-schedule-invalid-hint">
                               {t('comms.scheduleInvalidHint')}
                             </span>
                           )}
@@ -2629,7 +2631,7 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
                       <span className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline">{hit.projectName}</Badge>
                         <span>#{hit.channelName}</span>
-                        <span>·</span>
+                        <span aria-hidden="true">·</span>
                         <span>{hit.authorName}</span>
                       </span>
                       <time dateTime={hit.createdAt} className="tabular-nums">

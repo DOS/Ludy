@@ -617,7 +617,22 @@ export const projectCommsThreadGet = defineQuery({
     const [messagesDesc, readRow] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_projects.project_comms_message')
-        .selectAll()
+        .select([
+          'id',
+          'project_id',
+          'thread_id',
+          'author_user_id',
+          'body',
+          'mentions',
+          'linked_task_id',
+          'reactions',
+          'edited_at',
+          'deleted_at',
+          'scheduled_for',
+          'published_at',
+          'created_at',
+          'updated_at',
+        ])
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
         .where('thread_id', '=', threadRow.id)
@@ -1644,7 +1659,7 @@ export const projectCommsAiDigestSource = defineQuery({
                m.author_user_id,
                m.body,
                m.linked_task_id,
-               m.created_at
+               COALESCE(m.published_at, m.created_at) AS created_at
           FROM ludy_projects.project_comms_message m
          WHERE m.org_id = ${ctx.orgId}::uuid
            AND m.project_id = ${project.id}::uuid
@@ -1879,6 +1894,34 @@ export const projectCommsSearch = defineQuery({
     const { rows } = await sql<SearchRow>`
       WITH q AS (
         SELECT ludy_kernel.search_query(${input.q}) AS tsq
+      ),
+      matched_ids AS (
+        SELECT m.id
+          FROM ludy_projects.project_comms_message m
+          CROSS JOIN q
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND q.tsq IS NOT NULL
+           AND m.deleted_at IS NULL
+           AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+           AND m.search @@ q.tsq
+           ${input.projectId ? sql`AND m.project_id = ${input.projectId}::uuid` : sql``}
+           ${input.threadId ? sql`AND m.thread_id = ${input.threadId}::uuid` : sql``}
+        UNION
+        SELECT m.id
+          FROM ludy_projects.project_comms_thread t
+          JOIN ludy_projects.project_comms_message m
+            ON m.org_id = t.org_id
+           AND m.thread_id = t.id
+          CROSS JOIN q
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND q.tsq IS NOT NULL
+           AND t.archived_at IS NULL
+           AND ludy_kernel.search_vector(t.title) @@ q.tsq
+           AND m.deleted_at IS NULL
+           AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+           ${input.projectId ? sql`AND t.project_id = ${input.projectId}::uuid` : sql``}
+           ${input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``}
+           ${input.threadId ? sql`AND t.id = ${input.threadId}::uuid` : sql``}
       )
       SELECT m.id AS message_id,
              t.id AS thread_id,
@@ -1890,7 +1933,10 @@ export const projectCommsSearch = defineQuery({
              m.author_user_id,
              m.body,
              COALESCE(m.published_at, m.created_at) AS effective_at
-        FROM ludy_projects.project_comms_message m
+        FROM matched_ids mi
+        JOIN ludy_projects.project_comms_message m
+          ON m.org_id = ${ctx.orgId}::uuid
+         AND m.id = mi.id
         JOIN ludy_projects.project_comms_thread t
           ON t.org_id = m.org_id
          AND t.id = m.thread_id
@@ -1901,18 +1947,11 @@ export const projectCommsSearch = defineQuery({
           ON p.org_id = t.org_id
          AND p.id = t.project_id
         CROSS JOIN q
-       WHERE m.org_id = ${ctx.orgId}::uuid
-         AND q.tsq IS NOT NULL
-         AND m.deleted_at IS NULL
-         AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
-         AND t.archived_at IS NULL
+       WHERE t.archived_at IS NULL
          AND c.archived_at IS NULL
          AND p.status <> 'archived'
          AND p.is_template = false
-         ${input.projectId ? sql`AND m.project_id = ${input.projectId}::uuid` : sql``}
          ${input.channelId ? sql`AND t.channel_id = ${input.channelId}::uuid` : sql``}
-         ${input.threadId ? sql`AND m.thread_id = ${input.threadId}::uuid` : sql``}
-         AND (m.search @@ q.tsq OR ludy_kernel.search_vector(t.title) @@ q.tsq)
        ORDER BY (pg_catalog.ts_rank(m.search, q.tsq) + pg_catalog.ts_rank(ludy_kernel.search_vector(t.title), q.tsq) * 0.5) DESC,
                 COALESCE(m.published_at, m.created_at) DESC,
                 m.id DESC
@@ -2102,6 +2141,27 @@ export const projectCommsScheduledUpdate = defineCommand({
 
     if (input.body === undefined && input.scheduledFor === undefined) {
       throw new DomainError('COMMS_MESSAGE_BODY_REQUIRED', 422, 'Cần nhập nội dung hoặc thời gian hẹn gửi mới');
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_thread')
+      .select(['id', 'channel_id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.threadId)
+      .executeTakeFirst();
+    if (!thread) throw threadNotFound();
+    if (thread.archived_at !== null) {
+      throw new DomainError('COMMS_THREAD_ARCHIVED', 409, 'Chủ đề thảo luận đã được lưu trữ');
+    }
+    const channel = await ctx.trx
+      .selectFrom('ludy_projects.project_comms_channel')
+      .select(['id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.channel_id)
+      .executeTakeFirst();
+    if (!channel || channel.archived_at !== null) {
+      throw new DomainError('COMMS_CHANNEL_ARCHIVED', 409, 'Kênh thảo luận đã được lưu trữ');
     }
 
     const existing = await ctx.trx
