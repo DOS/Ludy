@@ -65,6 +65,8 @@ import { taskTitleText } from '../lib/task-title.ts';
 
 function refreshTimeQueries() {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.timeSummary.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.retainerRollover.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetHealthBrief.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
   void queryClient.invalidateQueries({ queryKey: orpc.projects.get.key() });
   void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
@@ -1580,6 +1582,8 @@ export function ProjectTimeTab({
         <>
           <ProjectBudgetSection
             projectId={projectId}
+            slug={slug}
+            timeZone={timeZone}
             summary={summary.budgetSummary}
             canManage={effectiveCanWrite && summary.canManageProject}
           />

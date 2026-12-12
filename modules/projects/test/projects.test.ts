@@ -323,6 +323,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',
+      'projects.budget.health_inputs',
+      'projects.budget.retainer_rollover',
       'projects.comms.ai_digest_source',
       'projects.comms.channel.list',
       'projects.comms.inbox.list',
