@@ -111,6 +111,9 @@ const isKindKey = (key: string): key is (typeof KIND_KEYS)[number] => (KIND_KEYS
 const isFieldKey = (key: string): key is (typeof FIELD_KEYS)[number] => (FIELD_KEYS as readonly string[]).includes(key);
 
 // The primary button of the approval page names the act of each kind (a message, a pickup, a booking), not one verb for all (#8200). A kind without words keeps the generic verb.
+// The note of a reply on a thread that has moved on; the disabled approve button points at it (aria-describedby), so a screen reader says why it is off.
+export const ENGAGE_MOVED_NOTE_ID = 'engage-conversation-moved-note';
+
 export const engageApproveKey = (kind: string): 'approveEngage' | `engageApprove.${(typeof KIND_KEYS)[number]}` => {
   const key = kind.replaceAll('.', '_');
   return isKindKey(key) ? `engageApprove.${key}` : 'approveEngage';
@@ -251,7 +254,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       )}
       {moved && (
         // A newer message arrived after the one the AI read: approving is refused, so the card says so, links the thread and the AI writes a new reply.
-        <div role="note" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" data-testid="engage-conversation-moved">
+        <div id={ENGAGE_MOVED_NOTE_ID} role="note" className="space-y-1 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" data-testid="engage-conversation-moved">
           <p>
             <strong className="font-semibold">{t('engageWarning')}: </strong>
             {t('engageAboutValue.conversationMoved')}
