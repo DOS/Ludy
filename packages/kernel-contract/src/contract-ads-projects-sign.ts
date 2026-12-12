@@ -636,6 +636,8 @@ import {
   zSignEnvelopeListResult,
   zSignEnvelopePulseInput,
   zSignEnvelopePulseResult,
+  zSignAnalyticsSummaryInput,
+  zSignAnalyticsSummaryResult,
   zSignEnvelopeSignerProgressInput,
   zSignEnvelopeSignerProgressResult,
   zSignPipelinePulseBriefInput,
@@ -1712,5 +1714,8 @@ export const signContract = {
     list: oc.input(zSignBulkListInput).output(zSignBulkListResult),
     get: oc.input(zSignBulkGetInput).output(zSignBulkGetResult),
     check_list: oc.input(zSignBulkCheckListInput).output(zSignBulkCheckListResult),
+  },
+  analytics: {
+    summary: oc.input(zSignAnalyticsSummaryInput).output(zSignAnalyticsSummaryResult),
   },
 };

@@ -66,6 +66,8 @@ import {
   type SignDirectFormField,
   type SignEnvelopePulseInput,
   type SignEnvelopePulseResult,
+  type SignAnalyticsSummaryInput,
+  type SignAnalyticsSummaryResult,
   type SignEnvelopeSignerProgressInput,
   type SignEnvelopeSignerProgressResult,
   type SignSignerProgressBucket,
@@ -324,6 +326,8 @@ export type {
   SignRadarDepositItem,
   SignEnvelopePulseInput,
   SignEnvelopePulseResult,
+  SignAnalyticsSummaryInput,
+  SignAnalyticsSummaryResult,
   SignEnvelopeSignerProgressInput,
   SignEnvelopeSignerProgressResult,
   SignSignerProgressBucket,
@@ -1155,6 +1159,9 @@ export const signApi = {
   ) => client.sign.envelope.list(input),
   getEnvelopePulse: (input: SignEnvelopePulseInput = {}): Promise<SignEnvelopePulseResult> =>
     client.sign.envelope.pulse(input),
+  getAnalyticsSummary: (
+    input: SignAnalyticsSummaryInput = {},
+  ): Promise<SignAnalyticsSummaryResult> => client.sign.analytics.summary(input),
   getSignerProgress: (
     input: SignEnvelopeSignerProgressInput = {},
   ): Promise<SignEnvelopeSignerProgressResult> => client.sign.envelope.signer_progress(input),
