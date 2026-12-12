@@ -12,6 +12,7 @@ import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { allocateAskablePayables, type SupplierPayableCandidate } from './domain/supplier-payable.ts';
 import { settledFxAmountsByDocument } from './fx-settlement.ts';
 
@@ -78,7 +79,7 @@ export async function assertInvoiceOpenOnPayableLedger(
       JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
      WHERE l.org_id = ${ctx.orgId}::uuid
        AND l.legal_entity_id = ${params.legalEntityId}::uuid
-       AND l.account_code LIKE '331%'
+       AND ${prefixConditionSql(sql.ref('l.account_code'), '331')}
        AND coalesce(x.duplicate_of, x.id) = ${params.keptPartyId}::uuid`.execute(ctx.trx);
   const balance = balRows[0]?.balance ?? '0';
   if (money(balance).lessThanOrEqualTo(0)) {
@@ -159,7 +160,7 @@ export const supplierPaymentPayable = defineQuery({
           FROM ludy_finance.journal_line l
           JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
          WHERE l.org_id = ${ctx.orgId}::uuid
-           AND l.account_code LIKE '331%'
+           AND ${prefixConditionSql(sql.ref('l.account_code'), '331')}
          GROUP BY l.legal_entity_id, coalesce(x.duplicate_of, x.id)
         HAVING pg_catalog.sum(l.credit - l.debit) > 0
       ),
@@ -212,7 +213,14 @@ export const supplierPaymentPayable = defineQuery({
                 FROM ludy_finance.supplier_bank_account_change ch
                WHERE ch.org_id = ${ctx.orgId}::uuid AND ch.party_id = b.party_id AND ch.changed_at >= pg_catalog.now() - (${SUPPLIER_BANK_CHANGE_DAYS}::int * interval '1 day')) AS changed_on
         FROM bounded b
-       WHERE b.is_reserved OR b.strictly_newer_vnd_total < b.party_balance
+       WHERE (b.is_reserved OR b.strictly_newer_vnd_total < b.party_balance)
+         AND EXISTS (
+           SELECT 1
+             FROM candidates vnd
+            WHERE vnd.legal_entity_id = b.legal_entity_id
+              AND vnd.kept_party_id = b.kept_party_id
+              AND pg_catalog.upper(pg_catalog.btrim(vnd.currency)) = 'VND'
+         )
        ORDER BY b.invoice_date_raw ASC, b.id ASC
        LIMIT ${SUPPLIER_PAYABLE_SCAN_MAX + 1}`.execute(ctx.trx);
 
@@ -240,6 +248,7 @@ export const supplierPaymentPayable = defineQuery({
         balance,
       );
       for (const row of group) {
+        if (row.currency.trim().toUpperCase() !== 'VND') continue;
         if (askable.has(row.id.toLowerCase())) {
           surviving.push(row);
         }
@@ -256,7 +265,7 @@ export const supplierPaymentPayable = defineQuery({
         invoiceNumber: (r.invoice_number ?? '').slice(0, 100),
         invoiceDate: r.invoice_date,
         amount: money(r.total).toFixed(),
-        currency: r.currency,
+        currency: 'VND',
         account: r.accounts === 1 ? 'ready' : r.accounts === 0 ? 'none' : 'many',
         accountChangedOn: r.changed_on,
       })),

@@ -61,6 +61,8 @@ export const QUEUES = {
   crmBookingZnsRemind: 'crm-booking-zns-remind',
   // Created by the Zalo ZNS order notices migration (20270517060000): zero-egress evaluator that runs crm.order.zns_auto_queue (R2 external) from R1 order/shipment events (#8178).
   crmOrderZnsAuto: 'crm-order-zns-auto',
+  // Created by the stale queued ZNS migration (20270522000000): settles Zalo ZNS sends that stayed queued past their timeout as unknown (#8201).
+  crmZnsStale: 'crm-zns-stale',
   // Created by the GHN shipping migration (20270509030000) and tracking migration (20270516040000): quotes a GHN shipping fee, creates a GHN shipment, and polls open GHN tracking status (#6823, #8176).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
@@ -269,6 +271,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   // The settle is a command; the Meet itself is made by the calendar write-back job.
   [QUEUES.crmBookingMeet]: 'none',
   [QUEUES.crmImportExpire]: 'none',
+  // The sweep only settles rows in the database (crm.booking.zns_stale_settle); it never calls Zalo.
+  [QUEUES.crmZnsStale]: 'none',
   [QUEUES.crmDealStale]: 'none',
   // The sweep asks the AI endpoint (provider:ai) for Dy's words from a contact's deal facts: no customer message, email or phone is in the request.
   [QUEUES.crmBookingPrep]: ['provider:ai'],

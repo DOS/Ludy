@@ -31208,6 +31208,7 @@ export const vi = {
         zns_remind_approved: 'Gửi tin nhắc lịch hẹn lẻ qua Zalo ZNS (do đồng nghiệp AI đề xuất, người duyệt)',
         zns_send_read: 'Đọc tin nhắc lịch Zalo ZNS đang chờ gửi',
         zns_send_settle: 'Ghi kết quả gửi tin nhắc lịch Zalo ZNS',
+        zns_stale_settle: 'Đánh dấu các tin Zalo ZNS kẹt trong hàng đợi là chưa rõ kết quả, để hạn mức tháng luôn đúng',
         suggest_slots: 'Gợi ý khung giờ hẹn cho khách',
         unlink_deal: 'Gỡ liên kết lịch hẹn khỏi cơ hội',
       },

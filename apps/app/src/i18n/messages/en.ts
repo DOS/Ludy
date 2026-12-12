@@ -31204,6 +31204,7 @@ export const en = {
         zns_remind_approved: 'Send a one-off Zalo ZNS booking reminder (asked for by an AI coworker, approved by a person)',
         zns_send_read: 'Read a queued Zalo ZNS booking reminder for delivery',
         zns_send_settle: 'Record the delivery outcome of a Zalo ZNS booking reminder',
+        zns_stale_settle: 'Mark Zalo ZNS sends that stayed queued as unclear, so the monthly cap stays true',
         suggest_slots: 'Suggest booking times to a client',
         unlink_deal: 'Unlink a booking from a deal',
       },
