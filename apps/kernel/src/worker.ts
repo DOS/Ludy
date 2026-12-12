@@ -84,7 +84,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking, sweepStaleZnsQueued } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -2123,11 +2123,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       });
     });
     await boss.schedule(QUEUES.crmOrderShipmentTrack, CRM_SHIPMENT_TRACK_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // Zalo ZNS sends that stayed queued (#8201): every 30 minutes, the ones past their timeout are settled as unknown so the monthly cap and the booking's reminder state stay true.
+    await boss.work(QUEUES.crmZnsStale, { batchSize: 1 }, async () => {
+      const { orgs, settled } = await sweepStaleZnsQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (settled > 0) console.log(`[crm-zns-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+    });
+    await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
     await dropCron(QUEUES.crmBookingPrep);
     await dropCron(QUEUES.crmOrderShipmentTrack);
+    await dropCron(QUEUES.crmZnsStale);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).

@@ -133,11 +133,12 @@ async function loadPartyActivity(
           FROM ludy_finance.purchase_document d
           JOIN ludy_kernel.party x ON x.org_id = d.org_id AND x.id = d.party_id
           LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = d.id
+          LEFT JOIN ludy_finance.journal_entry rv ON rv.org_id = v.org_id AND rv.id = v.reversal_entry_id
          WHERE d.org_id = ${ctx.orgId}::uuid
            AND d.legal_entity_id = ${legalEntityId}::uuid
            AND d.direction = 'sale'
            AND d.invoice_date <= ${asOfDate}::date
-           AND v.document_id IS NULL
+           AND (v.document_id IS NULL OR rv.entry_date > ${asOfDate}::date)
            AND coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid
       ) AS has_sales_doc,
       EXISTS (
@@ -145,11 +146,12 @@ async function loadPartyActivity(
           FROM ludy_finance.purchase_document d
           JOIN ludy_kernel.party x ON x.org_id = d.org_id AND x.id = d.party_id
           LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = d.org_id AND v.document_id = d.id
+          LEFT JOIN ludy_finance.journal_entry rv ON rv.org_id = v.org_id AND rv.id = v.reversal_entry_id
          WHERE d.org_id = ${ctx.orgId}::uuid
            AND d.legal_entity_id = ${legalEntityId}::uuid
            AND d.direction = 'purchase'
            AND d.invoice_date <= ${asOfDate}::date
-           AND v.document_id IS NULL
+           AND (v.document_id IS NULL OR rv.entry_date > ${asOfDate}::date)
            AND coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid
       ) AS has_purchase_doc`.execute(ctx.trx);
   return (
@@ -213,6 +215,7 @@ async function loadPartyDocumentsForOpenInvoices(
     .selectFrom('ludy_finance.purchase_document as d')
     .innerJoin('ludy_kernel.party as x', (join) => join.onRef('x.org_id', '=', 'd.org_id').onRef('x.id', '=', 'd.party_id'))
     .leftJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
+    .leftJoin('ludy_finance.journal_entry as rv', (join) => join.onRef('rv.org_id', '=', 'v.org_id').onRef('rv.id', '=', 'v.reversal_entry_id'))
     .select(['d.id', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.due_date', 'd.total', 'd.currency', 'd.foreign_total'])
     .where('d.org_id', '=', ctx.orgId)
     .where('d.legal_entity_id', '=', legalEntityId)
@@ -221,7 +224,7 @@ async function loadPartyDocumentsForOpenInvoices(
     .where(
       sql<boolean>`exists (select 1 from ludy_finance.journal_entry e where e.org_id = d.org_id and e.source_type = 'finance.purchase_document' and e.source_id = d.id and e.entry_date <= ${asOfDate}::date)`,
     )
-    .where('v.document_id', 'is', null)
+    .where(sql<boolean>`(v.document_id IS NULL OR rv.entry_date > ${asOfDate}::date)`)
     .where(sql<boolean>`coalesce(x.duplicate_of, x.id) = ${keptPartyId}::uuid`)
     .orderBy('d.invoice_date', 'desc')
     .orderBy('d.id')
