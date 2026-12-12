@@ -30690,7 +30690,7 @@ export const vi = {
         list: 'Xem danh sách khách hàng',
       },
       explain: {
-        access: 'Kiểm tra quyền xem pháp nhân cho ghi chú của trợ lý',
+        access: 'Kiểm tra quyền xem pháp nhân cho ghi chú của đồng nghiệp AI',
       },
       depreciation: {
         prepare: 'Chuẩn bị đề xuất khấu hao và phân bổ',
