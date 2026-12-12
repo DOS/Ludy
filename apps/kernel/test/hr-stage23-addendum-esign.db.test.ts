@@ -337,6 +337,34 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       }),
     ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_SOURCE_MISMATCH', status: 422 });
 
+    const { envelopeId: envEmployeeSourceId } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      draftAddendum.addendumId,
+      'hr_contract',
+      empId,
+    );
+    await expect(
+      o.exec(o.owner, 'hr.addendum.esign.link', {
+        addendumId: draftAddendum.addendumId,
+        signEnvelopeId: envEmployeeSourceId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_SOURCE_MISMATCH', status: 422 });
+
+    const { envelopeId: envNullSourceId } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      draftAddendum.addendumId,
+      'hr_contract',
+      undefined,
+    );
+    await expect(
+      o.exec(o.owner, 'hr.addendum.esign.link', {
+        addendumId: draftAddendum.addendumId,
+        signEnvelopeId: envNullSourceId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_SOURCE_MISMATCH', status: 422 });
+
     // Cross-org envelope returns 404.
     await expect(
       o2.exec(o2.owner, 'hr.addendum.esign.link', {
@@ -360,10 +388,26 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       syncedAt: null,
     });
 
+    // Idempotent re-link with the SAME pending envelope succeeds cleanly.
+    const idempotentRelink = await o.exec<HrAddendumView>(o.owner, 'hr.addendum.esign.link', {
+      addendumId: draftAddendum.addendumId,
+      signEnvelopeId: envValid1,
+    });
+    expect(idempotentRelink.signEnvelopeId).toBe(envValid1);
+    expect(idempotentRelink.esignStatus).toBe('pending_sign');
+
+    // Linking a DIFFERENT envelope while pending_sign rejects with 409 HR_ADDENDUM_ESIGN_ALREADY_LINKED.
+    const { envelopeId: envOtherForSame } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      draftAddendum.addendumId,
+      'hr_contract',
+      draftAddendum.addendumId,
+    );
     await expect(
       o.exec(o.owner, 'hr.addendum.esign.link', {
         addendumId: draftAddendum.addendumId,
-        signEnvelopeId: envValid1,
+        signEnvelopeId: envOtherForSame,
       }),
     ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_ALREADY_LINKED', status: 409 });
 
@@ -397,6 +441,12 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
     const empBeforeSync = await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: empId }, asMfa(o.owner));
     expect(empBeforeSync.employments).toHaveLength(1);
     expect(empBeforeSync.jobTitle).toBe('Chuyên viên Nhân sự');
+
+    // Batch sync after a declined addendum must exclude the terminal declined row so it cannot starve active ones.
+    const batchAfterDeclined = await o.exec<HrAddendumEsignSyncResult>(o.owner, 'hr.addendum.esign.sync', {
+      employeeId: empId,
+    });
+    expect(batchAfterDeclined.checkedCount).toBe(0);
 
     // Re-link a fresh envelope after declined -> succeeds cleanly!
     const { fileId: file2, envelopeId: envValid2 } = await ingestPdfAndCreateEnvelope(
@@ -483,6 +533,60 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
     });
     const empAfterRepeat = await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: empId }, asMfa(o.owner));
     expect(empAfterRepeat.employments).toHaveLength(2);
+
+    // 5b. Regression: title-only addendum pointing to original E0 after raise E1 (20500000.50) must preserve 20500000.50!
+    const titleOnlyAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empId,
+      employmentId: baseEmploymentId,
+      addendumNumber: 'PL-TITLE-2026-07',
+      effectiveOn: '2026-07-01',
+      changeSummary: 'Bổ nhiệm Phó phòng Nhân sự, giữ nguyên mức lương hiện hưởng.',
+      previousTitle: 'Trưởng nhóm Nhân sự',
+      newTitle: 'Phó phòng Nhân sự',
+      issueImmediately: true,
+    });
+    const { fileId: titleFile, envelopeId: titleEnv } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      titleOnlyAdd.addendumId,
+      'hr_contract',
+      titleOnlyAdd.addendumId,
+    );
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId: titleOnlyAdd.addendumId,
+      signEnvelopeId: titleEnv,
+    });
+    await setEnvelopeStatus(o.orgId, titleEnv, 'completed', titleFile);
+    const titleSync = await o.exec<HrAddendumEsignSyncResult>(o.owner, 'hr.addendum.esign.sync', {
+      addendumId: titleOnlyAdd.addendumId,
+    });
+    expect(titleSync.syncedCount).toBe(1);
+    const empAfterTitleOnly = await o.query<HrEmployee>(o.owner, 'hr.payroll.employee.get', { employeeId: empId }, asMfa(o.owner));
+    expect(empAfterTitleOnly.jobTitle).toBe('Phó phòng Nhân sự');
+    expect(empAfterTitleOnly.employments[0]).toMatchObject({
+      effectiveFrom: '2026-07-01',
+      baseWage: '20500000.50',
+    });
+
+    // Linking an envelope already linked to another addendum is rejected with 409 HR_ADDENDUM_ESIGN_ALREADY_LINKED.
+    const unlinkedAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empId,
+      employmentId: baseEmploymentId,
+      addendumNumber: 'PL-UNLINKED-DUP-ENV',
+      effectiveOn: '2026-07-15',
+      changeSummary: 'Phụ lục kiểm tra trùng hồ sơ ký số.',
+      issueImmediately: true,
+    });
+    await expect(
+      o.exec(o.owner, 'hr.addendum.esign.link', {
+        addendumId: unlinkedAdd.addendumId,
+        signEnvelopeId: envValid2,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ADDENDUM_ESIGN_ALREADY_LINKED', status: 409 });
+    await o.exec(o.owner, 'hr.addendum.void', {
+      addendumId: unlinkedAdd.addendumId,
+      reason: 'Dọn dẹp phụ lục test',
+    });
 
     // Synced addendum cannot be voided, re-linked, or altered in SQL.
     await expect(

@@ -117,12 +117,28 @@ export const addendumEsignLink = defineCommand({
       addendum.synced_employment_id !== null ||
       addendum.esign_status === 'completed' ||
       (addendum.sign_envelope_id !== null &&
+        addendum.sign_envelope_id !== input.signEnvelopeId &&
         (addendum.esign_status === 'pending_sign' || addendum.esign_status === null))
     ) {
       throw new DomainError(
         'HR_ADDENDUM_ESIGN_ALREADY_LINKED',
         409,
         'Phụ lục này đã gắn hồ sơ ký số đang xử lý hoặc đã đồng bộ',
+      );
+    }
+
+    const duplicateLink = await ctx.trx
+      .selectFrom('ludy_hr.contract_addendum')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('sign_envelope_id', '=', input.signEnvelopeId)
+      .where('id', '!=', addendum.id)
+      .executeTakeFirst();
+    if (duplicateLink) {
+      throw new DomainError(
+        'HR_ADDENDUM_ESIGN_ALREADY_LINKED',
+        409,
+        'Hồ sơ ký số này đã được gắn vào một phụ lục hợp đồng khác',
       );
     }
 
@@ -145,11 +161,11 @@ export const addendumEsignLink = defineCommand({
         'Hồ sơ ký số gắn vào phụ lục phải sử dụng sourceKind = hr_contract',
       );
     }
-    if (env.sourceId !== null && env.sourceId !== addendum.id && env.sourceId !== addendum.employee_id) {
+    if (env.sourceId !== addendum.id) {
       throw new DomainError(
         'HR_ADDENDUM_ESIGN_SOURCE_MISMATCH',
         422,
-        'Hồ sơ ký số này không khớp với phụ lục hoặc nhân viên tương ứng',
+        'Hồ sơ ký số này không khớp với phụ lục hợp đồng tương ứng',
       );
     }
 
@@ -261,7 +277,9 @@ async function applyCompletedAddendum(
   }
 
   const base =
-    (addendum.employment_id ? empRows.find((r) => r.id === addendum.employment_id) : undefined) ?? empRows[0];
+    empRows.find((r) => iso(r.effective_from) < effectiveOn) ??
+    (addendum.employment_id ? empRows.find((r) => r.id === addendum.employment_id) : undefined) ??
+    empRows[0];
   if (!base) {
     throw new DomainError(
       'HR_EMPLOYMENT_NOT_FOUND',
@@ -440,6 +458,13 @@ export const addendumEsignSync = defineCommand({
 
     if (input.addendumId !== undefined) {
       q = q.where('a.id', '=', input.addendumId);
+    } else {
+      q = q.where((eb) =>
+        eb.or([
+          eb('a.esign_status', 'is', null),
+          eb('a.esign_status', 'in', ['pending_sign', 'completed']),
+        ]),
+      );
     }
     if (input.employeeId !== undefined) {
       q = q.where('a.employee_id', '=', input.employeeId);

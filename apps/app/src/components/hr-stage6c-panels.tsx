@@ -226,9 +226,6 @@ export function HrAddendumPanel({
   });
 
   const addendums: readonly HrAddendumView[] = listQ.data ?? [];
-  const pendingEsignSyncCount = addendums.filter(
-    (item) => item.status === 'issued' && item.signEnvelopeId !== null && item.syncedEmploymentId === null,
-  ).length;
   const signAddendumIdChunks: string[][] = [];
   if (signEnabled && !employee.erased) {
     const signIds = addendums
@@ -259,6 +256,16 @@ export function HrAddendumPanel({
       signEnvelopeByAddendum.set(env.sourceId, env);
     }
   }
+  const pendingEsignSyncCount = addendums.filter((item) => {
+    if (item.status !== 'issued' || item.signEnvelopeId === null || item.syncedEmploymentId !== null) {
+      return false;
+    }
+    const liveEnv = signEnvelopeByAddendum.get(item.id);
+    if (liveEnv) {
+      return liveEnv.status === 'sent' || liveEnv.status === 'in_progress' || liveEnv.status === 'completed';
+    }
+    return item.esignStatus === null || item.esignStatus === 'pending_sign' || item.esignStatus === 'completed';
+  }).length;
   const active = employee.endedOn === null;
   const selectedEmployment =
     employee.employments.find((item) => item.id === employmentId) ?? latestEmployment;

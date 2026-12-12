@@ -302,5 +302,21 @@ describe('HR Stage 23 S23-2 addendum eSign bridge UI & i18n (#8479)', () => {
     }
 
     expect(renderLocale(<HrAddendumEsignSyncBar employeeId={EMP_ID} pendingCount={0} />, 'vi')).toBe('');
+
+    // Terminal declined/voided/expired rows must NOT render the 1-click sync bar.
+    const declinedOnly = makeAddendum({
+      id: '00000000-0000-7000-8000-000000002354',
+      addendumNumber: 'PL-DECLINED',
+      signEnvelopeId: ENV_PENDING_ID,
+      esignStatus: 'declined',
+    });
+    cache.current.setQueryData(['hr', 'addendum', 'list', { employeeId: EMP_ID }], [declinedOnly]);
+    cache.current.setQueryData(
+      ['sign', 'envelope', 'by_source', { sourceKind: 'hr_contract', sourceIds: [declinedOnly.id] }],
+      { items: [] },
+    );
+    const htmlDeclinedOnly = renderLocale(<HrAddendumPanel employee={SAMPLE_EMPLOYEE} signEnabled={true} />, 'vi');
+    expect(htmlDeclinedOnly).toContain('Đã từ chối ký eSign');
+    expect(htmlDeclinedOnly).not.toContain('data-testid="hr-addendum-esign-sync-bar"');
   });
 });
