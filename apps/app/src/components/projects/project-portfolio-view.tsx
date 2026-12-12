@@ -181,7 +181,6 @@ function InlineScheduleEditor({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         data-testid={`portfolio-schedule-trigger-${project.id}`}
-        aria-label={t('editDatesAria', { name: project.name })}
         render={
           <Button
             type="button"
@@ -191,6 +190,7 @@ function InlineScheduleEditor({
           />
         }
       >
+        <span className="sr-only">{t('editDatesAria', { name: project.name })}: </span>
         {dateDisplay}
       </PopoverTrigger>
       <PopoverContent className="w-72" data-testid={`portfolio-schedule-popover-${project.id}`}>

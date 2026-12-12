@@ -217,6 +217,10 @@ describe('Wave 17E Slice 3: @Vy Monday Portfolio Executive Brief UI (Refs #8341)
     expect(html).toContain('tabindex="0"');
     expect(html).toContain('role="region"');
     expect(html).toContain('Bảng tổng hợp danh mục nhiều dự án');
+    // WCAG 2.5.3 (label-content-name-mismatch): schedule trigger keeps visible date inside accessible name via sr-only prefix.
+    expect(html).toContain(`data-testid="portfolio-schedule-trigger-${SAMPLE_PROJECT.id}"`);
+    expect(html).not.toContain(`aria-label="Chỉnh lịch cho dự án ${SAMPLE_PROJECT.name}"`);
+    expect(html).toContain(`Chỉnh lịch cho dự án ${SAMPLE_PROJECT.name}: `);
   });
 
   it('renders deterministic brief dialog in Vietnamese with editable draft, KPI cards (no dl), and 3 human actions', () => {
