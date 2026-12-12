@@ -542,7 +542,7 @@ export function StockOpeningPanel({
             confirm={t('submitConfirm.confirm')}
             onConfirm={() => {
               setConfirmOpen(false);
-              record.mutate();
+              if (!record.isPending) record.mutate();
             }}
           />
         </Card>

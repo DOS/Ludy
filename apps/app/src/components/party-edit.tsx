@@ -193,44 +193,47 @@ export function MergeParty({ party, others, ns }: { party: EditableParty; others
   const label = (p: { name: string; taxCode: string | null }) => (p.taxCode ? `${p.name} (${p.taxCode})` : p.name);
   const keepParty = others.find((o) => o.id === keepId);
   return (
-    <form
-      className="flex flex-wrap items-end gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (keepId && keepParty && !mark.isPending) setConfirmOpen(true);
-      }}
-    >
-      <div className="flex flex-col gap-1">
-        <Label htmlFor={`merge-${party.id}`}>{t('mergeInto')}</Label>
-        <NativeSelect
-          id={`merge-${party.id}`}
-          size="sm"
-          className="min-h-11 w-72 max-w-full"
-          disabled={mark.isPending}
-          value={keepId}
-          onChange={(e) => setKeepId(e.target.value)}
-        >
-          <NativeSelectOption value="">{t('mergeChoose')}</NativeSelectOption>
-          {others
-            .filter((o) => o.id !== party.id)
-            .map((o) => (
-              <NativeSelectOption key={o.id} value={o.id}>
-                {o.taxCode ? `${o.name} · ${o.taxCode}` : o.name}
-              </NativeSelectOption>
-            ))}
-        </NativeSelect>
-      </div>
-      <Button
-        type="submit"
-        variant="outline"
-        size="sm"
-        className="min-h-11"
-        loading={mark.isPending}
-        disabled={!keepId || !keepParty || mark.isPending}
-        data-testid="party-merge-submit"
+    <>
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (keepId && keepParty && !mark.isPending) setConfirmOpen(true);
+        }}
       >
-        {t('merge')}
-      </Button>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`merge-${party.id}`}>{t('mergeInto')}</Label>
+          <NativeSelect
+            id={`merge-${party.id}`}
+            size="sm"
+            className="min-h-11 w-72 max-w-full"
+            disabled={mark.isPending}
+            value={keepId}
+            onChange={(e) => setKeepId(e.target.value)}
+          >
+            <NativeSelectOption value="">{t('mergeChoose')}</NativeSelectOption>
+            {others
+              .filter((o) => o.id !== party.id)
+              .map((o) => (
+                <NativeSelectOption key={o.id} value={o.id}>
+                  {o.taxCode ? `${o.name} · ${o.taxCode}` : o.name}
+                </NativeSelectOption>
+              ))}
+          </NativeSelect>
+        </div>
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          className="min-h-11"
+          loading={mark.isPending}
+          disabled={!keepId || !keepParty || mark.isPending}
+          data-testid="party-merge-submit"
+        >
+          {t('merge')}
+        </Button>
+        {mark.error && <ErrorText>{errorMessage(mark.error)}</ErrorText>}
+      </form>
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
@@ -242,11 +245,10 @@ export function MergeParty({ party, others, ns }: { party: EditableParty; others
         confirm={t('mergeConfirmAction')}
         onConfirm={() => {
           setConfirmOpen(false);
-          if (keepId) mark.mutate({ partyId: party.id, keepId });
+          if (keepId && !mark.isPending) mark.mutate({ partyId: party.id, keepId });
         }}
       />
-      {mark.error && <ErrorText>{errorMessage(mark.error)}</ErrorText>}
-    </form>
+    </>
   );
 }
 

@@ -223,10 +223,10 @@ describe('Issue #8443 stock & party confirmations, busy guards, 375px layout, an
     expect(clientCalls).toHaveLength(2);
     expect(clientCalls[1]).toEqual({ path: 'stock.counts.cancel', variables: { countId: 'cnt-1' } });
 
-    // Shared busy guard: when any mutation is pending, both sibling dialogs are disabled.
+    // Shared busy guard: when only confirmPlain (mutation index 1) is pending, both sibling dialogs are disabled.
     asked.length = 0;
     pendingFlags.counter = 0;
-    pendingFlags.all = true;
+    pendingFlags.index = 1;
     await renderInOrgRoute(<StockCounts legalEntityId={undefined} ready canWrite />);
     expect(asked).toHaveLength(2);
     for (const dialog of asked) {
@@ -309,10 +309,10 @@ describe('Issue #8443 stock & party confirmations, busy guards, 375px layout, an
     expect(clientCalls).toHaveLength(2);
     expect(clientCalls[1]).toEqual({ path: 'stock.transfers.cancel', variables: { transferId: 'tr-1' } });
 
-    // Shared busy guard disables both Confirm and Cancel while pending.
+    // Shared busy guard: when only confirmTransfer (mutation index 2) is pending, both Confirm and Cancel are disabled.
     asked.length = 0;
     pendingFlags.counter = 0;
-    pendingFlags.all = true;
+    pendingFlags.index = 2;
     await renderInOrgRoute(
       <StockTransfersSection
         legalEntityId={undefined}
