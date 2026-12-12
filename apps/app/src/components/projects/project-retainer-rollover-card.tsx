@@ -168,7 +168,9 @@ export function ProjectRetainerRolloverCard({
                             : t('retainerQuotaUnset')}
                       </TableCell>
                       <TableCell className="text-right text-xs text-foreground tabular-nums">
-                        {formatDecimalHours(period.usedBillableHours, locale)} h
+                        {period.allocatedHours === null && period.allocatedAmount !== null
+                          ? `${formatDecimalMoney(period.usedAmount, locale)} ${data.currency}`
+                          : `${formatDecimalHours(period.usedBillableHours, locale)} h`}
                       </TableCell>
                       <TableCell
                         className={cn(

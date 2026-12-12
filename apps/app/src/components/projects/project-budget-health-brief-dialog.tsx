@@ -147,18 +147,17 @@ export function ProjectBudgetHealthBriefDialog({
   const handleOpenDraftInvoice = () => {
     if (!brief || !financeInstalled || !slug) return;
     const unbilledDec = money(brief.metrics.unbilledAmount);
-    const hoursDec = money(brief.metrics.billableHours);
-    const unitPrice =
-      unbilledDec.greaterThan(ZERO) && hoursDec.greaterThan(ZERO)
-        ? unbilledDec.div(hoursDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
-        : unbilledDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
-    const quantity = hoursDec.greaterThan(ZERO) ? brief.metrics.billableHours : '1.00';
+    const hasUnbilled = unbilledDec.greaterThan(ZERO);
     const search = buildSalesInvoiceTimeHandoffSearch({
       description: suggestionText.trim() || brief.projectName,
       reference: brief.suggestedInvoiceRef ?? `PROJ-${brief.projectId.replace(/-/g, '').slice(0, 8).toUpperCase()}`,
-      quantity,
-      unit: locale === 'en' ? 'hour' : 'giờ',
-      unitPrice,
+      ...(hasUnbilled
+        ? {
+            quantity: '1',
+            unit: locale === 'en' ? 'batch' : 'gói',
+            unitPrice: unbilledDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
+          }
+        : {}),
       partyId: brief.clientPartyId,
     });
     onOpenChange(false);

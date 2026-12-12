@@ -108,7 +108,7 @@ test('Wave 17B end-to-end: retainer budget, billable burn, rollover card, @Vy ri
   const nonBillableForm = page.getByTestId('project-time-entry-form');
   await expect(nonBillableForm).toBeVisible();
   await nonBillableForm.getByLabel('Thời lượng (phút, 1 đến 14.400)').fill('360');
-  await nonBillableForm.getByLabel('Giờ tính phí cho khách hàng').uncheck();
+  await nonBillableForm.getByRole('checkbox', { name: 'Giờ tính phí cho khách hàng' }).uncheck();
   await nonBillableForm.getByRole('button', { name: 'Lưu lượt giờ' }).click();
   await expect(nonBillableForm).toBeHidden();
 

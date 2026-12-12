@@ -228,7 +228,7 @@ export function buildDeterministicProjectBudgetHealthBrief(
     if (riskStatus === 'over_budget') {
       draftSuggestion = `Change-order draft for ${cleanName}: ${billableHours} billable hours (${spent} ${metrics.currency}) recorded; propose adding budget coverage or billing completed overage before continuing.`;
     } else if (unbilledPositive) {
-      draftSuggestion = `Draft invoice line for ${cleanName}: unbilled billable project services (${billableHours} h) totaling ${unbilled} ${metrics.currency}.`;
+      draftSuggestion = `Draft invoice line for ${cleanName}: unbilled billable project services totaling ${unbilled} ${metrics.currency}.`;
     } else if (riskStatus === 'watch') {
       draftSuggestion = `Scope check note for ${cleanName}: non-billable share is ${nonBillablePct}% with ${metrics.overdueTaskCount} overdue tasks; confirm out-of-scope items before further delivery.`;
     }
@@ -271,7 +271,7 @@ export function buildDeterministicProjectBudgetHealthBrief(
   if (riskStatus === 'over_budget') {
     draftSuggestion = `Đề xuất phụ lục phát sinh cho dự án ${cleanName}: đã ghi ${billableHours} giờ tính phí (${spent} ${metrics.currency}), cần bổ sung hạn mức hoặc nghiệm thu phần vượt dự toán trước khi triển khai tiếp.`;
   } else if (unbilledPositive) {
-    draftSuggestion = `Đề xuất dòng hóa đơn nháp dự án ${cleanName}: dịch vụ dự án chưa lập hóa đơn (${billableHours} giờ) trị giá ${unbilled} ${metrics.currency}.`;
+    draftSuggestion = `Đề xuất dòng hóa đơn nháp dự án ${cleanName}: dịch vụ dự án chưa lập hóa đơn trị giá ${unbilled} ${metrics.currency}.`;
   } else if (riskStatus === 'watch') {
     draftSuggestion = `Ghi chú chốt phạm vi dự án ${cleanName}: tỷ lệ giờ không tính phí đạt ${nonBillablePct}% với ${metrics.overdueTaskCount} việc quá hạn, đề xuất thống nhất phần phát sinh trước khi thực hiện thêm.`;
   }
@@ -374,7 +374,7 @@ function buildAllowedSummaryInput(input: ProjectBudgetHealthBriefAgentInput): Pi
 
   return {
     language,
-    period: { from: '2026-01-01', to: '2026-01-01', previousFrom: '2026-01-01', previousTo: '2026-01-01', days: 1 },
+    period: { from: '', to: '', previousFrom: '', previousTo: '', days: 0 },
     figures,
     channels,
   };
@@ -392,7 +392,7 @@ function validatePlainSegment(
   const trimmedRaw = raw.trim();
   if (MARKDOWN_OR_URL_RE.test(trimmedRaw) || trimmedRaw.includes('](')) return null;
   const stripped = plainLine(raw.replace(LEADING_BULLET_RE, ''), maxLen);
-  if (!stripped) return null;
+  if (!stripped || stripped.length > maxLen) return null;
   if (hasAutonomousActionDirective(stripped)) return null;
   if (NON_ASCII_DIGIT_RE.test(stripped)) return null;
   if (hasObfuscatedContactOrLink(stripped) || hasAddress(stripped)) return null;
