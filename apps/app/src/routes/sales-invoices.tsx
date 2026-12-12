@@ -1173,9 +1173,28 @@ const DRAFT_ERRORS = [
 type DraftErrorCode = (typeof DRAFT_ERRORS)[number];
 const isDraftError = (code: string): code is DraftErrorCode => (DRAFT_ERRORS as readonly string[]).includes(code);
 
+// Deleting a draft cannot be taken back, so the button asks first, naming the buyer, the total and the date (#8169).
+export function DraftDeleteAction({ draft, pending, onDelete }: { draft: EInvoiceDraftSummary; pending: boolean; onDelete: () => void }) {
+  const t = useTranslations('salesInvoices');
+  const f = useFormat();
+  return (
+    <ConfirmDialog
+      render={<Button variant="ghost" size="sm" loading={pending} data-testid="invoice-delete" />}
+      title={t('deleteConfirm.title', { total: f.money(draft.total, 'VND') })}
+      description={t('deleteConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
+      confirm={t('deleteConfirm.yes')}
+      cancel={t('deleteConfirm.keep')}
+      destructive
+      onConfirm={onDelete}
+    >
+      {t('delete')}
+    </ConfirmDialog>
+  );
+}
+
 // Asking to issue a draft (ADR-0044 point 3): the request is made here and the approval is an owner's or an admin's, who may be the one asking when nobody else can
 // approve (the one-person path). The approval needs a fresh second factor; where another person must approve, the request waits in the Inbox.
-function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canApprove: boolean }) {
+export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canApprove: boolean }) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
   const [requestKey] = useState(() => crypto.randomUUID());
@@ -1551,17 +1570,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                     <Button variant="ghost" size="sm" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
                       {t('edit')}
                     </Button>
-                    <ConfirmDialog
-                      render={<Button variant="ghost" size="sm" loading={remove.isPending && remove.variables === d.id} data-testid="invoice-delete" />}
-                      title={t('deleteConfirm.title', { total: f.money(d.total, 'VND') })}
-                      description={t('deleteConfirm.description', { buyer: d.buyerName ?? t('consumerName'), date: f.date(d.date) })}
-                      confirm={t('deleteConfirm.yes')}
-                      cancel={t('deleteConfirm.keep')}
-                      destructive
-                      onConfirm={() => remove.mutate(d.id)}
-                    >
-                      {t('delete')}
-                    </ConfirmDialog>
+                    <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
                   </span>
                 )}
               </TableCell>

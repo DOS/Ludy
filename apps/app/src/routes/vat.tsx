@@ -577,7 +577,7 @@ function CarryForward({ data, text, onChange }: { data: VatReport; text: string;
 // The period's return as filed (#1400): owners, admins and the entity's chief accountant (#1508) mark it filed with [22],
 // [25] and [43] as on the return, which
 // the next period's [22] starts from, and the tax calendar marks it done; or take both marks back.
-function FiledReturn({
+export function FiledReturn({
   data,
   carried,
   deduct25,
