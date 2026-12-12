@@ -79,6 +79,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       kind: 'comment_thread' | 'direct' | 'email';
       externalUserId: string;
       senderUnverified?: boolean;
+      linkedBy?: 'person' | 'grant';
       messages: Array<{ body: string; direction?: 'in' | 'out'; removed?: boolean }>;
     },
   ) {
@@ -94,8 +95,8 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       [o.orgId, identityId, opts.provider, opts.externalUserId, opts.partyId],
     );
     await adminPool.query(
-      'INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, sender_unverified, last_inbound_at, last_message_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())',
-      [o.orgId, conversationId, connectionId, opts.kind, `thread-${randomUUID().slice(0, 8)}`, identityId, opts.partyId, opts.senderUnverified ?? false],
+      'INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, sender_unverified, last_inbound_at, last_message_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $8, now(), now())',
+      [o.orgId, conversationId, connectionId, opts.kind, `thread-${randomUUID().slice(0, 8)}`, identityId, opts.partyId, opts.senderUnverified ?? false, opts.linkedBy ?? 'person'],
     );
     let seq = 0;
     for (const m of opts.messages) {
@@ -249,6 +250,34 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       [o.orgId],
     );
     expect(Number(auditRes.rows[0]?.n ?? 0)).toBe(0);
+  });
+
+  it('suggests nothing from a thread a connected AI app linked to the customer until a person confirms the link (#8221)', async () => {
+    const o = await org();
+    const { partyId } = await execute<{ partyId: string; version: number }>(o, 'kernel.party.create', { kind: 'person', name: 'Khách Bị Gắn Nhầm' });
+    const strangerMail = await insertConversation(o, {
+      partyId,
+      provider: 'email',
+      kind: 'email',
+      externalUserId: 'stranger@elsewhere.test',
+      linkedBy: 'grant',
+      messages: [{ body: 'Gọi cho tôi theo SĐT 0911222333' }],
+    });
+    const strangerChat = await insertConversation(o, {
+      partyId,
+      provider: 'whatsapp',
+      kind: 'direct',
+      externalUserId: '+84944555666',
+      linkedBy: 'grant',
+      messages: [{ body: 'Xin chào' }],
+    });
+    expect((await suggest(o, { partyId })).fields).toEqual([]);
+    expect((await suggest(o, { partyId, conversationId: strangerMail.conversationId })).fields).toEqual([]);
+
+    // A person confirms the link on one thread: only that thread becomes a source.
+    await adminPool.query("UPDATE ludy_kernel.conversation SET party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [o.orgId, strangerChat.conversationId]);
+    const confirmed = await suggest(o, { partyId });
+    expect(confirmed.fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([['phone', '+84944555666', 'whatsapp_sender']]);
   });
 
   it('extracts WhatsApp sender & host-scoped confirmed bookings, preserves populated fields on apply, and enforces optimistic version lock', async () => {
