@@ -25,7 +25,17 @@ const CANARY = 'BÍ MẬT-3860';
 const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
+const CONTACT_KEYS = ['address', 'displayName', 'idTail', 'partyId', 'partyName'];
+// Step 0 (#8183): `hasShareConsent` (strict boolean: whether a Decree 13 Zalo OA share-info consent record exists for the thread/contact, never proof text, purpose text, phone, or address) joins `thread.contact` in Step 1. Optional here before Step 1 adds it; when present, it must be a boolean. Step 1 graduates it into CONTACT_KEYS.
+const CONTACT_KEYS_PENDING = ['hasShareConsent'];
 const MESSAGE_KEYS = ['authorKind', 'authorName', 'body', 'bodyTruncated', 'direction', 'hidden', 'id', 'images', 'removed', 'sendErrorCode', 'sendState', 'sentAt', 'seq', 'tainted'];
+
+function expectContactShape(contact: Thread['contact'], label: string): void {
+  const contactKeys = Object.keys(contact).sort();
+  expect(contactKeys.filter((k) => !CONTACT_KEYS_PENDING.includes(k)), label).toEqual(CONTACT_KEYS);
+  expect(contactKeys.filter((k) => !CONTACT_KEYS.includes(k) && !CONTACT_KEYS_PENDING.includes(k)), label).toEqual([]);
+  if ('hasShareConsent' in contact) expect(typeof contact.hasShareConsent, label).toBe('boolean');
+}
 
 interface Thread {
   id: string;
@@ -205,7 +215,7 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
     const listed = await list('owner', 'company');
     for (const thread of listed.conversations) {
       expect(Object.keys(thread).sort(), thread.id).toEqual(THREAD_KEYS);
-      expect(Object.keys(thread.contact).sort()).toEqual(['address', 'displayName', 'idTail', 'partyId', 'partyName']);
+      expectContactShape(thread.contact, thread.id);
       expect(thread.tainted).toBe(true);
       for (const text of [thread.preview, thread.contact.displayName ?? '', thread.contact.idTail]) expect(text, thread.id).not.toMatch(HIDDEN_IN_LINE);
       // The platform id leaves as its last four characters; only an email thread carries the sender's address.
@@ -246,6 +256,8 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
     expect(json).not.toContain('u-a1c-12345678');
     expect(detail.earlierBefore).toBeNull();
     expect(detail.conversation.id).toBe(conv.a1c);
+    expect(Object.keys(detail.conversation).sort()).toEqual(THREAD_KEYS);
+    expectContactShape(detail.conversation.contact, detail.conversation.id);
   });
 
   it('caps the pages: more than 30 threads or more than 50 messages in one request is refused, and a message number past the database\'s range too', async () => {

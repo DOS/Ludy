@@ -239,7 +239,11 @@ const CRM_READS: readonly string[] = [
 ];
 
 // #8175 (Meta Lead Ads PR 2, step 0): `kernel.wake.leads:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.lead_new` (conversation id and timestamp only; never customer name, phone, email, or form answers). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const KERNEL_WAKE_READS_PENDING: readonly string[] = ['kernel.wake.leads:ludy.read'];
+// #8183 (Zalo OA share-info card, step 0): `kernel.wake.contact_shares:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.contact_shared` (shareId, conversationId, partyId, and sharedAt only; never phone, name, address, or purpose text), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+const KERNEL_WAKE_READS_PENDING: readonly string[] = [
+  'kernel.wake.leads:ludy.read',
+  'kernel.wake.contact_shares:ludy.read',
+];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];
@@ -355,6 +359,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   const PROPOSALS_PENDING: Record<string, string> = {
     // Step 1 of 2 for #8178: the twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
     'crm.order.zns_notify_approved': 'ludy.engage.write',
+    // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window; it runs only from an approved proposal, as the approver.
+    'kernel.conversation.request_info_approved': 'ludy.engage.write',
   };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
@@ -389,6 +395,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
       if (q.name === 'crm.mcp.zns_status') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'kernel.wake.contact_shares') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
@@ -594,6 +601,33 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     const grant = await insertGrant(orgA, users.ownerA);
     const error = await refusal(runtime.orgless(async () => runtime.execute('kernel.mcp.grant.revoke', { grantId: grant }, { actor: mcp(users.ownerA, grant), orgId: orgA })));
     expect(error.code).toBe('FORBIDDEN');
+  });
+
+  it('keeps kernel.wake.contact_shares strictly to company grants of owners/admins, refusing owner member-bound grants and browser sessions (#8183)', async () => {
+    if (!queries.some((q) => q.name === 'kernel.wake.contact_shares')) return;
+    const companyGrant = await insertGrant(orgA, users.ownerA);
+    const memberGrantId = randomUUID();
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);
+      await c.query(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'Test client', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+        [orgA, memberGrantId, users.ownerA, `client-member-${memberGrantId}`, `oauth-member-${memberGrantId}`],
+      );
+    });
+    try {
+      await expect(runtime.query('kernel.wake.contact_shares', {}, { actor: mcp(users.ownerA, companyGrant), orgId: orgA })).resolves.toBeDefined();
+      const memberActor: UserActor = {
+        type: 'user',
+        userId: users.ownerA,
+        aal: 'aal1',
+        mcp: { grantId: memberGrantId, clientId: `client-member-${memberGrantId}`, clientName: 'Test client', scopes: ['ludy.read'], kind: 'member' },
+      };
+      expect((await refusal(runtime.query('kernel.wake.contact_shares', {}, { actor: memberActor, orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('kernel.wake.contact_shares', {}, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+    } finally {
+      await admin((c) => c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = false WHERE org_id = $1`, [orgA]));
+    }
   });
 
   it('names the grant and the client in every audit row of a refusal, never the person alone', async () => {
