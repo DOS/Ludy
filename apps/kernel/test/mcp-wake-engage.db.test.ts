@@ -13,7 +13,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, wakeCandidateThreads } from '@ludy/kernel';
 import type { Deal, EngageWakeConversations, EngageWakeCrm, EngageWakeRulesView, PipelineStage, TodayList } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
@@ -266,6 +266,27 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     // N is the org's: eight hours and the six-hour wait no longer counts.
     await o.exec(o.owner, 'kernel.conversation.wake_rules_set', { unansweredHours: 8, replyWindowHours: 3, quoteDays: 5 });
     expect((await o.query<TodayList>(o.owner, 'kernel.today')).items.some((i) => i.id === 'wake:unanswered')).toBe(false);
+  });
+
+  it('reads the candidate threads off the org-keyed wake index in two ranges, and still finds a thread with no recorded customer message time (#8202)', async () => {
+    const o = await org();
+    const recent = await o.thread({ kind: 'direct', sinceMinutes: 6 * 60 });
+    const legacy = await o.thread({ kind: 'direct', sinceMinutes: 7 * 60 });
+    await o.bulk(30, 'comment_thread', 120);
+    // A thread whose inbound time was never recorded (the column is empty) still has its customer message: the wake still sees it.
+    await rows('UPDATE ludy_kernel.conversation SET last_inbound_at = NULL WHERE org_id = $1 AND id = $2', [o.orgId, legacy]);
+    const input = { unansweredHours: 4, replyWindowHours: 3 };
+    const read = await o.query<EngageWakeConversations>(o.owner, 'kernel.wake.conversations', input);
+    expect(read.unanswered.map((r) => r.id).sort()).toEqual([legacy, recent].sort());
+    // Both ranges of the candidate read are served by conversation_wake_inbound_idx (no scan of the org's threads).
+    const compiled = wakeCandidateThreads(o.orgId, new Date(Date.now() - 86_400_000)).compile(db);
+    const plan = await admin(async (c) => {
+      await c.query('SET enable_seqscan = off');
+      const res = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN SELECT c.id FROM ${compiled.sql} c`, [...compiled.parameters]);
+      return res.rows.map((r) => r['QUERY PLAN']).join('\n');
+    });
+    expect(plan.match(/conversation_wake_inbound_idx/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(plan).not.toContain('Seq Scan');
   });
 
   it('sends each rule once per item per window, only registered types, to a grant that holds the scope, and never a name, a message or a note', async () => {
