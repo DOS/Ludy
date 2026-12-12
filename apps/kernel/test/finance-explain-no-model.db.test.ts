@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
@@ -105,7 +105,10 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
     return ((await response.json()) as { json: { slug: string; orgId: string } }).json;
   };
   const defaultEntity = (orgId: string) => admin(async (c) => (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId])).rows[0]?.id as string);
-  const names = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((c) => String(c[0])).filter((n) => n.startsWith('finance.'));
+  // The runtime object is frozen, so it cannot be spied on: the app gets a stand-in that forwards every call and
+  // records the names of the queries run.
+  const seen: string[] = [];
+  const names = () => seen.filter((n) => n.startsWith('finance.'));
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -127,7 +130,15 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
     const config = loadConfig({ DATABASE_URL: appUrl.toString(), AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: ISSUER, AUTH_SESSION_CHECK: 'off', MIGRATIONS_DIR: MIGRATIONS, WEB_DIST: '/nonexistent' });
-    const deps = { config, runtime, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool };
+    const counting = new Proxy({} as Runtime, {
+      get: (_target, prop) => {
+        const value = (runtime as unknown as Record<string | symbol, unknown>)[prop];
+        if (typeof value !== 'function') return value;
+        if (prop === 'query') return (name: string, ...rest: unknown[]) => { seen.push(String(name)); return (value as (...a: unknown[]) => unknown).call(runtime, name, ...rest); };
+        return (value as (...a: unknown[]) => unknown).bind(runtime);
+      },
+    });
+    const deps = { config, runtime: counting, store: new MemoryStore(), authenticate: createAuthenticator(config, db), pool };
     appOff = createHttpApp({ ...deps, aiEnabled: false });
     // A stand-in reader that refuses every note: the answer is then not `off`, and the report has been read.
     const refuse = async () => ({ kind: 'none' as const, code: 'stand-in' });
@@ -168,10 +179,9 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
   for (const endpoint of ENDPOINTS) {
     describe(endpoint.path, () => {
       it('with no model reads no report, makes the entity check once and answers off', async () => {
-        const spy = vi.spyOn(runtime, 'query');
+        seen.length = 0;
         const response = await call(appOff, ownerA, endpoint.path, endpoint.body, slugA);
-        const calls = names(spy);
-        spy.mockRestore();
+        const calls = names();
         expect(response.status).toBe(200);
         // The whole body, so a change of the `off` a handler carries fails here.
         expect(((await response.json()) as { json: unknown }).json).toEqual(endpoint.off);
@@ -206,10 +216,9 @@ suite('the finance explain handlers with and without a model (#8226)', () => {
       });
 
       it('with a model reads the report once and makes no separate entity check', async () => {
-        const spy = vi.spyOn(runtime, 'query');
+        seen.length = 0;
         const response = await call(appOn, ownerA, endpoint.path, endpoint.body, slugA);
-        const calls = names(spy);
-        spy.mockRestore();
+        const calls = names();
         expect(response.status).toBe(200);
         expect(((await response.json()) as { json: { ai: string } }).json.ai).not.toBe('off');
         expect(calls).toEqual([endpoint.report]);
