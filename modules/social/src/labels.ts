@@ -8,7 +8,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { SOCIAL_LABEL_COLORS, zId } from '@ludy/kernel-contract';
 import type { MemberRole, SocialLabelColor } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import type { Trx } from './variants.ts';
 import { refusePostOutside } from './channel-access.ts';
 import { isCalendarDay, labelUtmTag, type Campaign } from './domain/campaign.ts';
@@ -211,34 +211,36 @@ export const postSetLabels = defineCommand({
   },
 });
 
-// The org's labels by name, with how many posts carry each.
+// The org's labels by name, with how many posts carry each. The read is a function so the campaign pack's MCP read (`social.mcp.labels`, #8177) answers from the same rows under its own access list.
+export async function readLabels(ctx: QueryContext): Promise<Label[]> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_social.label as l')
+    .leftJoin('ludy_social.post_label as pl', (j) => j.onRef('pl.org_id', '=', 'l.org_id').onRef('pl.label_id', '=', 'l.id'))
+    .select(['l.id', 'l.name', 'l.color', 'l.created_by', 'l.starts_on', 'l.ends_on', 'l.utm_campaign', 'l.utm_medium', (eb) => eb.fn.count<string>('pl.id').as('posts')])
+    .where('l.org_id', '=', ctx.orgId)
+    .groupBy(['l.org_id', 'l.id'])
+    .orderBy(sql`lower(l.name)`)
+    .orderBy('l.id')
+    .limit(LABEL_LIMIT)
+    .execute();
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    color: r.color,
+    createdBy: r.created_by,
+    postCount: Number(r.posts),
+    startsOn: day(r.starts_on),
+    endsOn: day(r.ends_on),
+    utmCampaign: r.utm_campaign,
+    utmMedium: r.utm_medium,
+  }));
+}
+
 export const labelList = defineQuery({
   name: 'social.label.list',
   input: z.object({}),
   access: ALL,
-  handler: async (ctx): Promise<Label[]> => {
-    const rows = await ctx.trx
-      .selectFrom('ludy_social.label as l')
-      .leftJoin('ludy_social.post_label as pl', (j) => j.onRef('pl.org_id', '=', 'l.org_id').onRef('pl.label_id', '=', 'l.id'))
-      .select(['l.id', 'l.name', 'l.color', 'l.created_by', 'l.starts_on', 'l.ends_on', 'l.utm_campaign', 'l.utm_medium', (eb) => eb.fn.count<string>('pl.id').as('posts')])
-      .where('l.org_id', '=', ctx.orgId)
-      .groupBy(['l.org_id', 'l.id'])
-      .orderBy(sql`lower(l.name)`)
-      .orderBy('l.id')
-      .limit(LABEL_LIMIT)
-      .execute();
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      color: r.color,
-      createdBy: r.created_by,
-      postCount: Number(r.posts),
-      startsOn: day(r.starts_on),
-      endsOn: day(r.ends_on),
-      utmCampaign: r.utm_campaign,
-      utmMedium: r.utm_medium,
-    }));
-  },
+  handler: async (ctx): Promise<Label[]> => await readLabels(ctx),
 });
 
 // The labels of each post, by label name: label ids for the post views, names for the metrics export.
