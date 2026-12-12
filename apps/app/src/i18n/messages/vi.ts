@@ -34560,7 +34560,9 @@ export const vi = {
         save: 'Lưu ghi chú trên lịch',
       },
       occasion: {
+        off_list: 'Xem các dịp bán hàng lớn đang tắt nhắc',
         pack_create: 'Tạo bộ bài cho một dịp bán hàng lớn: nhãn, ghi chú trên lịch và ba bản nháp dàn ý',
+        set: 'Bật hoặc tắt nhắc cho một dịp bán hàng lớn',
       },
       channel: {
         policies: 'Xem cài đặt đăng của các kênh',
@@ -34706,10 +34708,6 @@ export const vi = {
         mail: 'Gửi thư thông báo',
         mute: 'Bật hoặc tắt thông báo mạng xã hội',
         read: 'Đánh dấu đã đọc thông báo mạng xã hội',
-      },
-      occasion: {
-        off_list: 'Xem các dịp bán hàng lớn đang tắt nhắc',
-        set: 'Bật hoặc tắt nhắc cho một dịp bán hàng lớn',
       },
       overview: {
         figures: 'Đọc số liệu mạng xã hội cho Tổng quan',

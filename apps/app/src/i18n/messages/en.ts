@@ -34556,7 +34556,9 @@ export const en = {
         save: 'Save a calendar note',
       },
       occasion: {
+        off_list: 'Read which big selling occasions are switched off',
         pack_create: 'Set up the campaign pack of a big selling occasion: a label, a calendar note and three draft outlines',
+        set: 'Turn a big selling occasion reminder on or off',
       },
       channel: {
         policies: "Read the channels' settings",
@@ -34702,10 +34704,6 @@ export const en = {
         mail: 'Mail a notification',
         mute: 'Turn social notifications on or off',
         read: 'Mark social notifications read',
-      },
-      occasion: {
-        off_list: 'Read which big selling occasions are switched off',
-        set: 'Turn a big selling occasion reminder on or off',
       },
       overview: {
         figures: 'Read the social figures for the overview',

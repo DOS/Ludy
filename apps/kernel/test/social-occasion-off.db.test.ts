@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { EngageWakeOccasions } from '@ludy/kernel-contract';
+import type { EngageWakeOccasions, TodayItem } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
@@ -164,5 +164,34 @@ suite('Social per-org occasion pack wake switch (#8318)', () => {
     await a.due(grantA);
     await sweep();
     expect((await a.deliveries(grantA)).filter((d) => d.type === 'social.occasion_ahead')).toHaveLength(1);
+  });
+
+  it('hides the Home occasion line in social.today when switched off and restores it when switched back on', async () => {
+    const a = await makeOrg('todayA');
+    const b = await makeOrg('todayB');
+    for (const o of [a, b]) {
+      await rows(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by, status)
+         VALUES ($1, $2, 'facebook_page', $3, 'Shop', $4, 'active')`,
+        [o.orgId, randomUUID(), `ext-${o.orgId.slice(0, 8)}`, o.owner],
+      );
+    }
+
+    const nowIso = TET_2027_WAKE_AT.toISOString();
+    const packIds = (items: TodayItem[]) => items.filter((i) => i.id.startsWith('pack:')).map((i) => i.id);
+
+    // Default ON: both orgs see the Tết 2027 Home line.
+    expect(packIds(await rt.query<TodayItem[]>('social.today', { now: nowIso }, { actor: asUser(a.owner), orgId: a.orgId }))).toEqual(['pack:tet:2027-02-06']);
+    expect(packIds(await rt.query<TodayItem[]>('social.today', { now: nowIso }, { actor: asUser(b.owner), orgId: b.orgId }))).toEqual(['pack:tet:2027-02-06']);
+
+    // Switching tet off in org A removes the Home line for org A (owner & member) while org B keeps it.
+    await rt.execute('social.occasion.set', { occasion: 'tet', enabled: false }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(packIds(await rt.query<TodayItem[]>('social.today', { now: nowIso }, { actor: asUser(a.owner), orgId: a.orgId }))).toEqual([]);
+    expect(packIds(await rt.query<TodayItem[]>('social.today', { now: nowIso }, { actor: asUser(a.member), orgId: a.orgId }))).toEqual([]);
+    expect(packIds(await rt.query<TodayItem[]>('social.today', { now: nowIso }, { actor: asUser(b.owner), orgId: b.orgId }))).toEqual(['pack:tet:2027-02-06']);
+
+    // Switching tet back on in org A restores the Home line.
+    await rt.execute('social.occasion.set', { occasion: 'tet', enabled: true }, { actor: asUser(a.admin), orgId: a.orgId });
+    expect(packIds(await rt.query<TodayItem[]>('social.today', { now: nowIso }, { actor: asUser(a.owner), orgId: a.orgId }))).toEqual(['pack:tet:2027-02-06']);
   });
 });
