@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type OrgOverview } from '@ludy/kernel';
-import type { TodayItem, TodayList } from '@ludy/kernel-contract';
+import { zStatementSummary, type TodayItem, type TodayList } from '@ludy/kernel-contract';
 import { Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -203,25 +203,22 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
          VALUES ($1, $2, $3, $4, $5, 'statement.csv', 'text/csv', 128, 'upload', $6)`,
         [orgA.orgId, stmtFileId, sha, `org/${orgA.orgId}/${sha}`, `content:${sha}`, orgA.owner],
       );
+      const summary = zStatementSummary.parse({
+        state: 'imported',
+        bankAccount: 'VCB',
+        filename: 'statement.csv',
+        lines: 10,
+        newLines: 10,
+        duplicateLines: 0,
+        from: '2026-10-01',
+        to: '2026-10-31',
+        totalIn: '1000000',
+        totalOut: '0',
+      });
       await c.query(
         `INSERT INTO ludy_kernel.extraction (org_id, id, file_id, version, method, status, result)
          VALUES ($1, $2, $3, 1, 'unsupported', 'done', $4::jsonb)`,
-        [
-          orgA.orgId,
-          randomUUID(),
-          stmtFileId,
-          JSON.stringify({
-            kind: 'bank_statement',
-            summary: {
-              state: 'imported',
-              bankAccount: 'VCB',
-              filename: 'statement.csv',
-              lines: 10,
-              newLines: 10,
-              duplicateLines: 0,
-            },
-          }),
-        ],
+        [orgA.orgId, randomUUID(), stmtFileId, JSON.stringify({ kind: 'bank_statement', summary })],
       );
     });
 
