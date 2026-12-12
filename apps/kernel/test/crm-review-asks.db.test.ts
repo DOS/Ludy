@@ -430,10 +430,10 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       [o.orgId],
     );
 
-    // No-show booking ended 30 hours ago (#8185 regression): MUST be excluded from attended-visit review asks!
+    // No-show booking ended 36 hours ago (#8185 regression, non-overlapping slot): MUST be excluded from attended-visit review asks!
     const pNoShow = await o.createParty('Khách không đến', 'noshow@revask.test');
     await o.addThread(pNoShow, { provider: 'email' });
-    await o.addBooking(pNoShow, { endedHoursAgo: 30, status: 'no_show' });
+    await o.addBooking(pNoShow, { endedHoursAgo: 36, status: 'no_show' });
 
     // 1. Browser UI list + Home line (AI off) select ALL 4 non-gated customers + pExpiredAsk and NONE of the excluded ones!
     const uiList = await rt.query<ReviewAsksList>('crm.review_asks.list', {}, { actor: asUser(o.owner), orgId: o.orgId });

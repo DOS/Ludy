@@ -91,7 +91,7 @@ suite('booking no-show status, Home line, rebook invite, and Dy MCP flow (#8185)
     const workerPool = createPool({ connectionString: workerUrl.toString(), max: 6 });
     pools.push(workerPool);
     workerDb = createDb(workerPool);
-    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, mcpEntry: 'worker' }).register({
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
     });
@@ -330,7 +330,7 @@ suite('booking no-show status, Home line, rebook invite, and Dy MCP flow (#8185)
     const suppressedMkt = await o.addBooking({ endsOffsetHours: -2, status: 'cancelled', email: 'sup-mkt@noshow.test' });
     await rows(
       `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
-       VALUES ($1, ludy_kernel.mail_address_hash('sup-mkt@noshow.test'), 'marketing', 'unsubscribe_marketing')`,
+       VALUES ($1, ludy_kernel.mail_address_hash('sup-mkt@noshow.test'), 'marketing', 'complaint')`,
       [o.orgId],
     );
     await expect(

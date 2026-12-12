@@ -38,7 +38,7 @@ const DAY_MS = 86_400_000;
 const HOST_ROLES = new Set(['owner', 'admin', 'member']);
 export const BOOKING_MAIL_TEMPLATE = 'crm.booking';
 
-type Outcome = { bookingId: string; status: 'confirmed' | 'refused' | 'pending' | 'cancelled'; refusal?: 'taken' | 'unavailable' };
+type Outcome = { bookingId: string; status: 'confirmed' | 'refused' | 'pending' | 'cancelled' | 'no_show'; refusal?: 'taken' | 'unavailable' };
 
 // Takes every host's lock, in one order, so two bookings of overlapping teams cannot wait on each other.
 async function lockHosts(ctx: CommandContext, hostUserIds: readonly string[]): Promise<void> {
