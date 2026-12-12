@@ -2352,6 +2352,9 @@ export function createRpcHandler(
           ),
         ),
         renew: os.hr.contract.renew.handler(hrCommand('hr.contract.renew')),
+        addendumTemplates: os.hr.contract.addendumTemplates.handler(hrQuery('hr.contract.addendum_templates')),
+        lifecycleQueue: os.hr.contract.lifecycleQueue.handler(hrQuery('hr.contract.lifecycle_queue')),
+        sendLifecycleReminders: os.hr.contract.sendLifecycleReminders.handler(hrCommand('hr.contract.reminders.send')),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
