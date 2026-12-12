@@ -38,6 +38,7 @@ const KIND_KEYS = [
   'crm_sales_order_cancel',
   'social_post_submit',
   'social_variant_schedule',
+  'social_occasion_pack_apply',
   'email_campaign_schedule',
   'ads_launch_stop',
   'ads_pause_all',
@@ -47,7 +48,7 @@ const KIND_KEYS = [
   'ads_schedule_shorten',
   'ads_manage_cancel',
 ] as const;
-const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode'] as const;
+const FIELD_KEYS = ['body', 'conversationId', 'lastSeenSeq', 'draftId', 'savedReplyId', 'messageId', 'hidden', 'quoteId', 'version', 'via', 'acceptedOn', 'acceptedVia', 'to', 'eventTypeId', 'partyId', 'bookingId', 'startsAt', 'note', 'timeZone', 'postId', 'variantIds', 'at', 'queue', 'slotAt', 'times', 'launchId', 'slot', 'dailyBudget', 'endOn', 'changeId', 'title', 'assigneePositionId', 'due', 'sendAt', 'orderId', 'lineNo', 'deliveredOn', 'reason', 'shipmentId', 'noticeType', 'quotedFeeVnd', 'codAmountVnd', 'weightGrams', 'serviceTypeId', 'recipientName', 'recipientPhone', 'recipientAddress', 'toDistrictId', 'toWardCode', 'occasion', 'on', 'postIds', 'notes', 'ideas'] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ['startsAt', 'at', 'slotAt', 'due', 'sendAt'] as const;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
@@ -99,6 +100,9 @@ const ABOUT_KEYS = [
   'recipientMismatch',
   'conversationMoved',
   'targetComment',
+  'packPosts',
+  'packNotes',
+  'packIdeas',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;

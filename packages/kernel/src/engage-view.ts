@@ -75,6 +75,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
+    case 'social.occasion.pack_apply_approved':
+      return packApplyAbout(trx, orgId, p);
     case 'email.campaign.schedule_approved':
       return campaignAbout(trx, orgId, p);
     case 'ads.launch.stop_approved':
@@ -370,6 +372,38 @@ async function postAbout(trx: Transaction<Database>, orgId: string, p: Record<st
   const out: About = [];
   push(out, 'post', post.shown);
   push(out, 'channels', channels.map((c) => textOf(c.name ?? '').slice(0, 100)).filter(Boolean).join(', '), 700);
+  return out;
+}
+
+// An occasion campaign pack (#8177): what the one approval would do, in words. The posts that would get the pack label are read from the records now (their title or the start of their text, and whether they are still
+// open), so an approver reads what they are about to label and not ids; the calendar notes and ideas are shown as the AI wrote them (marked, bounded). Each list starts with its count. Counts and lines are bounded
+// as the payload is (20 posts, 10 notes, 10 ideas); an id the database does not know is left out of the list but still counted, because the approval will report it as skipped.
+const PACK_LINES_MAX = 20;
+async function packApplyAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out: About = [];
+  const ids = Array.isArray(p.postIds) ? p.postIds.slice(0, PACK_LINES_MAX).map(idOf).filter((v): v is string => v !== null) : [];
+  if (ids.length > 0) {
+    const { rows } = await sql<{ shown: string | null; status: string; archived: boolean }>`
+      SELECT COALESCE(NULLIF(pg_catalog.btrim(p.title), ''), NULLIF(pg_catalog.left(p.body, 80), ''), '-') AS shown, p.status AS status, p.archived_at IS NOT NULL AS archived
+      FROM ludy_social.post p
+      WHERE p.org_id = ${orgId}::uuid AND p.id = ANY(${ids}::uuid[])
+      ORDER BY p.created_at, p.id
+      LIMIT ${PACK_LINES_MAX}`.execute(trx);
+    const lines = rows.map((r) => `• ${textOf(r.shown ?? '-').slice(0, 100)} [${r.archived ? 'archived' : r.status}]`);
+    push(out, 'packPosts', [String(ids.length), ...lines].join('\n'), 2400);
+  }
+  const notes = Array.isArray(p.notes) ? p.notes.slice(0, PACK_LINES_MAX) : [];
+  const noteLines = notes.flatMap((n) => {
+    const note = n as { on?: unknown; title?: unknown } | null;
+    return note && typeof note.on === 'string' && typeof note.title === 'string' ? [`• ${textOf(note.on).slice(0, 10)}: ${textOf(note.title).slice(0, 120)}`] : [];
+  });
+  if (noteLines.length > 0) push(out, 'packNotes', [String(noteLines.length), ...noteLines].join('\n'), 2400);
+  const ideas = Array.isArray(p.ideas) ? p.ideas.slice(0, PACK_LINES_MAX) : [];
+  const ideaLines = ideas.flatMap((i) => {
+    const idea = i as { title?: unknown; note?: unknown } | null;
+    return idea && typeof idea.title === 'string' ? [`• ${textOf(idea.title).slice(0, 200)}${typeof idea.note === 'string' ? ` (${textOf(idea.note).slice(0, 200)})` : ''}`] : [];
+  });
+  if (ideaLines.length > 0) push(out, 'packIdeas', [String(ideaLines.length), ...ideaLines].join('\n'), 4800);
   return out;
 }
 
