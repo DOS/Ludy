@@ -2,8 +2,8 @@
 -- Kernel MCP write shape, wake event, PDPL erasure sweep, and approval policy for booking no-show & rebook invite (#8185, ADR-0051 decisions 10, 11, and 13):
 --   1. Restate `ludy_kernel.mcp_write_row_ok` whole from 20270517080000, adding UPDATE-only `ludy_crm.booking` (no-show mark/undo or manual deal link).
 --   2. Register `engage.booking_no_show` in `ludy_kernel.mcp_wake_event_type` (ids + Vietnam day only).
---   3. Restate `ludy_kernel.engage_proposal_erase_gone()` whole from 20270513040000 to sweep `crm.booking.rebook_invite_approved` on erased bookings/parties.
---   4. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270520020000 (APPROVAL_POLICY_VERSION 30)
+--   3. Restate `ludy_kernel.engage_proposal_erase_gone()` whole from 20270521100000 to preserve `kernel.conversation.request_info_approved` and sweep `crm.booking.rebook_invite_approved` on erased bookings/parties.
+--   4. Restate `ludy_kernel.approval_command_policy` and `ludy_kernel.approval_command_live` whole from 20270521100000 (APPROVAL_POLICY_VERSION 31)
 --      and register `crm.booking.rebook_invite_approved` in `ludy_kernel.mcp_proposal_command`.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -153,7 +153,7 @@ INSERT INTO ludy_kernel.mcp_wake_event_type (type, scope, fields, adr) VALUES
    '{"booking_id": "id", "event_type_id": "id", "on": "date"}'::jsonb, 'ADR-0051 decision 13')
 ON CONFLICT (type) DO NOTHING;
 
--- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270513040000 to sweep crm.booking.rebook_invite_approved on erased bookings/parties.
+-- Restate ludy_kernel.engage_proposal_erase_gone() whole from 20270521100000 to preserve kernel.conversation.request_info_approved and sweep crm.booking.rebook_invite_approved on erased bookings/parties.
 CREATE OR REPLACE FUNCTION ludy_kernel.engage_proposal_erase_gone() RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -180,6 +180,7 @@ BEGIN
         'kernel.conversation.reply_privately_approved',
         'kernel.conversation.hide_approved',
         'kernel.conversation.follow_up_approved',
+        'kernel.conversation.request_info_approved',
         'crm.quote.accept_approved',
         'crm.booking.create_approved',
         'crm.booking.rebook_invite_approved'
@@ -253,7 +254,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                          'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend') AS is_ads,
            p_command IN ('finance.einvoice.issue', 'finance.supplier_payment.record') AS is_einvoice,
            p_command IN ('kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
-                         'kernel.conversation.follow_up_approved', 'kernel.zalo.broadcast_send_approved',
+                         'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.zalo.broadcast_send_approved',
                          'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                          'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
@@ -275,7 +276,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
   SELECT p_command IN ('ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise',
                        'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record',
                        'kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
-                       'kernel.conversation.follow_up_approved', 'kernel.zalo.broadcast_send_approved',
+                       'kernel.conversation.follow_up_approved', 'kernel.conversation.request_info_approved', 'kernel.zalo.broadcast_send_approved',
                        'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
                        'crm.booking.rebook_invite_approved', 'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
