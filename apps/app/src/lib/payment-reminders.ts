@@ -166,6 +166,7 @@ export function createConcurrencyLimiter(maxConcurrent: number): <T>(task: () =>
         const onAbort = () => {
           const idx = queue.indexOf(wake);
           if (idx !== -1) queue.splice(idx, 1);
+          wakeNext();
           reject(new DOMException('Aborted', 'AbortError'));
         };
         const wake = () => {
