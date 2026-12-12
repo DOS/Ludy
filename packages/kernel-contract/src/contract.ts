@@ -69,11 +69,13 @@ export type ContractRouter = {
   financeOverview: typeof financeContractParts.financeOverview;
   financeWorkbench: typeof financeContractParts.financeWorkbench;
   financeRiskControl: typeof financeContractParts.financeRiskControl;
+  financeRecovery: typeof financeContractParts.financeRecovery;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
   financeMonthEnd: typeof financeContractParts.financeMonthEnd;
   financePeriodic: typeof financeContractParts.financePeriodic;
   financeYearEnd: typeof financeContractParts.financeYearEnd;
+  financeBadDebtProvision: typeof financeContractParts.financeBadDebtProvision;
   financeFxRevaluation: typeof financeContractParts.financeFxRevaluation;
   financeFxRates: typeof financeContractParts.financeFxRates;
   financeExpenseVariance: typeof financeContractParts.financeExpenseVariance;
@@ -162,11 +164,13 @@ export const contract: ContractRouter = {
   financeOverview: financeContractParts.financeOverview,
   financeWorkbench: financeContractParts.financeWorkbench,
   financeRiskControl: financeContractParts.financeRiskControl,
+  financeRecovery: financeContractParts.financeRecovery,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
   financeMonthEnd: financeContractParts.financeMonthEnd,
   financePeriodic: financeContractParts.financePeriodic,
   financeYearEnd: financeContractParts.financeYearEnd,
+  financeBadDebtProvision: financeContractParts.financeBadDebtProvision,
   financeFxRevaluation: financeContractParts.financeFxRevaluation,
   financeFxRates: financeContractParts.financeFxRates,
   financeExpenseVariance: financeContractParts.financeExpenseVariance,

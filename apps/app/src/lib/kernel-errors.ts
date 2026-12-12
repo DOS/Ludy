@@ -768,6 +768,11 @@ export const KERNEL_ERROR_CODES = [
   // The year-end revaluation entry (#6934): one standing, or one waiting, per entity and reporting date.
   'FX_REVALUATION_EXISTS',
   'FX_REVALUATION_PENDING',
+  // The year-end bad-debt provision worksheet and entry (#8159): one standing, or one waiting, per entity and reporting date.
+  'BAD_DEBT_OVERRIDE_DUPLICATE',
+  'BAD_DEBT_OVERRIDE_UNKNOWN',
+  'BAD_DEBT_EXISTS',
+  'BAD_DEBT_PENDING',
   // The items an owner enters into the 90-day cash forecast (#5326).
   'CASH_FORECAST_ITEM_LIMIT',
   'RECURRING_EXPENSE_TEMPLATE_LIMIT',

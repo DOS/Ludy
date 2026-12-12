@@ -2334,15 +2334,19 @@ async function ingestEvent(
     return 'stored';
   }
 
+  // Nobody vouched for who wrote it: an email the receiving server did not vouch for, and every bio page inquiry (#8160), whose phone number and name
+  // are whatever the visitor typed. Such a thread takes no party from the identity's other threads and is marked, so a person links it by hand.
+  const unverifiedSender = (event.kind === 'email' && event.verified !== true) || provider === BIO_INQUIRY_PROVIDER;
   const identity = await ctx.trx
     .insertInto('ludy_kernel.conversation_identity')
     .values({ org_id: ctx.orgId, provider, account_scope: accountScope, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
     .onConflict((oc) =>
       oc.columns(['org_id', 'provider', 'account_scope', 'external_user_id']).doUpdateSet({
         // A name an unverified sender wrote does not replace the one the customer's verified mail gave: the name belongs to the address, which the sender may be forging.
+        // A bio page visitor's typed name is the same (#8160): the phone number is typed too, so the name stays on the thread only.
         // An existing row that still carries erased_at must also keep display_name intact for the tombstone guard.
         display_name:
-          event.kind === 'email' && event.verified !== true
+          unverifiedSender
             ? sql<string | null>`ludy_kernel.conversation_identity.display_name`
             : sql<string | null>`CASE WHEN ludy_kernel.conversation_identity.erased_at IS NOT NULL THEN ludy_kernel.conversation_identity.display_name ELSE COALESCE(excluded.display_name, ludy_kernel.conversation_identity.display_name) END`,
         updated_at: ctx.now,
@@ -2455,7 +2459,7 @@ async function ingestEvent(
     .orderBy('updated_at', 'desc')
     .limit(1)
     .executeTakeFirst();
-  const inheritedPartyId = event.kind === 'email' && event.verified !== true ? null : (linked?.party_id ?? null);
+  const inheritedPartyId = unverifiedSender ? null : (linked?.party_id ?? null);
   const inheritedPartyLinkedBy = inheritedPartyId !== null ? (linked?.party_linked_by ?? null) : null;
   const referralAdId = event.direction === 'in' && event.kind === 'direct' ? (event.referralAdId ?? null) : null;
   await ctx.trx
@@ -2470,7 +2474,7 @@ async function ingestEvent(
       party_id: inheritedPartyId,
       party_linked_by: inheritedPartyLinkedBy,
       subject: event.kind === 'email' ? (event.subject ?? null) : null,
-      sender_unverified: event.kind === 'email' && event.verified !== true,
+      sender_unverified: unverifiedSender,
       referral_ad_id: referralAdId,
       status: 'new',
       opened_at: ctx.now,
@@ -2729,7 +2733,7 @@ function toSummary(row: SummaryRow): ConversationSummary {
     composing: row.composing ?? [],
     intent: row.intent as ConversationIntent | null,
     subject: row.subject,
-    ...(row.kind === 'email' ? { senderUnverified: row.sender_unverified === true } : {}),
+    ...(row.kind === 'email' || row.sender_unverified === true ? { senderUnverified: row.sender_unverified === true } : {}),
   };
 }
 

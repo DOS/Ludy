@@ -38,6 +38,7 @@ import {
 import { zMarketplaceVatRateSet, zMarketplaceVatRates, zMarketplaceVatRatesGet } from './marketplace-vat-rate.ts';
 import { zFinanceWorkbenchSummary, zFinanceWorkbenchSummaryInput } from './finance-workbench.ts';
 import { zForm01TndnInput, zForm01TndnReport } from './finance-form-01-tndn.ts';
+import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -369,6 +370,7 @@ import {
   zYearEnd,
   zYearEndNote,
 } from './finance-year-end.ts';
+import { zBadDebtProvision, zBadDebtProvisionInput } from './finance-bad-debt-provision.ts';
 import { zFxRevaluation, zFxRevaluationInput } from './finance-fx-revaluation.ts';
 import { zFxRatesHubReferenceInput, zFxRatesHubReferenceResult } from './finance-fx-rates.ts';
 import {
@@ -1201,6 +1203,9 @@ export const financeContractParts = {
   // no date) and refused when it states a number, a date, a link, a promise, a done step, advice to move money or a certainty (ai says why there is none).
   // The year-end revaluation worksheet of foreign-currency balances (#6896, slice 1), read only: for a reporting date, the open foreign-currency invoices and the balances the user typed, set at the rate typed per
   // currency, with the difference and where it goes under the entity's regime. Nothing is posted or stored; the rates, the bank and the typed rows travel with the ask.
+  financeBadDebtProvision: {
+    get: oc.input(zBadDebtProvisionInput).output(zBadDebtProvision),
+  },
   financeFxRevaluation: {
     get: oc.input(zFxRevaluationInput).output(zFxRevaluation),
   },
@@ -1466,5 +1471,9 @@ export const financeContractParts = {
   // MISA-style Risk Control hub summary (Wave 70a, #8125): read-only, scoped by org and legal entity.
   financeRiskControl: {
     summary: oc.input(zFinanceRiskControlSummaryInput).output(zFinanceRiskControlSummary),
+  },
+  // Reversed & Voided Voucher Recovery Hub (Wave 70c, #8127): read-only, scoped by org and legal entity.
+  financeRecovery: {
+    voidedList: oc.input(zFinanceRecoveryVoidedListInput.optional()).output(zFinanceRecoveryVoidedListResult),
   },
 };
