@@ -5,23 +5,34 @@
 import { sql } from 'kysely';
 import {
   HR_ERASED_NAME,
+  HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
   HR_PAYROLL_VARIANCE_MAX_BASELINES,
   HR_PAYROLL_VARIANCE_MAX_ROWS,
   HR_PAYROLL_VARIANCE_REASONS,
+  zHrPayrollVarianceAiAuditInput,
+  zHrPayrollVarianceAiSourceQuery,
   zHrPayrollVarianceQuery,
   type HrPayrollInputs,
+  type HrPayrollVarianceAiAuditInput,
+  type HrPayrollVarianceAiDepartment,
+  type HrPayrollVarianceAiMover,
+  type HrPayrollVarianceAiSource,
+  type HrPayrollVarianceAiSourceQuery,
   type HrPayrollVarianceAvailableBaseline,
   type HrPayrollVarianceBaselineMeta,
   type HrPayrollVarianceComponentDeltas,
   type HrPayrollVarianceDepartmentRow,
+  type HrPayrollVarianceHeadcount,
   type HrPayrollVarianceMetric,
   type HrPayrollVarianceQuery,
   type HrPayrollVarianceReason,
   type HrPayrollVarianceRow,
+  type HrPayrollVarianceRunMeta,
+  type HrPayrollVarianceTotals,
   type HrPayrollVarianceView,
   type HrRunStatus,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { defaultEmployeeCode } from './contract-pdf.ts';
 import { MANAGERS, userOf } from './employees.ts';
@@ -415,6 +426,404 @@ async function assertRunScopeAccess(ctx: QueryContext, legalEntityId: string): P
   }
 }
 
+interface PayrollVarianceCoreResult {
+  run: HrPayrollVarianceRunMeta;
+  baselineRun: HrPayrollVarianceBaselineMeta | null;
+  availableBaselines: HrPayrollVarianceAvailableBaseline[];
+  totals: HrPayrollVarianceTotals;
+  headcount: HrPayrollVarianceHeadcount;
+  departments: HrPayrollVarianceDepartmentRow[];
+  allRows: HrPayrollVarianceRow[];
+}
+
+async function computePayrollVarianceCore(
+  ctx: QueryContext,
+  input: { runId: string; baselineRunId?: string | undefined; includeNames: boolean },
+): Promise<PayrollVarianceCoreResult> {
+  userOf(ctx.actor);
+
+  const run = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.runId)
+    .executeTakeFirst();
+  if (!run) throw runNotFound();
+
+  await assertRunScopeAccess(ctx, run.legal_entity_id);
+
+  const priorRuns = await ctx.trx
+    .selectFrom('ludy_hr.payroll_run')
+    .select(['id', 'month', 'status', 'working_days'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', run.legal_entity_id)
+    .where('month', '<', run.month)
+    .orderBy('month', 'desc')
+    .orderBy('id', 'asc')
+    .limit(HR_PAYROLL_VARIANCE_MAX_BASELINES)
+    .execute();
+
+  const availableBaselines: HrPayrollVarianceAvailableBaseline[] = priorRuns.map((r) => ({
+    id: r.id,
+    month: r.month,
+    status: r.status as HrRunStatus,
+  }));
+
+  let baselineRow: { id: string; month: string; status: string; working_days: string } | null = null;
+  if (input.baselineRunId !== undefined) {
+    const explicitBaseline = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'month', 'status', 'working_days'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', run.legal_entity_id)
+      .where('id', '=', input.baselineRunId)
+      .where('id', '!=', run.id)
+      .where('month', '<', run.month)
+      .executeTakeFirst();
+    if (!explicitBaseline) throw runNotFound();
+    baselineRow = explicitBaseline;
+  } else if (priorRuns.length > 0) {
+    const autoBaseline = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run as r')
+      .select(['r.id', 'r.month', 'r.status', 'r.working_days'])
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.legal_entity_id', '=', run.legal_entity_id)
+      .where('r.month', '<', run.month)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_hr.payroll_line as l')
+            .select('l.id')
+            .whereRef('l.org_id', '=', 'r.org_id')
+            .whereRef('l.run_id', '=', 'r.id')
+            .where('l.kind', 'in', ['pay', 'adjustment']),
+        ),
+      )
+      .orderBy('r.month', 'desc')
+      .orderBy('r.id', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    baselineRow = autoBaseline ?? null;
+    if (baselineRow && !availableBaselines.some((b) => b.id === baselineRow?.id)) {
+      availableBaselines.push({
+        id: baselineRow.id,
+        month: baselineRow.month,
+        status: baselineRow.status as HrRunStatus,
+      });
+    }
+  }
+
+  const baselineMeta: HrPayrollVarianceBaselineMeta | null = baselineRow
+    ? {
+        id: baselineRow.id,
+        month: baselineRow.month,
+        status: baselineRow.status as HrRunStatus,
+        workingDays: baselineRow.working_days,
+      }
+    : null;
+
+  const runIdsToLoad = baselineMeta ? [run.id, baselineMeta.id] : [run.id];
+  const allLines = (await ctx.trx
+    .selectFrom('ludy_hr.payroll_line')
+    .select([
+      'id',
+      'run_id',
+      'employee_id',
+      'employment_id',
+      'kind',
+      'status',
+      'inputs',
+      'gross',
+      'employee_insurance',
+      'employer_insurance',
+      'union_fee',
+      'taxable_income',
+      'pit',
+      'net',
+      'employer_cost',
+      'breakdown',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('run_id', 'in', runIdsToLoad)
+    .where('kind', 'in', ['pay', 'adjustment'])
+    .orderBy('id', 'asc')
+    .execute()) as RawVarianceLine[];
+
+  const currentLinesByEmployee = new Map<string, RawVarianceLine[]>();
+  const baselineLinesByEmployee = new Map<string, RawVarianceLine[]>();
+  const employeeIdSet = new Set<string>();
+
+  for (const line of allLines) {
+    employeeIdSet.add(line.employee_id);
+    const targetMap = line.run_id === run.id ? currentLinesByEmployee : baselineLinesByEmployee;
+    const list = targetMap.get(line.employee_id);
+    if (list) list.push(line);
+    else targetMap.set(line.employee_id, [line]);
+  }
+
+  const employeeIds = [...employeeIdSet];
+  const employeeRows =
+    employeeIds.length === 0
+      ? []
+      : input.includeNames
+        ? await ctx.trx
+            .selectFrom('ludy_hr.payroll_employee')
+            .select(['id', 'display_name', 'department_id', 'erased_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', employeeIds)
+            .execute()
+        : (
+            await ctx.trx
+              .selectFrom('ludy_hr.payroll_employee')
+              .select(['id', 'department_id', 'erased_at'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', 'in', employeeIds)
+              .execute()
+          ).map((e) => ({ ...e, display_name: '' }));
+
+  const departmentIds = [
+    ...new Set(employeeRows.flatMap((e) => (e.department_id ? [e.department_id] : []))),
+  ];
+  const departmentRows =
+    !input.includeNames || departmentIds.length === 0
+      ? []
+      : await ctx.trx
+          .selectFrom('ludy_hr.department')
+          .select(['id', 'name'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', run.legal_entity_id)
+          .where('id', 'in', departmentIds)
+          .execute();
+
+  const employmentRows =
+    employeeIds.length === 0
+      ? []
+      : ((await ctx.trx
+          .selectFrom('ludy_hr.payroll_employment')
+          .select(['id', 'employee_id', 'effective_from', 'base_wage', 'probation_end_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('employee_id', 'in', employeeIds)
+          .orderBy('effective_from', 'asc')
+          .orderBy('id', 'asc')
+          .execute()) as RawEmploymentMeta[]);
+
+  const employeeById = new Map(employeeRows.map((e) => [e.id, e]));
+  const departmentNameById = new Map(departmentRows.map((d) => [d.id, d.name]));
+  const employmentsById = new Map(employmentRows.map((e) => [e.id, e]));
+  const employmentsByEmployee = new Map<string, RawEmploymentMeta[]>();
+  for (const empTerm of employmentRows) {
+    const list = employmentsByEmployee.get(empTerm.employee_id);
+    if (list) list.push(empTerm);
+    else employmentsByEmployee.set(empTerm.employee_id, [empTerm]);
+  }
+
+  let totalCurrGross = money(0);
+  let totalBaseGross = money(0);
+  let totalCurrNet = money(0);
+  let totalBaseNet = money(0);
+  let totalCurrEmployerCost = money(0);
+  let totalBaseEmployerCost = money(0);
+  let totalCurrEmpIns = money(0);
+  let totalBaseEmpIns = money(0);
+  let totalCurrPit = money(0);
+  let totalBasePit = money(0);
+
+  let hcCurrent = 0;
+  let hcBaseline = 0;
+  let hcJoiners = 0;
+  let hcLeavers = 0;
+  let hcUnchanged = 0;
+  let hcFlagged = 0;
+
+  const deptAgg = new Map<
+    string,
+    {
+      departmentId: string | null;
+      departmentName: string | null;
+      headcountCurrent: number;
+      headcountBaseline: number;
+      currentNet: DecimalValue;
+      baselineNet: DecimalValue;
+    }
+  >();
+
+  const allRows: HrPayrollVarianceRow[] = [];
+  const hasBaselineRun = baselineMeta !== null;
+
+  for (const employeeId of employeeIds) {
+    const currFold = foldEmployeeLines(currentLinesByEmployee.get(employeeId) ?? []);
+    const baseFold = foldEmployeeLines(baselineLinesByEmployee.get(employeeId) ?? []);
+    const empRow = employeeById.get(employeeId);
+    const departmentId = empRow?.department_id ?? null;
+    const departmentName =
+      input.includeNames && departmentId ? (departmentNameById.get(departmentId) ?? null) : null;
+    const employeeName = !input.includeNames
+      ? ''
+      : empRow === undefined
+        ? ''
+        : empRow.erased_at !== null
+          ? HR_ERASED_NAME
+          : empRow.display_name;
+    const employeeCode = input.includeNames ? defaultEmployeeCode(employeeId) : null;
+
+    totalCurrGross = totalCurrGross.plus(currFold.gross);
+    totalBaseGross = totalBaseGross.plus(baseFold.gross);
+    totalCurrNet = totalCurrNet.plus(currFold.net);
+    totalBaseNet = totalBaseNet.plus(baseFold.net);
+    totalCurrEmployerCost = totalCurrEmployerCost.plus(currFold.employerCost);
+    totalBaseEmployerCost = totalBaseEmployerCost.plus(baseFold.employerCost);
+    totalCurrEmpIns = totalCurrEmpIns.plus(currFold.employeeInsurance);
+    totalBaseEmpIns = totalBaseEmpIns.plus(baseFold.employeeInsurance);
+    totalCurrPit = totalCurrPit.plus(currFold.pit);
+    totalBasePit = totalBasePit.plus(baseFold.pit);
+
+    if (currFold.present) hcCurrent += 1;
+    if (baseFold.present) hcBaseline += 1;
+
+    const deptKey = departmentId ?? '__unassigned__';
+    let deptBucket = deptAgg.get(deptKey);
+    if (!deptBucket) {
+      deptBucket = {
+        departmentId,
+        departmentName,
+        headcountCurrent: 0,
+        headcountBaseline: 0,
+        currentNet: money(0),
+        baselineNet: money(0),
+      };
+      deptAgg.set(deptKey, deptBucket);
+    }
+    if (currFold.present) deptBucket.headcountCurrent += 1;
+    if (baseFold.present) deptBucket.headcountBaseline += 1;
+    deptBucket.currentNet = deptBucket.currentNet.plus(currFold.net);
+    deptBucket.baselineNet = deptBucket.baselineNet.plus(baseFold.net);
+
+    const deltaGross = currFold.gross.minus(baseFold.gross);
+    const deltaNet = currFold.net.minus(baseFold.net);
+    const deltaEmployerCost = currFold.employerCost.minus(baseFold.employerCost);
+    const deltaPercent = hasBaselineRun ? formatPercent(deltaNet, baseFold.net) : null;
+
+    const componentDeltas: HrPayrollVarianceComponentDeltas = {
+      baseWage: formatMoney(currFold.baseWage.minus(baseFold.baseWage)),
+      allowances: formatMoney(currFold.allowances.minus(baseFold.allowances)),
+      overtimeAndNight: formatMoney(currFold.overtimeAndNight.minus(baseFold.overtimeAndNight)),
+      bonusAndRetro: formatMoney(currFold.bonusAndRetro.minus(baseFold.bonusAndRetro)),
+      leaveAndBhxhReduction: formatMoney(
+        currFold.leaveAndBhxhReduction.minus(baseFold.leaveAndBhxhReduction),
+      ),
+      pitAndInsurance: formatMoney(currFold.pitAndInsurance.minus(baseFold.pitAndInsurance)),
+      deductionsAndAdvance: formatMoney(
+        currFold.deductionsAndAdvance.minus(baseFold.deductionsAndAdvance),
+      ),
+    };
+
+    const reasons = detectEmployeeReasons({
+      hasBaselineRun,
+      runMonth: run.month,
+      current: currFold,
+      baseline: baseFold,
+      deltas: componentDeltas,
+      employments: employmentsByEmployee.get(employeeId) ?? [],
+      employmentsById,
+    });
+
+    if (hasBaselineRun) {
+      if (currFold.present && !baseFold.present) {
+        hcJoiners += 1;
+      } else if (!currFold.present && baseFold.present) {
+        hcLeavers += 1;
+      } else if (
+        currFold.present &&
+        baseFold.present &&
+        deltaNet.isZero() &&
+        deltaGross.isZero() &&
+        deltaEmployerCost.isZero() &&
+        reasons.length === 0
+      ) {
+        hcUnchanged += 1;
+      }
+    }
+    if (reasons.length > 0) {
+      hcFlagged += 1;
+    }
+
+    allRows.push({
+      employeeId,
+      employeeCode,
+      employeeName,
+      departmentId,
+      departmentName,
+      currentGross: formatMoney(currFold.gross),
+      baselineGross: formatMoney(baseFold.gross),
+      deltaGross: formatMoney(deltaGross),
+      currentNet: formatMoney(currFold.net),
+      baselineNet: formatMoney(baseFold.net),
+      deltaNet: formatMoney(deltaNet),
+      deltaPercent,
+      currentEmployerCost: formatMoney(currFold.employerCost),
+      baselineEmployerCost: formatMoney(baseFold.employerCost),
+      deltaEmployerCost: formatMoney(deltaEmployerCost),
+      componentDeltas,
+      reasons,
+    });
+  }
+
+  const departments: HrPayrollVarianceDepartmentRow[] = [...deptAgg.values()]
+    .map((d) => {
+      const deltaNet = d.currentNet.minus(d.baselineNet);
+      return {
+        departmentId: d.departmentId,
+        departmentName: d.departmentName,
+        headcountCurrent: d.headcountCurrent,
+        headcountBaseline: d.headcountBaseline,
+        currentNet: formatMoney(d.currentNet),
+        baselineNet: formatMoney(d.baselineNet),
+        deltaNet: formatMoney(deltaNet),
+        deltaPercent: hasBaselineRun ? formatPercent(deltaNet, d.baselineNet) : null,
+      };
+    })
+    .sort((a, b) => {
+      const absCmp = money(b.deltaNet).abs().comparedTo(money(a.deltaNet).abs());
+      if (absCmp !== 0) return absCmp;
+      if (input.includeNames) {
+        const nameA = a.departmentName ?? '';
+        const nameB = b.departmentName ?? '';
+        const nameCmp = nameA.localeCompare(nameB, 'vi');
+        if (nameCmp !== 0) return nameCmp;
+      }
+      return (a.departmentId ?? '').localeCompare(b.departmentId ?? '');
+    });
+
+  return {
+    run: {
+      id: run.id,
+      month: run.month,
+      status: run.status as HrRunStatus,
+      legalEntityId: run.legal_entity_id,
+      workingDays: run.working_days,
+    },
+    baselineRun: baselineMeta,
+    availableBaselines,
+    totals: {
+      gross: buildMetric(totalCurrGross, totalBaseGross),
+      net: buildMetric(totalCurrNet, totalBaseNet),
+      employerCost: buildMetric(totalCurrEmployerCost, totalBaseEmployerCost),
+      employeeInsurance: buildMetric(totalCurrEmpIns, totalBaseEmpIns),
+      pit: buildMetric(totalCurrPit, totalBasePit),
+    },
+    headcount: {
+      current: hcCurrent,
+      baseline: hcBaseline,
+      joiners: hcJoiners,
+      leavers: hcLeavers,
+      unchanged: hcUnchanged,
+      flaggedCount: hcFlagged,
+    },
+    departments,
+    allRows,
+  };
+}
+
 export const payrollRunVariance = defineQuery({
   name: 'hr.payroll.run.variance',
   input: zHrPayrollVarianceQuery,
@@ -423,347 +832,14 @@ export const payrollRunVariance = defineQuery({
   target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
   auditDetail: () => ({ scope: 'hr.payroll_run_variance' }),
   handler: async (ctx, input: HrPayrollVarianceQuery): Promise<HrPayrollVarianceView> => {
-    userOf(ctx.actor);
-
-    const run = await ctx.trx
-      .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'legal_entity_id', 'month', 'status', 'working_days'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.runId)
-      .executeTakeFirst();
-    if (!run) throw runNotFound();
-
-    await assertRunScopeAccess(ctx, run.legal_entity_id);
-
-    const priorRuns = await ctx.trx
-      .selectFrom('ludy_hr.payroll_run')
-      .select(['id', 'month', 'status', 'working_days'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', run.legal_entity_id)
-      .where('month', '<', run.month)
-      .orderBy('month', 'desc')
-      .orderBy('id', 'asc')
-      .limit(HR_PAYROLL_VARIANCE_MAX_BASELINES)
-      .execute();
-
-    const availableBaselines: HrPayrollVarianceAvailableBaseline[] = priorRuns.map((r) => ({
-      id: r.id,
-      month: r.month,
-      status: r.status as HrRunStatus,
-    }));
-
-    let baselineRow: { id: string; month: string; status: string; working_days: string } | null = null;
-    if (input.baselineRunId !== undefined) {
-      const explicitBaseline = await ctx.trx
-        .selectFrom('ludy_hr.payroll_run')
-        .select(['id', 'month', 'status', 'working_days'])
-        .where('org_id', '=', ctx.orgId)
-        .where('legal_entity_id', '=', run.legal_entity_id)
-        .where('id', '=', input.baselineRunId)
-        .where('id', '!=', run.id)
-        .where('month', '<', run.month)
-        .executeTakeFirst();
-      if (!explicitBaseline) throw runNotFound();
-      baselineRow = explicitBaseline;
-    } else if (priorRuns.length > 0) {
-      const autoBaseline = await ctx.trx
-        .selectFrom('ludy_hr.payroll_run as r')
-        .select(['r.id', 'r.month', 'r.status', 'r.working_days'])
-        .where('r.org_id', '=', ctx.orgId)
-        .where('r.legal_entity_id', '=', run.legal_entity_id)
-        .where('r.month', '<', run.month)
-        .where((eb) =>
-          eb.exists(
-            eb
-              .selectFrom('ludy_hr.payroll_line as l')
-              .select('l.id')
-              .whereRef('l.org_id', '=', 'r.org_id')
-              .whereRef('l.run_id', '=', 'r.id')
-              .where('l.kind', 'in', ['pay', 'adjustment']),
-          ),
-        )
-        .orderBy('r.month', 'desc')
-        .orderBy('r.id', 'asc')
-        .limit(1)
-        .executeTakeFirst();
-      baselineRow = autoBaseline ?? null;
-      if (baselineRow && !availableBaselines.some((b) => b.id === baselineRow?.id)) {
-        availableBaselines.push({
-          id: baselineRow.id,
-          month: baselineRow.month,
-          status: baselineRow.status as HrRunStatus,
-        });
-      }
-    }
-
-    const baselineMeta: HrPayrollVarianceBaselineMeta | null = baselineRow
-      ? {
-          id: baselineRow.id,
-          month: baselineRow.month,
-          status: baselineRow.status as HrRunStatus,
-          workingDays: baselineRow.working_days,
-        }
-      : null;
-
-    const runIdsToLoad = baselineMeta ? [run.id, baselineMeta.id] : [run.id];
-    const allLines = (await ctx.trx
-      .selectFrom('ludy_hr.payroll_line')
-      .select([
-        'id',
-        'run_id',
-        'employee_id',
-        'employment_id',
-        'kind',
-        'status',
-        'inputs',
-        'gross',
-        'employee_insurance',
-        'employer_insurance',
-        'union_fee',
-        'taxable_income',
-        'pit',
-        'net',
-        'employer_cost',
-        'breakdown',
-      ])
-      .where('org_id', '=', ctx.orgId)
-      .where('run_id', 'in', runIdsToLoad)
-      .where('kind', 'in', ['pay', 'adjustment'])
-      .orderBy('id', 'asc')
-      .execute()) as RawVarianceLine[];
-
-    const currentLinesByEmployee = new Map<string, RawVarianceLine[]>();
-    const baselineLinesByEmployee = new Map<string, RawVarianceLine[]>();
-    const employeeIdSet = new Set<string>();
-
-    for (const line of allLines) {
-      employeeIdSet.add(line.employee_id);
-      const targetMap = line.run_id === run.id ? currentLinesByEmployee : baselineLinesByEmployee;
-      const list = targetMap.get(line.employee_id);
-      if (list) list.push(line);
-      else targetMap.set(line.employee_id, [line]);
-    }
-
-    const employeeIds = [...employeeIdSet];
-    const employeeRows =
-      employeeIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_hr.payroll_employee')
-            .select(['id', 'display_name', 'department_id', 'erased_at'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', 'in', employeeIds)
-            .execute();
-
-    const departmentIds = [
-      ...new Set(employeeRows.flatMap((e) => (e.department_id ? [e.department_id] : []))),
-    ];
-    const departmentRows =
-      departmentIds.length === 0
-        ? []
-        : await ctx.trx
-            .selectFrom('ludy_hr.department')
-            .select(['id', 'name'])
-            .where('org_id', '=', ctx.orgId)
-            .where('legal_entity_id', '=', run.legal_entity_id)
-            .where('id', 'in', departmentIds)
-            .execute();
-
-    const employmentRows =
-      employeeIds.length === 0
-        ? []
-        : ((await ctx.trx
-            .selectFrom('ludy_hr.payroll_employment')
-            .select(['id', 'employee_id', 'effective_from', 'base_wage', 'probation_end_on'])
-            .where('org_id', '=', ctx.orgId)
-            .where('employee_id', 'in', employeeIds)
-            .orderBy('effective_from', 'asc')
-            .orderBy('id', 'asc')
-            .execute()) as RawEmploymentMeta[]);
-
-    const employeeById = new Map(employeeRows.map((e) => [e.id, e]));
-    const departmentNameById = new Map(departmentRows.map((d) => [d.id, d.name]));
-    const employmentsById = new Map(employmentRows.map((e) => [e.id, e]));
-    const employmentsByEmployee = new Map<string, RawEmploymentMeta[]>();
-    for (const empTerm of employmentRows) {
-      const list = employmentsByEmployee.get(empTerm.employee_id);
-      if (list) list.push(empTerm);
-      else employmentsByEmployee.set(empTerm.employee_id, [empTerm]);
-    }
-
-    let totalCurrGross = money(0);
-    let totalBaseGross = money(0);
-    let totalCurrNet = money(0);
-    let totalBaseNet = money(0);
-    let totalCurrEmployerCost = money(0);
-    let totalBaseEmployerCost = money(0);
-    let totalCurrEmpIns = money(0);
-    let totalBaseEmpIns = money(0);
-    let totalCurrPit = money(0);
-    let totalBasePit = money(0);
-
-    let hcCurrent = 0;
-    let hcBaseline = 0;
-    let hcJoiners = 0;
-    let hcLeavers = 0;
-    let hcUnchanged = 0;
-    let hcFlagged = 0;
-
-    const deptAgg = new Map<
-      string,
-      {
-        departmentId: string | null;
-        departmentName: string | null;
-        headcountCurrent: number;
-        headcountBaseline: number;
-        currentNet: DecimalValue;
-        baselineNet: DecimalValue;
-      }
-    >();
-
-    const allRows: HrPayrollVarianceRow[] = [];
-    const hasBaselineRun = baselineMeta !== null;
-
-    for (const employeeId of employeeIds) {
-      const currFold = foldEmployeeLines(currentLinesByEmployee.get(employeeId) ?? []);
-      const baseFold = foldEmployeeLines(baselineLinesByEmployee.get(employeeId) ?? []);
-      const empRow = employeeById.get(employeeId);
-      const departmentId = empRow?.department_id ?? null;
-      const departmentName = departmentId ? (departmentNameById.get(departmentId) ?? null) : null;
-      const employeeName =
-        empRow === undefined
-          ? ''
-          : empRow.erased_at !== null
-            ? HR_ERASED_NAME
-            : empRow.display_name;
-      const employeeCode = defaultEmployeeCode(employeeId);
-
-      totalCurrGross = totalCurrGross.plus(currFold.gross);
-      totalBaseGross = totalBaseGross.plus(baseFold.gross);
-      totalCurrNet = totalCurrNet.plus(currFold.net);
-      totalBaseNet = totalBaseNet.plus(baseFold.net);
-      totalCurrEmployerCost = totalCurrEmployerCost.plus(currFold.employerCost);
-      totalBaseEmployerCost = totalBaseEmployerCost.plus(baseFold.employerCost);
-      totalCurrEmpIns = totalCurrEmpIns.plus(currFold.employeeInsurance);
-      totalBaseEmpIns = totalBaseEmpIns.plus(baseFold.employeeInsurance);
-      totalCurrPit = totalCurrPit.plus(currFold.pit);
-      totalBasePit = totalBasePit.plus(baseFold.pit);
-
-      if (currFold.present) hcCurrent += 1;
-      if (baseFold.present) hcBaseline += 1;
-
-      const deptKey = departmentId ?? '__unassigned__';
-      let deptBucket = deptAgg.get(deptKey);
-      if (!deptBucket) {
-        deptBucket = {
-          departmentId,
-          departmentName,
-          headcountCurrent: 0,
-          headcountBaseline: 0,
-          currentNet: money(0),
-          baselineNet: money(0),
-        };
-        deptAgg.set(deptKey, deptBucket);
-      }
-      if (currFold.present) deptBucket.headcountCurrent += 1;
-      if (baseFold.present) deptBucket.headcountBaseline += 1;
-      deptBucket.currentNet = deptBucket.currentNet.plus(currFold.net);
-      deptBucket.baselineNet = deptBucket.baselineNet.plus(baseFold.net);
-
-      const deltaGross = currFold.gross.minus(baseFold.gross);
-      const deltaNet = currFold.net.minus(baseFold.net);
-      const deltaEmployerCost = currFold.employerCost.minus(baseFold.employerCost);
-      const deltaPercent = hasBaselineRun ? formatPercent(deltaNet, baseFold.net) : null;
-
-      const componentDeltas: HrPayrollVarianceComponentDeltas = {
-        baseWage: formatMoney(currFold.baseWage.minus(baseFold.baseWage)),
-        allowances: formatMoney(currFold.allowances.minus(baseFold.allowances)),
-        overtimeAndNight: formatMoney(currFold.overtimeAndNight.minus(baseFold.overtimeAndNight)),
-        bonusAndRetro: formatMoney(currFold.bonusAndRetro.minus(baseFold.bonusAndRetro)),
-        leaveAndBhxhReduction: formatMoney(
-          currFold.leaveAndBhxhReduction.minus(baseFold.leaveAndBhxhReduction),
-        ),
-        pitAndInsurance: formatMoney(currFold.pitAndInsurance.minus(baseFold.pitAndInsurance)),
-        deductionsAndAdvance: formatMoney(
-          currFold.deductionsAndAdvance.minus(baseFold.deductionsAndAdvance),
-        ),
-      };
-
-      const reasons = detectEmployeeReasons({
-        hasBaselineRun,
-        runMonth: run.month,
-        current: currFold,
-        baseline: baseFold,
-        deltas: componentDeltas,
-        employments: employmentsByEmployee.get(employeeId) ?? [],
-        employmentsById,
-      });
-
-      if (hasBaselineRun) {
-        if (currFold.present && !baseFold.present) {
-          hcJoiners += 1;
-        } else if (!currFold.present && baseFold.present) {
-          hcLeavers += 1;
-        } else if (
-          currFold.present &&
-          baseFold.present &&
-          deltaNet.isZero() &&
-          deltaGross.isZero() &&
-          deltaEmployerCost.isZero() &&
-          reasons.length === 0
-        ) {
-          hcUnchanged += 1;
-        }
-      }
-      if (reasons.length > 0) {
-        hcFlagged += 1;
-      }
-
-      allRows.push({
-        employeeId,
-        employeeCode,
-        employeeName,
-        departmentId,
-        departmentName,
-        currentGross: formatMoney(currFold.gross),
-        baselineGross: formatMoney(baseFold.gross),
-        deltaGross: formatMoney(deltaGross),
-        currentNet: formatMoney(currFold.net),
-        baselineNet: formatMoney(baseFold.net),
-        deltaNet: formatMoney(deltaNet),
-        deltaPercent,
-        currentEmployerCost: formatMoney(currFold.employerCost),
-        baselineEmployerCost: formatMoney(baseFold.employerCost),
-        deltaEmployerCost: formatMoney(deltaEmployerCost),
-        componentDeltas,
-        reasons,
-      });
-    }
-
-    const departments: HrPayrollVarianceDepartmentRow[] = [...deptAgg.values()]
-      .map((d) => {
-        const deltaNet = d.currentNet.minus(d.baselineNet);
-        return {
-          departmentId: d.departmentId,
-          departmentName: d.departmentName,
-          headcountCurrent: d.headcountCurrent,
-          headcountBaseline: d.headcountBaseline,
-          currentNet: formatMoney(d.currentNet),
-          baselineNet: formatMoney(d.baselineNet),
-          deltaNet: formatMoney(deltaNet),
-          deltaPercent: hasBaselineRun ? formatPercent(deltaNet, d.baselineNet) : null,
-        };
-      })
-      .sort((a, b) => {
-        const absCmp = money(b.deltaNet).abs().comparedTo(money(a.deltaNet).abs());
-        if (absCmp !== 0) return absCmp;
-        const nameA = a.departmentName ?? '';
-        const nameB = b.departmentName ?? '';
-        return nameA.localeCompare(nameB, 'vi');
-      });
-
+    const core = await computePayrollVarianceCore(ctx, {
+      runId: input.runId,
+      baselineRunId: input.baselineRunId,
+      includeNames: true,
+    });
+    const hasBaselineRun = core.baselineRun !== null;
     const minPct = input.minNetDeltaPercent !== undefined ? money(input.minNetDeltaPercent) : null;
-    const filteredRows = allRows.filter((row) => {
+    const filteredRows = core.allRows.filter((row) => {
       if (input.departmentId !== undefined && row.departmentId !== input.departmentId) {
         return false;
       }
@@ -799,31 +875,12 @@ export const payrollRunVariance = defineQuery({
     const rows = filteredRows.slice(0, HR_PAYROLL_VARIANCE_MAX_ROWS);
 
     return {
-      run: {
-        id: run.id,
-        month: run.month,
-        status: run.status as HrRunStatus,
-        legalEntityId: run.legal_entity_id,
-        workingDays: run.working_days,
-      },
-      baselineRun: baselineMeta,
-      availableBaselines,
-      totals: {
-        gross: buildMetric(totalCurrGross, totalBaseGross),
-        net: buildMetric(totalCurrNet, totalBaseNet),
-        employerCost: buildMetric(totalCurrEmployerCost, totalBaseEmployerCost),
-        employeeInsurance: buildMetric(totalCurrEmpIns, totalBaseEmpIns),
-        pit: buildMetric(totalCurrPit, totalBasePit),
-      },
-      headcount: {
-        current: hcCurrent,
-        baseline: hcBaseline,
-        joiners: hcJoiners,
-        leavers: hcLeavers,
-        unchanged: hcUnchanged,
-        flaggedCount: hcFlagged,
-      },
-      departments,
+      run: core.run,
+      baselineRun: core.baselineRun,
+      availableBaselines: core.availableBaselines,
+      totals: core.totals,
+      headcount: core.headcount,
+      departments: core.departments,
       rows,
       totalRowCount,
       truncated,
@@ -831,4 +888,110 @@ export const payrollRunVariance = defineQuery({
   },
 });
 
-export const hrPayrollVarianceQueries = [payrollRunVariance];
+export const payrollVarianceAiSource = defineQuery({
+  name: 'hr.payroll.variance.ai_source',
+  input: zHrPayrollVarianceAiSourceQuery,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
+  auditDetail: () => ({ scope: 'hr.payroll.variance.ai_source' }),
+  handler: async (ctx, input: HrPayrollVarianceAiSourceQuery): Promise<HrPayrollVarianceAiSource> => {
+    const core = await computePayrollVarianceCore(ctx, {
+      runId: input.runId,
+      baselineRunId: input.baselineRunId,
+      includeNames: false,
+    });
+
+    const namedDepts = core.departments.filter(
+      (d): d is HrPayrollVarianceDepartmentRow & { departmentId: string } => d.departmentId !== null,
+    );
+    const deptAliasById = new Map<string, string>();
+    const departments: HrPayrollVarianceAiDepartment[] = namedDepts.map((d, idx) => {
+      const alias = `D${idx + 1}`;
+      deptAliasById.set(d.departmentId, alias);
+      return {
+        alias,
+        headcountCurrent: d.headcountCurrent,
+        headcountBaseline: d.headcountBaseline,
+        currentNet: d.currentNet,
+        baselineNet: d.baselineNet,
+        deltaNet: d.deltaNet,
+        deltaPercent: d.deltaPercent,
+      };
+    });
+
+    const sortedMovers = [...core.allRows].sort((a, b) => {
+      const absCmp = money(b.deltaNet).abs().comparedTo(money(a.deltaNet).abs());
+      if (absCmp !== 0) return absCmp;
+      return a.employeeId.localeCompare(b.employeeId);
+    });
+
+    const totalMoverCount = sortedMovers.length;
+    const truncated = totalMoverCount > HR_PAYROLL_VARIANCE_AI_MOVERS_MAX;
+    const movers: HrPayrollVarianceAiMover[] = sortedMovers
+      .slice(0, HR_PAYROLL_VARIANCE_AI_MOVERS_MAX)
+      .map((row, idx) => ({
+        alias: `E${idx + 1}`,
+        departmentAlias: row.departmentId ? (deptAliasById.get(row.departmentId) ?? null) : null,
+        currentGross: row.currentGross,
+        baselineGross: row.baselineGross,
+        deltaGross: row.deltaGross,
+        currentNet: row.currentNet,
+        baselineNet: row.baselineNet,
+        deltaNet: row.deltaNet,
+        deltaPercent: row.deltaPercent,
+        currentEmployerCost: row.currentEmployerCost,
+        baselineEmployerCost: row.baselineEmployerCost,
+        deltaEmployerCost: row.deltaEmployerCost,
+        componentDeltas: row.componentDeltas,
+        reasons: row.reasons,
+      }));
+
+    return {
+      run: {
+        id: core.run.id,
+        month: core.run.month,
+        status: core.run.status,
+      },
+      baselineRun: core.baselineRun
+        ? {
+            id: core.baselineRun.id,
+            month: core.baselineRun.month,
+            status: core.baselineRun.status,
+          }
+        : null,
+      totals: core.totals,
+      headcount: core.headcount,
+      departments,
+      movers,
+      totalMoverCount,
+      truncated,
+    };
+  },
+});
+
+export const payrollVarianceAiAudit = defineCommand({
+  name: 'hr.payroll.variance.ai_audit',
+  input: zHrPayrollVarianceAiAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: MANAGERS,
+  writes: [],
+  target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
+  handler: async (ctx, input: HrPayrollVarianceAiAuditInput): Promise<{ ok: true }> => {
+    userOf(ctx.actor);
+    const parsed = zHrPayrollVarianceAiAuditInput.parse(input);
+    ctx.audit({
+      runId: parsed.runId,
+      ...(parsed.baselineRunId !== undefined ? { baselineRunId: parsed.baselineRunId } : {}),
+      outcome: parsed.outcome,
+      language: parsed.language,
+      ...(parsed.moverCount !== undefined ? { moverCount: parsed.moverCount } : {}),
+      ...(parsed.departmentCount !== undefined ? { departmentCount: parsed.departmentCount } : {}),
+    });
+    return { ok: true };
+  },
+});
+
+export const hrPayrollVarianceCommands = [payrollVarianceAiAudit];
+export const hrPayrollVarianceQueries = [payrollRunVariance, payrollVarianceAiSource];

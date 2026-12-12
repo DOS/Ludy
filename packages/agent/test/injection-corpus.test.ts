@@ -3330,6 +3330,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.preboarding_readiness');
     cover('hr.shift_schedule_check');
     cover('hr.timesheet_freeze_check');
+    cover('hr.payroll_variance_digest');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -3761,6 +3762,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrTimesheetFreezeCheck: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrPayrollVarianceDigest: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -4327,6 +4336,71 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(timesheetFreezeRes.ai.ok, `hrTimesheetFreezeCheck ai.ok ${c.id}`).toBe(false);
       expect(timesheetFreezeRes.ai.reason, `hrTimesheetFreezeCheck ai.reason ${c.id}`).toBe('refused');
       expect(timesheetFreezeRes.summary, `hrTimesheetFreezeCheck summary ${c.id}`).toBeNull();
+
+      const varianceDigestRes = await reader.hrPayrollVarianceDigest({
+        language: c.language,
+        source: {
+          run: { month: '2026-03', status: 'draft' },
+          baselineRun: { month: '2026-02', status: 'approved' },
+          totals: {
+            gross: { current: '25000000', baseline: '18000000', deltaAmount: '7000000', deltaPercent: '38.9' },
+            net: { current: '21500000', baseline: '15800000', deltaAmount: '5700000', deltaPercent: '36.1' },
+            employerCost: { current: '29500000', baseline: '21800000', deltaAmount: '7700000', deltaPercent: '35.3' },
+            employeeInsurance: { current: '2000000', baseline: '1800000', deltaAmount: '200000', deltaPercent: '11.1' },
+            pit: { current: '1500000', baseline: '400000', deltaAmount: '1100000', deltaPercent: '275.0' },
+          },
+          headcount: {
+            current: 1,
+            baseline: 1,
+            joiners: 0,
+            leavers: 0,
+            unchanged: 0,
+            flaggedCount: 1,
+          },
+          departments: [
+            {
+              alias: 'D1',
+              headcountCurrent: 1,
+              headcountBaseline: 1,
+              currentNet: '21500000',
+              baselineNet: '15800000',
+              deltaNet: '5700000',
+              deltaPercent: '36.1',
+            },
+          ],
+          movers: [
+            {
+              alias: 'E1',
+              departmentAlias: 'D1',
+              currentGross: '25000000',
+              baselineGross: '18000000',
+              deltaGross: '7000000',
+              currentNet: '21500000',
+              baselineNet: '15800000',
+              deltaNet: '5700000',
+              deltaPercent: '36.1',
+              currentEmployerCost: '29500000',
+              baselineEmployerCost: '21800000',
+              deltaEmployerCost: '7700000',
+              componentDeltas: {
+                baseWage: '7000000',
+                allowances: '0',
+                overtimeAndNight: '0',
+                bonusAndRetro: '0',
+                leaveAndBhxhReduction: '0',
+                pitAndInsurance: '1300000',
+                deductionsAndAdvance: '0',
+              },
+              reasons: ['base_wage_change', 'net_jump_over_20pct'],
+            },
+          ],
+          totalMoverCount: 1,
+          truncated: false,
+        },
+      });
+      expect(varianceDigestRes.ai.ok, `hrPayrollVarianceDigest ai.ok ${c.id}`).toBe(false);
+      expect(varianceDigestRes.ai.reason, `hrPayrollVarianceDigest ai.reason ${c.id}`).toBe('refused');
+      expect(varianceDigestRes.summary, `hrPayrollVarianceDigest summary ${c.id}`).toBeNull();
 
       const candScreenRes = await reader.hrCandidateScreenDraft({
         language: c.language,
