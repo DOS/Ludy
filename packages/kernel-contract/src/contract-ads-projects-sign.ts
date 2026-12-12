@@ -163,6 +163,10 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  zProjectRetainerRolloverInput,
+  zProjectRetainerRolloverResult,
+  zProjectBudgetHealthBriefInput,
+  zProjectBudgetHealthBriefResult,
   zProjectTimeUpdateFields,
   validTimeLogRange,
   validTimeUpdateRange,
@@ -1365,6 +1369,8 @@ export const projectsContract = {
   unmarkTimeBilled: oc
     .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
     .output(zProjectTimeUnmarkBilledResult),
+  retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
+  budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   triage: {
     create: oc
       .input(
