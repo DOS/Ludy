@@ -14,6 +14,7 @@ import { z } from 'zod';
 import {
   BANK_PAYROLL_MATCH_BATCH_MAX,
   BANK_SIGN_DEPOSIT_BATCH_MAX,
+  HR_PAYMENT_AMOUNTS_RUNS_MAX,
   MARKETPLACE_PAYOUT_COMMAND,
   PAYROLL_PAYMENT_COMMAND,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
@@ -972,7 +973,7 @@ export const bankPayrollMatches = defineQuery({
 
     const allRunIds = [...allRunIdSet];
     const taken = new Set<string>();
-    let allRuns: HrRunPaymentAmounts[] = [];
+    const allRuns: HrRunPaymentAmounts[] = [];
     if (allRunIds.length > 0) {
       const paid = await ctx.trx
         .selectFrom('ludy_finance.cash_voucher as v')
@@ -991,8 +992,11 @@ export const bankPayrollMatches = defineQuery({
         .where('status', '=', 'pending')
         .execute();
       for (const p of open) taken.add(`${p.run_id.toLowerCase()}:${p.kind}`);
-      const amounts = await ctx.query<HrRunPaymentAmounts[]>('hr.payroll.payment.amounts', { runIds: allRunIds });
-      if (amounts.status === 'ok') allRuns = amounts.value;
+      for (let i = 0; i < allRunIds.length; i += HR_PAYMENT_AMOUNTS_RUNS_MAX) {
+        const chunk = allRunIds.slice(i, i + HR_PAYMENT_AMOUNTS_RUNS_MAX);
+        const amounts = await ctx.query<HrRunPaymentAmounts[]>('hr.payroll.payment.amounts', { runIds: chunk });
+        if (amounts.status === 'ok') allRuns.push(...amounts.value);
+      }
     }
 
     const runsByEntity = new Map<string, HrRunPaymentAmounts[]>();

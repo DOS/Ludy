@@ -131,13 +131,13 @@ export async function learnedPartiesBatch(
   for (const accountKey of accountHitsByKey.keys()) {
     const rawAccount = rawAccountByKey.get(accountKey);
     if (!rawAccount) continue;
-    if (!ownCache.has(rawAccount)) ownCache.set(rawAccount, await accountNumberIsOwn(ctx, rawAccount));
+    if (!ownCache.has(accountKey)) ownCache.set(accountKey, await accountNumberIsOwn(ctx, rawAccount));
   }
 
   for (const item of lineKeys) {
     const text = item.textKey ? (textHitsByKey.get(item.textKey) ?? []) : [];
     const rawAccountHits = item.accountKey ? (accountHitsByKey.get(item.accountKey) ?? []) : [];
-    const isOwn = rawAccountHits.length > 0 && item.accountRaw !== null && (ownCache.get(item.accountRaw) ?? false);
+    const isOwn = rawAccountHits.length > 0 && item.accountKey !== null && (ownCache.get(item.accountKey) ?? false);
     out.set(item.id, { text, account: isOwn ? [] : rawAccountHits });
   }
   return out;
