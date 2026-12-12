@@ -1499,7 +1499,8 @@ describe('SignCounterpartyLineagePanel & SignCounterpartyDossierPanel SSR + i18n
     expect(htmlVi).toContain('Mở hồ sơ đối tác');
     expect(htmlVi).toContain('In hồ sơ');
     expect(htmlVi).toContain('Hiệu lực mới nhất');
-    expect(htmlVi).toContain('150.000.000 VND');
+    expect(htmlVi).toContain('265.000.000 VND');
+    expect(htmlVi).toContain('80.000.000 VND');
     expect(htmlVi).toContain('1.000,10 USD');
     expect(htmlVi).toContain('min-h-11');
     expect(htmlVi).not.toContain('text-[10px]');
@@ -1538,6 +1539,7 @@ describe('SignCounterpartyLineagePanel & SignCounterpartyDossierPanel SSR + i18n
 
     expect(htmlViOff).toContain('Hồ sơ đối tác: Cong ty Alpha');
     expect(htmlViOff).toContain('Tổng hợp tài chính (tách theo tiền tệ)');
+    expect(htmlViOff).toContain('150.000.000 VND');
     expect(htmlViOff).toContain('125.000.000 VND');
     expect(htmlViOff).toContain('1.000,10 USD');
     expect(htmlViOff).toContain('counterparty-dossier-ask-vy');
