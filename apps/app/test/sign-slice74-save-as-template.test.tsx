@@ -164,7 +164,8 @@ describe('save as template helpers (#8404)', () => {
 
   it('maps the server status guard to its own message (#8426)', () => {
     expect(classifySaveAsTemplateError({ code: 'SIGN_ENVELOPE_NOT_ACTIVE' })).toBe('notActive');
-    expect(classifySaveAsTemplateError({ status: 409, code: 'CONFLICT', data: { code: 'SIGN_ENVELOPE_NOT_ACTIVE' } })).toBe(
+    expect(classifySaveAsTemplateError({ status: 409, code: 'SIGN_ENVELOPE_NOT_ACTIVE' })).toBe('notActive');
+    expect(classifySaveAsTemplateError({ code: 'BAD_REQUEST', data: { code: 'SIGN_ENVELOPE_NOT_ACTIVE' } })).toBe(
       'notActive',
     );
   });

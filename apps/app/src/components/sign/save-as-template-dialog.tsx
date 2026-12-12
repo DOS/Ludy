@@ -527,6 +527,8 @@ export function SaveAsTemplateDialog({
                   onClick={() => {
                     setSubject('');
                     setMessage('');
+                    // The button unmounts once both boxes are empty: keep keyboard focus in the form.
+                    document.getElementById(`${idPrefix}-subject`)?.focus();
                   }}
                   data-testid="sign-save-as-template-clear-invite"
                 >
