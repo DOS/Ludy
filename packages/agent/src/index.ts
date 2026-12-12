@@ -85,6 +85,7 @@ export * from './hr-self.ts';
 export * from './hr-addendum.ts';
 export * from './hr-okr.ts';
 export * from './project-goal-checkin.ts';
+export * from './project-portfolio-brief.ts';
 export * from './project-custom-fields.ts';
 export * from './projects-comms-digest.ts';
 export * from './project-budget-health.ts';

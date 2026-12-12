@@ -101,7 +101,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -306,6 +306,7 @@ import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-researc
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
 import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
+import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -1365,6 +1366,15 @@ export function createRpcHandler(
   const projectCommsCoworker = projectCommsAi(
     conversationReader?.projectCommsThreadDigest
       ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectPortfolioBriefCoworker = projectPortfolioBriefAi(
+    conversationReader?.projectPortfolioExecutiveBrief
+      ? {
+          projectPortfolioExecutiveBrief:
+            conversationReader.projectPortfolioExecutiveBrief.bind(conversationReader),
+        }
       : null,
     suggestionBudget(),
   );
@@ -8945,6 +8955,22 @@ export function createRpcHandler(
     projects: {
       list: os.projects.list.handler(projectsQuery('projects.project.list')),
       portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
+      portfolioExecutiveBrief: os.projects.portfolioExecutiveBrief.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectPortfolioExecutiveBriefInputs>(
+            'projects.portfolio.executive_brief_inputs',
+            input.includeArchived ? { includeArchived: true } : {},
+            { actor, orgId },
+          );
+          return prepareProjectPortfolioExecutiveBrief(
+            projectPortfolioBriefCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
