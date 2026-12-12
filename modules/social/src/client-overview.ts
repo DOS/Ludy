@@ -109,7 +109,7 @@ async function upcomingCount(ctx: Parameters<typeof channelScope>[0], scope: Cha
 // lists: its first page, newest change first, of SOCIAL_FIGURE_MAX posts.
 async function waitingClient(ctx: Parameters<typeof channelScope>[0], scope: ChannelScope): Promise<number> {
   const page = await postFilterQuery(ctx, scope, { stage: 'review' })
-    .orderBy(sql`date_trunc('milliseconds', p.updated_at)`, 'desc')
+    .orderBy('p.updated_at', 'desc')
     .orderBy('p.id', 'desc')
     .limit(SOCIAL_FIGURE_MAX)
     .execute();

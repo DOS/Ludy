@@ -398,10 +398,12 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
         }
       }
       if (engage) {
+        // Quiet customers are returned in a single bounded pass on page 0 (at most ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX
+        // rows) and skipped when Social is off, so `queryQuietCustomers` runs at most once per wake pass per grant (#8203).
         const crm = await readPages<EngageWakeCrm>(
           runtime,
           'crm.wake.facts',
-          {},
+          inboxOn ? {} : { includeQuietCustomers: false },
           grant,
           plan,
           (raw) => parsedOrNote('crm.wake.facts', grant, zEngageWakeCrm, raw),
@@ -410,10 +412,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow),
             quietCustomers: pages.flatMap((p) => p.quietCustomers),
           }),
-          (p) =>
-            p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
-            p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
-            (inboxOn && p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX),
+          (p) => p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX || p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (crm) {
           // `ludy_kernel.mail_suppression` carries `mcp_sealed_closed` (hidden from `mcp_company`), so filter quiet

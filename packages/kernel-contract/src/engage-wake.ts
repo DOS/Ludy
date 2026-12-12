@@ -134,6 +134,7 @@ export const zEngageWakeCrm = z.strictObject({
   bookingsTomorrow: z.array(z.strictObject({ bookingId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Past customers (won deal) with no contact for 60+ days, an active email or Telegram thread, and no opt-out (#6831):
   // one row per canonical customer; ids, channel enum and day of last contact only (never names, titles or messages).
+  // Returned in a single bounded pass on page 0 (at most ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX rows, #8203).
   quietCustomers: z
     .array(
       z.strictObject({
@@ -144,10 +145,13 @@ export const zEngageWakeCrm = z.strictObject({
         lastContactOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       }),
     )
-    .max(ENGAGE_WAKE_ROWS_MAX),
+    .max(ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
-export const zEngageWakeCrmInput = z.strictObject({ offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0) });
+export const zEngageWakeCrmInput = z.strictObject({
+  offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0),
+  includeQuietCustomers: z.boolean().optional(),
+});
 
 // What the Email read answers for the wake rules (the existing `email.mcp.campaigns`, called for the sent campaigns): only the fields the rules need, never a name, a subject or a recipient, which the strict
 // shape of the event could not carry anyway. A campaign counts as finished when its status is `sent`, at `sentAt`; the org's marketing guard is paused since `guard.pausedAt`.
