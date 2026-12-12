@@ -171,7 +171,7 @@ export function graphHostOnly(fetchImpl?: Fetch): Fetch {
 }
 
 export interface MetaAdsPlatformOptions {
-  appSecret: string;
+  appSecret?: string;
   graphVersion?: string;
   fetch?: Fetch;
   now?: () => Date;
@@ -187,7 +187,7 @@ export class MetaAdsPlatform implements AdPlatform {
   private readonly now: () => Date;
 
   constructor(options: MetaAdsPlatformOptions) {
-    this.graph = new Graph(options.appSecret, options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphHostOnly(options.fetch));
+    this.graph = new Graph(options.appSecret ?? '', options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphHostOnly(options.fetch));
     this.now = options.now ?? (() => new Date());
   }
 

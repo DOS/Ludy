@@ -50,6 +50,7 @@ import { EnvelopeApprovalCard } from '../components/sign/envelope-approval-card.
 import { EnvelopeKycCard } from '../components/sign/envelope-kyc-card.tsx';
 import { EnvelopeAttachmentChecklistCard } from '../components/sign/envelope-attachment-checklist-card.tsx';
 import { EnvelopeLineageCard } from '../components/sign/envelope-lineage-card.tsx';
+import { RenewalTermsCompareCard } from '../components/sign/renewal-terms-compare-card.tsx';
 import { EnvelopeObligationsCard } from '../components/sign/envelope-obligations-card.tsx';
 import { EnvelopePlaybookCard } from '../components/sign/envelope-playbook-card.tsx';
 import { CloneEnvelopeDialog } from '../components/sign/clone-envelope-dialog.tsx';
@@ -3986,6 +3987,12 @@ export function SignEnvelopeDetailPage() {
             envelopeId={envelope.id}
             parentEnvelopeId={envelope.parentEnvelopeId ?? null}
             onCompareWithPrevious={(parentId) => setDiffParentId(parentId)}
+          />
+          <RenewalTermsCompareCard
+            orgSlug={slug}
+            envelope={envelope}
+            currentDeposit={detailQuery.data?.deposit ?? null}
+            onOpenPdfDiff={(parentId) => setDiffParentId(parentId)}
           />
         </div>
       </TabsContent>

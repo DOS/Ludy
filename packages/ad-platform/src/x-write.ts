@@ -27,7 +27,7 @@ import {
   xWriteMicros,
   xWriteRateLimitReset,
   xWriteUtcIso,
-  type XWriteAppConfig,
+  type XWriteClientConfig,
 } from './x-write-connector.ts';
 import type {
   AdCreateAd,
@@ -99,11 +99,11 @@ const X_AGE_BUCKETS: ReadonlyArray<{ min: number; max: number; value: string }> 
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-export interface XAdWriterOptions extends XWriteAppConfig {
+export type XAdWriterOptions = XWriteClientConfig & {
   version?: string;
   fetch?: Fetch;
   now?: () => Date;
-}
+};
 
 // Selects the tightest X Ads v12 AGE bucket whose lower bound is never below approved ageMin.
 // Fails closed if no valid bucket starts inside [ageMin, ageMax].
@@ -160,7 +160,7 @@ export class XAdWriter implements AdWriter {
     currencies: null,
     media: false,
   });
-  private readonly app: XWriteAppConfig;
+  private readonly app: XWriteClientConfig;
   private readonly fetch: Fetch;
   private readonly version: string;
   private readonly now: () => Date;
@@ -168,7 +168,14 @@ export class XAdWriter implements AdWriter {
   constructor(options: XAdWriterOptions) {
     const version = options.version ?? X_WRITE_API_VERSION;
     validateXWriteApp(options, version);
-    this.app = { clientId: options.clientId, clientSecret: options.clientSecret };
+    this.app =
+      options.hubBacked === true
+        ? {
+            hubBacked: true,
+            ...(options.clientId !== undefined ? { clientId: options.clientId } : {}),
+            ...(options.clientSecret !== undefined ? { clientSecret: options.clientSecret } : {}),
+          }
+        : { clientId: options.clientId, clientSecret: options.clientSecret };
     this.fetch = xAdsHostsOnly(options.fetch);
     this.version = version;
     this.now = options.now ?? (() => new Date());
@@ -212,10 +219,11 @@ export class XAdWriter implements AdWriter {
   }
 
   private async revokeSingleToken(token: string, hint: 'refresh_token' | 'access_token', primary: boolean): Promise<'revoked' | 'already_invalid'> {
+    if (!this.app.clientId || !this.app.clientSecret) throw new AdPlatformError('transient', 'NOT_REVOKED');
     const response = await this.fetch('https://api.x.com/2/oauth2/revoke', {
       method: 'POST',
       headers: {
-        authorization: xWriteBasicAuth(this.app),
+        authorization: xWriteBasicAuth({ clientId: this.app.clientId, clientSecret: this.app.clientSecret }),
         'content-type': 'application/x-www-form-urlencoded',
         accept: 'application/json',
       },
