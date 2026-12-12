@@ -6,7 +6,7 @@ import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
 import { isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday } from '@ludy/kernel-contract';
 import { DomainError, inboundKey, moduleOffOf, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits } from '@ludy/kernel';
+import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsCampaignWriter, type AgentProvisioningPort, type ConversationWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, Publisher, Refresher, ShippingCarrierAdapter } from '@ludy/channel';
 import type { OrderShipmentWorkerPayload } from '@ludy/mod-crm';
@@ -208,7 +208,7 @@ import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } 
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
-import { failUndraftable, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
+import { failUndraftable, failUnsendableZaloBroadcast, reconcileTelegramDisplacements, rekeyTelegramWebhooks, requestDueConversationDrafts, purgeInboundFirstSeen, sweepConversationComposing, sweepConversationDrafts, runConversationDraft, type ConversationDraftJob, dueConversationAttachments, dueConversationSync, failChatHook, failUnsendable, requestConversationAttachments, requestConversationSync, purgeExpiredConversations, runConversationAttachment, runConversationDeletions, runConversationIntake, runConversationJob, runConversationSync, runTelegramChatHook, sweepConversationBlobs, sweepStaleHides, sweepStaleReplies, sweepStaleZaloBroadcasts, type ConversationAttachmentJob, type ConversationChatJob, type ConversationJob, type ConversationSyncJob } from './conversations-worker.ts';
 import { createLiveGuard, runLiveCheck } from './calendar-live.ts';
 import { CALENDAR_SYNC_SWEEP_MS, runCalendarWriteBack, syncCalendars, type CalendarWriteBackJob } from './calendar-sync.ts';
 import { BANK_FEED_NOTICE_CLAIM, claimBankFeedNotices } from './bank-feed-webhook.ts';
@@ -967,6 +967,8 @@ export interface WorkerDeps {
     youtubeHistory?: boolean;
     // Poll Google Maps reviews of connected Google Business Profile locations (CHANNEL_GOOGLE_BUSINESS_HISTORY, #6827).
     googleBusinessHistory?: boolean;
+    // Poll TikTok Shop buyer chat threads for active `tiktok_shop` connections (CHANNEL_TIKTOK_SHOP_HISTORY, #8186).
+    tiktokShopHistory?: boolean;
     // The media hosts a customer's image may be fetched from, by provider (CHANNEL_ZALO_MEDIA_HOSTS): unset, the provider's own list.
     conversationMediaHosts?: readonly string[];
     // The deployment's own media hosts of a provider whose list is its own (CHANNEL_WHATSAPP_MEDIA_HOSTS, #3131); an empty list is the provider's built-in one.
@@ -3312,6 +3314,119 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
 
   if (conversationPublishers && conversationBroker) {
+    // Zalo OA follower broadcast delivery (#8182): re-checks enabled, monthly VND cap, cooldown, and live audience under
+    // lock in kernel.zalo.broadcast_send_begin right before calling channels.publishers.zalo_oa. Never retried blindly (retryLimit: 0).
+    await boss.work<{ orgId: string; broadcastId: string }>(QUEUES.zaloBroadcastSend, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const { orgId, broadcastId } = job.data;
+      const actor = { type: 'system' as const, component: 'kernel.zalo.broadcast' };
+      const begin = await deps.runtime.execute<ZaloBroadcastBeginResult>('kernel.zalo.broadcast_send_begin', { broadcastId }, { actor, orgId });
+      if (!begin.proceed) return;
+      const publisher = conversationPublishers.zalo_oa;
+      if (!publisher?.sendBroadcast) {
+        await deps.runtime.execute(
+          'kernel.zalo.broadcast_send_settle',
+          { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: 'ZALO_BROADCAST_NOT_CONFIGURED' },
+          { actor, orgId },
+        );
+        return;
+      }
+      let secret: string;
+      try {
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: begin.channelConnectionId }, { actor, orgId });
+        secret = conversationBroker.open(
+          { keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') },
+          { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId },
+        );
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
+        await deps.runtime.execute(
+          'kernel.zalo.broadcast_send_settle',
+          { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: code.slice(0, 64) },
+          { actor, orgId },
+        );
+        return;
+      }
+      const mediaRef = begin.mediaFile
+        ? { key: begin.mediaFile.storageKey, generation: begin.mediaFile.generation, sha256: begin.mediaFile.sha256 }
+        : null;
+      const presignBroadcastImage = async (): Promise<string | null> => {
+        if (!begin.mediaFile || !mediaRef) return null;
+        if (!deps.store.fetchUrls) return null;
+        return deps.store.fetchUrls
+          .presign(mediaRef, { filename: begin.mediaFile.filename, contentType: begin.mediaFile.contentType }, { orgId })
+          .catch(() => null);
+      };
+      let imageUrl: string | null = null;
+      let imageSignedAt = 0;
+      if (begin.mediaFile !== null) {
+        const presigned = await presignBroadcastImage();
+        if (!presigned || !presigned.startsWith('https://')) {
+          await deps.runtime.execute(
+            'kernel.zalo.broadcast_send_settle',
+            { broadcastId, status: 'failed', sentCount: 0, failedCount: begin.audienceCount, errorCode: 'ZALO_BROADCAST_MEDIA_URL_UNAVAILABLE' },
+            { actor, orgId },
+          );
+          return;
+        }
+        imageUrl = presigned;
+        imageSignedAt = Date.now();
+      }
+      let result: Awaited<ReturnType<NonNullable<typeof publisher.sendBroadcast>>>;
+      try {
+        result = await publisher.sendBroadcast({
+          secret,
+          recipientUserIds: begin.recipientUserIds,
+          body: begin.body,
+          imageUrl,
+          button: begin.buttonLabel && begin.buttonUrl ? { label: begin.buttonLabel, url: begin.buttonUrl } : null,
+          beforeBatch: async (batchUserIds) => {
+            const gate = await deps.runtime.execute<{ allow: boolean; optedOutUserIds: string[] }>(
+              'kernel.zalo.broadcast_send_batch_check',
+              { channelConnectionId: begin.channelConnectionId, userIds: [...batchUserIds] },
+              { actor, orgId },
+            );
+            if (!gate.allow) {
+              return { allow: false, code: 'ZALO_BROADCAST_DISABLED' };
+            }
+            let nextImageUrl: string | null | undefined;
+            if (begin.mediaFile !== null && Date.now() - imageSignedAt >= 40_000) {
+              const refreshed = await presignBroadcastImage();
+              if (!refreshed || !refreshed.startsWith('https://')) {
+                return { allow: false, code: 'ZALO_BROADCAST_MEDIA_URL_UNAVAILABLE' };
+              }
+              imageUrl = refreshed;
+              imageSignedAt = Date.now();
+              nextImageUrl = refreshed;
+            }
+            return {
+              allow: true,
+              ...(gate.optedOutUserIds.length > 0 ? { skipUserIds: new Set(gate.optedOutUserIds) } : {}),
+              ...(nextImageUrl !== undefined ? { imageUrl: nextImageUrl } : {}),
+            };
+          },
+        });
+      } catch {
+        result = {
+          kind: 'unknown',
+          code: 'ZALO_BROADCAST_WORKER_ERROR',
+          sentCount: 0,
+          failedCount: begin.audienceCount,
+        };
+      }
+      await deps.runtime.execute(
+        'kernel.zalo.broadcast_send_settle',
+        {
+          broadcastId,
+          status: result.kind,
+          externalBroadcastId: result.kind === 'sent' ? result.externalBroadcastId : null,
+          sentCount: result.sentCount,
+          failedCount: result.failedCount,
+          errorCode: result.kind === 'sent' ? null : result.code,
+        },
+        { actor, orgId },
+      );
+    });
     await boss.work<ConversationJob | ConversationSyncJob | ConversationAttachmentJob | ConversationChatJob>(QUEUES.conversationsReply, { batchSize: 1, includeMetadata: true }, async ([job]) => {
       if (!job) return;
       // Telegram bot chats switched on or off (#3132): the webhook is set or deleted with the bot token only this worker opens; ids only in the job. The
@@ -5034,6 +5149,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   await failUnsendable(deps.runtime, { ...job, ...(action === 'hide' ? { hideEventId: row.event_id } : {}) });
                 }
               }
+              if (row.type === 'kernel.zalo.broadcast_queued') {
+                const broadcastId = String(row.payload.broadcastId ?? row.payload.broadcast_id ?? '');
+                if (!broadcastId) return null;
+                if (deps.channels?.publishers && deps.channels.broker) {
+                  return boss.send(QUEUES.zaloBroadcastSend, { orgId: row.org_id, broadcastId }, {
+                    singletonKey: jobKey(row.org_id, QUEUES.zaloBroadcastSend, broadcastId),
+                    retryLimit: 0,
+                  });
+                }
+                await failUnsendableZaloBroadcast(deps.runtime, row.org_id, broadcastId);
+                return null;
+              }
               // A visitor's booking (#1318): the worker confirms or refuses it as the system.
               if (crm && row.type === 'crm.booking.requested') {
                 const bookingId = String(row.payload.booking_id);
@@ -5699,25 +5826,44 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await runConversationDeletions({ runtime: deps.runtime, workerDb: deps.workerDb });
       await sweepStaleReplies({ workerDb: deps.workerDb, runtime: deps.runtime });
       await sweepStaleHides({ workerDb: deps.workerDb, runtime: deps.runtime });
+      await sweepStaleZaloBroadcasts({ workerDb: deps.workerDb, runtime: deps.runtime });
       await reconcileTelegramDisplacements({ workerDb: deps.workerDb, runtime: deps.runtime });
       // What the webhook did not bring (CV5b, #2329): the recent history of an account that is due (the first read of a new or
       // reconnected one, then hourly) and the name of a customer who has none yet, for the providers whose adapters can read them. The
       // history read only runs where the deployment has turned it on, once its live check has settled the platform's shapes.
       if (conversationPublishers && conversationBroker) {
-        const withMethod = (method: 'history' | 'profile') =>
-          Object.entries(conversationPublishers)
-            .filter(([id, p]) => {
-              if (typeof p.conversations?.[method] !== 'function') return false;
-              if (method !== 'history') return true;
+        const withMethod = (method: 'history' | 'profile') => {
+          const matched = new Set<string>();
+          for (const [id, p] of Object.entries(conversationPublishers)) {
+            if (typeof p.conversations?.[method] !== 'function') continue;
+            if (method === 'history') {
               if (id === 'facebook_page' || id === 'instagram') {
-                return Boolean(deps.channels?.facebookHistory ?? deps.channels?.conversationHistory);
+                if (!(deps.channels?.facebookHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'threads') {
+                if (!(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'youtube') {
+                if (!(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'google_business') {
+                if (!(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (!deps.channels?.conversationHistory) {
+                continue;
               }
-              if (id === 'threads') return Boolean(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory);
-              if (id === 'youtube') return Boolean(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory);
-              if (id === 'google_business') return Boolean(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory);
-              return Boolean(deps.channels?.conversationHistory);
-            })
-            .map(([id]) => id);
+            }
+            matched.add(id);
+          }
+          for (const [id, adapter] of Object.entries(deps.channels?.conversationAdapters ?? {})) {
+            if (typeof adapter?.[method] !== 'function') continue;
+            if (method === 'history') {
+              if (id === 'tiktok_shop') {
+                if (!(deps.channels?.tiktokShopHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (!deps.channels?.conversationHistory) {
+                continue;
+              }
+            }
+            matched.add(id);
+          }
+          return [...matched];
+        };
         const due = await dueConversationSync(deps.workerDb, { history: withMethod('history'), profile: withMethod('profile') });
         await requestConversationSync(deps.runtime, due);
         // The images customers sent that wait to be fetched (CV5c, #2357); images that will never be fetched are dropped in the same call.
