@@ -469,6 +469,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     const slot = at(bookableDay(6), 540);
     await bookingRequest(app, o.slug, o.type.slug, { startsAt: slot, name: 'Khach Nhac Lai', email: 'again@zns.test', phone: '0900000222', note: null, timeZone: VN, znsConsent: true, znsConsentVersion: BOOKING_ZNS_CONSENT_VERSION });
     const bookingId = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1', [o.orgId]))).rows[0]?.id as string;
+    await worker.execute('crm.booking.confirm', { bookingId }, { actor: SYSTEM, orgId: o.orgId });
     await app.execute('crm.booking.confirm_zns_consent', { bookingId }, { actor: asUser(o.adminUser), orgId: o.orgId });
     // The automatic 24h reminder queues one send; the delivery job is lost, so it stays queued past the timeout and the sweep settles it as unknown.
     await worker.execute('crm.booking.remind', { bookingId, startsAt: slot, lead: '24h' }, { actor: SYSTEM, orgId: o.orgId });
