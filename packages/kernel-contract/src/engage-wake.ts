@@ -52,8 +52,9 @@ export type ReviewAskChannel = (typeof REVIEW_ASK_CHANNELS)[number];
 export const REVIEW_ASK_ACTIVITY_KIND = 'engage.review_ask_sent';
 export const GOOGLE_PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
 export const GOOGLE_REVIEW_LINK_PREFIX = 'https://search.google.com/local/writereview?placeid=';
-export const GOOGLE_REVIEW_LINK_SQL_PATTERN = '%search.google.com%/local/writereview%';
-const GOOGLE_REVIEW_URL_RE = /https?:\/\/search\.google\.com(?::(?:80|443))?\/local\/writereview\?[^\s<>"'`)\]}]+/gi;
+export const GOOGLE_REVIEW_LINK_SQL_PATTERN = '%/local/writereview%';
+const GOOGLE_REVIEW_URL_RE = /https?:\/\/[^\s<>"'`)\]}]+/gi;
+const TRAILING_URL_PUNCTUATION = '.,!?;:)]}"\'>';
 
 export function googleReviewLinkOf(placeId: string): string {
   if (!GOOGLE_PLACE_ID_RE.test(placeId)) throw new Error('invalid Google Place ID');
@@ -61,19 +62,21 @@ export function googleReviewLinkOf(placeId: string): string {
 }
 
 export function hasGoogleReviewLinkMarker(body: string): boolean {
-  const lower = body.toLowerCase();
-  return lower.includes('search.google.com') && lower.includes('/local/writereview');
+  return body.toLowerCase().includes('/local/writereview');
 }
 
 // True when `body` contains a Google review write URL whose `placeid` query parameter exactly matches one of the org's
 // active Place IDs (#8180). Case-insensitive on scheme, host, path, and parameter name; handles arbitrary parameter order
-// (`?hl=vi&placeid=...`), trailing query/fragment suffixes (`&hl=vi`, `#review`), and trailing prose punctuation while
-// keeping Place ID matching exact and case-sensitive so prefix matches (`?placeid=<id>EXTRA`) never match.
+// (`?hl=vi&placeid=...`), trailing query/fragment suffixes (`&hl=vi`, `#review`), default ports (`:80`, `:443`), and
+// trailing prose punctuation while keeping Place ID matching exact and case-sensitive so prefix matches
+// (`?placeid=<id>EXTRA`) never match.
 export function containsGoogleReviewLink(body: string, allowedPlaceIds: ReadonlySet<string>): boolean {
   if (allowedPlaceIds.size === 0 || !hasGoogleReviewLinkMarker(body)) return false;
   GOOGLE_REVIEW_URL_RE.lastIndex = 0;
   for (const match of body.matchAll(GOOGLE_REVIEW_URL_RE)) {
-    const raw = match[0].replace(/[.,!?;:)\]}"'>]+$/, '');
+    let end = match[0].length;
+    while (end > 0 && TRAILING_URL_PUNCTUATION.includes(match[0][end - 1]!)) end -= 1;
+    const raw = match[0].slice(0, end);
     let parsed: URL;
     try {
       parsed = new URL(raw);
