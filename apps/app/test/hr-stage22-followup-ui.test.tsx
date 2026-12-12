@@ -299,12 +299,7 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
     expect(viMessages.commands.hr.recruiting.reminders.send).toBeTruthy();
     expect(en.commands.hr.recruiting.reminders.send).toBeTruthy();
 
-    for (const code of [
-      'HR_CHAT_SUMMARY_META_TOO_MANY',
-      'HR_CHAT_PDPL_FORBIDDEN_FIELD',
-      'HR_CHAT_SUMMARY_META_VALUE_INVALID',
-      'HR_CHAT_SUMMARY_META_TOO_LARGE',
-    ] as const) {
+    for (const code of ['HR_LEGAL_ENTITY_NOT_FOUND', 'HR_CHAT_DEEP_LINK_INVALID'] as const) {
       const err = { code, status: 422, message: viMessages.kernelErrors.codes[code] };
       expect(describeError(err, translatorFor('vi'), 'vi')).toBe(viMessages.kernelErrors.codes[code]);
       expect(describeError(err, translatorFor('en'), 'en')).toBe(en.kernelErrors.codes[code]);
@@ -339,10 +334,11 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
           <HrRecruitingFollowUpPanel queueOverride={sampleQueue()} />
         </I18nProvider>
       </QueryClientProvider>,
-    );
+    ).replaceAll('&amp;', '&');
     expect(htmlVi).toContain('data-testid="hr-recruiting-followup-panel"');
     expect(htmlVi).toContain('data-testid="hr-recruiting-followup-send-btn"');
     expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).toContain(viMessages.hrRecruiting.followUpQueue.title);
     expect(htmlVi).toContain('Trần Quá Hạn Chấm Phiếu');
     expect(htmlVi).toContain('data-testid="hr-recruiting-followup-badge-scorecard_overdue"');
     expect(htmlVi).toContain('data-testid="hr-recruiting-followup-badge-offer_ready_to_hire"');
@@ -358,7 +354,7 @@ describe('HR Stage 22 Recruiting Follow-up Queue, SME JD Templates & Deep-Link U
           <HrRecruitingFollowUpPanel queueOverride={sampleQueue({ adminChannelReady: false })} />
         </I18nProvider>
       </QueryClientProvider>,
-    );
+    ).replaceAll('&amp;', '&');
     expect(htmlEn).toContain(en.hrRecruiting.followUpQueue.title);
     expect(htmlEn).toContain(en.hrRecruiting.followUpQueue.sendBtn);
     expect(htmlEn).toContain(en.hrRecruiting.followUpQueue.chatOptInManager);
