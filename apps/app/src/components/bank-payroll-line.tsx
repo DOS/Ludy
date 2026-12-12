@@ -96,10 +96,24 @@ function Candidate({ slug, line, bankAccount, candidate }: { slug: string; line:
 }
 
 // Nothing renders for a line that equals no payroll payment (and while the answer is loading, or if it fails): the line keeps its ordinary "Enter voucher" button. The caller passes only open
-// money-out lines to owners and admins, as the query is theirs alone.
-export function BankPayrollLine({ slug, line, bankAccount }: { slug: string; line: BankLine; bankAccount: string }) {
-  const match = useQuery(orpc.bank.payrollMatch.queryOptions({ input: { bankLineId: line.id } }));
-  const candidates = match.data?.candidates ?? [];
+// money-out lines to owners and admins, as the query is theirs alone. When the parent bank screen passes prefetched `candidates` from `bank.payrollMatches`, no per-line query runs (#8170).
+export function BankPayrollLine({
+  slug,
+  line,
+  bankAccount,
+  candidates: prefetchedCandidates,
+}: {
+  slug: string;
+  line: BankLine;
+  bankAccount: string;
+  candidates?: readonly BankPayrollCandidate[];
+}) {
+  const match = useQuery({
+    ...orpc.bank.payrollMatch.queryOptions({ input: { bankLineId: line.id } }),
+    enabled: prefetchedCandidates === undefined,
+    staleTime: 60_000,
+  });
+  const candidates = prefetchedCandidates !== undefined ? prefetchedCandidates : match.isError ? [] : (match.data?.candidates ?? []);
   if (candidates.length === 0) return null;
   return (
     <ul className="mt-1" data-testid="bank-payroll-candidates">

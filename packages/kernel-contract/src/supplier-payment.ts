@@ -140,6 +140,15 @@ export const zBankSupplierMatch = z.strictObject({
   matchCount: z.number().int().min(0),
 });
 export type BankSupplierMatch = z.infer<typeof zBankSupplierMatch>;
+export const BANK_SUPPLIER_MATCH_BATCH_MAX = 100;
+export const zBankSupplierMatchesInput = z.strictObject({
+  bankLineIds: z.array(zId).max(BANK_SUPPLIER_MATCH_BATCH_MAX),
+});
+export type BankSupplierMatchesInput = z.infer<typeof zBankSupplierMatchesInput>;
+export const zBankSupplierMatches = z.strictObject({
+  matches: z.array(zBankSupplierMatch),
+});
+export type BankSupplierMatches = z.infer<typeof zBankSupplierMatches>;
 
 
 // The facts behind the finance coworker's one line above the invoices to pay (#3113 S4c), summed by code from the list above and nothing else: how many invoices, their total in dong, the oldest invoice

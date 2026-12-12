@@ -9,6 +9,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'conversations.unanswered', params: { count: 3 } },
   { key: 'conversations.oneUnanswered', params: { provider: 'facebook_page' } },
   { key: 'conversations.oneUnanswered', params: { provider: 'sandbox' } },
+  { key: 'crm.uncontactedLeads', params: { count: 2 } },
 ];
 
 // The keys come from the read at run time, so the translator is used with plain text keys.
@@ -51,5 +52,13 @@ describe('the Inbox items of Home, in words', () => {
     expect(en('today.items.wake.postComments', { count: 100, plus: '+' })).toBe('100+ new comments under a published post without an answer');
     expect(vi('today.items.wake.unanswered', { count: 100, plus: '+', hours: 4 })).toBe('100+ hội thoại đã chờ quá 4 giờ mà chưa được trả lời');
     expect(vi('today.items.wake.postComments', { count: 7, plus: '' })).toBe('7 bình luận mới dưới bài đã đăng chưa được trả lời');
+  });
+
+  it('renders uncontacted Meta Lead Ads leads in Vietnamese and English (#8175)', () => {
+    const en = sayIn('en');
+    const vi = sayIn('vi');
+    expect(vi('today.items.crm.uncontactedLeads', { count: 2 })).toBe('2 khách để lại thông tin chưa ai liên hệ');
+    expect(en('today.items.crm.uncontactedLeads', { count: 1 })).toBe('1 lead has not been contacted yet');
+    expect(en('today.items.crm.uncontactedLeads', { count: 3 })).toBe('3 leads have not been contacted yet');
   });
 });

@@ -23,11 +23,12 @@ import {
   parseThreadsNotices,
   parseZaloNotice,
   type ConversationAdapter,
+  type ConversationLeadResult,
   type ConversationNotice,
 } from '@ludy/channel';
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId } from '@ludy/kernel-contract';
+import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
 import { BlobConflictError, DomainError, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWriter, type ReplyDraftResult } from '@ludy/agent';
 import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits } from '@ludy/kernel';
@@ -128,8 +129,9 @@ export interface IntakeDeps {
   runtime: Runtime;
   // For the log only.
   log?: (message: string) => void;
-  // Reading back a Telegram Business connection Ludy missed (#3224). Without it (no credential broker or no Telegram adapter in this deployment) an unknown
-  // business connection stays ignored, as before.
+  // Reading back a Telegram Business connection Ludy missed (#3224), and fetching Meta Lead Ads submissions (#8175)
+  // with the connected Page's sealed credential. Without it (no credential broker or no adapter in this deployment),
+  // those lookups are skipped safely.
   businessLookup?: BusinessLookup | undefined;
 }
 
@@ -149,6 +151,8 @@ export const BUSINESS_LOOKUP_PER_CONNECTION = 10;
 // The most lookups one intake pass makes: each can wait on the Bot API client's 15-second deadline, so a pass that finds Telegram hanging waits 45 seconds at most, well inside its notices' lease of 120. A notice past this is
 // taken as an unknown connection (ignored); the next message of that id looks it up.
 export const BUSINESS_LOOKUP_PER_PASS = 3;
+// Maximum Meta Lead Ads Graph fetches per intake pass (6 x 10s timeout <= 60s, safely inside the 120s notice lease, #8175).
+export const LEAD_FETCH_PER_PASS = 6;
 const BUSINESS_LOOKUP_TRACKED = 2000;
 
 export interface BusinessLookup {
@@ -220,6 +224,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
   const log = deps.log ?? ((message: string) => console.log(`[conversations] ${message}`));
   const out = { stored: 0, dropped: 0 };
   const lookups = { left: BUSINESS_LOOKUP_PER_PASS };
+  const leadFetches = { left: LEAD_FETCH_PER_PASS };
   // The notices the database dropped (poison or too old), by id: a body is personal data, so an alert names ids and counts only.
   const lost: ClaimedNotice[] = [];
   // WhatsApp events the notice's first-seen time cut off (see below), by notice id: counts only (#5188).
@@ -300,8 +305,8 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
       log(`dropped notice ${notice.seq} (${notice.provider}): unreadable, ${notice.body.byteLength} bytes`);
       continue;
     }
-    // A notice that tells the connection's own state (Telegram Business: a business account connected or disconnected, #3191) counts as well as one with events.
-    const nonEmpty = parsedList.filter((p) => p.events.length > 0 || p.businessState);
+    // A notice that tells the connection's own state (Telegram Business, #3191) or carries Meta Lead Ads refs (#8175) counts as well as one with events.
+    const nonEmpty = parsedList.filter((p) => p.events.length > 0 || p.businessState || (p.leads && p.leads.length > 0));
     // A notice with no event (Zalo's follow or seen, or a Facebook Page status/like event): nothing to store.
     if (nonEmpty.length === 0) {
       await finishNotice(deps.workerDb, notice.seq);
@@ -324,6 +329,103 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           if (parsed.businessState) {
             const { id, userId, name, username, date, updateId, canReply, enabled } = parsed.businessState;
             await deps.runtime.execute('kernel.channel.telegram_business_record', { connectionId: target.connectionId, account: { id, userId, name: name ?? null, username: username ?? null, ...(date !== undefined ? { date } : {}), ...(updateId !== undefined ? { updateId } : {}), canReply, enabled } }, { actor: SYSTEM, orgId: target.orgId });
+          }
+          if (parsed.leads && parsed.leads.length > 0 && notice.provider === 'facebook_page') {
+            for (const leadRef of parsed.leads) {
+              const existing = await deps.runtime.query<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null }>(
+                'kernel.conversation.lead_exists',
+                { connectionId: target.connectionId, leadgenId: leadRef.leadgenId },
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+              if (existing.exists) {
+                if (existing.conversationId && existing.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(target.orgId, 'crm', { fresh: true }))) {
+                  try {
+                    await deps.runtime.execute(
+                      'crm.deal.create_from_lead',
+                      { conversationId: existing.conversationId, partyId: existing.partyId, formName: existing.formName },
+                      { actor: SYSTEM, orgId: target.orgId },
+                    );
+                  } catch (error) {
+                    const code = error instanceof DomainError ? error.code : 'DEAL_ERROR';
+                    log(`lead deal creation failed (${code})`);
+                    if (!isPermanent(error)) failed = true;
+                  }
+                }
+                continue;
+              }
+              if (!deps.businessLookup) {
+                log('lead fetch skipped (NO_LOOKUP)');
+                continue;
+              }
+              if (leadFetches.left <= 0) {
+                failed = true;
+                continue;
+              }
+              const adapter = deps.businessLookup.adapter('facebook_page');
+              if (!adapter?.fetchLead) {
+                log('lead fetch skipped (NO_ADAPTER)');
+                continue;
+              }
+              let opened: Opened;
+              try {
+                opened = await open({ runtime: deps.runtime, broker: deps.businessLookup.broker }, target);
+              } catch {
+                failed = true;
+                log('lead fetch failed (CREDENTIAL_ERROR)');
+                continue;
+              }
+              if (opened.kind === 'refused') {
+                log(`lead fetch skipped (${opened.code})`);
+                continue;
+              }
+              leadFetches.left--;
+              let fetched: ConversationLeadResult;
+              try {
+                fetched = await adapter.fetchLead({
+                  externalAccountId: parsed.accountId,
+                  secret: opened.secret,
+                  leadgenId: leadRef.leadgenId,
+                });
+              } catch {
+                failed = true;
+                log('lead fetch failed (ADAPTER_ERROR)');
+                continue;
+              }
+              if (fetched.kind === 'failed') {
+                log(`lead fetch failed (${fetched.code})`);
+                if (fetched.retry) failed = true;
+                continue;
+              }
+              const done = await deps.runtime.execute<ConversationLeadIngested>(
+                'kernel.conversation.lead_ingest',
+                {
+                  connectionId: target.connectionId,
+                  leadgenId: leadRef.leadgenId,
+                  formId: fetched.lead.formId ?? leadRef.formId ?? null,
+                  formName: fetched.lead.formName,
+                  adId: fetched.lead.adId ?? leadRef.adId ?? null,
+                  adName: fetched.lead.adName,
+                  createdAt: fetched.lead.createdAt || leadRef.createdAt || new Date().toISOString(),
+                  fields: fetched.lead.fields,
+                  receivedAt,
+                },
+                { actor: SYSTEM, orgId: target.orgId },
+              );
+              out.stored += done.stored;
+              if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(target.orgId, 'crm', { fresh: true }))) {
+                try {
+                  await deps.runtime.execute(
+                    'crm.deal.create_from_lead',
+                    { conversationId: done.conversationId, partyId: done.partyId, formName: done.formName },
+                    { actor: SYSTEM, orgId: target.orgId },
+                  );
+                } catch (error) {
+                  const code = error instanceof DomainError ? error.code : 'DEAL_ERROR';
+                  log(`lead deal creation failed (${code})`);
+                  if (!isPermanent(error)) failed = true;
+                }
+              }
+            }
           }
           if (parsed.events.length === 0) continue;
           if (parsed.businessConnectionId && !parsed.businessState && deps.businessLookup && notice.provider === 'telegram_chat') {

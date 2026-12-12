@@ -102,25 +102,34 @@ describe('the reader\'s switch', () => {
 });
 
 describe('the recorder\'s review', () => {
-  const render = (mine: unknown, versions: unknown) => {
+  const render = (mine: unknown, versions: unknown, orig = original) => {
     client.current.clear();
     if (mine !== null) client.current.setQueryData(['meetings', 'translation', 'get'], mine);
     if (versions !== null) client.current.setQueryData(['meetings', 'minutesVersion', 'get'], versions);
     return renderToStaticMarkup(
       <QueryClientProvider client={client.current}>
         <IntlProvider locale="en" messages={catalog('en')}>
-          <MinutesVersionPublisher meetingId="m1" original={original} />
+          <MinutesVersionPublisher meetingId="m1" original={orig} />
         </IntlProvider>
       </QueryClientProvider>,
     );
   };
   const translation = (stale: boolean) => ({ meetingId: 'm1', translations: [{ stage: 'published', from: 'vi', to: 'en', stale, createdAt: '2026-11-25', segments: [{ key: 'summary', text: 'Quote agreed.', state: 'ok', codes: [] }] }] });
 
-  it('shows nothing with no translation of the shared minutes to review and no version to take down', () => {
+  it('stays hidden until versions load or when the original has no segments, and offers manual publishing when AI is off or stale (#8238)', () => {
     expect(render(null, null)).toBe('');
-    expect(render({ meetingId: 'm1', translations: [] }, { meetingId: 'm1', from: 'vi', versions: [] })).toBe('');
-    // A translation of the text as it was before a change is not offered for review.
-    expect(render(translation(true), { meetingId: 'm1', from: 'vi', versions: [] })).toBe('');
+    expect(render(null, { meetingId: 'm1', from: 'vi', versions: [] }, { summary: ' ', decisions: [], items: [] })).toBe('');
+    const manual = render({ meetingId: 'm1', translations: [] }, { meetingId: 'm1', from: 'vi', versions: [] });
+    expect(manual).toContain('Write and publish translation');
+    expect(manual).not.toContain('Review and publish the translation');
+    // A stale Vy translation is never treated as a ready AI draft; the recorder still sees the manual publish option.
+    const stale = render(translation(true), { meetingId: 'm1', from: 'vi', versions: [] });
+    expect(stale).toContain('Write and publish translation');
+    expect(stale).not.toContain('Review and publish the translation');
+    // A published version with no fresh Vy translation offers manual editing and take-down.
+    const editPub = render(null, { meetingId: 'm1', from: 'vi', versions: [{ language: 'en', publishedAt: '2026-11-25T03:00:00.000Z', segments: [{ key: 'summary', text: 'Quote agreed.' }] }] });
+    expect(editPub).toContain('Edit published translation');
+    expect(editPub).toContain('Take down translation');
   });
 
   it('offers the review of a current translation, and a published version can be taken down', () => {

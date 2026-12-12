@@ -961,6 +961,7 @@ export interface CrmDealTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   ai_grant_id: ColumnType<string | null, string | null, NotGranted>;
+  source_conversation_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_crm.event_type */
@@ -5055,6 +5056,9 @@ export interface KernelConversationTable {
   sender_unverified: Generated<boolean>;
   referral_ad_id: string | null;
   away_reply_last_day: string | null;
+  lead_form_name: ColumnType<string | null, string | null, NotGranted>;
+  lead_ad_name: ColumnType<string | null, string | null, NotGranted>;
+  lead_form_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_kernel.currency */
