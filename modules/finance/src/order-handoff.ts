@@ -41,8 +41,11 @@ const pgCode = (error: unknown) => (error as { code?: string } | null)?.code;
 
 const mismatch = () => new DomainError('ORDER_PAYLOAD_MISMATCH', 422, 'Số liệu của đơn hàng không khớp nhau (số tiền các dòng và tổng cộng), hãy tải lại đơn hàng rồi thử lại');
 
-// A decimal string the way the payload writes it; anything else makes the payload unusable.
+// A decimal string the way the payload writes it; empty or non-decimal strings make the payload unusable.
+const SIGNED_DECIMAL = /^-?\d+(?:\.\d+)?$/;
+
 function decimal(value: string): ReturnType<typeof money> {
+  if (!SIGNED_DECIMAL.test(value.trim())) throw mismatch();
   try {
     return money(value);
   } catch {

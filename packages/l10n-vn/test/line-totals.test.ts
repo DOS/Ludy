@@ -2,7 +2,7 @@
 // The one line-totals rule a quote and an e-invoice draft share (#2693, docs/plan/crm-quotes.md 4.4): half up to the whole dong, per line, with an optional
 // discount, exempt and non-standard VAT rates, and totals that are the sums of the rounded lines.
 import { describe, expect, it } from 'vitest';
-import { computeLineTotals, normalizeVatRate, sumLineTotals, tryComputeLineTotals } from '../src/index.ts';
+import { computeLineTotals, money, normalizeVatRate, sumLineTotals, toMoney, tryComputeLineTotals } from '../src/index.ts';
 
 export const LINE_CASES: { name: string; line: { quantity: string; unitPrice: string; discountPercent?: string; vatRate: string }; amount: string; vatAmount: string; vatRate: string }[] = [
   { name: 'a whole amount at 10%', line: { quantity: '2', unitPrice: '1500000', vatRate: '10%' }, amount: '3000000', vatAmount: '300000', vatRate: '10%' },
@@ -28,7 +28,7 @@ describe('computeLineTotals', () => {
     });
   }
 
-  it.each(['', '   ', 'abc', '1.2.3', 'NaN', 'Infinity', '-Infinity', '1e5', '1,000', '1 000', '+1', '-1', '-0'])(
+  it.each(['', '   ', 'abc', '1.2.3', '.5', '5.', 'NaN', 'Infinity', '-Infinity', '1e5', '1,000', '1 000', '+1', '-1', '-0'])(
     'rejects malformed or negative quantity %j instead of silently zeroing',
     (quantity) => {
       expect(() => computeLineTotals({ quantity, unitPrice: '1000', vatRate: '10%' })).toThrow(RangeError);
@@ -36,7 +36,7 @@ describe('computeLineTotals', () => {
     },
   );
 
-  it.each(['', '   ', 'abc', '1.2.3', 'NaN', 'Infinity', '-Infinity', '1e5', '1,000', '1 000', '+1'])(
+  it.each(['', '   ', 'abc', '1.2.3', '.5', '5.', 'NaN', 'Infinity', '-Infinity', '1e5', '1,000', '1 000', '+1'])(
     'rejects malformed unitPrice %j instead of silently zeroing',
     (unitPrice) => {
       expect(() => computeLineTotals({ quantity: '1', unitPrice, vatRate: '10%' })).toThrow(RangeError);
@@ -61,12 +61,23 @@ describe('normalizeVatRate', () => {
 });
 
 describe('sumLineTotals', () => {
-  it('is the sum of the rounded lines, so the document adds up as printed', () => {
-    const lines = LINE_CASES.filter((c) => !c.name.includes('safe integer')).map((c) => computeLineTotals(c.line));
+  it('is the sum of the rounded lines, including amounts beyond JS safe integer precision', () => {
+    const lines = LINE_CASES.map((c) => computeLineTotals(c.line));
     const totals = sumLineTotals(lines);
-    expect(totals.subtotal).toBe(String(lines.reduce((a, c) => a + Number(c.amount), 0)));
-    expect(totals.vatAmount).toBe(String(lines.reduce((a, c) => a + Number(c.vatAmount), 0)));
-    expect(Number(totals.total)).toBe(Number(totals.subtotal) + Number(totals.vatAmount));
+    const expectedSubtotal = toMoney(lines.reduce((a, c) => a.plus(money(c.amount)), money(0)));
+    const expectedVat = toMoney(lines.reduce((a, c) => a.plus(money(c.vatAmount)), money(0)));
+    const expectedTotal = toMoney(money(expectedSubtotal).plus(money(expectedVat)));
+    expect(totals).toEqual({
+      subtotal: '9007199258754318',
+      vatAmount: '368248',
+      total: '9007199259122566',
+    });
+    expect(totals).toEqual({ subtotal: expectedSubtotal, vatAmount: expectedVat, total: expectedTotal });
+    expect(sumLineTotals([{ amount: '9007199254740993', vatAmount: '0' }, { amount: '2', vatAmount: '1' }])).toEqual({
+      subtotal: '9007199254740995',
+      vatAmount: '1',
+      total: '9007199254740996',
+    });
     expect(sumLineTotals([])).toEqual({ subtotal: '0', vatAmount: '0', total: '0' });
   });
 

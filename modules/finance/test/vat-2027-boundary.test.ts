@@ -8,9 +8,11 @@ import {
   REDUCED_RATE_PERIODS,
   computeLineTotals,
   enterpriseCheckDigit,
+  money,
   reducedRateApplies,
   reducedRateRunEnd,
   salesVatRatesOn,
+  toMoney,
 } from '@ludy/l10n-vn';
 import { checkDraft, computeDraft, type DraftInput } from '../src/domain/einvoice-draft.ts';
 import { correctionRateReason, proposeCorrectionRate, proposeCorrectionRates, reducedEnd } from '../src/domain/einvoice-correction-rate.ts';
@@ -36,34 +38,42 @@ const makeDraft = (extra: Partial<DraftInput> = {}): DraftInput => ({
   ...extra,
 });
 
-const makeHandoff = (lineOverride: Partial<SalesOrderHandoff['lines'][number]> = {}): SalesOrderHandoff => ({
-  orderId: ORDER_ID,
-  orderNumber: 'DH-2026-0099',
-  orderDate: '2026-12-31',
-  legalEntityId: ENTITY_ID,
-  currency: 'VND',
-  buyer: { kind: 'business', name: 'Công ty Mua Thử', taxCode: VALID_TAX_CODE, address: '1 Phố Thử', email: null },
-  lines: [
-    {
-      lineNo: 1,
-      kind: 'item',
-      stockItemId: null,
-      description: 'Hàng A',
-      unit: 'cái',
-      quantity: '1',
-      unitPrice: '1000000',
-      discountPercent: '0',
-      discountAmount: '0',
-      amount: '1000000',
-      vatRate: '8%',
-      vatAmount: '80000',
-      ...lineOverride,
-    },
-  ],
-  subtotal: lineOverride.amount ?? '1000000',
-  vatAmount: lineOverride.vatAmount ?? '80000',
-  total: lineOverride.amount !== undefined || lineOverride.vatAmount !== undefined ? '0' : '1080000',
-});
+const makeHandoff = (
+  lineOverride: Partial<SalesOrderHandoff['lines'][number]> = {},
+  totalsOverride: Partial<Pick<SalesOrderHandoff, 'subtotal' | 'vatAmount' | 'total'>> = {},
+): SalesOrderHandoff => {
+  const amount = lineOverride.amount ?? '1000000';
+  const vatAmount = lineOverride.vatAmount ?? '80000';
+  const total = toMoney(money(amount).plus(money(vatAmount)));
+  return {
+    orderId: ORDER_ID,
+    orderNumber: 'DH-2026-0099',
+    orderDate: '2026-12-31',
+    legalEntityId: ENTITY_ID,
+    currency: 'VND',
+    buyer: { kind: 'business', name: 'Công ty Mua Thử', taxCode: VALID_TAX_CODE, address: '1 Phố Thử', email: null },
+    lines: [
+      {
+        lineNo: 1,
+        kind: 'item',
+        stockItemId: null,
+        description: 'Hàng A',
+        unit: 'cái',
+        quantity: '1',
+        unitPrice: '1000000',
+        discountPercent: '0',
+        discountAmount: '0',
+        amount,
+        vatRate: '8%',
+        vatAmount,
+        ...lineOverride,
+      },
+    ],
+    subtotal: totalsOverride.subtotal ?? amount,
+    vatAmount: totalsOverride.vatAmount ?? vatAmount,
+    total: totalsOverride.total ?? total,
+  };
+};
 
 describe('VAT 8% expiry boundary: 2026-12-31 vs 2027-01-01 (#8282)', () => {
   it('switches reduced-rate lookup cleanly between 2026-12-31 (active) and 2027-01-01 (expired)', () => {
@@ -194,12 +204,20 @@ describe('verifyHandoff rejects malformed numeric line amounts (#8282)', () => {
     { quantity: 'NaN', amount: '0', vatAmount: '0' },
     { quantity: 'Infinity', amount: '0', vatAmount: '0' },
     { quantity: '', amount: '0', vatAmount: '0' },
+    // Totals match the unvalidated arithmetic (-1 * 1,000,000 = -1,000,000; VAT -80,000; total -1,080,000) so rejection proves range enforcement.
     { quantity: '-1', amount: '-1000000', vatAmount: '-80000' },
     { unitPrice: 'abc', amount: '0', vatAmount: '0' },
     { unitPrice: '', amount: '0', vatAmount: '0' },
-    { discountPercent: '150', amount: '0', vatAmount: '0' },
+    // Totals match the unvalidated arithmetic (1,000,000 * (1 - 150%) = -500,000; VAT -40,000; total -540,000) so rejection proves discount range enforcement.
+    { discountPercent: '150', amount: '-500000', vatAmount: '-40000' },
     { discountPercent: 'abc', amount: '0', vatAmount: '0' },
   ])('rejects malformed payload %j with ORDER_PAYLOAD_MISMATCH instead of silently zeroing', (override) => {
     expect(() => verifyHandoff(makeHandoff(override))).toThrow(/không khớp/i);
+  });
+
+  it('rejects blank top-level handoff totals even when line amounts sum to zero', () => {
+    expect(() =>
+      verifyHandoff(makeHandoff({ quantity: '0', amount: '0', vatAmount: '0' }, { subtotal: '', vatAmount: '0', total: '0' })),
+    ).toThrow(/không khớp/i);
   });
 });
