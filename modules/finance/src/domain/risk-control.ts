@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Pure domain logic for MISA-style Risk Control hub (Wave 70a, Issue #8125).
-// All money comparisons and sums use decimal.js via @ludy/l10n-vn; all helpers are linear O(n).
+// Pure domain logic for MISA-style Risk Control hub (Wave 70a, Issue #8125; Audit A9, Issue #8259).
+// All money comparisons, conversions, and sums use decimal.js via @ludy/l10n-vn; all helpers are linear O(n).
+//
+// Statutory non-cash payment thresholds (VAT included) for high-value supplier tax-code review:
+// - From 2025-07-01: 5,000,000 VND under Law on VAT No. 48/2024/QH15 (Article 14) and
+//   Decree 181/2025/ND-CP (Article 26).
+// - Before 2025-07-01: 20,000,000 VND under Decree 209/2013/ND-CP (Article 9) and
+//   Circular 219/2013/TT-BTC (Article 15).
 import {
+  RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
   RISK_CONTROL_DEFAULT_STALE_DAYS,
-  RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND,
+  RISK_CONTROL_LEGACY_THRESHOLD_CITATION,
+  RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE,
   type FinanceRiskControlSummary,
   type RiskControlDuplicateInvoiceGroup,
   type RiskControlHighValueMissingTaxCodeItem,
@@ -12,9 +20,12 @@ import {
   type RiskControlStatus,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
-import { canonical } from './money.ts';
+import { BOOK_CURRENCY, checkRate, toDong } from './foreign-currency.ts';
+import { MoneyError, canonical, parseDecimal } from './money.ts';
+import { nonCashThreshold } from './non-cash-payment.ts';
 
 const MS_PER_DAY = 86_400_000;
+const CUSTOM_THRESHOLD_CITATION = 'Custom threshold override';
 
 export interface RiskControlPurchaseDocInput {
   readonly documentId: string;
@@ -22,8 +33,13 @@ export interface RiskControlPurchaseDocInput {
   readonly partyName: string;
   readonly invoiceNumber: string;
   readonly invoiceDate: string;
+  /** Document total in `currency` (original face value for non-VND invoices, or VND for VND invoices). */
   readonly total: string;
   readonly currency: string;
+  /** Authoritative booked VND total when already converted at posting time (e.g. `purchase_document.total` for FX rows). */
+  readonly totalVnd?: string | null | undefined;
+  /** Positive VND-per-unit exchange rate (e.g. '25450' for USD -> VND). Used when `totalVnd` is not provided. */
+  readonly exchangeRate?: string | null | undefined;
   readonly taxCode: string | null;
   readonly voided?: boolean | undefined;
 }
@@ -43,10 +59,135 @@ export interface EvaluateRiskControlInput {
   readonly asOfIso: string;
   readonly staleDays?: number | undefined;
   readonly highValueThresholdVnd?: string | undefined;
+  readonly totalPurchaseInvoices?: number | undefined;
+  readonly totalStaleProposals?: number | undefined;
+}
+
+export interface RiskControlThresholdRule {
+  readonly amount: string;
+  readonly citation: string;
+}
+
+export interface ResolvedRiskControlDocVnd {
+  readonly currency: string;
+  readonly total: string;
+  readonly totalVnd: string | null;
+  readonly exchangeRate: string | null;
+  readonly missingExchangeRate: boolean;
 }
 
 export function normalizeRiskInvoiceNumber(raw: string): string {
   return raw.trim().replace(/\s+/g, '').toUpperCase();
+}
+
+export function resolveRiskControlThreshold(
+  dateOrMonth: string,
+  overrideVnd?: string | undefined,
+): RiskControlThresholdRule {
+  if (overrideVnd !== undefined) {
+    return {
+      amount: canonical(money(overrideVnd)),
+      citation: CUSTOM_THRESHOLD_CITATION,
+    };
+  }
+  const effectiveDate = dateOrMonth.length === 7 ? `${dateOrMonth}-01` : dateOrMonth;
+  const rule = nonCashThreshold(effectiveDate);
+  const citation =
+    rule.from !== null && rule.from >= RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE
+      ? RISK_CONTROL_CURRENT_THRESHOLD_CITATION
+      : RISK_CONTROL_LEGACY_THRESHOLD_CITATION;
+  return {
+    amount: canonical(money(rule.amount)),
+    citation,
+  };
+}
+
+export function resolveRiskControlDocVnd(doc: RiskControlPurchaseDocInput): ResolvedRiskControlDocVnd {
+  const currency = doc.currency.trim().toUpperCase();
+  const docTotal = canonical(money(doc.total));
+
+  if (currency === BOOK_CURRENCY) {
+    const rawVnd = doc.totalVnd?.trim();
+    if (rawVnd) {
+      try {
+        return {
+          currency: BOOK_CURRENCY,
+          total: docTotal,
+          totalVnd: canonical(parseDecimal(rawVnd)),
+          exchangeRate: null,
+          missingExchangeRate: false,
+        };
+      } catch (error) {
+        if (!(error instanceof MoneyError)) throw error;
+      }
+    }
+    return {
+      currency: BOOK_CURRENCY,
+      total: docTotal,
+      totalVnd: docTotal,
+      exchangeRate: null,
+      missingExchangeRate: false,
+    };
+  }
+
+  const rawRate = doc.exchangeRate?.trim() ?? '';
+  const rawTotalVnd = doc.totalVnd?.trim() ?? '';
+
+  if (rawRate.length > 0) {
+    try {
+      const rate = checkRate(rawRate);
+      if (rawTotalVnd.length > 0) {
+        const bookedVnd = parseDecimal(rawTotalVnd);
+        return {
+          currency,
+          total: docTotal,
+          totalVnd: canonical(bookedVnd),
+          exchangeRate: canonical(rate),
+          missingExchangeRate: false,
+        };
+      }
+      const convertedVnd = toDong(docTotal, rate);
+      return {
+        currency,
+        total: docTotal,
+        totalVnd: canonical(convertedVnd),
+        exchangeRate: canonical(rate),
+        missingExchangeRate: false,
+      };
+    } catch (error) {
+      if (!(error instanceof MoneyError)) throw error;
+      return {
+        currency,
+        total: docTotal,
+        totalVnd: null,
+        exchangeRate: null,
+        missingExchangeRate: true,
+      };
+    }
+  }
+
+  if (rawTotalVnd.length > 0) {
+    try {
+      const bookedVnd = parseDecimal(rawTotalVnd);
+      return {
+        currency,
+        total: docTotal,
+        totalVnd: canonical(bookedVnd),
+        exchangeRate: null,
+        missingExchangeRate: false,
+      };
+    } catch (error) {
+      if (!(error instanceof MoneyError)) throw error;
+    }
+  }
+
+  return {
+    currency,
+    total: docTotal,
+    totalVnd: null,
+    exchangeRate: null,
+    missingExchangeRate: true,
+  };
 }
 
 export function findDuplicateSupplierInvoices(
@@ -61,6 +202,7 @@ export function findDuplicateSupplierInvoices(
       invoiceNumberDisplay: string;
       documentIds: string[];
       total: ReturnType<typeof money>;
+      hasMissingExchangeRate: boolean;
       latestInvoiceDate: string;
     }
   >();
@@ -70,11 +212,13 @@ export function findDuplicateSupplierInvoices(
     const normalized = normalizeRiskInvoiceNumber(doc.invoiceNumber);
     if (normalized === '') continue;
     const key = `${doc.partyId}::${normalized}`;
-    const amount = money(doc.total);
+    const resolved = resolveRiskControlDocVnd(doc);
+    const amountVnd = resolved.totalVnd !== null ? money(resolved.totalVnd) : money(0);
     const existing = buckets.get(key);
     if (existing) {
       existing.documentIds.push(doc.documentId);
-      existing.total = existing.total.plus(amount);
+      existing.total = existing.total.plus(amountVnd);
+      if (resolved.missingExchangeRate) existing.hasMissingExchangeRate = true;
       if (doc.invoiceDate > existing.latestInvoiceDate) {
         existing.latestInvoiceDate = doc.invoiceDate;
       }
@@ -85,7 +229,8 @@ export function findDuplicateSupplierInvoices(
         normalizedInvoiceNumber: normalized,
         invoiceNumberDisplay: doc.invoiceNumber.trim(),
         documentIds: [doc.documentId],
-        total: amount,
+        total: amountVnd,
+        hasMissingExchangeRate: resolved.missingExchangeRate,
         latestInvoiceDate: doc.invoiceDate,
       });
     }
@@ -101,6 +246,7 @@ export function findDuplicateSupplierInvoices(
       invoiceNumberDisplay: bucket.invoiceNumberDisplay,
       count: bucket.documentIds.length,
       totalAmount: canonical(bucket.total),
+      hasMissingExchangeRate: bucket.hasMissingExchangeRate,
       documentIds: bucket.documentIds,
       latestInvoiceDate: bucket.latestInvoiceDate,
       severity: 'high',
@@ -122,25 +268,57 @@ export function findDuplicateSupplierInvoices(
 
 export function findHighValueMissingTaxCode(
   docs: readonly RiskControlPurchaseDocInput[],
-  thresholdVnd: string = RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND,
+  thresholdVnd?: string | undefined,
 ): RiskControlHighValueMissingTaxCodeItem[] {
-  const threshold = money(thresholdVnd);
   const flagged: RiskControlHighValueMissingTaxCodeItem[] = [];
 
   for (const doc of docs) {
     if (doc.voided === true) continue;
     const hasTaxCode = doc.taxCode !== null && doc.taxCode.trim().length > 0;
     if (hasTaxCode) continue;
-    const total = money(doc.total);
-    if (total.lessThan(threshold)) continue;
+
+    const thresholdRule = resolveRiskControlThreshold(doc.invoiceDate, thresholdVnd);
+    const threshold = money(thresholdRule.amount);
+    const resolved = resolveRiskControlDocVnd(doc);
+
+    if (resolved.missingExchangeRate || resolved.totalVnd === null) {
+      // Never compare a raw foreign-currency amount to a VND threshold. Flag any positive
+      // non-VND purchase missing both supplier tax code and exchange rate for manual review.
+      const faceAmount = money(resolved.total);
+      if (faceAmount.lessThanOrEqualTo(0)) continue;
+      flagged.push({
+        documentId: doc.documentId,
+        partyId: doc.partyId,
+        partyName: doc.partyName,
+        invoiceNumber: doc.invoiceNumber.trim(),
+        invoiceDate: doc.invoiceDate,
+        total: resolved.total,
+        currency: resolved.currency,
+        totalVnd: null,
+        exchangeRate: null,
+        missingExchangeRate: true,
+        appliedThresholdVnd: thresholdRule.amount,
+        thresholdCitation: thresholdRule.citation,
+        severity: 'high',
+      });
+      continue;
+    }
+
+    const totalVnd = money(resolved.totalVnd);
+    if (totalVnd.lessThan(threshold)) continue;
     flagged.push({
       documentId: doc.documentId,
       partyId: doc.partyId,
       partyName: doc.partyName,
       invoiceNumber: doc.invoiceNumber.trim(),
       invoiceDate: doc.invoiceDate,
-      total: canonical(total),
-      currency: doc.currency,
+      total: resolved.total,
+      currency: resolved.currency,
+      totalVnd: resolved.totalVnd,
+      exchangeRate: resolved.exchangeRate,
+      missingExchangeRate: false,
+      appliedThresholdVnd: thresholdRule.amount,
+      thresholdCitation: thresholdRule.citation,
       severity: 'high',
     });
   }
@@ -192,11 +370,9 @@ export function findStalePendingProposals(
 
 export function evaluateRiskControlSummary(input: EvaluateRiskControlInput): FinanceRiskControlSummary {
   const staleDays = input.staleDays ?? RISK_CONTROL_DEFAULT_STALE_DAYS;
+  const periodThreshold = resolveRiskControlThreshold(input.month, input.highValueThresholdVnd);
   const duplicateInvoices = findDuplicateSupplierInvoices(input.purchaseDocs);
-  const highValueMissingTaxCode = findHighValueMissingTaxCode(
-    input.purchaseDocs,
-    input.highValueThresholdVnd ?? RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND,
-  );
+  const highValueMissingTaxCode = findHighValueMissingTaxCode(input.purchaseDocs, input.highValueThresholdVnd);
   const stalePendingProposals = findStalePendingProposals(input.pendingProposals, input.asOfIso, staleDays);
 
   const severityCounts: RiskControlSeverityCounts = { high: 0, medium: 0, low: 0 };
@@ -205,16 +381,43 @@ export function evaluateRiskControlSummary(input: EvaluateRiskControlInput): Fin
   for (const item of stalePendingProposals) severityCounts[item.severity] += 1;
 
   const totalFindings = severityCounts.high + severityCounts.medium + severityCounts.low;
+
+  const scannedPurchaseInvoices = input.purchaseDocs.length;
+  const totalPurchaseInvoices = Math.max(
+    scannedPurchaseInvoices,
+    input.totalPurchaseInvoices ?? scannedPurchaseInvoices,
+  );
+  const purchaseInvoicesTruncated = totalPurchaseInvoices > scannedPurchaseInvoices;
+
+  const scannedStaleProposals = input.pendingProposals.length;
+  const totalStaleProposals = Math.max(
+    scannedStaleProposals,
+    input.totalStaleProposals ?? scannedStaleProposals,
+  );
+  const staleProposalsTruncated = totalStaleProposals > scannedStaleProposals;
+
+  const truncated = purchaseInvoicesTruncated || staleProposalsTruncated;
+
+  // Never report 'clean' when invoices or proposals were truncated beyond the scan cap.
   const status: RiskControlStatus =
-    totalFindings === 0 ? 'clean' : severityCounts.high > 0 ? 'critical' : 'attention';
+    severityCounts.high > 0 ? 'critical' : totalFindings > 0 || truncated ? 'attention' : 'clean';
 
   return {
     legalEntityId: input.legalEntityId,
     month: input.month,
     staleDays,
+    highValueThresholdVnd: periodThreshold.amount,
+    thresholdCitation: periodThreshold.citation,
     status,
     severityCounts,
     totalFindings,
+    truncated,
+    purchaseInvoicesTruncated,
+    scannedPurchaseInvoices,
+    totalPurchaseInvoices,
+    staleProposalsTruncated,
+    scannedStaleProposals,
+    totalStaleProposals,
     duplicateInvoices,
     highValueMissingTaxCode,
     stalePendingProposals,

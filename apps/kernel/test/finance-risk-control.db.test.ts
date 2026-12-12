@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// DB integration tests for MISA-style Risk Control hub query & RPC (Wave 70a, Issue #8125):
-// verifies duplicate supplier invoice detection, >= 20M VND missing MST flag, voided doc exclusion,
-// stale pending finance.% proposal detection, legal-entity isolation, and cross-org RLS isolation.
+// DB integration tests for MISA-style Risk Control hub query & RPC (Wave 70a, Issue #8125; Audit A9, Issue #8259):
+// verifies duplicate supplier invoice detection, dated statutory threshold (5M VND from 2025-07-01 / 20M prior)
+// missing MST flag, foreign-currency VND conversion, voided doc exclusion, stale pending finance.% proposal
+// detection, >200 invoice truncation visibility (never 'clean'), legal-entity isolation, and cross-org RLS isolation.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
-import type { FinanceRiskControlSummary } from '@ludy/kernel-contract';
+import {
+  RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+  RISK_CONTROL_ITEM_LIMIT,
+  RISK_CONTROL_LEGACY_THRESHOLD_CITATION,
+  type FinanceRiskControlSummary,
+} from '@ludy/kernel-contract';
 import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -130,27 +136,42 @@ suite('finance.risk_control.summary (#8125)', () => {
     invoiceDate: string;
     subtotal: string;
     vatAmount?: string;
+    currency?: string;
+    exchangeRate?: string;
+    foreignSubtotal?: string;
+    foreignVatAmount?: string;
+    foreignTotal?: string;
     voided?: boolean;
   }): Promise<string> {
     const docId = randomUUID();
     const vat = params.vatAmount ?? '0';
     const total = String(BigInt(params.subtotal) + BigInt(vat));
+    const currency = (params.currency ?? 'VND').toUpperCase();
+    const isForeign = currency !== 'VND';
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
         `INSERT INTO ludy_finance.purchase_document (
            org_id, id, party_id, invoice_series, invoice_number, invoice_date,
-           currency, subtotal, vat_amount, total, direction, legal_entity_id
-         ) VALUES ($1, $2, $3, 'C26TAA', $4, $5, 'VND', $6, $7, $8, 'purchase', $9)`,
+           currency, subtotal, vat_amount, total,
+           exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+           direction, legal_entity_id
+         ) VALUES ($1, $2, $3, 'C26TAA', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'purchase', $15)`,
         [
           params.orgId,
           docId,
           params.partyId,
           params.invoiceNumber,
           params.invoiceDate,
+          currency,
           params.subtotal,
           vat,
           total,
+          isForeign ? (params.exchangeRate ?? null) : null,
+          isForeign ? 'invoice' : null,
+          isForeign ? (params.foreignSubtotal ?? null) : null,
+          isForeign ? (params.foreignVatAmount ?? '0') : null,
+          isForeign ? (params.foreignTotal ?? params.foreignSubtotal ?? null) : null,
           params.legalEntityId,
         ],
       );
@@ -342,7 +363,7 @@ suite('finance.risk_control.summary (#8125)', () => {
     await root.end();
   });
 
-  it('detects duplicate invoices, >= 20M missing MST, stale finance proposals, and enforces org/entity isolation', async () => {
+  it('detects duplicate invoices, high-value missing MST (VND & USD), stale proposals, and enforces org/entity isolation', async () => {
     const month = '2026-08';
     const vendorWithMst = await seedParty(orgA.orgId, 'NCC Minh Phat', '0312345678');
     const vendorNoMst = await seedParty(orgA.orgId, 'NCC Khong MST', null);
@@ -374,8 +395,13 @@ suite('finance.risk_control.summary (#8125)', () => {
       voided: true,
     });
 
-    // 2. High-value >= 20M VND missing MST + < 20M missing MST (ignored) + >= 20M voided (ignored)
-    const highMissingId = await seedPurchaseDoc({
+    // 2. High-value >= 5M VND (Law 48/2024/QH15 & Decree 181/2025/ND-CP effective 2025-07-01) missing MST:
+    //    - VND 22M missing MST (flagged)
+    //    - USD 250 @ 25,450 = 6,362,500 VND missing MST (flagged in VND equivalent, never raw 250)
+    //    - USD 100 @ 25,450 = 2,545,000 VND missing MST (ignored, below 5M VND)
+    //    - VND 4M missing MST (ignored, below 5M VND)
+    //    - VND 30M voided (ignored)
+    const highMissingVndId = await seedPurchaseDoc({
       orgId: orgA.orgId,
       legalEntityId: orgA.defaultEntityId,
       partyId: vendorNoMst,
@@ -384,13 +410,37 @@ suite('finance.risk_control.summary (#8125)', () => {
       subtotal: '20000000',
       vatAmount: '2000000',
     });
+    const highMissingUsdId = await seedPurchaseDoc({
+      orgId: orgA.orgId,
+      legalEntityId: orgA.defaultEntityId,
+      partyId: vendorNoMst,
+      invoiceNumber: 'INV-USD-250',
+      invoiceDate: '2026-08-13',
+      currency: 'USD',
+      exchangeRate: '25450',
+      foreignSubtotal: '250',
+      foreignTotal: '250',
+      subtotal: '6362500',
+    });
     await seedPurchaseDoc({
       orgId: orgA.orgId,
       legalEntityId: orgA.defaultEntityId,
       partyId: vendorNoMst,
-      invoiceNumber: 'INV-15M',
+      invoiceNumber: 'INV-USD-100',
+      invoiceDate: '2026-08-12',
+      currency: 'USD',
+      exchangeRate: '25450',
+      foreignSubtotal: '100',
+      foreignTotal: '100',
+      subtotal: '2545000',
+    });
+    await seedPurchaseDoc({
+      orgId: orgA.orgId,
+      legalEntityId: orgA.defaultEntityId,
+      partyId: vendorNoMst,
+      invoiceNumber: 'INV-4M',
       invoiceDate: '2026-08-14',
-      subtotal: '15000000',
+      subtotal: '4000000',
     });
     await seedPurchaseDoc({
       orgId: orgA.orgId,
@@ -434,17 +484,42 @@ suite('finance.risk_control.summary (#8125)', () => {
     const summaryA = resA.body as unknown as FinanceRiskControlSummary;
     expect(summaryA.legalEntityId).toBe(orgA.defaultEntityId);
     expect(summaryA.status).toBe('critical');
-    expect(summaryA.severityCounts).toEqual({ high: 2, medium: 1, low: 0 });
-    expect(summaryA.totalFindings).toBe(3);
+    expect(summaryA.truncated).toBe(false);
+    expect(summaryA.purchaseInvoicesTruncated).toBe(false);
+    expect(summaryA.scannedPurchaseInvoices).toBe(6);
+    expect(summaryA.totalPurchaseInvoices).toBe(6);
+    expect(summaryA.highValueThresholdVnd).toBe('5000000');
+    expect(summaryA.thresholdCitation).toBe(RISK_CONTROL_CURRENT_THRESHOLD_CITATION);
+    expect(summaryA.severityCounts).toEqual({ high: 3, medium: 1, low: 0 });
+    expect(summaryA.totalFindings).toBe(4);
 
     expect(summaryA.duplicateInvoices).toHaveLength(1);
     expect(summaryA.duplicateInvoices[0]?.count).toBe(2);
     expect(summaryA.duplicateInvoices[0]?.totalAmount).toBe('20000000');
+    expect(summaryA.duplicateInvoices[0]?.hasMissingExchangeRate).toBe(false);
     expect(new Set(summaryA.duplicateInvoices[0]?.documentIds)).toEqual(new Set([dup1, dup2]));
 
-    expect(summaryA.highValueMissingTaxCode).toHaveLength(1);
-    expect(summaryA.highValueMissingTaxCode[0]?.documentId).toBe(highMissingId);
-    expect(summaryA.highValueMissingTaxCode[0]?.total).toBe('22000000');
+    expect(summaryA.highValueMissingTaxCode).toHaveLength(2);
+    expect(summaryA.highValueMissingTaxCode[0]).toMatchObject({
+      documentId: highMissingVndId,
+      currency: 'VND',
+      total: '22000000',
+      totalVnd: '22000000',
+      exchangeRate: null,
+      missingExchangeRate: false,
+      appliedThresholdVnd: '5000000',
+      thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+    });
+    expect(summaryA.highValueMissingTaxCode[1]).toMatchObject({
+      documentId: highMissingUsdId,
+      currency: 'USD',
+      total: '250',
+      totalVnd: '6362500',
+      exchangeRate: '25450',
+      missingExchangeRate: false,
+      appliedThresholdVnd: '5000000',
+      thresholdCitation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+    });
 
     expect(summaryA.stalePendingProposals).toHaveLength(1);
     expect(summaryA.stalePendingProposals[0]?.proposalId).toBe(staleProposalId);
@@ -461,6 +536,7 @@ suite('finance.risk_control.summary (#8125)', () => {
     const summaryA2 = resA2.body as unknown as FinanceRiskControlSummary;
     expect(summaryA2.legalEntityId).toBe(orgA.secondEntityId);
     expect(summaryA2.status).toBe('clean');
+    expect(summaryA2.truncated).toBe(false);
     expect(summaryA2.totalFindings).toBe(0);
 
     // Cross-org isolation: ownerB in orgB gets clean summary (zero leakage from orgA)
@@ -473,5 +549,97 @@ suite('finance.risk_control.summary (#8125)', () => {
     // Cross-org access denied: ownerB cannot query orgA's slug -> 403
     const crossRes = await rpc('financeRiskControl/summary', await tokenFor(ownerB), { month }, orgA.slug);
     expect(crossRes.status).toBe(403);
+  });
+
+  it('applies legacy 20,000,000 VND statutory threshold for pre-2025-07-01 periods with USD conversion', async () => {
+    const month = '2025-06';
+    const vendorNoMst = await seedParty(orgA.orgId, 'NCC Legacy No MST', null);
+
+    // 15M VND in 2025-06 is below the pre-2025-07-01 20M threshold -> ignored
+    await seedPurchaseDoc({
+      orgId: orgA.orgId,
+      legalEntityId: orgA.defaultEntityId,
+      partyId: vendorNoMst,
+      invoiceNumber: 'LEG-15M',
+      invoiceDate: '2025-06-15',
+      subtotal: '15000000',
+    });
+
+    // 900 USD @ 25,000 = 22,500,000 VND in 2025-06 >= 20M threshold -> flagged with legacy citation
+    const legacyUsdId = await seedPurchaseDoc({
+      orgId: orgA.orgId,
+      legalEntityId: orgA.defaultEntityId,
+      partyId: vendorNoMst,
+      invoiceNumber: 'LEG-USD-900',
+      invoiceDate: '2025-06-20',
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignSubtotal: '900',
+      foreignTotal: '900',
+      subtotal: '22500000',
+    });
+
+    const res = await rpc('financeRiskControl/summary', await tokenFor(ownerA), { month }, orgA.slug);
+    expect(res.status).toBe(200);
+    const summary = res.body as unknown as FinanceRiskControlSummary;
+    expect(summary.highValueThresholdVnd).toBe('20000000');
+    expect(summary.thresholdCitation).toBe(RISK_CONTROL_LEGACY_THRESHOLD_CITATION);
+    expect(summary.highValueMissingTaxCode).toHaveLength(1);
+    expect(summary.highValueMissingTaxCode[0]).toMatchObject({
+      documentId: legacyUsdId,
+      currency: 'USD',
+      total: '900',
+      totalVnd: '22500000',
+      appliedThresholdVnd: '20000000',
+      thresholdCitation: RISK_CONTROL_LEGACY_THRESHOLD_CITATION,
+    });
+  });
+
+  it('surfaces explicit truncation counts and never reports clean when a period has >200 purchase invoices', async () => {
+    const month = '2026-09';
+    const totalCount = RISK_CONTROL_ITEM_LIMIT + 5;
+    const vendorWithMst = await seedParty(orgA.orgId, 'NCC Bulk Clean', '0398765432');
+
+    // Bulk-seed 205 clean non-voided purchase invoices (unique numbers, valid tax code, no findings).
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (
+           org_id, id, party_id, invoice_series, invoice_number, invoice_date,
+           currency, subtotal, vat_amount, total, direction, legal_entity_id
+         )
+         SELECT
+           $1::uuid,
+           gen_random_uuid(),
+           $2::uuid,
+           'C26TAA',
+           'BULK-' || lpad(g::text, 4, '0'),
+           ('2026-09-' || lpad(((g - 1) % 28 + 1)::text, 2, '0'))::date,
+           'VND',
+           1000000,
+           0,
+           1000000,
+           'purchase',
+           $3::uuid
+         FROM pg_catalog.generate_series(1, $4::int) AS g`,
+        [orgA.orgId, vendorWithMst, orgA.secondEntityId, totalCount],
+      );
+    });
+
+    const res = await rpc(
+      'financeRiskControl/summary',
+      await tokenFor(ownerA),
+      { month, legalEntityId: orgA.secondEntityId },
+      orgA.slug,
+    );
+    expect(res.status).toBe(200);
+    const summary = res.body as unknown as FinanceRiskControlSummary;
+    expect(summary.totalFindings).toBe(0);
+    expect(summary.truncated).toBe(true);
+    expect(summary.purchaseInvoicesTruncated).toBe(true);
+    expect(summary.scannedPurchaseInvoices).toBe(RISK_CONTROL_ITEM_LIMIT);
+    expect(summary.totalPurchaseInvoices).toBe(totalCount);
+    expect(summary.staleProposalsTruncated).toBe(false);
+    // Crucial Audit A9 invariant: truncated scan must NEVER report 'clean'.
+    expect(summary.status).toBe('attention');
   });
 });

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for MISA-style Risk Control pure domain logic (Wave 70a, Issue #8125).
+// Unit tests for MISA-style Risk Control pure domain logic (Wave 70a, Issue #8125; Audit A9, Issue #8259).
 import { describe, expect, it } from 'vitest';
+import {
+  RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+  RISK_CONTROL_LEGACY_THRESHOLD_CITATION,
+} from '@ludy/kernel-contract';
 import {
   evaluateRiskControlSummary,
   findDuplicateSupplierInvoices,
   findHighValueMissingTaxCode,
   findStalePendingProposals,
   normalizeRiskInvoiceNumber,
+  resolveRiskControlDocVnd,
+  resolveRiskControlThreshold,
   type RiskControlProposalInput,
   type RiskControlPurchaseDocInput,
 } from '../src/domain/risk-control.ts';
@@ -19,6 +25,111 @@ describe('normalizeRiskInvoiceNumber', () => {
   it('trims, uppercases, and strips internal whitespace', () => {
     expect(normalizeRiskInvoiceNumber('  hd 00123  ')).toBe('HD00123');
     expect(normalizeRiskInvoiceNumber('   ')).toBe('');
+  });
+});
+
+describe('resolveRiskControlThreshold', () => {
+  it('applies 5,000,000 VND from 2025-07-01 with Law 48/2024/QH15 & Decree 181/2025/ND-CP citation', () => {
+    expect(resolveRiskControlThreshold('2025-07-01')).toEqual({
+      amount: '5000000',
+      citation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+    });
+    expect(resolveRiskControlThreshold('2026-08')).toEqual({
+      amount: '5000000',
+      citation: RISK_CONTROL_CURRENT_THRESHOLD_CITATION,
+    });
+  });
+
+  it('applies 20,000,000 VND prior to 2025-07-01 with Decree 209/2013 & Circular 219/2013 citation', () => {
+    expect(resolveRiskControlThreshold('2025-06-30')).toEqual({
+      amount: '20000000',
+      citation: RISK_CONTROL_LEGACY_THRESHOLD_CITATION,
+    });
+    expect(resolveRiskControlThreshold('2025-06')).toEqual({
+      amount: '20000000',
+      citation: RISK_CONTROL_LEGACY_THRESHOLD_CITATION,
+    });
+  });
+
+  it('respects explicit override thresholds', () => {
+    expect(resolveRiskControlThreshold('2026-08', '10000000')).toEqual({
+      amount: '10000000',
+      citation: 'Custom threshold override',
+    });
+  });
+});
+
+describe('resolveRiskControlDocVnd', () => {
+  const baseDoc = {
+    documentId: '00000000-0000-4000-8000-000000000901',
+    partyId: PARTY_A,
+    partyName: 'NCC FX',
+    invoiceNumber: 'FX-01',
+    invoiceDate: '2026-08-10',
+    taxCode: null,
+  };
+
+  it('normalizes VND amounts directly', () => {
+    expect(
+      resolveRiskControlDocVnd({ ...baseDoc, currency: 'vnd', total: '12500000.0000' }),
+    ).toEqual({
+      currency: 'VND',
+      total: '12500000',
+      totalVnd: '12500000',
+      exchangeRate: null,
+      missingExchangeRate: false,
+    });
+  });
+
+  it('converts foreign-currency amounts via decimal.js exchangeRate', () => {
+    expect(
+      resolveRiskControlDocVnd({ ...baseDoc, currency: 'usd', total: '200.5', exchangeRate: '25450' }),
+    ).toEqual({
+      currency: 'USD',
+      total: '200.5',
+      totalVnd: '5102725',
+      exchangeRate: '25450',
+      missingExchangeRate: false,
+    });
+  });
+
+  it('uses authoritative booked totalVnd when present alongside a valid exchangeRate', () => {
+    expect(
+      resolveRiskControlDocVnd({
+        ...baseDoc,
+        currency: 'USD',
+        total: '200',
+        exchangeRate: '25450',
+        totalVnd: '5090001',
+      }),
+    ).toEqual({
+      currency: 'USD',
+      total: '200',
+      totalVnd: '5090001',
+      exchangeRate: '25450',
+      missingExchangeRate: false,
+    });
+  });
+
+  it('flags missing or invalid exchange rates on non-VND invoices instead of treating them as VND', () => {
+    expect(
+      resolveRiskControlDocVnd({ ...baseDoc, currency: 'USD', total: '1000', exchangeRate: null }),
+    ).toEqual({
+      currency: 'USD',
+      total: '1000',
+      totalVnd: null,
+      exchangeRate: null,
+      missingExchangeRate: true,
+    });
+    expect(
+      resolveRiskControlDocVnd({ ...baseDoc, currency: 'EUR', total: '500', exchangeRate: '0' }),
+    ).toEqual({
+      currency: 'EUR',
+      total: '500',
+      totalVnd: null,
+      exchangeRate: null,
+      missingExchangeRate: true,
+    });
   });
 });
 
@@ -77,6 +188,7 @@ describe('findDuplicateSupplierInvoices', () => {
       invoiceNumberDisplay: '000123',
       count: 2,
       totalAmount: '25000000.5',
+      hasMissingExchangeRate: false,
       documentIds: [
         '00000000-0000-4000-8000-000000000101',
         '00000000-0000-4000-8000-000000000102',
@@ -85,25 +197,57 @@ describe('findDuplicateSupplierInvoices', () => {
       severity: 'high',
     });
   });
+
+  it('sums duplicate foreign-currency invoices in VND and flags groups with missing FX rates', () => {
+    const docs: RiskControlPurchaseDocInput[] = [
+      {
+        documentId: '00000000-0000-4000-8000-000000000111',
+        partyId: PARTY_A,
+        partyName: 'NCC USD',
+        invoiceNumber: 'USD-99',
+        invoiceDate: '2026-08-05',
+        total: '100',
+        currency: 'USD',
+        exchangeRate: '25000',
+        taxCode: '0312345678',
+      },
+      {
+        documentId: '00000000-0000-4000-8000-000000000112',
+        partyId: PARTY_A,
+        partyName: 'NCC USD',
+        invoiceNumber: 'USD-99',
+        invoiceDate: '2026-08-06',
+        total: '100',
+        currency: 'USD',
+        exchangeRate: null,
+        taxCode: '0312345678',
+      },
+    ];
+
+    const groups = findDuplicateSupplierInvoices(docs);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.totalAmount).toBe('2500000');
+    expect(groups[0]?.hasMissingExchangeRate).toBe(true);
+  });
 });
 
 describe('findHighValueMissingTaxCode', () => {
-  it('flags non-voided purchases >= 20,000,000 VND with blank or null taxCode', () => {
+  it('flags post-2025-07-01 purchases >= 5,000,000 VND (and legacy pre-2025-07-01 >= 20,000,000 VND) missing taxCode', () => {
     const docs: RiskControlPurchaseDocInput[] = [
       {
         documentId: '00000000-0000-4000-8000-000000000201',
         partyId: PARTY_A,
-        partyName: 'NCC Thiếu MST',
-        invoiceNumber: 'INV-20M',
+        partyName: 'NCC Thiếu MST 5M',
+        invoiceNumber: 'INV-5M',
         invoiceDate: '2026-08-08',
-        total: '20000000',
+        total: '5000000',
         currency: 'VND',
         taxCode: null,
       },
       {
         documentId: '00000000-0000-4000-8000-000000000202',
         partyId: PARTY_A,
-        partyName: 'NCC Thiếu MST',
+        partyName: 'NCC Thiếu MST 25M',
         invoiceNumber: 'INV-25M',
         invoiceDate: '2026-08-14',
         total: '25500000',
@@ -113,10 +257,10 @@ describe('findHighValueMissingTaxCode', () => {
       {
         documentId: '00000000-0000-4000-8000-000000000203',
         partyId: PARTY_A,
-        partyName: 'NCC Dưới ngưỡng',
-        invoiceNumber: 'INV-19M',
+        partyName: 'NCC Dưới ngưỡng 5M',
+        invoiceNumber: 'INV-4.99M',
         invoiceDate: '2026-08-14',
-        total: '19999999.99',
+        total: '4999999.99',
         currency: 'VND',
         taxCode: null,
       },
@@ -141,15 +285,106 @@ describe('findHighValueMissingTaxCode', () => {
         taxCode: null,
         voided: true,
       },
+      {
+        documentId: '00000000-0000-4000-8000-000000000206',
+        partyId: PARTY_A,
+        partyName: 'NCC Kỳ cũ 19M',
+        invoiceNumber: 'INV-LEGACY-19M',
+        invoiceDate: '2025-06-30',
+        total: '19999999.99',
+        currency: 'VND',
+        taxCode: null,
+      },
+      {
+        documentId: '00000000-0000-4000-8000-000000000207',
+        partyId: PARTY_A,
+        partyName: 'NCC Kỳ cũ 20M',
+        invoiceNumber: 'INV-LEGACY-20M',
+        invoiceDate: '2025-06-30',
+        total: '20000000',
+        currency: 'VND',
+        taxCode: null,
+      },
     ];
 
     const items = findHighValueMissingTaxCode(docs);
     expect(items.map((item) => item.documentId)).toEqual([
       '00000000-0000-4000-8000-000000000202',
       '00000000-0000-4000-8000-000000000201',
+      '00000000-0000-4000-8000-000000000207',
     ]);
     expect(items[0]?.severity).toBe('high');
     expect(items[0]?.total).toBe('25500000');
+    expect(items[0]?.totalVnd).toBe('25500000');
+    expect(items[0]?.appliedThresholdVnd).toBe('5000000');
+    expect(items[0]?.thresholdCitation).toBe(RISK_CONTROL_CURRENT_THRESHOLD_CITATION);
+
+    expect(items[2]?.appliedThresholdVnd).toBe('20000000');
+    expect(items[2]?.thresholdCitation).toBe(RISK_CONTROL_LEGACY_THRESHOLD_CITATION);
+  });
+
+  it('evaluates foreign-currency invoices in VND equivalent and flags missing exchange rates conservatively', () => {
+    const docs: RiskControlPurchaseDocInput[] = [
+      {
+        // 200 USD * 25,450 = 5,090,000 VND >= 5,000,000 VND -> flagged
+        documentId: '00000000-0000-4000-8000-000000000211',
+        partyId: PARTY_A,
+        partyName: 'Foreign Vendor Over',
+        invoiceNumber: 'USD-200',
+        invoiceDate: '2026-08-14',
+        total: '200',
+        currency: 'USD',
+        exchangeRate: '25450',
+        taxCode: null,
+      },
+      {
+        // 100 USD * 25,450 = 2,545,000 VND < 5,000,000 VND -> ignored
+        documentId: '00000000-0000-4000-8000-000000000212',
+        partyId: PARTY_A,
+        partyName: 'Foreign Vendor Under',
+        invoiceNumber: 'USD-100',
+        invoiceDate: '2026-08-14',
+        total: '100',
+        currency: 'USD',
+        exchangeRate: '25450',
+        taxCode: null,
+      },
+      {
+        // 50 USD with missing exchange rate -> flagged with missingExchangeRate=true (never compared as 50 VND)
+        documentId: '00000000-0000-4000-8000-000000000213',
+        partyId: PARTY_A,
+        partyName: 'Foreign Vendor No Rate',
+        invoiceNumber: 'USD-50-NORATE',
+        invoiceDate: '2026-08-13',
+        total: '50',
+        currency: 'USD',
+        exchangeRate: null,
+        taxCode: null,
+      },
+    ];
+
+    const items = findHighValueMissingTaxCode(docs);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      documentId: '00000000-0000-4000-8000-000000000211',
+      currency: 'USD',
+      total: '200',
+      totalVnd: '5090000',
+      exchangeRate: '25450',
+      missingExchangeRate: false,
+      appliedThresholdVnd: '5000000',
+      severity: 'high',
+    });
+    expect(items[1]).toMatchObject({
+      documentId: '00000000-0000-4000-8000-000000000213',
+      currency: 'USD',
+      total: '50',
+      totalVnd: null,
+      exchangeRate: null,
+      missingExchangeRate: true,
+      appliedThresholdVnd: '5000000',
+      severity: 'high',
+    });
   });
 });
 
@@ -191,7 +426,7 @@ describe('findStalePendingProposals', () => {
 });
 
 describe('evaluateRiskControlSummary', () => {
-  it('returns clean when there are zero findings', () => {
+  it('returns clean when there are zero findings and results are not truncated', () => {
     const summary = evaluateRiskControlSummary({
       legalEntityId: LE_ID,
       month: '2026-08',
@@ -200,8 +435,48 @@ describe('evaluateRiskControlSummary', () => {
       asOfIso: '2026-08-15T00:00:00.000Z',
     });
     expect(summary.status).toBe('clean');
+    expect(summary.truncated).toBe(false);
+    expect(summary.purchaseInvoicesTruncated).toBe(false);
+    expect(summary.staleProposalsTruncated).toBe(false);
+    expect(summary.scannedPurchaseInvoices).toBe(0);
+    expect(summary.totalPurchaseInvoices).toBe(0);
+    expect(summary.highValueThresholdVnd).toBe('5000000');
+    expect(summary.thresholdCitation).toBe(RISK_CONTROL_CURRENT_THRESHOLD_CITATION);
     expect(summary.totalFindings).toBe(0);
     expect(summary.severityCounts).toEqual({ high: 0, medium: 0, low: 0 });
+  });
+
+  it('never reports clean when purchase invoices or stale proposals are truncated past the scan cap', () => {
+    const summary = evaluateRiskControlSummary({
+      legalEntityId: LE_ID,
+      month: '2026-08',
+      purchaseDocs: [],
+      pendingProposals: [],
+      totalPurchaseInvoices: 245,
+      totalStaleProposals: 0,
+      asOfIso: '2026-08-15T00:00:00.000Z',
+    });
+    expect(summary.totalFindings).toBe(0);
+    expect(summary.truncated).toBe(true);
+    expect(summary.purchaseInvoicesTruncated).toBe(true);
+    expect(summary.scannedPurchaseInvoices).toBe(0);
+    expect(summary.totalPurchaseInvoices).toBe(245);
+    expect(summary.status).toBe('attention');
+
+    const proposalTruncatedSummary = evaluateRiskControlSummary({
+      legalEntityId: LE_ID,
+      month: '2025-06',
+      purchaseDocs: [],
+      pendingProposals: [],
+      totalPurchaseInvoices: 0,
+      totalStaleProposals: 205,
+      asOfIso: '2025-06-30T00:00:00.000Z',
+    });
+    expect(proposalTruncatedSummary.truncated).toBe(true);
+    expect(proposalTruncatedSummary.staleProposalsTruncated).toBe(true);
+    expect(proposalTruncatedSummary.status).toBe('attention');
+    expect(proposalTruncatedSummary.highValueThresholdVnd).toBe('20000000');
+    expect(proposalTruncatedSummary.thresholdCitation).toBe(RISK_CONTROL_LEGACY_THRESHOLD_CITATION);
   });
 
   it('returns attention when only medium-severity stale proposals exist', () => {

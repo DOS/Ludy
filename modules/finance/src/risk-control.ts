@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Read-only kernel query for MISA-style Risk Control hub (Wave 70a, Issue #8125).
-// Scoped by org_id + legal_entity_id via resolveLegalEntity; bounded LIMIT 200 per query.
+// Read-only kernel query for MISA-style Risk Control hub (Wave 70a, Issue #8125; Audit A9, Issue #8259).
+// Scoped by org_id + legal_entity_id via resolveLegalEntity; bounded LIMIT 200 per query with explicit
+// total counts and truncation flags so Risk Control never silently reports 'clean' past the scan cap.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -11,6 +12,7 @@ import {
   type FinanceRiskControlSummaryInput,
 } from '@ludy/kernel-contract';
 import { defineQuery } from '@ludy/kernel-runtime';
+import { BOOK_CURRENCY } from './domain/foreign-currency.ts';
 import { monthBounds } from './domain/month-close.ts';
 import {
   evaluateRiskControlSummary,
@@ -38,7 +40,10 @@ export const financeRiskControlSummaryQuery = defineQuery({
       invoice_date: string;
       total: string;
       currency: string;
+      exchange_rate: string | null;
+      foreign_total: string | null;
       tax_code: string | null;
+      total_count: number;
     }>`
       SELECT
         d.id AS document_id,
@@ -48,7 +53,10 @@ export const financeRiskControlSummaryQuery = defineQuery({
         d.invoice_date::text AS invoice_date,
         d.total::text AS total,
         d.currency,
-        coalesce(kp.tax_code, p.tax_code) AS tax_code
+        d.exchange_rate::text AS exchange_rate,
+        d.foreign_total::text AS foreign_total,
+        coalesce(kp.tax_code, p.tax_code) AS tax_code,
+        pg_catalog.count(*) OVER ()::int AS total_count
       FROM ludy_finance.purchase_document d
       JOIN ludy_kernel.party p
         ON p.org_id = d.org_id AND p.id = d.party_id
@@ -74,13 +82,15 @@ export const financeRiskControlSummaryQuery = defineQuery({
       title: string;
       created_at: Date | string;
       now_iso: string;
+      total_count: number;
     }>`
       SELECT
         p.id AS proposal_id,
         p.command,
         p.title,
         p.created_at,
-        pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now_iso
+        pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now_iso,
+        pg_catalog.count(*) OVER ()::int AS total_count
       FROM ludy_kernel.proposal p
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.legal_entity_id = ${legalEntityId}::uuid
@@ -91,16 +101,24 @@ export const financeRiskControlSummaryQuery = defineQuery({
       LIMIT ${RISK_CONTROL_ITEM_LIMIT}
     `.execute(ctx.trx);
 
-    const purchaseDocs: RiskControlPurchaseDocInput[] = purchaseResult.rows.map((row) => ({
-      documentId: row.document_id,
-      partyId: row.party_id,
-      partyName: row.party_name,
-      invoiceNumber: row.invoice_number,
-      invoiceDate: row.invoice_date,
-      total: row.total,
-      currency: row.currency,
-      taxCode: row.tax_code,
-    }));
+    const purchaseDocs: RiskControlPurchaseDocInput[] = purchaseResult.rows.map((row) => {
+      const currency = row.currency.trim().toUpperCase();
+      const isVnd = currency === BOOK_CURRENCY;
+      return {
+        documentId: row.document_id,
+        partyId: row.party_id,
+        partyName: row.party_name,
+        invoiceNumber: row.invoice_number,
+        invoiceDate: row.invoice_date,
+        // Foreign-currency purchase_document rows store the original currency face value in
+        // foreign_total, the conversion rate in exchange_rate, and the booked VND equivalent in total.
+        total: isVnd ? row.total : (row.foreign_total ?? row.total),
+        currency,
+        totalVnd: isVnd ? row.total : row.exchange_rate !== null && row.foreign_total !== null ? row.total : null,
+        exchangeRate: isVnd ? null : row.exchange_rate,
+        taxCode: row.tax_code,
+      };
+    });
 
     const pendingProposals: RiskControlProposalInput[] = proposalResult.rows.map((row) => ({
       proposalId: row.proposal_id,
@@ -109,6 +127,8 @@ export const financeRiskControlSummaryQuery = defineQuery({
       createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
     }));
 
+    const totalPurchaseInvoices = Number(purchaseResult.rows[0]?.total_count ?? 0);
+    const totalStaleProposals = Number(proposalResult.rows[0]?.total_count ?? 0);
     const asOfIso = proposalResult.rows[0]?.now_iso ?? new Date().toISOString();
 
     return evaluateRiskControlSummary({
@@ -118,6 +138,8 @@ export const financeRiskControlSummaryQuery = defineQuery({
       pendingProposals,
       asOfIso,
       staleDays,
+      totalPurchaseInvoices,
+      totalStaleProposals,
     });
   },
 });
