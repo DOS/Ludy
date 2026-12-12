@@ -345,6 +345,20 @@ suite('projects wave 17D slice 1 comms search & scheduled sends (Refs #8340)', (
     });
     expect(teammateSearch.hits).toEqual([]);
 
+    // Searching by matching thread title ("ke hoach giao hang") MUST return ONLY the published message,
+    // never the pending scheduled draft's messageId or excerpt (for both teammate and author).
+    const teammateTitleSearch = await query<ProjectCommsSearchResult>(teammate.userId, org.orgId, 'projects.comms.search', {
+      q: 'ke hoach giao hang',
+    });
+    expect(teammateTitleSearch.hits.map((h) => h.messageId)).toEqual([threadRes.message.id]);
+    expect(teammateTitleSearch.hits[0]?.excerpt).not.toContain('bí mật');
+
+    const authorTitleSearch = await query<ProjectCommsSearchResult>(author.userId, org.orgId, 'projects.comms.search', {
+      q: 'ke hoach giao hang',
+    });
+    expect(authorTitleSearch.hits.map((h) => h.messageId)).toEqual([threadRes.message.id]);
+    expect(authorTitleSearch.hits[0]?.excerpt).not.toContain('bí mật');
+
     const teammateInbox = await query<ProjectCommsInboxListResult>(teammate.userId, org.orgId, 'projects.comms.inbox.list', {
       filter: 'mentioned',
     });

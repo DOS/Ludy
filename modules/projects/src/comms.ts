@@ -2015,7 +2015,9 @@ export const projectCommsSearch = defineQuery({
           ON p.org_id = t.org_id
          AND p.id = t.project_id
         CROSS JOIN q
-       WHERE t.archived_at IS NULL
+       WHERE m.deleted_at IS NULL
+         AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)
+         AND t.archived_at IS NULL
          AND c.archived_at IS NULL
          AND p.status <> 'archived'
          AND p.is_template = false
