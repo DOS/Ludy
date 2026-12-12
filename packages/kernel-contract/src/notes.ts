@@ -1640,3 +1640,46 @@ export const zNoteSelectionTransformResult = z.object({
   tainted: z.boolean(),
 });
 export type NoteSelectionTransformResult = z.infer<typeof zNoteSelectionTransformResult>;
+
+// Member-scoped @Vy Knowledge Base Q&A (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049 stage A):
+// caller RLS-filtered search across caller's private notes + shared org notes with clickable citations
+// and deterministic keyword-snippet fallback when AI is off, over budget, or unavailable.
+export const NOTE_KNOWLEDGE_QA_QUESTION_MIN = 2;
+export const NOTE_KNOWLEDGE_QA_QUESTION_MAX = 400;
+export const NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT = 8;
+export const NOTE_KNOWLEDGE_QA_LIMIT_MAX = 12;
+export const NOTE_KNOWLEDGE_QA_EXCERPT_MAX = 320;
+export const NOTE_KNOWLEDGE_QA_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export type NoteKnowledgeQaAiState = (typeof NOTE_KNOWLEDGE_QA_AI_STATES)[number];
+
+export const zNoteKnowledgeSearchInput = z.strictObject({
+  question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
+  limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).default(NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT),
+});
+export type NoteKnowledgeSearchInput = z.input<typeof zNoteKnowledgeSearchInput>;
+
+export const zNoteKnowledgeCitation = z.object({
+  noteId: zId,
+  title: z.string(),
+  visibility: zNoteVisibility,
+  editableByOrg: z.boolean(),
+  updatedAt: z.string(),
+  excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),
+});
+export type NoteKnowledgeCitation = z.infer<typeof zNoteKnowledgeCitation>;
+
+export const zNoteKnowledgeQaInput = z.strictObject({
+  question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
+  limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).optional(),
+  language: zNoteAiLanguage.default('vi'),
+});
+export type NoteKnowledgeQaInput = z.input<typeof zNoteKnowledgeQaInput>;
+
+export const zNoteKnowledgeQaResult = z.object({
+  ai: z.enum(NOTE_KNOWLEDGE_QA_AI_STATES),
+  answer: z.string(),
+  citations: z.array(zNoteKnowledgeCitation),
+  matchedCount: z.number().int().min(0),
+  tainted: z.boolean(),
+});
+export type NoteKnowledgeQaResult = z.infer<typeof zNoteKnowledgeQaResult>;

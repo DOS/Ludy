@@ -42,10 +42,10 @@ import {
   DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
-  NoteOrganizeError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
-  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, deterministicNoteSelectionTransform, noKnowledge,
+  NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
+  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
-  revealPrivateText, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  revealPrivateText, runNoteKnowledgeQa, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
   type BoundPorts, type CheckedAnswer, type MemberRef, type MemoryEntry, type MemoryPort,
   type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports,
@@ -76,7 +76,9 @@ import {
   type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
   type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
   type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
-  type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
+  NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT,
+  type Note, type NoteKnowledgeCitation, type NoteKnowledgeQaInput, type NoteKnowledgeQaResult,
+  type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
   type NoteSelectionTransformInput, type NoteSelectionTransformResult,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
@@ -349,6 +351,7 @@ function codeOf(error: unknown): string {
   if (error instanceof TodoPlanError) return error.code;
   if (error instanceof NoteOrganizeError) return error.code;
   if (error instanceof NoteSelectionAiError) return error.code;
+  if (error instanceof NoteKnowledgeQaError) return error.code;
   if (error instanceof NoteAiModelError) return error.kind === 'timeout' ? 'NOTE_AI_TIMEOUT' : 'NOTE_AI_FAILED';
   return 'SUMMARY_FAILED';
 }
@@ -4310,6 +4313,164 @@ export async function runNotesTransformSelection(
       mode: input.mode,
       outputText: result.parsed.outputText,
       actionItems: result.parsed.actionItems,
+      tainted: true,
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+// Member-scoped @Vy Knowledge Base Q&A for Notes (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049 stage A):
+// queries ONLY caller-readable private + shared org notes via notes.vy.knowledge_search under caller RLS,
+// enforces vy.use, runs pure model outside any DB transaction, strictly validates every returned citation
+// against the caller-retrieved note set, stores counts-only JSON in member_vy_result (zero question text
+// or note content), and always falls back to deterministic keyword-snippet answers when AI is off or over budget.
+export async function runNotesKnowledgeQa(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: NoteKnowledgeQaInput,
+): Promise<NoteKnowledgeQaResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+  const limit = input.limit ?? NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT;
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+
+  const sources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+    'notes.vy.knowledge_search',
+    { question: input.question, limit },
+    as,
+  );
+
+  const fallback = (ai: 'off' | 'budget' | 'unavailable'): NoteKnowledgeQaResult => {
+    const det = deterministicKnowledgeQaAnswer(input.question, sources, language);
+    return {
+      ai,
+      answer: det.answer,
+      citations: det.citations,
+      matchedCount: sources.length,
+      tainted: false,
+    };
+  };
+
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return fallback('budget');
+    return fallback('off');
+  }
+
+  if (sources.length === 0) {
+    const det = deterministicKnowledgeQaAnswer(input.question, [], language);
+    return {
+      ai: 'used',
+      answer: det.answer,
+      citations: [],
+      matchedCount: 0,
+      tainted: false,
+    };
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return fallback('budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.organize', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return fallback('budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof runNoteKnowledgeQa>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          runNoteKnowledgeQa({ question: input.question, sources, language }, ports),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-knowledge-qa] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-knowledge-qa] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return fallback('budget');
+      }
+      return fallback('unavailable');
+    }
+
+    // Re-verify caller readability under RLS after model generation (guards TOCTOU privacy/trash changes mid-run).
+    let latestSources: NoteKnowledgeCitation[];
+    try {
+      latestSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+        'notes.vy.knowledge_search',
+        { question: input.question, limit },
+        as,
+      );
+    } catch (error: unknown) {
+      const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-knowledge-qa] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      throw error;
+    }
+
+    // Strict deterministic allowlist: map cited noteIds ONLY against caller-retrieved notes still readable now.
+    const initialIds = new Set(sources.map((s) => s.noteId));
+    const liveById = new Map(latestSources.filter((s) => initialIds.has(s.noteId)).map((s) => [s.noteId, s]));
+    const validatedCitations: NoteKnowledgeCitation[] = [];
+    for (const citedId of result.parsed.citedNoteIds) {
+      const matched = liveById.get(citedId);
+      if (matched) validatedCitations.push(matched);
+    }
+
+    // Store counts only in member_vy_result (ADR-0049: zero question text, zero note titles or excerpts).
+    const countsJson = JSON.stringify({
+      ...result.counts,
+      citationCount: validatedCitations.length,
+      droppedCitations:
+        result.counts.droppedCitations + (result.parsed.citedNoteIds.length - validatedCitations.length),
+    });
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-knowledge-qa', runId, countsJson, 1);
+    if (stoppedCode !== null) {
+      return fallback('off');
+    }
+
+    return {
+      ai: 'used',
+      answer: result.parsed.answer,
+      citations: validatedCitations,
+      matchedCount: sources.length,
       tainted: true,
     };
   } finally {

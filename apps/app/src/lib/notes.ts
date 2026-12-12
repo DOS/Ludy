@@ -46,6 +46,7 @@ export interface NotesSearch {
   bucket?: NotesBucketFilter;
   tag?: string;
   q?: string;
+  askVy?: '1';
 }
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -119,6 +120,7 @@ export function parseNotesSearch(search: Record<string, unknown>): NotesSearch {
     if (tag !== '') out.tag = tag;
   }
   if (typeof search.q === 'string' && search.q.trim() !== '') out.q = search.q.trim().slice(0, 200);
+  if (search.askVy === '1' || search.askVy === 1 || search.askVy === true) out.askVy = '1';
   return out;
 }
 
