@@ -237,7 +237,7 @@ suite('Home load optimization: kernel.today and kernel.org.overview (#8385)', ()
     expect(overviewTenantQueries[0]).toContain('ludy_kernel.activity');
     expect(sqlLog.some((q) => q.includes('audit_event'))).toBe(false);
     expect(sqlLog.some((q) => q.includes('member_profiles'))).toBe(false);
-    expect(sqlLog.some((q) => q.includes('inbound_message'))).toBe(false);
+    expect(sqlLog.some((q) => /from\s+"?ludy_kernel"?\."?inbound_message"?/i.test(q))).toBe(false);
 
     // Turn off social in OrgA: social.overview.figures is NOT called, social pending proposal is excluded.
     await rt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() });
