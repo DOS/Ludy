@@ -11,7 +11,7 @@ import type { Db } from '@ludy/db';
 import type { SealedChannelCredential } from '@ludy/kernel';
 import { IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
 import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
-import { SHIPMENT_QUOTE_RETENTION_HOURS, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
+import { SHIPMENT_QUOTE_RETENTION_HOURS, ZNS_QUEUED_TIMEOUT_MINUTES, type BookingPrepDue, type BookingPrepSource, type OrderShipmentTrackTarget } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -58,6 +58,29 @@ export async function sweepCrmShipmentPii(deps: { runtime: Runtime; workerDb: Db
     }
   }
   return redacted;
+}
+
+// Zalo ZNS sends that stayed queued (#8201, C3): every 30 minutes, the sends still queued after ZNS_QUEUED_TIMEOUT_MINUTES are settled as unknown (they keep counting toward the monthly cap).
+// The worker-only definer lists the orgs; the settling is the crm.booking.zns_stale_settle command in each org's system context, which sends nothing. Logs carry counts and org prefixes only.
+export const CRM_ZNS_STALE_CRON = '*/30 * * * *';
+const ZNS_STALE_ORGS = 200;
+const ZNS_STALE_ACTOR = { type: 'system' as const, component: 'crm.booking.zns' };
+
+export async function sweepStaleZnsQueued(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<{ orgs: number; settled: number }> {
+  const before = new Date(now.getTime() - ZNS_QUEUED_TIMEOUT_MINUTES * 60_000);
+  const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(${before}::timestamptz, ${ZNS_STALE_ORGS}::int)`.execute(deps.workerDb);
+  let orgs = 0;
+  let settled = 0;
+  for (const row of rows) {
+    try {
+      const done = await deps.runtime.execute<{ settled: number }>('crm.booking.zns_stale_settle', {}, { actor: ZNS_STALE_ACTOR, orgId: row.org_id });
+      settled += done.settled;
+      orgs += 1;
+    } catch (error) {
+      console.warn(`[crm-zns-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+    }
+  }
+  return { orgs, settled };
 }
 
 // The stale-deal rule (#2381, docs/plan/crm.md): once a day, after the import sweep, on the same clock (Vietnam's day is the rule's day).

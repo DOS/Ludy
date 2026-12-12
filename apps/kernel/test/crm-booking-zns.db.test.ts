@@ -22,8 +22,9 @@ import {
   type EventType,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { ZNS_QUEUED_TIMEOUT_MINUTES, crmCommands, crmQueries, znsMonthKey } from '@ludy/mod-crm';
 import { bookingRequest } from '../src/booking-page.ts';
+import { sweepStaleZnsQueued } from '../src/crm-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -393,5 +394,59 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
       ['ludy_definer_tenant', false],
       ['public', false],
     ]);
+  });
+
+  it('settles a send that stayed queued past the timeout as unknown, keeps the cap, leaves a fresh one alone, and a late worker settle changes nothing (#8201, C3)', async () => {
+    const o = await setupOrg();
+    await app.execute(
+      'crm.booking.zns_config_set',
+      {
+        enabled: true,
+        channelConnectionId: o.connId,
+        templateId: 'zns_tmpl_003',
+        templateName: 'Nhac lich hen',
+        templatePreview: 'Xin chao {{customer_name}}, lich hen {{booking_title}} luc {{booking_time}}.',
+        unitCostVnd: '350.00',
+        monthlyCapVnd: '10000.00',
+      },
+      { actor: asUser(o.owner, true), orgId: o.orgId },
+    );
+    await bookingRequest(app, o.slug, o.type.slug, { startsAt: at(bookableDay(5), 540), name: 'Khach Ket Hang', email: 'stale@zns.test', phone: '0901112223', note: null, timeZone: VN });
+    const bookingId = (await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_crm.booking WHERE org_id = $1', [o.orgId]))).rows[0]?.id as string;
+    const monthKey = znsMonthKey(new Date());
+    const seed = (lead: string, status: string, ageMinutes: number) =>
+      admin((c) =>
+        c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.booking_zns_send (org_id, booking_id, channel_connection_id, template_id, month_key, lead, cost_vnd, status, created_at)
+           VALUES ($1, $2, $3, 'zns_tmpl_003', $4, $5, 350, $6, pg_catalog.now() - make_interval(mins => $7)) RETURNING id`,
+          [o.orgId, bookingId, o.connId, monthKey, lead, status, ageMinutes],
+        ),
+      ).then((r) => r.rows[0]?.id as string);
+    const [stale, fresh, sent] = [await seed('24h', 'queued', ZNS_QUEUED_TIMEOUT_MINUTES + 30), await seed('1h', 'queued', 5), await seed('one_off', 'sent', ZNS_QUEUED_TIMEOUT_MINUTES + 30)];
+    const usage = () => app.query<BookingZnsConfigView>('crm.booking.zns_config', {}, { actor: asUser(o.owner), orgId: o.orgId });
+    const before = await usage();
+    expect(before).toMatchObject({ queuedCount: 2, spentVnd: '1050.00' });
+
+    // Only the system settles: a person cannot.
+    await expect(app.execute('crm.booking.zns_stale_settle', {}, { actor: asUser(o.owner, true), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
+
+    // The worker's own listing names the org, and the sweep settles the one stale row.
+    const listed = await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval \'30 minutes\', 500)');
+    expect(listed.rows.map((r) => r.org_id)).toContain(o.orgId);
+    const swept = await sweepStaleZnsQueued({ runtime: worker, workerDb: createDb(workerPool) });
+    expect(swept.settled).toBeGreaterThanOrEqual(1);
+    const states = Object.fromEntries((await admin((c) => c.query<{ id: string; status: string; error_code: string | null; settled_at: Date | null }>('SELECT id, status, error_code, settled_at FROM ludy_crm.booking_zns_send WHERE org_id = $1', [o.orgId]))).rows.map((r) => [r.id, r]));
+    expect(states[stale]).toMatchObject({ status: 'unknown', error_code: 'STALE_QUEUED' });
+    expect(states[stale]?.settled_at).not.toBeNull();
+    expect(states[fresh]).toMatchObject({ status: 'queued', error_code: null });
+    expect(states[sent]).toMatchObject({ status: 'sent' });
+    // The unclear row still counts toward the cap (as an unclear answer does): the spend is unchanged, the queued count drops.
+    expect(await usage()).toMatchObject({ queuedCount: 1, spentVnd: '1050.00' });
+    // A late delivery job finds the row settled and moves nothing; a second sweep finds nothing and writes no audit row.
+    expect(await worker.execute('crm.booking.zns_send_settle', { sendId: stale, status: 'sent', providerMsgId: 'late' }, { actor: SYSTEM, orgId: o.orgId })).toEqual({ settled: false });
+    const auditBefore = (await admin((c) => c.query("SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.zns_stale_settle'", [o.orgId]))).rowCount;
+    expect(auditBefore).toBe(1);
+    expect(await worker.execute('crm.booking.zns_stale_settle', {}, { actor: SYSTEM, orgId: o.orgId })).toEqual({ settled: 0 });
+    expect((await admin((c) => c.query("SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.booking.zns_stale_settle'", [o.orgId]))).rowCount).toBe(1);
   });
 });

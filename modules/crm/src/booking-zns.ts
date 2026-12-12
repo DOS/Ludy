@@ -695,5 +695,34 @@ export const bookingZnsSendSettle = defineCommand({
   },
 });
 
-export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingConfirmZnsConsent, bookingZnsSendSettle];
+// How long a send may stay `queued`: the delivery job runs within seconds of the queueing and never retries, so a row still queued after this long lost its job, threw before settling or failed to settle.
+export const ZNS_QUEUED_TIMEOUT_MINUTES = 30;
+
+// Settles the sends that stayed queued past the timeout as `unknown` (#8201, C3). Whether Zalo got the message is not known, so the row keeps counting toward the monthly cap and the per-phone ceiling
+// exactly as an unclear provider answer does, and the automatic reminder of its booking is not sent a second time. It frees nothing and sends nothing; a one-off notice is a fresh proposal that
+// a person approves. The worker's own settle only moves a row that is still queued, so a delivery job that wakes up late finds the row settled and changes nothing. Writes an audit row only when it settled some.
+export const bookingZnsStaleSettle = defineCommand({
+  name: 'crm.booking.zns_stale_settle',
+  runsWhenOff: 'settles Zalo ZNS sends that stayed queued so the monthly cap and the reminder state stay true while the app is off',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx): Promise<{ settled: number }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    const cutoff = new Date(ctx.now.getTime() - ZNS_QUEUED_TIMEOUT_MINUTES * 60_000);
+    const rows = await ctx.trx
+      .updateTable('ludy_crm.booking_zns_send')
+      .set({ status: 'unknown', error_code: 'STALE_QUEUED', settled_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'queued')
+      .where('created_at', '<', cutoff)
+      .returning('id')
+      .execute();
+    if (rows.length > 0) ctx.audit({ settled: rows.length, status: 'unknown', errorCode: 'STALE_QUEUED', sendIds: rows.slice(0, 50).map((r) => r.id) });
+    return { settled: rows.length };
+  },
+});
+
+export const bookingZnsCommands = [bookingZnsConfigSet, bookingZnsConfigDisable, bookingZnsRemind, bookingConfirmZnsConsent, bookingZnsSendSettle, bookingZnsStaleSettle];
 export const bookingZnsQueries = [bookingZnsConfigGet, bookingZnsSendRead];
