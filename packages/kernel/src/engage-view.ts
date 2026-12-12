@@ -3,9 +3,10 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, type EngageProposalView } from '@ludy/kernel-contract';
+import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
+import { resolvePartyZnsConsents } from './zns-consent.ts';
 
 const MAX_FIELDS = 40;
 const VALUE_MAX = 8000;
@@ -69,6 +70,8 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return quoteAcceptAbout(trx, orgId, p);
     case 'crm.order.shipment_create_approved':
       return orderShipmentAbout(trx, orgId, p);
+    case 'crm.order.zns_notify_approved':
+      return orderZnsNotifyAbout(trx, orgId, p);
     case 'crm.sales_order.deliver_approved':
     case 'crm.sales_order.cancel_approved':
       return salesOrderAbout(trx, orgId, p);
@@ -279,6 +282,52 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
       push(out, 'shipmentAddress', s.recipient_address, 300);
       push(out, 'shipmentCod', `${s.cod_amount_vnd} VND`);
       push(out, 'shipmentWeight', `${s.weight_grams} g`);
+    }
+  }
+  return out;
+}
+
+// Sending a one-off Zalo ZNS order notice (#8178): reads server-owned order number, buyer name,
+// notice type, proven PDPL consent state (with at most last 3 phone digits), and template VND cost directly from DB.
+async function orderZnsNotifyAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const orderId = idOf(p.orderId);
+  const rawNoticeType = typeof p.noticeType === 'string' && (ORDER_ZNS_NOTICE_TYPES as readonly string[]).includes(p.noticeType) ? (p.noticeType as OrderZnsNoticeType) : null;
+  const out: About = [];
+  if (orderId) {
+    const { rows } = await sql<{ number: string | null; buyer: string | null; party_id: string | null; phone: string | null; erased_at: Date | string | null }>`
+      SELECT o.number AS number, o.buyer_name AS buyer, p.id AS party_id, p.phone AS phone, p.erased_at AS erased_at
+      FROM ludy_crm.sales_order o
+      LEFT JOIN ludy_kernel.party p0 ON p0.org_id = o.org_id AND p0.id = o.party_id
+      LEFT JOIN ludy_kernel.party p ON p.org_id = p0.org_id AND p.id = coalesce(p0.duplicate_of, p0.id)
+      WHERE o.org_id = ${orgId}::uuid AND o.id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const row = rows[0];
+    if (row) {
+      push(out, 'order', row.number);
+      push(out, 'party', row.buyer);
+      if (row.party_id) {
+        const consents = await resolvePartyZnsConsents({ trx, orgId }, [{ id: row.party_id, phone: row.phone, erased_at: row.erased_at }]);
+        const consent = consents.get(row.party_id);
+        if (consent?.proven && consent.phoneLast3) {
+          push(out, 'znsConsent', `proven:...${consent.phoneLast3}`);
+        } else if (consent?.validPhone) {
+          push(out, 'znsConsent', 'unproven');
+        } else {
+          push(out, 'znsConsent', 'invalid_phone');
+        }
+      }
+    }
+  }
+  if (rawNoticeType) {
+    push(out, 'noticeType', rawNoticeType);
+    const tmpl = await trx
+      .selectFrom('ludy_crm.order_zns_template')
+      .select(['unit_cost_vnd'])
+      .where('org_id', '=', orgId)
+      .where('notice_type', '=', rawNoticeType)
+      .executeTakeFirst();
+    if (tmpl?.unit_cost_vnd) {
+      push(out, 'znsCost', `${tmpl.unit_cost_vnd} VND`);
     }
   }
   return out;

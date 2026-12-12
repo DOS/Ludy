@@ -17,7 +17,7 @@
 // - kernel.mcp.engage_reads_notify: the worker's one-time notice (#4069) to a person who connected an AI app before the Engage reads (Hộp thư, bookings, ads) existed, naming what the app can now read.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MCP_SCOPE_IDS, plainLine, zId, zMcpGrantRevoke, zMcpMemberGrantsSet, zMcpMemberGrantsView, type McpGrantView } from '@ludy/kernel-contract';
+import { MCP_SCOPE_IDS, plainLine, zId, zMcpGrantRevoke, zMcpMemberGrantsSet, zMcpMemberGrantsView, type McpGrantView, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, MCP_PROPOSE_COMMAND, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { hasApprovalPolicy } from './approval.ts';
@@ -25,6 +25,7 @@ import { uploaderEntity } from './extraction.ts';
 import { APPROVAL_WAITING, MCP_ENGAGE_READS_NOTICE, notifyMembers } from './notifications.ts';
 import { approversNow } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS } from './proposal-resubmit.ts';
+import { resolvePartyZnsConsents } from './zns-consent.ts';
 import { mcpConversationQueries } from './mcp-conversations.ts';
 import { mcpPartyTimelineQueries } from './mcp-party-timeline.ts';
 import { mcpSavedReplyQueries } from './mcp-saved-replies.ts';
@@ -242,6 +243,8 @@ export interface McpPartyRow {
   taxCode: string | null;
   // Who put the row in: 'user' (staff typed it), 'external' (a visitor, a public form or an import), 'system'. A client treats an `external` value as less trusted.
   sourceTrust: 'external' | 'user' | 'system';
+  // Proven PDPL Zalo ZNS notice consent state (#8178, #8197): proven flag, valid VN mobile flag, and last 3 phone digits only.
+  znsNoticeConsent: ZnsNoticeConsent;
 }
 export interface McpParties {
   parties: McpPartyRow[];
@@ -284,31 +287,43 @@ export const mcpParties = defineQuery({
       address: string | null;
       tax_code: string | null;
       source_trust: 'external' | 'user' | 'system';
+      erased_at: Date | string | null;
     }>`
       SELECT p.id, p.kind, p.name, c.name AS company_name, to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS created_on,
-        p.email, p.phone, p.address, p.tax_code, p.source_trust
+        p.email, p.phone, p.address, p.tax_code, p.source_trust, p.erased_at
       FROM ludy_kernel.party p
       LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
       LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
       WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ${input.limit}`.execute(ctx.trx);
-    const count = await sql<{ n: number }>`
-      SELECT count(*)::int AS n FROM ludy_kernel.party p
-      WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx);
+    const [count, consents] = await Promise.all([
+      sql<{ n: number }>`
+        SELECT count(*)::int AS n FROM ludy_kernel.party p
+        WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx),
+      resolvePartyZnsConsents(ctx, found.rows),
+    ]);
     const total = count.rows[0]?.n ?? 0;
-    const parties = found.rows.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      name: plainLine(r.name, 300),
-      companyName: optionalLine(r.company_name, 300),
-      createdOn: r.created_on,
-      email: optionalLine(r.email, 254),
-      phone: optionalLine(r.phone, 40),
-      address: optionalLine(r.address, 500),
-      taxCode: optionalLine(r.tax_code, 30),
-      sourceTrust: r.source_trust,
-    }));
+    const parties = found.rows.map((r) => {
+      const c = consents.get(r.id);
+      return {
+        id: r.id,
+        kind: r.kind,
+        name: plainLine(r.name, 300),
+        companyName: optionalLine(r.company_name, 300),
+        createdOn: r.created_on,
+        email: optionalLine(r.email, 254),
+        phone: optionalLine(r.phone, 40),
+        address: optionalLine(r.address, 500),
+        taxCode: optionalLine(r.tax_code, 30),
+        sourceTrust: r.source_trust,
+        znsNoticeConsent: {
+          proven: c?.proven ?? false,
+          validPhone: c?.validPhone ?? false,
+          phoneLast3: c?.phoneLast3 ?? null,
+        },
+      };
+    });
     return { parties, total, truncated: total > parties.length };
   },
 });

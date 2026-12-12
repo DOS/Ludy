@@ -165,6 +165,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'hashed',
     reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) for the per-phone monthly ZNS ceiling; never stores the raw phone number',
   },
+  // Proven customer Zalo ZNS notice consent (#8178): org-scoped keyed hash binding consent to the verified phone, never raw phone numbers.
+  'ludy_crm.party_zns_consent.phone_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Org-scoped keyed hash of the normalized Vietnam ZNS mobile number (ludy_kernel.mail_address_hash) binding proven customer Zalo notice consent to the verified phone; never stores the raw phone number',
+  },
   // Zalo OA follower broadcast opt-outs (#8182): org-scoped keyed hash only, never raw follower IDs or names.
   'ludy_kernel.zalo_broadcast_opt_out.external_user_id_hash': {
     kind: 'other',

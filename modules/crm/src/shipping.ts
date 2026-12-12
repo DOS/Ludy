@@ -24,9 +24,12 @@ import {
   type OrderShipmentView,
   type SalesOrderShipmentStatus,
   type ShipmentStatusHistoryEntry,
+  type ZnsNoticeConsent,
 } from '@ludy/kernel-contract';
+import { resolvePartyZnsConsents } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { ORDER_ZNS_AUTO_TRIGGER_EVENT } from './order-zns.ts';
 
 export const ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT = 'crm.order.shipment_quote_requested';
 export const ORDER_SHIPMENT_QUEUED_EVENT = 'crm.order.shipment_queued';
@@ -294,14 +297,15 @@ export const orderShipmentsList = defineQuery({
   },
 });
 
-// Read-only MCP query for Dy (#6823, #8195): returns shipment status, quoted/actual fee decimal strings, quote timestamp, and tracking code
-// so Dy can read server-owned GHN fee quotes before proposing shipment creation and draft the "shipped, tracking code" message after approval. Never returns tokens or recipient PII.
+// Read-only MCP query for Dy (#6823, #8195, #8178): returns shipment status, quoted/actual fee decimal strings, quote timestamp,
+// tracking code, and the order customer's proven ZNS notice consent flag (at most last 3 phone digits). Never returns tokens or full recipient PII.
 export const mcpOrderShipmentsList = defineQuery({
   name: 'crm.mcp.order_shipments',
   input: z.strictObject({ orderId: zId }),
   access: ['owner', 'admin', 'member', 'viewer'],
   mcp: { scope: 'ludy.read' },
-  handler: async (ctx, input): Promise<{ shipments: McpOrderShipment[] }> => {
+  handler: async (ctx, input): Promise<{ shipments: McpOrderShipment[]; znsNoticeConsent: ZnsNoticeConsent }> => {
+    const orderId = input.orderId.toLowerCase();
     const rows = await ctx.trx
       .selectFrom('ludy_crm.sales_order_shipment')
       .select([
@@ -323,10 +327,20 @@ export const mcpOrderShipmentsList = defineQuery({
         'settled_at',
       ])
       .where('org_id', '=', ctx.orgId)
-      .where('order_id', '=', input.orderId.toLowerCase())
+      .where('order_id', '=', orderId)
       .orderBy('created_at', 'desc')
       .limit(20)
       .execute();
+    const orderPartyRows = await sql<{ id: string; phone: string | null; erased_at: Date | string | null }>`
+        SELECT p.id, p.phone, p.erased_at
+        FROM ludy_crm.sales_order o
+        INNER JOIN ludy_kernel.party p0 ON p0.org_id = o.org_id AND p0.id = o.party_id
+        INNER JOIN ludy_kernel.party p ON p.org_id = p0.org_id AND p.id = COALESCE(p0.duplicate_of, p0.id)
+        WHERE o.org_id = ${ctx.orgId}::uuid AND o.id = ${orderId}::uuid
+        LIMIT 1`.execute(ctx.trx);
+    const party = orderPartyRows.rows[0];
+    const consents = party ? await resolvePartyZnsConsents(ctx, [party]) : new Map();
+    const consent = party ? consents.get(party.id) : undefined;
     return {
       shipments: rows.map((r) => ({
         id: r.id,
@@ -346,6 +360,11 @@ export const mcpOrderShipmentsList = defineQuery({
         quotedAt: isoOrNull(r.quoted_at),
         settledAt: isoOrNull(r.settled_at),
       })),
+      znsNoticeConsent: {
+        proven: consent?.proven ?? false,
+        validPhone: consent?.validPhone ?? false,
+        phoneLast3: consent?.phoneLast3 ?? null,
+      },
     };
   },
 });
@@ -912,6 +931,8 @@ export const orderShipmentTrackRecord = defineCommand({
       .innerJoin('ludy_crm.sales_order as o', (join) => join.onRef('o.org_id', '=', 's.org_id').onRef('o.id', '=', 's.order_id'))
       .select([
         's.id',
+        's.order_id',
+        's.tracking_code',
         's.status',
         's.status_at',
         's.status_history',
@@ -959,6 +980,12 @@ export const orderShipmentTrackRecord = defineCommand({
         .execute();
       if (changed) {
         await ctx.activity('kernel.party', row.party_id, 'shipment.status_changed', 'Cập nhật trạng thái vận đơn GHN');
+        // Emit internal zero-egress trigger for automatic Zalo ZNS order notices (#8178): shipped (with tracking) or delivered.
+        if ((input.status === 'picking' || input.status === 'in_transit' || input.status === 'delivering') && row.tracking_code) {
+          await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId: row.order_id, noticeType: 'order_shipped', shipmentId: row.id });
+        } else if (input.status === 'delivered') {
+          await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId: row.order_id, noticeType: 'order_delivered', shipmentId: row.id });
+        }
       }
       ctx.audit({ shipment_id: row.id, outcome: input.outcome, status: input.status, changed });
       return { updated: true, changed };

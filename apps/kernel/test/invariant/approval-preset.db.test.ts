@@ -310,14 +310,10 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 25: the proposal-only twin that sends a one-off Zalo ZNS booking reminder from the org's approved template within the monthly cap was given its approval policy (#6829, landed in #6998).
     // 26: the proposal-only twin that creates a GHN shipment from a sales order with the quoted fee shown on the card was given its approval policy (#6823).
     // 27: the proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel a sales order were given their approval policy (#8176).
-    // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap is given its approval policy (#8178).
-    // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown is given its approval policy (#8182).
-    // Two-step exact pin: derive the expected version from which of the two pending twins is registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes.
-    const registeredPolicies = approvalPolicies();
-    const hasOrderZns = registeredPolicies.some((p) => p.command === 'crm.order.zns_notify_approved');
-    const hasZaloBroadcast = registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved');
-    const expectedPolicyVersion = 27 + Number(hasOrderZns) + Number(hasZaloBroadcast);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
+    // 28: the proposal-only twin that sends a one-off Zalo ZNS order notice from the org's approved template within the shared monthly VND cap was given its approval policy (#8178).
+    // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown was given its approval policy (#8182).
+    expect(approvalPolicies().some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(29);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

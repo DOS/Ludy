@@ -3,7 +3,7 @@
 -- the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap
 -- and per-OA cooldown is approved like the other Engage twins: owner or admin, four-eyes with the one-person path (P10),
 -- fresh second factor (P11), and live (it runs kernel.zalo.broadcast_send as the approver).
--- Kept equal to approval.ts (POLICIES, APPROVAL_POLICY_VERSION 28) by apps/kernel/test/invariant/proposal-approve-gate.db.test.ts.
+-- Kept equal to approval.ts (POLICIES, APPROVAL_POLICY_VERSION 29) by apps/kernel/test/invariant/proposal-approve-gate.db.test.ts.
 -- Idempotent; applied files stay untouched. Also adds the twin to ludy_kernel.mcp_proposal_command.
 SET LOCAL lock_timeout = '2s';
 
@@ -21,7 +21,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
            p_command IN ('kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                          'kernel.conversation.follow_up_approved', 'kernel.zalo.broadcast_send_approved',
                          'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
-                         'crm.booking.zns_remind_approved', 'crm.order.shipment_create_approved',
+                         'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                          'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
                          'social.post.submit_approved', 'social.variant.schedule_approved',
                          'email.campaign.schedule_approved',
@@ -43,7 +43,7 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
                        'kernel.conversation.reply_approved', 'kernel.conversation.reply_privately_approved', 'kernel.conversation.hide_approved',
                        'kernel.conversation.follow_up_approved', 'kernel.zalo.broadcast_send_approved',
                        'crm.quote.send_approved', 'crm.quote.accept_approved', 'crm.booking.create_approved', 'crm.booking.move_approved', 'crm.booking.cancel_approved',
-                       'crm.booking.zns_remind_approved', 'crm.order.shipment_create_approved',
+                       'crm.booking.zns_remind_approved', 'crm.order.zns_notify_approved', 'crm.order.shipment_create_approved',
                        'crm.sales_order.deliver_approved', 'crm.sales_order.cancel_approved',
                        'social.post.submit_approved', 'social.variant.schedule_approved',
                        'email.campaign.schedule_approved',
