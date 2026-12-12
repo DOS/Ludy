@@ -111,18 +111,24 @@ suite('the cash count worksheet (#8158 slice 1)', () => {
     expect((await worksheet(o, { date: '2026-09-30' })).accounts).toEqual([{ account: '1111', bookBalance: '0', supported: true }]);
   });
 
-  it('lists a foreign-currency account as not supported, names the books under Circular 99 and writes nothing', async () => {
-    const o = await org('tt99');
+  it('lists a foreign-currency account as not supported, and writes nothing', async () => {
+    const o = await org();
     await move(o, o.entity, '2026-10-01', '2500000', 'in');
     await move(o, o.entity, '2026-10-02', '1000', 'in', '1112');
     const before = await entries(o);
     const sheet = await worksheet(o, { date: '2026-10-05' });
-    expect(sheet.books).toBe('tt99');
     expect(sheet.accounts).toEqual([
       { account: '1111', bookBalance: '2500000', supported: true },
       { account: '1112', bookBalance: '1000', supported: false },
     ]);
     expect(await entries(o)).toBe(before);
+  });
+
+  it('names the books under Circular 99, whose chart keeps cash on 111 with no sub-account, so 111 is the account offered', async () => {
+    const o = await org('tt99');
+    expect(await worksheet(o, { date: '2026-10-05' })).toMatchObject({ books: 'tt99', bookAvailable: true, accounts: [{ account: '111', bookBalance: '0', supported: true }] });
+    await move(o, o.entity, '2026-10-01', '2500000', 'in', '111');
+    expect((await worksheet(o, { date: '2026-10-05' })).accounts).toEqual([{ account: '111', bookBalance: '2500000', supported: true }]);
   });
 
   it('reads one entity only: another entity or another org never adds to the balance, and a named entity of another org is refused', async () => {

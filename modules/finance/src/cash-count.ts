@@ -19,8 +19,9 @@ import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-// The account a count starts on when the entity has no dong cash entry yet: the dong account of TT133 Art. 12 khoản 2.
-const DEFAULT_CASH_ACCOUNT = '1111';
+// The account a count starts on when the entity has no dong cash entry yet. Circular 133 Art. 12 khoản 2 gives 111 two level-2 accounts, 1111 (tiền Việt Nam) and 1112 (ngoại tệ); the Circular 99 chart of
+// the books (migration 20261103020000, chart_account) lists 111 "Tiền mặt" with no sub-account, so a posting to 1111 is refused there (a journal line must be in the entity's chart). A household keeps its cash on 111.
+const defaultCashAccount = (books: CashCountWorksheet['books']): string => (books === 'tt133' ? '1111' : '111');
 
 export const cashCountWorksheet = defineQuery({
   name: 'finance.cash_count.worksheet',
@@ -41,8 +42,9 @@ export const cashCountWorksheet = defineQuery({
     const accounts: CashCountWorksheet['accounts'] = [...totals.keys()]
       .sort()
       .map((account) => ({ account, bookBalance: canonical(totals.get(account) as ReturnType<typeof money>), supported: isDongCashAccount(account) }));
-    if (!accounts.some((a) => a.supported)) accounts.unshift({ account: DEFAULT_CASH_ACCOUNT, bookBalance: '0', supported: true });
-    return { date, legalEntityId, books: kind?.kind === 'household' ? 'household' : regime === 'tt99' ? 'tt99' : 'tt133', bookAvailable: true, accounts };
+    const books: CashCountWorksheet['books'] = kind?.kind === 'household' ? 'household' : regime === 'tt99' ? 'tt99' : 'tt133';
+    if (!accounts.some((a) => a.supported)) accounts.unshift({ account: defaultCashAccount(books), bookBalance: '0', supported: true });
+    return { date, legalEntityId, books, bookAvailable: true, accounts };
   },
 });
 
