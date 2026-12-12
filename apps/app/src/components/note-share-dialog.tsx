@@ -275,7 +275,7 @@ export function NoteShareDialog({
             </form>
 
             <div className="space-y-2 border-t border-border pt-4">
-              <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <h3 className="text-xs font-semibold text-muted-foreground">
                 {t('publicShare.linksHeading')}
               </h3>
               {listQuery.isPending && linksOverride === undefined ? (
