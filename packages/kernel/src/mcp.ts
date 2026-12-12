@@ -410,6 +410,43 @@ export const mcpPropose = defineCommand({
   },
 });
 
+// A reply the AI app asks for fixes the last message it read (`lastSeenSeq`): once the customer writes again it can never be approved, and the app proposes a new one (#8200 part 2b). So a NEW pending reply of a
+// grant for a thread replaces that grant's older pending replies for the same thread: they expire, as a proposal does when nobody decides (pending to expired with the day, no decider, no note), so the Inbox
+// shows one reply per thread to decide and the app needs no way to withdraw its own. It runs here, as the system, in the worker's pass that follows the proposal (within the notice sweep), and not in the sealed
+// proposal context, which writes the one proposal row and nothing else and stays so. Only this grant's own pending replies of the same command and thread, only older ones, and a person's decision is never
+// overridden (a decided proposal is not pending). Returns how many it expired.
+const SUPERSEDED_COMMANDS: readonly string[] = ['kernel.conversation.reply_approved'];
+async function supersedeOlderReplies(
+  ctx: CommandContext,
+  proposal: { id: string; command: string; requested_by_grant: string | null; payload: unknown; created_at: Date },
+): Promise<number> {
+  if (!SUPERSEDED_COMMANDS.includes(proposal.command) || proposal.requested_by_grant === null) return 0;
+  const payload = typeof proposal.payload === 'string' ? (JSON.parse(proposal.payload) as unknown) : proposal.payload;
+  const thread = payload && typeof payload === 'object' ? (payload as { conversationId?: unknown }).conversationId : undefined;
+  if (typeof thread !== 'string') return 0;
+  const older = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('requested_by_grant', '=', proposal.requested_by_grant)
+    .where('command', '=', proposal.command)
+    .where('status', '=', 'pending')
+    .where('id', '<>', proposal.id)
+    .where('created_at', '<', proposal.created_at)
+    .where(sql<string>`payload ->> 'conversationId'`, '=', thread)
+    .forUpdate()
+    .execute();
+  if (older.length === 0) return 0;
+  await ctx.trx
+    .updateTable('ludy_kernel.proposal')
+    .set({ status: 'expired', decided_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'pending')
+    .where('id', 'in', older.map((r) => r.id))
+    .execute();
+  return older.length;
+}
+
 // Telling the approvers (E5, #4180, owner decision 2026-11-19, "Cho làm, việc lớn chờ duyệt"): a proposal of an AI coworker waits for an owner or an admin, and nothing else would tell them it is there.
 // kernel.mcp.propose cannot do it itself: it runs in the sealed proposal context, which writes that one proposal row and no event and no notification. The worker's sweep (mcp-proposal-notice.ts, every
 // 30 seconds) finds the pending proposals of a grant that were not told yet (ludy_kernel.mcp_proposals_to_tell) and runs this, under the proposal's lock: the people who could approve it now (the snapshot at
@@ -428,13 +465,14 @@ export const mcpProposalNotify = defineCommand({
   handler: async (ctx, input) => {
     const proposal = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'command', 'status', 'eligible_approvers', 'authors', 'co_authors', 'legal_entity_id', 'requested_by_grant', 'approvers_told_at'])
+      .select(['id', 'command', 'status', 'eligible_approvers', 'authors', 'co_authors', 'legal_entity_id', 'requested_by_grant', 'approvers_told_at', 'payload', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.proposalId)
       .forUpdate()
       .executeTakeFirst();
     // Only the pending proposal of a grant that was not told yet; a person's or an agent's proposal has its own event.
     if (!proposal || proposal.status !== 'pending' || proposal.requested_by_grant === null || proposal.approvers_told_at !== null) return { sent: 0 };
+    const superseded = await supersedeOlderReplies(ctx, proposal);
     const approvers = await approversNow(ctx, proposal);
     const sent = await notifyMembers(ctx, {
       kind: APPROVAL_WAITING,
@@ -446,7 +484,7 @@ export const mcpProposalNotify = defineCommand({
     });
     await ctx.trx.updateTable('ludy_kernel.proposal').set({ approvers_told_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', proposal.id).execute();
     // Counts only: who was told is the notification table's, and the proposal's content is never read here.
-    ctx.audit({ approvers: approvers.length, sent });
+    ctx.audit({ approvers: approvers.length, sent, superseded });
     return { sent };
   },
 });

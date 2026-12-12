@@ -86,6 +86,34 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     expect((await listFor(viewer)).items).toEqual([]);
   });
 
+  it('replaces a grant\'s older pending reply for the same thread when it asks for a new one, and nothing else (#8200)', async () => {
+    const { actor } = await h.grant();
+    const other = await h.grant();
+    const thread = randomUUID();
+    const at = (id: string) => h.q<{ status: string; decided_by: string | null; decision_note: string | null; decided_at: Date | null }>('SELECT status, decided_by, decision_note, decided_at FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [h.orgId, id]).then((r) => r.rows[0]);
+    const old1 = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ lần một', lastSeenSeq: 1 });
+    const old2 = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ lần hai', lastSeenSeq: 2 });
+    const rejected = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ đã từ chối', lastSeenSeq: 2 });
+    await h.reject(rejected.proposalId, h.owner);
+    const elsewhere = await h.propose(actor, REPLY, { conversationId: randomUUID(), body: 'Dạ thread khác', lastSeenSeq: 1 });
+    const others = await h.propose(other.actor, REPLY, { conversationId: thread, body: 'Dạ của kết nối khác', lastSeenSeq: 1 });
+    // Nothing is replaced until the pass: the proposals are made in the sealed context, which writes the one row.
+    expect((await at(old1.proposalId))?.status).toBe('pending');
+    await pass();
+    const fresh = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ mới', lastSeenSeq: 3 });
+    await pass();
+    // The two older pending replies of this grant for this thread expire, with the day and no decider or note; the new one waits.
+    for (const id of [old1.proposalId, old2.proposalId]) expect(await at(id), id).toMatchObject({ status: 'expired', decided_by: null, decision_note: null, decided_at: expect.any(Date) });
+    expect((await at(fresh.proposalId))?.status).toBe('pending');
+    // Another thread, another connection and a proposal a person already decided are left as they were.
+    expect((await at(elsewhere.proposalId))?.status).toBe('pending');
+    expect((await at(others.proposalId))?.status).toBe('pending');
+    expect((await at(rejected.proposalId))?.status).toBe('rejected');
+    // A second pass changes nothing, and the audit row of the one that replaced them counts them.
+    expect(await pass()).toBe(0);
+    expect((await at(fresh.proposalId))?.status).toBe('pending');
+  });
+
   it('puts no text of the call in the notification: the row holds ids and an empty detail, and the proposal\'s own text is nowhere in what a person is told', async () => {
     const { actor } = await h.grant();
     const made = await h.propose(actor, REPLY, reply());
