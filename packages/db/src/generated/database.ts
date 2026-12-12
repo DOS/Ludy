@@ -5131,6 +5131,7 @@ export interface KernelConversationTable {
   lead_ad_name: ColumnType<string | null, string | null, NotGranted>;
   lead_form_id: ColumnType<string | null, string | null, NotGranted>;
   party_linked_by: string | null;
+  marketplace_order_no: string | null;
 }
 
 /** ludy_kernel.currency */
@@ -7393,6 +7394,8 @@ export interface ProjectsTimeEntryTable {
   note: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  invoice_ref: string | null;
 }
 
 /** ludy_sign.ai_analysis */

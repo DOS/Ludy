@@ -847,6 +847,11 @@ export function ConversationListItem({ conversation: c, open, onOpen, suggested 
               {c.channel.displayName}
               {c.kind === 'direct' ? ` · ${t('kind.direct')}` : c.kind === 'lead' ? ` · ${t('kind.lead')}` : ''}
             </span>
+            {c.marketplaceOrderNo && (
+              <Badge variant="outline" className="max-w-44 truncate" data-testid="conversation-item-order">
+                {t('marketplaceOrderShort', { orderNo: c.marketplaceOrderNo })}
+              </Badge>
+            )}
             {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
           </span>
           {c.composing.length > 0 && (
@@ -1084,6 +1089,13 @@ export function ConversationThread({
                 {c.channel.displayName}
                 {c.contact.partyName && c.contact.displayName ? ` · ${c.contact.displayName}` : ''}
               </p>
+              {c.marketplaceOrderNo && (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
+                    {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
+                  </Badge>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={c.status === 'new' ? 'default' : 'outline'} data-testid="conversation-status">

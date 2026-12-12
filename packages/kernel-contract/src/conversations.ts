@@ -39,6 +39,11 @@ export const CONVERSATION_WHATSAPP_CLOCK_SKEW_MS = 10 * 60_000;
 export const CONVERSATION_THREADS_REPLY_MAX = 500;
 // Google Business Profile (Google Maps) review reply limit (#6827, plan docs/plan/conversations-channels.md section 4.7).
 export const CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX = 4_096;
+// TikTok Shop buyer chat text reply limit (#8186, plan docs/plan/conversations-channels.md section 4.6).
+export const CONVERSATION_TIKTOK_SHOP_REPLY_MAX = 2_000;
+export const TIKTOK_SHOP_CS_READ_SCOPE = 'seller.cs.read';
+export const TIKTOK_SHOP_CS_WRITE_SCOPE = 'seller.cs.write';
+export const TIKTOK_SHOP_RETENTION_DAYS = 90;
 export const CONVERSATION_NOTE_MAX = 5_000;
 export const CONVERSATION_EVENTS_MAX = 1_000;
 export const CONVERSATION_LIST_MAX = 100;
@@ -100,6 +105,9 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // Google Business Profile (Google Maps) reviews per location (#6827, plan docs/plan/conversations-channels.md section 4.7): public review threads,
   // no reply window, and no hide (Google Maps reviews cannot be hidden by the business).
   google_business: { kinds: ['comment_thread'], replyMax: CONVERSATION_GOOGLE_BUSINESS_REPLY_MAX, canHide: false, windowHours: null },
+  // TikTok Shop buyer chat (#8186, plan docs/plan/conversations-channels.md section 4.6): direct buyer chats, text replies only,
+  // 90-day retention default, automatic deletion on disconnect, read-only order reference.
+  tiktok_shop: { kinds: ['direct'], replyMax: CONVERSATION_TIKTOK_SHOP_REPLY_MAX, canHide: false, windowHours: null },
   // An email reply is as long as any other reply the core takes (CONVERSATION_REPLY_MAX), so the input, the box and the channel agree.
   email: { kinds: ['email'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
   // Bio page inquiry form (#6828): direct inquiry from the public link-in-bio page. No external platform behind it,
@@ -155,6 +163,8 @@ export const zConversationEventImage = z.union([zConversationEventImageUrl, zCon
 
 // Opaque Meta Click-to-Message referral ad id (#6825): trimmed ASCII alphanumeric, underscore, or hyphen, capped at 64 chars.
 export const REFERRAL_AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+// Read-only marketplace order reference linked to a TikTok Shop buyer chat thread (#8186): 1..64 safe identifier chars, zero buyer PII.
+export const MARKETPLACE_ORDER_NO = /^[A-Za-z0-9._-]{1,64}$/;
 
 // One thing a notice told us, in the core's own words. `contact` is the customer of the thread (the commenter, or the
 // person writing to the page, also when the event is the page's own message seen as an echo); `direction` out is the
@@ -200,6 +210,8 @@ export const zConversationEvent = z.strictObject({
   referralAdId: z.string().regex(REFERRAL_AD_ID).optional(),
   // Whether the platform marked this inbound sender/message as a bot or app (#6830): prevents away auto-reply loops.
   fromBot: z.boolean().optional(),
+  // Read-only marketplace order reference when a buyer chat thread concerns a TikTok Shop order (#8186): validated order id only, zero buyer PII.
+  marketplaceOrderNo: z.string().regex(MARKETPLACE_ORDER_NO).optional(),
 });
 export type ConversationEvent = z.infer<typeof zConversationEvent>;
 
@@ -423,6 +435,8 @@ export const zConversationSummary = z.strictObject({
       formId: z.string().nullable(),
     })
     .optional(),
+  // Read-only marketplace order reference for a linked TikTok Shop buyer chat thread (#8186); null or absent otherwise.
+  marketplaceOrderNo: z.string().nullable().optional(),
 });
 export type ConversationSummary = z.infer<typeof zConversationSummary>;
 

@@ -50,6 +50,8 @@ import {
   zChaptersSaved,
 } from './meeting-chapters.ts';
 import {
+  zDailyReviewInput,
+  zDailyReviewResult,
   zNote,
   zNoteAcceptSummary,
   zNoteAttachment,
@@ -495,6 +497,8 @@ export const notesContract = {
   organize: oc.input(zNoteOrganizeInput).output(zNoteOrganizeResult),
   // Wave 16A Slice 2 (#7873, ADR-0049): inline selection Vy transform with deterministic AI-off fallback.
   transformSelection: oc.input(zNoteSelectionTransformInput).output(zNoteSelectionTransformResult),
+  // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
+  dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
   vyResults: oc.input(zNoteRef).output(zNoteVyResults),
   acceptSummary: oc.input(zNoteAcceptSummary).output(zNoteWritten),
   // The caller's own to-dos (#1673), which nobody else reads: not another member, an owner or an admin.
