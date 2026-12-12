@@ -148,8 +148,9 @@ suite('the account ledger window and the journal pages (#8172)', () => {
     }
     const first = await book(o, o.entity);
     const codes = first.ledgers.map((l) => l.account.code);
-    // The parent rolls up its sub-accounts (331 with 331.NCC, 6422 with 6422.MKT), a party sub-ledger (131, 331) carries party names, and the reversal is marked.
-    for (const code of ['111', '131', '331', '6422']) expect(codes).toContain(code);
+    // The parent rolls up its sub-accounts (331 with 331.NCC, 642 with 6422 and 6422.MKT), a party sub-ledger (131, 331) carries party names, and the reversal is marked.
+    // (Top-level accounts are the three-digit ones: 642 holds 6422 and its sub-account 6422.MKT.)
+    for (const code of ['111', '131', '331', '642']) expect(codes).toContain(code);
     const payables = await account(o, { accountCode: '331', legalEntityId: o.entity });
     expect(payables.lines.some((l) => l.accountCode === '331.NCC')).toBe(true);
     expect(payables.lines.some((l) => l.partyName === 'Nhà cung cấp B')).toBe(true);
