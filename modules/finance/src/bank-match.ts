@@ -63,7 +63,8 @@ import { hasLdyInvoiceTag, matchesInvoiceTransferTag } from './domain/vietqr-col
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
-import { payoutVouchersOfLines, unreversedPayoutForLine } from './marketplace-payout-line.ts';
+import { payoutVouchersOfLines } from './marketplace-payout-line.ts';
+import { openBankLine } from './bank-open-line.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { payrollPaymentMention } from './domain/bank-payroll.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
@@ -533,7 +534,7 @@ export const bankLineVoucher = defineQuery({
 
 // The open lines of an account and period whose party stands out by a strong reason (its tax code, or an invoice of the
 // amount, named in the description), with the voucher each makes (stage 2b): the bank screen offers to ask for all of
-// them at once, each through kernel.proposal.request as a user would. At most BANK_SUGGESTIONS_MAX lines are read.
+// them at once, each through kernel.proposal.request as a user would. At most BANK_SUGGESTIONS_MAX open lines are read (the open rule is applied before the bound, #8167).
 export const bankSuggestions = defineQuery({
   name: 'finance.bank.suggestions',
   input: z.object({ bankAccount: zAccountCode, period: zLedgerPeriod, legalEntityId: zId.optional() }),
@@ -542,19 +543,22 @@ export const bankSuggestions = defineQuery({
     // The lines of one legal entity (#1280).
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
-    const ids = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('bank_account', '=', input.bankAccount)
-      .where('value_date', '>=', period.from)
-      .where('value_date', '<=', period.to)
-      .orderBy('value_date')
-      .orderBy('import_id')
-      .orderBy('position')
-      .limit(BANK_SUGGESTIONS_MAX)
+    // The open lines only, in statement order, one more than the bound to tell whether the period holds more (#8167): the open rule is applied BEFORE the limit, so booked lines never use up the bound.
+    const found = await ctx.trx
+      .selectFrom('ludy_finance.bank_line as l')
+      .select('l.id')
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.bank_account', '=', input.bankAccount)
+      .where('l.value_date', '>=', period.from)
+      .where('l.value_date', '<=', period.to)
+      .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
+      .orderBy('l.value_date')
+      .orderBy('l.import_id')
+      .orderBy('l.position')
+      .limit(BANK_SUGGESTIONS_MAX + 1)
       .execute();
+    const ids = found.slice(0, BANK_SUGGESTIONS_MAX);
     const states = await bankLineStates(ctx, ids.map((r) => r.id));
     const open = await findBankLines(ctx, ids.filter((r) => states.get(r.id)?.status === 'open').map((r) => r.id));
     const byId = new Map(open.map((l) => [l.id, l]));
@@ -591,38 +595,7 @@ export const bankOpenLines = defineQuery({
       ])
       .where('l.org_id', '=', ctx.orgId)
       .where('l.legal_entity_id', '=', legalEntityId)
-      .where(({ not, exists, selectFrom }) =>
-        not(
-          exists(
-            selectFrom('ludy_finance.cash_voucher as v')
-              .innerJoin('ludy_finance.journal_entry as e', (join) =>
-                join.onRef('e.org_id', '=', 'v.org_id').onRef('e.source_id', '=', 'v.id').on('e.source_type', '=', VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
-              )
-              .select('v.id')
-              .whereRef('v.org_id', '=', 'l.org_id')
-              .where((eb) => eb.or([eb('v.bank_line_id', '=', eb.ref('l.id')), eb('v.counter_bank_line_id', '=', eb.ref('l.id'))]))
-              .where(({ not, exists, selectFrom }) =>
-                not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
-              ),
-          ),
-        ),
-      )
-      .where((eb) => eb.not(unreversedPayoutForLine('l')))
-      .where(({ not, exists, selectFrom }) =>
-        not(
-          exists(
-            selectFrom('ludy_kernel.proposal as p')
-              .select('p.id')
-              .whereRef('p.org_id', '=', 'l.org_id')
-              .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
-              .where('p.status', '=', 'pending')
-              // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively.
-              .where(
-                sql<boolean>`(pg_catalog.lower(p.payload->>'bankLineId') = pg_catalog.lower(l.id::text) OR pg_catalog.lower(p.payload->>'counterBankLineId') = pg_catalog.lower(l.id::text))`,
-              ),
-          ),
-        ),
-      )
+      .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
       .groupBy('l.bank_account')
       .orderBy('l.bank_account')
       .execute();

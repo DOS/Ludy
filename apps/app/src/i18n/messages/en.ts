@@ -1192,6 +1192,15 @@ export const en = {
       description: 'No voided invoices or reversed vouchers were found in the last {days} days for the selected legal entity.',
     },
   },
+  partyPicker: {
+    placeholder: 'Type a name or tax code to search',
+    results: 'Search results',
+    loading: 'Searching...',
+    noMatch: 'No party matches',
+    clear: 'Clear',
+    clearAria: 'Clear the choice',
+    truncated: 'Only the first 500 parties by name are shown; type a name or tax code to find another.',
+  },
   financeOverview: {
     title: 'Finance overview',
     subtitle: 'Cash, profit, receivables and payables for the chosen entity.',
@@ -17998,7 +18007,7 @@ export const en = {
       cleanApprove: 'Ask for and approve {count, plural, one {# voucher} other {# vouchers}}',
       cleanAsk: 'Ask for {count, plural, one {# voucher} other {# vouchers}}',
       lookTitle: '{count, plural, one {# line needs} other {# lines need}} a look and is not in the clean group',
-      more: 'Only the first 500 lines of the month are looked at; there are more.',
+      more: 'Only the first 500 open lines of the month are looked at; there are more open lines.',
       asking: 'Asking for vouchers: {done, number} so far',
       approving: 'Approving batch {done, number} of {total, number}',
       doneApproved: '{asked, plural, one {# voucher proposal} other {# voucher proposals}} created; {approved, number} approved and posted.',
@@ -30946,6 +30955,9 @@ export const en = {
         period: 'Read the VAT for a period',
         return_mark: 'Mark the VAT return as filed',
         sales_number_gaps: 'Read the sales invoice numbers missing or cancelled',
+      },
+      parties: {
+        pick: 'Find and choose a party for a voucher (with a flag when the list is cut)',
       },
       vendor: {
         set_default_account: "Set a vendor's default account",
