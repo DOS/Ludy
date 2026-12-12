@@ -59,9 +59,10 @@ export const QUEUES = {
   crmBookingRemind: 'crm-booking-remind',
   // Created by the Zalo ZNS booking reminders migration (20270508190000): sends one fixed Zalo-approved ZNS booking reminder template (#6829).
   crmBookingZnsRemind: 'crm-booking-zns-remind',
-  // Created by the GHN shipping migration (20270509030000): quotes a GHN shipping fee and creates a GHN shipment from a confirmed sales order (#6823).
+  // Created by the GHN shipping migration (20270509030000) and tracking migration (20270516040000): quotes a GHN shipping fee, creates a GHN shipment, and polls open GHN tracking status (#6823, #8176).
   crmOrderShipmentQuote: 'crm-order-shipment-quote',
   crmOrderShipmentCreate: 'crm-order-shipment-create',
+  crmOrderShipmentTrack: 'crm-order-shipment-track',
   // Created by the live calendar check migration (20261113090000): a visitor's booking request or manage ask, decided after the
   // slot is checked live at the hosts' connected calendars (#2139).
   crmBookingLive: 'crm-booking-live',
@@ -251,9 +252,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmBookingRemind]: 'none',
   // Sends a fixed Zalo-approved ZNS booking reminder through channels.publishers.zalo_oa (#6829).
   [QUEUES.crmBookingZnsRemind]: CHANNELS,
-  // GHN shipping fee quote and shipment creation (#6823): reaches only the host-allowlisted shipping adapter (online-gateway.ghn.vn).
+  // GHN shipping fee quote, shipment creation, and tracking poll (#6823, #8176): reaches only the host-allowlisted shipping adapter (online-gateway.ghn.vn).
   [QUEUES.crmOrderShipmentQuote]: ['provider:shipping'],
   [QUEUES.crmOrderShipmentCreate]: ['provider:shipping'],
+  [QUEUES.crmOrderShipmentTrack]: ['provider:shipping'],
   // The live check reaches the calendar adapters (channels.calendars: provider:channel for OAuth, tenant_url for CalDAV); the decision itself is a command.
   [QUEUES.crmBookingLive]: ['provider:channel', 'tenant_url'],
   // The settle is a command; the Meet itself is made by the calendar write-back job.

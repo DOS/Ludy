@@ -2,7 +2,7 @@
 // Unit tests for the GHN shipping carrier adapter (#6823): host allowlist, fee quote decimal formatting,
 // shipment creation, deterministic 4xx failures, ambiguous 5xx/network unknown outcomes, and zero token leaks.
 import { describe, expect, it } from 'vitest';
-import { createGhnShippingAdapter, GHN_HOSTS } from '../src/ghn.ts';
+import { createGhnShippingAdapter, GHN_HOSTS, mapGhnTrackingStatus, parseRetryAfterSeconds } from '../src/ghn.ts';
 
 const SECRET_TOKEN = 'ghn-secret-token-999999';
 
@@ -173,5 +173,75 @@ describe('GhnShippingAdapter (#6823)', () => {
     });
     expect(res).toEqual({ kind: 'failed', code: 'GHN_SHOP_ID_INVALID' });
     expect(called).toBe(false);
+  });
+
+  it('fetches GHN order detail, maps all 9 closed tracking statuses, and formats actualFeeVnd and codCollectedVnd as decimal strings (#8176)', async () => {
+    let seenUrl = '';
+    let seenBody = '';
+    const adapter = createGhnShippingAdapter(async (url, init) => {
+      seenUrl = String(url);
+      seenBody = String(init?.body ?? '');
+      return jsonResponse({
+        code: 200,
+        message: 'Success',
+        data: {
+          order_code: 'GHN-TRACK-8899',
+          status: 'delivered',
+          updated_date: '2026-12-12T08:30:00Z',
+          total_fee: '32500.50',
+          cod_amount: '250000',
+          cod_collect_date: '2026-12-12T08:29:00Z',
+        },
+      });
+    });
+
+    const res = await adapter.getOrderDetail({
+      token: SECRET_TOKEN,
+      shopId: '123456',
+      orderCode: 'GHN-TRACK-8899',
+    });
+
+    expect(seenUrl).toBe('https://online-gateway.ghn.vn/shiip/public-api/v2/shipping-order/detail');
+    expect(JSON.parse(seenBody)).toEqual({ order_code: 'GHN-TRACK-8899' });
+    expect(res).toEqual({
+      kind: 'ok',
+      status: 'delivered',
+      updatedAt: '2026-12-12T08:30:00.000Z',
+      actualFeeVnd: '32500.50',
+      codCollectedVnd: '250000.00',
+    });
+
+    expect(mapGhnTrackingStatus('ready_to_pick')).toBe('picking');
+    expect(mapGhnTrackingStatus('picking')).toBe('picking');
+    expect(mapGhnTrackingStatus('picked')).toBe('in_transit');
+    expect(mapGhnTrackingStatus('transporting')).toBe('in_transit');
+    expect(mapGhnTrackingStatus('delivering')).toBe('delivering');
+    expect(mapGhnTrackingStatus('delivery_fail')).toBe('delivery_failed');
+    expect(mapGhnTrackingStatus('delivered')).toBe('delivered');
+    expect(mapGhnTrackingStatus('returning')).toBe('returning');
+    expect(mapGhnTrackingStatus('returned')).toBe('returned');
+    expect(mapGhnTrackingStatus('cancel')).toBe('cancelled');
+    expect(mapGhnTrackingStatus('lost')).toBe('lost');
+    expect(mapGhnTrackingStatus('unknown_ghn_status')).toBeNull();
+  });
+
+  it('handles HTTP 429 Retry-After backoff, unmapped statuses, and zero token leaks on getOrderDetail (#8176)', async () => {
+    const rateLimited = createGhnShippingAdapter(
+      async () => new Response(JSON.stringify({ code: 429, message: SECRET_TOKEN }), { status: 429, headers: { 'retry-after': '120' } }),
+    );
+    const r429 = await rateLimited.getOrderDetail({ token: SECRET_TOKEN, shopId: '123456', orderCode: 'GHN-429' });
+    expect(r429).toEqual({ kind: 'rate_limited', code: 'GHN_RATE_LIMITED', retryAfterSeconds: 120 });
+    expect(JSON.stringify(r429)).not.toContain(SECRET_TOKEN);
+
+    const futureDate = new Date(Date.now() + 90_000).toUTCString();
+    expect(parseRetryAfterSeconds('60')).toBe(60);
+    expect(parseRetryAfterSeconds(futureDate)).toBeGreaterThanOrEqual(80);
+    expect(parseRetryAfterSeconds('invalid')).toBeNull();
+
+    const unmapped = createGhnShippingAdapter(async () => jsonResponse({ code: 200, data: { status: 'mystery_carrier_state' } }));
+    expect(await unmapped.getOrderDetail({ token: SECRET_TOKEN, shopId: '123456', orderCode: 'GHN-X' })).toEqual({
+      kind: 'unmapped',
+      code: 'GHN_STATUS_UNMAPPED',
+    });
   });
 });

@@ -116,6 +116,42 @@ export const zEngageWakeSocial = z.strictObject({
 });
 export type EngageWakeSocial = z.infer<typeof zEngageWakeSocial>;
 
+// crm.wake.shipments (#8176): ids-only wake read for GHN shipment status updates and confirmed orders unshipped >24h.
+// Never returns customer names, tracking codes, addresses, or notes. Company grants alone.
+export const ENGAGE_WAKE_SHIPMENT_STATUSES = [
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+] as const;
+export type EngageWakeShipmentStatus = (typeof ENGAGE_WAKE_SHIPMENT_STATUSES)[number];
+export const zEngageWakeCrmShipments = z.strictObject({
+  shipmentUpdates: z
+    .array(
+      z.strictObject({
+        shipmentId: zId,
+        orderId: zId,
+        status: z.enum(ENGAGE_WAKE_SHIPMENT_STATUSES),
+        on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+  ordersUnshipped: z
+    .array(
+      z.strictObject({
+        orderId: zId,
+        confirmedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmShipments = z.infer<typeof zEngageWakeCrmShipments>;
+
 // kernel.wake.channels: the Social and messaging channels whose sign-in expired or broke, with the instant it did (the status last changed); the same list as the Today flag, never a channel's name or an account.
 export const ENGAGE_WAKE_CHANNEL_STATUSES = ['expired', 'error'] as const;
 export const zEngageWakeChannels = z.strictObject({
@@ -141,6 +177,8 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.quote_viewed', scope: 'ludy.engage.write' },
   { type: 'engage.deal_stale', scope: 'ludy.engage.write' },
   { type: 'engage.channel_broken', scope: 'ludy.engage.write' },
+  { type: 'engage.shipment_update', scope: 'ludy.engage.write' },
+  { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },

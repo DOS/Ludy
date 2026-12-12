@@ -2974,6 +2974,7 @@ export function createRpcHandler(
           syncStage6b: os.hr.payroll.runs.syncStage6b.handler(hrCommand('hr.payroll.run.sync_stage6b')),
           syncStage8c: os.hr.payroll.runs.syncStage8c.handler(hrCommand('hr.payroll.run.sync_stage8c')),
           approve: os.hr.payroll.runs.approve.handler(hrCommand('hr.payroll.run.approve')),
+          variance: os.hr.payroll.runs.variance.handler(hrQuery('hr.payroll.run.variance')),
         },
         recurringAllowances: {
           list: os.hr.payroll.recurringAllowances.list.handler(hrQuery('hr.payroll.allowance.list')),
@@ -5706,6 +5707,9 @@ export function createRpcHandler(
       list: os.parties.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vendors.list', input, { actor, orgId })),
       ),
+      pick: os.parties.pick.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.parties.pick', input, { actor, orgId })),
+      ),
       setDefaultAccount: os.parties.setDefaultAccount.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.vendor.set_default_account', input, { actor, orgId })),
       ),
@@ -6013,6 +6017,9 @@ export function createRpcHandler(
     journal: {
       list: os.journal.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.journal.list', input, { actor, orgId })),
+      ),
+      count: os.journal.count.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.journal.count', input, { actor, orgId })),
       ),
       get: os.journal.get.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.journal.get', input, { actor, orgId })),
@@ -7766,8 +7773,14 @@ export function createRpcHandler(
       payrollMatch: os.bank.payrollMatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.payroll_match', input, { actor, orgId })),
       ),
+      payrollMatches: os.bank.payrollMatches.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.payroll_matches', input, { actor, orgId })),
+      ),
       supplierMatch: os.bank.supplierMatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.supplier_match', input, { actor, orgId })),
+      ),
+      supplierMatches: os.bank.supplierMatches.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.supplier_matches', input, { actor, orgId })),
       ),
       signDepositMatch: os.bank.signDepositMatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.bank.sign_deposit_match', input, { actor, orgId })),

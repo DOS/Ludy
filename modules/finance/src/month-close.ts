@@ -11,23 +11,22 @@ import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { MARKETPLACE_PAYOUT_ADJUSTMENTS_MAX, MARKETPLACE_PAYOUT_COMMAND, MARKETPLACE_SETTLEMENT_COMMAND } from '@ludy/kernel-contract';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
+import { openBankLine } from './bank-open-line.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { summarizeMonthBankBalanceMismatches } from './domain/bank-balance-check.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
-import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
 import { buildMonthClose, depreciationOpen, lockCovers, monthBounds, monthOver, portalPeriods, vatMarkPeriod, type MonthBounds } from './domain/month-close.ts';
 import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { unreversedPayoutForLine } from './marketplace-payout-line.ts';
 import { settlementMonthsFor } from './marketplace-settlement-months.ts';
 import type { SettlementVatRate } from './marketplace-settlement-posting.ts';
 import { offeredMonths, separateReturnOn } from './marketplace-settlement-vat.ts';
 import { liveDepreciationLine } from './depreciation-live.ts';
 import { databaseToday, periodLockedThrough } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
-import { latestRevision, reversedSource } from './source-entry.ts';
+import { reversedSource } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const DATE = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
@@ -99,55 +98,7 @@ export async function unbookedBankLines(ctx: QueryContext, entity: string, b: Mo
     .where('l.legal_entity_id', '=', entity)
     .where('l.value_date', '>=', b.from)
     .where('l.value_date', '<', b.next)
-    .where(({ not, exists, selectFrom }) =>
-      not(
-        exists(
-          selectFrom('ludy_finance.cash_voucher as v')
-            .innerJoin('ludy_finance.journal_entry as e', (join) =>
-              join.onRef('e.org_id', '=', 'v.org_id').onRef('e.source_id', '=', 'v.id').on('e.source_type', '=', VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
-            )
-            .select('v.id')
-            .whereRef('v.org_id', '=', 'l.org_id')
-            .where((eb) => eb.or([eb('v.bank_line_id', '=', eb.ref('l.id')), eb('v.counter_bank_line_id', '=', eb.ref('l.id'))]))
-            .where(({ not, exists, selectFrom }) =>
-              not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
-            ),
-        ),
-      ),
-    )
-    .where(({ not, exists, selectFrom }) =>
-      not(
-        exists(
-          selectFrom('ludy_finance.bank_line_voucher_link as bl')
-            .innerJoin('ludy_finance.journal_entry as e', (join) =>
-              join.onRef('e.org_id', '=', 'bl.org_id').onRef('e.source_id', '=', 'bl.voucher_id').on('e.source_type', '=', VOUCHER_SOURCE).on('e.reverses_entry_id', 'is', null).on(latestRevision('e')),
-            )
-            .select('bl.id')
-            .whereRef('bl.org_id', '=', 'l.org_id')
-            .whereRef('bl.bank_line_id', '=', 'l.id')
-            .where('bl.unlinked_at', 'is', null)
-            .where(({ not, exists, selectFrom }) =>
-              not(exists(selectFrom('ludy_finance.journal_entry as r').select('r.id').whereRef('r.org_id', '=', 'e.org_id').whereRef('r.reverses_entry_id', '=', 'e.id'))),
-            ),
-        ),
-      ),
-    )
-    .where((eb) => eb.not(unreversedPayoutForLine('l')))
-    .where(({ not, exists, selectFrom }) =>
-      not(
-        exists(
-          selectFrom('ludy_kernel.proposal as p')
-            .select('p.id')
-            .whereRef('p.org_id', '=', 'l.org_id')
-            .where('p.command', 'in', BANK_LINE_PENDING_COMMANDS)
-            .where('p.status', '=', 'pending')
-            // Stored payloads keep the UUID case sent by the caller (zId is z.uuid()), so match case-insensitively.
-            .where(
-              sql<boolean>`(pg_catalog.lower(p.payload->>'bankLineId') = pg_catalog.lower(l.id::text) OR pg_catalog.lower(p.payload->>'counterBankLineId') = pg_catalog.lower(l.id::text))`,
-            ),
-        ),
-      ),
-    )
+    .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
     .executeTakeFirst();
   return Number(row?.n ?? 0);
 }

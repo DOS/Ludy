@@ -17,19 +17,22 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
+  BANK_SUPPLIER_MATCH_BATCH_MAX,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
   VOUCHER_KIND,
   zBankSupplierMatch,
+  zBankSupplierMatchesInput,
   zId,
   zSupplierPaymentSettlePrepare,
   zSupplierPaymentSettleProposal,
   type BankSupplierCandidate,
   type BankSupplierMatch,
+  type BankSupplierMatches,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
-import { bankLineStates, findBankLine, type StoredBankLine } from './bank-match.ts';
+import { bankLineStates, findBankLine, findBankLines, type StoredBankLine } from './bank-match.ts';
 import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { voucherTitle } from './domain/cash-voucher.ts';
 import { matchesAccountHash } from './supplier-bank-account.ts';
@@ -289,5 +292,134 @@ export async function refuseSupplierPaymentReversal(ctx: QueryContext, entry: { 
   if (rows[0]) throw new DomainError('SUPPLIER_PAYMENT_PAID', 409, 'Chứng từ này ghi sổ một khoản chi nhà cung cấp đã chi nên không đảo được', { paymentId: rows[0].payment_id });
 }
 
+const SUPPLIER_MATCH_CANDIDATES_MAX = 20;
+const SUPPLIER_MATCH_BATCH_ROWS = 1000;
+
+// Batched lookup of approved supplier payments across up to BANK_SUPPLIER_MATCH_BATCH_MAX open money-out lines (#8170).
+// Loads candidate supplier payments once per request instead of per line; results match finance.bank.supplier_match.
+export const bankSupplierMatches = defineQuery({
+  name: 'finance.bank.supplier_matches',
+  input: zBankSupplierMatchesInput,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<BankSupplierMatches> => {
+    const orderedUniqueIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of input.bankLineIds.slice(0, BANK_SUPPLIER_MATCH_BATCH_MAX)) {
+      const normalized = id.toLowerCase();
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      orderedUniqueIds.push(id);
+    }
+    if (orderedUniqueIds.length === 0) return { matches: [] };
+
+    const lines = await findBankLines(ctx, orderedUniqueIds);
+    const byId = new Map(lines.map((line) => [line.id.toLowerCase(), line]));
+    const eligibleLines: Array<{ line: StoredBankLine; wantedText: string }> = [];
+    for (const line of lines) {
+      const out = new Decimal(line.amount);
+      if (!out.isNegative() || out.isZero()) continue;
+      const wanted = out.abs();
+      const wantedText = wanted.toFixed();
+      if (!wanted.isInteger() || !WHOLE_VND.test(wantedText)) continue;
+      eligibleLines.push({ line, wantedText });
+    }
+
+    const states = eligibleLines.length > 0 ? await bankLineStates(ctx, eligibleLines.map((e) => e.line.id)) : new Map();
+    const openEligible = eligibleLines.filter((e) => (states.get(e.line.id)?.status ?? 'open') === 'open');
+    const openEligibleById = new Map(openEligible.map((e) => [e.line.id.toLowerCase(), e.wantedText]));
+
+    type BatchSupplierRow = {
+      id: string;
+      legal_entity_id: string;
+      party_id: string;
+      party_name: string | null;
+      invoice_number: string | null;
+      amount: string;
+      exported_at: Date | string;
+      first_exported_day: string;
+    };
+    const rowsByBucket = new Map<string, Array<BatchSupplierRow & { exportedAtMs: number; exportedAtIso: string; amountText: string }>>();
+    if (openEligible.length > 0) {
+      const legalEntityIds = [...new Set(openEligible.map((e) => e.line.legalEntityId))];
+      const wantedAmounts = [...new Set(openEligible.map((e) => e.wantedText))];
+      let maxDate = openEligible[0]!.line.date;
+      for (const e of openEligible) {
+        if (e.line.date > maxDate) maxDate = e.line.date;
+      }
+      const { rows } = await sql<BatchSupplierRow>`
+        SELECT p.id, p.legal_entity_id, p.party_id, pa.name AS party_name, d.invoice_number, p.amount::text AS amount, p.exported_at,
+               pg_catalog.to_char((p.first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS first_exported_day
+          FROM ludy_finance.supplier_payment p
+          JOIN ludy_finance.supplier_bank_account a ON a.org_id = p.org_id AND a.id = p.bank_account_id
+            AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id
+          LEFT JOIN ludy_finance.purchase_document d ON d.org_id = p.org_id AND d.id = p.purchase_document_id
+          LEFT JOIN ludy_kernel.party pa ON pa.org_id = p.org_id AND pa.id = p.party_id
+         WHERE p.org_id = ${ctx.orgId}::uuid
+           AND p.legal_entity_id = ANY(${legalEntityIds}::uuid[])
+           AND p.status = 'approved'
+           AND p.currency = 'VND'
+           AND p.exported_at IS NOT NULL AND p.export_count > 0 AND p.first_exported_at IS NOT NULL
+           AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
+           AND p.amount = ANY(${wantedAmounts}::numeric[])
+           AND (p.first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${maxDate}::date
+           AND p.amount = trunc(p.amount)
+           AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
+           AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = p.org_id AND q.command = ${SUPPLIER_PAYMENT_SETTLE_COMMAND} AND q.status = 'pending'
+                             AND pg_catalog.lower(q.payload->'supplierPayment'->>'paymentId') = p.id::text)
+         ORDER BY p.exported_at DESC, p.id
+         LIMIT ${SUPPLIER_MATCH_BATCH_ROWS}`.execute(ctx.trx);
+      for (const row of rows) {
+        const amountText = money(row.amount).toFixed();
+        const key = `${row.legal_entity_id}:${amountText}`;
+        const exportedDate = new Date(row.exported_at);
+        const entry = { ...row, exportedAtMs: exportedDate.getTime(), exportedAtIso: exportedDate.toISOString(), amountText };
+        const list = rowsByBucket.get(key);
+        if (list) list.push(entry);
+        else rowsByBucket.set(key, [entry]);
+      }
+    }
+
+    const matches: BankSupplierMatch[] = [];
+    for (const id of orderedUniqueIds) {
+      const line = byId.get(id.toLowerCase());
+      if (!line) continue;
+      const wantedText = openEligibleById.get(line.id.toLowerCase());
+      if (wantedText === undefined) {
+        matches.push({ bankLineId: line.id, date: line.date, candidates: [], ambiguous: false, matchCount: 0 });
+        continue;
+      }
+      const bucket = rowsByBucket.get(`${line.legalEntityId}:${wantedText}`) ?? [];
+      const matchedRows = bucket.filter((r) => r.first_exported_day <= line.date);
+      const description = line.description.toLowerCase();
+      const ranked = matchedRows
+        .map((r) => ({
+          id: r.id,
+          exportedAtMs: r.exportedAtMs,
+          candidate: {
+            paymentId: r.id,
+            partyId: r.party_id,
+            partyName: r.party_name ?? '',
+            invoiceNumber: r.invoice_number ?? '',
+            amount: r.amountText,
+            exportedAt: r.exportedAtIso,
+            reason: (r.invoice_number && description.includes(r.invoice_number.toLowerCase()) ? 'amount_note' : 'amount') as 'amount' | 'amount_note',
+          },
+        }))
+        .sort(
+          (a, b) =>
+            Number(b.candidate.reason === 'amount_note') - Number(a.candidate.reason === 'amount_note') ||
+            b.exportedAtMs - a.exportedAtMs ||
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        );
+      const candidates: BankSupplierCandidate[] = ranked.slice(0, SUPPLIER_MATCH_CANDIDATES_MAX).map((r) => r.candidate);
+      const matchCount = matchedRows.length;
+      const hasBeneficiaryAccount = accountDigits(line.counterpartyAccount) !== null;
+      const ambiguous = !hasBeneficiaryAccount && matchCount >= 2;
+      matches.push(zBankSupplierMatch.parse({ bankLineId: line.id, date: line.date, candidates, ambiguous, matchCount }));
+    }
+    return { matches };
+  },
+});
+
 export const supplierPaymentSettleCommands = [supplierPaymentSettlePrepare, supplierPaymentSettleRecord];
-export const supplierPaymentSettleQueries = [bankSupplierMatch];
+export const supplierPaymentSettleQueries = [bankSupplierMatch, bankSupplierMatches];

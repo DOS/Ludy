@@ -60,10 +60,84 @@ export type GhnCreateShipmentResult =
   | { kind: 'failed'; code: string }
   | { kind: 'unknown'; code: string };
 
+export const GHN_TRACKING_STATUSES = [
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+] as const;
+export type GhnTrackingStatus = (typeof GHN_TRACKING_STATUSES)[number];
+
+export interface GhnOrderDetailInput {
+  token: string;
+  shopId: string;
+  orderCode: string;
+}
+
+export type GhnOrderDetailResult =
+  | { kind: 'ok'; status: GhnTrackingStatus; updatedAt: string; actualFeeVnd: string | null; codCollectedVnd: string | null }
+  | { kind: 'unmapped'; code: string }
+  | { kind: 'rate_limited'; retryAfterSeconds: number | null; code: string }
+  | { kind: 'failed'; code: string };
+
+const GHN_STATUS_MAP: Readonly<Record<string, GhnTrackingStatus>> = Object.freeze({
+  ready_to_pick: 'picking',
+  picking: 'picking',
+  money_collect_picking: 'picking',
+  picked: 'in_transit',
+  storing: 'in_transit',
+  transporting: 'in_transit',
+  sorting: 'in_transit',
+  delivering: 'delivering',
+  money_collect_delivering: 'delivering',
+  delivery_fail: 'delivery_failed',
+  waiting_to_return: 'delivery_failed',
+  delivered: 'delivered',
+  return: 'returning',
+  return_transporting: 'returning',
+  return_sorting: 'returning',
+  returning: 'returning',
+  return_fail: 'returning',
+  returned: 'returned',
+  cancel: 'cancelled',
+  cancelled: 'cancelled',
+  lost: 'lost',
+  damage: 'lost',
+  exception: 'lost',
+});
+
+// Strict mapping from GHN raw order status string to Ludy's closed tracking enum (#8176).
+export function mapGhnTrackingStatus(raw: unknown): GhnTrackingStatus | null {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  return Object.hasOwn(GHN_STATUS_MAP, key) ? (GHN_STATUS_MAP[key] ?? null) : null;
+}
+
+export function parseRetryAfterSeconds(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(Math.max(secs, 60), 86_400);
+  }
+  const at = Date.parse(trimmed);
+  if (!Number.isNaN(at)) {
+    const diff = Math.ceil((at - Date.now()) / 1000);
+    if (diff > 0) return Math.min(Math.max(diff, 60), 86_400);
+  }
+  return null;
+}
+
 export interface ShippingCarrierAdapter {
   readonly carrier: 'ghn';
   quoteFee(input: GhnQuoteFeeInput): Promise<GhnQuoteFeeResult>;
   createShipment(input: GhnCreateShipmentInput): Promise<GhnCreateShipmentResult>;
+  getOrderDetail(input: GhnOrderDetailInput): Promise<GhnOrderDetailResult>;
 }
 
 // Parse a non-negative VND decimal string into an integer VND amount for GHN's JSON fields.
@@ -77,20 +151,12 @@ function vndIntegerOf(value: string | undefined): number {
   return parsed;
 }
 
-// Format a non-negative integer/numeric VND response from GHN as a 2-decimal string without float math.
+// Format a non-negative integer/decimal VND response from GHN as a 2-decimal string without float arithmetic.
 function vndDecimalOf(value: unknown): string | null {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value < 0) return null;
-    const rounded = Math.round(value);
-    return `${rounded}.00`;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) return null;
-    const [whole = '0', frac = ''] = trimmed.split('.');
-    return `${whole}.${frac.padEnd(2, '0')}`;
-  }
-  return null;
+  const raw = typeof value === 'number' ? (Number.isFinite(value) && value >= 0 ? String(value) : null) : typeof value === 'string' ? value.trim() : null;
+  if (raw === null || !/^\d+(?:\.\d{1,4})?$/.test(raw)) return null;
+  const [whole = '0', frac = ''] = raw.split('.');
+  return `${whole}.${frac.slice(0, 2).padEnd(2, '0')}`;
 }
 
 function isoDateOf(value: unknown): string | null {
@@ -265,6 +331,65 @@ export class GhnShippingAdapter implements ShippingCarrierAdapter {
       carrierOrderId: orderCode.slice(0, 120),
       actualFeeVnd,
       expectedDeliveryAt: isoDateOf(d.expected_delivery_time),
+    };
+  }
+
+  // Bounded order-detail tracking fetch (POST /shiip/public-api/v2/shipping-order/detail, #8176).
+  // Handles HTTP 429 with Retry-After and normalizes status strictly to the closed enum.
+  async getOrderDetail(input: GhnOrderDetailInput): Promise<GhnOrderDetailResult> {
+    if (!input.token.trim()) return { kind: 'failed', code: 'GHN_TOKEN_MISSING' };
+    if (!SHOP_ID_RE.test(input.shopId.trim())) return { kind: 'failed', code: 'GHN_SHOP_ID_INVALID' };
+    const orderCode = input.orderCode.trim();
+    if (!orderCode || orderCode.length > 120) return { kind: 'failed', code: 'GHN_ORDER_CODE_INVALID' };
+    let response: Response;
+    try {
+      response = await this.fetchFn(`${GHN_BASE_URL}/shipping-order/detail`, {
+        method: 'POST',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          Token: input.token.trim(),
+          ShopId: input.shopId.trim(),
+        },
+        body: JSON.stringify({ order_code: orderCode }),
+      });
+    } catch {
+      return { kind: 'failed', code: 'GHN_NETWORK_ERROR' };
+    }
+    if (response.status >= 300 && response.status < 400) return { kind: 'failed', code: 'GHN_REDIRECT_BLOCKED' };
+    if (response.status === 401 || response.status === 403) return { kind: 'failed', code: 'GHN_AUTH_INVALID' };
+    if (response.status === 429) {
+      return {
+        kind: 'rate_limited',
+        retryAfterSeconds: parseRetryAfterSeconds(response.headers.get('retry-after')),
+        code: 'GHN_RATE_LIMITED',
+      };
+    }
+    if (response.status >= 500) return { kind: 'failed', code: `GHN_HTTP_${response.status}` };
+    const parsed = await readBoundedJson(response);
+    if (!parsed.ok) return { kind: 'failed', code: parsed.code };
+    const apiCode = parsed.data.code;
+    if (response.status >= 400 || (apiCode !== undefined && apiCode !== 200)) {
+      return { kind: 'failed', code: typeof apiCode === 'number' ? `GHN_API_${apiCode}` : `GHN_HTTP_${response.status}` };
+    }
+    const data = parsed.data.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) return { kind: 'failed', code: 'GHN_BAD_RESPONSE' };
+    const d = data as Record<string, unknown>;
+    const rawStatus = typeof d.status === 'string' ? d.status.trim() : '';
+    const mapped = mapGhnTrackingStatus(rawStatus);
+    if (!mapped) return { kind: 'unmapped', code: 'GHN_STATUS_UNMAPPED' };
+    const updatedAt = isoDateOf(d.updated_date) ?? isoDateOf(d.finish_date) ?? isoDateOf(d.pickup_time) ?? new Date().toISOString();
+    const actualFeeVnd = vndDecimalOf(d.total_fee) ?? vndDecimalOf(d.service_fee);
+    const codCollectedVnd =
+      vndDecimalOf(d.cod_collected_amount) ??
+      (mapped === 'delivered' ? vndDecimalOf(d.cod_amount) : null);
+    return {
+      kind: 'ok',
+      status: mapped,
+      updatedAt,
+      actualFeeVnd,
+      codCollectedVnd,
     };
   }
 }

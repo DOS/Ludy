@@ -610,6 +610,15 @@ export const zBankPayrollCandidate = z.strictObject({
 export type BankPayrollCandidate = z.infer<typeof zBankPayrollCandidate>;
 export const zBankPayrollMatch = z.strictObject({ bankLineId: zId, date: zLocalDate, candidates: z.array(zBankPayrollCandidate) });
 export type BankPayrollMatch = z.infer<typeof zBankPayrollMatch>;
+export const BANK_PAYROLL_MATCH_BATCH_MAX = 100;
+export const zBankPayrollMatchesInput = z.strictObject({
+  bankLineIds: z.array(zId).max(BANK_PAYROLL_MATCH_BATCH_MAX),
+});
+export type BankPayrollMatchesInput = z.infer<typeof zBankPayrollMatchesInput>;
+export const zBankPayrollMatches = z.strictObject({
+  matches: z.array(zBankPayrollMatch),
+});
+export type BankPayrollMatches = z.infer<typeof zBankPayrollMatches>;
 
 // The coworker's one line on why the line may be that payment (finance.bank.payroll_match gives the candidates, this words one of them): the facts are read again on the server from the line and
 // the candidate named, never taken from the caller. `ai` names the state when there is no text (off: no model; busy: too many calls; budget: the AI budget is spent; failed: the call failed or its

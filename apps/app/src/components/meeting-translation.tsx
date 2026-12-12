@@ -129,6 +129,12 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
   const ai = useAiAvailability('meetings');
   const blockedId = useId();
   const mine = useQuery({ ...orpc.meetings.translation.get.queryOptions({ input: { meetingId } }), ...READ_ONCE });
+  // Check whether the recorder already published a shared translation for this meeting so readers see it before spending extra AI budget (#8238).
+  const versions = useQuery({
+    ...orpc.meetings.minutesVersion.get.queryOptions({ input: { meetingId } }),
+    ...READ_ONCE,
+    enabled: stage === 'published',
+  });
   const ask = useMutation({ mutationFn: (): Promise<Translated> => orpc.meetings.translation.translate.call({ meetingId, stage, ...(picked ? { to: picked } : {}) }), onSuccess: refresh });
   // Nothing to show before the server has answered; a deployment without Vy for meetings has no status data, so no panel at all.
   if (!status.data) return null;
@@ -138,6 +144,8 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
   const shown = picked ?? status.data.to;
   const switching = status.isPlaceholderData;
   const translation = mine.data?.translations.find((x) => x.stage === stage && x.to === shown);
+  const allNames: Record<TranslationTarget, string> = { en: tt('names.en'), vi: tt('names.vi'), zh: tt('names.zh'), ja: tt('names.ja'), ko: tt('names.ko') };
+  const sharedVersion = stage === 'published' ? (versions.data?.versions.find((v) => v.language === shown) ?? null) : null;
   const answer = ask.data;
   const failure = answer?.state === 'failed' ? ((KNOWN_FAILURES as readonly string[]).includes(answer.errorCode ?? '') ? (answer.errorCode as (typeof KNOWN_FAILURES)[number]) : 'default') : null;
   // The button's words for the language shown: the long-standing ones for the pair, and "Dịch sang {language}" for the rest (literal keys, so the translator keeps its narrow type).
@@ -156,13 +164,18 @@ export function MeetingTranslation({ meetingId, stage, original }: { meetingId: 
           <p className="text-xs text-muted-foreground">{t('private')}</p>
         </div>
       )}
+      {sharedVersion && (
+        <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-foreground" data-testid="translation-shared-available">
+          {t('sharedAvailable', { language: allNames[sharedVersion.language] })}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {hasChoice(status.data.targets) && <TranslationTargetPicker id={`translate-to-${stage}`} targets={status.data.targets} value={shown} disabled={ask.isPending} onChange={(to) => {
           // A new language is a new request: the answer or the failure of the one before is not shown beside it.
           ask.reset();
           setPicked(pickedTarget(to, status.data.targets));
         }} />}
-        <AiActionButton size="sm" variant={translation && !translation.stale ? 'outline' : 'default'} loading={ask.isPending} disabled={ask.isPending || switching} blockedReason={blocked !== null ? t(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => ask.mutate()}>
+        <AiActionButton size="sm" variant={(translation && !translation.stale) || sharedVersion !== null ? 'outline' : 'default'} loading={ask.isPending} disabled={ask.isPending || switching} blockedReason={blocked !== null ? t(`blocked.${blocked}`) : null} blockedReasonId={blockedId} onClick={() => ask.mutate()}>
           {translation ? (translation.stale ? t('again') : t('againFresh')) : label}
         </AiActionButton>
         {blocked !== null && (

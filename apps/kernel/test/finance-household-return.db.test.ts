@@ -632,8 +632,9 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     const reversed = await entry(o.household, o.orgId, '2026-09-01', 'Bán nhầm Q3', [['131', 200000, 0], ['5111', 0, 200000]]);
     await entry(o.household, o.orgId, '2026-09-02', 'Đảo bán Q3', [['131', 0, 200000], ['5111', 200000, 0]], { reverses: reversed });
 
-    // Confirm both quarters actually exceed LEDGER_LINE_LIMIT in the ledger report path.
-    await expect(query(o, 'finance.ledger.account', { period: '2026-Q3', legalEntityId: o.household, accountCode: '511' })).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE' });
+    // Confirm both quarters actually exceed LEDGER_LINE_LIMIT in the ledger report path. The account ledger of 511 reads only the entries that touch 511 (#8172), so Q3, whose 50,002 lines are on 642 and 112, is
+    // refused by the period report and no longer by the account view; Q4, whose lines are on 511, is refused by both.
+    await expect(query(o, 'finance.ledger.period', { period: '2026-Q3', legalEntityId: o.household })).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE' });
     await expect(query(o, 'finance.ledger.account', { period: '2026-Q4', legalEntityId: o.household, accountCode: '511' })).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE' });
 
     const q3 = await cnkd(o, 3);

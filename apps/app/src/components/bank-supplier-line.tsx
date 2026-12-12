@@ -7,7 +7,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { BankLine, BankSupplierCandidate } from '@ludy/kernel-contract';
+import type { BankLine, BankSupplierCandidate, BankSupplierMatch } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -42,6 +42,7 @@ const refresh = () =>
     queryClient.invalidateQueries({ queryKey: orpc.bank.lineVoucher.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.bank.openLines.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.bank.supplierMatch.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.bank.supplierMatches.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
   ]);
 
@@ -121,18 +122,24 @@ function Candidate({
 }
 
 // Nothing renders for a line that equals no supplier payment (and while the answer is loading, or if it fails): the line keeps its ordinary "Enter voucher" button. The caller passes only open money-out
-// lines to owners and admins, as the query is theirs alone. A request that was made stays shown here, above the list: the refreshed list no longer offers that payment (its request is pending), and the
-// person still needs the link to the proposal. When the line carries no beneficiary account number and 2+ payments match its amount, an explicit warning explains why the match is ambiguous (#3788).
-export function BankSupplierLine({ slug, line }: { slug: string; line: BankLine }) {
+// lines to owners and admins, as the query is theirs alone. When the parent bank screen passes prefetched `match` from `bank.supplierMatches`, no per-line query runs (#8170).
+// A request that was made stays shown here, above the list: the refreshed list no longer offers that payment (its request is pending), and the person still needs the link to the proposal.
+// When the line carries no beneficiary account number and 2+ payments match its amount, an explicit warning explains why the match is ambiguous (#3788).
+export function BankSupplierLine({ slug, line, match: prefetchedMatch }: { slug: string; line: BankLine; match?: BankSupplierMatch | null }) {
   const t = useTranslations('bank.supplier');
   const f = useFormat();
-  const match = useQuery(orpc.bank.supplierMatch.queryOptions({ input: { bankLineId: line.id } }));
+  const match = useQuery({
+    ...orpc.bank.supplierMatch.queryOptions({ input: { bankLineId: line.id } }),
+    enabled: prefetchedMatch === undefined,
+    staleTime: 60_000,
+  });
+  const activeMatch = prefetchedMatch !== undefined ? prefetchedMatch : match.isError ? null : (match.data ?? null);
   const [asked, setAsked] = useState<Record<string, { candidate: BankSupplierCandidate; proposalId: string }>>({});
-  const candidates = (match.data?.candidates ?? []).filter((c) => !asked[c.paymentId]);
+  const candidates = (activeMatch?.candidates ?? []).filter((c) => !asked[c.paymentId]);
   const requests = Object.values(asked);
   if (candidates.length === 0 && requests.length === 0) return null;
-  const showAmbiguous = Boolean(match.data?.ambiguous) && candidates.length > 0;
-  const ambiguousCount = Math.max(match.data?.matchCount ?? 0, candidates.length);
+  const showAmbiguous = Boolean(activeMatch?.ambiguous) && candidates.length > 0;
+  const ambiguousCount = Math.max(activeMatch?.matchCount ?? 0, candidates.length);
   return (
     <div className="mt-1 space-y-2">
       {showAmbiguous && (

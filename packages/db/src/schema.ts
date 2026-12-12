@@ -1352,9 +1352,9 @@ export type CrmImportRowTable = Refine<
   G.CrmImportRowTable,
   { kind: Generated<(typeof PARTY_KINDS)[number]>; outcome: (typeof IMPORT_ROW_OUTCOMES)[number]; company_state: Generated<(typeof IMPORT_ROW_COMPANY_STATES)[number]> }
 >;
-// The conversation core (#2303): a thread is a comment thread or a private message, and is new until a member answers, pending
+// The conversation core (#2303, #8175): a thread is a comment thread, a private message, an email, or a read-only lead form; it is new until a member answers or handles it, pending
 // while the customer has not, resolved when a person closes it; an outbound message is queued, sending, sent, failed or unknown.
-export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email'] as const;
+export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
 // The intent a person applies to a conversation (CV3, #2306); what the AI coworker suggests is never stored, only this decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
@@ -1442,7 +1442,23 @@ export type CrmBookingZnsSendTable = Refine<
   }
 >;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
-export const SALES_ORDER_SHIPMENT_STATUSES = ['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled'] as const;
+export const SALES_ORDER_SHIPMENT_STATUSES = [
+  'quoting',
+  'quoted',
+  'queued',
+  'created',
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+  'failed',
+  'unknown',
+] as const;
 export type CrmShippingCarrierConfigTable = Refine<
   G.CrmShippingCarrierConfigTable,
   {
