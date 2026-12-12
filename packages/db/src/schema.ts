@@ -1386,6 +1386,16 @@ export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
 export const MESSAGE_HIDE_REQUESTS = ['hide', 'unhide'] as const;
+export const MESSAGE_TEMPLATE_KINDS = ['zalo_share_info'] as const;
+export const CONTACT_SHARE_CONSENT_SOURCES = ['zalo_share_info'] as const;
+export const CONTACT_SHARE_PENDING_PHONE_STATUSES = ['none', 'pending', 'accepted', 'dismissed'] as const;
+export type ContactShareConsentTable = Refine<
+  G.KernelContactShareConsentTable,
+  {
+    source: ColumnType<(typeof CONTACT_SHARE_CONSENT_SOURCES)[number], (typeof CONTACT_SHARE_CONSENT_SOURCES)[number], G.NotGranted>;
+    pending_phone_status: Generated<(typeof CONTACT_SHARE_PENDING_PHONE_STATUSES)[number]>;
+  }
+>;
 export type ConversationTable = Refine<
   G.KernelConversationTable,
   {
@@ -1403,6 +1413,7 @@ export type ConversationMessageTable = Refine<
     author_kind: (typeof MESSAGE_AUTHOR_KINDS)[number];
     send_state: (typeof MESSAGE_SEND_STATES)[number] | null;
     hide_request: (typeof MESSAGE_HIDE_REQUESTS)[number] | null;
+    template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
   }
 >;
 // A customer's image of a message (#2357): pending while only the platform's address is known, stored once its bytes are.
@@ -3619,6 +3630,7 @@ type Refined = Tables<{
   'ludy_kernel.audit_event': AuditEventTable;
   'ludy_kernel.party': PartyTable;
   'ludy_kernel.contact_point': ContactPointTable;
+  'ludy_kernel.contact_share_consent': ContactShareConsentTable;
   'ludy_kernel.file': FileTable;
   'ludy_kernel.file_upload': FileUploadTable;
   'ludy_kernel.extraction': ExtractionTable;

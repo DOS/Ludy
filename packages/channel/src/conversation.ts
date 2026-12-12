@@ -119,6 +119,8 @@ export interface ConversationReplyInput {
   callKey: string;
   // Whether this outbound message is an automated away reply (#6830): enforces strict standard window (never HUMAN_AGENT).
   isAutoReply?: boolean | undefined;
+  // Fixed Zalo OA share-info card payload (#8183): owner-configured title/subtitle (never AI text), sent via request_user_info template inside the active free window.
+  shareInfoCard?: { title: string; subtitle: string } | undefined;
 }
 
 export interface ConversationHideInput {

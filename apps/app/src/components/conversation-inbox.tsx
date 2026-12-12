@@ -1344,6 +1344,11 @@ export function MessageRow({ message: m, detail, members, userId, canWrite, canW
         )}
         {!m.removed && m.attachments.map((a) => <MessageImage key={a.id} attachment={a} enabled={imageEnabled} />)}
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {m.templateKind === 'zalo_share_info' && (
+            <Badge variant="outline" data-testid="conversation-share-info-badge">
+              {t('shareInfo.cardBadge')}
+            </Badge>
+          )}
           {m.sendState && m.sendState !== 'sent' && (
             <Badge variant={m.sendState === 'failed' || m.sendState === 'unknown' ? 'destructive' : 'outline'} data-testid="conversation-send-state">
               {t(`sendState.${m.sendState}`)}
@@ -1516,6 +1521,13 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
       }
     },
   });
+  const requestInfo = useMutation({
+    mutationFn: () => client.conversations.requestInfo({ conversationId: id }),
+    onSuccess: (sent) => {
+      onMoved(sent.seq);
+      refresh();
+    },
+  });
   const reason = detail.reply.reason;
   // Past WhatsApp's 24 hours there is no Send button, and the reason says why (Ludy sends no paid template).
   if (!detail.reply.allowed) return masked ? null : <p className="rounded-md border border-border bg-muted px-3 py-2 text-sm text-muted-foreground">{t(reason === 'window_closed' && detail.conversation.channel.provider === 'whatsapp' ? 'replyBlocked.window_closed_whatsapp' : `replyBlocked.${reason ?? 'not_supported'}`)}</p>;
@@ -1578,9 +1590,25 @@ export function ReplyBox({ detail, seen, masked = false, onMoved }: { detail: Co
       {insertTooLong && <ErrorText>{t('quoteTooLong', { max: String(replyMax) })}</ErrorText>}
       {movedNote && <p role="status" className="text-sm text-muted-foreground">{t('movedAfterSend')}</p>}
       {send.error && !movedNote && <ErrorText>{errorMessage(send.error)}</ErrorText>}
-      <Button type="submit" size="lg" className={TOUCH_BUTTON} loading={send.isPending} disabled={text.trim() === ''} data-testid="conversation-send">
-        {t(detail.conversation.kind === 'email' ? 'sendEmail' : detail.conversation.kind === 'direct' ? 'sendPrivate' : 'sendPublic')}
-      </Button>
+      {requestInfo.error && <ErrorText>{errorMessage(requestInfo.error)}</ErrorText>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" size="lg" className={TOUCH_BUTTON} loading={send.isPending} disabled={text.trim() === ''} data-testid="conversation-send">
+          {t(detail.conversation.kind === 'email' ? 'sendEmail' : detail.conversation.kind === 'direct' ? 'sendPrivate' : 'sendPublic')}
+        </Button>
+        {!masked && detail.shareInfoAllowed === true && (
+          <Button
+            type="button"
+            size="lg"
+            variant="outline"
+            className={TOUCH_BUTTON}
+            loading={requestInfo.isPending}
+            onClick={() => requestInfo.mutate()}
+            data-testid="conversation-request-info"
+          >
+            {t('shareInfo.requestButton')}
+          </Button>
+        )}
+      </div>
     </form>
   );
 }

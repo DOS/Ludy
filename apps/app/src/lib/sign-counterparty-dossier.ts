@@ -15,6 +15,8 @@ import type {
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 
+import { sameOriginStylesheetHrefs } from './sign-completion-handoff.ts';
+
 type DecimalValue = InstanceType<typeof Decimal>;
 
 export type DossierLocale = 'vi' | 'en';
@@ -136,6 +138,28 @@ export interface CounterpartyDossierPrintInput {
   readonly briefLines?: readonly string[] | undefined;
   readonly briefSource?: 'deterministic' | 'ai' | undefined;
   readonly receivablesCoverageNote?: string | null | undefined;
+  /**
+   * Same-origin stylesheet URLs for the blob: print tab (#8381). Omitted: read from the current document's
+   * stylesheet links; an empty list keeps only the inline style (the downloaded file).
+   */
+  readonly stylesheetHrefs?: readonly string[] | undefined;
+}
+
+/**
+ * The app's own stylesheet links, same origin only (see sameOriginStylesheetHrefs). Empty outside a browser, or when
+ * the document or location is not available (tests, SSR).
+ */
+export function currentDossierStylesheetHrefs(): string[] {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return [];
+  if (typeof document.querySelectorAll !== 'function') return [];
+  const origin = window.location?.origin;
+  if (!origin) return [];
+  try {
+    const hrefs = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"][href]'), (link) => link.href);
+    return sameOriginStylesheetHrefs(hrefs, origin);
+  } catch {
+    return [];
+  }
 }
 
 export const DOSSIER_CSV_UTF8_BOM = '\uFEFF';
@@ -1356,6 +1380,16 @@ function prioritizeContractsForPrint(
   });
 }
 
+// Utility classes for the blob: print tab, whose inherited CSP (`style-src 'self'`) blocks the inline <style> (#8381);
+// the inline style stays for the downloaded file.
+const TH_CLASS = 'border border-border bg-muted px-1.5 py-1 text-left align-top text-xs font-semibold';
+const TD_CLASS = 'border border-border px-1.5 py-1 text-left align-top';
+const NUM_CLASS = 'text-right tabular-nums whitespace-nowrap';
+
+/**
+ * A 1-page A4 print document. Styling works in both places it opens: the inline <style> for the downloaded file, and
+ * the app's same-origin stylesheet (utility classes on each element) for the blob: tab, as in Slice 73.
+ */
 export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrintInput): string {
   const {
     dossier,
@@ -1366,6 +1400,11 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
     briefSource = 'deterministic',
     receivablesCoverageNote,
   } = input;
+  const stylesheetLinksHtml = (input.stylesheetHrefs ?? currentDossierStylesheetHrefs())
+    .filter((href) => /^https?:\/\//u.test(href))
+    .slice(0, 8)
+    .map((href) => `<link rel="stylesheet" href="${escapeDossierHtml(href)}">`)
+    .join('\n');
   const isEn = locale === 'en';
   const lang = isEn ? 'en' : 'vi';
   const generatedYmd = generatedAtIso
@@ -1487,19 +1526,19 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
         ? formatDossierMoney(row.node.contractValue, row.node.currency, locale)
         : '-';
       const latestBadge = row.isLatestTerms
-        ? ` <span class="tag">${escapeDossierHtml(labels.latestTag)}</span>`
+        ? ` <span class="tag ml-1 inline-block rounded border border-border px-1 text-xs font-semibold">${escapeDossierHtml(labels.latestTag)}</span>`
         : '';
       return `<tr>
-  <td><strong>${escapeDossierHtml(row.node.title)}</strong>${latestBadge}</td>
-  <td>${escapeDossierHtml(kindLabel)}</td>
-  <td>${escapeDossierHtml(statusLabel)}</td>
-  <td class="num">${escapeDossierHtml(expiryLabel)}</td>
-  <td class="num">${escapeDossierHtml(valueLabel)}</td>
+  <td class="${TD_CLASS}"><strong>${escapeDossierHtml(row.node.title)}</strong>${latestBadge}</td>
+  <td class="${TD_CLASS}">${escapeDossierHtml(kindLabel)}</td>
+  <td class="${TD_CLASS}">${escapeDossierHtml(statusLabel)}</td>
+  <td class="num ${TD_CLASS} ${NUM_CLASS}">${escapeDossierHtml(expiryLabel)}</td>
+  <td class="num ${TD_CLASS} ${NUM_CLASS}">${escapeDossierHtml(valueLabel)}</td>
 </tr>`;
     }),
     ...(remainingContracts > 0
       ? [
-          `<tr><td colspan="5" class="muted">${escapeDossierHtml(labels.moreContracts(remainingContracts))}</td></tr>`,
+          `<tr><td colspan="5" class="muted ${TD_CLASS} text-xs text-muted-foreground">${escapeDossierHtml(labels.moreContracts(remainingContracts))}</td></tr>`,
         ]
       : []),
   ].join('\n');
@@ -1509,7 +1548,7 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
 
   const receivablesRowsHtml =
     !finLoaded || dossier.receivables.length === 0
-      ? `<tr><td colspan="5" class="empty">${escapeDossierHtml(labels.noReceivables)}</td></tr>`
+      ? `<tr><td colspan="5" class="empty ${TD_CLASS} py-2 text-center text-muted-foreground">${escapeDossierHtml(labels.noReceivables)}</td></tr>`
       : [
           ...printedReceivables.map((item) => {
             const typeLabel = item.kind === 'vietqr' ? labels.kindVietQr : labels.kindInstallment;
@@ -1518,16 +1557,16 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
             const amountLabel = formatDossierMoney(item.amount, item.currency, locale);
             const memoSuffix = item.paymentCode ? ` (${item.paymentCode})` : '';
             return `<tr>
-  <td>${escapeDossierHtml(typeLabel)}</td>
-  <td><strong>${escapeDossierHtml(item.envelopeTitle)}</strong><div class="muted">${escapeDossierHtml(item.label + memoSuffix)}</div></td>
-  <td class="num">${escapeDossierHtml(dueLabel)}</td>
-  <td>${escapeDossierHtml(statusLabel)}</td>
-  <td class="num">${escapeDossierHtml(amountLabel)}</td>
+  <td class="${TD_CLASS}">${escapeDossierHtml(typeLabel)}</td>
+  <td class="${TD_CLASS}"><strong>${escapeDossierHtml(item.envelopeTitle)}</strong><div class="muted text-xs text-muted-foreground">${escapeDossierHtml(item.label + memoSuffix)}</div></td>
+  <td class="num ${TD_CLASS} ${NUM_CLASS}">${escapeDossierHtml(dueLabel)}</td>
+  <td class="${TD_CLASS}">${escapeDossierHtml(statusLabel)}</td>
+  <td class="num ${TD_CLASS} ${NUM_CLASS}">${escapeDossierHtml(amountLabel)}</td>
 </tr>`;
           }),
           ...(remainingReceivables > 0
             ? [
-                `<tr><td colspan="5" class="muted">${escapeDossierHtml(labels.moreReceivables(remainingReceivables))}</td></tr>`,
+                `<tr><td colspan="5" class="muted ${TD_CLASS} text-xs text-muted-foreground">${escapeDossierHtml(labels.moreReceivables(remainingReceivables))}</td></tr>`,
               ]
             : []),
         ].join('\n');
@@ -1537,7 +1576,7 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
     .join('\n');
 
   const vyDisclaimerHtml =
-    briefSource === 'ai' ? `<p class="muted">${escapeDossierHtml(labels.vyNote)}</p>` : '';
+    briefSource === 'ai' ? `<p class="muted text-xs text-muted-foreground">${escapeDossierHtml(labels.vyNote)}</p>` : '';
 
   const warningNotes: string[] = [];
   if (dossier.lineageTruncated) {
@@ -1548,14 +1587,19 @@ export function buildCounterpartyDossierPrintHtml(input: CounterpartyDossierPrin
   }
   const coverageBannerHtml =
     warningNotes.length > 0
-      ? `<div class="warn-box">${warningNotes.map((n) => `<div>${escapeDossierHtml(n)}</div>`).join('')}</div>`
+      ? `<div class="warn-box mb-2 rounded-md border border-foreground px-2 py-1.5 font-semibold">${warningNotes.map((n) => `<div>${escapeDossierHtml(n)}</div>`).join('')}</div>`
       : '';
 
   return `<!DOCTYPE html>
 <html lang="${lang}">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
 <title>${escapeDossierHtml(docTitle)}</title>
+${stylesheetLinksHtml}
 <style>
 @page { size: A4 portrait; margin: 10mm; }
 * { box-sizing: border-box; }
@@ -1588,50 +1632,50 @@ td.empty { text-align: center; opacity: 0.65; padding: 8px; }
 @media print { body { padding: 0; } }
 </style>
 </head>
-<body>
-<div class="header">
+<body class="bg-background p-4 text-xs leading-snug text-foreground print:p-0">
+<div class="header mb-2.5 flex items-start justify-between gap-3 border-b-2 border-foreground pb-2">
   <div>
-    <div class="org">${escapeDossierHtml(orgLabel)}</div>
-    <h1>${escapeDossierHtml(docTitle)}</h1>
-    ${dossier.email ? `<div class="muted">${escapeDossierHtml(labels.email)}: ${escapeDossierHtml(dossier.email)}</div>` : ''}
+    <div class="org text-xs font-semibold text-muted-foreground">${escapeDossierHtml(orgLabel)}</div>
+    <h1 class="mt-0.5 text-base font-bold">${escapeDossierHtml(docTitle)}</h1>
+    ${dossier.email ? `<div class="muted text-xs text-muted-foreground">${escapeDossierHtml(labels.email)}: ${escapeDossierHtml(dossier.email)}</div>` : ''}
   </div>
-  <div class="meta">
-    <div>${escapeDossierHtml(labels.generated)}: <span class="num">${escapeDossierHtml(generatedDisplay)}</span></div>
+  <div class="meta whitespace-nowrap text-right text-muted-foreground">
+    <div>${escapeDossierHtml(labels.generated)}: <span class="num tabular-nums">${escapeDossierHtml(generatedDisplay)}</span></div>
   </div>
 </div>
 
 ${coverageBannerHtml}
 
-<div class="kpis">
-  <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiTotal)}</div><div class="kpi-value">${escapeDossierHtml(String(dossier.totalContracts))}</div></div>
-  <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiActive)}</div><div class="kpi-value">${escapeDossierHtml(String(dossier.activeCount))}</div></div>
-  <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiExpiring)}</div><div class="kpi-value">${escapeDossierHtml(`${String(dossier.expiringCount)} / ${String(dossier.expiredCount)}`)}</div></div>
-  <div class="kpi"><div class="kpi-label">${escapeDossierHtml(labels.kpiOverdue)}</div><div class="kpi-value">${escapeDossierHtml(finLoaded ? String(dossier.overdueItemCount) : '-')}</div></div>
+<div class="kpis mb-2 grid grid-cols-4 gap-1.5">
+  <div class="kpi rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.kpiTotal)}</div><div class="kpi-value mt-0.5 text-sm font-bold tabular-nums">${escapeDossierHtml(String(dossier.totalContracts))}</div></div>
+  <div class="kpi rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.kpiActive)}</div><div class="kpi-value mt-0.5 text-sm font-bold tabular-nums">${escapeDossierHtml(String(dossier.activeCount))}</div></div>
+  <div class="kpi rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.kpiExpiring)}</div><div class="kpi-value mt-0.5 text-sm font-bold tabular-nums">${escapeDossierHtml(`${String(dossier.expiringCount)} / ${String(dossier.expiredCount)}`)}</div></div>
+  <div class="kpi rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.kpiOverdue)}</div><div class="kpi-value mt-0.5 text-sm font-bold tabular-nums">${escapeDossierHtml(finLoaded ? String(dossier.overdueItemCount) : '-')}</div></div>
 </div>
 
-<h2>${escapeDossierHtml(labels.sectionFinancial)}</h2>
-<div class="fin-grid">
-  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finContractValue)}</div><div class="fin-val">${escapeDossierHtml(formatCurrencyTotalsInline(dossier.contractValuesByCurrency, locale))}</div></div>
-  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finOutstanding)}</div><div class="fin-val">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.outstandingReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
-  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finOverdue)}</div><div class="fin-val">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.overdueReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
-  <div class="fin-card"><div class="kpi-label">${escapeDossierHtml(labels.finCollected)}</div><div class="fin-val">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.paidReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
+<h2 class="mt-2.5 mb-1 text-xs font-bold">${escapeDossierHtml(labels.sectionFinancial)}</h2>
+<div class="fin-grid mb-2 grid grid-cols-2 gap-1.5">
+  <div class="fin-card rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.finContractValue)}</div><div class="fin-val mt-0.5 font-bold tabular-nums">${escapeDossierHtml(formatCurrencyTotalsInline(dossier.contractValuesByCurrency, locale))}</div></div>
+  <div class="fin-card rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.finOutstanding)}</div><div class="fin-val mt-0.5 font-bold tabular-nums">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.outstandingReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
+  <div class="fin-card rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.finOverdue)}</div><div class="fin-val mt-0.5 font-bold tabular-nums">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.overdueReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
+  <div class="fin-card rounded-md border border-border px-2 py-1.5"><div class="kpi-label text-xs text-muted-foreground">${escapeDossierHtml(labels.finCollected)}</div><div class="fin-val mt-0.5 font-bold tabular-nums">${escapeDossierHtml(finLoaded ? formatCurrencyTotalsInline(dossier.paidReceivablesByCurrency, locale) : labels.finUnavailable)}</div></div>
 </div>
 
-<section class="brief-box">
-  <h2>${escapeDossierHtml(labels.sectionBrief)}</h2>
+<section class="brief-box mb-2 rounded-md border border-border p-2">
+  <h2 class="mb-1 text-xs font-bold">${escapeDossierHtml(labels.sectionBrief)}</h2>
   ${vyDisclaimerHtml}
-  <ul>${briefListHtml}</ul>
+  <ul class="mt-1 list-disc pl-5">${briefListHtml}</ul>
 </section>
 
-<h2>${escapeDossierHtml(labels.sectionContracts)}</h2>
-<table>
+<h2 class="mt-2.5 mb-1 text-xs font-bold">${escapeDossierHtml(labels.sectionContracts)}</h2>
+<table class="mt-1 w-full border-collapse">
   <thead>
     <tr>
-      <th>${escapeDossierHtml(labels.colContract)}</th>
-      <th>${escapeDossierHtml(labels.colKind)}</th>
-      <th>${escapeDossierHtml(labels.colStatus)}</th>
-      <th class="num">${escapeDossierHtml(labels.colExpiry)}</th>
-      <th class="num">${escapeDossierHtml(labels.colValue)}</th>
+      <th class="${TH_CLASS}">${escapeDossierHtml(labels.colContract)}</th>
+      <th class="${TH_CLASS}">${escapeDossierHtml(labels.colKind)}</th>
+      <th class="${TH_CLASS}">${escapeDossierHtml(labels.colStatus)}</th>
+      <th class="num ${TH_CLASS} ${NUM_CLASS}">${escapeDossierHtml(labels.colExpiry)}</th>
+      <th class="num ${TH_CLASS} ${NUM_CLASS}">${escapeDossierHtml(labels.colValue)}</th>
     </tr>
   </thead>
   <tbody>
@@ -1639,15 +1683,15 @@ ${coverageBannerHtml}
   </tbody>
 </table>
 
-<h2>${escapeDossierHtml(labels.sectionReceivables)}</h2>
-<table>
+<h2 class="mt-2.5 mb-1 text-xs font-bold">${escapeDossierHtml(labels.sectionReceivables)}</h2>
+<table class="mt-1 w-full border-collapse">
   <thead>
     <tr>
-      <th>${escapeDossierHtml(labels.colRecType)}</th>
-      <th>${escapeDossierHtml(labels.colRecItem)}</th>
-      <th class="num">${escapeDossierHtml(labels.colRecDue)}</th>
-      <th>${escapeDossierHtml(labels.colRecStatus)}</th>
-      <th class="num">${escapeDossierHtml(labels.colRecAmount)}</th>
+      <th class="${TH_CLASS}">${escapeDossierHtml(labels.colRecType)}</th>
+      <th class="${TH_CLASS}">${escapeDossierHtml(labels.colRecItem)}</th>
+      <th class="num ${TH_CLASS} ${NUM_CLASS}">${escapeDossierHtml(labels.colRecDue)}</th>
+      <th class="${TH_CLASS}">${escapeDossierHtml(labels.colRecStatus)}</th>
+      <th class="num ${TH_CLASS} ${NUM_CLASS}">${escapeDossierHtml(labels.colRecAmount)}</th>
     </tr>
   </thead>
   <tbody>
@@ -1655,30 +1699,45 @@ ${coverageBannerHtml}
   </tbody>
 </table>
 
-<div class="footer">${escapeDossierHtml(labels.footerNote)}</div>
+<div class="footer mt-2.5 border-t border-border pt-1.5 text-xs text-muted-foreground">${escapeDossierHtml(labels.footerNote)}</div>
 </body>
 </html>`;
 }
 
+/**
+ * Opens the print document in a new tab (Blob URL, opener cleared, location.replace) and falls back to downloading
+ * the HTML file when the popup is blocked or the browser throws. Returns true when a tab opened.
+ */
 export function openPrintableCounterpartyDossier(html: string, fallbackFilename: string): boolean {
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  const win = window.open('', '_blank');
-  if (win) {
-    try {
-      win.opener = null;
-    } catch {
-      // Ignore if opener is read-only in a restricted browser context.
+  let win: Window | null = null;
+  try {
+    win = window.open('', '_blank');
+    if (win) {
+      try {
+        win.opener = null;
+      } catch {
+        // Ignore if opener is read-only in a restricted browser context.
+      }
+      win.location.replace(url);
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 60_000);
+      return true;
     }
-    win.location.replace(url);
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-    }, 60_000);
-    return true;
+  } catch {
+    // A sandbox or extension made window.open or the navigation throw: close any half-open tab and download instead.
+    try {
+      win?.close();
+    } catch {
+      // Ignore: the tab may already be gone.
+    }
   }
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = fallbackFilename;
+  anchor.rel = 'noopener';
   anchor.style.display = 'none';
   document.body.append(anchor);
   anchor.click();
