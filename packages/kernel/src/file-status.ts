@@ -259,7 +259,11 @@ function buildFileStatusQuery(ctx: QueryContext) {
 
 type FileStatusQueryRow = Awaited<ReturnType<ReturnType<typeof buildFileStatusQuery>['execute']>>[number];
 
-async function hydrateFileStatusRows(ctx: QueryContext, rows: readonly FileStatusQueryRow[]): Promise<FileStatusRow[]> {
+async function hydrateFileStatusRows(
+  ctx: QueryContext,
+  rows: readonly FileStatusQueryRow[],
+  options: { includeStatementContext?: boolean } = {},
+): Promise<FileStatusRow[]> {
   if (rows.length === 0) return [];
   // An executed purchase whose document was voided by a reversal (#165) may be read again.
   const voided = await voidedProposals(
@@ -268,25 +272,28 @@ async function hydrateFileStatusRows(ctx: QueryContext, rows: readonly FileStatu
   );
   const editor = ctx.actor.type === 'user' && ctx.role !== null && EDITOR_ROLES.includes(ctx.role);
   const asStatement = (r: FileStatusQueryRow) => ({ id: r.id, source: r.source, createdBy: r.created_by, legalEntityId: r.run_entity_id });
-  const statementRows = rows.filter((r) => statementOf(r.statement, asStatement(r), NO_CONTEXT) !== null);
-  // The statements read from files that were decided: who decided each, from its audit row (#2142).
-  const decisions = await statementDecisions(
-    ctx,
-    statementRows.flatMap((r) => {
-      const state = statementOf(r.statement, asStatement(r), NO_CONTEXT)?.state;
-      return state === 'imported' || state === 'rejected' ? [r.id] : [];
-    }),
-  );
-  // Where each statement came from and which entity it is for (#2191): the uploaders' names, and the names of the entities
-  // the reader sees (an entity hidden from the reader reads as none).
-  const uploaders = await memberNames(ctx, [...new Set(statementRows.flatMap((r) => (r.source === 'upload' && r.created_by ? [r.created_by] : [])))]);
-  const entityIds = [...new Set(statementRows.flatMap((r) => (r.run_entity_id ? [r.run_entity_id] : [])))];
-  const entities = new Map<string, string>();
-  if (entityIds.length > 0) {
-    const found = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['id', 'name']).where('org_id', '=', ctx.orgId).where('id', 'in', entityIds).execute();
-    for (const e of found) entities.set(e.id, e.name);
+  let known: StatementContext = NO_CONTEXT;
+  if (options.includeStatementContext !== false) {
+    const statementRows = rows.filter((r) => statementOf(r.statement, asStatement(r), NO_CONTEXT) !== null);
+    // The statements read from files that were decided: who decided each, from its audit row (#2142).
+    const decisions = await statementDecisions(
+      ctx,
+      statementRows.flatMap((r) => {
+        const state = statementOf(r.statement, asStatement(r), NO_CONTEXT)?.state;
+        return state === 'imported' || state === 'rejected' ? [r.id] : [];
+      }),
+    );
+    // Where each statement came from and which entity it is for (#2191): the uploaders' names, and the names of the entities
+    // the reader sees (an entity hidden from the reader reads as none).
+    const uploaders = await memberNames(ctx, [...new Set(statementRows.flatMap((r) => (r.source === 'upload' && r.created_by ? [r.created_by] : [])))]);
+    const entityIds = [...new Set(statementRows.flatMap((r) => (r.run_entity_id ? [r.run_entity_id] : [])))];
+    const entities = new Map<string, string>();
+    if (entityIds.length > 0) {
+      const found = await ctx.trx.selectFrom('ludy_kernel.legal_entity').select(['id', 'name']).where('org_id', '=', ctx.orgId).where('id', 'in', entityIds).execute();
+      for (const e of found) entities.set(e.id, e.name);
+    }
+    known = { decisions, entities, uploaders, senders: await senderAddresses(ctx, statementRows.flatMap((r) => (r.source === 'email' && r.inbound_message_id ? [{ fileId: r.id, messageId: r.inbound_message_id }] : []))) };
   }
-  const known: StatementContext = { decisions, entities, uploaders, senders: await senderAddresses(ctx, statementRows.flatMap((r) => (r.source === 'email' && r.inbound_message_id ? [{ fileId: r.id, messageId: r.inbound_message_id }] : []))) };
   return rows.map((r) => {
     const archive = isArchiveType(r.content_type);
     const waiting = !r.extraction_status && r.waiting;
@@ -391,6 +398,14 @@ export async function fileStatuses(ctx: QueryContext, filter: FileStatusFilter):
   else query = query.orderBy('f.created_at', 'desc').orderBy('f.id', 'desc').limit(filter.recent);
   const rows = await query.execute();
   return hydrateFileStatusRows(ctx, rows);
+}
+
+// Count failed files among the `recent` newest documents using the exact same status rules as fileStatuses, without
+// hydrating bank-statement metadata (decisions, uploaders, entities, senders) that never affects `status === 'failed'`.
+export async function countRecentFailedFiles(ctx: QueryContext, recent: number): Promise<number> {
+  const rows = await buildFileStatusQuery(ctx).orderBy('f.created_at', 'desc').orderBy('f.id', 'desc').limit(recent).execute();
+  const hydrated = await hydrateFileStatusRows(ctx, rows, { includeStatementContext: false });
+  return hydrated.filter((f) => f.status.status === 'failed').length;
 }
 
 export async function stagedFileStatuses(

@@ -522,9 +522,11 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           (pages) => ({ postsFailed: pages.flatMap((p) => p.postsFailed), queuesLow: pages.flatMap((p) => p.queuesLow) }),
           (p) => p.postsFailed.length >= ENGAGE_WAKE_ROWS_MAX || p.queuesLow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
-        if (facts) out.push(...socialItems(facts));
-        // The campaign pack's occasions: a date rule with no read, so a Social app that is off (inboxOn) or a grant without the draft scope hears nothing.
-        out.push(...occasionItems(now()));
+        if (facts) {
+          out.push(...socialItems(facts));
+          // The campaign pack's occasions: a date rule with no read of its own, so it rides the Social facts read: an org without the Social module or its entitlement (no facts) hears nothing for a tool it cannot see.
+          out.push(...occasionItems(now()));
+        }
       }
       // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
       if (engage && !plan.appsOff.includes('email')) {

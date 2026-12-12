@@ -3128,6 +3128,21 @@
       "outputSchemaSha256": "1eb824b0c0f2fa48c02ddf8857eea1aaecad2fac6bdfd61a4edad72553bd760a"
     },
     {
+      "name": "ludy_social_labels_list",
+      "module": "social",
+      "writeScope": "ludy.social.draft",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [],
+      "required": [],
+      "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
+      "outputSchemaSha256": "732d34792da91fc9268b8702ac422eda7501f14197e36cd8852fcfd8ca0d8e83"
+    },
+    {
       "name": "ludy_social_media_library",
       "module": "social",
       "writeScope": "ludy.social.draft",
@@ -3221,6 +3236,26 @@
       "required": [],
       "inputSchemaSha256": "bc9c3598bb45577b72d33958eacb8bdfe28a4050176402407cee2825155c70bd",
       "outputSchemaSha256": "68d0236ac7e1c7d847c454bcd34f9513028bf1704c48e2d6d315941d3bafd6fb"
+    },
+    {
+      "name": "ludy_social_queue_slots",
+      "module": "social",
+      "writeScope": "ludy.social.draft",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "connectionId",
+        "days"
+      ],
+      "required": [
+        "connectionId"
+      ],
+      "inputSchemaSha256": "4917598a7d0c5a17d26078f15d051ab25fa4212bcd2092fdc269e4d6643efe50",
+      "outputSchemaSha256": "d4a5656bdc90c3cad315bc492dda71e1a2ab42136e9e060ca9085c3c8b1adc3f"
     },
     {
       "name": "ludy_social_review_queue",
