@@ -314,39 +314,43 @@ describe('the Email campaign send card (#6441)', () => {
     // Another kind of ask has neither line.
     expect(render('en')).not.toContain('engage-email-send');
   });
-  it('renders localized labels for crm.order_shipment_create (#6823) in both languages', () => {
+  it('renders localized server-owned labels for crm.order_shipment_create (#6823, #8195) in both languages even for a minimal { orderId, shipmentId } proposal', () => {
     const shipmentAsk: EngageProposalView = {
       command: 'crm.order.shipment_create_approved',
       about: [
         { label: 'order', value: 'DH-2026-0001' },
         { label: 'party', value: 'Khach A' },
         { label: 'carrier', value: 'GHN' },
-        { label: 'quotedFee', value: '32500.00 VND' },
+        { label: 'quotedFee', value: '32500.00 VND (2026-12-12T03:00:00.000Z)' },
+        { label: 'shipmentRecipient', value: 'Nguyen Van A' },
+        { label: 'shipmentPhone', value: '0901234567' },
+        { label: 'shipmentAddress', value: '123 Le Loi, Q1' },
+        { label: 'shipmentCod', value: '250000.00 VND' },
+        { label: 'shipmentWeight', value: '750 g' },
       ],
       fields: [
         { key: 'orderId', value: 'o-1', long: false },
-        { key: 'quotedFeeVnd', value: '32500.00', long: false },
-        { key: 'codAmountVnd', value: '250000.00', long: false },
-        { key: 'weightGrams', value: '750', long: false },
-        { key: 'recipientName', value: 'Nguyen Van A', long: false },
-        { key: 'recipientPhone', value: '0901234567', long: false },
-        { key: 'recipientAddress', value: '123 Le Loi, Q1', long: false },
-        { key: 'toDistrictId', value: '1450', long: false },
-        { key: 'toWardCode', value: '20804', long: false },
+        { key: 'shipmentId', value: 's-1', long: false },
       ],
     };
     const vi = render('vi', 'pending', shipmentAsk, 'crm.order_shipment_create');
     expect(vi).toContain('Tạo vận đơn GHN từ đơn hàng đã xác nhận');
     expect(vi).toContain('DH-2026-0001');
-    expect(vi).toContain('32500.00 VND');
-    expect(vi).toContain('Phí vận chuyển ước tính (VND)');
-    expect(vi).toContain('Tiền thu hộ COD (VND)');
-    expect(vi).toContain('Địa chỉ giao hàng');
+    expect(vi).toContain('32500.00 VND (2026-12-12T03:00:00.000Z)');
+    expect(vi).toContain('Phí GHN báo giá (từ hệ thống)');
+    expect(vi).toContain('Người nhận (theo báo phí GHN)');
+    expect(vi).toContain('Nguyen Van A');
+    expect(vi).toContain('0901234567');
+    expect(vi).toContain('123 Le Loi, Q1');
+    expect(vi).toContain('250000.00 VND');
+    expect(vi).toContain('750 g');
     const en = render('en', 'pending', shipmentAsk, 'crm.order_shipment_create');
     expect(en).toContain('Create a GHN shipment from a confirmed sales order');
-    expect(en).toContain('Quoted shipping fee (VND)');
-    expect(en).toContain('COD amount (VND)');
-    expect(en).toContain('Delivery address');
+    expect(en).toContain('GHN quoted fee (server quote)');
+    expect(en).toContain('Recipient (from GHN quote)');
+    expect(en).toContain('COD amount (from GHN quote)');
+    expect(en).toContain('Delivery address (from GHN quote)');
+    expect(en).toContain('Parcel weight (from GHN quote)');
   });
 
   it('renders localized labels for crm.sales_order_deliver and crm.sales_order_cancel (#8176) in both languages', () => {
