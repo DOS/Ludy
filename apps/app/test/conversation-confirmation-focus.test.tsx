@@ -962,6 +962,56 @@ describe('conversation confirmation keyboard focus flows (#2358)', () => {
     await click(container.querySelector('[data-testid="sandbox-comment-cancel"]')!);
     expect(activeEl()).toBe(container.querySelector('[data-testid="sandbox-comment-open"]'));
   });
+
+  it('ContactPanel marks grant-linked threads and confirms the link via linkContact (#8188)', async () => {
+    testState.linkContact.mockResolvedValueOnce({ conversationId: 'c1' });
+    const base = makeDetail();
+    const grantDetail: ConversationDetail = {
+      ...base,
+      conversation: {
+        ...base.conversation,
+        contact: {
+          ...base.conversation.contact,
+          partyId: 'p-grant',
+          partyName: 'Công ty Khách',
+          partyLinkedBy: 'grant',
+        },
+      },
+    };
+    testState.qc.setQueryData(['org', 'get'], { role: 'owner', members: [], permissions: [] });
+    testState.qc.setQueryData(['me', 'get'], { userId: 'u1' });
+    testState.qc.setQueryData(['conversations', 'get'], grantDetail);
+    testState.qc.setQueryData(['conversations', 'tasks'], { tasks: [] });
+    testState.qc.setQueryData(['chart', 'get'], { positions: [] });
+
+    const container = await mount(
+      <ContactPanel conversationId="c1" onOpen={() => undefined} onErased={() => undefined} />,
+    );
+    await flush();
+
+    const badge = container.querySelector('[data-testid="contact-grant-linked-badge"]');
+    expect(badge?.textContent).toBe('Linked by an AI app');
+    const confirmBtn = container.querySelector('[data-testid="contact-confirm-link"]')!;
+    expect(confirmBtn.textContent).toBe('Confirm link');
+    await click(confirmBtn);
+    await flush();
+    expect(testState.linkContact).toHaveBeenCalledWith({ conversationId: 'c1', partyId: 'p-grant' });
+
+    // Once person-linked, the AI-linked badge and confirm button are hidden.
+    const personDetail: ConversationDetail = {
+      ...grantDetail,
+      conversation: {
+        ...grantDetail.conversation,
+        contact: {
+          ...grantDetail.conversation.contact,
+          partyLinkedBy: 'person',
+        },
+      },
+    };
+    testState.qc.setQueryData(['conversations', 'get'], personDetail);
+    await flush();
+    expect(container.querySelector('[data-testid="contact-grant-linked"]')).toBeNull();
+  });
 });
 
 describe('PersonalDataSection standalone author erase target', () => {

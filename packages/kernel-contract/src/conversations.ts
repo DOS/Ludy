@@ -16,6 +16,9 @@ export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
 // three). What the AI coworker suggests is never stored; only a person's decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
 export type ConversationIntent = (typeof CONVERSATION_INTENTS)[number];
+// Who linked a conversation to a CRM contact (#8188): a person in Ludy or an AI app via MCP grant.
+export const CONVERSATION_PARTY_LINKED_BY = ['person', 'grant'] as const;
+export type ConversationPartyLinkedBy = (typeof CONVERSATION_PARTY_LINKED_BY)[number];
 // An outbound message: queued (a member wrote it), sending (the worker is making the call), sent, failed (the platform
 // refused it, nothing went out) or unknown (the call may have gone through; never sent again blindly).
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
@@ -132,6 +135,7 @@ const zThreadId = z.string().min(1).max(300).refine(noNul, 'NUL character');
 export const zConversationKind = z.enum(CONVERSATION_KINDS);
 export const zConversationStatus = z.enum(CONVERSATION_STATUSES);
 export const zConversationIntent = z.enum(CONVERSATION_INTENTS);
+export const zConversationPartyLinkedBy = z.enum(CONVERSATION_PARTY_LINKED_BY);
 
 // An image the platform says a customer's message carries, by the address it can be fetched from (personal data: kept only until fetched,
 // at most six days, and never in an audit row, an event, a log or a job). https only; the fetch itself is limited to the platform's media hosts.
@@ -268,6 +272,8 @@ export const zConversationContact = z.strictObject({
   idTail: z.string(),
   partyId: zId.nullable(),
   partyName: z.string().nullable(),
+  // Who linked the thread to this contact (#8188): a person in Ludy ('person') or an AI app via MCP ('grant'), or null when unlinked.
+  partyLinkedBy: zConversationPartyLinkedBy.nullable().optional(),
   // An email thread's sender address (#2439), shown beside the name, which the sender chose: null for every other kind.
   address: z.string().nullable().optional(),
 });

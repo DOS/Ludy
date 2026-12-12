@@ -151,6 +151,7 @@ import {
   type ConversationDetail,
   type ConversationEvent,
   type ConversationKind,
+  type ConversationPartyLinkedBy,
   type ConversationStatus,
   type ConversationIngested,
   type ConversationListed,
@@ -204,6 +205,7 @@ interface ConversationRow {
   external_post_id: string | null;
   identity_id: string | null;
   party_id: string | null;
+  party_linked_by: ConversationPartyLinkedBy | null;
   sender_unverified: boolean;
   status: ConversationStatus;
   assignee_user_id: string | null;
@@ -216,7 +218,7 @@ interface ConversationRow {
   away_reply_last_day: Date | string | null;
 }
 const CONVERSATION_COLUMNS = [
-  'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'sender_unverified', 'status',
+  'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status',
   'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
 ] as const;
 
@@ -1542,13 +1544,23 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
       : undefined;
     if (!fresh) status = 'resolved';
   }
+  const mergedPartyId = target.party_id ?? source.party_id;
+  const mergedPartyLinkedBy: ConversationPartyLinkedBy | null =
+    mergedPartyId === null
+      ? null
+      : target.party_id !== null
+        ? target.party_linked_by === 'person' || (source.party_id === target.party_id && source.party_linked_by === 'person')
+          ? 'person'
+          : target.party_linked_by
+        : source.party_linked_by;
   await ctx.trx
     .updateTable('ludy_kernel.conversation')
     .set({
       last_seq: offset + source.last_seq,
       last_message_at: newer(target.last_message_at, source.last_message_at),
       last_inbound_at: newer(target.last_inbound_at, source.last_inbound_at),
-      party_id: target.party_id ?? source.party_id,
+      party_id: mergedPartyId,
+      party_linked_by: mergedPartyLinkedBy,
       assignee_user_id: target.assignee_user_id ?? source.assignee_user_id,
       status,
       ...(status === 'resolved' ? {} : { resolved_at: null, resolved_by: null }),
@@ -2428,11 +2440,11 @@ async function ingestEvent(
     }
   }
 
-  // The thread, made on first sight. A person's link of this customer's other threads of the same kind (never of the other kind: a
-  // private message's contact is not shown on a public comment) brings its party to the new thread.
+  // The thread, made on first sight. A link on this customer's other threads of the same kind (never of the other kind: a
+  // private message's contact is not shown on a public comment) brings its party and party_linked_by to the new thread, never upgrading 'grant' to 'person' (#8188).
   const linked = await ctx.trx
     .selectFrom('ludy_kernel.conversation')
-    .select('party_id')
+    .select(['party_id', 'party_linked_by'])
     .where('org_id', '=', ctx.orgId)
     .where('identity_id', '=', identity.id)
     .where('kind', '=', event.kind)
@@ -2440,6 +2452,8 @@ async function ingestEvent(
     .orderBy('updated_at', 'desc')
     .limit(1)
     .executeTakeFirst();
+  const inheritedPartyId = event.kind === 'email' && event.verified !== true ? null : (linked?.party_id ?? null);
+  const inheritedPartyLinkedBy = inheritedPartyId !== null ? (linked?.party_linked_by ?? null) : null;
   const referralAdId = event.direction === 'in' && event.kind === 'direct' ? (event.referralAdId ?? null) : null;
   await ctx.trx
     .insertInto('ludy_kernel.conversation')
@@ -2450,7 +2464,8 @@ async function ingestEvent(
       external_thread_id: event.threadId,
       external_post_id: event.postId ?? null,
       identity_id: identity.id,
-      party_id: event.kind === 'email' && event.verified !== true ? null : (linked?.party_id ?? null),
+      party_id: inheritedPartyId,
+      party_linked_by: inheritedPartyLinkedBy,
       subject: event.kind === 'email' ? (event.subject ?? null) : null,
       sender_unverified: event.kind === 'email' && event.verified !== true,
       referral_ad_id: referralAdId,
@@ -2646,6 +2661,7 @@ interface SummaryRow {
   identity_name: string | null;
   external_user_id: string | null;
   party_id: string | null;
+  party_linked_by: string | null;
   party_name: string | null;
   assignee_user_id: string | null;
   last_seq: number;
@@ -2667,7 +2683,7 @@ interface SummaryRow {
 // security decides which threads exist for the viewer.
 const summarySelect = (orgId: string, viewer: string | null) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
-         c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, p.name AS party_name,
+         c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
          c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
          (SELECT m.body FROM ludy_kernel.conversation_message m
           WHERE m.org_id = c.org_id AND m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1) AS preview,
@@ -2691,7 +2707,15 @@ function toSummary(row: SummaryRow): ConversationSummary {
     status: row.status as ConversationSummary['status'],
     channel: { connectionId: row.channel_connection_id, provider: row.provider, displayName: row.channel_name },
     postId: row.external_post_id,
-    contact: { identityId: row.identity_id, displayName: row.identity_name, idTail: tail, partyId: row.party_id, partyName: row.party_name, ...(row.kind === 'email' ? { address: row.external_user_id } : {}) },
+    contact: {
+      identityId: row.identity_id,
+      displayName: row.identity_name,
+      idTail: tail,
+      partyId: row.party_id,
+      partyName: row.party_name,
+      partyLinkedBy: row.party_id ? ((row.party_linked_by as ConversationPartyLinkedBy | null) ?? null) : null,
+      ...(row.kind === 'email' ? { address: row.external_user_id } : {}),
+    },
     assigneeUserId: row.assignee_user_id,
     lastSeq: row.last_seq,
     lastMessageAt: iso(row.last_message_at),
@@ -3209,7 +3233,7 @@ export const conversationReplyPrivately = defineCommand({
     }
     const linked = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select('party_id')
+      .select(['party_id', 'party_linked_by'])
       .where('org_id', '=', ctx.orgId)
       .where('identity_id', '=', identityId)
       .where('kind', '=', 'direct')
@@ -3230,6 +3254,7 @@ export const conversationReplyPrivately = defineCommand({
         parent_conversation_id: parentConv.id,
         identity_id: identityId,
         party_id: linked?.party_id ?? null,
+        party_linked_by: linked?.party_id ? (linked.party_linked_by ?? null) : null,
         reply_window_until: privateReplyDeadline,
         status: 'pending',
         assignee_user_id: me,
@@ -3617,9 +3642,23 @@ export const conversationReplyRecord = defineCommand({
       if (!privateConv || !psidIdentity) return;
       const nextPartyId = privateConv.party_id ?? psidIdentity.party_id ?? null;
       if (privateConv.identity_id === psidIdentity.id && privateConv.party_id === nextPartyId) return;
+      let nextLinkedBy: ConversationPartyLinkedBy | null = privateConv.party_linked_by;
+      if (privateConv.party_id === null && nextPartyId !== null) {
+        const existingDirect = await ctx.trx
+          .selectFrom('ludy_kernel.conversation')
+          .select('party_linked_by')
+          .where('org_id', '=', ctx.orgId)
+          .where('identity_id', '=', psidIdentity.id)
+          .where('kind', '=', 'direct')
+          .where('party_id', '=', nextPartyId)
+          .orderBy('updated_at', 'desc')
+          .limit(1)
+          .executeTakeFirst();
+        nextLinkedBy = (existingDirect?.party_linked_by as ConversationPartyLinkedBy | null | undefined) ?? 'person';
+      }
       await ctx.trx
         .updateTable('ludy_kernel.conversation')
-        .set({ identity_id: psidIdentity.id, party_id: nextPartyId, updated_at: ctx.now })
+        .set({ identity_id: psidIdentity.id, party_id: nextPartyId, party_linked_by: nextLinkedBy, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', privateConv.id)
         .execute();
@@ -4748,6 +4787,92 @@ export const conversationTaskTitleAudit = defineCommand({
   },
 });
 
+export async function linkContactAs(
+  ctx: CommandContext,
+  input: z.infer<typeof zConversationLinkContact>,
+  requestedLinkedBy: ConversationPartyLinkedBy,
+): Promise<{ conversationId: string }> {
+  requireUser(ctx);
+  // Defense-in-depth: an MCP actor can never record a 'person' contact link (#8188).
+  const linkedBy: ConversationPartyLinkedBy = ctx.actor.type === 'user' && ctx.actor.mcp ? 'grant' : requestedLinkedBy;
+  const convPeek = await ctx.trx
+    .selectFrom('ludy_kernel.conversation')
+    .select(['id', 'identity_id', 'kind', 'channel_connection_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.conversationId)
+    .executeTakeFirst();
+  if (!convPeek) throw notFound();
+  await requireConversationWriteAccess(ctx, convPeek.kind, convPeek.channel_connection_id);
+  if (input.partyId) {
+    const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
+    if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
+  }
+  // Lock the target conversation and all matching same-kind verified sibling threads in deterministic id order in PostgreSQL
+  // while returning only the target conversation row (matching erase_contact) so large histories do not transfer unbounded lists.
+  const locked = await sql<{ id: string; identity_id: string | null; kind: string; channel_connection_id: string; party_id: string | null; party_linked_by: string | null }>`
+    WITH locked AS MATERIALIZED (
+      SELECT c.id, c.identity_id, c.kind, c.channel_connection_id, c.party_id, c.party_linked_by
+      FROM ludy_kernel.conversation c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND (
+          c.id = ${convPeek.id}::uuid
+          OR (
+            ${convPeek.identity_id !== null}
+            AND c.identity_id = ${convPeek.identity_id}::uuid
+            AND c.kind = ${convPeek.kind}
+            AND c.sender_unverified = false
+          )
+        )
+      ORDER BY c.id
+      FOR UPDATE OF c
+    )
+    SELECT id, identity_id, kind, channel_connection_id, party_id, party_linked_by
+    FROM locked
+    WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
+  const conversation = locked.rows[0];
+  if (!conversation) throw notFound();
+  if (
+    conversation.identity_id !== convPeek.identity_id ||
+    conversation.kind !== convPeek.kind ||
+    conversation.channel_connection_id !== convPeek.channel_connection_id
+  ) {
+    throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
+  }
+  const nextLinkedBy: ConversationPartyLinkedBy | null = input.partyId === null ? null : linkedBy;
+  if (linkedBy === 'grant' && conversation.party_linked_by === 'person' && conversation.party_id !== null) {
+    // An AI app never overwrites, unlinks, or downgrades a person's confirmed contact link (#8188).
+    if (input.partyId !== conversation.party_id) {
+      throw new DomainError('FORBIDDEN', 403, 'Hội thoại này đã được người dùng gắn với liên hệ, ứng dụng AI không thể thay đổi');
+    }
+    ctx.audit({ conversation_id: conversation.id, party_id: conversation.party_id, party_linked_by: 'person', unchanged: true });
+    return { conversationId: conversation.id };
+  }
+  // A person's click sets party_linked_by = 'person' (including confirming an existing 'grant' link to the same party);
+  // an MCP grant sets 'grant' and never overwrites or downgrades a person's link on verified sibling threads.
+  await ctx.trx
+    .updateTable('ludy_kernel.conversation')
+    .set({ party_id: input.partyId, party_linked_by: nextLinkedBy, updated_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', conversation.id)
+    .execute();
+  if (conversation.identity_id) {
+    let siblings = ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({ party_id: input.partyId, party_linked_by: nextLinkedBy, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('identity_id', '=', conversation.identity_id)
+      .where('kind', '=', conversation.kind)
+      // A thread whose sender nobody vouched for does not get the link from another thread: a person links it (seeing its mark) or it keeps none.
+      .where('sender_unverified', '=', false);
+    if (linkedBy === 'grant') {
+      siblings = siblings.where((eb) => eb.or([eb('party_linked_by', 'is', null), eb('party_linked_by', '!=', 'person')]));
+    }
+    await siblings.execute();
+  }
+  ctx.audit({ conversation_id: conversation.id, party_id: input.partyId, party_linked_by: nextLinkedBy });
+  return { conversationId: conversation.id };
+}
+
 export const conversationLinkContact = defineCommand({
   name: 'kernel.conversation.link_contact',
   input: zConversationLinkContact,
@@ -4755,67 +4880,7 @@ export const conversationLinkContact = defineCommand({
   sideEffect: 'internal',
   access: WRITERS,
   target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
-  handler: async (ctx, input): Promise<{ conversationId: string }> => {
-    requireUser(ctx);
-    const convPeek = await ctx.trx
-      .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'identity_id', 'kind', 'channel_connection_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.conversationId)
-      .executeTakeFirst();
-    if (!convPeek) throw notFound();
-    await requireConversationWriteAccess(ctx, convPeek.kind, convPeek.channel_connection_id);
-    if (input.partyId) {
-      const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.partyId).executeTakeFirst();
-      if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
-    }
-    // Lock the target conversation and all matching same-kind verified sibling threads in deterministic id order in PostgreSQL
-    // while returning only the target conversation row (matching erase_contact) so large histories do not transfer unbounded lists.
-    const locked = await sql<{ id: string; identity_id: string | null; kind: string; channel_connection_id: string }>`
-      WITH locked AS MATERIALIZED (
-        SELECT c.id, c.identity_id, c.kind, c.channel_connection_id
-        FROM ludy_kernel.conversation c
-        WHERE c.org_id = ${ctx.orgId}::uuid
-          AND (
-            c.id = ${convPeek.id}::uuid
-            OR (
-              ${convPeek.identity_id !== null}
-              AND c.identity_id = ${convPeek.identity_id}::uuid
-              AND c.kind = ${convPeek.kind}
-              AND c.sender_unverified = false
-            )
-          )
-        ORDER BY c.id
-        FOR UPDATE OF c
-      )
-      SELECT id, identity_id, kind, channel_connection_id
-      FROM locked
-      WHERE id = ${convPeek.id}::uuid`.execute(ctx.trx);
-    const conversation = locked.rows[0];
-    if (!conversation) throw notFound();
-    if (
-      conversation.identity_id !== convPeek.identity_id ||
-      conversation.kind !== convPeek.kind ||
-      conversation.channel_connection_id !== convPeek.channel_connection_id
-    ) {
-      throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
-    }
-    // A person's decision about who this is: it holds for the customer's other threads of the same kind, never across kinds.
-    await ctx.trx.updateTable('ludy_kernel.conversation').set({ party_id: input.partyId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', conversation.id).execute();
-    if (conversation.identity_id) {
-      await ctx.trx
-        .updateTable('ludy_kernel.conversation')
-        .set({ party_id: input.partyId, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('identity_id', '=', conversation.identity_id)
-        .where('kind', '=', conversation.kind)
-        // A thread whose sender nobody vouched for does not get the link from another thread: a person links it (seeing its mark) or it keeps none.
-        .where('sender_unverified', '=', false)
-        .execute();
-    }
-    ctx.audit({ conversation_id: conversation.id, party_id: input.partyId });
-    return { conversationId: conversation.id };
-  },
+  handler: (ctx, input): Promise<{ conversationId: string }> => linkContactAs(ctx, input, 'person'),
 });
 
 // A person applies an intent to a thread, changes it or clears it (CV3, #2306): their own decision, in their name. What the AI coworker suggests is read

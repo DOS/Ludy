@@ -256,6 +256,10 @@ export function ContactPanel({
   const tRoadmap = useTranslations('projects.roadmap.admin');
   const contactName = useContactName();
   const { canWrite, canWriteDirect, isAdmin } = useMe();
+  const confirmLink = useMutation({
+    mutationFn: (partyId: string) => client.conversations.linkContact({ conversationId, partyId }),
+    onSuccess: refresh,
+  });
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const detailOptions = orpc.conversations.get.queryOptions({ input: { conversationId } });
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
@@ -341,6 +345,30 @@ export function ContactPanel({
               </p>
             ) : (
               <p className="text-xs text-muted-foreground">{t('noParty')}</p>
+            )}
+            {c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && (
+              <div className="space-y-1.5 pt-1" data-testid="contact-grant-linked">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="proposal" data-testid="contact-grant-linked-badge">
+                    {t('grantLinked')}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('grantLinkedHint')}</p>
+                {canWriteThread && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className={TOUCH_BUTTON}
+                    loading={confirmLink.isPending}
+                    data-testid="contact-confirm-link"
+                    onClick={() => confirmLink.mutate(c.contact.partyId as string)}
+                  >
+                    {t('confirmLink')}
+                  </Button>
+                )}
+                {confirmLink.error && <ErrorText>{errorMessage(confirmLink.error)}</ErrorText>}
+              </div>
             )}
             {c.contact.displayName && c.contact.partyName && c.contact.displayName !== c.contact.partyName && (
               <p className="text-xs text-muted-foreground">

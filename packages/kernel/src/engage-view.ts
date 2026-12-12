@@ -189,16 +189,17 @@ async function quoteAbout(trx: Transaction<Database>, orgId: string, p: Record<s
   return out;
 }
 
-// Recording a customer's acceptance (#6820): the quote and its customer, then the customer's message the AI cites (what it says, the channel and the contact), and a verdict of the same
-// deterministic check the approval runs (ok, not in the customer's thread, before the quote was sent, not the customer's or removed, not found), so a person sees a bad citation before approving.
+// Recording a customer's acceptance (#6820, hardened by #8188): the quote and its customer, then the customer's message the AI cites (what it says, the channel and the contact), and a verdict of the same
+// deterministic check the approval runs (ok, not in the customer's thread, linked by an AI app rather than a person, before the quote was sent, not the customer's or removed, not found), so a person sees a bad citation before approving.
 async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const out = await quoteAbout(trx, orgId, p);
   const quoteId = idOf(p.quoteId);
   const messageId = idOf(p.messageId);
   if (!quoteId || !messageId) return out;
-  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; by_customer: boolean | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
+  const { rows } = await sql<{ channel: string | null; provider: string | null; contact: string | null; said: string | null; direction: string | null; removed: boolean | null; same_party: boolean | null; person_linked: boolean | null; by_customer: boolean | null; after_send: boolean | null; found: boolean | null; sent: boolean | null }>`
     SELECT cc.display_name AS channel, cc.provider AS provider, a.display_name AS contact, m.body AS said, m.direction AS direction,
            (m.platform_removed_at IS NOT NULL) AS removed, (q.party_id IS NOT NULL AND q.party_id = c.party_id) AS same_party,
+           (c.party_linked_by = 'person') AS person_linked,
            (m.author_identity_id IS NOT NULL AND m.author_identity_id = c.identity_id AND NOT c.sender_unverified AND (m.kind <> 'email' OR m.sender_verified IS TRUE)) AS by_customer,
            (q.sent_at IS NOT NULL AND m.sent_at > q.sent_at AND m.received_at > q.sent_at) AS after_send, (m.id IS NOT NULL) AS found, (q.sent_at IS NOT NULL) AS sent
     FROM ludy_crm.quote q
@@ -217,7 +218,19 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   if (row.channel || row.provider) push(out, 'channel', [row.provider, row.channel].filter(Boolean).join(': '));
   push(out, 'contact', row.contact);
   push(out, 'customerMessage', row.said, 600);
-  push(out, 'citationState', row.direction !== 'in' || row.removed || !row.by_customer ? 'not_customer' : !row.same_party ? 'wrong_thread' : !row.after_send ? 'before_send' : 'ok');
+  push(
+    out,
+    'citationState',
+    row.direction !== 'in' || row.removed || !row.by_customer
+      ? 'not_customer'
+      : !row.same_party
+        ? 'wrong_thread'
+        : !row.person_linked
+          ? 'grant_linked'
+          : !row.after_send
+            ? 'before_send'
+            : 'ok',
+  );
   return out;
 }
 

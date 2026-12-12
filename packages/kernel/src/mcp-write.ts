@@ -13,6 +13,7 @@ import {
   conversationNoteAdd,
   conversationReopen,
   conversationResolve,
+  linkContactAs,
 } from './conversations.ts';
 import { createPartyAs, fillPartyContactFromConversation } from './parties.ts';
 import { zPartyCreate, zPartyFillContact } from '@ludy/kernel-contract';
@@ -29,7 +30,17 @@ export const mcpConversationAssign = twin('kernel.mcp.conversation_assign', conv
 export const mcpConversationResolve = twin('kernel.mcp.conversation_resolve', conversationResolve);
 export const mcpConversationReopen = twin('kernel.mcp.conversation_reopen', conversationReopen);
 export const mcpConversationNote = twin('kernel.mcp.conversation_note', conversationNoteAdd);
-export const mcpConversationLinkContact = twin('kernel.mcp.conversation_link_contact', conversationLinkContact);
+// Linking a conversation to a contact as an AI app (#8188): records `party_linked_by = 'grant'`, never `'person'`, and never alters a person's confirmed link.
+export const mcpConversationLinkContact = defineCommand({
+  name: 'kernel.mcp.conversation_link_contact',
+  input: conversationLinkContact.input,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  mcp: { scope: SCOPE },
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: (ctx, input) => linkContactAs(ctx, input, 'grant'),
+});
 
 // A contact the agent adds: the same checks as a person's (the tax code is unique, the fields are normalized), stored as `external`, a value nobody at the company vouched for.
 export const mcpPartyCreate = defineCommand({

@@ -351,41 +351,59 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
 
   it('lets the engage context update a thread\'s assignee, status, resolution and contact, and nothing else of it, and read its messages', async () => {
     const g = await grant(orgId, users.owner);
-    await inWrite(g, ENGAGE, async (attempt, c) => {
-      expect((await c.query(`SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE conversation_id = $1`, [s.conv])).rows[0].n).toBe(1);
-      expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.admin, orgId])).toBeNull();
-      expect(await attempt(`UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now(), resolved_by = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.owner, orgId])).toBeNull();
-      expect(await attempt(`UPDATE ludy_kernel.conversation SET party_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, s.party, orgId])).toBeNull();
-      // A thread another member resolved keeps them when only its assignee or contact changes; the grantor becomes the resolver only when the resolution itself changes.
-      expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv2, users.owner, orgId])).toBeNull();
-      expect((await c.query(`SELECT resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [s.conv2])).rows[0].resolved_by).toBe(users.admin);
-      refused('a resolution taken over by the grantor without reopening it', await attempt(`UPDATE ludy_kernel.conversation SET resolved_by = $2 WHERE org_id = $3 AND id = $1`, [s.conv2, users.member, orgId]));
-      for (const [label, set] of [
-        ['its channel', `channel_connection_id = '${randomUUID()}'`],
-        ['its kind', `kind = 'direct'`],
-        ['its sender', `identity_id = NULL`],
-        ['its external id', `external_thread_id = 'x'`],
-        ['its counter', `last_seq = 9`],
-        ['its subject', `subject = 'đổi chủ đề'`],
-        ['its reply window', `reply_window_until = now()`],
-        ['a status that is not one', `status = 'archived'`],
-        ['a resolver that is not the grantor', `resolved_by = '${users.admin}'`],
-        ['its sender mark', `sender_unverified = true`],
-      ] as const) {
-        refused(`a thread with ${label} changed`, await attempt(`UPDATE ludy_kernel.conversation SET ${set} WHERE org_id = $2 AND id = $1`, [s.conv, orgId]));
-      }
-      await kept('a thread deleted', c, attempt, 'ludy_kernel.conversation', s.conv as string);
-      refused('a thread made', await attempt(`INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, last_seq) VALUES ($1, $2, $3, 'comment_thread', 'made', 0)`, [orgId, randomUUID(), s.conn]));
-      // A message is never written, edited or removed.
-      refused('a message made', await attempt(`INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body) VALUES ($1, $2, $3, $4, 'comment_thread', 2, 'out', now(), 'member', 'x')`, [orgId, randomUUID(), s.conv, s.conn]));
-      refused('a message edited', await attempt(`UPDATE ludy_kernel.conversation_message SET body = 'sửa' WHERE org_id = $2 AND id = $1`, [s.msg, orgId]));
-      await kept('a message deleted', c, attempt, 'ludy_kernel.conversation_message', s.msg as string);
-      // A note, by the grantor, never edited or removed, and not on a thread of another org.
-      expect(await attempt(`INSERT INTO ludy_kernel.conversation_note (org_id, id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, $4, 'Dy ghi')`, [orgId, randomUUID(), s.conv, users.owner])).toBeNull();
-      refused('a note by someone else', await attempt(`INSERT INTO ludy_kernel.conversation_note (org_id, id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, $4, 'giả')`, [orgId, randomUUID(), s.conv, users.admin]));
-      refused('a note edited', await attempt(`UPDATE ludy_kernel.conversation_note SET body = 'sửa' WHERE org_id = $2 AND id = $1`, [s.note, orgId]));
-      await kept('a note deleted', c, attempt, 'ludy_kernel.conversation_note', s.note as string);
-    });
+    const personConv = randomUUID();
+    await q(`INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, last_seq, last_message_at, last_inbound_at) VALUES ($1, $2, $3, 'comment_thread', $4, $5, $6, 'person', 1, now(), now())`, [orgId, personConv, s.conn, `t-person-${personConv.slice(0, 8)}`, s.ident, s.party]);
+    try {
+      await inWrite(g, ENGAGE, async (attempt, c) => {
+        expect((await c.query(`SELECT count(*)::int AS n FROM ludy_kernel.conversation_message WHERE conversation_id = $1`, [s.conv])).rows[0].n).toBe(1);
+        expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.admin, orgId])).toBeNull();
+        expect(await attempt(`UPDATE ludy_kernel.conversation SET status = 'resolved', resolved_at = now(), resolved_by = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, users.owner, orgId])).toBeNull();
+        expect(await attempt(`UPDATE ludy_kernel.conversation SET party_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, s.party, orgId])).toBeNull();
+        // Linking via MCP without naming party_linked_by is stamped 'grant' by agent_write_guard, never left null or promoted to 'person' (#8188).
+        expect((await c.query(`SELECT party_linked_by FROM ludy_kernel.conversation WHERE id = $1`, [s.conv])).rows[0].party_linked_by).toBe('grant');
+        refused('promoting a grant link to person', await attempt(`UPDATE ludy_kernel.conversation SET party_linked_by = 'person', updated_at = now() WHERE org_id = $2 AND id = $1`, [s.conv, orgId]));
+        refused('unlinking without clearing party_linked_by', await attempt(`UPDATE ludy_kernel.conversation SET party_id = NULL, updated_at = now() WHERE org_id = $2 AND id = $1`, [s.conv, orgId]));
+        expect(await attempt(`UPDATE ludy_kernel.conversation SET party_id = NULL, party_linked_by = NULL, updated_at = now() WHERE org_id = $2 AND id = $1`, [s.conv, orgId])).toBeNull();
+        refused('linking a contact as person from MCP', await attempt(`UPDATE ludy_kernel.conversation SET party_id = $2, party_linked_by = 'person', updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, s.party, orgId]));
+        expect(await attempt(`UPDATE ludy_kernel.conversation SET party_id = $2, party_linked_by = 'grant', updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv, s.party, orgId])).toBeNull();
+        // A person-linked conversation cannot have its contact link altered or downgraded by MCP, while unrelated fields (assignee) still update cleanly (#8188).
+        expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [personConv, users.admin, orgId])).toBeNull();
+        expect((await c.query(`SELECT party_linked_by FROM ludy_kernel.conversation WHERE id = $1`, [personConv])).rows[0].party_linked_by).toBe('person');
+        refused('downgrading a person link to grant', await attempt(`UPDATE ludy_kernel.conversation SET party_linked_by = 'grant', updated_at = now() WHERE org_id = $2 AND id = $1`, [personConv, orgId]));
+        refused('unlinking a person-linked conversation', await attempt(`UPDATE ludy_kernel.conversation SET party_id = NULL, party_linked_by = NULL, updated_at = now() WHERE org_id = $2 AND id = $1`, [personConv, orgId]));
+        // A thread another member resolved keeps them when only its assignee or contact changes; the grantor becomes the resolver only when the resolution itself changes.
+        expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv2, users.owner, orgId])).toBeNull();
+        expect((await c.query(`SELECT resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [s.conv2])).rows[0].resolved_by).toBe(users.admin);
+        refused('a resolution taken over by the grantor without reopening it', await attempt(`UPDATE ludy_kernel.conversation SET resolved_by = $2 WHERE org_id = $3 AND id = $1`, [s.conv2, users.member, orgId]));
+        for (const [label, set] of [
+          ['its channel', `channel_connection_id = '${randomUUID()}'`],
+          ['its kind', `kind = 'direct'`],
+          ['its sender', `identity_id = NULL`],
+          ['its external id', `external_thread_id = 'x'`],
+          ['its counter', `last_seq = 9`],
+          ['its subject', `subject = 'đổi chủ đề'`],
+          ['its reply window', `reply_window_until = now()`],
+          ['a status that is not one', `status = 'archived'`],
+          ['a resolver that is not the grantor', `resolved_by = '${users.admin}'`],
+          ['its sender mark', `sender_unverified = true`],
+        ] as const) {
+          refused(`a thread with ${label} changed`, await attempt(`UPDATE ludy_kernel.conversation SET ${set} WHERE org_id = $2 AND id = $1`, [s.conv, orgId]));
+        }
+        await kept('a thread deleted', c, attempt, 'ludy_kernel.conversation', s.conv as string);
+        refused('a thread made', await attempt(`INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, last_seq) VALUES ($1, $2, $3, 'comment_thread', 'made', 0)`, [orgId, randomUUID(), s.conn]));
+        // A message is never written, edited or removed.
+        refused('a message made', await attempt(`INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body) VALUES ($1, $2, $3, $4, 'comment_thread', 2, 'out', now(), 'member', 'x')`, [orgId, randomUUID(), s.conv, s.conn]));
+        refused('a message edited', await attempt(`UPDATE ludy_kernel.conversation_message SET body = 'sửa' WHERE org_id = $2 AND id = $1`, [s.msg, orgId]));
+        await kept('a message deleted', c, attempt, 'ludy_kernel.conversation_message', s.msg as string);
+        // A note, by the grantor, never edited or removed, and not on a thread of another org.
+        expect(await attempt(`INSERT INTO ludy_kernel.conversation_note (org_id, id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, $4, 'Dy ghi')`, [orgId, randomUUID(), s.conv, users.owner])).toBeNull();
+        refused('a note by someone else', await attempt(`INSERT INTO ludy_kernel.conversation_note (org_id, id, conversation_id, author_user_id, body) VALUES ($1, $2, $3, $4, 'giả')`, [orgId, randomUUID(), s.conv, users.admin]));
+        refused('a note edited', await attempt(`UPDATE ludy_kernel.conversation_note SET body = 'sửa' WHERE org_id = $2 AND id = $1`, [s.note, orgId]));
+        await kept('a note deleted', c, attempt, 'ludy_kernel.conversation_note', s.note as string);
+      });
+    } finally {
+      await q(`DELETE FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`, [orgId, personConv]);
+    }
   });
 
   it('lets the engage context add a contact that is external, a deal of the grantor and its stage, and nothing else of them', async () => {

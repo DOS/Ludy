@@ -13040,6 +13040,9 @@ export const vi = {
         tasksCount: '{count} việc',
       },
       party: 'Liên hệ',
+      grantLinked: 'Liên kết bởi ứng dụng AI',
+      grantLinkedHint: 'Chưa được người xác nhận. Xác nhận nếu đúng là liên hệ này, hoặc đổi hay bỏ liên kết bên dưới.',
+      confirmLink: 'Xác nhận liên kết',
       noParty: 'Chưa gắn với liên hệ nào. Một bình luận hay tin nhắn không phải là sự đồng ý để đưa người đó vào danh bạ, nên chỉ người dùng mới gắn được.',
       identity: 'Tên trên nền tảng',
       others: 'Hội thoại khác của khách này',
@@ -19396,6 +19399,7 @@ export const vi = {
     engageAboutValue: {
       citation_ok: 'Nằm trong cuộc trò chuyện của khách này và viết sau lần gửi báo giá',
       citation_wrong_thread: 'Không nằm trong cuộc trò chuyện của khách này: duyệt sẽ bị từ chối',
+      citation_grant_linked: 'Liên kết bởi ứng dụng AI, chưa được người xác nhận: duyệt sẽ bị từ chối',
       citation_before_send: 'Viết trước lần gửi báo giá gần nhất: duyệt sẽ bị từ chối',
       citation_not_customer: 'Không phải tin khách viết, hoặc đã bị gỡ trên kênh: duyệt sẽ bị từ chối',
       citation_missing: 'Không tìm thấy tin nhắn: duyệt sẽ bị từ chối',

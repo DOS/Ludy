@@ -180,12 +180,12 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     const empty = await exec<Quote>('crm.quote.save', { dealId, lines: [] });
     const ready = await exec<Quote>('crm.quote.save', { quoteId: empty.id, version: empty.version, lines: [item()] });
     const quote = (await exec<{ quote: Quote }>('crm.quote.send', { quoteId: ready.id, version: ready.version, via: 'link' })).quote;
-    const cited = async (linkTo: string | null, at: Date) => {
+    const cited = async (linkTo: string | null, at: Date, linkedBy: 'person' | 'grant' = 'person') => {
       const threadId = `thread-${randomUUID().slice(0, 8)}`;
       const event = { kind: 'comment_thread' as const, threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in' as const, contact: { id: `u-${threadId}`, name: 'Trần Thị Khách' }, text: 'Đồng ý nhé, chốt giúp mình', at: at.toISOString() };
       await h.system('conversations', 'kernel.conversation.ingest', { connectionId, events: [event] });
       const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
-      if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
+      if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = $4 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo, linkedBy]);
       return (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, conversation])).rows[0]?.id as string;
     };
     const verdict = async (messageId: string) => {
@@ -204,6 +204,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       ]),
     );
     expect(await verdict(await cited(null, new Date(Date.now() + 5_000)))).toBe('wrong_thread');
+    expect(await verdict(await cited(partyId, new Date(Date.now() + 5_000), 'grant'))).toBe('grant_linked');
     expect(await verdict(await cited(partyId, new Date(Date.UTC(2020, 0, 1))))).toBe('before_send');
     const skewed = await cited(partyId, new Date(Date.now() + 5_000));
     await h.q(

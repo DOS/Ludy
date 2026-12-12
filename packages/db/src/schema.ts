@@ -1356,13 +1356,20 @@ export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email'] as const
 export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
 // The intent a person applies to a conversation (CV3, #2306); what the AI coworker suggests is never stored, only this decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
+// Who linked a conversation to a CRM contact (#8188): a person in Ludy or an AI app via MCP grant.
+export const CONVERSATION_PARTY_LINKED_BY = ['person', 'grant'] as const;
 export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
 export const MESSAGE_HIDE_REQUESTS = ['hide', 'unhide'] as const;
 export type ConversationTable = Refine<
   G.KernelConversationTable,
-  { kind: (typeof CONVERSATION_KINDS)[number]; status: Generated<(typeof CONVERSATION_STATUSES)[number]>; intent: (typeof CONVERSATION_INTENTS)[number] | null }
+  {
+    kind: (typeof CONVERSATION_KINDS)[number];
+    status: Generated<(typeof CONVERSATION_STATUSES)[number]>;
+    intent: (typeof CONVERSATION_INTENTS)[number] | null;
+    party_linked_by: (typeof CONVERSATION_PARTY_LINKED_BY)[number] | null;
+  }
 >;
 export type ConversationMessageTable = Refine<
   G.KernelConversationMessageTable,

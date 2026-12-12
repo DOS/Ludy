@@ -152,7 +152,7 @@ suite('the Engage R1 write tools (#3861)', () => {
     expect(await one(`SELECT author_user_id, body FROM ludy_kernel.conversation_note WHERE id = $1`, [note.noteId])).toMatchObject({ author_user_id: users.owner });
     const party = await run<{ partyId: string }>('kernel.mcp.party_create', { kind: 'person', name: 'Khách Dy tạo', phone: '0901234567' }, g);
     await run('kernel.mcp.conversation_link_contact', { conversationId: thread, partyId: party.partyId }, g);
-    expect((await one(`SELECT party_id FROM ludy_kernel.conversation WHERE id = $1`, [thread])).party_id).toBe(party.partyId);
+    expect(await one(`SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE id = $1`, [thread])).toMatchObject({ party_id: party.partyId, party_linked_by: 'grant' });
     await run('kernel.mcp.conversation_resolve', { conversationId: thread }, g);
     expect(await one(`SELECT status, resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [thread])).toMatchObject({ status: 'resolved', resolved_by: users.owner });
     await run('kernel.mcp.conversation_reopen', { conversationId: thread }, g);
@@ -186,7 +186,7 @@ suite('the Engage R1 write tools (#3861)', () => {
     const g = await dy();
     const party = await run<{ partyId: string }>('kernel.mcp.party_create', { kind: 'person', name: 'Khách quay lại' }, g);
     await run('kernel.mcp.conversation_link_contact', { conversationId: thread, partyId: party.partyId }, g);
-    expect(await one(`SELECT party_id, resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [other])).toMatchObject({ party_id: party.partyId, resolved_by: users.admin });
+    expect(await one(`SELECT party_id, party_linked_by, resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [other])).toMatchObject({ party_id: party.partyId, party_linked_by: 'grant', resolved_by: users.admin });
     await run('kernel.mcp.conversation_assign', { conversationId: other, assigneeUserId: users.member }, g);
     expect(await one(`SELECT assignee_user_id, resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [other])).toMatchObject({ assignee_user_id: users.member, resolved_by: users.admin });
   });

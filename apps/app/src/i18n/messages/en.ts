@@ -13039,6 +13039,9 @@ export const en = {
         tasksCount: '{count} tasks',
       },
       party: 'Contact',
+      grantLinked: 'Linked by an AI app',
+      grantLinkedHint: 'Not confirmed by a person yet. Confirm if this is the right contact, or change or unlink it below.',
+      confirmLink: 'Confirm link',
       noParty: 'Not linked to a contact. A comment or a message is not consent to be in the address book, so only a person links it.',
       identity: 'Name on the platform',
       others: 'This customer’s other conversations',
@@ -19397,6 +19400,7 @@ export const en = {
     engageAboutValue: {
       citation_ok: 'In this customer\'s thread and written after the quote was sent',
       citation_wrong_thread: 'Not in this customer\'s thread: approving will be refused',
+      citation_grant_linked: 'Linked by an AI app, not by a person: approving will be refused',
       citation_before_send: 'Written before the quote was last sent: approving will be refused',
       citation_not_customer: 'Not a message the customer wrote, or removed on the platform: approving will be refused',
       citation_missing: 'Message not found: approving will be refused',

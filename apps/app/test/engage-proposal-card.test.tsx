@@ -141,8 +141,8 @@ describe('the card of an AI coworker\'s ask', () => {
         { label: 'citationState', value: state },
       ]);
     const words = {
-      vi: { kind: 'Ghi nhận khách đã chấp nhận báo giá này', label: 'Tin nhắn của khách mà AI dẫn ra', ok: 'viết sau lần gửi báo giá', wrong: 'Không nằm trong cuộc trò chuyện của khách này' },
-      en: { kind: 'Record that the customer accepted this quote', label: 'Customer message the AI cites', ok: 'written after the quote was sent', wrong: 'Not in this customer' },
+      vi: { kind: 'Ghi nhận khách đã chấp nhận báo giá này', label: 'Tin nhắn của khách mà AI dẫn ra', ok: 'viết sau lần gửi báo giá', wrong: 'Không nằm trong cuộc trò chuyện của khách này', grant: 'Liên kết bởi ứng dụng AI, chưa được người xác nhận' },
+      en: { kind: 'Record that the customer accepted this quote', label: 'Customer message the AI cites', ok: 'written after the quote was sent', wrong: 'Not in this customer', grant: 'Linked by an AI app, not by a person' },
     } as const;
     for (const locale of ['vi', 'en'] as const) {
       const ok = render(locale, 'pending', about('ok'), 'crm.quote_accept');
@@ -151,6 +151,7 @@ describe('the card of an AI coworker\'s ask', () => {
       expect(ok, locale).toContain(words[locale].ok);
       expect(ok, locale).toContain('Đồng ý nhé, chốt giúp mình');
       expect(render(locale, 'pending', about('wrong_thread'), 'crm.quote_accept'), locale).toContain(words[locale].wrong);
+      expect(render(locale, 'pending', about('grant_linked'), 'crm.quote_accept'), locale).toContain(words[locale].grant);
       expect(ok, locale).not.toContain('engageAbout');
     }
   });

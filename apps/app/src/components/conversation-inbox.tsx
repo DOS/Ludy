@@ -979,6 +979,13 @@ export function ConversationThread({
                 {c.channel.displayName}
                 {c.contact.partyName && c.contact.displayName ? ` · ${c.contact.displayName}` : ''}
               </p>
+              {c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && (
+                <div className="mt-1">
+                  <Badge variant="proposal" data-testid="thread-grant-linked-badge">
+                    {t('contact.grantLinked')}
+                  </Badge>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={c.status === 'new' ? 'default' : 'outline'} data-testid="conversation-status">

@@ -5055,6 +5055,7 @@ export interface KernelConversationTable {
   sender_unverified: Generated<boolean>;
   referral_ad_id: string | null;
   away_reply_last_day: string | null;
+  party_linked_by: string | null;
 }
 
 /** ludy_kernel.currency */

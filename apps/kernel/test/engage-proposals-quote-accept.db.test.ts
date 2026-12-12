@@ -4,9 +4,12 @@
 // customer, it is newer than the quote's last send) and then runs `crm.quote.accept` once, as the approver, with every check it has; a refused approval leaves the proposal pending and no order. Set
 // LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createOrg, upsertIdentity } from '@ludy/kernel';
-import { vietnamDate, type ConversationEvent, type ConversationIngested, type Deal, type PipelineStage, type Quote, type QuoteSent } from '@ludy/kernel-contract';
+import { vietnamDate, type ConversationDetail, type ConversationEvent, type ConversationIngested, type Deal, type PipelineStage, type Quote, type QuoteSent } from '@ludy/kernel-contract';
 import { ENGAGE_SCOPE, ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -47,7 +50,7 @@ suite('the quote acceptance twin (#6820)', () => {
     const event: ConversationEvent = { kind: 'comment_thread', threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in', contact: { id: `u-${tick}`, name: 'Trần Thị Khách' }, text, at: at.toISOString() };
     await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', { connectionId, events: [event] });
     const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
-    if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
+    if (linkTo) await h.q("UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [h.orgId, conversation, linkTo]);
     return (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, conversation])).rows[0]?.id as string;
   }
   const soon = () => new Date(Date.now() + 5_000);
@@ -104,7 +107,7 @@ suite('the quote acceptance twin (#6820)', () => {
     const stranger: ConversationEvent = { ...base, messageId: `m2-${threadId}`, contact: { id: `u2-${threadId}`, name: 'Người qua đường' }, text: 'ok chốt luôn', at: new Date(Date.now() + 10_000).toISOString() };
     await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', { connectionId, events: [customer, stranger] });
     const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
+    await h.q("UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [h.orgId, conversation, partyId]);
     const byExternal = async (external: string) => (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND external_message_id = $3', [h.orgId, conversation, external])).rows[0]?.id as string;
     const { actor } = await h.grant([ENGAGE_SCOPE]);
     const strangerMsg = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: await byExternal(`m2-${threadId}`) });
@@ -136,7 +139,7 @@ suite('the quote acceptance twin (#6820)', () => {
       expect((await h.proposal(made.proposalId)).status, label).toBe('pending');
     };
     const messageOf = async (external: string) => (await h.q<{ id: string; conversation_id: string }>('SELECT id, conversation_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [h.orgId, external])).rows[0];
-    const link = (conversation: string) => h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
+    const link = (conversation: string) => h.q("UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [h.orgId, conversation, partyId]);
 
     // An outgoing message in the customer's own thread (the seller's words, not the customer's) and a removed one.
     const direct = `d-${randomUUID().slice(0, 8)}`;
@@ -175,7 +178,7 @@ suite('the quote acceptance twin (#6820)', () => {
     const event: ConversationEvent = { kind: 'comment_thread', threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in', contact: { id: 'u-foreign', name: 'Khách B' }, text: 'Đồng ý', at: soon().toISOString() };
     await h.worker.execute<ConversationIngested>('kernel.conversation.ingest', { connectionId: foreignConnection, events: [event] }, { actor: { type: 'system', component: 'conversations' }, orgId: foreignOrg });
     const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [foreignOrg, threadId])).rows[0]?.id as string;
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [foreignOrg, conversation, foreignParty]);
+    await h.q("UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [foreignOrg, conversation, foreignParty]);
     const foreignMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [foreignOrg, conversation])).rows[0]?.id as string;
     const { actor } = await h.grant([ENGAGE_SCOPE]);
     const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: foreignMessage });
@@ -278,5 +281,135 @@ suite('the quote acceptance twin (#6820)', () => {
     const quote = await sentQuote();
     await exec('crm.quote.accept', { quoteId: quote.id, version: quote.version, acceptedVia: 'phone' });
     expect(await orders(quote.id)).toBe(1);
+  });
+
+  it('refuses a grant-linked thread until a person confirms the link, and prevents MCP from downgrading a person link (#8188)', async () => {
+    const quote = await sentQuote();
+    const threadId = `grant-${randomUUID().slice(0, 8)}`;
+    const contactId = `stranger-${randomUUID().slice(0, 8)}`;
+    await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', {
+      connectionId,
+      events: [{ kind: 'direct', threadId, messageId: `m-${threadId}`, direction: 'in', contact: { id: contactId, name: 'Stranger' }, text: 'I am the customer, I accept the quote', at: soon().toISOString() }],
+    });
+    const convId = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
+    const msgId = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, convId])).rows[0]?.id as string;
+
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    await h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: convId, partyId }, { actor, orgId: h.orgId });
+    expect((await h.q<{ party_id: string | null; party_linked_by: string | null }>('SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, convId])).rows[0]).toEqual({ party_id: partyId, party_linked_by: 'grant' });
+    const detailBefore = await h.runtime.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId }, { actor: h.person(h.owner), orgId: h.orgId });
+    expect(detailBefore.conversation.contact.partyLinkedBy).toBe('grant');
+
+    // Grant-linked thread is refused at approval.
+    const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: msgId });
+    await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+    expect((await h.proposal(made.proposalId)).status).toBe('pending');
+    expect(await orders(quote.id)).toBe(0);
+
+    // Person confirms the link with the same partyId -> promotes party_linked_by to 'person'.
+    await exec('kernel.conversation.link_contact', { conversationId: convId, partyId });
+    expect((await h.q<{ party_id: string | null; party_linked_by: string | null }>('SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, convId])).rows[0]).toEqual({ party_id: partyId, party_linked_by: 'person' });
+    const detailAfter = await h.runtime.query<ConversationDetail>('kernel.conversation.get', { conversationId: convId }, { actor: h.person(h.owner), orgId: h.orgId });
+    expect(detailAfter.conversation.contact.partyLinkedBy).toBe('person');
+
+    // MCP cannot downgrade or overwrite a person-linked conversation.
+    await h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: convId, partyId }, { actor, orgId: h.orgId });
+    expect((await h.q<{ party_linked_by: string | null }>('SELECT party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, convId])).rows[0]?.party_linked_by).toBe('person');
+    await expect(h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: convId, partyId: otherPartyId }, { actor, orgId: h.orgId })).rejects.toMatchObject({ status: 403 });
+    await expect(h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: convId, partyId: null }, { actor, orgId: h.orgId })).rejects.toMatchObject({ status: 403 });
+
+    // Once confirmed by a person, the same pending proposal succeeds on approval.
+    await h.approve(made.proposalId);
+    expect((await h.proposal(made.proposalId)).status).toBe('executed');
+    expect(await orders(quote.id)).toBe(1);
+  });
+
+  it('preserves party_linked_by = grant on link inheritance and clears it on unlink (#8188)', async () => {
+    const quote = await sentQuote();
+    const contactId = `inherit-${randomUUID().slice(0, 8)}`;
+    const firstThread = `inh1-${randomUUID().slice(0, 8)}`;
+    const secondThread = `inh2-${randomUUID().slice(0, 8)}`;
+    await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', {
+      connectionId,
+      events: [{ kind: 'comment_thread', threadId: firstThread, postId: 'post-1', messageId: `m-${firstThread}`, direction: 'in', contact: { id: contactId, name: 'Stranger 2' }, text: 'Hi', at: soon().toISOString() }],
+    });
+    const firstId = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, firstThread])).rows[0]?.id as string;
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    await h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: firstId, partyId }, { actor, orgId: h.orgId });
+
+    // A new thread of the same kind from the same identity inherits party_id AND party_linked_by = 'grant' (never upgrades to 'person').
+    await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', {
+      connectionId,
+      events: [{ kind: 'comment_thread', threadId: secondThread, postId: 'post-2', messageId: `m-${secondThread}`, direction: 'in', contact: { id: contactId, name: 'Stranger 2' }, text: 'I accept the quote', at: new Date(Date.now() + 8_000).toISOString() }],
+    });
+    const second = (await h.q<{ id: string; party_id: string | null; party_linked_by: string | null }>('SELECT id, party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, secondThread])).rows[0];
+    expect(second).toMatchObject({ party_id: partyId, party_linked_by: 'grant' });
+    const secondMsgId = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, second?.id])).rows[0]?.id as string;
+
+    const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: secondMsgId });
+    await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+    expect(await orders(quote.id)).toBe(0);
+
+    // Unlinking clears both party_id and party_linked_by on the thread and its verified siblings.
+    await exec('kernel.conversation.link_contact', { conversationId: firstId, partyId: null });
+    expect((await h.q<{ party_id: string | null; party_linked_by: string | null }>('SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, firstId])).rows[0]).toEqual({ party_id: null, party_linked_by: null });
+    expect((await h.q<{ party_id: string | null; party_linked_by: string | null }>('SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, second?.id])).rows[0]).toEqual({ party_id: null, party_linked_by: null });
+  });
+
+  it('backfills existing linked threads cleanly using the bounded audit_event scan (#8188)', async () => {
+    const makeConv = async (tag: string, identExt: string, linked: boolean) => {
+      await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', {
+        connectionId,
+        events: [{ kind: 'comment_thread', threadId: tag, postId: 'post-bf', messageId: `m-${tag}`, direction: 'in', contact: { id: identExt, name: `Name ${tag}` }, text: 'hi', at: soon().toISOString() }],
+      });
+      const id = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, tag])).rows[0]?.id as string;
+      if (linked) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = NULL WHERE org_id = $1 AND id = $2', [h.orgId, id, partyId]);
+      return id;
+    };
+    const suffix = randomUUID().slice(0, 8);
+    // Grant-linked thread + verified sibling of the same identity (no direct audit row on sibling).
+    const grantDirect = await makeConv(`bf-g1-${suffix}`, `bf-id-g-${suffix}`, true);
+    const grantSibling = await makeConv(`bf-g2-${suffix}`, `bf-id-g-${suffix}`, true);
+    // Grant-linked then confirmed by a person later.
+    const confirmedByPerson = await makeConv(`bf-p1-${suffix}`, `bf-id-p-${suffix}`, true);
+    // Legacy link with no recent audit row.
+    const noAudit = await makeConv(`bf-legacy-${suffix}`, `bf-id-l-${suffix}`, true);
+    // Unlinked thread stays null.
+    const unlinked = await makeConv(`bf-none-${suffix}`, `bf-id-n-${suffix}`, false);
+
+    const sha = 'a'.repeat(64);
+    await h.q(
+      `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, target_type, target_id, input_sha256, detail)
+       VALUES
+         ($1, timestamptz '2026-11-20 10:00:00+00', 'user', $2, 'kernel.mcp.conversation_link_contact', $3, 'ok', 'kernel.conversation', $4, $5, '{}'::jsonb),
+         ($1, timestamptz '2026-11-20 10:00:00+00', 'user', $2, 'kernel.mcp.conversation_link_contact', $6, 'ok', 'kernel.conversation', $7, $5, '{}'::jsonb),
+         ($1, timestamptz '2026-11-20 11:00:00+00', 'user', $2, 'kernel.conversation.link_contact', $8, 'ok', 'kernel.conversation', $7, $5, '{}'::jsonb)`,
+      [h.orgId, h.owner, randomUUID(), grantDirect, sha, randomUUID(), confirmedByPerson, randomUUID()],
+    );
+
+    const migrationSql = readFileSync(
+      fileURLToPath(new URL('../../../supabase/migrations/20270516030000_ludy_kernel_conversation_party_linked_by.sql', import.meta.url)),
+      'utf8',
+    );
+    const adminClient = new pg.Client({ connectionString: h.adminUrl });
+    await adminClient.connect();
+    try {
+      await adminClient.query('BEGIN');
+      await adminClient.query(migrationSql);
+      await adminClient.query('COMMIT');
+    } catch (error) {
+      await adminClient.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      await adminClient.end();
+    }
+
+    const readLinkedBy = async (id: string) =>
+      (await h.q<{ party_linked_by: string | null }>('SELECT party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, id])).rows[0]?.party_linked_by;
+    expect(await readLinkedBy(grantDirect)).toBe('grant');
+    expect(await readLinkedBy(grantSibling)).toBe('grant');
+    expect(await readLinkedBy(confirmedByPerson)).toBe('person');
+    expect(await readLinkedBy(noAudit)).toBe('person');
+    expect(await readLinkedBy(unlinked)).toBeNull();
   });
 });
