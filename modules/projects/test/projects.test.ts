@@ -360,6 +360,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
+      'projects.portfolio.executive_brief_inputs',
       'projects.portfolio.overview',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
