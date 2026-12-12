@@ -247,7 +247,11 @@ const CRM_READS: readonly string[] = [
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
 // #8180 (Google review ask, step 0): `kernel.mcp.review_links:ludy.read` returns the org's active Google Business Profile location review links only (connectionId, plainLine displayName, `https://search.google.com/local/writereview?placeid=<id>`, `tainted: true`; never tokens, external account ids, or customer PII), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const KERNEL_READS_PENDING: readonly string[] = ['kernel.mcp.review_links:ludy.read'];
+// #8182 (Zalo OA follower broadcast, step 0): `kernel.mcp.zalo_audience:ludy.read` returns counts-only follower audience estimates by recency (excluding unfollows and opt-outs) plus OA cap/cooldown status for company grants (owner/admin only); never returns names, user IDs, phones, or message bodies. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+const KERNEL_READS_PENDING: readonly string[] = [
+  'kernel.mcp.review_links:ludy.read',
+  'kernel.mcp.zalo_audience:ludy.read',
+];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];
@@ -293,6 +297,11 @@ const ENGAGE_WRITES: readonly string[] = [
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
 // Graduated into ENGAGE_WRITES in #8195 Step 1 (`crm.mcp.order_shipment_quote`) and #8175 PR 2 Step 1 (`kernel.mcp.conversation_set_intent`); the list stays, empty, as the other graduated lists do.
 const ENGAGE_WRITES_PENDING: readonly string[] = [];
+// Step 0 two-step allowance (#8182): R1 internal direct write under `ludy.social.draft` so Uy can save a tainted AI Zalo OA broadcast draft (never sends or spends) in the sealed `mcp_company_draft` context.
+// Optional before Step 1 registers it; graduates into WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
+const SOCIAL_WRITES_PENDING: readonly string[] = [
+  'kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft',
+];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
 
@@ -302,7 +311,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
     const required = [...WRITES, ...ENGAGE_WRITES].sort();
-    const pending = [...NOTES_WRITES_PENDING, ...ENGAGE_WRITES_PENDING];
+    const pending = [...NOTES_WRITES_PENDING, ...ENGAGE_WRITES_PENDING, ...SOCIAL_WRITES_PENDING];
     const allowed = [...WRITES, ...ENGAGE_WRITES, ...pending];
     expect(named.filter((n) => !pending.includes(n))).toStrictEqual(required);
     expect(named.filter((n) => !allowed.includes(n))).toEqual([]);
@@ -360,6 +369,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
   const PROPOSALS_PENDING: Record<string, string> = {
     // Step 1 of 2 for #8178: the twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
     'crm.order.zns_notify_approved': 'ludy.engage.write',
+    // Step 1 of 2 for #8182: the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown; it runs only from an approved proposal, as the approver.
+    'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
   };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
@@ -393,7 +404,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'kernel.mcp.review_links') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
@@ -517,6 +528,21 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
     }
     // A grant without the scope reaches nothing, not even the query that declares it.
     expect((await refusal(runtime.query('kernel.mcp.about', {}, { actor: mcp(users.ownerA, grant, []), orgId: orgA }))).details).toMatchObject({ rule: 'mcp_scope' });
+    // #8182: once `kernel.mcp.zalo_audience` is registered, pin that a company grant of an owner/admin succeeds while a member-bound grant of the same owner (holding `ludy.read`) and a browser session are both refused.
+    if (queries.some((q) => q.name === 'kernel.mcp.zalo_audience')) {
+      await expect(runtime.query('kernel.mcp.zalo_audience', {}, { actor: mcp(users.ownerA, grant), orgId: orgA })).resolves.toBeDefined();
+      const memberGrant = randomUUID();
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+           VALUES ($1, $2, $3, $5, 'Member client', 'client.example.com', ARRAY['ludy.read'], $4, now(), now() + interval '30 days', $3, 'member', $3)`,
+          [orgA, memberGrant, users.ownerA, `oauth-${memberGrant}`, `client-${memberGrant}`],
+        ),
+      );
+      const memberActor: UserActor = { type: 'user', userId: users.ownerA, aal: 'aal1', mcp: { grantId: memberGrant, clientId: `client-${memberGrant}`, clientName: 'Member client', scopes: ['ludy.read'], kind: 'member' } };
+      expect((await refusal(runtime.query('kernel.mcp.zalo_audience', {}, { actor: memberActor, orgId: orgA }))).status).toBe(403);
+      expect((await refusal(runtime.query('kernel.mcp.zalo_audience', {}, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
+    }
   });
 
   it('runs no command, whatever the command declares', async () => {
