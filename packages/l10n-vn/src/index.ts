@@ -26,3 +26,4 @@ export * from './todo-quick-add.ts';
 export * from './id-document.ts';
 export * from './receipt-document.ts';
 export * from './amount-in-words.ts';
+export * from './project-budget.ts';
