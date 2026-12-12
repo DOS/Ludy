@@ -2,6 +2,7 @@
 // The rules of customer payment reminders (#2488): due dates and what is still owed per invoice (the customer's 131 balance laid over its
 // invoices newest first), the notice level, the language, the fixed words, and the mail as rendered from its stored facts.
 import { describe, expect, it } from 'vitest';
+import { checkReminderField, reminderTextProblem } from '@ludy/agent';
 import {
   PAYMENT_TERMS_DAYS,
   addDays,
@@ -256,6 +257,35 @@ describe('templateWords', () => {
     const l = (level: 1 | 2 | 3) => templateWords({ level, lang: 'vi', customer: 'A', org: 'B' }).lead;
     expect(new Set([l(1), l(2), l(3)]).size).toBe(3);
     expect(l(3)).toContain('cuối cùng');
+  });
+
+  it('passes the unconditional anti-BEC reminder guard across every stage, level, language, and channel (#8256)', () => {
+    const orgs = ['Công ty TNHH Ánh Dương', 'Công ty 3T', 'shop.vn'];
+    const customers = ['Khách hàng Minh Anh', 'Công ty 247', ''];
+    const combos = [
+      { stage: 'pre_due_3d' as const, level: null },
+      { stage: 'due' as const, level: null },
+      { stage: 'overdue' as const, level: 1 as const },
+      { stage: 'overdue' as const, level: 2 as const },
+      { stage: 'overdue' as const, level: 3 as const },
+    ];
+    for (const org of orgs) {
+      for (const customer of customers) {
+        for (const lang of ['vi', 'en'] as const) {
+          for (const combo of combos) {
+            const w = templateWords({ ...combo, lang, customer, org });
+            expect(reminderTextProblem(w.subject, org)).toBeNull();
+            expect(reminderTextProblem(w.greeting, org, customer ? [customer] : [])).toBeNull();
+            for (const channel of ['email', 'zalo_oa'] as const) {
+              expect(checkReminderField('lead', org, w.lead, channel)).toMatchObject({ kind: 'ok' });
+              expect(checkReminderField('closing', org, w.closing, channel)).toMatchObject({ kind: 'ok' });
+            }
+          }
+        }
+      }
+    }
+    expect(templateWords({ level: 1, lang: 'vi', customer: '', org: 'Công ty 3T' }).greeting).toBe('Kính gửi Quý khách,');
+    expect(templateWords({ level: 1, lang: 'en', customer: '', org: 'Công ty 3T' }).greeting).toBe('Dear Customer,');
   });
 });
 

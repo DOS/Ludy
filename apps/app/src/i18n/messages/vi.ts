@@ -28855,7 +28855,7 @@ export const vi = {
       PAY_TO_NOT_FOUND: 'Tài khoản nhận tiền đã chọn không còn. Hãy chọn lại.',
       CUSTOMER_PAUSED: 'Đang tạm dừng nhắc khách hàng này. Bỏ tạm dừng rồi gửi lại.',
       REMINDER_INVALID: 'Không soạn được thư từ số liệu hiện có (số hóa đơn hoặc ngày quá dài hoặc không hợp lệ). Hãy kiểm tra các hóa đơn của khách hàng này.',
-      REMINDER_AI_TEXT_INVALID: 'Lời nhắc do AI soạn không được chứa chữ số, số tiền hay đường dẫn. Hãy sửa lại nội dung rồi gửi lại.',
+      REMINDER_AI_TEXT_INVALID: 'Nội dung thư nhắc không được chứa chữ số, số tiền hay đường dẫn. Hãy sửa lại nội dung rồi gửi lại.',
       NOT_FLAGGED: 'Hóa đơn này không cần kiểm tra chứng từ thanh toán không dùng tiền mặt',
       VOUCHER_NOT_BANK: 'Chỉ gắn được giấy báo Nợ của tổ chức, và chỉ khi hóa đơn đã thanh toán qua ngân hàng',
       OPENING_BALANCE_AFTER_ENTRIES: 'Đã có bút toán vào hoặc trước ngày số dư đầu kỳ; ngày số dư đầu kỳ phải trước mọi bút toán khác',

@@ -179,7 +179,7 @@ export const zPaymentReminderSend = z.object({
   payToId: zId.nullable(),
   // Sent anyway although a reminder of this level went out within the last days.
   confirm: z.boolean().optional(),
-  // True when lead / closing are untouched AI-drafted wording; deterministic no-digit/no-link check is enforced per flagged field on send.
+  // True when lead / closing came from AI drafting; the deterministic no-digit/no-link anti-BEC guard runs unconditionally on send regardless of these flags (#8256).
   aiLead: z.boolean().optional(),
   aiClosing: z.boolean().optional(),
   // 3-stage and multi-channel delivery selectors (#7985, Wave 63b; defaults to overdue + email when omitted).

@@ -14,7 +14,7 @@
 // No due date is stored on a sale, so it is derived; a receipt is linked to an invoice only where its bank line's voucher names one (named-receipts.ts, #6770), and the rest is laid oldest first (domain/payment-reminder.ts).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { checkReminderField } from '@ludy/agent';
+import { checkReminderField, isSafeReminderDisplayName, reminderTextProblem } from '@ludy/agent';
 import {
   PAYMENT_REMINDER_CUSTOMERS_MAX,
   PAYMENT_REMINDER_SUBJECT_MAX,
@@ -598,6 +598,8 @@ export const paymentReminderDraft = defineQuery({
     // The transfer note of the mail that would go out today, and the QR of each recorded account that can have one (#6709).
     const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level: row.level, day: today });
     const inVnd = currency.trim().toUpperCase() === 'VND' && !row.hasForeignCurrency;
+    const customerName = oneLine(customer.name);
+    const greetingCustomer = isSafeReminderDisplayName(customerName) ? customerName : '';
     return zPaymentReminderDraft.parse({
       partyId: customer.partyId,
       name: customer.name,
@@ -640,7 +642,7 @@ export const paymentReminderDraft = defineQuery({
       allForeignAmounts: row.allForeignAmounts,
       other: row.other,
       lastReminder: row.lastReminder,
-      words: templateWords({ stage, level: row.noticeLevel ?? null, lang: row.lang, customer: oneLine(customer.name), org }),
+      words: templateWords({ stage, level: row.noticeLevel ?? null, lang: row.lang, customer: greetingCustomer, org }),
       payTo: payToList.map(({ bankCode, ...option }) => ({ ...option, qr: reminderQr({ bankCode, number: option.number }, row.total, memo, inVnd) })),
       memo,
     });
@@ -730,12 +732,46 @@ export const paymentReminderSend = defineCommand({
     }
     const lang = reminderLang(stageInvoices);
     const org = await orgName(ctx, entity);
-    // Deterministic enforcement per AI-drafted field (#2491, #7985): no digits, number words, currencies, links, or stealth controls.
-    if (
-      (input.aiLead === true && checkReminderField('lead', org, input.lead, channel).kind === 'none') ||
-      (input.aiClosing === true && checkReminderField('closing', org, input.closing, channel).kind === 'none')
-    ) {
-      throw new DomainError('REMINDER_AI_TEXT_INVALID', 422, 'Nội dung do AI soạn không hợp lệ (chứa số liệu, đường dẫn hoặc quá giới hạn); hãy kiểm tra hoặc dùng lời mẫu');
+    const customerName = oneLine(customer.name);
+    const trustedGreetingCustomer = isSafeReminderDisplayName(customerName) ? [customerName] : [];
+    const defaultWords = templateWords({ stage, level: trueNoticeLevel, lang, customer: trustedGreetingCustomer[0] ?? '', org });
+    const subjectLine = oneLine(input.subject, PAYMENT_REMINDER_SUBJECT_MAX);
+    const greetingLine = oneLine(input.greeting, PAYMENT_REMINDER_TEXT_MAX);
+    const leadText = paragraph(input.lead);
+    const closingText = paragraph(input.closing);
+    // Deterministic anti-BEC guard (#2491, #7985, #8256): enforce no digits, bank account numbers, number words,
+    // currencies, links, or stealth controls unconditionally on every outbound reminder text field regardless of `aiLead` / `aiClosing`.
+    // Email subject allows untouched server-generated template subject (handling long org names truncated in subject); Zalo OA
+    // ignores `subject` completely so a hidden edited email subject never blocks a Zalo send. Greeting is ALWAYS checked
+    // unconditionally, trusting at most one occurrence of a verified safe customer name (never trusting member-editable party.name
+    // containing account numbers or links). AI-flagged fields also keep their tighter length cap.
+    const subjectInvalid =
+      channel === 'email' &&
+      (subjectLine === '' ||
+        (input.subject.trim() !== defaultWords.subject && reminderTextProblem(input.subject, org) !== null));
+    const greetingInvalid =
+      greetingLine === '' ||
+      reminderTextProblem(input.greeting, org, trustedGreetingCustomer) !== null;
+    const leadInvalid =
+      leadText === '' ||
+      reminderTextProblem(input.lead, org) !== null ||
+      (input.aiLead === true && checkReminderField('lead', org, input.lead, channel).kind === 'none');
+    const closingInvalid =
+      closingText === '' ||
+      reminderTextProblem(input.closing, org) !== null ||
+      (input.aiClosing === true && checkReminderField('closing', org, input.closing, channel).kind === 'none');
+    const invalidFields: Array<'subject' | 'greeting' | 'lead' | 'closing'> = [];
+    if (subjectInvalid) invalidFields.push('subject');
+    if (greetingInvalid) invalidFields.push('greeting');
+    if (leadInvalid) invalidFields.push('lead');
+    if (closingInvalid) invalidFields.push('closing');
+    if (invalidFields.length > 0) {
+      throw new DomainError(
+        'REMINDER_AI_TEXT_INVALID',
+        422,
+        'Nội dung thư nhắc không hợp lệ (không được chứa chữ số, số tài khoản, số tiền, đường dẫn hoặc quá giới hạn); hãy kiểm tra hoặc dùng lời mẫu',
+        { fields: invalidFields },
+      );
     }
     const source = paymentReminderStageSource(stage, trueNoticeLevel, entity);
     const legacySource = `${PAYMENT_REMINDER_SOURCE}${level}`;
@@ -856,9 +892,9 @@ export const paymentReminderSend = defineCommand({
       stage,
       level: trueNoticeLevel,
       org,
-      greeting: oneLine(input.greeting, PAYMENT_REMINDER_TEXT_MAX),
-      lead: paragraph(input.lead),
-      closing: paragraph(input.closing),
+      greeting: greetingLine,
+      lead: leadText,
+      closing: closingText,
       invoices: shown.map((i) => {
         const invCurrency = i.currency.trim().toUpperCase();
         return {
@@ -892,7 +928,7 @@ export const paymentReminderSend = defineCommand({
       sourceId: customer.partyId,
       templateKey: PAYMENT_REMINDER_TEMPLATE,
       to: email,
-      subject: oneLine(input.subject, PAYMENT_REMINDER_SUBJECT_MAX),
+      subject: subjectLine,
       payload,
       status: 'queued',
     });
