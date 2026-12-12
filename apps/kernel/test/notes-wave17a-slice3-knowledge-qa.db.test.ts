@@ -215,7 +215,7 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
     expect(viewerSharedHits).toEqual([]);
 
     // 3. Agent actors are strictly refused (403 FORBIDDEN).
-    const fakeAgent: Actor = { type: 'agent', agentId: randomUUID(), kind: 'org' };
+    const fakeAgent: Actor = { type: 'agent', agentId: randomUUID(), runId: randomUUID() };
     await expect(
       query(fakeAgent, 'notes.vy.knowledge_search', { question: 'hoàn tiền' }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
