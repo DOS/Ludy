@@ -325,6 +325,11 @@ export const inboxContractParts = {
   parties: {
     // Vendors by default; all: true lists customers too (the party picker of vouchers, #327).
     list: oc.input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional() })).output(z.array(zParty)),
+    // The party pickers of vouchers (#8167): the same parties and the same `q` filter as list, with `truncated` when more matched than the 500 shown, and the parties of `include` (the one already chosen) added when they are
+    // outside the first 500. Every role reads.
+    pick: oc
+      .input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional(), include: z.array(zId).max(5).optional() }))
+      .output(z.object({ items: z.array(zParty), truncated: z.boolean() })),
     // Owners and admins (R1, #319): the debit account proposed first for a vendor's invoices, a TT133 account or an
     // active sub-account; null clears it (the keyword rules apply again).
     setDefaultAccount: oc

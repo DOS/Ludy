@@ -1193,6 +1193,15 @@ export const vi = {
       description: 'Trong {days} ngày gần nhất không có hóa đơn hoặc chứng từ nào bị hủy trên pháp nhân đang chọn.',
     },
   },
+  partyPicker: {
+    placeholder: 'Gõ tên hoặc mã số thuế để tìm',
+    results: 'Kết quả tìm kiếm',
+    loading: 'Đang tìm...',
+    noMatch: 'Không có đối tượng nào khớp',
+    clear: 'Bỏ chọn',
+    clearAria: 'Bỏ lựa chọn',
+    truncated: 'Chỉ hiện 500 đối tượng đầu theo tên; gõ tên hoặc mã số thuế để tìm đối tượng khác.',
+  },
   financeOverview: {
     title: 'Tổng quan tài chính',
     subtitle: 'Tiền, lợi nhuận và công nợ của pháp nhân đang chọn.',
@@ -17914,7 +17923,7 @@ export const vi = {
       cleanApprove: 'Lập và duyệt {count, number} chứng từ',
       cleanAsk: 'Lập đề xuất cho {count, number} dòng khớp chắc chắn',
       lookTitle: '{count, number} dòng cần xem lại, chưa vào nhóm chắc chắn',
-      more: 'Chỉ xét 500 dòng đầu của tháng; còn dòng khác chưa được xét.',
+      more: 'Chỉ xét 500 dòng chưa xử lý đầu của tháng; còn dòng chưa xử lý khác chưa được xét.',
       asking: 'Đang lập đề xuất: đã lập {done, number}',
       approving: 'Đang duyệt lô {done, number} trên {total, number}',
       doneApproved: 'Đã lập {asked, number} đề xuất; đã duyệt và ghi sổ {approved, number}.',
@@ -30859,6 +30868,9 @@ export const vi = {
         period: 'Xem thuế GTGT theo kỳ',
         return_mark: 'Đánh dấu đã nộp tờ khai thuế GTGT',
         sales_number_gaps: 'Xem số hóa đơn bán ra còn thiếu hoặc đã hủy',
+      },
+      parties: {
+        pick: 'Tìm và chọn đối tác cho phiếu (kèm cờ báo danh sách bị cắt)',
       },
       vendor: {
         set_default_account: 'Đặt tài khoản mặc định cho nhà cung cấp',
