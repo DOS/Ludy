@@ -30736,6 +30736,9 @@ export const en = {
       customers: {
         list: 'List customers',
       },
+      explain: {
+        access: 'Check access to a legal entity for a coworker note',
+      },
       depreciation: {
         prepare: 'Prepare a depreciation and allocation proposal',
         record: 'Post depreciation and allocation',

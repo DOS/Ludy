@@ -192,6 +192,7 @@ import { payrollSettlement } from './payroll-settlement.ts';
 import { payrollPostingCommands } from './payroll-posting.ts';
 import { stockCloseCommands } from './stock-close.ts';
 import { stockCloseQueries } from './stock-close-check.ts';
+import { explainAccessQueries } from './explain-access.ts';
 import { cashCountQueries } from './cash-count.ts';
 import { stockCountCommands, stockCountQueries } from './stock-count.ts';
 import { stockOpeningCommands, stockOpeningQueries } from './stock-opening.ts';
@@ -608,6 +609,7 @@ export const financeQueries: FinanceQueryList = [
   ...stockCountQueries,
   ...stockOpeningQueries,
   ...stockCloseQueries,
+  ...explainAccessQueries,
   ...cashCountQueries,
   ...marketplaceQueries,
   ...marketplaceColumnProfileQueries,
