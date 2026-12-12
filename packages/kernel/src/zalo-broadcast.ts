@@ -208,7 +208,7 @@ async function countEligibleFollowersGrouped(
     days180: string;
   }>`
     WITH targets AS (
-      SELECT * FROM pg_catalog.unnest(${channelIds}::uuid[], ${recencies}::integer[]) AS t(channel_connection_id, recency_days)
+      SELECT * FROM UNNEST(${channelIds}::uuid[], ${recencies}::integer[]) AS t(channel_connection_id, recency_days)
     )
     SELECT
       c.channel_connection_id,
