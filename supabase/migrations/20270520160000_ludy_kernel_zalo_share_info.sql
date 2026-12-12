@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.contact_share_consent (
 CREATE INDEX IF NOT EXISTS contact_share_consent_conversation_idx
   ON ludy_kernel.contact_share_consent (org_id, conversation_id, shared_at DESC);
 
+CREATE INDEX IF NOT EXISTS contact_share_consent_identity_idx
+  ON ludy_kernel.contact_share_consent (org_id, identity_id);
+
 CREATE INDEX IF NOT EXISTS contact_share_consent_party_idx
   ON ludy_kernel.contact_share_consent (org_id, party_id)
   WHERE party_id IS NOT NULL;

@@ -73,6 +73,18 @@ async function lockZaloCustomerKeys(ctx: CommandContext, keys: readonly string[]
     ) s`.execute(ctx.trx);
 }
 
+async function hasErasedContactPoint(ctx: CommandContext, partyId: string): Promise<boolean> {
+  const row = await ctx.trx
+    .selectFrom('ludy_kernel.contact_point')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('party_id', '=', partyId)
+    .where('erased_at', 'is not', null)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
 async function upsertVerifiedPhoneContactPoint(ctx: CommandContext, partyId: string, rawPhone: string, verifiedAt: Date): Promise<void> {
   const valueNorm = normalizeVietnamZnsPhone(rawPhone) ?? phoneKey(rawPhone) ?? rawPhone.trim().toLowerCase();
   if (!valueNorm) return;
@@ -207,7 +219,8 @@ export const conversationRequestInfo = defineCommand({
     }
     const setting = await zaloShareInfoSettingOf(ctx);
     const seq = conversation.last_seq + 1;
-    const body = `${setting.title}\n${setting.subtitle}`;
+    const singleLineTitle = setting.title.replace(/[\r\n]+/g, ' ').trim() || ZALO_SHARE_INFO_DEFAULT_TITLE;
+    const body = `${singleLineTitle}\n${setting.subtitle}`;
     const message = await ctx.trx
       .insertInto('ludy_kernel.conversation_message')
       .values({
@@ -393,7 +406,7 @@ export const conversationZaloShareInfoIngest = defineCommand({
 
     const conversation = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'party_id', 'identity_id'])
+      .select(['id', 'party_id', 'party_linked_by', 'identity_id'])
       .where('org_id', '=', ctx.orgId)
       .where('channel_connection_id', '=', connection.id)
       .where('kind', '=', 'direct')
@@ -401,122 +414,136 @@ export const conversationZaloShareInfoIngest = defineCommand({
       .forUpdate()
       .executeTakeFirstOrThrow();
 
-    // Resolve canonical live party (follow duplicate_of; never write into an erased party).
-    let candidatePartyId = conversation.party_id ?? identity.party_id;
-    let party:
-      | { id: string; name: string; phone: string | null; address: string | null; version: number; erased_at: Date | null }
-      | undefined;
-    if (candidatePartyId) {
-      const initial = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select(['id', 'duplicate_of'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', candidatePartyId)
-        .executeTakeFirst();
-      const canonicalId = initial?.duplicate_of ?? initial?.id ?? null;
-      if (canonicalId) {
-        const locked = await ctx.trx
-          .selectFrom('ludy_kernel.party')
-          .select(['id', 'name', 'phone', 'address', 'version', 'erased_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', canonicalId)
-          .forUpdate()
-          .executeTakeFirst();
-        if (locked && locked.erased_at === null && locked.name !== ERASED_PARTY_NAME) {
-          party = locked;
-        }
-      }
-    }
+    // Unconfirmed AI/grant link (#8188 / #8197): a connected AI app can link a thread to any party without human
+    // confirmation. Never mutate that party, never link conversation_identity, and never create a verified
+    // contact_point until a person confirms the link. Park shared values as pending suggestions instead.
+    const unconfirmedGrantLink =
+      conversation.party_id !== null && conversation.party_linked_by !== 'person' && identity.party_id === null;
 
-    let partyId: string;
+    let partyId: string | null = null;
     let pendingPhone: string | null = null;
     let pendingName: string | null = null;
     let pendingAddress: string | null = null;
     let pendingPhoneStatus: 'none' | 'pending' = 'none';
     let verifiedPhone: string | null = null;
 
-    if (!party) {
-      const created = await createPartyAs(
-        ctx,
-        {
-          kind: 'person',
-          name: (cleanName ?? identity.display_name ?? DEFAULT_ZALO_PARTY_NAME).slice(0, 200),
-          phone: input.phone,
-          email: null,
-          taxCode: null,
-          address: input.address,
-          jobTitle: null,
-          website: null,
-        },
-        'external',
-      );
-      partyId = created.partyId;
-      if (input.phone) verifiedPhone = input.phone;
-      await ctx.trx
-        .updateTable('ludy_kernel.conversation')
-        .set({ party_id: partyId, party_linked_by: 'grant', updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', conversation.id)
-        .execute();
+    if (unconfirmedGrantLink) {
+      pendingPhone = input.phone;
+      pendingName = cleanName;
+      pendingAddress = input.address;
+      pendingPhoneStatus = input.phone ? 'pending' : 'none';
     } else {
-      partyId = party.id;
-      if (conversation.party_id === null) {
+      // Only trust a person-confirmed conversation link or the system/admin-maintained identity link.
+      const candidatePartyId = (conversation.party_linked_by === 'person' ? conversation.party_id : null) ?? identity.party_id;
+      let party:
+        | { id: string; name: string; phone: string | null; address: string | null; version: number; erased_at: Date | null }
+        | undefined;
+      if (candidatePartyId) {
+        const initial = await ctx.trx
+          .selectFrom('ludy_kernel.party')
+          .select(['id', 'duplicate_of'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', candidatePartyId)
+          .executeTakeFirst();
+        const canonicalId = initial?.duplicate_of ?? initial?.id ?? null;
+        if (canonicalId) {
+          const locked = await ctx.trx
+            .selectFrom('ludy_kernel.party')
+            .select(['id', 'name', 'phone', 'address', 'version', 'erased_at'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', canonicalId)
+            .forUpdate()
+            .executeTakeFirst();
+          // Refuse both fully erased parties and accounting-pinned parties with erased contact points.
+          if (locked && locked.erased_at === null && locked.name !== ERASED_PARTY_NAME && !(await hasErasedContactPoint(ctx, locked.id))) {
+            party = locked;
+          }
+        }
+      }
+
+      if (!party) {
+        const created = await createPartyAs(
+          ctx,
+          {
+            kind: 'person',
+            name: (cleanName ?? identity.display_name ?? DEFAULT_ZALO_PARTY_NAME).slice(0, 200),
+            phone: input.phone,
+            email: null,
+            taxCode: null,
+            address: input.address,
+            jobTitle: null,
+            website: null,
+          },
+          'external',
+        );
+        partyId = created.partyId;
+        if (input.phone) verifiedPhone = input.phone;
         await ctx.trx
           .updateTable('ludy_kernel.conversation')
           .set({ party_id: partyId, party_linked_by: 'grant', updated_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', conversation.id)
           .execute();
-      }
-      const patch: { name?: string; phone?: string; address?: string } = {};
-      if (input.phone) {
-        if (!party.phone || party.phone.trim() === '') {
-          patch.phone = input.phone;
-          verifiedPhone = input.phone;
-        } else if (samePhoneNumber(party.phone, input.phone)) {
-          verifiedPhone = input.phone;
-        } else {
-          // Never silently overwrite an existing phone; offer as a suggested change for a person.
-          pendingPhone = input.phone;
-          pendingPhoneStatus = 'pending';
+      } else {
+        partyId = party.id;
+        if (conversation.party_id === null) {
+          await ctx.trx
+            .updateTable('ludy_kernel.conversation')
+            .set({ party_id: partyId, party_linked_by: 'grant', updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', conversation.id)
+            .execute();
+        }
+        const patch: { name?: string; phone?: string; address?: string } = {};
+        if (input.phone) {
+          if (!party.phone || party.phone.trim() === '') {
+            patch.phone = input.phone;
+            verifiedPhone = input.phone;
+          } else if (samePhoneNumber(party.phone, input.phone)) {
+            verifiedPhone = input.phone;
+          } else {
+            // Never silently overwrite an existing phone; offer as a suggested change for a person.
+            pendingPhone = input.phone;
+            pendingPhoneStatus = 'pending';
+          }
+        }
+        if (input.address) {
+          if (!party.address || party.address.trim() === '') {
+            patch.address = input.address;
+          } else if (party.address.trim() !== input.address.trim()) {
+            pendingAddress = input.address;
+          }
+        }
+        if (cleanName) {
+          if (!party.name || party.name.trim() === '' || party.name.trim() === DEFAULT_ZALO_PARTY_NAME) {
+            patch.name = cleanName;
+          } else if (party.name.trim().toLowerCase() !== cleanName.toLowerCase()) {
+            pendingName = cleanName;
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          await ctx.trx
+            .updateTable('ludy_kernel.party')
+            .set({ ...patch, version: party.version + 1, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', party.id)
+            .execute();
         }
       }
-      if (input.address) {
-        if (!party.address || party.address.trim() === '') {
-          patch.address = input.address;
-        } else if (party.address.trim() !== input.address.trim()) {
-          pendingAddress = input.address;
-        }
-      }
-      if (cleanName) {
-        if (!party.name || party.name.trim() === '' || party.name.trim() === DEFAULT_ZALO_PARTY_NAME) {
-          patch.name = cleanName;
-        } else if (party.name.trim().toLowerCase() !== cleanName.toLowerCase()) {
-          pendingName = cleanName;
-        }
-      }
-      if (Object.keys(patch).length > 0) {
+
+      // Link identity -> canonical party so resolvePartyZnsConsents (#8197/#8178) recognizes Zalo OA provenance.
+      if (identity.party_id !== partyId) {
         await ctx.trx
-          .updateTable('ludy_kernel.party')
-          .set({ ...patch, version: party.version + 1, updated_at: ctx.now })
+          .updateTable('ludy_kernel.conversation_identity')
+          .set({ party_id: partyId, updated_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', party.id)
+          .where('id', '=', identity.id)
           .execute();
       }
-    }
 
-    // Link identity -> canonical party so resolvePartyZnsConsents (#8197/#8178) recognizes Zalo OA provenance.
-    if (identity.party_id !== partyId) {
-      await ctx.trx
-        .updateTable('ludy_kernel.conversation_identity')
-        .set({ party_id: partyId, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', identity.id)
-        .execute();
-    }
-
-    if (verifiedPhone) {
-      await upsertVerifiedPhoneContactPoint(ctx, partyId, verifiedPhone, safeSharedAt);
+      if (verifiedPhone) {
+        await upsertVerifiedPhoneContactPoint(ctx, partyId, verifiedPhone, safeSharedAt);
+      }
     }
 
     // Preserve the exact subtitle shown on the most recent outbound share-info card in this thread if present,
@@ -609,14 +636,31 @@ export const conversationSharePhoneResolve = defineCommand({
 
     let resolvedPartyId: string | null = consent.party_id;
     if (input.action === 'accept') {
-      if (!resolvedPartyId) {
-        const conv = await ctx.trx
+      const [conv, identity] = await Promise.all([
+        ctx.trx
           .selectFrom('ludy_kernel.conversation')
-          .select('party_id')
+          .select(['party_id', 'party_linked_by'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', consent.conversation_id)
-          .executeTakeFirst();
-        resolvedPartyId = conv?.party_id ?? null;
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_kernel.conversation_identity')
+          .select('party_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', consent.identity_id)
+          .executeTakeFirst(),
+      ]);
+      // Refuse resolving a suggested phone onto an unconfirmed AI ('grant') link (#8188 / #8197):
+      // a person must first confirm the conversation-to-contact link.
+      if (conv?.party_id !== null && conv?.party_linked_by !== 'person' && identity?.party_id === null) {
+        throw new DomainError(
+          'CONVERSATION_LINK_UNCONFIRMED',
+          409,
+          'Hội thoại này do ứng dụng AI gắn liên hệ và chưa được người xác nhận; hãy xác nhận liên hệ trước khi cập nhật số điện thoại',
+        );
+      }
+      if (!resolvedPartyId) {
+        resolvedPartyId = (conv?.party_linked_by === 'person' ? conv.party_id : null) ?? identity?.party_id ?? null;
       }
       if (!resolvedPartyId) {
         throw new DomainError('PARTY_NOT_FOUND', 404, 'Hội thoại chưa gắn liên hệ để cập nhật số điện thoại');
@@ -638,7 +682,7 @@ export const conversationSharePhoneResolve = defineCommand({
         .where('id', '=', canonicalId)
         .forUpdate()
         .executeTakeFirst();
-      if (!party || party.erased_at !== null || party.name === ERASED_PARTY_NAME) {
+      if (!party || party.erased_at !== null || party.name === ERASED_PARTY_NAME || (await hasErasedContactPoint(ctx, party.id))) {
         throw new DomainError('PARTY_ERASED', 409, 'Liên hệ này đã bị xóa dữ liệu cá nhân nên không thể cập nhật');
       }
       await ctx.trx

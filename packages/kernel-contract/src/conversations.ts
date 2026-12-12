@@ -604,7 +604,14 @@ export const zZaloShareInfoSetting = z.strictObject({
 export type ZaloShareInfoSetting = z.infer<typeof zZaloShareInfoSetting>;
 
 export const zZaloShareInfoSettingSet = z.strictObject({
-  title: z.string().trim().min(1).max(ZALO_SHARE_INFO_TITLE_MAX).refine(noNul, 'NUL character').nullable(),
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(ZALO_SHARE_INFO_TITLE_MAX)
+    .refine(noNul, 'NUL character')
+    .refine((s) => !s.includes('\n') && !s.includes('\r'), 'Title must be a single line')
+    .nullable(),
   subtitle: z.string().trim().min(1).max(ZALO_SHARE_INFO_SUBTITLE_MAX).refine(noNul, 'NUL character').nullable(),
 });
 

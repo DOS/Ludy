@@ -319,7 +319,7 @@ export const wakeContactShares = defineQuery({
       .where('party_id', 'is not', null)
       .where('shared_at', '>=', since)
       .orderBy('shared_at', 'desc')
-      .orderBy('id', 'asc')
+      .orderBy('id', 'desc')
       .limit(ENGAGE_WAKE_ROWS_MAX)
       .offset(input.offset)
       .execute();

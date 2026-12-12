@@ -4045,8 +4045,17 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
         await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'failed', send_error_code: 'REPLY_WINDOW_CLOSED' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
         return { action: 'none', reason: 'settled' };
       }
-      const setting = await zaloShareInfoSettingOf(ctx);
-      shareInfoCard = { title: setting.title, subtitle: setting.subtitle };
+      // Derive the card copy from the snapshotted message.body so approved copy, sent Zalo request_user_info payload,
+      // and recorded Decree 13 purpose_text stay identical even if settings are edited mid-flight (#8183).
+      const nl = message.body.indexOf('\n');
+      const snapTitle = nl > 0 ? message.body.slice(0, nl).trim() : '';
+      const snapSubtitle = nl > 0 ? message.body.slice(nl + 1).trim() : '';
+      if (snapTitle.length > 0 && snapSubtitle.length > 0) {
+        shareInfoCard = { title: snapTitle, subtitle: snapSubtitle };
+      } else {
+        const setting = await zaloShareInfoSettingOf(ctx);
+        shareInfoCard = { title: setting.title, subtitle: setting.subtitle };
+      }
     }
     const callKey = replyCallKey(message.id, message.send_attempt);
     await ctx.trx

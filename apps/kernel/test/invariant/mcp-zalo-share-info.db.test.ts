@@ -212,7 +212,18 @@ suite('Zalo OA share-info card and Decree 13 consent invariants (#8183)', () => 
       status: 409,
     });
 
+    // Multiline titles are refused so snapshotted `title\nsubtitle` copy can never split mid-title (#8183 B3).
+    await expect(
+      rt.execute('kernel.conversation.zalo_share_info_setting_set', { title: 'Line 1\nLine 2', subtitle: CANARY_PURPOSE }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toBeTruthy();
+
     const sent = await rt.execute<{ messageId: string; seq: number }>('kernel.conversation.request_info', { conversationId: openZalo.convId }, { actor: asUser(a.owner), orgId: a.orgId });
+    // Editing settings after queueing does NOT alter the snapshotted card copy sent by reply_begin (#8183 B3 TOCTOU).
+    await rt.execute(
+      'kernel.conversation.zalo_share_info_setting_set',
+      { title: 'Tiêu đề mới sau khi xếp hàng', subtitle: 'Mục đích mới sau khi xếp hàng' },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
     const work = await worker.execute<{ action: string; shareInfoCard?: { title: string; subtitle: string } }>(
       'kernel.conversation.reply_begin',
       { messageId: sent.messageId },
@@ -220,6 +231,8 @@ suite('Zalo OA share-info card and Decree 13 consent invariants (#8183)', () => 
     );
     expect(work.action).toBe('call');
     expect(work.shareInfoCard).toEqual({ title: CANARY_TITLE, subtitle: CANARY_PURPOSE });
+    // Restore setting for the Dy approval card assertion below.
+    await rt.execute('kernel.conversation.zalo_share_info_setting_set', { title: CANARY_TITLE, subtitle: CANARY_PURPOSE }, { actor: asUser(a.owner), orgId: a.orgId });
 
     // Dy proposal twin (`kernel.conversation.request_info_approved`): accepts only { conversationId }, never AI text;
     // inbox approval view reads owner-configured title & subtitle from DB; admin approves (four-eyes since owner granted).
@@ -453,5 +466,70 @@ suite('Zalo OA share-info card and Decree 13 consent invariants (#8183)', () => 
     );
     const consentAfterConvErase = await rows('SELECT id FROM ludy_kernel.contact_share_consent WHERE org_id = $1 AND conversation_id = $2', [a.orgId, threadExisting.convId]);
     expect(consentAfterConvErase).toHaveLength(0);
+  });
+
+  it('refuses mutating an AI/grant-linked victim party or activating proven ZNS consent before a person confirms the link (#8183 B1)', async () => {
+    const a = await setupOrg('GrantLinkGuard');
+    const victimParty = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Victim Party AI Link', phone: null, email: null, address: null, taxCode: null, jobTitle: null, website: null },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    // Seed an unlinked Zalo OA thread, then simulate an AI grant linking it (`party_linked_by = 'grant'`, `identity.party_id = null`).
+    const thread = await a.seedThread({ provider: 'zalo_oa', userId: 'z-grant-victim-1', windowOpen: true, partyId: null });
+    await rows(
+      `UPDATE ludy_kernel.conversation
+          SET party_id = $1, party_linked_by = 'grant'
+        WHERE org_id = $2 AND id = $3`,
+      [victimParty.partyId, a.orgId, thread.convId],
+    );
+
+    const ingested = await worker.execute<{ stored: boolean; duplicate: boolean; conversationId: string; partyId: string | null; pendingPhone: boolean }>(
+      'kernel.conversation.zalo_share_info_ingest',
+      {
+        connectionId: a.zaloConnId,
+        userId: 'z-grant-victim-1',
+        eventKey: 'zalo_submit:z-grant-victim-1:1788300099000',
+        sharedAt: new Date().toISOString(),
+        name: CANARY_NAME,
+        phone: CANARY_PHONE_ALT,
+        address: CANARY_ADDRESS,
+      },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    // Consent row is recorded with party_id = null and shared values parked in pending_* only.
+    expect(ingested).toEqual({ stored: true, duplicate: false, conversationId: thread.convId, partyId: null, pendingPhone: true });
+
+    // Victim party was NOT mutated.
+    const victimRow = (await rows<{ name: string; phone: string | null; address: string | null }>(
+      'SELECT name, phone, address FROM ludy_kernel.party WHERE org_id = $1 AND id = $2',
+      [a.orgId, victimParty.partyId],
+    ))[0];
+    expect(victimRow).toEqual({ name: 'Victim Party AI Link', phone: null, address: null });
+
+    // conversation_identity.party_id was NOT stamped, and NO verified contact_point was created.
+    const identRow = (await rows<{ party_id: string | null }>(
+      'SELECT party_id FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2',
+      [a.orgId, thread.identId],
+    ))[0];
+    expect(identRow?.party_id).toBeNull();
+    const cps = await rows('SELECT id FROM ludy_kernel.contact_point WHERE org_id = $1 AND party_id = $2', [a.orgId, victimParty.partyId]);
+    expect(cps).toHaveLength(0);
+
+    // Proven ZNS consent remains false for the victim party.
+    const znsConsent = await createDb(pools[1] as pg.Pool).transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.enter_system_context(${a.orgId}::uuid)`.execute(trx);
+      return resolvePartyZnsConsents({ trx, orgId: a.orgId }, [{ id: victimParty.partyId, phone: CANARY_PHONE_ALT, erased_at: null }]);
+    });
+    expect(znsConsent.get(victimParty.partyId)?.proven).toBe(false);
+
+    // Accepting the pending phone is refused with CONVERSATION_LINK_UNCONFIRMED (409) until a person confirms the link.
+    const consentRow = (await rows<{ id: string }>(
+      'SELECT id FROM ludy_kernel.contact_share_consent WHERE org_id = $1 AND conversation_id = $2',
+      [a.orgId, thread.convId],
+    ))[0]!;
+    await expect(
+      rt.execute('kernel.conversation.share_phone_resolve', { consentId: consentRow.id, action: 'accept' }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'CONVERSATION_LINK_UNCONFIRMED', status: 409 });
   });
 });
