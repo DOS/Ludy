@@ -259,6 +259,10 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
+// Step 0 two-step allowance (#8195, Engage security audit S3): quote-request-only MCP command under `ludy.engage.write` that inserts a `status = 'quoting'` row on `ludy_crm.sales_order_shipment`
+// (R1, internal, owners and admins, no outbox emit, no carrier create) so Dy can request a server-owned GHN fee quote before proposing `crm.order.shipment_create_approved`.
+// Optional before Step 1 registers it; graduates into ENGAGE_WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
+const ENGAGE_WRITES_PENDING: readonly string[] = ['crm.mcp.order_shipment_quote:ludy.engage.write'];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
 
@@ -267,9 +271,10 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // A command of mode 'proposal' (the 14 proposal-only twins of E4, #3863) never runs for a grant: it is pinned in the test below and in mcp-proposals.db.test.ts.
     const carrying = commands.filter((c) => (c as { mcp?: unknown }).mcp !== undefined && (c as { mcp: { mode?: string } }).mcp.mode !== 'proposal');
     const named = carrying.map((c) => `${c.name}:${(c as { mcp: { scope: string } }).mcp.scope}`).sort();
+    const pending = [...NOTES_WRITES_PENDING, ...ENGAGE_WRITES_PENDING];
     const required = [...WRITES, ...ENGAGE_WRITES].sort();
-    const allowed = [...WRITES, ...ENGAGE_WRITES, ...NOTES_WRITES_PENDING];
-    expect(named.filter((n) => !NOTES_WRITES_PENDING.includes(n))).toStrictEqual(required);
+    const allowed = [...WRITES, ...ENGAGE_WRITES, ...pending];
+    expect(named.filter((n) => !pending.includes(n))).toStrictEqual(required);
     expect(named.filter((n) => !allowed.includes(n))).toEqual([]);
     for (const c of carrying) {
       expect([c.risk, c.sideEffect, c.access], c.name).toEqual(['R1', 'internal', ['owner', 'admin']]);

@@ -634,6 +634,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                     <option value="comment_thread">{t('kind.comment_thread')}</option>
                     <option value="direct">{t('kind.direct')}</option>
                     <option value="email">{t('kind.email')}</option>
+                    <option value="lead">{t('kind.lead')}</option>
                   </NativeSelect>
                 </div>
                 <Popover>

@@ -153,7 +153,7 @@ describe('FacebookPageConnector', () => {
     const connector = new FacebookPageConnector(APP);
     const optInUrl = new URL(connector.authorizeUrl({ state: 'st', redirectUri: REDIRECT, codeChallenge: null, comments: true }));
     expect(optInUrl.searchParams.get('scope')).toBe(
-      'pages_show_list,pages_manage_posts,pages_read_engagement,pages_manage_engagement,pages_read_user_content,pages_manage_metadata,pages_messaging',
+      'pages_show_list,pages_manage_posts,pages_read_engagement,pages_manage_engagement,pages_read_user_content,pages_manage_metadata,pages_messaging,leads_retrieval',
     );
 
     const withComments = graphFake({

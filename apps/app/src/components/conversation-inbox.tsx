@@ -780,12 +780,17 @@ export function ConversationListItem({ conversation: c, open, onOpen, suggested 
           </span>
         )}
         {c.kind === 'email' && c.subject && <span className={cn('truncate', c.unread ? 'font-medium text-foreground' : 'text-foreground')}>{c.subject}</span>}
+        {c.kind === 'lead' && c.lead?.formName && (
+          <span className={cn('truncate text-xs', c.unread ? 'font-medium text-foreground' : 'text-muted-foreground')} data-testid="conversation-item-lead-form">
+            {c.lead.formName}
+          </span>
+        )}
         <span className="truncate text-muted-foreground">{c.preview || t('noText')}</span>
         <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="truncate">
               {c.channel.displayName}
-              {c.kind === 'direct' ? ` · ${t('kind.direct')}` : ''}
+              {c.kind === 'direct' ? ` · ${t('kind.direct')}` : c.kind === 'lead' ? ` · ${t('kind.lead')}` : ''}
             </span>
             {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
           </span>
@@ -810,6 +815,51 @@ function ComposingNote({ userIds, members }: { userIds: readonly string[]; membe
     <p role="status" className="text-sm text-muted-foreground" data-testid="conversation-composing">
       {t('composing', { names: composingNames(userIds, members, t('someone')), count: userIds.length })}
     </p>
+  );
+}
+
+// Read-only context card for a Meta Lead Ads submission (#8175): shows the form and ad metadata,
+// reminds the team that form answers are external customer-typed data and that Meta Lead Ads has no reply path.
+export function LeadCard({ conversation }: { conversation: ConversationSummary }) {
+  const t = useTranslations('conversations');
+  return (
+    <section
+      aria-label={t('lead.cardLabel')}
+      data-testid="conversation-lead-card"
+      className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-sm"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline" data-testid="conversation-lead-badge">
+          {t('kind.lead')}
+        </Badge>
+        <Badge variant="outline" data-testid="conversation-lead-readonly-badge">
+          {t('lead.readOnlyBadge')}
+        </Badge>
+      </div>
+      {(conversation.lead?.formName || conversation.lead?.adName) && (
+        <dl className="grid gap-1 text-xs sm:grid-cols-2">
+          {conversation.lead?.formName && (
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t('lead.formLabel')}</dt>
+              <dd className="truncate font-medium text-foreground" data-testid="conversation-lead-form-name">
+                {conversation.lead.formName}
+              </dd>
+            </div>
+          )}
+          {conversation.lead?.adName && (
+            <div className="min-w-0">
+              <dt className="text-muted-foreground">{t('lead.adLabel')}</dt>
+              <dd className="truncate font-medium text-foreground" data-testid="conversation-lead-ad-name">
+                {conversation.lead.adName}
+              </dd>
+            </div>
+          )}
+        </dl>
+      )}
+      <p className="text-xs text-muted-foreground" data-testid="conversation-lead-readonly-hint">
+        {t('lead.readOnlyHint')}
+      </p>
+    </section>
   );
 }
 
@@ -1013,6 +1063,7 @@ export function ConversationThread({
               </Button>
             </div>
           )}
+          {c.kind === 'lead' && <LeadCard conversation={c} />}
           <ol className="space-y-2" aria-label={t('messages')}>
             {data.messages.map((m) => (
               <MessageRow key={m.id} message={m} detail={data} members={members} userId={userId} canWrite={canWrite} canWriteDirect={canWriteDirect} contact={contactName(c.contact)} aiOff={aiOff} imageEnabled={!hideThreadContent} onOpenConversation={onOpenConversation} />
@@ -1021,7 +1072,7 @@ export function ConversationThread({
           {c.composing.length > 0 && <ComposingNote userIds={c.composing} members={members} />}
         </>
       )}
-      {canWriteThread && <ReplyBox detail={data} seen={seen ?? c.lastSeq} masked={Boolean(effectiveError)} onMoved={(seq) => setSeen(seq)} />}
+      {canWriteThread && c.kind !== 'lead' && <ReplyBox detail={data} seen={seen ?? c.lastSeq} masked={Boolean(effectiveError)} onMoved={(seq) => setSeen(seq)} />}
       {showPrivateThread && (
         <>
           <Notes detail={data} members={members} canWrite={canWriteThread} />

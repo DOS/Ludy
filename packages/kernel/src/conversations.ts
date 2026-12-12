@@ -33,6 +33,9 @@ import {
   GOOGLE_BUSINESS_POLL_OVERLAP_MS,
   GOOGLE_BUSINESS_POLL_RETRY_MINUTES,
   GOOGLE_BUSINESS_REVIEW_SCOPE,
+  LEAD_CONTACT_DEFAULT_NAME,
+  extractLeadContact,
+  formatLeadBody,
   googleBusinessPollDelayMinutes,
   conversationRules,
   zConversationAssign,
@@ -42,6 +45,9 @@ import {
   zConversationAwayReplySet,
   type ConversationAwayReply,
   type ConversationAwayReplyEnqueue,
+  type ConversationLeadIngested,
+  zConversationLeadExists,
+  zConversationLeadIngest,
   zConversationAttachmentGet,
   zConversationAttachmentRecord,
   zConversationAttachmentRequest,
@@ -170,6 +176,7 @@ import { parseBusinessAccounts } from './channels.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
+import { createPartyAs } from './parties.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -216,10 +223,14 @@ interface ConversationRow {
   resolved_at: Date | null;
   referral_ad_id: string | null;
   away_reply_last_day: Date | string | null;
+  lead_form_name: string | null;
+  lead_ad_name: string | null;
+  lead_form_id: string | null;
 }
 const CONVERSATION_COLUMNS = [
   'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status',
   'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
+  'lead_form_name', 'lead_ad_name', 'lead_form_id',
 ] as const;
 
 // The thread, locked. A thread the caller may not read is not found (row-level security hides it).
@@ -1350,6 +1361,255 @@ export const conversationBioInquiryIngest = defineCommand({
       .executeTakeFirst();
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
     return { ...result, conversationId: conv?.id ?? null };
+  },
+});
+
+// Checks whether a Meta Lead Ads leadgenId has already been ingested on this Page connection (#8175), so duplicate
+// webhook deliveries skip calling the Graph API. System-only, returns ids/formName only (zero lead answers).
+export const conversationLeadExists = defineQuery({
+  name: 'kernel.conversation.lead_exists',
+  input: zConversationLeadExists,
+  access: 'system',
+  handler: async (ctx, input): Promise<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới chạy được việc này');
+    const threadId = `lead:${input.leadgenId}`;
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'party_id', 'lead_form_name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', input.connectionId)
+      .where('kind', '=', 'lead')
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    if (!existing) return { exists: false, conversationId: null, partyId: null, formName: null };
+    return { exists: true, conversationId: existing.id, partyId: existing.party_id, formName: existing.lead_form_name };
+  },
+});
+
+// Ingests one Meta Lead Ads submission into Hộp thư as a read-only `lead` conversation (#8175):
+// - Deduplicates strictly by leadgenId (at-least-once safe, advisory-locked per org+leadgenId).
+// - Marks `sender_unverified = true` so a lead form can never spoof a verified quote-acceptance citation.
+// - Deterministically matches an existing contact (`party`) by normalized phone_key or email, or creates a new person
+//   party (`source_trust: 'external'`), and links it to the thread. All deterministic, works with AI off.
+// - Stores form answers as one inbound tainted message; zero answer text or PII reaches audit_event.
+export const conversationLeadIngest = defineCommand({
+  name: 'kernel.conversation.lead_ingest',
+  input: zConversationLeadIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationLeadIngested> => {
+    requireSystem(ctx);
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.conversation.lead:${ctx.orgId}:${input.leadgenId}`}, 0))`.execute(ctx.trx);
+    const connection = await connectionOf(ctx, input.connectionId, true);
+    if (!connection || connection.status !== 'active' || connection.provider !== 'facebook_page') {
+      throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh Facebook này không còn hoạt động');
+    }
+    const threadId = `lead:${input.leadgenId}`;
+    const messageId = `lead:${input.leadgenId}`;
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'party_id', 'lead_form_name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', input.connectionId)
+      .where('kind', '=', 'lead')
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    if (existing) {
+      return {
+        stored: 0,
+        duplicates: 1,
+        conversationId: existing.id,
+        partyId: existing.party_id,
+        partyCreated: false,
+        formName: existing.lead_form_name,
+      };
+    }
+    const dupMsg = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('conversation_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', input.connectionId)
+      .where('external_message_id', '=', messageId)
+      .executeTakeFirst();
+    if (dupMsg) {
+      const conv = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'party_id', 'lead_form_name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', dupMsg.conversation_id)
+        .executeTakeFirst();
+      return {
+        stored: 0,
+        duplicates: 1,
+        conversationId: conv?.id ?? dupMsg.conversation_id,
+        partyId: conv?.party_id ?? null,
+        partyCreated: false,
+        formName: conv?.lead_form_name ?? null,
+      };
+    }
+
+    const contact = extractLeadContact(input.fields);
+    const pKey = contact.phone ? phoneKey(contact.phone) : null;
+    const eKey = contact.email ? contact.email.trim().toLowerCase() : null;
+
+    let partyId: string | null = null;
+    let partyCreated = false;
+    if (pKey) {
+      const byPhone = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('duplicate_of', 'is', null)
+        .where('erased_at', 'is', null)
+        .where(sql<boolean>`ludy_kernel.phone_key(phone) = ${pKey}`)
+        .orderBy('updated_at', 'desc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (byPhone) partyId = byPhone.id;
+    }
+    if (!partyId && eKey) {
+      const byEmail = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('duplicate_of', 'is', null)
+        .where('erased_at', 'is', null)
+        .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(email)) = ${eKey}`)
+        .orderBy('updated_at', 'desc')
+        .orderBy('id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      if (byEmail) partyId = byEmail.id;
+    }
+    if (!partyId) {
+      const partyName = (contact.name ?? contact.phone ?? contact.email ?? LEAD_CONTACT_DEFAULT_NAME).slice(0, 200);
+      const createdParty = await createPartyAs(
+        ctx,
+        {
+          kind: 'person',
+          name: partyName,
+          phone: contact.phone,
+          email: contact.email,
+          taxCode: null,
+          address: null,
+          jobTitle: null,
+          website: null,
+        },
+        'external',
+      );
+      partyId = createdParty.partyId;
+      partyCreated = true;
+    }
+
+    const accountScope = conversationAccountScope(connection.provider, connection);
+    const displayName = contact.name ? contact.name.slice(0, 200) : null;
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_identity')
+      .values({
+        org_id: ctx.orgId,
+        provider: connection.provider,
+        account_scope: accountScope,
+        external_user_id: threadId,
+        display_name: displayName,
+        party_id: partyId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'provider', 'account_scope', 'external_user_id']).doUpdateSet({
+          party_id: partyId,
+          ...(displayName ? { display_name: displayName } : {}),
+          updated_at: ctx.now,
+        }),
+      )
+      .execute();
+    const identity = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_identity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', connection.provider)
+      .where('account_scope', '=', accountScope)
+      .where('external_user_id', '=', threadId)
+      .executeTakeFirstOrThrow();
+
+    const sentAt = new Date(input.createdAt);
+    const safeSentAt = Number.isFinite(sentAt.getTime()) ? sentAt : ctx.now;
+    const formName = input.formName?.trim() ? input.formName.trim().slice(0, 300) : null;
+    const adName = input.adName?.trim() ? input.adName.trim().slice(0, 300) : null;
+    const formId = input.formId ?? null;
+    const adId = input.adId ?? null;
+
+    const conversation = await ctx.trx
+      .insertInto('ludy_kernel.conversation')
+      .values({
+        org_id: ctx.orgId,
+        channel_connection_id: input.connectionId,
+        kind: 'lead',
+        external_thread_id: threadId,
+        external_post_id: null,
+        identity_id: identity.id,
+        party_id: partyId,
+        subject: null,
+        sender_unverified: true,
+        referral_ad_id: adId,
+        lead_form_name: formName,
+        lead_ad_name: adName,
+        lead_form_id: formId,
+        status: 'new',
+        last_seq: 1,
+        last_inbound_at: safeSentAt,
+        last_message_at: safeSentAt,
+        reply_window_until: null,
+        opened_at: ctx.now,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .insertInto('ludy_kernel.conversation_message')
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        channel_connection_id: input.connectionId,
+        kind: 'lead',
+        seq: 1,
+        direction: 'in',
+        external_message_id: messageId,
+        sent_at: safeSentAt,
+        received_at: ctx.now,
+        author_kind: 'contact',
+        body: formatLeadBody(input.fields),
+        author_identity_id: identity.id,
+        send_state: null,
+        tainted: true,
+        email_refs: [],
+        sender_verified: null,
+      })
+      .execute();
+
+    // lead_ingest is webhook-only (never historical backfill) and strictly deduplicated per leadgen_id,
+    // so every newly created lead routes a notification even if Meta delayed webhook delivery past NEW_NOTICE_AGE_MS.
+    await routeNewConversation(ctx, conversation.id, null, 1);
+
+    ctx.audit({
+      connection_id: input.connectionId,
+      conversation_id: conversation.id,
+      party_id: partyId,
+      party_created: partyCreated,
+      stored: 1,
+    });
+    return {
+      stored: 1,
+      duplicates: 0,
+      conversationId: conversation.id,
+      partyId,
+      partyCreated,
+      formName,
+    };
   },
 });
 
@@ -2678,6 +2938,9 @@ interface SummaryRow {
   // An email thread's subject (#2439), or null.
   subject: string | null;
   sender_unverified: boolean | null;
+  lead_form_name: string | null;
+  lead_ad_name: string | null;
+  lead_form_id: string | null;
 }
 
 // The summary columns of a thread with its channel, customer, party, last message and the viewer's read mark. Row-level
@@ -2686,6 +2949,7 @@ const summarySelect = (orgId: string, viewer: string | null) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
          c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
          c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
+         c.lead_form_name, c.lead_ad_name, c.lead_form_id,
          (SELECT m.body FROM ludy_kernel.conversation_message m
           WHERE m.org_id = c.org_id AND m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1) AS preview,
          r.last_read_seq AS read_seq,
@@ -2720,6 +2984,7 @@ function toSummary(row: SummaryRow): ConversationSummary {
     intent: row.intent as ConversationIntent | null,
     subject: row.subject,
     ...(row.kind === 'email' || row.sender_unverified === true ? { senderUnverified: row.sender_unverified === true } : {}),
+    ...(row.kind === 'lead' ? { lead: { formName: row.lead_form_name, adName: row.lead_ad_name, formId: row.lead_form_id } } : {}),
   };
 }
 
@@ -2905,7 +3170,7 @@ export const conversationGet = defineQuery({
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
     if (!connection || connection.status !== 'active') reason = 'channel_inactive';
-    else if (!rules || !rules.kinds.includes(row.kind as ConversationKind) || connection.provider === BIO_INQUIRY_PROVIDER || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
+    else if (row.kind === 'lead' || !rules || !rules.kinds.includes(row.kind as ConversationKind) || connection.provider === BIO_INQUIRY_PROVIDER || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
     else if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, parent?.external_thread_id ?? '', row.reply_window_until, row.last_inbound_at, Date.now())) reason = 'window_closed';
     else reason = (await businessReplyBlock(ctx, row.channel_connection_id, connection.provider, parent?.external_thread_id ?? '', row.reply_window_until, Date.now())) ?? null;
     let gap: ConversationDetail['gap'] = null;
@@ -3052,7 +3317,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       const connection = await connectionOf(ctx, conversation.channel_connection_id);
       if (!connection || connection.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
       const rules = conversationRules(connection.provider);
-      if (!rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+      if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
       }
       const replyMax =
@@ -3383,7 +3648,7 @@ export interface ReplyWork {
   provider?: string;
   connectionId?: string;
   connectionVersion?: string;
-  kind?: Exclude<ConversationKind, 'email'>;
+  kind?: Exclude<ConversationKind, 'email' | 'lead'>;
   threadId?: string;
   postId?: string | null;
   contactId?: string;
@@ -3421,8 +3686,8 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
       requireSystem(ctx);
       const message = await lockMessage(ctx, input.messageId);
       if (message.direction !== 'out') return { action: 'none', reason: 'settled' };
-      // An email reply goes through the mail queue, which sends it and settles the message (settleEmailReply): there is no platform call here.
-      if (message.kind === 'email') return { action: 'none', reason: 'settled' };
+      // Email replies go through the mail queue and lead threads are read-only: there is no platform reply call here.
+      if (message.kind === 'email' || message.kind === 'lead') return { action: 'none', reason: 'settled' };
       if (message.send_state === 'sending') {
         if (await staleCall(ctx, replyCallKey(message.id, message.send_attempt))) {
           await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'unknown', send_error_code: 'WORKER_LOST' }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
@@ -4476,7 +4741,7 @@ async function mayAssign(ctx: CommandContext, conversation: ConversationRow, use
   const member = await ctx.trx.selectFrom('ludy_kernel.tenant_member').select('role').where('org_id', '=', ctx.orgId).where('user_id', '=', userId).executeTakeFirst();
   if (!member || member.role === 'viewer') return false;
   if (member.role === 'owner' || member.role === 'admin') return true;
-  if (conversation.kind === 'direct' || conversation.kind === 'email') {
+  if (conversation.kind === 'direct' || conversation.kind === 'email' || conversation.kind === 'lead') {
     // A private message or an email is handled by a member who holds both direct-read and direct-write permissions (the desk.agent role, CV3/#2331), through an org-wide assignment.
     const held = await ctx.trx
       .selectFrom('ludy_kernel.role_assignment as a')
@@ -4659,7 +4924,7 @@ export const conversationTaskTitleSource = defineQuery({
     }
     const { rows: convRows } = await sql<{
       id: string;
-      kind: 'comment_thread' | 'direct' | 'email';
+      kind: 'comment_thread' | 'direct' | 'email' | 'lead';
       channel_connection_id: string;
       channel_name: string;
       subject: string | null;
@@ -5055,6 +5320,7 @@ export const conversationComposing = defineCommand({
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
     if (!thread) throw notFound();
+    if (thread.kind === 'lead') return { marked: false };
     await requireConversationWriteAccess(ctx, thread.kind, thread.channel_connection_id);
     const current = await ctx.trx
       .selectFrom('ludy_kernel.conversation_composing')
@@ -5129,7 +5395,7 @@ export const conversationToday = defineQuery({
     const me = viewerOf(ctx);
     if (!me || ctx.role === 'viewer') return [];
     const waiting = sql`FROM ludy_kernel.conversation c JOIN ludy_kernel.channel_connection ch ON ch.org_id = c.org_id AND ch.id = c.channel_connection_id
-      WHERE c.org_id = ${ctx.orgId}::uuid AND c.status = 'new' AND (c.assignee_user_id IS NULL OR c.assignee_user_id = ${me}::uuid)`;
+      WHERE c.org_id = ${ctx.orgId}::uuid AND c.status = 'new' AND c.kind <> 'lead' AND (c.assignee_user_id IS NULL OR c.assignee_user_id = ${me}::uuid)`;
     const { rows: total } = await sql<{ n: string }>`SELECT count(*)::text AS n ${waiting}`.execute(ctx.trx);
     const count = Number(total[0]?.n ?? 0);
     if (count === 0) return [];
@@ -7425,7 +7691,7 @@ async function openDraft(ctx: CommandContext, conversation: ConversationRow, sou
   // A draft nobody can send is not made: the channel does not take replies here, or the platform's reply window has closed.
   const connection = await connectionOf(ctx, conversation.channel_connection_id);
   const rules = connection ? conversationRules(connection.provider) : null;
-  if (!rules || !rules.kinds.includes(conversation.kind) || connection?.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+  if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection?.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
     throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
   }
   if (connection && isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {
@@ -7632,6 +7898,7 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationBioInquiryIngest,
     conversationEmailIngest,
     conversationIngest,
+    conversationLeadIngest,
     conversationMerge,
     hasCustomBudget ? conversationReplyCommand(options) : conversationReply,
     conversationReplyPrivately,
@@ -7698,6 +7965,7 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationCounts,
     conversationPostCounts,
     conversationGet,
+    conversationLeadExists,
     conversationRetention,
     conversationChannelCounts,
     conversationAttachmentSource,

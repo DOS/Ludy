@@ -1350,9 +1350,9 @@ export type CrmImportRowTable = Refine<
   G.CrmImportRowTable,
   { kind: Generated<(typeof PARTY_KINDS)[number]>; outcome: (typeof IMPORT_ROW_OUTCOMES)[number]; company_state: Generated<(typeof IMPORT_ROW_COMPANY_STATES)[number]> }
 >;
-// The conversation core (#2303): a thread is a comment thread or a private message, and is new until a member answers, pending
+// The conversation core (#2303, #8175): a thread is a comment thread, a private message, an email, or a read-only lead form; it is new until a member answers or handles it, pending
 // while the customer has not, resolved when a person closes it; an outbound message is queued, sending, sent, failed or unknown.
-export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email'] as const;
+export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
 // Who linked a thread to its customer (#8188): a person, or a connected AI app (a 'grant'); stamped by the database, null exactly when the thread has no customer.
 export const CONVERSATION_PARTY_LINKED_BYS = ['person', 'grant'] as const;
