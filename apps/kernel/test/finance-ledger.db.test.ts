@@ -461,7 +461,9 @@ suite('ledger reports per month, quarter or year (#321)', () => {
   it('exports the statements to Excel and records the export first, for a viewer too', async () => {
     const response = await statementsFile(await tokenFor(viewer), '2026-09');
     expect(response.status).toBe(200);
-    expect(response.headers.get('content-disposition')).toBe(`attachment; filename="ludy-bao-cao-tai-chinh-2026-09-${org.slug}.xlsx"`);
+    expect(response.headers.get('content-disposition')).toBe(
+      `attachment; filename="ludy-bao-cao-tai-chinh-2026-09-${org.slug}.xlsx"; filename*=UTF-8''ludy-bao-cao-tai-chinh-2026-09-${org.slug}.xlsx`,
+    );
     expect(response.headers.get('content-type')).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     // The workbook's content is checked in modules/finance/test/statements-export.test.ts.
