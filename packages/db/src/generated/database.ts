@@ -3437,6 +3437,11 @@ export interface HrContractAddendumTable {
   issued_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   voided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   void_reason: string | null;
+  sign_envelope_id: string | null;
+  signed_pdf_file_id: string | null;
+  esign_status: string | null;
+  synced_employment_id: string | null;
+  synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

@@ -2832,6 +2832,10 @@ export function createRpcHandler(
             ),
           ),
         ),
+        esign: {
+          link: os.hr.addendum.esign.link.handler(hrCommand('hr.addendum.esign.link')),
+          sync: os.hr.addendum.esign.sync.handler(hrCommand('hr.addendum.esign.sync')),
+        },
       },
       timeline: {
         get: os.hr.timeline.get.handler(hrQuery('hr.timeline.get')),
