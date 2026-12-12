@@ -21,6 +21,8 @@ import { STATE_READ_MAX, type AdStateReader, type StateFailure, type StateReadRe
 
 const SAFE_ERROR_CODE = /^[A-Za-z0-9_.]{1,64}$/;
 
+export type OAuthHubAccountWriteProviderId = 'googlewrite_ads' | 'tiktokwrite_ads';
+
 export interface OAuthHubAdapterOption {
   client: OAuthHubClient;
   providers: readonly OAuthHubProviderId[];
@@ -41,7 +43,8 @@ function metadataString(metadata: Readonly<Record<string, unknown>>, ...keys: st
   return undefined;
 }
 
-async function resolveTransientSecret(
+// Resolves a hub pointer into an access-token-only transient secret (never copies any field from the parsed ref).
+async function resolveAccessTokenSecret(
   provider: OAuthHubProviderId,
   secret: string,
   client: OAuthHubClient,
@@ -53,10 +56,22 @@ async function resolveTransientSecret(
     throw new AdPlatformError('permission', 'PROVIDER_MISMATCH');
   }
   const cred = await client.resolveCredential(ref.hubSlug, ref.hubConnectionId, signal);
+  return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
+}
 
-  if (provider === 'google_ads') {
-    return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
+// Resolves a hub pointer into an account-scoped transient secret for Google Ads and TikTok Ads write adapters.
+async function resolveAccountWriteSecret(
+  provider: OAuthHubAccountWriteProviderId,
+  secret: string,
+  client: OAuthHubClient,
+  signal?: AbortSignal,
+): Promise<ResolvedSecret> {
+  const ref = parseOAuthHubRef(secret);
+  if (ref === null) return { isHub: false, secret };
+  if (ref.hubSlug !== oauthHubSlugOf(provider)) {
+    throw new AdPlatformError('permission', 'PROVIDER_MISMATCH');
   }
+  const cred = await client.resolveCredential(ref.hubSlug, ref.hubConnectionId, signal);
   if (provider === 'googlewrite_ads') {
     const developerToken = metadataString(cred.metadata, 'developerToken', 'developer_token');
     return {
@@ -68,16 +83,10 @@ async function resolveTransientSecret(
       }),
     };
   }
-  if (provider === 'tiktokwrite_ads') {
-    return {
-      isHub: true,
-      secret: JSON.stringify({ accessToken: cred.access_token, advertiserId: ref.externalAccountId }),
-    };
-  }
-  if (provider === 'x_ads' || provider === 'xwrite_ads') {
-    return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
-  }
-  return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
+  return {
+    isHub: true,
+    secret: JSON.stringify({ accessToken: cred.access_token, advertiserId: ref.externalAccountId }),
+  };
 }
 
 function errorSummary(error: unknown): { kind: AdPlatformError['kind']; code: string | null; retryAt: Date | null } {
@@ -140,17 +149,17 @@ export function withOAuthHubPlatform(
     hosts,
     capabilities: platform.capabilities,
     accounts: async (secret, externalAccountId) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : platform).accounts(resolved.secret, externalAccountId);
     },
     readDaily: async (secret, externalAccountId, range) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : platform).readDaily(resolved.secret, externalAccountId, range);
     },
     ...(hasInvoices
       ? {
           listInvoices: async (secret: string, externalAccountId: string, range: { fromMonth: string; toMonth: string }) => {
-            const resolved = await resolveTransientSecret(provider, secret, client);
+            const resolved = await resolveAccessTokenSecret(provider, secret, client);
             const target = resolved.isHub ? hubTarget : platform;
             if (!target.listInvoices) return [];
             return target.listInvoices(resolved.secret, externalAccountId, range);
@@ -171,31 +180,72 @@ export function withOAuthHubLaunchWriter(
   const wrapped: LaunchWriter = {
     capabilities: writer.capabilities,
     verify: async (secret, account) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).verify(resolved.secret, account);
     },
     resolveTargeting: async (secret, query) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).resolveTargeting(resolved.secret, query);
     },
     createCampaign: async (secret, account, input) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).createCampaign(resolved.secret, account, input);
     },
     createAdSet: async (secret, account, input) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).createAdSet(resolved.secret, account, input);
     },
     createCreative: async (secret, account, input) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).createCreative(resolved.secret, account, input);
     },
     createAd: async (secret, account, input) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).createAd(resolved.secret, account, input);
     },
     findByTag: async (secret, account, level, tag) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : writer).findByTag(resolved.secret, account, level, tag);
+    },
+  };
+  return Object.freeze(wrapped);
+}
+
+export function withOAuthHubAccountLaunchWriter(
+  writer: LaunchWriter,
+  client: OAuthHubClient,
+  provider: OAuthHubAccountWriteProviderId,
+  hubWriter?: LaunchWriter,
+): LaunchWriter {
+  const hubTarget = hubWriter ?? writer;
+  const wrapped: LaunchWriter = {
+    capabilities: writer.capabilities,
+    verify: async (secret, account) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : writer).verify(resolved.secret, account);
+    },
+    resolveTargeting: async (secret, query) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : writer).resolveTargeting(resolved.secret, query);
+    },
+    createCampaign: async (secret, account, input) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : writer).createCampaign(resolved.secret, account, input);
+    },
+    createAdSet: async (secret, account, input) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : writer).createAdSet(resolved.secret, account, input);
+    },
+    createCreative: async (secret, account, input) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : writer).createCreative(resolved.secret, account, input);
+    },
+    createAd: async (secret, account, input) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : writer).createAd(resolved.secret, account, input);
+    },
+    findByTag: async (secret, account, level, tag) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).findByTag(resolved.secret, account, level, tag);
     },
   };
@@ -213,7 +263,28 @@ export function withOAuthHubPauser(
     pauseLaunch: async (secret, account, input) => {
       let resolved: ResolvedSecret;
       try {
-        resolved = await resolveTransientSecret(provider, secret, client);
+        resolved = await resolveAccessTokenSecret(provider, secret, client);
+      } catch (error) {
+        return failedPauseResult(input, error);
+      }
+      return (resolved.isHub ? hubTarget : pauser).pauseLaunch(resolved.secret, account, input);
+    },
+  };
+  return Object.freeze(wrapped);
+}
+
+export function withOAuthHubAccountPauser(
+  pauser: AdPauser,
+  client: OAuthHubClient,
+  provider: OAuthHubAccountWriteProviderId,
+  hubPauser?: AdPauser,
+): AdPauser {
+  const hubTarget = hubPauser ?? pauser;
+  const wrapped: AdPauser = {
+    pauseLaunch: async (secret, account, input) => {
+      let resolved: ResolvedSecret;
+      try {
+        resolved = await resolveAccountWriteSecret(provider, secret, client);
       } catch (error) {
         return failedPauseResult(input, error);
       }
@@ -232,11 +303,31 @@ export function withOAuthHubActivator(
   const hubTarget = hubActivator ?? activator;
   const wrapped: AdActivator = {
     activate: async (secret, object) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : activator).activate(resolved.secret, object);
     },
     readStatus: async (secret, object) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : activator).readStatus(resolved.secret, object);
+    },
+  };
+  return Object.freeze(wrapped);
+}
+
+export function withOAuthHubAccountActivator(
+  activator: AdActivator,
+  client: OAuthHubClient,
+  provider: OAuthHubAccountWriteProviderId,
+  hubActivator?: AdActivator,
+): AdActivator {
+  const hubTarget = hubActivator ?? activator;
+  const wrapped: AdActivator = {
+    activate: async (secret, object) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : activator).activate(resolved.secret, object);
+    },
+    readStatus: async (secret, object) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : activator).readStatus(resolved.secret, object);
     },
   };
@@ -255,7 +346,29 @@ export function withOAuthHubStateReader(
       if (signal?.aborted) return failedStateReadResult(objects, new AdPlatformError('transient', 'TIMEOUT'));
       let resolved: ResolvedSecret;
       try {
-        resolved = await resolveTransientSecret(provider, secret, client, signal);
+        resolved = await resolveAccessTokenSecret(provider, secret, client, signal);
+      } catch (error) {
+        return failedStateReadResult(objects, error);
+      }
+      return (resolved.isHub ? hubTarget : reader).readStates(resolved.secret, objects, signal);
+    },
+  };
+  return Object.freeze(wrapped);
+}
+
+export function withOAuthHubAccountStateReader(
+  reader: AdStateReader,
+  client: OAuthHubClient,
+  provider: OAuthHubAccountWriteProviderId,
+  hubReader?: AdStateReader,
+): AdStateReader {
+  const hubTarget = hubReader ?? reader;
+  const wrapped: AdStateReader = {
+    readStates: async (secret, objects, signal) => {
+      if (signal?.aborted) return failedStateReadResult(objects, new AdPlatformError('transient', 'TIMEOUT'));
+      let resolved: ResolvedSecret;
+      try {
+        resolved = await resolveAccountWriteSecret(provider, secret, client, signal);
       } catch (error) {
         return failedStateReadResult(objects, error);
       }
@@ -274,19 +387,47 @@ export function withOAuthHubManager(
   const hubTarget = hubManager ?? manager;
   const wrapped: AdManager = {
     changeStatus: async (secret, object, status) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : manager).changeStatus(resolved.secret, object, status);
     },
     setBudget: async (secret, object, account, dailyBudget) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : manager).setBudget(resolved.secret, object, account, dailyBudget);
     },
     setEndTime: async (secret, object, endTime) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : manager).setEndTime(resolved.secret, object, endTime);
     },
     read: async (secret, object, account) => {
-      const resolved = await resolveTransientSecret(provider, secret, client);
+      const resolved = await resolveAccessTokenSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : manager).read(resolved.secret, object, account);
+    },
+  };
+  return Object.freeze(wrapped);
+}
+
+export function withOAuthHubAccountManager(
+  manager: AdManager,
+  client: OAuthHubClient,
+  provider: OAuthHubAccountWriteProviderId,
+  hubManager?: AdManager,
+): AdManager {
+  const hubTarget = hubManager ?? manager;
+  const wrapped: AdManager = {
+    changeStatus: async (secret, object, status) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : manager).changeStatus(resolved.secret, object, status);
+    },
+    setBudget: async (secret, object, account, dailyBudget) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : manager).setBudget(resolved.secret, object, account, dailyBudget);
+    },
+    setEndTime: async (secret, object, endTime) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
+      return (resolved.isHub ? hubTarget : manager).setEndTime(resolved.secret, object, endTime);
+    },
+    read: async (secret, object, account) => {
+      const resolved = await resolveAccountWriteSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : manager).read(resolved.secret, object, account);
     },
   };
@@ -315,7 +456,45 @@ export function withOAuthHubRevoker(
     pauseLaunch: async (secret, account, input) => {
       let resolved: ResolvedSecret;
       try {
-        resolved = await resolveTransientSecret(provider, secret, client);
+        resolved = await resolveAccessTokenSecret(provider, secret, client);
+      } catch (error) {
+        return failedPauseResult(input, error);
+      }
+      if (resolved.isHub) {
+        const target = hubPauser ?? directRevoker;
+        if (!target) return failedPauseResult(input, new AdPlatformError('unknown', 'NO_PAUSER'));
+        return target.pauseLaunch(resolved.secret, account, input);
+      }
+      if (directRevoker) return directRevoker.pauseLaunch(secret, account, input);
+      return failedPauseResult(input, new AdPlatformError('unknown', 'NO_PAUSER'));
+    },
+  };
+  return Object.freeze(wrapped);
+}
+
+export function withOAuthHubAccountRevoker(
+  directRevoker: AdRevoker | null,
+  client: OAuthHubClient,
+  provider: OAuthHubAccountWriteProviderId,
+  hubPauser?: AdPauser,
+): AdRevoker {
+  const wrapped: AdRevoker = {
+    revokeToken: async (secret) => {
+      const ref = parseOAuthHubRef(secret);
+      if (ref !== null) {
+        if (ref.hubSlug !== oauthHubSlugOf(provider)) {
+          throw new AdPlatformError('permission', 'PROVIDER_MISMATCH');
+        }
+        const res = await client.revokeConnection(ref.hubSlug, ref.hubConnectionId);
+        return { how: res.how === 'gone' ? 'already_invalid' : 'revoked' };
+      }
+      if (directRevoker) return directRevoker.revokeToken(secret);
+      throw new AdPlatformError('transient', 'NOT_REVOKED');
+    },
+    pauseLaunch: async (secret, account, input) => {
+      let resolved: ResolvedSecret;
+      try {
+        resolved = await resolveAccountWriteSecret(provider, secret, client);
       } catch (error) {
         return failedPauseResult(input, error);
       }

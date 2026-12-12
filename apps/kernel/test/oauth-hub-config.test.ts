@@ -160,9 +160,40 @@ describe('CHANNEL_OAUTH_HUB_* config validation (#8077)', () => {
       PUBLIC_URL: 'https://books.example.com',
       CHANNEL_OAUTH_HUB_API_KEY: 'change-me-oauth-hub-key',
     });
-    const secretsCheck = results.find((r) => r.item === 'Secrets');
-    expect(secretsCheck?.status).toBe('fail');
-    expect(secretsCheck?.message).toContain('CHANNEL_OAUTH_HUB_API_KEY');
+    expect(
+      results.some((r) => r.item === 'Secrets' && r.status === 'fail' && r.message.includes('CHANNEL_OAUTH_HUB_API_KEY')),
+    ).toBe(true);
+  });
+
+  it('allows standalone CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN only when googlewrite_ads is routed through the hub', () => {
+    // Rejected in direct mode (no hub)
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN: 'dev-token-123456',
+      }),
+    ).toThrow(/CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID/);
+
+    // Rejected when hub is set but googlewrite_ads is NOT in CHANNEL_OAUTH_HUB_PROVIDERS
+    expect(() =>
+      loadConfig({
+        ...BASE,
+        CHANNEL_OAUTH_HUB_URL: 'http://localhost:4100',
+        CHANNEL_OAUTH_HUB_API_KEY: 'hub-api-key-0123456789abcdef',
+        CHANNEL_OAUTH_HUB_PROVIDERS: 'meta_ads,metawrite_ads',
+        CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN: 'dev-token-123456',
+      }),
+    ).toThrow(/CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID/);
+
+    // Allowed when hub is set AND googlewrite_ads is in CHANNEL_OAUTH_HUB_PROVIDERS (with direct client id/secret unset)
+    const hubOnly = loadConfig({
+      ...BASE,
+      CHANNEL_OAUTH_HUB_URL: 'http://localhost:4100',
+      CHANNEL_OAUTH_HUB_API_KEY: 'hub-api-key-0123456789abcdef',
+      CHANNEL_OAUTH_HUB_PROVIDERS: 'googlewrite_ads',
+      CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN: 'dev-token-123456',
+    });
+    expect(hubOnly.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN).toBe('dev-token-123456');
   });
 });
 

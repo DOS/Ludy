@@ -7,7 +7,7 @@
 import { GOOGLE_WRITE_PROVIDER } from './google-write-connector.ts';
 import { GoogleAdWriter } from './google-write.ts';
 import { MetaAdWriter } from './meta-write.ts';
-import { withOAuthHubRevoker, type OAuthHubAdapterOption } from './oauth-hub-adapters.ts';
+import { withOAuthHubAccountRevoker, withOAuthHubRevoker, type OAuthHubAdapterOption } from './oauth-hub-adapters.ts';
 import { pauserOf, type AdPauser } from './pausers.ts';
 import { sandboxAdWriter } from './sandbox-write.ts';
 import { TikTokAdWriter } from './tiktok-write.ts';
@@ -89,11 +89,11 @@ export function adRevokers(options: AdRevokerOptions): Readonly<Record<string, A
     }
     if (hubSet.has(GOOGLE_WRITE_PROVIDER)) {
       const hubGoogle = pauserOf(new GoogleAdWriter({ hubBacked: true, ...(hub.googleDeveloperToken ? { developerToken: hub.googleDeveloperToken } : {}) }));
-      revokers[GOOGLE_WRITE_PROVIDER] = withOAuthHubRevoker(revokers[GOOGLE_WRITE_PROVIDER] ?? null, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
+      revokers[GOOGLE_WRITE_PROVIDER] = withOAuthHubAccountRevoker(revokers[GOOGLE_WRITE_PROVIDER] ?? null, hub.client, GOOGLE_WRITE_PROVIDER, hubGoogle);
     }
     if (hubSet.has('tiktokwrite_ads')) {
       const hubTikTok = pauserOf(new TikTokAdWriter({}));
-      revokers.tiktokwrite_ads = withOAuthHubRevoker(revokers.tiktokwrite_ads ?? null, hub.client, 'tiktokwrite_ads', hubTikTok);
+      revokers.tiktokwrite_ads = withOAuthHubAccountRevoker(revokers.tiktokwrite_ads ?? null, hub.client, 'tiktokwrite_ads', hubTikTok);
     }
     if (hubSet.has(X_WRITE_PROVIDER)) {
       const hubX = pauserOf(new XAdWriter({ hubBacked: true }));

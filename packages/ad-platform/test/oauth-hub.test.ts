@@ -70,8 +70,10 @@ function mockHubFetch(
     const next = answers[idx++];
     if (!next) throw new Error(`unexpected fetch call to ${String(input)}`);
     if (next.throwError) throw next.throwError;
-    return new Response(next.body === undefined ? '' : JSON.stringify(next.body), {
-      status: next.status ?? 200,
+    const status = next.status ?? 200;
+    const body = status === 204 || status === 205 || status === 304 || next.body === undefined ? null : JSON.stringify(next.body);
+    return new Response(body, {
+      status,
       headers: { 'content-type': 'application/json', ...next.headers },
     });
   };

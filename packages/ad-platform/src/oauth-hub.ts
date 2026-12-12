@@ -59,7 +59,6 @@ const SAFE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
 const MAX_METADATA_KEYS = 50;
 const MAX_METADATA_KEY_LEN = 64;
 const MAX_METADATA_VALUE_LEN = 512;
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function isOAuthHubProvider(value: string): value is OAuthHubProviderId {
   return HUB_PROVIDERS_SET.has(value);
@@ -135,9 +134,9 @@ function validateRefMetadata(raw: unknown): Readonly<Record<string, string>> | u
   if (!isRecord(raw)) throw new AdPlatformError('unknown', 'BAD_SECRET');
   const entries = Object.entries(raw);
   if (entries.length > MAX_METADATA_KEYS) throw new AdPlatformError('unknown', 'BAD_SECRET');
-  const clean: Record<string, string> = {};
+  const clean = Object.create(null) as Record<string, string>;
   for (const [key, value] of entries) {
-    if (key.length === 0 || key.length > MAX_METADATA_KEY_LEN || FORBIDDEN_KEYS.has(key)) {
+    if (key.length === 0 || key.length > MAX_METADATA_KEY_LEN || key === '__proto__' || key === 'prototype' || key in Object.prototype) {
       throw new AdPlatformError('unknown', 'BAD_SECRET');
     }
     if (typeof value !== 'string' || value.length > MAX_METADATA_VALUE_LEN) {
@@ -145,7 +144,7 @@ function validateRefMetadata(raw: unknown): Readonly<Record<string, string>> | u
     }
     clean[key] = value;
   }
-  return Object.keys(clean).length > 0 ? Object.freeze(clean) : undefined;
+  return Object.keys(clean).length > 0 ? Object.freeze({ ...clean }) : undefined;
 }
 
 // Returns null for non-hub secrets (100% passthrough for direct OAuth credentials).

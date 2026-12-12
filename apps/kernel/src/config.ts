@@ -1565,7 +1565,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET,
     config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN,
   ];
-  if (googleAdsWriteVars.some(Boolean) && !googleAdsWriteVars.every(Boolean)) {
+  const googleWriteHubDeveloperTokenOnly =
+    config.CHANNEL_OAUTH_HUB_URL !== undefined &&
+    config.CHANNEL_OAUTH_HUB_PROVIDERS.includes('googlewrite_ads') &&
+    !config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID &&
+    !config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET &&
+    Boolean(config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN);
+  if (googleAdsWriteVars.some(Boolean) && !googleAdsWriteVars.every(Boolean) && !googleWriteHubDeveloperTokenOnly) {
     throw new Error('set CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET, and CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN together, or none');
   }
   if (config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID)) {
