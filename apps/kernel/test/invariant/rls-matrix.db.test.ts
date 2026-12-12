@@ -207,8 +207,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_projects.project_comms_attachment',
   // #8340 (Wave 17D Slice 2, step 0): author-only personal Comms message bookmarks per (org_id, user_id, message_id). Lands before its migration.
   'ludy_projects.project_comms_bookmark',
-  // #8342 (Wave 17F Slice 1, step 0): per-project shareable public intake form links (256-bit token_hash, allowlisted fields, expiry/revocation, #2604 project_visibility). Lands before its migration.
-  'ludy_projects.project_intake_form',
+  // #8342 (Wave 17F Slice 1): ludy_projects.project_intake_form graduated into active RLS checks.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',

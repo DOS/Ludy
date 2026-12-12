@@ -18,7 +18,7 @@ export const PROJECT_TRIAGE_LIST_LIMIT_MAX = 200;
 export const PROJECT_TRIAGE_LIST_DEFAULT_LIMIT = 50;
 export const PROJECT_TRIAGE_OPEN_TASKS_LIMIT = 150;
 
-export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual'] as const;
+export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual', 'projects.intake_form'] as const;
 export type ProjectTriageSourceType = (typeof PROJECT_TRIAGE_SOURCE_TYPES)[number];
 export const zProjectTriageSourceType = z.enum(PROJECT_TRIAGE_SOURCE_TYPES);
 

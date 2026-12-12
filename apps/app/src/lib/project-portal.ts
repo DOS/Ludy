@@ -3,9 +3,13 @@
 // Tokens travel strictly in POST JSON bodies with signed session header support (for split-origin app.ludy.vn -> api.ludy.vn) and Referrer-Policy: no-referrer.
 import {
   PORTAL_SESSION_HEADER,
+  PROJECT_INTAKE_TOKEN_PATTERN,
   PROJECT_PORTAL_EMAILS_MAX,
   PROJECT_PORTAL_OTP_CODE_PATTERN,
   PROJECT_PORTAL_TOKEN_PATTERN,
+  zProjectIntakePublicSubmitInput,
+  zProjectIntakePublicSubmitResult,
+  zProjectIntakePublicView,
   zProjectPortalAllowedEmails,
   zProjectPortalEmail,
   zProjectPortalFeedbackSubmitInput,
@@ -13,6 +17,8 @@ import {
   zProjectPortalOtpRequestResult,
   zProjectPortalOtpVerifyResult,
   zProjectPortalPublicView,
+  type ProjectIntakePublicSubmitInput,
+  type ProjectIntakePublicView,
   type ProjectPortalFeedbackSubmitInput,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
@@ -314,6 +320,130 @@ export function parsePortalAllowedEmailsText(
 
 export const portalShareUrl = (origin: string, path: string): string =>
   `${origin.replace(/\/+$/, '')}${path}`;
+
+export const intakeShareUrl = (origin: string, path: string): string =>
+  `${origin.replace(/\/+$/, '')}${path}`;
+
+export function intakeTokenOfHash(
+  hash = typeof window !== 'undefined' ? (window.location?.hash ?? '') : '',
+): string | null {
+  const raw = hash.trim().replace(/^#/, '').trim();
+  return PROJECT_INTAKE_TOKEN_PATTERN.test(raw) ? raw : null;
+}
+
+export type ProjectPortalDeliverableDownloadActionResult =
+  | { kind: 'ok'; blob: Blob }
+  | { kind: 'invalidLink' }
+  | { kind: 'otpRequired' }
+  | { kind: 'rateLimited' }
+  | { kind: 'error'; code?: string; message: string };
+
+export async function downloadProjectPortalDeliverable(
+  rawToken: string,
+  attachmentId: string,
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectPortalDeliverableDownloadActionResult> {
+  const token = rawToken.trim();
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token) || !attachmentId.trim()) {
+    return { kind: 'invalidLink' };
+  }
+  const res = await doFetch(apiUrl('/api/projects/portal/deliverable/download'), {
+    method: 'POST',
+    headers: buildPortalHeaders(token),
+    body: JSON.stringify({ token, attachmentId }),
+    referrerPolicy: 'no-referrer',
+  });
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
+  if (res.status === 404) {
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 429) {
+    return { kind: 'rateLimited' };
+  }
+  if (!res.ok) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'error',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Download failed',
+    };
+  }
+  const blob = await res.blob();
+  return { kind: 'ok', blob };
+}
+
+export type ProjectIntakeLoadResult =
+  | { kind: 'ok'; view: ProjectIntakePublicView }
+  | { kind: 'invalid' }
+  | { kind: 'rateLimited' };
+
+export async function loadProjectIntakeView(
+  rawToken: string,
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectIntakeLoadResult> {
+  const token = rawToken.trim();
+  if (!PROJECT_INTAKE_TOKEN_PATTERN.test(token)) {
+    return { kind: 'invalid' };
+  }
+  const res = await doFetch(apiUrl('/api/projects/intake/view'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token }),
+    referrerPolicy: 'no-referrer',
+  });
+  if (res.status === 404) return { kind: 'invalid' };
+  if (res.status === 429) return { kind: 'rateLimited' };
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectIntakePublicView.safeParse(json);
+  if (!parsed.success) return { kind: 'invalid' };
+  return { kind: 'ok', view: parsed.data };
+}
+
+export type ProjectIntakeSubmitActionResult =
+  | { kind: 'ok'; submittedAt: string }
+  | { kind: 'invalidLink' }
+  | { kind: 'rateLimited' }
+  | { kind: 'validationError'; code?: string; message: string };
+
+export async function submitProjectIntakeForm(
+  rawInput: ProjectIntakePublicSubmitInput,
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectIntakeSubmitActionResult> {
+  const parsedInput = zProjectIntakePublicSubmitInput.safeParse(rawInput);
+  if (!parsedInput.success) {
+    return {
+      kind: 'validationError',
+      message: parsedInput.error.issues[0]?.message ?? 'Invalid intake input',
+    };
+  }
+  const res = await doFetch(apiUrl('/api/projects/intake/submit'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(parsedInput.data),
+    referrerPolicy: 'no-referrer',
+  });
+  if (res.status === 404) return { kind: 'invalidLink' };
+  if (res.status === 429) return { kind: 'rateLimited' };
+  if (res.status === 422) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'validationError',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Invalid intake input',
+    };
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectIntakePublicSubmitResult.safeParse(json);
+  if (!parsed.success) {
+    return { kind: 'validationError', message: 'Invalid intake response' };
+  }
+  return { kind: 'ok', submittedAt: parsed.data.submittedAt };
+}
 
 export function portalTokenOfHash(
   hash = typeof window !== 'undefined' ? (window.location?.hash ?? '') : '',

@@ -254,6 +254,26 @@ async function hydrateTriageItems(
     }
   }
 
+  const intakeFormIds = [
+    ...new Set(
+      rows
+        .filter((r) => r.source_type === 'projects.intake_form' && r.source_id !== null)
+        .map((r) => r.source_id as string),
+    ),
+  ];
+  const intakeFormTitles = new Map<string, string>();
+  if (intakeFormIds.length > 0) {
+    const formRows = await trx
+      .selectFrom('ludy_projects.project_intake_form')
+      .select(['id', 'title'])
+      .where('org_id', '=', orgId)
+      .where('id', 'in', intakeFormIds)
+      .execute();
+    for (const f of formRows) {
+      intakeFormTitles.set(f.id, f.title);
+    }
+  }
+
   const nowMs = now.getTime();
   return rows.map((r) => {
     const snoozedUntilIso = isoOf(r.snoozed_until);
@@ -263,7 +283,11 @@ async function hydrateTriageItems(
       new Date(snoozedUntilIso).getTime() <= nowMs;
 
     const sourceLabel =
-      r.source_type === 'roadmap.item' && r.source_id ? (roadmapTitles.get(r.source_id) ?? null) : null;
+      r.source_type === 'roadmap.item' && r.source_id
+        ? (roadmapTitles.get(r.source_id) ?? null)
+        : r.source_type === 'projects.intake_form' && r.source_id
+          ? (intakeFormTitles.get(r.source_id) ?? null)
+          : null;
 
     const triagedProfile = r.triaged_by ? profiles.get(r.triaged_by) : undefined;
     const createdProfile = r.created_by ? profiles.get(r.created_by) : undefined;
@@ -398,6 +422,19 @@ export const projectTriageCreate = defineCommand({
         throw new DomainError('ROADMAP_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục lộ trình này');
       }
       tainted = Boolean(roadmapItem.tainted) || roadmapItem.source === 'public_submission';
+    } else if (input.sourceType === 'projects.intake_form') {
+      sourceId = input.sourceId!;
+      const intakeForm = await ctx.trx
+        .selectFrom('ludy_projects.project_intake_form')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', sourceId)
+        .executeTakeFirst();
+      if (!intakeForm) {
+        throw new DomainError('PROJECT_INTAKE_FORM_NOT_FOUND', 404, 'Không tìm thấy biểu mẫu tiếp nhận yêu cầu này');
+      }
+      tainted = true;
     } else {
       sourceId = input.sourceId!;
       await readTasksFromSourceData(ctxQueryFn(ctx), {
@@ -712,12 +749,12 @@ export const projectTriageAccept = defineCommand({
     const priority: ProjectTriagePriority = input.priority ?? (item.priority as ProjectTriagePriority);
 
     const sourceRefType =
-      item.source_type === 'manual'
+      item.source_type === 'manual' || item.source_type === 'projects.intake_form'
         ? 'projects.project_triage_item'
         : item.source_type === 'roadmap.item'
           ? 'projects.roadmap_item'
           : (item.source_type as 'kernel.conversation' | 'meetings.meeting');
-    const sourceRefId = item.source_id ?? item.id;
+    const sourceRefId = item.source_type === 'projects.intake_form' ? item.id : (item.source_id ?? item.id);
 
     // Canonical lock order (#4631): lock source roadmap_item FOR UPDATE (when applicable) BEFORE
     // kernel.task.create_from_triage locks ludy_kernel.position and BEFORE we lock ludy_projects.project FOR SHARE,

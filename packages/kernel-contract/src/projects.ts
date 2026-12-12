@@ -2704,6 +2704,7 @@ export const zProjectTaskAttachment = z.object({
   contentType: z.string(),
   sizeBytes: z.number().int().positive().max(PROJECT_TASK_ATTACHMENT_MAX_BYTES),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  portalCurated: z.boolean().optional(),
   createdAt: z.string(),
 });
 export type ProjectTaskAttachment = z.infer<typeof zProjectTaskAttachment>;
@@ -2734,6 +2735,18 @@ export const zProjectTaskAttachmentDeleteResult = z.object({
   deleted: z.boolean(),
 });
 export type ProjectTaskAttachmentDeleteResult = z.infer<typeof zProjectTaskAttachmentDeleteResult>;
+
+export const zProjectAttachmentSetPortalCuratedInput = z.strictObject({
+  projectId: zId,
+  attachmentId: zId,
+  portalCurated: z.boolean(),
+});
+export type ProjectAttachmentSetPortalCuratedInput = z.infer<typeof zProjectAttachmentSetPortalCuratedInput>;
+
+export const zProjectAttachmentSetPortalCuratedResult = z.strictObject({
+  attachment: zProjectTaskAttachment,
+});
+export type ProjectAttachmentSetPortalCuratedResult = z.infer<typeof zProjectAttachmentSetPortalCuratedResult>;
 
 // --- Wave 11 Slice 3 (#6341): Metered Vy Issue Triage & Duplicate Suggestions ---
 

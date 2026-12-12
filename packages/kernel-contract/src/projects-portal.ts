@@ -12,6 +12,16 @@ import { zId, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_PORTAL_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const PROJECT_PORTAL_PAGE_PREFIX = '/-/portal';
+export const PROJECT_INTAKE_PAGE_PREFIX = '/-/intake';
+export const PROJECT_INTAKE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const PROJECT_INTAKE_TITLE_MAX = 120;
+export const PROJECT_INTAKE_DESCRIPTION_MAX = 2000;
+export const PROJECT_INTAKE_FORMS_MAX = 20;
+export const PROJECT_INTAKE_SUBMIT_TITLE_MAX = 300;
+export const PROJECT_INTAKE_SUBMIT_DESC_MAX = 8000;
+export const PROJECT_INTAKE_SUBMIT_NAME_MAX = 120;
+export const PROJECT_INTAKE_SUBMIT_CONTACT_MAX = 200;
+export const PROJECT_PORTAL_DELIVERABLES_MAX = 200;
 export const PORTAL_SESSION_HEADER = 'x-ludy-portal-session';
 export const PROJECT_PORTAL_LABEL_MAX = 120;
 export const PROJECT_PORTAL_TASK_TITLE_MAX = 200;
@@ -126,6 +136,45 @@ export const zProjectPortalPublicFeedback = z.strictObject({
 });
 export type ProjectPortalPublicFeedback = z.infer<typeof zProjectPortalPublicFeedback>;
 
+export const zProjectPortalPublicDeliverable = z.strictObject({
+  id: zId,
+  portalTaskId: zId,
+  taskTitle: z.string().max(300),
+  filename: z.string().max(255),
+  contentType: z.string().max(128),
+  sizeBytes: z.number().int().positive(),
+});
+export type ProjectPortalPublicDeliverable = z.infer<typeof zProjectPortalPublicDeliverable>;
+
+export const zProjectPortalDeliverableDownloadInput = z.strictObject({
+  token: z.string().regex(PROJECT_PORTAL_TOKEN_PATTERN),
+  attachmentId: zId,
+});
+export type ProjectPortalDeliverableDownloadInput = z.infer<typeof zProjectPortalDeliverableDownloadInput>;
+
+export const zProjectIntakeAllowedFields = z.strictObject({
+  description: z.boolean().default(true),
+  priority: z.boolean().default(true),
+  submitterName: z.boolean().default(true),
+  submitterContact: z.boolean().default(true),
+});
+export type ProjectIntakeAllowedFields = z.infer<typeof zProjectIntakeAllowedFields>;
+export type ProjectIntakeAllowedFieldsInput = z.input<typeof zProjectIntakeAllowedFields>;
+
+export const zProjectPortalEmbeddedIntakeForm = z.strictObject({
+  title: z.string().max(PROJECT_INTAKE_TITLE_MAX),
+  description: z.string().max(PROJECT_INTAKE_DESCRIPTION_MAX).nullable(),
+  allowedFields: zProjectIntakeAllowedFields,
+});
+export type ProjectPortalEmbeddedIntakeForm = z.infer<typeof zProjectPortalEmbeddedIntakeForm>;
+
+export const zProjectPortalPublicEsignAcceptance = z.strictObject({
+  url: z.string().min(1).max(300),
+  title: z.string().max(200),
+  kind: z.enum(['public_hub', 'verify']),
+});
+export type ProjectPortalPublicEsignAcceptance = z.infer<typeof zProjectPortalPublicEsignAcceptance>;
+
 export const zProjectPortalPublicViewOtpRequired = z.strictObject({
   requiresEmailOtp: z.literal(true),
   org: z.string().max(200),
@@ -144,6 +193,9 @@ export const zProjectPortalPublicViewOpen = z.strictObject({
   tasks: z.array(zProjectPortalPublicTask).max(PROJECT_PORTAL_TASKS_MAX),
   updates: z.array(zProjectPortalPublicUpdate).max(PROJECT_PORTAL_UPDATES_MAX),
   feedback: z.array(zProjectPortalPublicFeedback).max(PROJECT_PORTAL_FEEDBACK_MAX),
+  deliverables: z.array(zProjectPortalPublicDeliverable).max(PROJECT_PORTAL_DELIVERABLES_MAX).optional(),
+  intakeForm: zProjectPortalEmbeddedIntakeForm.nullable().optional(),
+  esignAcceptance: zProjectPortalPublicEsignAcceptance.nullable().optional(),
 });
 
 export const zProjectPortalPublicView = z.union([
@@ -489,3 +541,126 @@ export const zPortalOtpMailPayload = z.strictObject({
   expiresAt: z.string().min(1).max(80),
 });
 export type PortalOtpMailPayload = z.infer<typeof zPortalOtpMailPayload>;
+
+// --- Wave 17F (#8342): Per-Project Shareable Public Intake Forms -> Triage ---
+
+export const zProjectIntakeTitle = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROJECT_INTAKE_TITLE_MAX)
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectIntakeDescription = z
+  .string()
+  .trim()
+  .max(PROJECT_INTAKE_DESCRIPTION_MAX)
+  .refine(noNul, 'NUL is not allowed');
+
+export const zProjectIntakeFormItem = z.strictObject({
+  id: zId,
+  projectId: zId,
+  title: z.string(),
+  description: z.string().nullable(),
+  allowedFields: zProjectIntakeAllowedFields,
+  state: z.enum(PROJECT_PORTAL_LINK_STATES),
+  expiresAt: z.string().nullable(),
+  revokedAt: z.string().nullable(),
+  createdBy: zId,
+  createdByName: z.string().nullable(),
+  canManage: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectIntakeFormItem = z.infer<typeof zProjectIntakeFormItem>;
+
+export const zProjectIntakeFormListInput = z.strictObject({
+  projectId: zId,
+});
+export type ProjectIntakeFormListInput = z.infer<typeof zProjectIntakeFormListInput>;
+
+export const zProjectIntakeFormListResult = z.strictObject({
+  projectId: zId,
+  canWrite: z.boolean(),
+  canManage: z.boolean(),
+  forms: z.array(zProjectIntakeFormItem),
+});
+export type ProjectIntakeFormListResult = z.infer<typeof zProjectIntakeFormListResult>;
+
+export const zProjectIntakeFormCreateInput = z.strictObject({
+  projectId: zId,
+  title: zProjectIntakeTitle,
+  description: zProjectIntakeDescription.nullable().optional(),
+  allowedFields: zProjectIntakeAllowedFields.optional(),
+  expiresInDays: zProjectPortalExpiryDays.nullable().optional(),
+});
+export type ProjectIntakeFormCreateInput = z.input<typeof zProjectIntakeFormCreateInput>;
+
+export const zProjectIntakeFormCreateResult = z.strictObject({
+  form: zProjectIntakeFormItem,
+  token: z.string().regex(PROJECT_INTAKE_TOKEN_PATTERN),
+  intakePath: z.string(),
+});
+export type ProjectIntakeFormCreateResult = z.infer<typeof zProjectIntakeFormCreateResult>;
+
+export const zProjectIntakeFormRevokeInput = z.strictObject({
+  intakeFormId: zId,
+});
+export type ProjectIntakeFormRevokeInput = z.infer<typeof zProjectIntakeFormRevokeInput>;
+
+export const zProjectIntakeFormMutateResult = z.strictObject({
+  form: zProjectIntakeFormItem,
+});
+export type ProjectIntakeFormMutateResult = z.infer<typeof zProjectIntakeFormMutateResult>;
+
+export const zProjectIntakePublicView = z.strictObject({
+  title: z.string().max(PROJECT_INTAKE_TITLE_MAX),
+  description: z.string().max(PROJECT_INTAKE_DESCRIPTION_MAX).nullable(),
+  projectName: z.string().max(160),
+  org: z.string().max(200),
+  allowedFields: zProjectIntakeAllowedFields,
+  expiresAt: z.string().nullable(),
+});
+export type ProjectIntakePublicView = z.infer<typeof zProjectIntakePublicView>;
+
+export const PROJECT_INTAKE_PRIORITIES = ['urgent', 'high', 'medium', 'low', 'none'] as const;
+export type ProjectIntakePriority = (typeof PROJECT_INTAKE_PRIORITIES)[number];
+
+export const zProjectIntakePublicSubmitInput = z.strictObject({
+  token: z.string().regex(PROJECT_INTAKE_TOKEN_PATTERN),
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_INTAKE_SUBMIT_TITLE_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+  description: z
+    .string()
+    .trim()
+    .max(PROJECT_INTAKE_SUBMIT_DESC_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+  priority: z.enum(PROJECT_INTAKE_PRIORITIES).optional(),
+  submitterName: z
+    .string()
+    .trim()
+    .max(PROJECT_INTAKE_SUBMIT_NAME_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+  submitterContact: z
+    .string()
+    .trim()
+    .max(PROJECT_INTAKE_SUBMIT_CONTACT_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+});
+export type ProjectIntakePublicSubmitInput = z.input<typeof zProjectIntakePublicSubmitInput>;
+
+export const zProjectIntakePublicSubmitResult = z.strictObject({
+  submitted: z.literal(true),
+  submittedAt: z.string(),
+});
+export type ProjectIntakePublicSubmitResult = z.infer<typeof zProjectIntakePublicSubmitResult>;

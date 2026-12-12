@@ -39,6 +39,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle_task_history',
       'project_goal',
       'project_goal_link',
+      'project_intake_form',
       'project_issue_template',
       'project_label',
       'project_member',
@@ -152,6 +153,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_intake_form', table: 'project_intake_form', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
@@ -163,8 +165,9 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 137 commands and 74 queries with consistent module prefix', () => {
+  it('exports all 140 commands and 75 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
+      'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
       'projects.automation.proposal.approve',
       'projects.automation.proposal.create',
@@ -221,6 +224,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.link',
       'projects.goal.unlink',
       'projects.goal.update',
+      'projects.intake_form.create',
+      'projects.intake_form.revoke',
       'projects.issue_template.create',
       'projects.issue_template.delete',
       'projects.issue_template.update',
@@ -349,6 +354,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
+      'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
       'projects.label.list',

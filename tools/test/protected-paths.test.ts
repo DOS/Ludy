@@ -104,6 +104,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/booking-feed.ts',
       'apps/kernel/src/projects-public-roadmap.ts',
       'apps/kernel/src/projects-portal.ts',
+      'apps/kernel/src/projects-intake-link.ts',
       'apps/kernel/src/media-ticket.ts',
       'apps/kernel/src/stream.ts',
       'apps/kernel/src/credentials.ts',

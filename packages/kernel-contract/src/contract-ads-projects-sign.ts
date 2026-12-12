@@ -264,6 +264,8 @@ import {
   zProjectTaskAttachmentListResult,
   zProjectTaskAttachmentDeleteInput,
   zProjectTaskAttachmentDeleteResult,
+  zProjectAttachmentSetPortalCuratedInput,
+  zProjectAttachmentSetPortalCuratedResult,
   zProjectUpdate,
   zProjectWeeklyStatus,
   zProjectWeeklyStatusInput,
@@ -324,6 +326,12 @@ import {
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
 import {
+  zProjectIntakeFormCreateInput,
+  zProjectIntakeFormCreateResult,
+  zProjectIntakeFormListInput,
+  zProjectIntakeFormListResult,
+  zProjectIntakeFormMutateResult,
+  zProjectIntakeFormRevokeInput,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
   zProjectPortalFeedbackReplyInput,
@@ -1141,6 +1149,9 @@ export const projectsContract = {
     attachmentsDelete: oc
       .input(zProjectTaskAttachmentDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskAttachmentDeleteResult),
+    attachmentsSetPortalCurated: oc
+      .input(zProjectAttachmentSetPortalCuratedInput.extend({ idempotencyKey: zId }))
+      .output(zProjectAttachmentSetPortalCuratedResult),
   },
   issue: {
     triageSuggest: oc
@@ -1469,6 +1480,13 @@ export const projectsContract = {
     updateDraftWithVy: oc
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
+  },
+  intakeForms: {
+    list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),
+    create: oc.input(zProjectIntakeFormCreateInput).output(zProjectIntakeFormCreateResult),
+    revoke: oc
+      .input(zProjectIntakeFormRevokeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectIntakeFormMutateResult),
   },
   deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
   delivery: {
