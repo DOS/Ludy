@@ -287,7 +287,7 @@ function AccountLedger({ period, accountCode }: { period: string; accountCode: s
       {ledger.total > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-3" data-testid="ledger-account-paging">
           <p className="text-sm text-subtle-foreground" role="status" data-testid="ledger-account-shown">
-            {t('shown', { shown: ledger.lines.length, total: ledger.total })}
+            {t('shown', { shown: String(ledger.lines.length), total: String(ledger.total) })}
           </p>
           {query.hasNextPage && (
             <Button type="button" variant="outline" className="min-h-11" loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()} data-testid="ledger-account-more">

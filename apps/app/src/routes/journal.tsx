@@ -471,7 +471,7 @@ export function JournalPage() {
           ))}
           <div className="flex flex-wrap items-center gap-3" data-testid="journal-paging">
             <p className="text-sm text-subtle-foreground" role="status" data-testid="journal-shown">
-              {total.data ? t('shown', { shown: journal.data?.length ?? 0, total: total.data.total }) : t('shownCount', { shown: journal.data?.length ?? 0 })}
+              {total.data ? t('shown', { shown: String(journal.data?.length ?? 0), total: String(total.data.total) }) : t('shownCount', { shown: String(journal.data?.length ?? 0) })}
             </p>
             {pages.hasNextPage && (total.data === undefined || (journal.data?.length ?? 0) < total.data.total) && (
               <Button type="button" variant="outline" className="min-h-11" loading={pages.isFetchingNextPage} onClick={() => void pages.fetchNextPage()} data-testid="journal-more">
