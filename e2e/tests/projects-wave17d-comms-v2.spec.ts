@@ -134,6 +134,9 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toContain('chup-man-hinh');
 
+  await firstMessage.locator('[data-testid^="comms-attachment-delete-"]').first().click();
+  await expect(attCard).toBeHidden();
+
   // 6) Personal Bookmarks: toggle Save -> "Đã lưu" filter -> remove
   const bookmarkToggle = firstMessage.locator('[data-testid^="comms-bookmark-toggle-"]');
   await bookmarkToggle.click();
@@ -150,7 +153,7 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   const titleInput = decisionDialog.getByTestId('comms-decision-note-title');
   await expect(titleInput).toHaveValue(/Chốt hóa đơn quý 4/);
   await titleInput.fill('Quyết định chốt hóa đơn Q4 (đã duyệt)');
-  await expect(decisionDialog.getByTestId('comms-decision-note-body')).toContainText('## Quyết định');
+  await expect(decisionDialog.getByTestId('comms-decision-note-body')).toHaveValue(/## Quyết định/);
 
   const saveNoteBtn = decisionDialog.getByTestId('comms-decision-note-save');
   if (await saveNoteBtn.isVisible().catch(() => false)) {
@@ -159,11 +162,17 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
   }
   await page.keyboard.press('Escape');
 
-  // Verify bookmark appears in Cross-Project Comms Inbox "Đã lưu" tab
+  // Verify bookmark appears in Cross-Project Comms Inbox "Đã lưu" tab, then remove bookmark
   await page.goto(`/o/${slug}/projects`);
   await page.getByTestId('projects-comms-inbox-tab').click();
   await page.getByTestId('comms-inbox-filter-bookmarks').click();
   await expect(page.getByTestId('comms-inbox-bookmarks-list')).toContainText('Chốt hóa đơn quý 4');
+
+  await page.goto(commsUrl);
+  await page.getByTestId('comms-filter-bookmarks').click();
+  await page.locator('[data-testid^="comms-bookmark-remove-"]').first().click();
+  await expect(page.getByTestId('comms-bookmarks-empty')).toBeVisible();
+  await page.getByTestId('comms-filter-bookmarks').click();
 
   // 8) Desktop (light & dark) and 360px mobile WCAG 2.2 AA & zero horizontal overflow checks
   const problems: string[] = [];

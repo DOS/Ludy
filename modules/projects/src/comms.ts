@@ -2614,17 +2614,23 @@ export const projectCommsBookmarkRemove = defineCommand({
   target: (input) => ({ type: 'projects.project_comms_bookmark', id: input.messageId }),
   handler: async (ctx, input): Promise<ProjectCommsBookmarkMutateResult> => {
     const me = userOf(ctx.actor);
-    await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
 
-    await ctx.trx
-      .deleteFrom('ludy_projects.project_comms_bookmark')
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', me)
-      .where('message_id', '=', input.messageId)
-      .execute();
+    await sql`
+      DELETE FROM ludy_projects.project_comms_bookmark b
+       WHERE b.org_id = ${ctx.orgId}::uuid
+         AND b.user_id = ${me}::uuid
+         AND b.message_id = ${input.messageId}::uuid
+         AND EXISTS (
+           SELECT 1
+             FROM ludy_projects.project_comms_message m
+            WHERE m.org_id = b.org_id
+              AND m.project_id = ${project.id}::uuid
+              AND m.id = b.message_id
+         )`.execute(ctx.trx);
 
     ctx.audit({
-      projectId: input.projectId,
+      projectId: project.id,
       messageId: input.messageId,
       bookmarked: false,
     });
@@ -2911,7 +2917,7 @@ export const projectCommsAttachmentList = defineQuery({
       q = q.where((eb) => eb.or([eb('m.scheduled_for', 'is', null), eb('m.published_at', 'is not', null)]));
     }
 
-    const rows = await q.orderBy('a.created_at', 'asc').orderBy('a.id', 'asc').execute();
+    const rows = await q.orderBy('a.created_at', 'asc').orderBy('a.id', 'asc').limit(200).execute();
     return {
       projectId: project.id,
       threadId: thread.id,

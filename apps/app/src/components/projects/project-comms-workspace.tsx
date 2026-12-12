@@ -2754,7 +2754,7 @@ export function ProjectCommsWorkspace({
                                   setPendingReplyFiles((prev) => prev.filter((_, fileIdx) => fileIdx !== idx))
                                 }
                                 aria-label={t('comms.attachmentRemovePending', { name: file.name })}
-                                className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-full text-muted-foreground hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-5 md:min-h-0 md:min-w-0"
+                                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-muted-foreground hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-5 md:min-h-0 md:min-w-0"
                               >
                                 <ProjectIcon name="remove" className="size-3" />
                               </button>
@@ -2770,6 +2770,8 @@ export function ProjectCommsWorkspace({
                           ref={replyFileInputRef}
                           type="file"
                           multiple
+                          tabIndex={-1}
+                          aria-label={t('comms.attachFilesButton')}
                           onChange={(e) => {
                             const picked = Array.from(e.target.files ?? []);
                             if (picked.length > 0) {

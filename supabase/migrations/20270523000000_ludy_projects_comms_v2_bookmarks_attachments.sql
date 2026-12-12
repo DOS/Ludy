@@ -237,7 +237,7 @@ CREATE TRIGGER project_comms_attachment_enqueue_cleanup
 -- 4. PDPL erasure definer for pending unpublished scheduled Comms drafts
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ludy_projects.personal_data_erase_comms_scheduled(p_kind text, p_value text)
-RETURNS integer
+RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -253,6 +253,26 @@ BEGIN
     RAISE EXCEPTION 'PERSONAL_DATA_OWNER_ONLY' USING ERRCODE = '42501';
   END IF;
   PERFORM ludy_kernel.text_mention_pattern(p_kind, p_value);
+
+  -- Acquire locks on matching pending scheduled parent messages in canonical id ASC order first
+  -- so concurrent attachment uploads/deletes never invert lock order.
+  PERFORM m.id
+    FROM ludy_projects.project_comms_message m
+   WHERE m.org_id = v_org
+     AND m.scheduled_for IS NOT NULL
+     AND m.published_at IS NULL
+     AND (
+       ludy_kernel.text_mentions(m.body, p_kind, p_value)
+       OR EXISTS (
+         SELECT 1
+           FROM ludy_projects.project_comms_attachment a
+          WHERE a.org_id = m.org_id
+            AND a.message_id = m.id
+            AND ludy_kernel.text_mentions(a.filename, p_kind, p_value)
+       )
+     )
+   ORDER BY m.id ASC
+   FOR UPDATE;
 
   -- Delete matching attachments attached to pending unpublished scheduled drafts first
   -- (AFTER DELETE trigger queues each deleted blob key into task_attachment_blob_cleanup).
@@ -278,7 +298,7 @@ BEGIN
      AND ludy_kernel.text_mentions(m.body, p_kind, p_value);
   GET DIAGNOSTICS v_msg_rows = ROW_COUNT;
 
-  RETURN v_msg_rows + v_att_rows;
+  RETURN pg_catalog.jsonb_build_object('messages', v_msg_rows, 'attachments', v_att_rows);
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_projects.personal_data_erase_comms_scheduled(text, text) FROM PUBLIC;

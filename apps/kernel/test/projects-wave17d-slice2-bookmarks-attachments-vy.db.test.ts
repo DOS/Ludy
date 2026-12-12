@@ -43,6 +43,7 @@ import { newExtensionToken } from '../src/auth-extension.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
+import { orgPurgeCommand, type OrgPurgeResult } from '../src/org-purge.ts';
 import { prepareProjectCommsDecisionNoteDraft, projectCommsAi } from '../src/project-comms-ai.ts';
 import { sweepProjectTaskAttachmentBlobs } from '../src/projects-attachments-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -227,7 +228,10 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     };
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registered);
-    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registered);
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...registered.commands, orgPurgeCommand({ store })],
+      queries: registered.queries,
+    });
 
     const config = loadConfig({
       DATABASE_URL: appUrl,
@@ -444,9 +448,25 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
     expect(store.blobs.size).toBe(2); // Rolled back!
 
     // Extension token refused 403 on upload and download
-    const extTok = await newExtensionToken(db, o1.orgId, o1.member.id, 'ext-test');
+    const ext = newExtensionToken();
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+         VALUES ($1, $2, $3, $4, 'Test device', ARRAY['meetings']::text[], now(), now() + interval '1 day', $3)`,
+        [o1.orgId, randomUUID(), o1.member.id, ext.hash],
+      ),
+    );
+    const extUpload = await app.request(
+      `/api/projects/${projectId}/comms/threads/${t1.thread.id}/messages/${t1.message.id}/attachments`,
+      {
+        method: 'POST',
+        body: new Uint8Array([1, 2, 3]),
+        headers: { authorization: `Bearer ${ext.value}`, 'content-type': 'application/octet-stream' },
+      },
+    );
+    expect(extUpload.status).toBe(403);
     const extDownload = await app.request(`/api/projects/comms/attachments/${pngAtt.id}`, {
-      headers: { authorization: `Bearer ${extTok.token}`, 'x-ludy-org': o1.slug },
+      headers: { authorization: `Bearer ${ext.value}`, 'x-ludy-org': o1.slug },
     });
     expect(extDownload.status).toBe(403);
 
@@ -490,8 +510,8 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
       attachmentId: pngAtt.id,
     });
     expect(del.deleted).toBe(true);
-    const swept1 = await sweepProjectTaskAttachmentBlobs({ workerDb, store });
-    expect(swept1.deleted).toBeGreaterThanOrEqual(1);
+    const swept1 = await sweepProjectTaskAttachmentBlobs({ workerDb, store, force: true });
+    expect(swept1).toBeGreaterThanOrEqual(1);
     expect(store.blobs.has(`projects/${o1.orgId}/${pngAtt.id}`)).toBe(false);
     expect(store.blobs.has(`projects/${o1.orgId}/${pdfAtt.id}`)).toBe(true);
 
@@ -502,8 +522,8 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
       messageId: t1.message.id,
       delete: true,
     });
-    const swept2 = await sweepProjectTaskAttachmentBlobs({ workerDb, store });
-    expect(swept2.deleted).toBeGreaterThanOrEqual(1);
+    const swept2 = await sweepProjectTaskAttachmentBlobs({ workerDb, store, force: true });
+    expect(swept2).toBeGreaterThanOrEqual(1);
     expect(store.blobs.has(`projects/${o1.orgId}/${pdfAtt.id}`)).toBe(false);
   });
 
@@ -632,14 +652,14 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
 
     // Switch Projects app OFF to verify ADR-0053 keeping duty for personal_data_erase_comms_scheduled
     await rt.execute(
-      'kernel.org.app.set',
-      { app: 'projects', enabled: false },
+      'kernel.org.set_app',
+      { module: 'projects', enabled: false },
       { actor: asMfa(o.owner.id), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
 
     await rt.execute(
       'kernel.personal_data.erase',
-      { kind: 'email', value: piiEmail },
+      { value: piiEmail },
       { actor: asMfa(o.owner.id), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
 
@@ -670,20 +690,35 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
       expect.arrayContaining([`projects/${o.orgId}/${schedAttId}`, `projects/${o.orgId}/${pubAttId}`]),
     );
 
-    // Close org and verify cumulative org_purge collects remaining Comms attachment blob key & removes bookmark/attachment rows
-    await withAdmin((c) =>
-      c.query(
-        `UPDATE ludy_kernel.tenant SET status = 'closing', closing_at = pg_catalog.now() - interval '35 days' WHERE org_id = $1`,
-        [o.orgId],
-      ),
-    );
-    const purgeRes = await workerRt.execute<{ outcome: string; blobKeys: string[]; counts: { deleted: Record<string, number> } }>(
+    // Put org into aged offboarding and verify cumulative org_purge deletes Comms attachment blob & bookmark/attachment rows
+    const dayMs = 24 * HOUR_MS;
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [o.orgId]);
+      await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}')`,
+        [
+          o.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          o.owner.id,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+    });
+    const purgeRes = await workerRt.execute<OrgPurgeResult>(
       'kernel.org.purge',
-      { minDays: 30 },
-      { actor: { type: 'system' }, orgId: o.orgId, idempotencyKey: randomUUID() },
+      { minDays: 30, reason: 'wave17d slice2 integration purge verification' },
+      { actor: { type: 'system', component: 'operator' }, orgId: o.orgId, idempotencyKey: randomUUID() },
     );
-    expect(purgeRes.outcome).toBe('ok');
-    expect(purgeRes.blobKeys).toContain(`projects/${o.orgId}/${keepAttId}`);
+    expect(purgeRes.blobs.deleted).toBeGreaterThanOrEqual(1);
+    expect(store.blobs.has(`projects/${o.orgId}/${keepAttId}`)).toBe(false);
     expect(purgeRes.counts.deleted['ludy_projects.project_comms_attachment']).toBeGreaterThanOrEqual(1);
     expect(purgeRes.counts.deleted['ludy_projects.project_comms_bookmark']).toBeGreaterThanOrEqual(1);
   });

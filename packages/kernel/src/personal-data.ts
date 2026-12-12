@@ -4274,12 +4274,6 @@ export const personalDataErase = defineCommand({
       SELECT ludy_projects.personal_data_erase_github_notice(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
     add('ludy_projects.github_webhook_notice.body', Number(githubNotices[0]?.rows ?? 0));
 
-    // Pending unpublished scheduled Project Comms drafts across all org authors (#8340): deleted via owner-only definer
-    // (including matching attachments, whose AFTER DELETE trigger queues blob cleanup) even when Projects is switched off.
-    const { rows: commsScheduledErased } = await sql<{ rows: number }>`
-      SELECT ludy_projects.personal_data_erase_comms_scheduled(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
-    add('ludy_projects.project_comms_message.body', Number(commsScheduledErased[0]?.rows ?? 0));
-
     // Sender-side KYC attachment checks (#4443, PDPL Law 91/2025/QH15; summary counts #4510): delete any
     // kyc_check row in the org whose findings_json quotes the value (including 8/9-digit legacy CMND numbers
     // and rows on attendees-only meeting_minutes envelopes via the owner-only definer), detach matching unsealed
@@ -5451,6 +5445,16 @@ export const personalDataErase = defineCommand({
            AND ${commsThreadTitleMatch}
          RETURNING pct.id, pct.title AS next_title, pct.linked_task_id`.execute(ctx.trx);
       add('ludy_projects.project_comms_thread.title', commsThreads.length);
+
+      // Pending unpublished scheduled Project Comms drafts across all org authors (#8340): deleted via owner-only definer
+      // inside !shortNumber so 8-9 digit probes respect SHORT_NUMBER_COLUMNS, while remaining callable when Projects is off.
+      const { rows: commsScheduledErased } = await sql<{
+        summary: { messages?: number; attachments?: number };
+      }>`
+        SELECT ludy_projects.personal_data_erase_comms_scheduled(${probe.kind}, ${probeValue(probe)}) AS summary`.execute(ctx.trx);
+      const commsScheduledSummary = commsScheduledErased[0]?.summary;
+      add('ludy_projects.project_comms_message.body', Number(commsScheduledSummary?.messages ?? 0));
+      add('ludy_projects.project_comms_attachment.filename', Number(commsScheduledSummary?.attachments ?? 0));
 
       const commsMessageBodyMatch = freeTextMatch(probe, sql.ref('pcm.body'));
       const { rows: commsMessages } = await sql<{
