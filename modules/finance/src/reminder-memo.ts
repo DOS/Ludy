@@ -4,6 +4,7 @@
 // the reminder went out. It carries no name, tax code, amount or free text, and nothing is stored for it: the reminder mail's own row (its source, which holds the level and the entity, its source id,
 // the customer, and its time) is what the code is recomputed from, so it keeps working after the mail's payload has been purged. A code is only ever a hint of WHO paid: a person still makes and approves
 // the voucher (domain/bank-match.ts, reason `reminder`).
+import { vietnamToday } from '@ludy/kernel-contract';
 import { sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
 import { paymentReminderSource } from './payment-reminder-mail.ts';
 
@@ -64,7 +65,6 @@ export const REMINDED_STATES = ['queued', 'sending', 'sent', 'delivered', 'ambig
 const LOOKBACK_DAYS = 400;
 const MAIL_ROWS = 2000;
 const DAY_MS = 86_400_000;
-const vietnamDay = (at: Date): string => new Date(at.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
 
 /**
  * The customers (kept party ids) whose reminder mail of this legal entity carries a memo the statement line writes (#6709). The line's description is read for codes first (reminderMemosIn); with none, nothing is
@@ -93,7 +93,7 @@ export async function remindedParties(ctx: Pick<QueryContext, 'trx' | 'orgId'>, 
     if (!level || !row.source_id) continue;
     const made = new Date(row.created_at);
     for (const shift of [0, -1, 1]) {
-      const day = vietnamDay(new Date(made.getTime() + shift * DAY_MS));
+      const day = vietnamToday(new Date(made.getTime() + shift * DAY_MS));
       if (wanted.has(reminderMemo({ orgId: ctx.orgId, legalEntityId: line.legalEntityId, partyId: row.source_id, level, day }))) parties.add(row.source_id);
     }
   }
@@ -141,7 +141,7 @@ export async function remindedPartiesBatch(
     if (!level || !row.source_id) continue;
     const made = new Date(row.created_at);
     for (const shift of [0, -1, 1]) {
-      const day = vietnamDay(new Date(made.getTime() + shift * DAY_MS));
+      const day = vietnamToday(new Date(made.getTime() + shift * DAY_MS));
       const memo = reminderMemo({ orgId: ctx.orgId, legalEntityId, partyId: row.source_id, level, day });
       if (!allTokens.has(memo)) continue;
       let set = partiesByToken.get(memo);

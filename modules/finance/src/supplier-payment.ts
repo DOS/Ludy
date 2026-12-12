@@ -16,6 +16,7 @@ import {
   SIGNAL_PARTIAL_VIEW_CODE,
   SUPPLIER_PAYMENT_COMMAND,
   SUPPLIER_PAYMENT_KIND,
+  vietnamDate,
   zSupplierPaymentCancel,
   zSupplierPaymentConfirm,
   zSupplierPaymentListInput,
@@ -41,7 +42,6 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 type Trx = CommandContext['trx'];
 
 const iso = (value: Date | string | null): string | null => (value === null ? null : new Date(value).toISOString());
-const day = (value: Date | string): string => new Date(new Date(value).getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
 const changed = () => new DomainError('SUPPLIER_PAYMENT_CHANGED', 409, 'Tài khoản hoặc hóa đơn đã thay đổi từ lúc đề xuất này được tạo; hãy tạo đề xuất mới');
 
 // The invoice a payment is for: a purchase of the org (not a sale), not voided.
@@ -127,7 +127,7 @@ export const supplierPaymentPrepare = defineCommand({
         accountId: account.id,
         bankName: account.bank_name,
         last4: account.last4,
-        accountAddedOn: day(account.created_at),
+        accountAddedOn: vietnamDate(account.created_at),
         amount,
         currency: doc.currency,
       }),
@@ -173,7 +173,7 @@ export const supplierPaymentRecord = defineCommand({
       doc.party_id !== payload.partyId.toLowerCase() ||
       account.id !== payload.accountId.toLowerCase() ||
       account.last4 !== payload.last4 ||
-      day(account.created_at) !== payload.accountAddedOn ||
+      vietnamDate(account.created_at) !== payload.accountAddedOn ||
       !money(amount).equals(money(payload.amount)) ||
       doc.currency !== payload.currency ||
       proposal?.legal_entity_id !== doc.legal_entity_id
