@@ -13,11 +13,13 @@ import {
   CONVERSATION_LIST_MAX,
   DEAL_PAGE_SIZE,
   DEFAULT_PIPELINE_STAGES,
+  LEAD_DEAL_DEFAULT_TITLE,
   REBALANCE_AT,
   keyBetween,
   spreadKeys,
   vietnamToday,
   zDealCreate,
+  zDealCreateFromLead,
   zDealDelete,
   zDealListQuery,
   zDealMove,
@@ -632,5 +634,76 @@ export const partySearch = defineQuery({
   },
 });
 
-export const dealCommands = [pipelineSetup, dealCreate, dealUpdate, dealMove, dealDelete];
+export const dealCreateFromLead = defineCommand({
+  name: 'crm.deal.create_from_lead',
+  input: zDealCreateFromLead,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ dealId: string; created: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới chạy được việc này');
+    const stages = await ensureStages(ctx);
+    await lockPipeline(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_crm.deal')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('source_conversation_id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (existing) return { dealId: existing.id, created: false };
+
+    const conv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'kind', 'channel_connection_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!conv || conv.kind !== 'lead') throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy khách hàng tiềm năng này');
+    await assertParty(ctx, input.partyId);
+
+    const stage = stages.find((s) => s.kind === 'open');
+    if (!stage) throw new DomainError('STAGE_NOT_FOUND', 404, 'Không tìm thấy giai đoạn đang mở');
+
+    const tenant = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirst();
+    const channel = !tenant?.created_by
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select('connected_by')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', conv.channel_connection_id)
+          .executeTakeFirst()
+      : undefined;
+    const createdBy = tenant?.created_by ?? channel?.connected_by;
+    if (!createdBy) throw new DomainError('ORG_CREATOR_MISSING', 409, 'Không xác định được người tạo cơ hội');
+
+    const rawTitle = input.formName ? oneLine(input.formName).slice(0, 200) : '';
+    const title = rawTitle !== '' ? rawTitle : LEAD_DEAL_DEFAULT_TITLE;
+    const sortKey = await keyFor(ctx, stage.id, null, null, null);
+    const row = await ctx.trx
+      .insertInto('ludy_crm.deal')
+      .values({
+        org_id: ctx.orgId,
+        party_id: input.partyId,
+        title,
+        amount: '0',
+        stage_id: stage.id,
+        sort_key: sortKey,
+        expected_close: null,
+        owner_user_id: null,
+        source_conversation_id: input.conversationId,
+        created_by: createdBy,
+        created_at: ctx.now,
+        updated_by: createdBy,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({ dealId: row.id, partyId: input.partyId, conversationId: input.conversationId, stageId: stage.id });
+    await ctx.activity('kernel.party', input.partyId, 'deal.created', 'Mở cơ hội mới');
+    return { dealId: row.id, created: true };
+  },
+});
+
+export const dealCommands = [pipelineSetup, dealCreate, dealCreateFromLead, dealUpdate, dealMove, dealDelete];
 export const dealQueries = [pipelineStages, dealGet, dealList, dealTitles, partyDeals, partyConversations, dealConversations, partySearch];

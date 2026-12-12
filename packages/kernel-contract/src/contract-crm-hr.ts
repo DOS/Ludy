@@ -99,6 +99,7 @@ import {
   zHrDepartmentCostExportResult,
   zHrDepartmentCostResult,
 } from './hr-department-cost.ts';
+import { zHrPayrollVarianceQuery, zHrPayrollVarianceView } from './hr-stage20.ts';
 import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
@@ -1516,6 +1517,7 @@ export const hrContract = {
       syncStage6b: oc.input(zHrRunSyncStage6b).output(zHrRunWritten),
       syncStage8c: oc.input(zHrRunSyncStage8c).output(zHrRunWritten),
       approve: oc.input(zHrRunApprove).output(zHrRunWritten),
+      variance: oc.input(zHrPayrollVarianceQuery).output(zHrPayrollVarianceView),
     },
     recurringAllowances: {
       list: oc.input(zHrRecurringAllowanceList).output(z.array(zHrRecurringAllowanceView)),
