@@ -208,19 +208,21 @@ function findElement(
 }
 
 function renderTree(props: { runId: string; dataOverride?: HrPayrollVarianceView; errorOverride?: unknown }): ReactElement {
-  let capturedTree: ReactNode = null;
+  const captured = { tree: null as ReactElement | null };
   function Probe() {
     hookDriver.inTargetComponent = true;
     hookDriver.stateCursor = 0;
     try {
-      capturedTree = HrPayrollVariancePanel(props);
-      return capturedTree;
+      const rendered = HrPayrollVariancePanel(props) as ReactElement;
+      captured.tree = rendered;
+      return rendered;
     } finally {
       hookDriver.inTargetComponent = false;
     }
   }
   renderPanel(<Probe />);
-  return capturedTree as ReactElement;
+  if (!captured.tree) throw new Error('Expected HrPayrollVariancePanel to render');
+  return captured.tree;
 }
 
 describe('HrPayrollVariancePanel UI (#8137)', () => {
