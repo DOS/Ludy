@@ -359,6 +359,7 @@ import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
+import { explainOrOff } from './finance-explain-guard.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
@@ -6168,8 +6169,15 @@ export function createRpcHandler(
       explain: os.financeCashForecast.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const forecast = await runtime.query<CashForecast>('finance.cash_forecast', ask, { actor, orgId });
-          return explainCashForecast(financeCashForecastAi, orgId, actor.userId, forecast, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeCashForecastAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<CashForecast>('finance.cash_forecast', ask, { actor, orgId }),
+            explain: (forecast) => explainCashForecast(financeCashForecastAi, orgId, actor.userId, forecast, lang ?? 'vi'),
+          });
         }),
       ),
       // The items an owner enters into the forecast (#5326): a read for every role, and two audited R1 commands for owners and admins (a user only).
@@ -6187,8 +6195,15 @@ export function createRpcHandler(
       explain: os.financeOverview.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const overview = await runtime.query<FinanceOverview>('finance.overview', ask, { actor, orgId });
-          return explainOverview(financeOverviewAi, orgId, actor.userId, overview, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeOverviewAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<FinanceOverview>('finance.overview', ask, { actor, orgId }),
+            explain: (overview) => explainOverview(financeOverviewAi, orgId, actor.userId, overview, lang ?? 'vi'),
+          });
         }),
       ),
     },
@@ -6356,8 +6371,15 @@ export function createRpcHandler(
       explain: os.financeExpenseVariance.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const variance = await runtime.query<FinanceExpenseVariance>('finance.expense_variance', ask, { actor, orgId });
-          return explainExpenseVariance(financeExpenseVarianceAi, orgId, actor.userId, variance, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeExpenseVarianceAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, notes: [] },
+            read: () => runtime.query<FinanceExpenseVariance>('finance.expense_variance', ask, { actor, orgId }),
+            explain: (variance) => explainExpenseVariance(financeExpenseVarianceAi, orgId, actor.userId, variance, lang ?? 'vi'),
+          });
         }),
       ),
     },
@@ -6397,8 +6419,15 @@ export function createRpcHandler(
       explain: os.financeUnusualEntries.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const review = await runtime.query<FinanceUnusualEntries>('finance.unusual_entries.list', ask, { actor, orgId });
-          return explainUnusualEntries(financeUnusualEntriesAi, orgId, actor.userId, review, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeUnusualEntriesAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, notes: [] },
+            read: () => runtime.query<FinanceUnusualEntries>('finance.unusual_entries.list', ask, { actor, orgId }),
+            explain: (review) => explainUnusualEntries(financeUnusualEntriesAi, orgId, actor.userId, review, lang ?? 'vi'),
+          });
         }),
       ),
       // A person marks one hit as reviewed: an audited, idempotent command that touches no ledger table.
@@ -6410,8 +6439,15 @@ export function createRpcHandler(
       explain: os.financeQuarterSummary.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const summary = await runtime.query<FinanceQuarterSummary>('finance.quarter_summary', ask, { actor, orgId });
-          return explainQuarterSummary(financeQuarterSummaryAi, orgId, actor.userId, summary, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeQuarterSummaryAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, notes: [] },
+            read: () => runtime.query<FinanceQuarterSummary>('finance.quarter_summary', ask, { actor, orgId }),
+            explain: (summary) => explainQuarterSummary(financeQuarterSummaryAi, orgId, actor.userId, summary, lang ?? 'vi'),
+          });
         }),
       ),
     },

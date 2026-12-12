@@ -30689,6 +30689,9 @@ export const vi = {
       customers: {
         list: 'Xem danh sách khách hàng',
       },
+      explain: {
+        access: 'Kiểm tra quyền xem pháp nhân cho ghi chú của trợ lý',
+      },
       depreciation: {
         prepare: 'Chuẩn bị đề xuất khấu hao và phân bổ',
         record: 'Ghi sổ khấu hao và phân bổ',
