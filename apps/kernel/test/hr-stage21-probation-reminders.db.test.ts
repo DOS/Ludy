@@ -308,7 +308,9 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
     await adminPool.query('DELETE FROM ludy_hr.chat_channel WHERE org_id = $1', [orgId]);
     await adminPool.query('DELETE FROM ludy_hr.probation_review WHERE org_id = $1', [orgId]);
     await adminPool.query(
-      `DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1 AND user_id IS NULL`,
+      `UPDATE ludy_hr.payroll_employee
+          SET status = 'ended', ended_on = COALESCE(ended_on, CURRENT_DATE), department_id = NULL
+        WHERE org_id = $1 AND user_id IS NULL`,
       [orgId],
     );
   });
@@ -708,7 +710,9 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       expect(deliveries.rows).toEqual([{ recipient_user_id: null }]);
     } finally {
       await adminPool.query(
-        `DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+        `UPDATE ludy_hr.payroll_employee
+            SET status = 'ended', ended_on = COALESCE(ended_on, CURRENT_DATE), department_id = NULL
+          WHERE org_id = $1 AND id = $2`,
         [orgId, empInEntityA],
       );
       await adminPool.query(
