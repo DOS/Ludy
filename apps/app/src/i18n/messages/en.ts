@@ -3845,6 +3845,29 @@ export const en = {
         net_jump_over_20pct: 'Net > 20%',
         refused_line: 'Refused line',
       },
+      ai: {
+        title: 'Ly payroll variance digest',
+        subtitle: 'Only D1..Dn and E1..En aliases go to AI; employee and department names stay local.',
+        subtitleNoBaseline: 'No prior baseline run yet; Ly will summarize the current run totals only.',
+        runButton: 'Ask Ly to summarize variance',
+        running: 'Summarizing...',
+        resultHeading: 'Payroll variance digest',
+        nextActionsHeading: 'Suggested review steps for HR & owner',
+        status: {
+          used: 'Analyzed by Ly',
+          off: 'AI off (deterministic summary)',
+          over_budget: 'AI budget reached (deterministic)',
+          error: 'Deterministic summary',
+        },
+        fallbackCta: {
+          off: 'AI is off: showing the deterministic variance summary. Review the table below or enable AI in AI Coworkers.',
+          over_budget: 'AI monthly budget reached: showing the deterministic summary. Review the figures below or adjust budget in AI Coworkers.',
+          error: 'AI is temporarily unavailable: showing the deterministic summary so you can continue reviewing payroll.',
+        },
+        scopeCounts: 'Digest scope: {departments} department(s) (D1..Dn), {movers} employee(s) (E1..En).',
+        truncatedNotice: 'AI inspected the top {limit} movers by net delta out of {total} employee(s).',
+        advisoryNote: 'Ly only summarizes trends (AI receives D1..Dn and E1..En aliases only): HR & owner review and approve payroll.',
+      },
     },
     stage7e: {
       publishTitle: 'Internal payslip publishing',
@@ -20855,6 +20878,7 @@ export const en = {
       hr_preboarding_readiness: 'Summarizing pre-boarding invite readiness using C1..Cn aliases only (zero names or PII)',
       hr_shift_schedule_check: 'Checking weekly shift roster health using E1..En aliases only (zero names or notes)',
       hr_timesheet_freeze_check: 'Checking monthly timesheet pre-freeze readiness using E1..En aliases only (zero names or dispute notes)',
+      hr_payroll_variance_digest: 'Summarizing month-over-month payroll variance using D1..Dn and E1..En aliases only (zero names or PII)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -31863,6 +31887,10 @@ export const en = {
           sync_stage8c: 'Sync active recurring allowances and approved KPI bonuses/commissions into a draft pay run',
           thirteenth_month_preview: 'Preview prorated 13th-month salary for a draft pay run',
           variance: 'Compare month-over-month payroll variance against a baseline run',
+        },
+        variance: {
+          ai_audit: 'Record an audited Ly monthly payroll variance digest run (counts and outcome only, zero personal data)',
+          ai_source: 'Read pseudonymized D1..Dn and E1..En payroll variance metrics for Ly digest',
         },
         allowance: {
           create: 'Add a monthly recurring allowance split into PIT-exempt and taxable portions',
