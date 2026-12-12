@@ -231,15 +231,21 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // The fifth is the link-mark trigger of #8188 (`conversation_party_linked_by_stamp`): it stamps `ludy_kernel.conversation.party_linked_by` as 'grant' for every link made from the sealed context, so a thread a connected app
       // linked is never taken for one a person linked. Step 0 of the landing (as for #6624): this list lets it in only when it exists, so it passes on dev before the trigger and with it after; the exact list comes with the migration.
       // `ludy_kernel.conversation_intent_guard()` (#8175 PR 2, graduated from Step 0 #8246): allows `ludy_conversation_set_intent` to set or clear closed-enum `intent` in the grantor's name under `ludy.engage.write`.
+      // Step 0 (#8185): `ludy_crm.booking_no_show_guard()` will enforce ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()` in Step 1;
+      // allowed here as an optional pending caller (any unlisted caller or dropped required caller still fails) until Step 1 graduates it into the exact list.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      expect(callers.map((r) => r.n)).toEqual([
+      const pendingCallers = ['ludy_crm.booking_no_show_guard()'];
+      const requiredCallers = [
         'ludy_kernel.conversation_intent_guard()',
         ...(linkMark ? ['ludy_kernel.conversation_party_linked_by_stamp()'] : []),
         'ludy_kernel.ctx_mcp_engage_write()',
         'ludy_kernel.mcp_deal_grant()',
         'ludy_kernel.mcp_origin_stamp_insert()',
         'ludy_kernel.mcp_origin_stamp_update()',
-      ]);
+      ];
+      const callerNames = callers.map((r) => r.n);
+      expect(callerNames.filter((n) => !pendingCallers.includes(n))).toEqual(requiredCallers);
+      expect(callerNames.filter((n) => !requiredCallers.includes(n) && !pendingCallers.includes(n))).toEqual([]);
       // The helper reads the sealed context as the tenant login itself (#4155, item 2): not a definer, with a pinned search path.
       expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_engage_write()'::regprocedure`)).rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
       // The engage kind is asked about in policies of exactly these tables, through the one function and never by reading the sealed key, and only by read or write checks the engage kind passes.
