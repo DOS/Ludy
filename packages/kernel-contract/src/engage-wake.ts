@@ -52,7 +52,7 @@ export type ReviewAskChannel = (typeof REVIEW_ASK_CHANNELS)[number];
 export const REVIEW_ASK_ACTIVITY_KIND = 'engage.review_ask_sent';
 export const GOOGLE_PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
 export const GOOGLE_REVIEW_LINK_PREFIX = 'https://search.google.com/local/writereview?placeid=';
-export const GOOGLE_REVIEW_LINK_MARKER = 'search.google.com/local/writereview';
+export const GOOGLE_REVIEW_LINK_SQL_PATTERN = '%search.google.com%/local/writereview%';
 const GOOGLE_REVIEW_URL_RE = /https?:\/\/search\.google\.com(?::(?:80|443))?\/local\/writereview\?[^\s<>"'`)\]}]+/gi;
 
 export function googleReviewLinkOf(placeId: string): string {
@@ -61,7 +61,8 @@ export function googleReviewLinkOf(placeId: string): string {
 }
 
 export function hasGoogleReviewLinkMarker(body: string): boolean {
-  return body.toLowerCase().includes(GOOGLE_REVIEW_LINK_MARKER);
+  const lower = body.toLowerCase();
+  return lower.includes('search.google.com') && lower.includes('/local/writereview');
 }
 
 // True when `body` contains a Google review write URL whose `placeid` query parameter exactly matches one of the org's

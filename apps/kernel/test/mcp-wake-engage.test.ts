@@ -245,7 +245,10 @@ describe('Engage wake feed helpers', () => {
     expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?placeid=${placeId}#review`, allowed)).toBe(true);
     expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?hl=vi&placeid=${placeId}`, allowed)).toBe(true);
     expect(containsGoogleReviewLink(`(http://Search.Google.Com/Local/WriteReview?hl=vi&PLACEID=${placeId}&utm_source=ludy#top).`, allowed)).toBe(true);
-    // Reject prefix match, wrong Place ID case, wrong host, or unlisted Place ID.
+    expect(containsGoogleReviewLink(`https://search.google.com:443/local/writereview?placeid=${placeId}`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`http://search.google.com:80/local/writereview?placeid=${placeId}`, allowed)).toBe(true);
+    // Reject non-default port, prefix match, wrong Place ID case, wrong host, or unlisted Place ID.
+    expect(containsGoogleReviewLink(`https://search.google.com:8443/local/writereview?placeid=${placeId}`, allowed)).toBe(false);
     expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId}EXTRA`, allowed)).toBe(false);
     expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId.toLowerCase()}`, allowed)).toBe(false);
     expect(containsGoogleReviewLink(`https://evil.example/local/writereview?placeid=${placeId}`, allowed)).toBe(false);

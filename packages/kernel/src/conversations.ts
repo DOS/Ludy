@@ -33,7 +33,7 @@ import {
   GOOGLE_BUSINESS_POLL_OVERLAP_MS,
   GOOGLE_BUSINESS_POLL_RETRY_MINUTES,
   GOOGLE_BUSINESS_REVIEW_SCOPE,
-  GOOGLE_REVIEW_LINK_MARKER,
+  GOOGLE_REVIEW_LINK_SQL_PATTERN,
   LEAD_CONTACT_DEFAULT_NAME,
   REVIEW_ASK_ACTIVITY_KIND,
   REVIEW_ASK_COOLDOWN_DAYS,
@@ -3472,7 +3472,7 @@ async function assertReviewAskAllowedBeforeSend(
      AND m.conversation_id = c.id
      AND m.direction = 'out'
      AND m.send_state IN ('queued', 'sending', 'unknown')
-     AND m.body ILIKE ${`%${GOOGLE_REVIEW_LINK_MARKER}%`}
+     AND m.body ILIKE ${GOOGLE_REVIEW_LINK_SQL_PATTERN}
      AND (${excludeMessageId ?? null}::uuid IS NULL OR m.id <> ${excludeMessageId ?? null}::uuid)
     WHERE p.org_id = ${ctx.orgId}::uuid
       AND p.erased_at IS NULL
