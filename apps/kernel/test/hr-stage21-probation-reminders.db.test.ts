@@ -345,13 +345,13 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
   it('computes 30-day check-in, 7d warning, and due/overdue milestones, excludes pass reviews, and tracks extended_until', async () => {
     const today = vietnamToday();
 
-    // 1. 30-day check-in candidate: 60d span, effectiveFrom = today - 28 -> day30 = today + 2
+    // 1. 30-day check-in candidate: 60d inclusive span, effectiveFrom = today - 28 -> day30 = today + 2
     const empDay30 = await createEmployeeWithProbation({
       name: 'Nguyen Van 30 Ngay',
       departmentId: deptAId,
       legalEntityId,
       effectiveFrom: addCalendarDaysIso(today, -28)!,
-      probationEndOn: addCalendarDaysIso(today, 32)!,
+      probationEndOn: addCalendarDaysIso(today, 31)!,
     });
 
     // 2. End warning candidates: probationEndOn = today + 1 (future-due must NOT be overdue!) and today + 5
@@ -359,14 +359,14 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       name: 'Bui Ngay Mai Het Han',
       departmentId: deptAId,
       legalEntityId,
-      effectiveFrom: addCalendarDaysIso(today, -59)!,
+      effectiveFrom: addCalendarDaysIso(today, -58)!,
       probationEndOn: addCalendarDaysIso(today, 1)!,
     });
     const empWarn = await createEmployeeWithProbation({
       name: 'Tran Thi Sap Het Han',
       departmentId: deptAId,
       legalEntityId,
-      effectiveFrom: addCalendarDaysIso(today, -55)!,
+      effectiveFrom: addCalendarDaysIso(today, -54)!,
       probationEndOn: addCalendarDaysIso(today, 5)!,
     });
 
@@ -375,14 +375,14 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       name: 'Do Hom Nay Het Han',
       departmentId: deptAId,
       legalEntityId,
-      effectiveFrom: addCalendarDaysIso(today, -60)!,
+      effectiveFrom: addCalendarDaysIso(today, -59)!,
       probationEndOn: today,
     });
     const empOverdue = await createEmployeeWithProbation({
       name: 'Le Van Qua Han',
       departmentId: deptBId,
       legalEntityId: legalEntityBId,
-      effectiveFrom: addCalendarDaysIso(today, -63)!,
+      effectiveFrom: addCalendarDaysIso(today, -62)!,
       probationEndOn: addCalendarDaysIso(today, -3)!,
     });
 
@@ -426,13 +426,13 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       name: 'Vo Gia Han',
       departmentId: deptAId,
       legalEntityId,
-      effectiveFrom: addCalendarDaysIso(today, -60)!,
+      effectiveFrom: addCalendarDaysIso(today, -45)!,
       probationEndOn: addCalendarDaysIso(today, -1)!,
     });
     const newExtendedUntil = addCalendarDaysIso(today, 6)!;
     await exec('owner', 'hr.probation.decide', {
       employeeId: empExtend,
-      periodStart: addCalendarDaysIso(today, -60)!,
+      periodStart: addCalendarDaysIso(today, -45)!,
       periodEnd: addCalendarDaysIso(today, -1)!,
       probationEndOn: addCalendarDaysIso(today, -1)!,
       decision: 'extend',
@@ -503,7 +503,7 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       departmentId: deptAId,
       legalEntityId,
       effectiveFrom: addCalendarDaysIso(today, -35)!,
-      probationEndOn: addCalendarDaysIso(today, 25)!,
+      probationEndOn: addCalendarDaysIso(today, 24)!,
     });
     const wideQueue = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
       horizonDays: 14,
@@ -526,7 +526,7 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       name: 'Nguyen Salary 25000000',
       departmentId: deptAId,
       legalEntityId,
-      effectiveFrom: addCalendarDaysIso(today, -62)!,
+      effectiveFrom: addCalendarDaysIso(today, -61)!,
       probationEndOn: addCalendarDaysIso(today, -2)!,
     });
     const empFallback = await createEmployeeWithProbation({
@@ -662,7 +662,7 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       departmentId: deptBId,
       legalEntityId: legalEntityBId,
       effectiveFrom: addCalendarDaysIso(today, -27)!,
-      probationEndOn: addCalendarDaysIso(today, 33)!,
+      probationEndOn: addCalendarDaysIso(today, 32)!,
     });
     const tgSend = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {
       employeeIds: [empTgDay30],
@@ -684,14 +684,14 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       name: 'Nhan vien LE A',
       departmentId: deptAId,
       legalEntityId,
-      effectiveFrom: addCalendarDaysIso(today, -58)!,
+      effectiveFrom: addCalendarDaysIso(today, -57)!,
       probationEndOn: addCalendarDaysIso(today, 2)!,
     });
     await createEmployeeWithProbation({
       name: 'Nhan vien LE B',
       departmentId: deptBId,
       legalEntityId: legalEntityBId,
-      effectiveFrom: addCalendarDaysIso(today, -58)!,
+      effectiveFrom: addCalendarDaysIso(today, -57)!,
       probationEndOn: addCalendarDaysIso(today, 2)!,
     });
 
@@ -819,7 +819,7 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       name: 'Nhan vien Entity A',
       departmentId: crossDeptId,
       legalEntityId,
-      effectiveFrom: addCalendarDaysIso(today, -60)!,
+      effectiveFrom: addCalendarDaysIso(today, -59)!,
       probationEndOn: addCalendarDaysIso(today, 0)!,
     });
 
