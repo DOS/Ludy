@@ -709,25 +709,19 @@ export function adsWriteAppsShared(
 ): Readonly<Record<string, boolean>> {
   const hubActive = Boolean(config.CHANNEL_OAUTH_HUB_URL && config.CHANNEL_OAUTH_HUB_API_KEY);
   const hubProviders = new Set<string>(hubActive ? (config.CHANNEL_OAUTH_HUB_PROVIDERS ?? []) : []);
-  // Hub write providers use isolated write slugs (metawrite-ads, googlewrite-ads, tiktokwrite-ads, xwrite-ads),
-  // so their write grants are never shared with read or social apps.
+  // Hub-only deployments leave direct write env vars unset so the *WriteAppShared helpers return false,
+  // while hybrid deployments with direct credentials configured still report true if direct apps are shared.
   return {
-    metawrite_ads: hubProviders.has('metawrite_ads') ? false : metaWriteAppShared(config),
-    ...(hubProviders.has('googlewrite_ads')
-      ? { googlewrite_ads: false }
-      : config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID
-        ? { googlewrite_ads: googleWriteAppShared(config) }
-        : {}),
-    ...(hubProviders.has('tiktokwrite_ads')
-      ? { tiktokwrite_ads: false }
-      : config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID
-        ? { tiktokwrite_ads: tiktokWriteAppShared(config) }
-        : {}),
-    ...(hubProviders.has('xwrite_ads')
-      ? { xwrite_ads: false }
-      : config.CHANNEL_X_ADS_WRITE_CLIENT_ID
-        ? { xwrite_ads: xWriteAppShared(config) }
-        : {}),
+    metawrite_ads: metaWriteAppShared(config),
+    ...(hubProviders.has('googlewrite_ads') || config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID
+      ? { googlewrite_ads: googleWriteAppShared(config) }
+      : {}),
+    ...(hubProviders.has('tiktokwrite_ads') || config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID
+      ? { tiktokwrite_ads: tiktokWriteAppShared(config) }
+      : {}),
+    ...(hubProviders.has('xwrite_ads') || config.CHANNEL_X_ADS_WRITE_CLIENT_ID
+      ? { xwrite_ads: xWriteAppShared(config) }
+      : {}),
   };
 }
 

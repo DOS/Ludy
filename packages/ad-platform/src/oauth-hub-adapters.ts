@@ -45,16 +45,17 @@ async function resolveTransientSecret(
   provider: OAuthHubProviderId,
   secret: string,
   client: OAuthHubClient,
+  signal?: AbortSignal,
 ): Promise<ResolvedSecret> {
   const ref = parseOAuthHubRef(secret);
   if (ref === null) return { isHub: false, secret };
   if (ref.hubSlug !== oauthHubSlugOf(provider)) {
     throw new AdPlatformError('permission', 'PROVIDER_MISMATCH');
   }
-  const cred = await client.resolveCredential(ref.hubSlug, ref.hubConnectionId);
+  const cred = await client.resolveCredential(ref.hubSlug, ref.hubConnectionId, signal);
 
   if (provider === 'google_ads') {
-    return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token, hubResolved: true }) };
+    return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
   }
   if (provider === 'googlewrite_ads') {
     const developerToken = metadataString(cred.metadata, 'developerToken', 'developer_token');
@@ -63,7 +64,6 @@ async function resolveTransientSecret(
       secret: JSON.stringify({
         accessToken: cred.access_token,
         customerId: ref.externalAccountId,
-        hubResolved: true,
         ...(developerToken ? { developerToken } : {}),
       }),
     };
@@ -75,7 +75,7 @@ async function resolveTransientSecret(
     };
   }
   if (provider === 'x_ads' || provider === 'xwrite_ads') {
-    return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token, hubResolved: true }) };
+    return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
   }
   return { isHub: true, secret: JSON.stringify({ accessToken: cred.access_token }) };
 }
@@ -135,7 +135,7 @@ export function withOAuthHubPlatform(
   const hubTarget = hubPlatform ?? platform;
   const hosts = Object.freeze([...new Set([...platform.hosts, ...hubTarget.hosts, client.host])]);
   const hasInvoices = typeof platform.listInvoices === 'function' || typeof hubTarget.listInvoices === 'function';
-  return Object.freeze({
+  const wrapped: AdPlatform = {
     id: platform.id,
     hosts,
     capabilities: platform.capabilities,
@@ -157,7 +157,8 @@ export function withOAuthHubPlatform(
           },
         }
       : {}),
-  });
+  };
+  return Object.freeze(wrapped);
 }
 
 export function withOAuthHubLaunchWriter(
@@ -167,7 +168,7 @@ export function withOAuthHubLaunchWriter(
   hubWriter?: LaunchWriter,
 ): LaunchWriter {
   const hubTarget = hubWriter ?? writer;
-  return Object.freeze({
+  const wrapped: LaunchWriter = {
     capabilities: writer.capabilities,
     verify: async (secret, account) => {
       const resolved = await resolveTransientSecret(provider, secret, client);
@@ -197,7 +198,8 @@ export function withOAuthHubLaunchWriter(
       const resolved = await resolveTransientSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : writer).findByTag(resolved.secret, account, level, tag);
     },
-  });
+  };
+  return Object.freeze(wrapped);
 }
 
 export function withOAuthHubPauser(
@@ -207,7 +209,7 @@ export function withOAuthHubPauser(
   hubPauser?: AdPauser,
 ): AdPauser {
   const hubTarget = hubPauser ?? pauser;
-  return Object.freeze({
+  const wrapped: AdPauser = {
     pauseLaunch: async (secret, account, input) => {
       let resolved: ResolvedSecret;
       try {
@@ -217,7 +219,8 @@ export function withOAuthHubPauser(
       }
       return (resolved.isHub ? hubTarget : pauser).pauseLaunch(resolved.secret, account, input);
     },
-  });
+  };
+  return Object.freeze(wrapped);
 }
 
 export function withOAuthHubActivator(
@@ -227,7 +230,7 @@ export function withOAuthHubActivator(
   hubActivator?: AdActivator,
 ): AdActivator {
   const hubTarget = hubActivator ?? activator;
-  return Object.freeze({
+  const wrapped: AdActivator = {
     activate: async (secret, object) => {
       const resolved = await resolveTransientSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : activator).activate(resolved.secret, object);
@@ -236,7 +239,8 @@ export function withOAuthHubActivator(
       const resolved = await resolveTransientSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : activator).readStatus(resolved.secret, object);
     },
-  });
+  };
+  return Object.freeze(wrapped);
 }
 
 export function withOAuthHubStateReader(
@@ -246,18 +250,19 @@ export function withOAuthHubStateReader(
   hubReader?: AdStateReader,
 ): AdStateReader {
   const hubTarget = hubReader ?? reader;
-  return Object.freeze({
+  const wrapped: AdStateReader = {
     readStates: async (secret, objects, signal) => {
       if (signal?.aborted) return failedStateReadResult(objects, new AdPlatformError('transient', 'TIMEOUT'));
       let resolved: ResolvedSecret;
       try {
-        resolved = await resolveTransientSecret(provider, secret, client);
+        resolved = await resolveTransientSecret(provider, secret, client, signal);
       } catch (error) {
         return failedStateReadResult(objects, error);
       }
       return (resolved.isHub ? hubTarget : reader).readStates(resolved.secret, objects, signal);
     },
-  });
+  };
+  return Object.freeze(wrapped);
 }
 
 export function withOAuthHubManager(
@@ -267,7 +272,7 @@ export function withOAuthHubManager(
   hubManager?: AdManager,
 ): AdManager {
   const hubTarget = hubManager ?? manager;
-  return Object.freeze({
+  const wrapped: AdManager = {
     changeStatus: async (secret, object, status) => {
       const resolved = await resolveTransientSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : manager).changeStatus(resolved.secret, object, status);
@@ -284,7 +289,8 @@ export function withOAuthHubManager(
       const resolved = await resolveTransientSecret(provider, secret, client);
       return (resolved.isHub ? hubTarget : manager).read(resolved.secret, object, account);
     },
-  });
+  };
+  return Object.freeze(wrapped);
 }
 
 export function withOAuthHubRevoker(
@@ -293,7 +299,7 @@ export function withOAuthHubRevoker(
   provider: OAuthHubProviderId,
   hubPauser?: AdPauser,
 ): AdRevoker {
-  return Object.freeze({
+  const wrapped: AdRevoker = {
     revokeToken: async (secret) => {
       const ref = parseOAuthHubRef(secret);
       if (ref !== null) {
@@ -307,14 +313,13 @@ export function withOAuthHubRevoker(
       throw new AdPlatformError('transient', 'NOT_REVOKED');
     },
     pauseLaunch: async (secret, account, input) => {
-      const ref = parseOAuthHubRef(secret);
-      if (ref !== null) {
-        let resolved: ResolvedSecret;
-        try {
-          resolved = await resolveTransientSecret(provider, secret, client);
-        } catch (error) {
-          return failedPauseResult(input, error);
-        }
+      let resolved: ResolvedSecret;
+      try {
+        resolved = await resolveTransientSecret(provider, secret, client);
+      } catch (error) {
+        return failedPauseResult(input, error);
+      }
+      if (resolved.isHub) {
         const target = hubPauser ?? directRevoker;
         if (!target) return failedPauseResult(input, new AdPlatformError('unknown', 'NO_PAUSER'));
         return target.pauseLaunch(resolved.secret, account, input);
@@ -322,5 +327,6 @@ export function withOAuthHubRevoker(
       if (directRevoker) return directRevoker.pauseLaunch(secret, account, input);
       return failedPauseResult(input, new AdPlatformError('unknown', 'NO_PAUSER'));
     },
-  });
+  };
+  return Object.freeze(wrapped);
 }

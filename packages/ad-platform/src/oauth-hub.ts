@@ -292,25 +292,26 @@ export class OAuthHubClient {
     };
   }
 
-  private async send(url: string, method: 'GET' | 'POST'): Promise<Response> {
+  private async send(url: string, method: 'GET' | 'POST', signal?: AbortSignal): Promise<Response> {
     if (new URL(url).origin !== this.pinnedOrigin) {
       throw new AdPlatformError('unknown', 'HOST_NOT_ALLOWED');
     }
+    const ownSignal = signal ? AbortSignal.any([AbortSignal.timeout(this.timeoutMs), signal]) : AbortSignal.timeout(this.timeoutMs);
     try {
       return await this.fetchImpl(url, {
         method,
         headers: this.headers(),
         redirect: 'error',
-        signal: requestSignal(AbortSignal.timeout(this.timeoutMs)),
+        signal: requestSignal(ownSignal),
       });
     } catch {
-      throw new AdPlatformError('transient', 'NETWORK');
+      throw new AdPlatformError('transient', signal?.aborted ? 'TIMEOUT' : 'NETWORK');
     }
   }
 
-  async resolveCredential(hubSlug: OAuthHubSlug, connectionId: string): Promise<OAuthHubCredential> {
+  async resolveCredential(hubSlug: OAuthHubSlug, connectionId: string, signal?: AbortSignal): Promise<OAuthHubCredential> {
     const url = this.buildInternalUrl(hubSlug, connectionId, 'credential');
-    const response = await this.send(url, 'GET');
+    const response = await this.send(url, 'GET', signal);
     const json = (await response.json().catch(() => null)) as unknown;
     const body = isRecord(json) ? json : null;
 
@@ -352,7 +353,13 @@ export class OAuthHubClient {
       throw new AdPlatformError('unknown', 'CONNECTION_MISMATCH');
     }
 
-    const provider = typeof payload.provider === 'string' && payload.provider.trim() !== '' ? payload.provider.trim() : hubSlug;
+    let provider: string = hubSlug;
+    if (payload.provider !== undefined) {
+      if (typeof payload.provider !== 'string' || payload.provider.trim().toLowerCase() !== hubSlug) {
+        throw new AdPlatformError('permission', 'PROVIDER_MISMATCH');
+      }
+      provider = hubSlug;
+    }
     const expiresAt = typeof payload.expires_at === 'string' && Number.isFinite(Date.parse(payload.expires_at)) ? payload.expires_at : null;
     const externalAccountId =
       typeof payload.external_account_id === 'string' && payload.external_account_id.trim() !== '' ? payload.external_account_id.trim() : null;
@@ -381,11 +388,13 @@ export class OAuthHubClient {
       throw new AdPlatformError('transient', 'NOT_REVOKED');
     }
 
+    const retryAfterHeader = response.headers.get('retry-after');
+    await response.body?.cancel().catch(() => undefined);
     if (response.ok) return { how: 'revoked' };
     if (response.status === 404) return { how: 'gone' };
     if (response.status === 429) {
       const nowMs = this.now().getTime();
-      const waitMs = parseRetryAfterMs(response.headers.get('retry-after'), nowMs) ?? DEFAULT_RATE_LIMIT_MS;
+      const waitMs = parseRetryAfterMs(retryAfterHeader, nowMs) ?? DEFAULT_RATE_LIMIT_MS;
       throw new AdPlatformError('rate_limited', 'NOT_REVOKED', new Date(nowMs + waitMs));
     }
     throw new AdPlatformError('transient', 'NOT_REVOKED');

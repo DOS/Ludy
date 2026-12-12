@@ -198,13 +198,26 @@ describe('Kernel OAuth hub wiring (#8077)', () => {
     expect(revokers.tiktokwrite_ads).toBeDefined();
     expect(revokers.xwrite_ads).toBeDefined();
 
-    // Hub write providers have isolated slugs, so shared=false
+    // Hub-only write providers leave direct write env vars unset so shared=false
     expect(adsWriteAppsShared(baseHubConfig)).toEqual({
       metawrite_ads: false,
       googlewrite_ads: false,
       tiktokwrite_ads: false,
       xwrite_ads: false,
     });
+
+    // Hybrid deployment with shared direct Meta app ID still reports metawrite_ads=true (never masked by hub)
+    const hybridSharedConfig = loadConfig({
+      ...BASE,
+      CHANNEL_META_ADS_APP_ID: '1234567890',
+      CHANNEL_META_ADS_APP_SECRET: 'meta-ads-secret',
+      CHANNEL_META_ADS_WRITE_APP_ID: '1234567890',
+      CHANNEL_META_ADS_WRITE_APP_SECRET: 'meta-ads-secret',
+      CHANNEL_OAUTH_HUB_URL: 'http://localhost:4100',
+      CHANNEL_OAUTH_HUB_API_KEY: 'hub-api-key-0123456789abcdef',
+      CHANNEL_OAUTH_HUB_PROVIDERS: 'metawrite_ads',
+    });
+    expect(adsWriteAppsShared(hybridSharedConfig).metawrite_ads).toBe(true);
 
     // ADS_LIVE_LAUNCH=false keeps ALL live write adapters empty even when hub write providers are configured
     expect(Object.keys(adWritersOf(baseHubConfig))).toEqual([]);

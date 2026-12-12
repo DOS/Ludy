@@ -24,7 +24,9 @@ import {
   adStateReaders,
   isValidOAuthHubAppHeader,
   normalizeOAuthHubBaseUrl,
+  parseGoogleWriteSecret,
   parseOAuthHubRef,
+  parseXWriteSecret,
   serializeOAuthHubRef,
   withOAuthHubActivator,
   withOAuthHubLaunchWriter,
@@ -212,13 +214,15 @@ describe('OAuthHubClient (#8077)', () => {
     }
   });
 
-  it('rejects connectionId mismatch and missing access_token from hub', async () => {
+  it('rejects connectionId mismatch, provider mismatch, and missing access_token from hub', async () => {
     const { fetch } = mockHubFetch([
       { body: { connectionId: '99999999-2222-4333-8444-555555555555', provider: 'meta-ads', access_token: 'tok' } },
+      { body: { connectionId: CONN_ID, provider: 'google-ads', access_token: 'tok' } },
       { body: { connectionId: CONN_ID, provider: 'meta-ads', access_token: '' } },
     ]);
     const client = new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch });
     await expect(client.resolveCredential('meta-ads', CONN_ID)).rejects.toMatchObject({ code: 'CONNECTION_MISMATCH' });
+    await expect(client.resolveCredential('meta-ads', CONN_ID)).rejects.toMatchObject({ kind: 'permission', code: 'PROVIDER_MISMATCH' });
     await expect(client.resolveCredential('meta-ads', CONN_ID)).rejects.toMatchObject({ code: 'NO_ACCESS_TOKEN' });
   });
 
@@ -307,9 +311,10 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
     });
   });
 
-  it('enforces ADR-0043 scope separation for write providers (fail-closed) and read providers', async () => {
+  it('enforces ADR-0043 scope separation for write providers (fail-closed) and read providers (case-insensitive)', async () => {
     const writeCases: Array<{ provider: 'metawrite_ads' | 'googlewrite_ads' | 'tiktokwrite_ads' | 'xwrite_ads'; badScopes: string[]; goodScopes: string[] }> = [
-      { provider: 'metawrite_ads', badScopes: ['ads_read'], goodScopes: ['ads_management'] },
+      { provider: 'metawrite_ads', badScopes: ['ads_read'], goodScopes: ['ads_read', 'ads_management'] },
+      { provider: 'metawrite_ads', badScopes: ['ads_management'], goodScopes: ['ads_read', 'ads_management'] },
       { provider: 'googlewrite_ads', badScopes: ['openid'], goodScopes: ['https://www.googleapis.com/auth/adwords'] },
       { provider: 'tiktokwrite_ads', badScopes: ['reporting'], goodScopes: ['ad.manage'] },
       { provider: 'xwrite_ads', badScopes: ['ads.read'], goodScopes: ['ads.write'] },
@@ -329,10 +334,11 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
       expect(ok).toHaveLength(1);
     }
 
-    // Read provider refuses write scopes when spendScopesAllowed is false, allows when true.
+    // Read provider refuses write scopes (including mixed/upper case) when spendScopesAllowed is false, allows when true.
     const { fetch: readFetch } = mockHubFetch([
+      { body: { connectionId: CONN_ID, access_token: 'tok', scopes: ['ads_read', 'ADS_MANAGEMENT'], external_account_id: 'act_1' } },
       { body: { connectionId: CONN_ID, access_token: 'tok', scopes: ['ads_read', 'ads_management'], external_account_id: 'act_1' } },
-      { body: { connectionId: CONN_ID, access_token: 'tok', scopes: ['ads_read', 'ads_management'], external_account_id: 'act_1' } },
+      { body: { connectionId: CONN_ID, access_token: 'tok', scopes: ['r_ads', 'RW_ADS'], external_account_id: '5001' } },
     ]);
     const readClient = new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch: readFetch });
     const readConnector = new OAuthHubConnector('meta_ads', readClient);
@@ -341,6 +347,11 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
     );
     const allowed = await readConnector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', spendScopesAllowed: true });
     expect(allowed).toHaveLength(1);
+    const linkedInRead = new OAuthHubConnector('linkedin_ads', readClient);
+    await expect(linkedInRead.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', spendScopesAllowed: false })).rejects.toMatchObject({
+      kind: 'denied',
+      detail: 'WRITE_PERMISSION_GRANTED',
+    });
   });
 
   it('refreshes hub pointers without persisting raw tokens, maps revoked->refused, and passes direct secrets to directRefresher', async () => {
@@ -590,5 +601,68 @@ describe('Hub-aware provider adapter wrappers (#8077)', () => {
     expect(Object.isFrozen(withOAuthHubLaunchWriter(fakeWriter, hubClient, 'metawrite_ads'))).toBe(true);
     expect(Object.isFrozen(withOAuthHubActivator(fakeActivator, hubClient, 'metawrite_ads'))).toBe(true);
     expect(Object.isFrozen(withOAuthHubManager(fakeManager, hubClient, 'metawrite_ads'))).toBe(true);
+
+    // Malformed oauth_hub_ref in withOAuthHubRevoker.pauseLaunch returns fail-closed PauseResult (never throws)
+    const malformedRef = JSON.stringify({ kind: 'oauth_hub_ref', version: 1, hubSlug: 'metawrite-ads', hubConnectionId: 'not-a-uuid', externalAccountId: 'act_1001' });
+    const badPauseResult = await revoker.pauseLaunch(
+      malformedRef,
+      { externalAccountId: 'act_1001', currency: 'VND' },
+      { tag: 'ludy:0123456789', known: [{ level: 'campaign', id: 'c1' }] },
+    );
+    expect(badPauseResult.paused).toEqual([]);
+    expect(badPauseResult.notTried).toEqual([{ level: 'campaign', id: 'c1' }]);
+  });
+
+  it('rejects in-band hubResolved/accessToken/developerToken overrides in direct-mode parsers', async () => {
+    // Direct GoogleAdsPlatform rejects { accessToken, hubResolved: true } with BAD_SECRET
+    const directGoogle = new GoogleAdsPlatform({ clientId: '123456-abcdefghij.apps.googleusercontent.com', clientSecret: 'direct-secret', fetch: mockHubFetch([]).fetch });
+    await expect(directGoogle.accounts(JSON.stringify({ accessToken: 'spoofed', hubResolved: true }))).rejects.toMatchObject({
+      kind: 'token_expired',
+      code: 'BAD_SECRET',
+    });
+
+    // Direct parseGoogleWriteSecret rejects access-token-only secrets even with hubResolved: true, and ignores developerToken/accessToken overrides
+    expect(() =>
+      parseGoogleWriteSecret(JSON.stringify({ accessToken: 'spoofed', hubResolved: true, customerId: '1234567890' })),
+    ).toThrowError(AdPlatformError);
+    const directGoogleWrite = parseGoogleWriteSecret(
+      JSON.stringify({ refreshToken: 'r-direct', accessToken: 'ignored', developerToken: 'evil-dev-token-1234', customerId: '1234567890' }),
+    );
+    expect(directGoogleWrite).toEqual({ refreshToken: 'r-direct', customerId: '1234567890' });
+
+    // Direct XAdsPlatform and parseXWriteSecret reject { accessToken, hubResolved: true } with BAD_SECRET
+    const directX = new XAdsPlatform({ clientId: 'x-client-id-0123456789', clientSecret: 'x-secret', fetch: mockHubFetch([]).fetch });
+    await expect(directX.accounts(JSON.stringify({ accessToken: 'spoofed', hubResolved: true }))).rejects.toMatchObject({
+      kind: 'token_expired',
+      code: 'BAD_SECRET',
+    });
+    expect(() => parseXWriteSecret(JSON.stringify({ accessToken: 'spoofed', hubResolved: true }))).toThrowError(AdPlatformError);
+  });
+
+  it('forwards AbortSignal from withOAuthHubStateReader to hub resolveCredential', async () => {
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    const hubFetch: Fetch = async (_input, init) => {
+      seenSignal = init?.signal ?? undefined;
+      controller.abort();
+      throw new DOMException('Aborted', 'AbortError');
+    };
+    const hubClient = new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch: hubFetch });
+    const noopReader: AdStateReader = {
+      async readStates() {
+        throw new Error('should not be reached');
+      },
+    };
+    const wrappedReader = withOAuthHubStateReader(noopReader, hubClient, 'metawrite_ads');
+    const refSecret = serializeOAuthHubRef({
+      kind: 'oauth_hub_ref',
+      version: 1,
+      hubSlug: 'metawrite-ads',
+      hubConnectionId: CONN_ID,
+      externalAccountId: 'act_1001',
+    });
+    const res = await wrappedReader.readStates(refSecret, [{ level: 'campaign', id: 'c1' }], controller.signal);
+    expect(seenSignal).toBeDefined();
+    expect(res.failed[0]).toMatchObject({ id: 'c1', level: 'campaign', kind: 'transient', code: 'TIMEOUT' });
   });
 });

@@ -94,12 +94,16 @@ export function parseGoogleWriteSecret(secret: string, allowAccessToken = false)
   } catch {
     throw new AdPlatformError('unknown', 'BAD_SECRET');
   }
-  const raw = parsed as { refreshToken?: unknown; accessToken?: unknown; customerId?: unknown; developerToken?: unknown; hubResolved?: unknown } | null;
+  const raw = parsed as { refreshToken?: unknown; accessToken?: unknown; customerId?: unknown; developerToken?: unknown } | null;
   const refreshToken = typeof raw?.refreshToken === 'string' && raw.refreshToken !== '' ? raw.refreshToken : undefined;
-  const accessToken = typeof raw?.accessToken === 'string' && raw.accessToken !== '' ? raw.accessToken : undefined;
   const customerId = raw?.customerId;
-  const developerToken = typeof raw?.developerToken === 'string' && raw.developerToken !== '' ? raw.developerToken : undefined;
   if (typeof customerId !== 'string' || !GOOGLE_CUSTOMER_ID.test(customerId)) throw new AdPlatformError('unknown', 'BAD_SECRET');
+  if (!allowAccessToken) {
+    if (!refreshToken) throw new AdPlatformError('unknown', 'BAD_SECRET');
+    return { refreshToken, customerId };
+  }
+  const accessToken = typeof raw?.accessToken === 'string' && raw.accessToken !== '' ? raw.accessToken : undefined;
+  const developerToken = typeof raw?.developerToken === 'string' && raw.developerToken !== '' ? raw.developerToken : undefined;
   if (developerToken !== undefined && !DEVELOPER_TOKEN.test(developerToken)) throw new AdPlatformError('unknown', 'BAD_SECRET');
   if (refreshToken) {
     return {
@@ -109,7 +113,7 @@ export function parseGoogleWriteSecret(secret: string, allowAccessToken = false)
       ...(developerToken ? { developerToken } : {}),
     };
   }
-  if (accessToken && (allowAccessToken || raw?.hubResolved === true)) {
+  if (accessToken) {
     return {
       accessToken,
       customerId,

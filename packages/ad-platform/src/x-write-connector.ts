@@ -70,7 +70,7 @@ export function parseXWriteSecret(secret: string, allowAccessTokenOnly = false):
   const refreshToken = typeof obj?.refreshToken === 'string' ? obj.refreshToken : '';
   const accessToken = typeof obj?.accessToken === 'string' ? obj.accessToken : '';
   if (refreshToken) return { accessToken, refreshToken };
-  if (accessToken && (allowAccessTokenOnly || obj?.hubResolved === true)) return { accessToken, refreshToken: '' };
+  if (allowAccessTokenOnly && accessToken) return { accessToken, refreshToken: '' };
   throw new AdPlatformError('token_expired', 'BAD_SECRET');
 }
 

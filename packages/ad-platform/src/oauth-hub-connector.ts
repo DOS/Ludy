@@ -8,6 +8,7 @@ import { ConnectorError } from '@ludy/channel';
 import { AdPlatformError } from './index.ts';
 import { LINKEDIN_ADS_FORBIDDEN_SCOPES } from './linkedin-ads.ts';
 import { META_FORBIDDEN_SCOPES } from './meta.ts';
+import { META_WRITE_SCOPES } from './meta-write-connector.ts';
 import {
   OAUTH_HUB_UUID_PATTERN,
   isOAuthHubProvider,
@@ -22,6 +23,8 @@ import {
 } from './oauth-hub.ts';
 
 const GOOGLE_ADS_SCOPE = 'https://www.googleapis.com/auth/adwords';
+const META_FORBIDDEN_SCOPES_LOWER: ReadonlySet<string> = new Set(META_FORBIDDEN_SCOPES.map((s) => s.toLowerCase()));
+const LINKEDIN_FORBIDDEN_SCOPES_LOWER: ReadonlySet<string> = new Set(LINKEDIN_ADS_FORBIDDEN_SCOPES.map((s) => s.toLowerCase()));
 const TIKTOK_READ_ONLY_SCOPES: ReadonlySet<string> = new Set(['reporting', 'report.read', 'advertiser.read', 'ad.read', 'campaign.read']);
 const TIKTOK_WRITE_SCOPE_PATTERN = /^(?:campaign\.management|ad\.manage|campaign\.manage|adgroup\.manage|ad_account\.manage|[a-z0-9_.-]+\.(?:manage|management|write))$/i;
 const X_FORBIDDEN_READ_SCOPES: ReadonlySet<string> = new Set(['ads.write', 'tweet.write']);
@@ -51,15 +54,16 @@ function mapHubErrorToConnectorError(error: unknown): ConnectorError {
 }
 
 function enforceScopes(provider: OAuthHubProviderId, scopes: readonly string[], spendScopesAllowed: boolean): void {
+  const lowerScopes = new Set(scopes.map((s) => s.toLowerCase()));
   if (isOAuthHubWriteProvider(provider)) {
     if (provider === 'metawrite_ads') {
-      if (!scopes.includes('ads_management')) {
-        throw new ConnectorError('denied', 'OAuth hub grant lacks Meta ads_management permission', 'MISSING_PERMISSION');
+      if (!META_WRITE_SCOPES.every((required) => lowerScopes.has(required.toLowerCase()))) {
+        throw new ConnectorError('denied', 'OAuth hub grant lacks required Meta Ads write permissions', 'MISSING_PERMISSION');
       }
       return;
     }
     if (provider === 'googlewrite_ads') {
-      if (!scopes.includes(GOOGLE_ADS_SCOPE)) {
+      if (!lowerScopes.has(GOOGLE_ADS_SCOPE.toLowerCase())) {
         throw new ConnectorError('denied', 'OAuth hub grant lacks Google Ads write permission', 'MISSING_PERMISSION');
       }
       return;
@@ -72,7 +76,7 @@ function enforceScopes(provider: OAuthHubProviderId, scopes: readonly string[], 
       return;
     }
     if (provider === 'xwrite_ads') {
-      if (!scopes.includes('ads.write')) {
+      if (!lowerScopes.has('ads.write')) {
         throw new ConnectorError('denied', 'OAuth hub grant lacks X Ads write permission', 'MISSING_PERMISSION');
       }
       return;
@@ -83,14 +87,14 @@ function enforceScopes(provider: OAuthHubProviderId, scopes: readonly string[], 
   if (spendScopesAllowed) return;
 
   if (provider === 'meta_ads') {
-    const forbidden = scopes.filter((s) => META_FORBIDDEN_SCOPES.includes(s));
+    const forbidden = scopes.filter((s) => META_FORBIDDEN_SCOPES_LOWER.has(s.toLowerCase()));
     if (forbidden.length > 0) {
       throw new ConnectorError('denied', `OAuth hub grant holds forbidden spend scopes: ${forbidden.join(', ')}`, 'WRITE_PERMISSION_GRANTED');
     }
     return;
   }
   if (provider === 'linkedin_ads') {
-    const forbidden = scopes.filter((s) => (LINKEDIN_ADS_FORBIDDEN_SCOPES as readonly string[]).includes(s));
+    const forbidden = scopes.filter((s) => LINKEDIN_FORBIDDEN_SCOPES_LOWER.has(s.toLowerCase()));
     if (forbidden.length > 0) {
       throw new ConnectorError('denied', `OAuth hub grant holds forbidden write scopes: ${forbidden.join(', ')}`, 'WRITE_PERMISSION_GRANTED');
     }

@@ -77,11 +77,13 @@ function parseSecret(secret: string, allowAccessToken = false): GoogleAdsSecret 
   } catch {
     throw new AdPlatformError('token_expired', 'BAD_SECRET');
   }
-  const obj = parsed as { refreshToken?: unknown; accessToken?: unknown; hubResolved?: unknown } | null;
+  const obj = parsed as { refreshToken?: unknown; accessToken?: unknown } | null;
   const refreshToken = typeof obj?.refreshToken === 'string' && obj.refreshToken ? obj.refreshToken : undefined;
-  const accessToken = typeof obj?.accessToken === 'string' && obj.accessToken ? obj.accessToken : undefined;
-  if (refreshToken) return { refreshToken, ...(accessToken ? { accessToken } : {}) };
-  if (accessToken && (allowAccessToken || obj?.hubResolved === true)) return { accessToken };
+  if (refreshToken) return { refreshToken };
+  if (allowAccessToken) {
+    const accessToken = typeof obj?.accessToken === 'string' && obj.accessToken ? obj.accessToken : undefined;
+    if (accessToken) return { accessToken };
+  }
   throw new AdPlatformError('token_expired', 'BAD_SECRET');
 }
 
