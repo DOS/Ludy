@@ -526,6 +526,7 @@ describe('MonthEndHubView rendering', () => {
     expect(hubCopy).not.toContain('finance.vat.file');
     expect(hubCopy).not.toContain('Chốt kỳ kho');
     expect(hubCopy).not.toContain('khóa sổ kỳ');
+    expect(hubCopy.toLowerCase()).not.toContain('biên nhận nộp thuế');
     expect(hubCopy).toContain('Chứng từ chờ duyệt');
     expect(hubCopy).toContain('Tóm tắt tự động');
     expect(hubCopy).toContain('Lưu trữ không thể sửa xóa');

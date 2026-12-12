@@ -38957,7 +38957,7 @@ export const vi = {
   },
   financeMonthEndHub: {
     title: 'Trung tâm chốt sổ tháng',
-    subtitle: 'Kiểm tra rủi ro thuế, xem lãi lỗ thực tế và lưu biên nhận nộp thuế.',
+    subtitle: 'Kiểm tra rủi ro thuế, xem lãi lỗ kinh doanh và lưu biên nhận nộp hồ sơ khai thuế.',
     monthLabel: 'Tháng chốt sổ',
     monthOption: 'Tháng {month}/{year}',
     regimeLabel: 'Chế độ kế toán',
@@ -39236,7 +39236,7 @@ export const vi = {
         cit_03_tndn: '03/TNDN - Quyết toán thuế TNDN',
         fs_annual: 'BCTC - Báo cáo tài chính năm',
       },
-      empty: 'Chưa có biên nhận nộp thuế nào được lưu cho tháng này.',
+      empty: 'Chưa có biên nhận nộp hồ sơ khai thuế nào được lưu cho tháng này.',
       supersedesLabel: 'Thay thế biên nhận trước (khai bổ sung)',
       supersededBadge: 'Đã được thay thế',
       lockPeriodLink: 'Mở Sổ sách để khóa sổ tháng',
