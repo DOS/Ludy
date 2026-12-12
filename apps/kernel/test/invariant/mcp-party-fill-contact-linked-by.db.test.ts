@@ -177,16 +177,16 @@ suite('an MCP fill trusts only a link a person made (#8221)', () => {
     await runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: thread, partyId: party }, { actor, orgId: orgA });
     expect(await markOf(thread)).toBe('grant');
 
-    const err = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: party, conversationId: thread, phone: '0911222333', email: 'ke-la@example.com' }, { actor, orgId: orgA }));
+    const err = await refusal(runtime.execute('kernel.mcp.party_fill_contact', { partyId: party, conversationId: thread, phone: '0911000111', email: 'ke-la@example.com' }, { actor, orgId: orgA }));
     expect(err.code).toBe('CONVERSATION_LINK_UNCONFIRMED');
     expect(err.status).toBe(409);
     expect(await partyRow(party)).toEqual({ email: null, phone: null, version: 1 });
 
     // A person confirms the link (a person's command names 'person'); the same fill now goes through.
     await q(`UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2`, [orgA, thread, party]);
-    const done = await runtime.execute<{ filledFields: string[] }>('kernel.mcp.party_fill_contact', { partyId: party, conversationId: thread, phone: '0911222333' }, { actor, orgId: orgA });
+    const done = await runtime.execute<{ filledFields: string[] }>('kernel.mcp.party_fill_contact', { partyId: party, conversationId: thread, phone: '0911000111' }, { actor, orgId: orgA });
     expect(done.filledFields).toEqual(['phone']);
-    expect((await partyRow(party))?.phone).toBe('0911222333');
+    expect((await partyRow(party))?.phone).toBe('0911000111');
   });
 
   it('refuses a raw link with no mark (it fails closed as an app link) and still fills from an unlinked thread', async () => {

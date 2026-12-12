@@ -13344,7 +13344,7 @@ export const en = {
       linkSearch: 'Type a name or tax code to search',
       results: 'Contact search results',
       noMatch: 'No contact matches.',
-      linkedByApp: 'Linked by an AI app. Confirm it is the right customer before a message in this thread can be cited as the customer accepting a quote, used to fill the customer\'s email or phone, or used for contact profile suggestions.',
+      linkedByApp: 'Linked by an AI app. Confirm the customer before its messages are cited, fill contacts or suggest profiles.',
       confirmLink: 'Confirm link',
       unlink: 'Unlink',
       create: 'Create a new contact',

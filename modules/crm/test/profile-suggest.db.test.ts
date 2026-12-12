@@ -261,23 +261,30 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
       kind: 'email',
       externalUserId: 'stranger@elsewhere.test',
       linkedBy: 'grant',
-      messages: [{ body: 'Gọi cho tôi theo SĐT 0911222333' }],
+      messages: [{ body: 'Gọi cho tôi theo SĐT 0911000111' }],
     });
     const strangerChat = await insertConversation(o, {
       partyId,
       provider: 'whatsapp',
       kind: 'direct',
-      externalUserId: '+84944555666',
+      externalUserId: '+84900000111',
       linkedBy: 'grant',
       messages: [{ body: 'Xin chào' }],
     });
     expect((await suggest(o, { partyId })).fields).toEqual([]);
     expect((await suggest(o, { partyId, conversationId: strangerMail.conversationId })).fields).toEqual([]);
+    // The Dy extraction source reads the same threads: nothing from a grant-linked one, neither its words nor its sender's domain.
+    const extract = () => rt.query<ContactProfileExtractSourceOutput>('crm.contact.profile_extract_source', { partyId, conversationId: strangerMail.conversationId }, { actor: asUser(o.owner), orgId: o.orgId });
+    expect(await extract()).toMatchObject({ messages: [], verifiedDomains: [] });
 
     // A person confirms the link on one thread: only that thread becomes a source.
     await adminPool.query("UPDATE ludy_kernel.conversation SET party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [o.orgId, strangerChat.conversationId]);
     const confirmed = await suggest(o, { partyId });
-    expect(confirmed.fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([['phone', '+84944555666', 'whatsapp_sender']]);
+    expect(confirmed.fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([['phone', '+84900000111', 'whatsapp_sender']]);
+    await adminPool.query("UPDATE ludy_kernel.conversation SET party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [o.orgId, strangerMail.conversationId]);
+    const confirmedSource = await extract();
+    expect(confirmedSource.verifiedDomains).toEqual(['elsewhere.test']);
+    expect(confirmedSource.messages).toHaveLength(1);
   });
 
   it('extracts WhatsApp sender & host-scoped confirmed bookings, preserves populated fields on apply, and enforces optimistic version lock', async () => {

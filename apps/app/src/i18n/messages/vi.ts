@@ -13345,7 +13345,7 @@ export const vi = {
       linkSearch: 'Gõ tên hoặc mã số thuế để tìm',
       results: 'Kết quả tìm liên hệ',
       noMatch: 'Không thấy liên hệ nào khớp.',
-      linkedByApp: 'Liên kết bởi ứng dụng AI. Hãy xác nhận đúng khách thì tin nhắn của cuộc trò chuyện này mới được dẫn làm bằng chứng khách đồng ý báo giá, được dùng để bổ sung email, số điện thoại của khách và để gợi ý hồ sơ liên hệ.',
+      linkedByApp: 'Do ứng dụng AI gắn khách. Hãy xác nhận đúng khách thì tin nhắn mới được dẫn chứng, bổ sung liên hệ hay gợi ý hồ sơ.',
       confirmLink: 'Xác nhận liên kết',
       unlink: 'Bỏ liên kết',
       create: 'Tạo liên hệ mới',
