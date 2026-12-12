@@ -9796,6 +9796,7 @@ export const en = {
       answerRegionLabel: 'Answer from Vy',
       modeAi: 'Vy AI',
       modeKeyword: 'Keyword match',
+      modeNoMatches: 'No matching notes',
       modeHintOff: 'Vy AI is off; showing direct excerpts from matching notes.',
       modeHintBudget: 'AI budget limit reached; showing direct excerpts from matching notes.',
       modeHintUnavailable: 'Vy AI is temporarily unavailable; showing direct excerpts from matching notes.',

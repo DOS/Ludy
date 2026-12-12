@@ -4371,7 +4371,7 @@ export async function runNotesKnowledgeQa(
   if (sources.length === 0) {
     const det = deterministicKnowledgeQaAnswer(input.question, [], language);
     return {
-      ai: 'used',
+      ai: 'no_matches',
       answer: det.answer,
       citations: [],
       matchedCount: 0,
@@ -4469,6 +4469,7 @@ export async function runNotesKnowledgeQa(
       droppedCitations:
         result.counts.droppedCitations + (result.parsed.citedNoteIds.length - validatedCitations.length),
     });
+    // Note: 3rd argument is `logPrefix` only; `kernel.member_vy.result.store` keys by `runId` (feature 'notes.organize').
     const stoppedCode = await storeNotesVyReady(deps, as, 'notes-knowledge-qa', runId, countsJson, 1);
     if (stoppedCode !== null) {
       return fallback('off', latestSources);

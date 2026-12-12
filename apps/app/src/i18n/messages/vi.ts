@@ -9797,6 +9797,7 @@ export const vi = {
       answerRegionLabel: 'Câu trả lời từ Vy',
       modeAi: 'Vy AI',
       modeKeyword: 'Tìm theo từ khóa',
+      modeNoMatches: 'Không có ghi chú khớp',
       modeHintOff: 'Vy AI chưa bật; kết quả được trích trực tiếp từ các ghi chú khớp từ khóa.',
       modeHintBudget: 'Ngân sách AI đã chạm mức; kết quả được trích trực tiếp từ ghi chú khớp từ khóa.',
       modeHintUnavailable: 'Vy AI tạm thời bận; kết quả được trích trực tiếp từ ghi chú khớp từ khóa.',

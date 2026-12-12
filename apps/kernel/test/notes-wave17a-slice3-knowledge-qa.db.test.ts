@@ -267,6 +267,23 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
     expect(offRes.answer).toContain('Quy trình xuất hóa đơn');
     expect(offRes.citations.map((c) => c.noteId)).toEqual([alicePrivateId]);
 
+    // 2b. Empty-source query with AI enabled returns ai='no_matches', tainted=false, and skips model invocation.
+    const spyModel: ModelPort = {
+      generate: vi.fn(async () => ({
+        text: JSON.stringify({ answer: 'unused', citationIds: [] }),
+        usage: { inputTokens: 1, outputTokens: 1 },
+      })),
+    };
+    const noMatchRes = await runNotesKnowledgeQa(makeDeps(spyModel), orgId, asUser(alice.userId), {
+      question: 'tu_khoa_khong_ton_tai_xyz_999',
+      language: 'vi',
+    });
+    expect(noMatchRes.ai).toBe('no_matches');
+    expect(noMatchRes.tainted).toBe(false);
+    expect(noMatchRes.matchedCount).toBe(0);
+    expect(noMatchRes.citations).toEqual([]);
+    expect(spyModel.generate).not.toHaveBeenCalled();
+
     // 3. AI-enabled run: strictly drops forged foreign & Bob's private note IDs; stores counts-only metadata in member_vy_result.
     const forgedModel: ModelPort = {
       generate: vi.fn(async () => ({

@@ -1649,7 +1649,7 @@ export const NOTE_KNOWLEDGE_QA_QUESTION_MAX = 400;
 export const NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT = 8;
 export const NOTE_KNOWLEDGE_QA_LIMIT_MAX = 12;
 export const NOTE_KNOWLEDGE_QA_EXCERPT_MAX = 320;
-export const NOTE_KNOWLEDGE_QA_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export const NOTE_KNOWLEDGE_QA_AI_STATES = ['used', 'off', 'budget', 'unavailable', 'no_matches'] as const;
 export type NoteKnowledgeQaAiState = (typeof NOTE_KNOWLEDGE_QA_AI_STATES)[number];
 
 export const zNoteKnowledgeSearchInput = z.strictObject({
@@ -1661,7 +1661,7 @@ export type NoteKnowledgeSearchInput = z.input<typeof zNoteKnowledgeSearchInput>
 export const zNoteKnowledgeCitation = z.object({
   noteId: zId,
   title: z.string(),
-  visibility: zNoteVisibility,
+  visibility: z.enum(NOTE_VISIBILITIES),
   editableByOrg: z.boolean(),
   updatedAt: z.string(),
   excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),

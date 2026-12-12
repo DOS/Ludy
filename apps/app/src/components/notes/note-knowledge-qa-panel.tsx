@@ -216,7 +216,11 @@ export function NoteKnowledgeQaPanel({
                     variant={result.ai === 'used' ? 'proposal' : 'secondary'}
                     data-testid="note-knowledge-qa-mode-badge"
                   >
-                    {result.ai === 'used' ? t('modeAi') : t('modeKeyword')}
+                    {result.ai === 'used'
+                      ? t('modeAi')
+                      : result.ai === 'no_matches'
+                        ? t('modeNoMatches')
+                        : t('modeKeyword')}
                   </Badge>
                   {result.matchedCount > 0 && (
                     <span className="text-xs text-subtle-foreground" data-testid="note-knowledge-qa-matched-count">

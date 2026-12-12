@@ -150,6 +150,32 @@ describe('NoteKnowledgeQaPanel (#8345)', () => {
     expect(html).not.toContain('data-testid="note-knowledge-qa-mode-hint"');
     expect(html).toContain('Hoàn tiền trong 7 ngày');
   });
+
+  it('renders deterministic no-matches badge instead of Vy AI when ai === "no_matches"', () => {
+    const emptyResult: NoteKnowledgeQaResult = {
+      ai: 'no_matches',
+      answer: 'Không tìm thấy ghi chú phù hợp trong ghi chú riêng của bạn hoặc ghi chú dùng chung của tổ chức.',
+      citations: [],
+      matchedCount: 0,
+      tainted: false,
+    };
+
+    const html = renderWithProviders(
+      'vi',
+      <NoteKnowledgeQaPanel
+        slug="hoa-sen"
+        open
+        onOpenChange={vi.fn()}
+        onSelectCitation={vi.fn()}
+        initialQuestion="từ khóa không tồn tại"
+        initialResult={emptyResult}
+      />,
+    );
+
+    expect(html).toContain(viMessages.notes.knowledgeQa.modeNoMatches);
+    expect(html).not.toContain(`>${viMessages.notes.knowledgeQa.modeAi}<`);
+    expect(html).not.toContain('data-testid="note-knowledge-qa-mode-hint"');
+  });
 });
 
 describe('Cmd+K Ask Vy in Notes & URL param parsing (#8345)', () => {
