@@ -360,7 +360,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -3511,6 +3511,11 @@ export function createRpcHandler(
           runNotesTransformSelection({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
       ),
+      dailyReview: os.notes.dailyReview.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesDailyReview({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTodoPlanBudget }, orgId, actor, input),
+        ),
+      ),
       vyResults: os.notes.vyResults.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => readNotesVyResults({ runtime }, orgId, actor, input.noteId)),
       ),
@@ -4801,6 +4806,9 @@ export function createRpcHandler(
         list: os.social.calendarNotes.list.handler(socialQuery('social.calendar_note.list')),
         save: os.social.calendarNotes.save.handler(socialCommand('social.calendar_note.save')),
         remove: os.social.calendarNotes.remove.handler(socialCommand('social.calendar_note.remove')),
+      },
+      occasionPack: {
+        create: os.social.occasionPack.create.handler(socialCommand('social.occasion.pack_create')),
       },
       ideas: {
         list: os.social.ideas.list.handler(socialQuery('social.idea.list')),

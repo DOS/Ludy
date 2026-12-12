@@ -60,6 +60,7 @@ export interface MyWorkToolbarProps {
   vyOpen: boolean;
   onToggleVy: () => void;
   vyTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+  onOpenShutdown?: (() => void) | undefined;
   writer: boolean;
   onOpenFeedDialog: () => void;
   onOpenImportDialog: () => void;
@@ -117,6 +118,7 @@ export function MyWorkToolbar({
   vyOpen,
   onToggleVy,
   vyTriggerRef,
+  onOpenShutdown,
   writer,
   onOpenFeedDialog,
   onOpenImportDialog,
@@ -271,6 +273,19 @@ export function MyWorkToolbar({
             onToggle={onToggleVy}
             buttonRef={vyTriggerRef ?? fallbackVyTriggerRef}
           />
+          {writer && onOpenShutdown && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="my-work-shutdown-btn"
+              className="gap-1.5 max-md:min-h-11"
+              onClick={onOpenShutdown}
+            >
+              <ProjectIcon name="checklist" className="size-3.5" />
+              <span>{t('shutdown.button')}</span>
+            </Button>
+          )}
           {writer && (
             <>
               <Button
