@@ -39,7 +39,9 @@ export interface XWriteAppConfig {
   clientSecret: string;
 }
 
-export type XWriteClientConfig = XWriteAppConfig | { hubBacked: true; clientId?: string; clientSecret?: string };
+export type XWriteClientConfig =
+  | (XWriteAppConfig & { hubBacked?: false })
+  | { hubBacked: true; clientId?: string; clientSecret?: string };
 
 export interface XWriteSecret {
   accessToken: string;

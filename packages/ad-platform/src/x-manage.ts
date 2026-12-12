@@ -60,8 +60,12 @@ export class XAdManager implements AdManager {
     const version = options.version ?? X_WRITE_API_VERSION;
     validateXWriteApp(options, version);
     this.app =
-      'hubBacked' in options && options.hubBacked === true
-        ? { hubBacked: true, ...(options.clientId ? { clientId: options.clientId } : {}), ...(options.clientSecret ? { clientSecret: options.clientSecret } : {}) }
+      options.hubBacked === true
+        ? {
+            hubBacked: true,
+            ...(options.clientId !== undefined ? { clientId: options.clientId } : {}),
+            ...(options.clientSecret !== undefined ? { clientSecret: options.clientSecret } : {}),
+          }
         : { clientId: options.clientId, clientSecret: options.clientSecret };
     this.fetch = xAdsHostsOnly(options.fetch);
     this.version = version;

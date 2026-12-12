@@ -52,7 +52,7 @@ interface RecordedCall {
   method: string;
   url: string;
   headers: Headers;
-  redirect: RequestRedirect | undefined;
+  redirect: RequestInit['redirect'] | undefined;
 }
 
 function mockHubFetch(
@@ -254,6 +254,7 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
       connector.authorizeUrl({
         state: 'state-123',
         redirectUri: 'https://app.example.test/channels/oauth/meta_ads/callback',
+        codeChallenge: null,
       }),
     );
     expect(url.origin).toBe(HUB_URL);
@@ -287,6 +288,7 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
     const accounts = await connector.exchange({
       code: CONN_ID,
       redirectUri: 'https://app.example.test/channels/oauth/meta_ads/callback',
+      codeVerifier: null,
     });
     expect(accounts).toHaveLength(2);
     expect(accounts[0]?.externalAccountId).toBe('act_1001');
@@ -305,9 +307,9 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
   it('rejects non-UUID callback codes with BAD_CODE', async () => {
     const client = new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch: mockHubFetch([]).fetch });
     const connector = new OAuthHubConnector('meta_ads', client);
-    await expect(connector.exchange({ code: 'not-a-uuid', redirectUri: 'https://app.example.test/cb' })).rejects.toMatchObject({
+    await expect(connector.exchange({ code: 'not-a-uuid', redirectUri: 'https://app.example.test/cb', codeVerifier: null })).rejects.toMatchObject({
       kind: 'invalid_grant',
-      detail: 'BAD_CODE',
+      code: 'BAD_CODE',
     });
   });
 
@@ -326,11 +328,11 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
       ]);
       const client = new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch });
       const connector = new OAuthHubConnector(wc.provider, client);
-      await expect(connector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb' })).rejects.toMatchObject({
+      await expect(connector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', codeVerifier: null })).rejects.toMatchObject({
         kind: 'denied',
-        detail: 'MISSING_PERMISSION',
+        code: 'MISSING_PERMISSION',
       });
-      const ok = await connector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb' });
+      const ok = await connector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', codeVerifier: null });
       expect(ok).toHaveLength(1);
     }
 
@@ -342,15 +344,15 @@ describe('OAuthHubConnector and OAuthHubRefresher (#8077)', () => {
     ]);
     const readClient = new OAuthHubClient({ baseUrl: HUB_URL, apiKey: API_KEY, fetch: readFetch });
     const readConnector = new OAuthHubConnector('meta_ads', readClient);
-    await expect(readConnector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', spendScopesAllowed: false })).rejects.toBeInstanceOf(
+    await expect(readConnector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', codeVerifier: null, spendScopesAllowed: false })).rejects.toBeInstanceOf(
       ConnectorError,
     );
-    const allowed = await readConnector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', spendScopesAllowed: true });
+    const allowed = await readConnector.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', codeVerifier: null, spendScopesAllowed: true });
     expect(allowed).toHaveLength(1);
     const linkedInRead = new OAuthHubConnector('linkedin_ads', readClient);
-    await expect(linkedInRead.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', spendScopesAllowed: false })).rejects.toMatchObject({
+    await expect(linkedInRead.exchange({ code: CONN_ID, redirectUri: 'https://app.example.test/cb', codeVerifier: null, spendScopesAllowed: false })).rejects.toMatchObject({
       kind: 'denied',
-      detail: 'WRITE_PERMISSION_GRANTED',
+      code: 'WRITE_PERMISSION_GRANTED',
     });
   });
 
