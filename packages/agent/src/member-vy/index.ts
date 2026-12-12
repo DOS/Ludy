@@ -34,6 +34,7 @@ export * from './tasks-from-note.ts';
 export * from './tasks-from-source.ts';
 export * from './note-ai.ts';
 export * from './note-selection-ai.ts';
+export * from './daily-review.ts';
 export * from './todo-plan.ts';
 export * from './note-organize.ts';
 export * from './ports.ts';

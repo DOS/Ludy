@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -155,6 +155,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // structured renewal & addendum old-vs-new commercial terms comparator (#8193), quarterly Q1-Q4 accounting completeness scorecard, handover CSV & printable A4 minutes (#8194).
       // Live Wave 15 eSign packages (#8284): offline printable counter, branch & campaign A5/A4/2-up/4-up QR standee kit (#8235),
       // pre-send readiness checklist & Vietnam phone/10-or-13-digit tax ID (MST) validator (#8236), overdue VietQR deposit & installment aging queue with 1-tap Zalo/SMS reminder copy (#8237).
+      // Live Wave 16 eSign packages (#8325): counterparty contract dossier with per-currency dues rollup, CSV & printable summary (#8285),
+      // Vietnam SME industry packet presets & 1-tap multi-doc bundle (#8286), bulk send progress roster by branch/status with print/CSV attendance & group reminder copy (#8287).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -226,6 +228,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'in standee QR A5/A4/2-up/4-up',
               'kiểm tra trước gửi (SĐT VN, MST 10/13 số)',
               'hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS',
+              'Hồ sơ đối tác (công nợ theo tiền tệ, CSV & bản in)',
+              'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm',
+              'tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & chép lời nhắc nhóm',
             ]
           : [
               'Folders',
@@ -296,6 +301,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'offline printable A5/A4/2-up/4-up QR standees',
               'pre-send readiness (VN phone, 10/13-digit tax ID)',
               'overdue aging queue & 1-tap Zalo/SMS copy',
+              'Partner dossier (dues by currency, CSV & print)',
+              'Industry packet presets, 1-tap multi-doc bundle',
+              'bulk send roster by branch/status, print/CSV & copy group reminder',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

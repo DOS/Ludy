@@ -343,3 +343,39 @@ export function matchesNotesBucket(
     /\bhop\b/.test(foldedTitle)
   );
 }
+
+export interface NoteTreeNode<T extends { id: string; parentNoteId?: string | null | undefined }> {
+  note: T;
+  children: T[];
+}
+
+/** Groups a flat list of notes into a 2-level parent -> sub-pages tree while keeping orphans visible as roots. */
+export function buildNoteTree<T extends { id: string; parentNoteId?: string | null | undefined }>(
+  notes: readonly T[],
+): Array<NoteTreeNode<T>> {
+  const byId = new Map<string, T>();
+  for (const n of notes) byId.set(n.id, n);
+
+  const childrenByParent = new Map<string, T[]>();
+  const roots: T[] = [];
+
+  for (const n of notes) {
+    const pid = n.parentNoteId ?? null;
+    if (pid !== null && pid !== n.id) {
+      const parent = byId.get(pid);
+      // Only attach when parent is present AND is itself a top-level note (max 2 levels).
+      if (parent && (parent.parentNoteId ?? null) === null) {
+        const list = childrenByParent.get(pid);
+        if (list) list.push(n);
+        else childrenByParent.set(pid, [n]);
+        continue;
+      }
+    }
+    roots.push(n);
+  }
+
+  return roots.map((note) => ({
+    note,
+    children: childrenByParent.get(note.id) ?? [],
+  }));
+}

@@ -23,7 +23,7 @@ export * from './text.ts';
 export * from './meta.ts';
 export * from './meta-conversation.ts';
 export * from './instagram.ts';
-import type { ZaloZnsSendInput, ZaloZnsSendResult } from './zalo.ts';
+import type { ZaloBroadcastSendInput, ZaloBroadcastSendResult, ZaloZnsSendInput, ZaloZnsSendResult } from './zalo.ts';
 export * from './zalo.ts';
 export * from './ghn.ts';
 export * from './zalo-conversation.ts';
@@ -40,6 +40,7 @@ export * from './telegram-conversation.ts';
 export * from './mastodon.ts';
 export * from './youtube.ts';
 export * from './tiktok.ts';
+export * from './tiktok-shop-conversation.ts';
 export * from './x.ts';
 export * from './pinterest.ts';
 export * from './discord.ts';
@@ -101,6 +102,8 @@ export interface ConnectedAccount {
   // A keyed hash of the platform user who granted the connection, for a platform whose data deletion request names the user
   // (Meta's, for Ads: @ludy/ad-platform platformUserHash). Never the platform's id of the person.
   grantedByHash?: string;
+  // Public Google Maps Place ID returned by Google Business Profile location metadata (#8180), used to build the review link.
+  placeId?: string;
 }
 
 // The offline sandbox (Social plan §3.5): no network, so the whole flow runs on a laptop and in tests. Its token is
@@ -221,8 +224,8 @@ export type ReconcileResult = { found: true; externalId: string; url: string | n
 // OA). refused: the provider turned the refresh down and the connection needs reconnecting; failed: try again later;
 // skipped: skipped locally inside a cooldown window without calling the provider.
 export interface Refresher {
-  // A channel provider, an ad platform provider (`*_ads`), or a marketplace connection's (`marketplace_<adapter>`).
-  readonly provider: ConnectorProviderId | `marketplace_${string}`;
+  // A channel provider, an ad platform provider (`*_ads`), TikTok Shop buyer chat (`tiktok_shop`), or a marketplace connection's (`marketplace_<adapter>`).
+  readonly provider: ConnectorProviderId | 'tiktok_shop' | `marketplace_${string}`;
   // How long before expiry to renew (6 hours when unset): long-lived tokens are renewed days ahead.
   readonly horizonSeconds?: number;
   refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string } | { skipped: 'recent' }>;
@@ -457,6 +460,8 @@ export interface Publisher {
   pin?(input: PinInput): Promise<CommentResult>;
   // Providers that send a fixed Zalo-approved ZNS booking reminder template (#6829). Never retried blindly (paid send).
   sendZnsTemplate?(input: ZaloZnsSendInput): Promise<ZaloZnsSendResult>;
+  // Providers that send an approved Zalo OA follower broadcast (#8182). Never retried blindly (paid send).
+  sendBroadcast?(input: ZaloBroadcastSendInput): Promise<ZaloBroadcastSendResult>;
   // Providers that limit who may reply to or quote a published post with records of their own (#1102, Bluesky). Never
   // retried by itself, like a comment.
   gate?(input: GateInput): Promise<CommentResult>;

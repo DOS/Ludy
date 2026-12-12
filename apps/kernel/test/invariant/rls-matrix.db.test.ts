@@ -184,14 +184,15 @@ const PENDING_TABLES = new Set<string>([
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #8182 (Zalo OA follower broadcast, step 0): broadcast draft/send ledger, per-OA monthly VND cap/cooldown config, and hashed follower unfollow/opt-out ledger. Land before their tables.
-  'ludy_kernel.zalo_broadcast',
-  'ludy_kernel.zalo_broadcast_config',
-  'ludy_kernel.zalo_broadcast_opt_out',
+  // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
+  // #8344 (Wave 17A Slice 2, step 0): public read-only capability share link for shared org notes (token_hash only, strictly forbidden on private notes). Lands before its migration.
+  'ludy_notes.note_share_link',
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
+  // #8350 (Wave 17C Slice 2, step 0; ADR-0037): author-only saved smart filters on My Work. Lands before its migration.
+  'ludy_notes.todo_filter',
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -203,6 +204,8 @@ const PENDING_TABLES = new Set<string>([
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
+  // #8318 (per-org switch to turn an occasion campaign pack wake off, step 0): tenant table of switched-off pack occasions under apply_tenant_rls (NO_UPDATE: insert and delete only). Lands before its table.
+  'ludy_social.occasion_off',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -390,11 +393,13 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ],
   ['ludy_notes.note', (m) => `(t.visibility OPERATOR(pg_catalog.=) 'org'::text OR t.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid)`],
   ['ludy_notes.note_meta', () => 'false'], // #7656: the metadata of a member's own notes, read by its author in a user context and by a member-bound MCP grant; member Vy reads none.
+  ['ludy_notes.note_share_link', () => 'false'], // Public share links for shared org notes (#8344); read in user and system contexts only, agent contexts read none.
   ['ludy_notes.note_template', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
   ['ludy_notes.todo_feed', () => 'false'], // Per-member to-do ICS feed (#6748 / #6752, ADR-0067); owner-only in user context, agent contexts read none.
+  ['ludy_notes.todo_filter', () => 'false'], // Author-only saved smart filters on My Work (#8350, ADR-0037); owner-only in user context, agent contexts read none.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
   ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
   ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
@@ -648,6 +653,11 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.note', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // #7656: the metadata of a member's own notes is its author's alone, the system context's included (a trigger on the notes keeps it).
   ['ludy_notes.note_meta', 'false'],
+  // A share link belongs to a shared ('org') note only (#8344): org members and the system context (for export) read it; only users write/revoke it, never system or agents.
+  [
+    'ludy_notes.note_share_link',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+  ],
   // The system context reads shared note templates (visibility = 'org'), never private ones (ADR-0037).
   ['ludy_notes.note_template', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // A note version reads through its parent note: the system context sees shared notes' snapshots only (ADR-0037).
@@ -661,6 +671,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.todo', 'false'],
   // A member's personal to-do ICS feed (#6748 / #6752, ADR-0067): owner-only, the system context's included.
   ['ludy_notes.todo_feed', 'false'],
+  // Author-only saved smart filters on My Work (#8350, ADR-0037): owner-only, the system context's included.
+  ['ludy_notes.todo_filter', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
   // Per-member starred envelope state (#7358 / #7353 Slice 15a): read and written by that member alone in a user context; the system context sees and changes none of it.
@@ -750,6 +762,8 @@ const APPEND_ONLY = new Set<string>([
 const NO_UPDATE = new Set<string>([
   // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
   'ludy_email.audience_member',
+  // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.
+  'ludy_social.occasion_off',
 ]);
 // Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
@@ -1019,6 +1033,8 @@ const mailMessageRow = (o: { id: string }) => ({
 const ZERO_HASH = `sha256:${'0'.repeat(64)}`;
 const MUTE_KINDS = ['review_requested', 'decided', 'failed', 'comment'] as const;
 const muteRows = new Map<string, number>();
+const OCCASION_OFF_IDS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
+const occasionOffRows = new Map<string, number>();
 // Gapless numbering (ADR-0021 §2, #1401): a series counter, of the org's default legal entity (filled by the table's
 // trigger), for a document type of its own, so each row is a new series.
 const numberSeriesRow = (o: { id: string }) => ({ org_id: o.id, id: randomUUID(), doc_type: `rls_${tag()}`, period_key: '2026', next_number: 2 });
@@ -6898,6 +6914,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Wave 17A Slice 2 (#8344, step 0): public read-only capability share link for shared ('org') notes only (token_hash only, strictly forbidden on private notes). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.note_share_link': {
+    make: (o) => {
+      const note = notesNoteRow(o, 'org');
+      return {
+        setup: [{ table: 'ludy_notes.note', values: note }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          note_id: note.id,
+          token_hash: hex64(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // A shared note template, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.note_template': { make: (o) => ({ setup: [{ table: 'ludy_notes.note_template', values: notesTemplateRow(o, 'private') }], row: notesTemplateRow(o, 'org') }) },
   'ludy_notes.note_version': {
@@ -6924,6 +6956,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_notes.todo_feed': {
     update: { set: 'revoked_at = revoked_at' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, token_sha256: hex64() } }),
+  },
+  // Wave 17C Slice 2 (#8350, step 0; ADR-0037): author-only saved smart filters on My Work. Lands in PENDING_TABLES before its migration.
+  'ludy_notes.todo_filter': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        owner_user_id: o.owner,
+        name: `RLS matrix filter ${tag()}`,
+        criteria: '{}',
+      },
+    }),
   },
   // Private by nature: the system context reads none.
   'ludy_notes.todo_list': {
@@ -8638,6 +8682,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       const n = muteRows.get(o.id) ?? 0;
       muteRows.set(o.id, n + 1);
       return { row: { org_id: o.id, user_id: o.owner, kind: MUTE_KINDS[n === 0 ? 0 : 1 + ((n - 1) % (MUTE_KINDS.length - 1))] ?? 'comment' } };
+    },
+  },
+  // An occasion of the campaign pack an org switched off (#8318): one row per org and occasion (PRIMARY KEY (org_id, id),
+  // UNIQUE (org_id, occasion)). An org's first row (the seeded one) takes the first occasion, every later row (a probe, rolled back) another one.
+  'ludy_social.occasion_off': {
+    make: (o) => {
+      const n = occasionOffRows.get(o.id) ?? 0;
+      occasionOffRows.set(o.id, n + 1);
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          occasion: OCCASION_OFF_IDS[n === 0 ? 0 : 1 + ((n - 1) % (OCCASION_OFF_IDS.length - 1))] ?? 'women_day',
+        },
+      };
     },
   },
   'ludy_social.post': { make: (o) => ({ row: socialPostRow(o) }) },

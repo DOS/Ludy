@@ -1863,6 +1863,7 @@ export function Detail({
   orgAddress,
   onOpenRenewal,
   initialProbationOpen = false,
+  initialOffboardingOpen = false,
 }: {
   employeeId: string;
   owner: boolean;
@@ -1875,6 +1876,7 @@ export function Detail({
   orgAddress?: string | null;
   onOpenRenewal?: (employeeId: string, mode?: HrContractRenewalMode) => void;
   initialProbationOpen?: boolean;
+  initialOffboardingOpen?: boolean;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
@@ -1938,7 +1940,10 @@ export function Detail({
   const [documentsOpen, setDocumentsOpen] = useState(false);
   const [recognitionDisciplineOpen, setRecognitionDisciplineOpen] = useState(false);
   const [appraisalOpen, setAppraisalOpen] = useState(false);
-  const [offboardingOpen, setOffboardingOpen] = useState(false);
+  const [offboardingOpen, setOffboardingOpen] = useState(initialOffboardingOpen);
+  useEffect(() => {
+    if (initialOffboardingOpen) setOffboardingOpen(true);
+  }, [initialOffboardingOpen]);
   const [localRenewal, setLocalRenewal] = useState<{ employeeId: string; mode?: HrContractRenewalMode } | null>(null);
   const triggerRenewal = (targetId: string, mode?: HrContractRenewalMode) => {
     if (onOpenRenewal) {
@@ -2905,13 +2910,15 @@ function readInitialFocus(): HrEmployeesFocus {
   return focus === 'probation' || focus === 'expiring' ? focus : '';
 }
 
-function readInitialEmployeeTarget(): { employeeId: string | null; openProbation: boolean } {
-  if (typeof window === 'undefined') return { employeeId: null, openProbation: false };
+function readInitialEmployeeTarget(): { employeeId: string | null; openProbation: boolean; openOffboarding: boolean } {
+  if (typeof window === 'undefined') return { employeeId: null, openProbation: false, openOffboarding: false };
   const params = new URLSearchParams(window.location.search);
   const employeeId = params.get('employeeId');
+  const tab = params.get('tab');
   return {
     employeeId: employeeId && /^[0-9a-f-]{36}$/i.test(employeeId) ? employeeId : null,
-    openProbation: params.get('tab') === 'probation',
+    openProbation: tab === 'probation',
+    openOffboarding: tab === 'offboarding',
   };
 }
 
@@ -2994,6 +3001,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const [probationOpenEmployeeId, setProbationOpenEmployeeId] = useState<string | null>(() => {
     const init = readInitialEmployeeTarget();
     return init.openProbation ? init.employeeId : null;
+  });
+  const [offboardingOpenEmployeeId, setOffboardingOpenEmployeeId] = useState<string | null>(() => {
+    const init = readInitialEmployeeTarget();
+    return init.openOffboarding ? init.employeeId : null;
   });
   const allRows: readonly HrEmployeeSummary[] = list.data ?? [];
   const rows = allRows.filter((row) => matchesFocusFilter(row, focusFilter));
@@ -3136,9 +3147,11 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               orgAddress={org.data?.address ?? null}
               onOpenRenewal={openRenewal}
               initialProbationOpen={probationOpenEmployeeId === open}
+              initialOffboardingOpen={offboardingOpenEmployeeId === open}
               onClose={() => {
                 setOpen(null);
                 setProbationOpenEmployeeId(null);
+                setOffboardingOpenEmployeeId(null);
               }}
             />
           )}

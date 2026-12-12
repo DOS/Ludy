@@ -6,6 +6,7 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
+import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
 import { ConversationRetentionCard } from '../../components/conversation-retention.tsx';
 import { EngageWakeRulesCard } from '../../components/engage-wake-rules.tsx';
 import { ExtensionDevices } from '../../components/extension-devices.tsx';
@@ -212,6 +213,8 @@ export function SettingsSalesPage() {
                 <EngageWakeRulesCard key={`engage-wake-rules:${org.slug}`} />
                 {/* One fixed away message outside working hours (#6830, owner decision 2026-12-06): Messenger and Zalo OA only, text approved once by owner/admin. */}
                 <AwayAutoReplyCard key={`away-auto-reply:${org.slug}`} />
+                {/* Zalo OA follower broadcast (#8182, owner decision 2026-12-12): owner-configured monthly VND cap (default 0), 7-day cooldown, AI-off composer and Uy drafts. */}
+                <ZaloBroadcastPanel key={`zalo-broadcast:${org.slug}`} isOwner={org.role === 'owner'} />
               </SettingsSection>
             )}
             {showQuotes && (
