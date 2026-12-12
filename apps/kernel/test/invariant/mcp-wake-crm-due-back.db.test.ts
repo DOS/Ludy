@@ -84,12 +84,21 @@ suite('who reaches crm.wake.due_back and what it gives back (#8179)', () => {
     const first = vnNoonIso(63);
     const second = vnNoonIso(35);
     const expectedDueOn = vnNoonIso(0).day;
+    const cal1Id = randomUUID();
+    const cal2Id = randomUUID();
     await rows(
-      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, party_id, party_unverified, visitor_name, email, note, time_zone, decided_at)
+      `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, created_by)
        VALUES
-         ($1, $2, $4, $5::timestamptz, $6::timestamptz, 'confirmed', $9, false, $10, $11, $12, 'Asia/Ho_Chi_Minh', $5::timestamptz),
-         ($1, $3, $4, $7::timestamptz, $8::timestamptz, 'confirmed', $9, false, $10, $11, $12, 'Asia/Ho_Chi_Minh', $7::timestamptz)`,
-      [orgId, booking1Id, booking2Id, eventTypeId, first.iso, first.endIso, second.iso, second.endIso, partyId, `${CANARY_NAME} ${label}`, CANARY_EMAIL, CANARY_NOTE],
+         ($1, $2, $4, $5::timestamptz, $6::timestamptz, 'Asia/Ho_Chi_Minh', 'booking', $4),
+         ($1, $3, $4, $7::timestamptz, $8::timestamptz, 'Asia/Ho_Chi_Minh', 'booking', $4)`,
+      [orgId, cal1Id, cal2Id, owner, first.iso, first.endIso, second.iso, second.endIso],
+    );
+    await rows(
+      `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, party_id, party_unverified, visitor_name, email, note, time_zone, decided_at)
+       VALUES
+         ($1, $2, $4, $13, $5::timestamptz, $6::timestamptz, 'confirmed', $9, false, $10, $11, $12, 'Asia/Ho_Chi_Minh', $5::timestamptz),
+         ($1, $3, $4, $14, $7::timestamptz, $8::timestamptz, 'confirmed', $9, false, $10, $11, $12, 'Asia/Ho_Chi_Minh', $7::timestamptz)`,
+      [orgId, booking1Id, booking2Id, eventTypeId, first.iso, first.endIso, second.iso, second.endIso, partyId, `${CANARY_NAME} ${label}`, CANARY_EMAIL, CANARY_NOTE, cal1Id, cal2Id],
     );
 
     const grant = async (scopes: string[], kind: 'company' | 'member' = 'company') => {

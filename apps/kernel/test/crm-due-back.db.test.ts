@@ -39,9 +39,14 @@ const suite = ADMIN ? describe : describe.skip;
 const SCOPES = ['ludy.read', 'ludy.engage.write'];
 const DAY_MS = 86_400_000;
 
-function vnNoon(daysAgo: number): { day: string; startsAt: string; endsAt: string } {
+function vnSlotAtMinute(daysAgo: number, startMinute: number): { day: string; startsAt: string; endsAt: string } {
   const day = new Date(Date.now() - daysAgo * DAY_MS + 7 * 3_600_000).toISOString().slice(0, 10);
-  return { day, startsAt: `${day}T12:00:00+07:00`, endsAt: `${day}T12:30:00+07:00` };
+  const sh = String(Math.floor(startMinute / 60)).padStart(2, '0');
+  const sm = String(startMinute % 60).padStart(2, '0');
+  const endMinute = startMinute + 30;
+  const eh = String(Math.floor(endMinute / 60)).padStart(2, '0');
+  const em = String(endMinute % 60).padStart(2, '0');
+  return { day, startsAt: `${day}T${sh}:${sm}:00+07:00`, endsAt: `${day}T${eh}:${em}:00+07:00` };
 }
 
 function vnSlot(daysAgo: number, hour: number): { startsAt: string; endsAt: string } {
@@ -132,6 +137,7 @@ suite('customer due-back reminder per booking type (#8179)', () => {
       return id;
     };
 
+    let slotSeq = 0;
     const addBooking = async (
       eventTypeId: string,
       partyId: string,
@@ -139,21 +145,41 @@ suite('customer due-back reminder per booking type (#8179)', () => {
       opts: { status?: string; partyUnverified?: boolean; email?: string | null; hour?: number; note?: string | null } = {},
     ) => {
       const id = randomUUID();
-      const slot = opts.hour !== undefined ? vnSlot(daysAgo, opts.hour) : vnNoon(daysAgo);
+      const calEventId = randomUUID();
+      const bookingStatus = opts.status ?? 'confirmed';
+      const slot =
+        opts.hour !== undefined
+          ? vnSlot(daysAgo, opts.hour)
+          : vnSlotAtMinute(daysAgo, 60 + (slotSeq++ % 24) * 30);
       await rows(
-        `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, starts_at, ends_at, status, party_id, party_unverified, visitor_name, email, note, time_zone, decided_at)
-         VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, $6, $7, $8, 'Khách mẫu', $9, $10, 'Asia/Ho_Chi_Minh', $4::timestamptz)`,
+        `INSERT INTO ludy_kernel.calendar_event (org_id, id, user_id, starts_at, ends_at, time_zone, kind, status, created_by, cancelled_at)
+         VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, 'Asia/Ho_Chi_Minh', 'booking', $6, $3, $7::timestamptz)`,
+        [
+          orgId,
+          calEventId,
+          owner,
+          slot.startsAt,
+          slot.endsAt,
+          bookingStatus === 'cancelled' ? 'cancelled' : 'active',
+          bookingStatus === 'cancelled' ? slot.startsAt : null,
+        ],
+      );
+      await rows(
+        `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, party_id, party_unverified, visitor_name, email, note, time_zone, decided_at, cancelled_at)
+         VALUES ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz, $7, $8, $9, 'Khách mẫu', $10, $11, 'Asia/Ho_Chi_Minh', $5::timestamptz, $12::timestamptz)`,
         [
           orgId,
           id,
           eventTypeId,
+          calEventId,
           slot.startsAt,
           slot.endsAt,
-          opts.status ?? 'confirmed',
+          bookingStatus,
           partyId,
           opts.partyUnverified ?? false,
           opts.email ?? null,
           opts.note ?? null,
+          bookingStatus === 'cancelled' ? slot.startsAt : null,
         ],
       );
       return id;
