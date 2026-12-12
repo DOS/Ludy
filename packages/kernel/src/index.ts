@@ -149,3 +149,4 @@ export {
   type TaxLookupUpstreamErrorKind,
 } from './tax-lookup.ts';
 export { lockChartChanges } from './task-reroute.ts';
+export { wakeCandidateThreads } from './engage-wake.ts';
