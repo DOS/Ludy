@@ -914,6 +914,9 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(html).toContain('data-testid="vy-drawer-ai-off"');
     expect(html).toContain('data-testid="vy-drawer-today-summary"');
     expect(html).toContain('href="/o/acme/inbox"');
+    // Embedded in VyDrawer: single-coworker attribution and disclaimer are suppressed on unavailable states (#8388).
+    expect(html).not.toContain('data-testid="coworker-attribution"');
+    expect(html).not.toContain('data-testid="coworker-chat-disclaimer"');
   });
 
   it('shows calm loading skeleton before GET /coworkers resolves and never flashes composer when unconfigured', async () => {
@@ -955,6 +958,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-status')), 'unconfigured status shown');
     expect(findByTestId(container, 'coworker-chat-status')!.attrs.get('data-status')).toBe('unconfigured');
     expect(findByTestId(container, 'coworker-chat-input')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-disclaimer')).toBeUndefined();
   });
 
   it('maps session.error codes safely without rendering raw untrusted external text and clears streaming label', async () => {

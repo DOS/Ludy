@@ -16,10 +16,8 @@ import {
 } from 'react';
 import { useTranslations } from 'use-intl';
 import type { AiMeter as AiMeterData } from '@ludy/kernel-contract';
-import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { SegmentedControl, SegmentedControlItem } from '@ludy/ui/components/segmented-control';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
@@ -82,6 +80,7 @@ export interface CoworkerChatPanelProps {
   initialPrompt?: string | null | undefined;
   onClose?: (() => void) | undefined;
   composerRef?: RefObject<HTMLTextAreaElement | null> | undefined;
+  embedded?: boolean | undefined;
 }
 
 export function CoworkerChatPanel({
@@ -94,6 +93,7 @@ export function CoworkerChatPanel({
   initialPrompt = null,
   onClose,
   composerRef,
+  embedded = false,
 }: CoworkerChatPanelProps) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
@@ -516,57 +516,38 @@ export function CoworkerChatPanel({
       className="space-y-3"
     >
       {/* Active coworker switcher */}
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <CoworkerAttribution
-            coworker={selectedKey}
-            name={selectedName}
-            role={t(`roles.${selectedKey}`)}
-            badgeLabel={t('aiBadge', { name: selectedName })}
-          />
+      {(!embedded || coworkerOptions.length > 1) && (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CoworkerAttribution
+              coworker={selectedKey}
+              name={selectedName}
+              role={t(`roles.${selectedKey}`)}
+              badgeLabel={t('aiBadge', { name: selectedName })}
+            />
+          </div>
+          {coworkerOptions.length > 1 && (
+            <SegmentedControl
+              size="sm"
+              value={selectedKey}
+              onValueChange={handleSelectCoworker}
+              aria-label={t('switcherLabel')}
+              data-testid="coworker-chat-switcher"
+              className="flex-wrap"
+            >
+              {coworkerOptions.map((option) => (
+                <SegmentedControlItem
+                  key={option.key}
+                  value={option.key}
+                  data-testid={`coworker-switch-${option.key}`}
+                >
+                  {option.name}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          )}
         </div>
-        {coworkerOptions.length > 1 && (
-          <SegmentedControl
-            size="sm"
-            value={selectedKey}
-            onValueChange={handleSelectCoworker}
-            aria-label={t('switcherLabel')}
-            data-testid="coworker-chat-switcher"
-            className="flex-wrap"
-          >
-            {coworkerOptions.map((option) => (
-              <SegmentedControlItem
-                key={option.key}
-                value={option.key}
-                data-testid={`coworker-switch-${option.key}`}
-              >
-                {option.name}
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
-        )}
-      </div>
-
-      {/* ADR-0018 explicit AI disclaimer & human approval Inbox link */}
-      <Alert data-testid="coworker-chat-disclaimer" className="border-proposal/40 bg-proposal/5">
-        <NavIcon name="appAi" className="size-4 text-proposal" aria-hidden="true" />
-        <AlertDescription className="space-y-1.5 text-xs text-foreground">
-          <p>{t('disclaimer')}</p>
-          <Link
-            to="/o/$slug/inbox"
-            params={{ slug }}
-            onClick={onClose}
-            data-testid="coworker-chat-inbox-link"
-            className={cn(
-              'inline-flex items-center gap-1 font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
-              PHONE_TARGET,
-            )}
-          >
-            <NavIcon name="inbox" className="size-3.5" aria-hidden="true" />
-            <span>{t('openApprovalInbox')}</span>
-          </Link>
-        </AlertDescription>
-      </Alert>
+      )}
 
       {/* Calm non-blocking unavailable state */}
       {blockedMessage ? (
@@ -780,6 +761,26 @@ export function CoworkerChatPanel({
               )}
             </div>
           </form>
+
+          {/* ADR-0018 compact AI disclaimer & human approval Inbox link */}
+          <p
+            data-testid="coworker-chat-disclaimer"
+            className="text-xs leading-relaxed text-muted-foreground"
+          >
+            <span>{t('disclaimer')}</span>{' '}
+            <Link
+              to="/o/$slug/inbox"
+              params={{ slug }}
+              onClick={onClose}
+              data-testid="coworker-chat-inbox-link"
+              className={cn(
+                'inline-flex items-center font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
+                PHONE_TARGET,
+              )}
+            >
+              {t('openApprovalInbox')}
+            </Link>
+          </p>
         </div>
       )}
     </section>
