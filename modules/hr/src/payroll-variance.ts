@@ -281,7 +281,6 @@ function detectEmployeeReasons(params: {
   current: EmployeePeriodFold;
   baseline: EmployeePeriodFold;
   deltas: HrPayrollVarianceComponentDeltas;
-  deltaPercent: string | null;
   employments: readonly RawEmploymentMeta[];
   employmentsById: ReadonlyMap<string, RawEmploymentMeta>;
 }): HrPayrollVarianceReason[] {
@@ -291,7 +290,6 @@ function detectEmployeeReasons(params: {
     current,
     baseline,
     deltas,
-    deltaPercent,
     employments,
     employmentsById,
   } = params;
@@ -397,7 +395,8 @@ function detectEmployeeReasons(params: {
     reasons.add('deduction_or_advance');
   }
 
-  if (deltaPercent !== null && money(deltaPercent).abs().greaterThan(20)) {
+  const netDelta = current.net.minus(baseline.net);
+  if (!baseline.net.isZero() && netDelta.abs().mul(100).greaterThan(baseline.net.abs().mul(20))) {
     reasons.add('net_jump_over_20pct');
   }
 
@@ -467,17 +466,34 @@ export const payrollRunVariance = defineQuery({
       if (!explicitBaseline) throw runNotFound();
       baselineRow = explicitBaseline;
     } else if (priorRuns.length > 0) {
-      const priorRunIds = priorRuns.map((r) => r.id);
-      const nonEmptyRows = await ctx.trx
-        .selectFrom('ludy_hr.payroll_line')
-        .select('run_id')
-        .distinct()
-        .where('org_id', '=', ctx.orgId)
-        .where('run_id', 'in', priorRunIds)
-        .where('kind', 'in', ['pay', 'adjustment'])
-        .execute();
-      const nonEmptySet = new Set(nonEmptyRows.map((r) => r.run_id));
-      baselineRow = priorRuns.find((r) => nonEmptySet.has(r.id)) ?? null;
+      const autoBaseline = await ctx.trx
+        .selectFrom('ludy_hr.payroll_run as r')
+        .select(['r.id', 'r.month', 'r.status', 'r.working_days'])
+        .where('r.org_id', '=', ctx.orgId)
+        .where('r.legal_entity_id', '=', run.legal_entity_id)
+        .where('r.month', '<', run.month)
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom('ludy_hr.payroll_line as l')
+              .select('l.id')
+              .whereRef('l.org_id', '=', 'r.org_id')
+              .whereRef('l.run_id', '=', 'r.id')
+              .where('l.kind', 'in', ['pay', 'adjustment']),
+          ),
+        )
+        .orderBy('r.month', 'desc')
+        .orderBy('r.id', 'asc')
+        .limit(1)
+        .executeTakeFirst();
+      baselineRow = autoBaseline ?? null;
+      if (baselineRow && !availableBaselines.some((b) => b.id === baselineRow?.id)) {
+        availableBaselines.push({
+          id: baselineRow.id,
+          month: baselineRow.month,
+          status: baselineRow.status as HrRunStatus,
+        });
+      }
     }
 
     const baselineMeta: HrPayrollVarianceBaselineMeta | null = baselineRow
@@ -679,7 +695,6 @@ export const payrollRunVariance = defineQuery({
         current: currFold,
         baseline: baseFold,
         deltas: componentDeltas,
-        deltaPercent,
         employments: employmentsByEmployee.get(employeeId) ?? [],
         employmentsById,
       });

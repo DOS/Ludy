@@ -18,7 +18,7 @@ import {
   type HrRunWritten,
   type HrWritten,
 } from '@ludy/kernel-contract';
-import { CredentialVault, DomainError, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey, type Actor } from '@ludy/kernel-runtime';
 import { PAYROLL_RULES, money } from '@ludy/l10n-vn';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -80,14 +80,14 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
   const exec = <O>(
     name: string,
     input: unknown,
-    actor = asUser(ownerId),
+    actor: Actor = asUser(ownerId),
     targetOrg = orgId,
   ) => rt.execute<O>(name, input, { actor, orgId: targetOrg, idempotencyKey: randomUUID() });
 
   const query = <O>(
     name: string,
     input: unknown,
-    actor = asUser(ownerId),
+    actor: Actor = asUser(ownerId),
     targetOrg = orgId,
   ) => rt.query<O>(name, input, { actor, orgId: targetOrg });
 
@@ -167,6 +167,8 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
     const branchCreated = await exec<{ id: string }>('kernel.legal_entity.create', {
       name: 'Chi nhanh Variance',
       kind: 'branch',
+      taxCode: null,
+      parentId: null,
     });
     branchEntityId = branchCreated.id;
 
@@ -574,6 +576,8 @@ suite('HR Stage 20 payroll variance workbench (#8137)', () => {
     const bulkEntity = await exec<{ id: string }>('kernel.legal_entity.create', {
       name: 'Chi nhanh Bulk 205',
       kind: 'branch',
+      taxCode: null,
+      parentId: null,
     });
     const bulkRunId = (
       await exec<HrRunWritten>('hr.payroll.run.open', {
