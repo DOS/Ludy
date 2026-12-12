@@ -204,7 +204,7 @@ export function HrProbationQueuePanel({
       )}
 
       {queueOverride === undefined && errorOverride === undefined && queueQuery.isPending ? (
-        <TableSkeleton columns={5} rows={2} />
+        <TableSkeleton columns={6} rows={2} />
       ) : queryError ? (
         <div role="alert" data-testid="hr-probation-queue-error">
           <ErrorText>{errorMessage(queryError)}</ErrorText>

@@ -644,6 +644,7 @@ async function loadProbationDueQueue(
       .distinctOn('employee_id')
       .select(['id', 'employee_id', 'effective_from', 'probation_end_on'])
       .where('org_id', '=', ctx.orgId)
+      .where('effective_from', '<=', dateVn)
       .orderBy('employee_id', 'asc')
       .orderBy('effective_from', 'desc')
       .orderBy('created_at', 'desc')
@@ -853,10 +854,11 @@ export const probationDueQueue = defineQuery({
   input: zHrProbationDueQueueQuery,
   access: MANAGERS,
   sensitive: true,
+  target: (input) =>
+    input.legalEntityId !== undefined ? { type: 'kernel.legal_entity', id: input.legalEntityId } : null,
   auditDetail: (input) => ({
-    ...(input.legalEntityId !== undefined ? { legal_entity_id: input.legalEntityId } : {}),
     ...(input.milestone !== undefined ? { milestone: input.milestone } : {}),
-    horizon_days: input.horizonDays ?? 14,
+    horizon_days: `days_${input.horizonDays ?? 14}`,
   }),
   handler: async (ctx, input): Promise<HrProbationDueQueueView> => {
     userOf(ctx.actor);
@@ -874,8 +876,8 @@ export const probationDueQueue = defineQuery({
 export const probationRemindersSend = defineCommand({
   name: 'hr.probation.reminders.send',
   input: zHrProbationRemindersSend,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: MANAGERS,
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'chat_delivery', [

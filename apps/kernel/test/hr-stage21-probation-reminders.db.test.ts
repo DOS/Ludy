@@ -361,6 +361,15 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       probationEndOn: addCalendarDaysIso(today, 20)!,
     });
 
+    // 4b. Future-dated employment (effectiveFrom > today) -> excluded until start date arrives
+    await createEmployeeWithProbation({
+      name: 'Do Tuong Lai',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, 5)!,
+      probationEndOn: addCalendarDaysIso(today, 45)!,
+    });
+
     // 5. Passed probation employee -> excluded
     const empPassed = await createEmployeeWithProbation({
       name: 'Hoang Da Dat',
@@ -426,6 +435,14 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
     expect(onlyDay30.totalPending).toBe(4);
     expect(onlyDay30.items).toHaveLength(1);
     expect(onlyDay30.items[0]!.employeeId).toBe(empDay30);
+
+    // Explicit legalEntityId query works cleanly (auditDetail + target validation)
+    const entityScopedQueue = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
+      legalEntityId,
+      horizonDays: 14,
+    });
+    expect(entityScopedQueue.totalPending).toBe(3);
+    expect(entityScopedQueue.items.map((i) => i.employeeId)).toEqual([empWarn, empExtend, empDay30]);
   });
 
   it('dispatches PDPL link-only Zalo OA & Slack reminders, deduplicates idempotently, and delivers via worker sweep', async () => {
