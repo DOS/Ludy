@@ -137,6 +137,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
     const ENGAGE_TWINS_PENDING: Record<string, string> = {
       // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into ENGAGE_TWINS in Step 1.
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
+      // Step 0 (#8207): proposal-only twin for Dy to propose creating a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) so a person approves before publishing the public booking page; graduates into ENGAGE_TWINS in Step 1.
+      'crm.event_type.create_approved': 'ludy.engage.write',
     };
     const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
