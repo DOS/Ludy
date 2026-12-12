@@ -15,6 +15,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -127,6 +128,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
         ).rows[0]?.id as string;
         let no = 1;
         for (const [account, debit, credit] of lines) await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit) VALUES ($1, $2, $3, $4, $5, $6)', [orgId, id, no++, account, debit, credit]);
+        await syncPeriodBalanceDelta(a, orgId, id);
         await a.query('COMMIT');
         return id;
       } catch (error) {
@@ -621,6 +623,7 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
          SELECT $1::uuid, entry_id, 2, CASE WHEN is_sales THEN '511' ELSE '112' END, 0, CASE WHEN is_sales THEN 100 ELSE 1000 END, $2::uuid FROM bulk_entries`,
         [o.orgId, o.household],
       );
+      await syncPeriodBalanceDelta(a, o.orgId);
       await a.query('COMMIT');
       // The load runs with triggers off and nothing has analyzed the tables yet, so the planner would work from empty-table statistics (reltuples 0, one row per scan) and choose nested loops over
       // 100,000 lines: about 500,000 buffer hits for the opening balance instead of about 2,600 with statistics (#5300). A ledger this size is analyzed by autovacuum in production; do the same here.
@@ -632,8 +635,9 @@ suite('the 01/CNKD return worksheet of a household business (#2518)', () => {
     const reversed = await entry(o.household, o.orgId, '2026-09-01', 'Bán nhầm Q3', [['131', 200000, 0], ['5111', 0, 200000]]);
     await entry(o.household, o.orgId, '2026-09-02', 'Đảo bán Q3', [['131', 0, 200000], ['5111', 200000, 0]], { reverses: reversed });
 
-    // Confirm both quarters actually exceed LEDGER_LINE_LIMIT in the ledger report path.
-    await expect(query(o, 'finance.ledger.account', { period: '2026-Q3', legalEntityId: o.household, accountCode: '511' })).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE' });
+    // Confirm both quarters actually exceed LEDGER_LINE_LIMIT in the ledger report path. The account ledger of 511 reads only the entries that touch 511 (#8172), so Q3, whose 50,002 lines are on 642 and 112, is
+    // refused by the period report and no longer by the account view; Q4, whose lines are on 511, is refused by both.
+    await expect(query(o, 'finance.ledger.period', { period: '2026-Q3', legalEntityId: o.household })).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE' });
     await expect(query(o, 'finance.ledger.account', { period: '2026-Q4', legalEntityId: o.household, accountCode: '511' })).rejects.toMatchObject({ code: 'PERIOD_TOO_LARGE' });
 
     const q3 = await cnkd(o, 3);

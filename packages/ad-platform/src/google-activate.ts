@@ -13,7 +13,7 @@ import {
   GoogleWriteReadClient,
   googleWriteError,
   parseGoogleWriteSecret,
-  type GoogleWriteAppConfig,
+  type GoogleWriteClientConfig,
 } from './google-write-connector.ts';
 
 const NUMERIC_ID = /^\d{1,20}$/;
@@ -29,29 +29,32 @@ function statusOf(value: unknown): PlatformObjectStatus {
   return 'other';
 }
 
-export interface GoogleAdActivatorOptions extends GoogleWriteAppConfig {
+export type GoogleAdActivatorOptions = GoogleWriteClientConfig & {
   version?: string;
   fetch?: Fetch;
   now?: () => Date;
-}
+};
 
 export class GoogleAdActivator implements AdActivator {
   private readonly client: GoogleWriteReadClient;
   private readonly fetch: Fetch;
   private readonly developerToken: string;
+  private readonly hubBacked: boolean;
   private readonly version: string;
   private readonly now: () => Date;
 
   constructor(options: GoogleAdActivatorOptions) {
+    this.hubBacked = 'hubBacked' in options && options.hubBacked === true;
     this.version = options.version ?? GOOGLE_WRITE_API_VERSION;
-    this.developerToken = options.developerToken;
+    this.developerToken = options.developerToken ?? '';
     this.fetch = googleHostsOnly(options.fetch);
     this.client = new GoogleWriteReadClient(options, options.fetch, this.version);
     this.now = options.now ?? (() => new Date());
   }
 
   async activate(secret: string, object: ActivateTarget): Promise<void> {
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     let resource: string;
     let resourceName: string;
     if (object.level === 'campaign') {
@@ -71,12 +74,13 @@ export class GoogleAdActivator implements AdActivator {
       throw new AdPlatformError('bad_request', 'LEVEL_NOT_ACTIVATABLE');
     }
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
+      const devToken = parsed.developerToken ?? this.developerToken;
       const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers/${customerId}/${resource}:mutate`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${accessToken}`,
-          'developer-token': this.developerToken,
+          ...(devToken !== '' ? { 'developer-token': devToken } : {}),
           accept: 'application/json',
           'content-type': 'application/json',
         },
@@ -92,7 +96,8 @@ export class GoogleAdActivator implements AdActivator {
   }
 
   async readStatus(secret: string, object: ActivateTarget): Promise<{ status: PlatformObjectStatus }> {
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     let query: string;
     if (object.level === 'campaign') {
       if (!NUMERIC_ID.test(object.id)) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
@@ -108,8 +113,8 @@ export class GoogleAdActivator implements AdActivator {
       throw new AdPlatformError('bad_request', 'LEVEL_NOT_ACTIVATABLE');
     }
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
-      const rows = await this.client.search(accessToken, customerId, query);
+      const accessToken = await this.client.resolveAccessToken(parsed);
+      const rows = await this.client.search(accessToken, customerId, query, undefined, parsed.developerToken);
       if (rows.length === 0) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
       const row = rows[0];
       const rawStatus =

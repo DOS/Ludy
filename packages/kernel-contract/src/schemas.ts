@@ -1473,6 +1473,8 @@ export const zVatInvoice = z.object({
   total: zMoney,
   rates: z.array(zRateAmounts),
   warnings: z.array(zVatWarning),
+  // Why this invoice has VAT in the 'other' rate bucket (#8166): a KHAC rate or one Ludy cannot read. Absent when it has none.
+  otherRate: z.enum(['khac', 'unreadable']).optional(),
   correction: zVatCorrection.nullable().default(null),
 });
 const zVatSide = z.object({
@@ -1863,6 +1865,9 @@ export const zAccountLedger = z.object({
   debit: zMoney,
   credit: zMoney,
   closing: zMoney,
+  // The lines of the whole account and where `lines` starts in them (#8172): `lines` is the window asked for with `offset` and `limit`, every line when no `limit` is given.
+  total: z.number().int().nonnegative(),
+  offset: z.number().int().nonnegative(),
 });
 
 // AI agents as org members (ADR-0029): the chart, the agents, their tasks, budgets and the "Stop AI" kill switch.

@@ -12,11 +12,13 @@
 //   an edit of a posting.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { voucherCode, zAccountCode, zId, zLedgerPeriod, zBankMatchedBy, type BankLookWhy, type BankMatchGroups, type BankMatched, type BankMatchLine, type VoucherType } from '@ludy/kernel-contract';
+import { voucherCode, zAccountCode, zId, zLedgerPeriod, zBankMatchedBy, type BankLineVoucher, type BankLookWhy, type BankMatchGroups, type BankMatched, type BankMatchLine, type VoucherType } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
-import { BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchFor, readParties } from './bank-match.ts';
+import { openBankLine } from './bank-open-line.ts';
+import { BANK_LINE_PENDING_COMMANDS, BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
+import { linesWithLinkableVouchers } from './bank-voucher-link.ts';
 import { numbersIn } from './domain/bank-match.ts';
 import { classifyLine, invoiceKey, sharedInvoices, type Classified } from './domain/bank-groups.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
@@ -31,37 +33,58 @@ const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 // The most matched lines one read lists.
 export const BANK_MATCHED_MAX = 500;
 
-// The party's open balance on a side (receivable 131 for money in, payable 331 for money out) as the books stand now: an
-// invoice already settled by a voucher leaves no balance for a line, and one whose voucher was reversed has it back (the
-// reversal may be dated after the line, so no date cut-off is applied). Null when the party has no entry on that side.
-async function openBalance(ctx: QueryContext, legalEntityId: string, inflow: boolean, partyId: string): Promise<DecimalValue | null> {
+// Batched party open balances on a side (receivable 131 for money in, payable 331 for money out) as the books stand now (#8170):
+// an invoice already settled by a voucher leaves no balance for a line, and one whose voucher was reversed has it back.
+async function openBalancesBatch(
+  ctx: QueryContext,
+  legalEntityId: string,
+  inflow: boolean,
+  partyIds: readonly string[],
+): Promise<Map<string, DecimalValue>> {
+  const out = new Map<string, DecimalValue>();
+  if (partyIds.length === 0) return out;
   const side = inflow ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)` : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
-  const row = await ctx.trx
+  const rows = await ctx.trx
     .selectFrom('ludy_finance.journal_line as l')
-    .select(side.as('balance'))
+    .select(['l.party_id', side.as('balance')])
     .where('l.org_id', '=', ctx.orgId)
     .where('l.legal_entity_id', '=', legalEntityId)
-    .where('l.party_id', '=', partyId)
+    .where('l.party_id', 'in', [...partyIds])
     .where('l.account_code', 'like', inflow ? '131%' : '331%')
-    .executeTakeFirst();
-  return row?.balance == null ? null : new Decimal(row.balance);
+    .groupBy('l.party_id')
+    .execute();
+  for (const row of rows) {
+    if (row.party_id && row.balance != null) out.set(row.party_id, new Decimal(row.balance));
+  }
+  return out;
 }
 
-// Whether a voucher this screen's clean group made, and not reversed since, already settles this invoice of the party: its
-// proposal recorded the invoice in `matchedBy`. The books keep no link between an invoice and its payment, so this catches
-// a second payment of an invoice paid through a clean group, which the party's balance alone would let through when
-// another invoice of the party is still open.
-async function settledThroughGroup(ctx: QueryContext, partyId: string, invoice: { series: string; number: string }): Promise<boolean> {
-  const { rows } = await sql<{ n: string }>`
-    SELECT pg_catalog.count(*)::text AS n
+// Batched check for whether a voucher this screen's clean group made, and not reversed since, already settles any of
+// the candidate (partyId, series, number) invoices (#8170).
+async function settledThroughGroupBatch(
+  ctx: QueryContext,
+  checks: ReadonlyArray<{ partyId: string; series: string; number: string }>,
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (checks.length === 0) return out;
+  const partyIds = [...new Set(checks.map((c) => c.partyId))];
+  const numbers = [...new Set(checks.map((c) => c.number))];
+  const { rows } = await sql<{ party_id: string; series: string; number: string }>`
+    SELECT DISTINCT v.party_id::text AS party_id,
+           p.payload #>> '{matchedBy,invoice,series}' AS series,
+           p.payload #>> '{matchedBy,invoice,number}' AS number
     FROM ludy_finance.cash_voucher v
     JOIN ludy_finance.journal_entry j ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
     JOIN ludy_kernel.proposal p ON p.org_id = v.org_id AND p.id = v.proposal_id
-    WHERE v.org_id = ${ctx.orgId} AND v.party_id = ${partyId}
-      AND p.payload #>> '{matchedBy,invoice,number}' = ${invoice.number}
-      AND p.payload #>> '{matchedBy,invoice,series}' = ${invoice.series}
+    WHERE v.org_id = ${ctx.orgId}
+      AND v.party_id = ANY(${partyIds}::uuid[])
+      AND p.payload #>> '{matchedBy,invoice,number}' = ANY(${numbers}::text[])
+      AND p.payload #>> '{matchedBy,invoice,series}' IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id)`.execute(ctx.trx);
-  return Number(rows[0]?.n ?? 0) > 0;
+  for (const r of rows) {
+    out.add(invoiceKey(r.party_id, { series: r.series, number: r.number }));
+  }
+  return out;
 }
 
 export const bankMatchGroups = defineQuery({
@@ -71,19 +94,23 @@ export const bankMatchGroups = defineQuery({
   handler: async (ctx, input): Promise<BankMatchGroups> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
-    const ids = await ctx.trx
-      .selectFrom('ludy_finance.bank_line')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .where('bank_account', '=', input.bankAccount)
-      .where('value_date', '>=', period.from)
-      .where('value_date', '<=', period.to)
-      .orderBy('value_date')
-      .orderBy('import_id')
-      .orderBy('position')
-      .limit(BANK_SUGGESTIONS_MAX)
+    // The open lines only, in statement order, one more than the bound to tell whether the period holds more (#8167): the open rule is applied BEFORE the limit, so booked lines never use up the bound.
+    const found = await ctx.trx
+      .selectFrom('ludy_finance.bank_line as l')
+      .select('l.id')
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where('l.bank_account', '=', input.bankAccount)
+      .where('l.value_date', '>=', period.from)
+      .where('l.value_date', '<=', period.to)
+      .where(openBankLine('l', BANK_LINE_PENDING_COMMANDS))
+      .orderBy('l.value_date')
+      .orderBy('l.import_id')
+      .orderBy('l.position')
+      .limit(BANK_SUGGESTIONS_MAX + 1)
       .execute();
+    const more = found.length > BANK_SUGGESTIONS_MAX;
+    const ids = found.slice(0, BANK_SUGGESTIONS_MAX);
     const states = await bankLineStates(ctx, ids.map((r) => r.id));
     const open = await findBankLines(ctx, ids.filter((r) => states.get(r.id)?.status === 'open').map((r) => r.id));
     const byId = new Map(open.map((l) => [l.id, l]));
@@ -105,12 +132,35 @@ export const bankMatchGroups = defineQuery({
       const [legalEntityId, direction] = key.split(':') as [string, 'sale' | 'purchase'];
       foreignHitsByBucket.set(key, await openForeignInvoicesByNumbers(ctx, legalEntityId, direction, [...nums]));
     }
-    const rows: Array<{ id: string; made: BankMatchLine; partyId: string | null; classified: Classified; amount: DecimalValue; inflow: boolean }> = [];
-    const balances = new Map<string, DecimalValue | null>();
-    for (const { id } of ids) {
+    const orderedOpen = ids.flatMap(({ id }) => {
       const line = byId.get(id);
-      if (!line) continue;
-      const { made, invoices, truncated } = await lineMatchFor(ctx, line, { status: 'open' }, parties, false);
+      return line ? [line] : [];
+    });
+    const hasExistingVoucher = await linesWithLinkableVouchers(ctx, orderedOpen);
+    const matchedByLine = await lineMatchesFor(ctx, orderedOpen, parties);
+
+    type PreparedRow = {
+      id: string;
+      line: (typeof orderedOpen)[number];
+      made: BankLineVoucher;
+      truncated: boolean;
+      partyId: string | null;
+      exactInvoices: Array<{ series: string; number: string }>;
+      only: { series: string; number: string } | undefined;
+      singleIsForeign: boolean;
+      needsCoverageCheck: boolean;
+      amount: DecimalValue;
+      inflow: boolean;
+    };
+    const preparedRows: PreparedRow[] = [];
+    const inflowPartyIds = new Set<string>();
+    const outflowPartyIds = new Set<string>();
+    const settledChecks: Array<{ partyId: string; series: string; number: string }> = [];
+
+    for (const line of orderedOpen) {
+      const result = matchedByLine.get(line.id);
+      if (!result) continue;
+      const { made, invoices, truncated } = result;
       // A line with no voucher to make (fractions of a dong) or no party in sight stays an Inbox exception.
       if (!made.voucher || made.candidates.length === 0) continue;
       const partyId = made.suggested?.party.id ?? null;
@@ -121,7 +171,6 @@ export const bankMatchGroups = defineQuery({
       const inflow = new Decimal(line.amount).isPositive();
       const only = exactInvoices.length === 1 ? exactInvoices[0] : undefined;
       let singleIsForeign = exactAll.length === 1 && exactAll[0]!.currency !== 'VND';
-      let covers: boolean | null = null;
       if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
         const mentioned = numbersIn(line.description);
         if (mentioned.size > 0) {
@@ -131,24 +180,45 @@ export const bankMatchGroups = defineQuery({
           }
         }
       }
-      if (partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous) {
-        const key = `${partyId}:${inflow}`;
-        if (!balances.has(key)) balances.set(key, await openBalance(ctx, line.legalEntityId, inflow, partyId));
-        const balance = balances.get(key) ?? null;
-        covers = balance !== null && balance.greaterThanOrEqualTo(amount) && !(await settledThroughGroup(ctx, partyId, only));
+      const needsCoverageCheck = Boolean(partyId && strong && only && !singleIsForeign && made.candidates.length === 1 && !line.ambiguous);
+      if (needsCoverageCheck && partyId && only) {
+        if (inflow) inflowPartyIds.add(partyId);
+        else outflowPartyIds.add(partyId);
+        settledChecks.push({ partyId, series: only.series, number: only.number });
+      }
+      preparedRows.push({ id: line.id, line, made, truncated, partyId, exactInvoices, only, singleIsForeign, needsCoverageCheck, amount, inflow });
+    }
+
+    const balances = new Map<string, DecimalValue | null>();
+    if (inflowPartyIds.size > 0) {
+      const inflowBalances = await openBalancesBatch(ctx, legalEntityId, true, [...inflowPartyIds]);
+      for (const partyId of inflowPartyIds) balances.set(`${partyId}:true`, inflowBalances.get(partyId) ?? null);
+    }
+    if (outflowPartyIds.size > 0) {
+      const outflowBalances = await openBalancesBatch(ctx, legalEntityId, false, [...outflowPartyIds]);
+      for (const partyId of outflowPartyIds) balances.set(`${partyId}:false`, outflowBalances.get(partyId) ?? null);
+    }
+    const settledInvoices = await settledThroughGroupBatch(ctx, settledChecks);
+
+    const rows: Array<{ id: string; made: BankMatchLine; partyId: string | null; classified: Classified; amount: DecimalValue; inflow: boolean }> = [];
+    for (const item of preparedRows) {
+      let covers: boolean | null = null;
+      if (item.needsCoverageCheck && item.partyId && item.only) {
+        const balance = balances.get(`${item.partyId}:${item.inflow}`) ?? null;
+        covers = balance !== null && balance.greaterThanOrEqualTo(item.amount) && !settledInvoices.has(invoiceKey(item.partyId, item.only));
       }
       // At the size of the invoice read's cut, a party's second invoice of the amount may have been left out: not clean.
       // Single foreign-currency matches are also excluded from clean auto-approve so settlement FX rates & 515/635 are reviewed.
-      const classified = truncated
+      const classified = item.truncated
         ? ({ group: 'look', why: 'several' } as const)
         : classifyLine({
-            suggested: made.suggested ? { reason: made.suggested.reason } : null,
-            candidates: made.candidates.length,
-            flaggedAtImport: line.ambiguous,
-            exactInvoices: singleIsForeign ? [] : exactInvoices,
+            suggested: item.made.suggested ? { reason: item.made.suggested.reason } : null,
+            candidates: item.made.candidates.length,
+            flaggedAtImport: item.line.ambiguous,
+            exactInvoices: item.singleIsForeign ? [] : item.exactInvoices,
             balanceCovers: covers,
           });
-      rows.push({ id, made: { ...made, group: classified.group, why: classified.why }, partyId, classified, amount, inflow });
+      rows.push({ id: item.id, made: { ...item.made, group: classified.group, why: classified.why }, partyId: item.partyId, classified, amount: item.amount, inflow: item.inflow });
     }
     const demote = (r: (typeof rows)[number], why: BankLookWhy) => {
       r.classified = { group: 'look', why };
@@ -157,6 +227,8 @@ export const bankMatchGroups = defineQuery({
     // Two clean lines naming one invoice are a double payment: both leave the clean group.
     const shared = sharedInvoices(rows.flatMap((r) => (r.classified.group === 'clean' && r.partyId ? ([[r.id, invoiceKey(r.partyId, r.classified.invoice)]] as const) : [])));
     for (const r of rows) if (shared.has(r.id)) demote(r, 'duplicate');
+    // An open line that already matches an unlinked posted bank voucher (#8168) leaves the clean group so bulk-approve never double-posts.
+    for (const r of rows) if (r.classified.group === 'clean' && hasExistingVoucher.has(r.id)) demote(r, 'duplicate');
     // The clean lines of one party, taken in statement order, must together fit its open balance: the first lines stay clean
     // and a line past the balance needs a look.
     const taken = new Map<string, DecimalValue>();
@@ -168,7 +240,7 @@ export const bankMatchGroups = defineQuery({
       if (balance === null || sum.greaterThan(balance)) demote(r, 'no_invoice');
       else taken.set(key, sum);
     }
-    const out: BankMatchGroups = { clean: [], look: [], more: ids.length >= BANK_SUGGESTIONS_MAX };
+    const out: BankMatchGroups = { clean: [], look: [], more };
     for (const r of rows) {
       if (r.classified.group === 'clean') {
         // The clean line shows the invoice it settles, whatever reason found its party.
@@ -198,6 +270,7 @@ interface MatchedRow {
   matched_by: unknown;
   reversal_id: string | null;
   reversal_date: string | null;
+  link_id: string | null;
 }
 
 // The lines of an account (all accounts when none is named) and period that a voucher settles, oldest first, with the
@@ -211,23 +284,53 @@ export const bankMatched = defineQuery({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const period = ledgerPeriod(input.period, await fiscalYearEndMonthForPeriod(ctx, input.period, legalEntityId));
     const { rows } = await sql<MatchedRow>`
-      SELECT l.id::text AS line_id, v.id::text AS voucher_id, v.voucher_type, v.number,
-             pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount,
-             v.proposal_id::text AS proposal_id, j.id::text AS entry_id,
-             v.party_id::text AS party_id, pa.name AS party_name,
-             pr.decided_by::text AS decided_by, pr.decided_at, pr.payload -> 'matchedBy' AS matched_by,
-             r.id::text AS reversal_id, pg_catalog.to_char(r.entry_date, 'YYYY-MM-DD') AS reversal_date
-      FROM ludy_finance.cash_voucher v
-      JOIN ludy_finance.bank_line l ON l.org_id = v.org_id AND (l.id = v.bank_line_id OR l.id = v.counter_bank_line_id)
-      JOIN ludy_finance.journal_entry j ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
-      LEFT JOIN ludy_finance.journal_entry r ON r.org_id = j.org_id AND r.reverses_entry_id = j.id
-      LEFT JOIN ludy_kernel.party pa ON pa.org_id = v.org_id AND pa.id = v.party_id
-      LEFT JOIN ludy_kernel.proposal pr ON pr.org_id = v.org_id AND pr.id = v.proposal_id
-      WHERE v.org_id = ${ctx.orgId}
-        AND l.legal_entity_id = ${legalEntityId}
-        AND l.value_date >= ${period.from}::date AND l.value_date <= ${period.to}::date
-        ${input.bankAccount ? sql`AND l.bank_account = ${input.bankAccount}` : sql``}
-      ORDER BY l.value_date, l.import_id, l.position, v.created_at
+      SELECT m.line_id, m.voucher_id, m.voucher_type, m.number, m.voucher_date, m.amount,
+             m.proposal_id, m.entry_id, m.party_id, m.party_name,
+             m.decided_by, m.decided_at, m.matched_by, m.reversal_id, m.reversal_date, m.link_id
+      FROM (
+        SELECT l.id::text AS line_id, v.id::text AS voucher_id, v.voucher_type, v.number,
+               pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount,
+               v.proposal_id::text AS proposal_id, j.id::text AS entry_id,
+               v.party_id::text AS party_id, pa.name AS party_name,
+               pr.decided_by::text AS decided_by, pr.decided_at, pr.payload -> 'matchedBy' AS matched_by,
+               r.id::text AS reversal_id, pg_catalog.to_char(r.entry_date, 'YYYY-MM-DD') AS reversal_date,
+               NULL::text AS link_id,
+               l.value_date, l.import_id, l.position, v.created_at AS sort_ts
+        FROM ludy_finance.cash_voucher v
+        JOIN ludy_finance.bank_line l ON l.org_id = v.org_id AND (l.id = v.bank_line_id OR l.id = v.counter_bank_line_id)
+        JOIN ludy_finance.journal_entry j ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
+        LEFT JOIN ludy_finance.journal_entry r ON r.org_id = j.org_id AND r.reverses_entry_id = j.id
+        LEFT JOIN ludy_kernel.party pa ON pa.org_id = v.org_id AND pa.id = v.party_id
+        LEFT JOIN ludy_kernel.proposal pr ON pr.org_id = v.org_id AND pr.id = v.proposal_id
+        WHERE v.org_id = ${ctx.orgId}
+          AND l.legal_entity_id = ${legalEntityId}
+          AND l.value_date >= ${period.from}::date AND l.value_date <= ${period.to}::date
+          ${input.bankAccount ? sql`AND l.bank_account = ${input.bankAccount}` : sql``}
+        UNION ALL
+        SELECT l.id::text AS line_id, v.id::text AS voucher_id, v.voucher_type, v.number,
+               pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount,
+               v.proposal_id::text AS proposal_id, j.id::text AS entry_id,
+               v.party_id::text AS party_id, pa.name AS party_name,
+               COALESCE(bl.linked_by, pr.decided_by)::text AS decided_by,
+               COALESCE(bl.linked_at, pr.decided_at) AS decided_at,
+               pr.payload -> 'matchedBy' AS matched_by,
+               r.id::text AS reversal_id, pg_catalog.to_char(r.entry_date, 'YYYY-MM-DD') AS reversal_date,
+               bl.id::text AS link_id,
+               l.value_date, l.import_id, l.position, bl.linked_at AS sort_ts
+        FROM ludy_finance.bank_line_voucher_link bl
+        JOIN ludy_finance.cash_voucher v ON v.org_id = bl.org_id AND v.id = bl.voucher_id
+        JOIN ludy_finance.bank_line l ON l.org_id = bl.org_id AND l.id = bl.bank_line_id
+        JOIN ludy_finance.journal_entry j ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
+        LEFT JOIN ludy_finance.journal_entry r ON r.org_id = j.org_id AND r.reverses_entry_id = j.id
+        LEFT JOIN ludy_kernel.party pa ON pa.org_id = v.org_id AND pa.id = v.party_id
+        LEFT JOIN ludy_kernel.proposal pr ON pr.org_id = v.org_id AND pr.id = v.proposal_id
+        WHERE bl.org_id = ${ctx.orgId}
+          AND bl.unlinked_at IS NULL
+          AND l.legal_entity_id = ${legalEntityId}
+          AND l.value_date >= ${period.from}::date AND l.value_date <= ${period.to}::date
+          ${input.bankAccount ? sql`AND l.bank_account = ${input.bankAccount}` : sql``}
+      ) m
+      ORDER BY m.value_date, m.import_id, m.position, m.sort_ts
       LIMIT ${BANK_MATCHED_MAX + 1}`.execute(ctx.trx);
     const more = rows.length > BANK_MATCHED_MAX;
     const shown = rows.slice(0, BANK_MATCHED_MAX);
@@ -246,7 +349,17 @@ export const bankMatched = defineQuery({
       const matchedBy = zBankMatchedBy.safeParse(r.matched_by);
       const approverName = r.decided_by ? names.get(r.decided_by) : undefined;
       items.push({
-        line: bankLineView(line, r.reversal_id ? { status: 'open' } : { status: 'matched', voucherId: r.voucher_id, code: voucherCode(r.voucher_type as VoucherType, r.number) }),
+        line: bankLineView(
+          line,
+          r.reversal_id
+            ? { status: 'open' }
+            : {
+                status: 'matched',
+                voucherId: r.voucher_id,
+                code: voucherCode(r.voucher_type as VoucherType, r.number),
+                ...(r.link_id ? { linkId: r.link_id } : {}),
+              },
+        ),
         voucher: { id: r.voucher_id, code: voucherCode(r.voucher_type as VoucherType, r.number), type: r.voucher_type as VoucherType, date: r.voucher_date, amount: new Decimal(r.amount).toFixed(), journalEntryId: r.entry_id },
         party: r.party_id && r.party_name !== null ? { id: r.party_id, name: r.party_name } : null,
         proposalId: r.proposal_id,
@@ -254,6 +367,7 @@ export const bankMatched = defineQuery({
         approvedAt: r.decided_at ? r.decided_at.toISOString() : null,
         matchedBy: matchedBy.success ? matchedBy.data : null,
         reversal: r.reversal_id && r.reversal_date ? { id: r.reversal_id, entryDate: r.reversal_date } : null,
+        ...(r.link_id ? { linkId: r.link_id } : {}),
       });
     }
     return { items, more };

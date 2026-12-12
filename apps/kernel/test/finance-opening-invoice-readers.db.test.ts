@@ -15,6 +15,7 @@ import { vietnamToday, type CashForecast, type PaymentReminderDraft, type Paymen
 import { Runtime } from '@ludy/kernel-runtime';
 import { addDays, financeCommands, financeQueries, zPaymentReminderMail, type FinanceAging } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -86,6 +87,7 @@ suite('the readers over the invoices behind an opening balance (#6898)', () => {
           o.entity,
         ]);
       }
+      await syncPeriodBalanceDelta(c, o.orgId, id);
       await c.query('COMMIT');
       return id;
     });

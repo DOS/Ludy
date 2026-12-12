@@ -186,7 +186,7 @@ export type BankFeedIngest = z.infer<typeof zBankFeedIngest>;
 export const zBankLineState = z.discriminatedUnion('status', [
   z.object({ status: z.literal('open') }),
   z.object({ status: z.literal('proposed'), proposalId: zId }),
-  z.object({ status: z.literal('matched'), voucherId: zId, code: zVoucherCode }),
+  z.object({ status: z.literal('matched'), voucherId: zId, code: zVoucherCode, linkId: zId.optional() }),
 ]);
 export type BankLineState = z.infer<typeof zBankLineState>;
 
@@ -283,6 +283,60 @@ export const zBankInternalTransferMatches = z.strictObject({
 });
 export type BankInternalTransferMatches = z.infer<typeof zBankInternalTransferMatches>;
 
+export const BANK_VOUCHER_LINK_WINDOW_DAYS = 7;
+
+// An already-posted, unreversed, unlinked bank voucher that matches an open bank statement line (#8168).
+export const zBankLinkableVoucher = z.object({
+  id: zId,
+  code: zVoucherCode,
+  type: zVoucherType,
+  date: zLocalDate,
+  amount: zMoney,
+  description: z.string(),
+  party: z.object({ id: zId, name: z.string() }).nullable(),
+  journalEntryId: zId,
+  daysApart: z.number().int().min(0).max(BANK_VOUCHER_LINK_WINDOW_DAYS),
+});
+export type BankLinkableVoucher = z.infer<typeof zBankLinkableVoucher>;
+
+export const zBankLinkableVouchers = z.object({
+  bankLineId: zId,
+  vouchers: z.array(zBankLinkableVoucher),
+});
+export type BankLinkableVouchers = z.infer<typeof zBankLinkableVouchers>;
+
+export const zBankLinkVoucherInput = z.object({
+  bankLineId: zId,
+  voucherId: zId,
+  legalEntityId: zId.optional(),
+});
+export type BankLinkVoucherInput = z.infer<typeof zBankLinkVoucherInput>;
+
+export const zBankLinkVoucherResult = z.object({
+  linkId: zId,
+  bankLineId: zId,
+  voucherId: zId,
+  code: zVoucherCode,
+});
+export type BankLinkVoucherResult = z.infer<typeof zBankLinkVoucherResult>;
+
+export const zBankUnlinkVoucherInput = z
+  .object({
+    bankLineId: zId.optional(),
+    linkId: zId.optional(),
+  })
+  .refine((v) => Boolean(v.bankLineId) || Boolean(v.linkId), {
+    message: 'bankLineId or linkId is required',
+  });
+export type BankUnlinkVoucherInput = z.infer<typeof zBankUnlinkVoucherInput>;
+
+export const zBankUnlinkVoucherResult = z.object({
+  linkId: zId,
+  bankLineId: zId,
+  voucherId: zId,
+});
+export type BankUnlinkVoucherResult = z.infer<typeof zBankUnlinkVoucherResult>;
+
 // The báo Có or báo Nợ a statement line makes (finance.bank.line_voucher), for the voucher form: the line, the voucher's
 // fixed fields (type, date, bank account and amount follow the line) and the party suggested, if one stands out.
 // voucher is null when the line cannot make one: an amount with fractions of a dong.
@@ -306,6 +360,8 @@ export const zBankLineVoucher = z.object({
   foreignInvoices: z.array(zOpenForeignInvoice).optional(),
   // Internal bank-to-bank transfer pairs or cash deposit/withdrawal hint (#6764).
   internalTransfer: zBankInternalTransferMatch.optional(),
+  // Already-posted unlinked bank vouchers matching this line's account, direction, amount and +-7d window (#8168).
+  existingVouchers: z.array(zBankLinkableVoucher).optional(),
 });
 export type BankLineVoucher = z.infer<typeof zBankLineVoucher>;
 
@@ -346,6 +402,8 @@ export const zBankMatchedLine = z.object({
   // Null for a voucher made before the match was recorded, or entered without a line's suggestion.
   matchedBy: zBankMatchedBy.nullable(),
   reversal: z.object({ id: zId, entryDate: zLocalDate }).nullable(),
+  // Set when the line was settled via bank_line_voucher_link rather than cash_voucher.bank_line_id (#8168).
+  linkId: zId.optional(),
 });
 export type BankMatchedLine = z.infer<typeof zBankMatchedLine>;
 
@@ -552,6 +610,15 @@ export const zBankPayrollCandidate = z.strictObject({
 export type BankPayrollCandidate = z.infer<typeof zBankPayrollCandidate>;
 export const zBankPayrollMatch = z.strictObject({ bankLineId: zId, date: zLocalDate, candidates: z.array(zBankPayrollCandidate) });
 export type BankPayrollMatch = z.infer<typeof zBankPayrollMatch>;
+export const BANK_PAYROLL_MATCH_BATCH_MAX = 100;
+export const zBankPayrollMatchesInput = z.strictObject({
+  bankLineIds: z.array(zId).max(BANK_PAYROLL_MATCH_BATCH_MAX),
+});
+export type BankPayrollMatchesInput = z.infer<typeof zBankPayrollMatchesInput>;
+export const zBankPayrollMatches = z.strictObject({
+  matches: z.array(zBankPayrollMatch),
+});
+export type BankPayrollMatches = z.infer<typeof zBankPayrollMatches>;
 
 // The coworker's one line on why the line may be that payment (finance.bank.payroll_match gives the candidates, this words one of them): the facts are read again on the server from the line and
 // the candidate named, never taken from the caller. `ai` names the state when there is no text (off: no model; busy: too many calls; budget: the AI budget is spent; failed: the call failed or its

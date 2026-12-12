@@ -11,6 +11,7 @@ import {
   zHrLaborRuleRef,
   zHrWage,
 } from './hr.ts';
+import { HR_VN_BANK_PRESET_CODES, type HrVnBankPresetCode } from './hr-bank-template.ts';
 
 export const HR_RUN_STATUSES = ['draft', 'approved', 'paid', 'closed'] as const;
 export type HrRunStatus = (typeof HR_RUN_STATUSES)[number];
@@ -471,11 +472,13 @@ export type HrBankFileColumn = (typeof HR_BANK_FILE_COLUMNS)[number];
 export const HR_BANK_FILE_HEADERS: Record<HrBankFileColumn, string> = { seq: 'STT', name: 'Tên người nhận', account: 'Số tài khoản', bank: 'Ngân hàng', amount: 'Số tiền', content: 'Nội dung' };
 // More people than this is refused with a message, never cut short: a file with some people missing must not exist.
 export const HR_BANK_FILE_MAX_PEOPLE = 500;
+export const HR_BANK_FILE_SCOPES = ['same_bank', 'all_employees'] as const;
+export type HrBankFileScope = (typeof HR_BANK_FILE_SCOPES)[number];
 export const zHrBankFileQuery = z
   .strictObject({
     runId: zId,
-    // The bank the file is for: the CODE of a bank of the list `VN_BANKS` in @ludy/l10n-vn (the download route's `bank` parameter carries it, #2897). One bank per file: it holds the people of the run
-    // whose record names this bank. The field keeps its first name `bankName` so the route needs no change; the query checks the code against the list and refuses anything else (HR_BANK_UNKNOWN).
+    // The bank the file is for: the CODE of a bank of the list `VN_BANKS` in @ludy/l10n-vn (the download route's `bank` parameter carries it, #2897). In `same_bank` scope, one file holds the people
+    // whose record names this bank; in `all_employees` scope, all payable employees are exported with each person's own bank shortName (#8139).
     bankName: z.string().trim().min(1).max(60),
     columns: z
       .array(z.enum(HR_BANK_FILE_COLUMNS))
@@ -483,25 +486,50 @@ export const zHrBankFileQuery = z
       .max(HR_BANK_FILE_COLUMNS.length)
       .refine((list) => new Set(list).size === list.length, 'a column once')
       .optional(),
-    // A saved template of the run's legal entity (#2893): the file follows its columns, their order, its headers and its remark text. It decides the columns, so it excludes `columns`.
+    // A saved template of the run's legal entity (#2893): the file follows its columns, their order, its headers and its remark text. Mutually exclusive with `columns` and `preset`.
     templateId: zId.optional(),
+    // A built-in canonical VN bank preset (#8139). Mutually exclusive with `templateId` and `columns`.
+    preset: z.enum(HR_VN_BANK_PRESET_CODES).optional(),
+    scope: z.enum(HR_BANK_FILE_SCOPES).default('same_bank'),
   })
-  .refine((query) => query.templateId === undefined || query.columns === undefined, { message: 'a saved template decides the columns', path: ['columns'] });
+  .refine(
+    (query) => [query.templateId !== undefined, query.columns !== undefined, query.preset !== undefined].filter(Boolean).length <= 1,
+    { message: 'templateId, columns, and preset are mutually exclusive', path: ['columns'] },
+  );
 export type HrBankFileQuery = z.infer<typeof zHrBankFileQuery>;
 export interface HrBankFile {
   runId: string;
   month: string;
-  // The code of the bank this file is for (a bank of VN_BANKS); the rows are the people of the run at that bank, and the `bank` column of a row is that bank's short name from the list.
+  // The code of the bank this file is for (a bank of VN_BANKS); in `same_bank` scope the rows are the people at that bank, and in `all_employees` scope each row's `bank` cell is that employee's own bank short name.
   bankCode: string;
+  scope?: HrBankFileScope | undefined;
+  preset?: HrVnBankPresetCode | null | undefined;
   columns: HrBankFileColumn[];
-  // The header text of each column, in the order of `columns`: the generic headers, or the saved template's (user text: a string cell, never a formula).
+  // The header text of each column, in the order of `columns`: the generic headers, a built-in preset's, or the saved template's (user text: a string cell, never a formula).
   headers: string[];
   rows: { seq: string; name: string; account: string; bank: string; amount: string; content: string }[];
   // The total of this file's amounts, a decimal string. The whole run's total (every bank) equals the net pay frozen at approval, which the query checks before it answers.
   total: string;
-  // How many people of the run are paid at another bank and so are in another file: a count, never a name.
+  // How many people of the run are paid at another bank and so are in another file: a count, never a name (0 in `all_employees` scope).
   otherPeople: number;
 }
+// Zero-PII count-only bank readiness summary of an approved pay run (#8139).
+export const zHrBankFileSummaryQuery = z.strictObject({ runId: zId });
+export type HrBankFileSummaryQuery = z.infer<typeof zHrBankFileSummaryQuery>;
+export const zHrBankFileSummaryBank = z.strictObject({
+  bankCode: z.string(),
+  bankShortName: z.string(),
+  count: z.number().int().nonnegative(),
+});
+export const zHrBankFileSummary = z.strictObject({
+  runId: zId,
+  month: zHrMonth,
+  totalPayablePeople: z.number().int().nonnegative(),
+  missingAccountCount: z.number().int().nonnegative(),
+  missingBankCount: z.number().int().nonnegative(),
+  byBank: z.array(zHrBankFileSummaryBank),
+});
+export type HrBankFileSummary = z.infer<typeof zHrBankFileSummary>;
 // The audit command of a downloaded file: a count only, never a name, an account number or an amount. No row, no download.
 export const zHrBankFileExport = z.strictObject({ runId: zId, rows: z.number().int().min(1).max(HR_BANK_FILE_MAX_PEOPLE), columns: z.number().int().min(1).max(HR_BANK_FILE_COLUMNS.length) });
 export type HrBankFileExport = z.infer<typeof zHrBankFileExport>;

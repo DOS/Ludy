@@ -20,6 +20,7 @@ import {
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { FormDialog } from '../form-dialog.tsx';
 import { ErrorText } from '../ui.tsx';
@@ -34,6 +35,7 @@ export interface SignFoldersBarProps {
   canWrite: boolean;
   onSelectFolder: (folderId: string | null) => void;
   onFoldersChanged: () => Promise<void> | void;
+  onOpenArchiveOrganizer?: (() => void) | undefined;
 }
 
 export function SignFoldersBar({
@@ -42,6 +44,7 @@ export function SignFoldersBar({
   canWrite,
   onSelectFolder,
   onFoldersChanged,
+  onOpenArchiveOrganizer,
 }: SignFoldersBarProps) {
   const t = useTranslations('sign');
   const common = useTranslations('common');
@@ -127,15 +130,30 @@ export function SignFoldersBar({
     <>
       <div className="space-y-2" data-testid="sign-folders-bar">
         {folders.length === 0 ? (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex h-11 w-full max-w-xs items-center gap-2 rounded-lg border border-dashed border-border bg-card/40 px-3 text-sm font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-            data-testid="sign-create-folder-btn"
-          >
-            <FolderPlusIcon className="size-4 shrink-0" />
-            <span className="truncate">{t('folders.createButton')}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex h-11 w-full max-w-xs items-center gap-2 rounded-lg border border-dashed border-border bg-card/40 px-3 text-sm font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              data-testid="sign-create-folder-btn"
+            >
+              <FolderPlusIcon className="size-4 shrink-0" />
+              <span className="truncate">{t('folders.createButton')}</span>
+            </button>
+            {canWrite && onOpenArchiveOrganizer ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-11 shrink-0 gap-1.5 max-md:min-h-11"
+                onClick={onOpenArchiveOrganizer}
+                data-testid="sign-open-archive-organizer-btn"
+              >
+                <NavIcon name="projects" className="size-4 shrink-0" />
+                <span>{t('archiveOrganizer.openButton')}</span>
+              </Button>
+            ) : null}
+          </div>
         ) : (
           <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
             {folders.map((folder) => {
@@ -212,6 +230,19 @@ export function SignFoldersBar({
                 <FolderPlusIcon className="size-4 shrink-0" />
                 <span>{t('folders.createButton')}</span>
               </button>
+            ) : null}
+            {canWrite && onOpenArchiveOrganizer ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-11 shrink-0 gap-1.5 max-md:min-h-11"
+                onClick={onOpenArchiveOrganizer}
+                data-testid="sign-open-archive-organizer-btn"
+              >
+                <NavIcon name="projects" className="size-4 shrink-0" />
+                <span>{t('archiveOrganizer.openButton')}</span>
+              </Button>
             ) : null}
           </div>
         )}

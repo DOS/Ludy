@@ -2,7 +2,7 @@
 // The biên bản page of a meeting (Meetings A4, #3162): what the page says, worked out in code from the meeting row and the PUBLISHED result. Nothing here comes from the model
 // except the text of the sections, the conclusions and the action titles the recorder read and shared; the date, the attendees, the owners and the due dates come from the meeting
 // (its start, its readers, the attendee code matched, the date code parsed), and the layout is the component's.
-import { textToSections, type ActionItemView, type MeetingResults, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy } from '@ludy/kernel-contract';
+import { textToSections, type ActionItemView, type MeetingResults, type MeetingSummaryTemplate, type MeetingVisibility, type MinutesTemplateCopy, type MinutesVersion } from '@ludy/kernel-contract';
 
 // A day and a time as Vietnamese offices write them, in Vietnam time whatever the browser's zone is.
 export interface VnMoment {
@@ -32,6 +32,8 @@ export interface MinutesSection {
   text: string;
 }
 export interface MinutesAction {
+  // Optional action item id used to match translated `item:<id>` segments (#8238).
+  id?: string;
   title: string;
   // The attendee code matched, by name; null when none was matched (a dotted line, never the words the model heard).
   owner: string | null;
@@ -87,6 +89,27 @@ export function buildMinutes(meeting: MinutesMeeting, results: MeetingResults, n
     ...(meeting.visibility === 'org' && people.length === 1 ? { otherAttendees: true } : {}),
     sections,
     conclusions: published ? [...published.decisions] : [],
-    actions: items.map((i) => ({ title: i.title, owner: owner(i), due: dueText(i.whenDate) })),
+    actions: items.map((i) => ({ id: i.id, title: i.title, owner: owner(i), due: dueText(i.whenDate) })),
+  };
+}
+
+/** Projects a published shared `minutes_version` onto a `MinutesModel`, keeping all meeting facts (time, attendees, owners, due dates) from the meeting row (#8238). */
+export function applyMinutesVersion(model: MinutesModel, version: MinutesVersion): MinutesModel {
+  const byKey = new Map(version.segments.map((s) => [s.key, s.text]));
+  const summaryText = byKey.get('summary')?.trim() ?? '';
+  const positionalItems = version.segments.filter((s) => s.key.startsWith('item:'));
+  return {
+    ...model,
+    sections: summaryText === '' ? [] : [{ key: null, title: null, text: summaryText }],
+    conclusions: model.conclusions.map((orig, i) => {
+      const translated = byKey.get(`decision:${i}`)?.trim();
+      return translated && translated !== '' ? translated : orig;
+    }),
+    actions: model.actions.map((a, i) => {
+      const byId = a.id ? byKey.get(`item:${a.id}`)?.trim() : undefined;
+      const fallback = !a.id ? positionalItems[i]?.text.trim() : undefined;
+      const translated = byId && byId !== '' ? byId : fallback && fallback !== '' ? fallback : a.title;
+      return { ...a, title: translated };
+    }),
   };
 }

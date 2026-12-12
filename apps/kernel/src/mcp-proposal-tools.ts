@@ -110,7 +110,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_booking_zns_remind',
     title: 'Propose sending a one-off Zalo ZNS booking reminder',
     description:
-      'Proposes sending one Zalo ZNS booking reminder for a confirmed upcoming booking (bookingId from ludy_bookings_list) using the organization\'s fixed Zalo-approved template (never AI text). When a person approves, Ludy checks that ZNS reminders are enabled, the guest gave recorded PDPL consent with a valid Vietnamese mobile number, and the monthly VND spend cap has room.' +
+      'Proposes sending one Zalo ZNS booking reminder for a confirmed upcoming booking (bookingId from ludy_bookings_list) using the organization\'s fixed Zalo-approved template (never AI text). Only propose when `consentProven` is true in ludy_bookings_list (confirmed by a member or matching a verified Zalo OA shared phone). When `consentProven` is false (an unproven typed phone), do NOT call this tool; propose `ludy_conversation_reply` asking the customer to confirm in Zalo instead. When a person approves, Ludy checks that ZNS reminders are enabled, the phone has proven PDPL consent with a valid Vietnamese mobile number, and both the per-phone monthly ceiling and the organization\'s monthly VND spend cap have room (otherwise it is refused).' +
       HOW,
     module: 'crm',
   },
@@ -120,6 +120,24 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose creating a GHN shipment from a sales order',
     description:
       'Proposes creating a GHN (Giao Hang Nhanh) shipment for a confirmed sales order (orderId from ludy_sales_orders_list; quotedFeeVnd as a decimal string in VND from GHN fee quote; recipientName, recipientPhone, recipientAddress, toDistrictId, toWardCode, weightGrams, optional codAmountVnd and shipmentId). The quoted fee is shown on the approval card and a person approves before GHN is called. COD accounting posting is not done here. After approval, read ludy_order_shipments to get the trackingCode and propose the customer message via ludy_conversation_reply.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.sales_order.deliver_approved',
+    tool: 'ludy_sales_order_deliver',
+    title: 'Propose marking a sales order goods line delivered',
+    description:
+      'Proposes marking ONE goods line of a confirmed sales order delivered (orderId and lineNo from ludy_sales_order; optional deliveredOn as YYYY-MM-DD, never before the order date or after today). Use after GHN reports delivered via engage.shipment_update or ludy_order_shipments. Records delivery ONLY when a person approves: it never moves stock and never posts COD accounting.' +
+      HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.sales_order.cancel_approved',
+    tool: 'ludy_sales_order_cancel',
+    title: 'Propose cancelling a confirmed sales order',
+    description:
+      'Proposes cancelling a confirmed sales order with a reason (orderId and version from ludy_sales_order; reason: short text why the order is cancelled, e.g. after GHN returned, cancelled, or lost the shipment). Refused when a person approves if the order changed since (stale version) or already has an unreversed delivery.' +
       HOW,
     module: 'crm',
   },

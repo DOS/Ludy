@@ -11,6 +11,7 @@ import { bookingCancel, bookingCreate, bookingMove } from './bookings.ts';
 import { bookingZnsRemind } from './booking-zns.ts';
 import { orderShipmentCreate } from './shipping.ts';
 import { quoteSend } from './quotes.ts';
+import { salesOrderCancel, salesOrderDeliver } from './sales-orders.ts';
 
 export const quoteSendApproved = defineCommand({
   name: 'crm.quote.send_approved',
@@ -169,6 +170,45 @@ export const orderShipmentCreateApproved = defineCommand({
   },
 });
 
+// Proposal-only twin for marking a sales order goods line delivered (#8176, ADR-0050 point 4):
+// Dy proposes after GHN reports delivered; a person approves before crm.sales_order.deliver runs.
+// Records delivery ONLY (never moves stock and never posts COD).
+export const salesOrderDeliverApproved = defineCommand({
+  name: 'crm.sales_order.deliver_approved',
+  input: zApprovedCall(salesOrderDeliver.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.sales_order_deliver',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const delivered = await ctx.run<Record<string, unknown>>('crm.sales_order.deliver', input.payload);
+    ctx.audit({ approved_command: 'crm.sales_order.deliver' });
+    return delivered;
+  },
+});
+
+// Proposal-only twin for cancelling a confirmed sales order (#8176, e.g. after GHN returned/cancelled/lost):
+// Dy proposes with a reason; a person approves before crm.sales_order.cancel runs with the order's version check.
+export const salesOrderCancelApproved = defineCommand({
+  name: 'crm.sales_order.cancel_approved',
+  input: zApprovedCall(salesOrderCancel.input),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'crm.sales_order_cancel',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.payload.orderId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    const cancelled = await ctx.run<Record<string, unknown>>('crm.sales_order.cancel', input.payload);
+    ctx.audit({ approved_command: 'crm.sales_order.cancel' });
+    return cancelled;
+  },
+});
+
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
@@ -177,4 +217,6 @@ export const crmEngageProposalCommands = [
   bookingCancelApproved,
   bookingZnsRemindApproved,
   orderShipmentCreateApproved,
+  salesOrderDeliverApproved,
+  salesOrderCancelApproved,
 ];

@@ -26,12 +26,12 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from 'kysely';
-import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, zBookingCancel, zBookingCreate, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
+import { BOOKING_DEAL_LIST_MAX, GOOGLE_CALENDAR_EVENTS_SCOPE, MEET_URL, freeSlots, isProvenZnsConsentSource, normalizeVietnamZnsPhone, zBookingCancel, zBookingConfirmContact, zBookingCreate, zBookingDealLink, zBookingDealUnlink, zBookingListQuery, zBookingMove, zDealBookingsQuery, zId, zonedDate, zoneOffsetMs, type BookingDealChanged, type BookingItem, type DealBookings, type Interval, type WorkingHours } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { acquireAdvisoryXactLock, busyOf, createMailMessage, hostCalendarLockKey, isSuppressed, mailAddressHash, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { openDealsFor, suggestDeals } from './booking-deals.ts';
-import { maybeQueueAutoZnsReminder } from './booking-zns.ts';
+import { maybeQueueAutoZnsReminder, verifiedZaloSharedPhones } from './booking-zns.ts';
 
 const DAY_MS = 86_400_000;
 // Who may still host a booking: anyone who can change their own calendar.
@@ -55,25 +55,33 @@ function wallTime(timeZone: string, at: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')} ngày ${d}/${m}/${y}`;
 }
 
-// The party with this email in the org, or a new person with the visitor's name, email and phone. Confirmations for
-// different hosts run in parallel, so the same visitor booking two of them at once takes this lock first.
-async function partyFor(ctx: CommandContext, name: string, email: string, phone: string | null): Promise<string> {
+// The live canonical party with this email in the org, or a new person with the visitor's name, email and phone (#8197:
+// never attaches to a merged-away duplicate or an erased contact). Confirmations for different hosts run in parallel,
+// so the same visitor booking two of them at once takes this lock first.
+async function partyFor(
+  ctx: CommandContext,
+  name: string,
+  email: string,
+  phone: string | null,
+): Promise<{ partyId: string; matchedExisting: boolean }> {
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_crm.party:${ctx.orgId}:${email.toLowerCase()}`}, 0))`.execute(ctx.trx);
   const existing = await ctx.trx
     .selectFrom('ludy_kernel.party')
     .select('id')
     .where('org_id', '=', ctx.orgId)
+    .where('duplicate_of', 'is', null)
+    .where('erased_at', 'is', null)
     .where((eb) => eb(eb.fn('lower', ['email']), '=', email.toLowerCase()))
     .orderBy('created_at')
     .orderBy('id')
     .limit(1)
     .executeTakeFirst();
-  if (existing) return existing.id;
+  if (existing) return { partyId: existing.id, matchedExisting: true };
   // The id is given here and the row inserted without RETURNING (see ludy_kernel.party_link_new, #1280).
   const created = { id: randomUUID() };
   await ctx.trx.insertInto('ludy_kernel.party').values({ id: created.id, org_id: ctx.orgId, kind: 'person', name, email, phone, source_trust: 'external' }).execute();
   await ctx.activity('kernel.party', created.id, 'party.created', 'Thêm khách hàng từ trang đặt lịch');
-  return created.id;
+  return { partyId: created.id, matchedExisting: false };
 }
 
 type EventType = Awaited<ReturnType<typeof eventTypeOf>>;
@@ -358,7 +366,7 @@ export const bookingConfirm = defineCommand({
   handler: async (ctx, input): Promise<Outcome> => {
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking')
-      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision', 'deal_id'])
+      .select(['id', 'event_type_id', 'starts_at', 'ends_at', 'status', 'visitor_name', 'email', 'phone', 'time_zone', 'revision', 'deal_id', 'zns_consent_at', 'zns_consent_version', 'zns_consent_source'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.bookingId)
       .forUpdate()
@@ -394,11 +402,43 @@ export const bookingConfirm = defineCommand({
     if (!picked.ok) return refuse(picked.refusal);
     const { held, wantsMeet, meet } = await insertBookingEvents(ctx, type, picked.holding, booking.starts_at, booking.ends_at, booking.visitor_name);
     const [primary, ...more] = held as [Held, ...Held[]];
-    const partyId = await partyFor(ctx, booking.visitor_name, booking.email, booking.phone);
-    await ctx.activity('kernel.party', partyId, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(primary.hours.timeZone, start)}`);
+    const { partyId, matchedExisting } = await partyFor(ctx, booking.visitor_name, booking.email, booking.phone);
+    // An unsigned public booking that matched an existing live contact by typed email stays unverified until a member
+    // confirms it, unless it came through a sent deal link whose own contact is that exact party (#8197).
+    let dealVouchesForParty = false;
+    if (matchedExisting && booking.deal_id !== null) {
+      const linkedDeal = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select('party_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', booking.deal_id)
+        .executeTakeFirst();
+      dealVouchesForParty = linkedDeal?.party_id === partyId;
+    }
+    const partyUnverified = matchedExisting && !dealVouchesForParty;
+    // Upgrade public-page ZNS consent automatically only when the typed phone matches a verified Zalo OA shared phone.
+    let upgradedZnsSource: 'zalo_share_info' | null = null;
+    if (booking.zns_consent_at && booking.zns_consent_version && booking.zns_consent_source === 'page_unverified') {
+      const normalizedPhone = normalizeVietnamZnsPhone(booking.phone);
+      if (normalizedPhone && (await verifiedZaloSharedPhones(ctx, [normalizedPhone])).has(normalizedPhone)) {
+        upgradedZnsSource = 'zalo_share_info';
+      }
+    }
+    if (!partyUnverified) {
+      await ctx.activity('kernel.party', partyId, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(primary.hours.timeZone, start)}`);
+    }
     await ctx.trx
       .updateTable('ludy_crm.booking')
-      .set({ status: 'confirmed', calendar_event_id: primary.eventId, hold_event_ids: more.map((h) => h.eventId), party_id: partyId, decided_at: ctx.now, meeting_state: meet ? 'pending' : wantsMeet ? 'failed' : 'none' })
+      .set({
+        status: 'confirmed',
+        calendar_event_id: primary.eventId,
+        hold_event_ids: more.map((h) => h.eventId),
+        party_id: partyId,
+        party_unverified: partyUnverified,
+        ...(upgradedZnsSource ? { zns_consent_source: upgradedZnsSource } : {}),
+        decided_at: ctx.now,
+        meeting_state: meet ? 'pending' : wantsMeet ? 'failed' : 'none',
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', booking.id)
       .execute();
@@ -410,6 +450,8 @@ export const bookingConfirm = defineCommand({
       ...(more.length > 0 ? { holdEventIds: more.map((h) => h.eventId) } : {}),
       hostUserIds: held.map((h) => h.userId),
       partyId,
+      ...(partyUnverified ? { partyUnverified: true } : {}),
+      ...(upgradedZnsSource ? { znsConsentSource: upgradedZnsSource } : {}),
       ...(booking.deal_id !== null ? { dealId: booking.deal_id } : {}),
       ...(wantsMeet ? { meet: meet ? 'pending' : 'failed' } : {}),
     });
@@ -553,7 +595,7 @@ async function cancelHeld(ctx: CommandContext, booking: HeldBooking, type: Event
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', booking.id)
     .execute();
-  if (booking.party_id) {
+  if (booking.party_id && !booking.party_unverified) {
     await ctx.activity('kernel.party', booking.party_id, 'crm.booking.cancelled', `${BY_TEXT[by]} hủy lịch hẹn ${type.title} lúc ${wallTime(hours.timeZone, new Date(booking.starts_at).getTime())}`);
   }
   await queueBookingMails(ctx, 'cancelled', { ...booking, revision: booking.revision + 1 }, type, held, by === 'visitor');
@@ -603,7 +645,7 @@ async function moveHeld(
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', booking.id)
     .execute();
-  if (booking.party_id) {
+  if (booking.party_id && !booking.party_unverified) {
     await ctx.activity('kernel.party', booking.party_id, 'crm.booking.moved', `${BY_TEXT[by]} đổi lịch hẹn ${type.title} sang ${wallTime(hours.timeZone, start)}`);
   }
   // A booking still waiting for its Meet has told nobody anything yet (its confirmation is held back): the confirmation, sent when the Meet is settled, names the new time.
@@ -686,6 +728,7 @@ export const bookingCreate = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.partyId)
       .where('duplicate_of', 'is', null)
+      .where('erased_at', 'is', null)
       .executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ này');
     const visitorName = party.name.replace(/\s+/g, ' ').trim().slice(0, 100);
@@ -855,6 +898,54 @@ export const bookingUnlinkDeal = defineCommand({
   },
 });
 
+// Member confirmation of an unverified public booking's contact link (#8197): clears party_unverified, records who
+// confirmed in audit_event, and adds the booking to the contact's activity timeline. Only confirmed bookings with a
+// live canonical party can be confirmed.
+export const bookingConfirmContact = defineCommand({
+  name: 'crm.booking.confirm_contact',
+  input: zBookingConfirmContact,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF,
+  target: (input) => ({ type: 'crm.booking', id: input.bookingId }),
+  handler: async (ctx, input): Promise<{ bookingId: string; partyId: string; contactVerified: true }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
+    const userId = ctx.actor.userId;
+    const booking = await bookingOfCaller(ctx, input.bookingId);
+    if (booking.status !== 'confirmed') {
+      throw new DomainError('BOOKING_NOT_CHANGEABLE', 409, 'Lịch hẹn này đã hủy hoặc đã bắt đầu');
+    }
+    if (!booking.party_id) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Lịch hẹn này chưa gắn với liên hệ nào');
+    }
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.party_id)
+      .where('duplicate_of', 'is', null)
+      .where('erased_at', 'is', null)
+      .executeTakeFirst();
+    if (!party) {
+      throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ hợp lệ để xác nhận');
+    }
+    if (!booking.party_unverified) {
+      ctx.audit({ bookingId: booking.id, partyId: party.id, verifiedBy: userId, alreadyVerified: true });
+      return { bookingId: booking.id, partyId: party.id, contactVerified: true };
+    }
+    await ctx.trx
+      .updateTable('ludy_crm.booking')
+      .set({ party_unverified: false, party_verified_by: userId, party_verified_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', booking.id)
+      .execute();
+    const type = await eventTypeOf(ctx, booking.event_type_id);
+    await ctx.activity('kernel.party', party.id, 'crm.booking.confirmed', `Đặt lịch hẹn ${type.title} lúc ${wallTime(booking.time_zone, new Date(booking.starts_at).getTime())}`);
+    ctx.audit({ bookingId: booking.id, partyId: party.id, verifiedBy: userId, contactVerified: true });
+    return { bookingId: booking.id, partyId: party.id, contactVerified: true };
+  },
+});
+
 // One reminder before a booking (a job the worker queued from crm.booking.scheduled): mailed to the visitor only while
 // the booking is confirmed and still starts at the time the job was queued for, and once per lead and time.
 export const bookingRemind = defineCommand({
@@ -954,6 +1045,10 @@ async function loadBookings(
       'b.phone',
       'b.note',
       'b.party_id',
+      'b.party_unverified',
+      'b.zns_consent_at',
+      'b.zns_consent_version',
+      'b.zns_consent_source',
       'b.calendar_event_id',
       'b.meeting_state',
       'b.meeting_url',
@@ -986,41 +1081,56 @@ async function loadBookings(
   else {
     query = query.where('b.ends_at', upcoming ? '>' : '<=', new Date());
     if (filter.dealId !== undefined) query = query.where('b.deal_id', '=', filter.dealId);
-    if (filter.partyId !== undefined) query = query.where('b.party_id', '=', filter.partyId);
+    if (filter.partyId !== undefined) query = query.where('b.party_id', '=', filter.partyId).where('b.party_unverified', '=', false);
   }
   const rows = await query
     .orderBy('b.starts_at', upcoming ? 'asc' : 'desc')
     .orderBy('b.id')
     .limit(options.limit ?? 200)
     .execute();
+  // Batch-check verified Zalo OA shared phones for any row whose public-page ZNS consent is still unproven (#8197).
+  const unprovenPhones = rows
+    .filter((r) => r.zns_consent_at !== null && r.zns_consent_version !== null && r.zns_consent_source === 'page_unverified')
+    .map((r) => r.phone);
+  const provenZaloPhones = unprovenPhones.length > 0 ? await verifiedZaloSharedPhones(ctx, unprovenPhones) : new Set<string>();
   // Dy's suggestions (#3103): one read of the open deals that might fit any unlinked booking of the page, then the fixed rule per booking.
   const unlinked = options.suggest === true ? rows.filter((r) => r.deal_id === null) : [];
-  const candidates = await openDealsFor(ctx, unlinked.map((r) => ({ partyId: r.party_id, email: r.email, phone: r.phone })));
-  return rows.map((r) => ({
-    id: r.id,
-    eventType: { id: r.type_id, slug: r.slug, title: r.title, active: r.active },
-    hostUserId: r.host_user_id,
-    hostUserIds: [r.host_user_id, ...r.hold_user_ids],
-    status: r.status,
-    startsAt: new Date(r.starts_at).toISOString(),
-    endsAt: new Date(r.ends_at).toISOString(),
-    timeZone: r.time_zone,
-    visitor: { name: r.visitor_name, email: r.email, phone: r.phone, note: r.note },
-    partyId: r.party_id,
-    calendarEventId: r.calendar_event_id as string,
-    meeting: { state: r.meeting_state, url: r.meeting_url },
-    deal:
-      r.deal_id !== null && r.deal_title !== null && r.deal_stage !== null && r.deal_status !== null
-        ? {
-            id: r.deal_id,
-            title: r.deal_title,
-            stage: r.deal_stage,
-            status: r.deal_status,
-            source: r.deal_link_source,
-          }
-        : null,
-    dealSuggestions: r.deal_id === null && options.suggest === true ? suggestDeals({ partyId: r.party_id, email: r.email, phone: r.phone }, candidates) : [],
-  }));
+  const candidates = await openDealsFor(ctx, unlinked.map((r) => ({ partyId: r.party_unverified ? null : r.party_id, email: r.email, phone: r.phone })));
+  return rows.map((r) => {
+    const znsRecorded = r.zns_consent_at !== null && r.zns_consent_version !== null;
+    const normalizedPhone = normalizeVietnamZnsPhone(r.phone);
+    const znsProven =
+      znsRecorded &&
+      (isProvenZnsConsentSource(r.zns_consent_source) ||
+        (r.zns_consent_source === 'page_unverified' && normalizedPhone !== null && provenZaloPhones.has(normalizedPhone)));
+    return {
+      id: r.id,
+      eventType: { id: r.type_id, slug: r.slug, title: r.title, active: r.active },
+      hostUserId: r.host_user_id,
+      hostUserIds: [r.host_user_id, ...r.hold_user_ids],
+      status: r.status,
+      startsAt: new Date(r.starts_at).toISOString(),
+      endsAt: new Date(r.ends_at).toISOString(),
+      timeZone: r.time_zone,
+      visitor: { name: r.visitor_name, email: r.email, phone: r.phone, note: r.note },
+      partyId: r.party_id,
+      partyUnverified: r.party_unverified,
+      znsConsent: { recorded: znsRecorded, proven: znsProven, source: r.zns_consent_source },
+      calendarEventId: r.calendar_event_id as string,
+      meeting: { state: r.meeting_state, url: r.meeting_url },
+      deal:
+        r.deal_id !== null && r.deal_title !== null && r.deal_stage !== null && r.deal_status !== null
+          ? {
+              id: r.deal_id,
+              title: r.deal_title,
+              stage: r.deal_stage,
+              status: r.deal_status,
+              source: r.deal_link_source,
+            }
+          : null,
+      dealSuggestions: r.deal_id === null && options.suggest === true ? suggestDeals({ partyId: r.party_unverified ? null : r.party_id, email: r.email, phone: r.phone }, candidates) : [],
+    };
+  });
 }
 
 // The member's own bookings that start between two instants and have not ended: the types they lead or held on their calendar, the same rule as the
@@ -1117,4 +1227,4 @@ export const bookingLiveTarget = defineQuery({
 });
 export const bookingQueries = [bookingList, bookingGet, dealBookings, bookingLiveTarget];
 
-export const bookingCommands = [bookingCreate, bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal];
+export const bookingCommands = [bookingCreate, bookingConfirm, bookingMailData, bookingMeetingSettle, bookingManage, bookingRemind, bookingCancel, bookingMove, bookingLinkDeal, bookingUnlinkDeal, bookingConfirmContact];

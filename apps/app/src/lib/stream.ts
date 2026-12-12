@@ -53,6 +53,9 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
         path === 'documents.list' ||
         path === 'ledger.period' ||
         path === 'ledger.account' ||
+        // The statements (B01, B02 and the like) and the HTKK check read the same entries too (#8172).
+        path === 'ledger.statements' ||
+        path === 'ledger.statementsHtkkCheck' ||
         path === 'vouchers.list' ||
         // The print view of one voucher (#6814) shows it as reversed once its entry is.
         path === 'vouchers.get' ||
@@ -78,7 +81,7 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     }
     case 'document': {
       // The sales invoice number gaps (#2140) read every recorded sale, so a new or voided document changes them.
-      if (path === 'documents.list' || path === 'parties.list' || path === 'parties.customers' || path === 'vat.salesNumberGaps') return true;
+      if (path === 'documents.list' || path === 'parties.list' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps') return true;
       const result = detail(query)?.result;
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }
@@ -128,6 +131,60 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
 
 export function invalidateHint(queryClient: QueryClient, hint: StreamHint): Promise<void> {
   return queryClient.invalidateQueries({ predicate: (query) => hintMatches(hint, query) });
+}
+
+// Several hints at once: one pass over the cache and one re-fetch of what any of them makes stale.
+export function invalidateHints(queryClient: QueryClient, hints: readonly StreamHint[]): Promise<void> {
+  if (hints.length === 0) return Promise.resolve();
+  return queryClient.invalidateQueries({ predicate: (query) => hints.some((hint) => hintMatches(hint, query)) });
+}
+
+// A burst of hints (a batch posting many entries sends one per entry) is refreshed once instead of once per hint (#8172). Hints wait in a set, so the same record twice counts once; they flush after QUIET_MS without a
+// new hint, and never later than MAX_WAIT_MS after the first one, so a steady stream still refreshes. `flush()` sends what waits at once (a resync, an access change, the stream stopping): a hint is never dropped.
+export const HINT_QUIET_MS = 400;
+export const HINT_MAX_WAIT_MS = 1_500;
+
+export interface HintBatcherDeps {
+  flush: (hints: StreamHint[]) => void;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  quietMs?: number;
+  maxWaitMs?: number;
+}
+
+export interface HintBatcher {
+  add: (hint: StreamHint) => void;
+  flush: () => void;
+}
+
+export function createHintBatcher(deps: HintBatcherDeps): HintBatcher {
+  const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const quietMs = deps.quietMs ?? HINT_QUIET_MS;
+  const maxWaitMs = deps.maxWaitMs ?? HINT_MAX_WAIT_MS;
+  const waiting = new Map<string, StreamHint>();
+  let quietTimer: unknown = null;
+  let maxTimer: unknown = null;
+
+  const flush = () => {
+    if (quietTimer !== null) clearTimer(quietTimer);
+    if (maxTimer !== null) clearTimer(maxTimer);
+    quietTimer = null;
+    maxTimer = null;
+    if (waiting.size === 0) return;
+    const hints = [...waiting.values()];
+    waiting.clear();
+    deps.flush(hints);
+  };
+
+  const add = (hint: StreamHint) => {
+    waiting.set(`${hint.type}:${hint.id}`, hint);
+    if (quietTimer !== null) clearTimer(quietTimer);
+    quietTimer = setTimer(flush, quietMs);
+    maxTimer ??= setTimer(flush, maxWaitMs);
+  };
+
+  return { add, flush };
 }
 
 const TYPES: ReadonlySet<string> = new Set(STREAM_HINT_TYPES);

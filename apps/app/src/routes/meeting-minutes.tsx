@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
-import { MEETING_PLACE_MAX, type MeetingLanguage, type MeetingSummaryTemplate } from '@ludy/kernel-contract';
+import { MEETING_PLACE_MAX, type MeetingLanguage, type MeetingSummaryTemplate, type MinutesVersion, type TranslationTarget } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -16,23 +16,51 @@ import { canCreateMeetingMinutesEnvelope, MeetingMinutesSignHandoff } from '../c
 import { memberLabel } from '../components/meeting-results.tsx';
 import { ErrorText, FieldError, ListSkeleton, fieldControl, fieldHintId } from '../components/ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { buildMinutes, type MinutesModel } from '../lib/minutes.ts';
+import { applyMinutesVersion, buildMinutes, type MinutesModel } from '../lib/minutes.ts';
 import { usePrintInLight } from '../lib/print.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { langTag } from '../lib/translation-targets.ts';
 
 // Reading the results is a sensitive read that leaves an audit row: no refetch on focus or remount.
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const DOTS = '………………………………';
 
-export function MinutesSheet({ model, company, title, place, template }: { model: MinutesModel; company: string; title: string; place: string; template: MeetingSummaryTemplate }) {
+export type MinutesDisplayMode = 'original' | 'translated' | 'bilingual';
+
+export function MinutesSheet({
+  model,
+  company,
+  title,
+  place,
+  template,
+  translatedVersion,
+  displayMode = 'original',
+}: {
+  model: MinutesModel;
+  company: string;
+  title: string;
+  place: string;
+  template: MeetingSummaryTemplate;
+  translatedVersion?: MinutesVersion | null | undefined;
+  displayMode?: MinutesDisplayMode | undefined;
+}) {
   const t = useTranslations('meetings');
-  const m = model;
+  const mode: MinutesDisplayMode = translatedVersion ? displayMode : 'original';
+  const translated = translatedVersion ? applyMinutesVersion(model, translatedVersion) : null;
+  const m = mode === 'translated' && translated ? translated : model;
+  const translatedLang = translatedVersion ? langTag(translatedVersion.language) : undefined;
+  const sheetLang = mode === 'translated' ? translatedLang : undefined;
   const clock = m.to
     ? t('minutes.timeRange', { from: m.from.time, to: m.to.time, day: m.from.day, month: m.from.month, year: m.from.year })
     : t('minutes.timeStart', { from: m.from.time, day: m.from.day, month: m.from.month, year: m.from.year });
   return (
-    <article className="minutes-sheet mx-auto max-w-[210mm] space-y-4 bg-card p-4 text-[13px] sm:p-8 leading-relaxed text-card-foreground shadow-sm print:p-0 print:shadow-none" data-testid="minutes-sheet">
+    <article
+      className="minutes-sheet mx-auto max-w-[210mm] space-y-4 bg-card p-4 text-[13px] sm:p-8 leading-relaxed text-card-foreground shadow-sm print:p-0 print:shadow-none"
+      lang={sheetLang}
+      data-minutes-mode={mode}
+      data-testid="minutes-sheet"
+    >
       <header className="space-y-3">
         {/* Capitals kept: the company name on the head of a printed minutes sheet, as Vietnamese practice sets it (#6147). */}
         <p className="text-sm font-semibold uppercase">{company}</p>
@@ -93,6 +121,15 @@ export function MinutesSheet({ model, company, title, place, template }: { model
                 <p className="whitespace-pre-wrap">{s.text}</p>
               </div>
             ))}
+            {mode === 'bilingual' && translated && translated.sections.length > 0 && (
+              <div className="space-y-1 border-t border-border pt-2" lang={translatedLang} data-testid="minutes-bilingual-content">
+                {translated.sections.map((s, i) => (
+                  <p key={`${s.key ?? 'tr'}-${i}`} className="whitespace-pre-wrap">
+                    {s.text}
+                  </p>
+                ))}
+              </div>
+            )}
           </section>
 
           <section className="space-y-2">
@@ -100,10 +137,20 @@ export function MinutesSheet({ model, company, title, place, template }: { model
             {m.conclusions.length === 0 ? (
               <p>{t('minutes.noConclusions')}</p>
             ) : (
-              <ul className="list-disc pl-6">
-                {m.conclusions.map((c, i) => (
-                  <li key={`${i}-${c}`}>{c}</li>
-                ))}
+              <ul className="list-disc pl-6" data-testid={mode === 'bilingual' ? 'minutes-bilingual-conclusions' : undefined}>
+                {m.conclusions.map((c, i) => {
+                  const translatedLine = mode === 'bilingual' ? translated?.conclusions[i] : undefined;
+                  return (
+                    <li key={`${i}-${c}`} className="break-inside-avoid">
+                      <span>{c}</span>
+                      {translatedLine && translatedLine !== c && (
+                        <span className="block text-muted-foreground" lang={translatedLang}>
+                          {translatedLine}
+                        </span>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
@@ -126,14 +173,24 @@ export function MinutesSheet({ model, company, title, place, template }: { model
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {m.actions.map((a, i) => (
-                    <TableRow key={`${i}-${a.title}`} className="break-inside-avoid border-b-0 hover:bg-transparent" data-testid="minutes-action">
-                      <TableCell className="border border-foreground px-2 py-1 text-center">{i + 1}</TableCell>
-                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.title}</TableCell>
-                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.owner ?? DOTS}</TableCell>
-                      <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.due ?? DOTS}</TableCell>
-                    </TableRow>
-                  ))}
+                  {m.actions.map((a, i) => {
+                    const translatedTitle = mode === 'bilingual' ? translated?.actions[i]?.title : undefined;
+                    return (
+                      <TableRow key={`${i}-${a.title}`} className="break-inside-avoid border-b-0 hover:bg-transparent" data-testid="minutes-action">
+                        <TableCell className="border border-foreground px-2 py-1 text-center">{i + 1}</TableCell>
+                        <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">
+                          <span>{a.title}</span>
+                          {translatedTitle && translatedTitle !== a.title && (
+                            <span className="block text-muted-foreground" lang={translatedLang}>
+                              {translatedTitle}
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.owner ?? DOTS}</TableCell>
+                        <TableCell className="border border-foreground px-2 py-1 whitespace-normal [overflow-wrap:anywhere]">{a.due ?? DOTS}</TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             )}
@@ -172,10 +229,13 @@ export function placeSaveInput(meetingId: string, value: string, basedOn: string
 
 export function MeetingMinutesPage() {
   const t = useTranslations('meetings');
+  const tt = useTranslations('meetings.translationTargets');
   const { slug, id } = useParams({ strict: false }) as { slug: string; id: string };
   // What the person typed since the page opened plus the meeting updatedAt it loaded from (#5013, #6054).
   const [typed, setTyped] = useState<PlaceDraft | null>(null);
   const [reloadingPlace, setReloadingPlace] = useState(false);
+  const [viewMode, setViewMode] = useState<MinutesDisplayMode>('original');
+  const [viewLang, setViewLang] = useState<TranslationTarget | null>(null);
   const placeRef = useRef<HTMLInputElement>(null);
   // Paper gets the light theme while printing, whatever the screen uses.
   usePrintInLight();
@@ -233,9 +293,13 @@ export function MeetingMinutesPage() {
   const model = buildMinutes(meeting.data, results.data, (userId) => memberLabel(members, userId, t('results.unknownMember')));
   const originalLanguage: MeetingLanguage =
     versions.data?.from ?? ((meeting.data as { language?: MeetingLanguage }).language === 'en' ? 'en' : 'vi');
-  const availableDocxLanguages = (versions.data?.versions ?? [])
+  const publishedVersions = versions.data?.versions ?? [];
+  const availableDocxLanguages = publishedVersions
     .map((v) => v.language)
     .filter((lang): lang is MeetingLanguage => (lang === 'vi' || lang === 'en') && lang !== originalLanguage);
+  const versionNames: Record<TranslationTarget, string> = { en: tt('names.en'), vi: tt('names.vi'), zh: tt('names.zh'), ja: tt('names.ja'), ko: tt('names.ko') };
+  const activeVersion = (viewLang ? publishedVersions.find((v) => v.language === viewLang) : null) ?? publishedVersions[0] ?? null;
+  const effectiveViewMode: MinutesDisplayMode = activeVersion ? viewMode : 'original';
   return frame(
     <div className="space-y-4">
       <div className="space-y-3 print:hidden">
@@ -326,9 +390,64 @@ export function MeetingMinutesPage() {
             />
           )}
         </div>
+        {model.published && publishedVersions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('minutes.viewLanguageLabel')} data-testid="minutes-language-switch">
+            <Button
+              type="button"
+              size="sm"
+              className={PHONE_TARGET}
+              variant={effectiveViewMode === 'original' ? 'secondary' : 'outline'}
+              aria-pressed={effectiveViewMode === 'original'}
+              data-testid="minutes-view-original"
+              onClick={() => setViewMode('original')}
+            >
+              {t('minutes.viewOriginal')}
+            </Button>
+            {publishedVersions.map((v) => (
+              <Button
+                key={v.language}
+                type="button"
+                size="sm"
+                className={PHONE_TARGET}
+                variant={effectiveViewMode === 'translated' && activeVersion?.language === v.language ? 'secondary' : 'outline'}
+                aria-pressed={effectiveViewMode === 'translated' && activeVersion?.language === v.language}
+                lang={langTag(v.language)}
+                data-testid={`minutes-view-${v.language}`}
+                onClick={() => {
+                  setViewLang(v.language);
+                  setViewMode('translated');
+                }}
+              >
+                {versionNames[v.language]}
+              </Button>
+            ))}
+            <Button
+              type="button"
+              size="sm"
+              className={PHONE_TARGET}
+              variant={effectiveViewMode === 'bilingual' ? 'secondary' : 'outline'}
+              aria-pressed={effectiveViewMode === 'bilingual'}
+              data-testid="minutes-view-bilingual"
+              onClick={() => {
+                if (activeVersion) setViewLang(activeVersion.language);
+                setViewMode('bilingual');
+              }}
+            >
+              {t('minutes.viewBilingual')}
+            </Button>
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">{t('minutes.printHint')}</p>
       </div>
-      <MinutesSheet model={model} company={org.data.name} title={meeting.data.title} place={place} template={meeting.data.summaryTemplate} />
+      <MinutesSheet
+        model={model}
+        company={org.data.name}
+        title={meeting.data.title}
+        place={place}
+        template={meeting.data.summaryTemplate}
+        translatedVersion={activeVersion}
+        displayMode={effectiveViewMode}
+      />
     </div>,
   );
 }

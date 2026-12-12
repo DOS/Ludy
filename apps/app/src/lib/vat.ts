@@ -2,7 +2,7 @@
 // the period again (zVatPeriod); these helpers only build it and pick a sensible default.
 import { z } from 'zod';
 import { vietnamToday } from '@ludy/kernel-contract';
-import { toUnits } from './decimal.ts';
+import { fromUnits, isZeroAmount, toUnits } from './decimal.ts';
 import { readSearch, type Defined } from './search.ts';
 import { normalizeAmount } from './vouchers.ts';
 
@@ -137,3 +137,23 @@ export const INDICATOR_GLOSS: Record<string, string> = {
   '34': 'Total sales',
   '35': 'Total VAT on sales',
 };
+
+// Output invoices (main and supplementary) with VAT in the 'other' rate bucket (#8166): no form indicator includes that VAT,
+// so the return would under-declare it and the XML export is refused. Keyed on VAT, not on taxable value.
+export interface OtherRateInvoice {
+  id: string;
+  issueDate: string;
+  series: string;
+  number: string;
+  partyName: string;
+  rates: Array<{ rate: string; taxable: string; vat: string }>;
+  otherRate?: 'khac' | 'unreadable' | undefined;
+}
+
+export function otherRateVatInvoices<T extends OtherRateInvoice>(report: { output: { documents: T[] }; supplementary: { documents: T[] } }): T[] {
+  return [...report.output.documents, ...report.supplementary.documents].filter((d) => d.rates.some((r) => r.rate === 'other' && !isZeroAmount(r.vat)));
+}
+
+export function otherRateVatOf(invoice: OtherRateInvoice): string {
+  return fromUnits(invoice.rates.filter((r) => r.rate === 'other').reduce((sum, r) => sum + toUnits(r.vat), 0n));
+}

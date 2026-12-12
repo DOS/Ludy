@@ -56,9 +56,7 @@ const CASH_PREFIXES = ['111', '112'];
 // whatever the party or the reversal), counted only when it is a debit balance. So an account overdrawn on its own (a credit balance of 112) adds nothing here, as it adds nothing to the card, and
 // the opening cash equals `finance.overview`'s cash figure for the same day (a DB test pins that).
 async function openingCash(ctx: QueryContext, entity: string, today: string): Promise<string> {
-  const rows = await balances(ctx, entity, null, today, false)
-    .where((eb) => eb.or(CASH_PREFIXES.map((prefix) => eb('l.account_code', 'like', `${prefix}%`))))
-    .execute();
+  const rows = await balances(ctx, entity, null, today, false, CASH_PREFIXES).execute();
   const net = new Map<string, DecimalValue>();
   for (const r of rows) net.set(r.account_code, (net.get(r.account_code) ?? new Decimal(0)).plus(r.debit ?? '0').minus(r.credit ?? '0'));
   return canonical([...net.values()].reduce((total, v) => (v.greaterThan(0) ? total.plus(v) : total), new Decimal(0)));

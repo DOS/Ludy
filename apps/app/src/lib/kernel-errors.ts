@@ -298,7 +298,9 @@ export const KERNEL_ERROR_CODES = [
   'BOOKING_ZNS_DISABLED',
   'BOOKING_ZNS_CHANNEL_INACTIVE',
   'BOOKING_ZNS_NO_CONSENT',
+  'BOOKING_ZNS_CONSENT_UNPROVEN',
   'BOOKING_ZNS_INVALID_PHONE',
+  'BOOKING_ZNS_PHONE_CAP_REACHED',
   'BOOKING_ZNS_CAP_REACHED',
   'BOOKING_ZNS_CAP_BELOW_UNIT',
   'SHIPPING_GHN_CHANNEL_INACTIVE',
@@ -944,6 +946,7 @@ export const KERNEL_ERROR_CODES = [
   'MINUTES_VERSION_TOO_LARGE',
   'MINUTES_VERSION_NOT_FOUND',
   'MINUTES_VERSION_STAGE',
+  'FOLLOWUP_BILINGUAL_STYLE',
   // The glossary an org keeps (Meetings #4043).
   'GLOSSARY_TERM_NOT_FOUND',
   'GLOSSARY_TERM_TAKEN',
@@ -1988,6 +1991,11 @@ export const KERNEL_ERROR_CODES = [
   'BANK_LINE_MISMATCH',
   'BANK_LINE_PROPOSED',
   'BANK_LINE_MATCHED',
+  'BANK_LINK_NOT_FOUND',
+  'VOUCHER_NOT_FOUND',
+  'VOUCHER_ALREADY_ATTACHED',
+  'VOUCHER_ALREADY_LINKED',
+  'VOUCHER_REVERSED',
   // Files, uploads and exports.
   'TOO_LARGE',
   'TOO_MANY_FILES',
@@ -2010,9 +2018,13 @@ export const KERNEL_ERROR_CODES = [
   'AUDIT_EXPORT_TOO_LARGE',
   'AUDIT_RANGE',
   'PERIOD_TOO_LARGE',
+  // The journal's next page names an entry that is not one of this entity's (#8172); the screen reads the pages it follows from the list, so a person meets it only after a reload.
+  'JOURNAL_CURSOR_NOT_FOUND',
   'TAX_CODE_REQUIRED',
   'PERIOD_KIND_MISMATCH',
   'TAXPAYER_NAME_REQUIRED',
+  // The 01/GTGT XML is refused while output VAT sits in the other rate bucket (#8166); the VAT screen lists the invoices.
+  'OTHER_RATE_VAT',
   'SLUG_MISMATCH',
   // AI agents: the chart, templates, agents, budgets and tasks (ADR-0029, issue #258).
   'MODULE_DISABLED',

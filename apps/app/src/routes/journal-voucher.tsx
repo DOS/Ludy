@@ -8,6 +8,7 @@ import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { PartyCombobox } from '../components/party-combobox.tsx';
 import { AdvanceOpenHint } from '../components/advance-open-hint.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { DateInput } from '../components/date-input.tsx';
@@ -200,14 +201,12 @@ export function JournalVoucherFormPanel({ slug, onClose, copyFrom }: { slug: str
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
-                  <NativeSelect {...linked(lineProblem === 'party')} aria-label={t('lineParty', { line })} className="w-full" value={l.partyId} onChange={(e) => setLine(l.key, { partyId: e.target.value })}>
-                    <NativeSelectOption value="">{needsParty(account(l)) ? t('chooseParty') : t('noParty')}</NativeSelectOption>
-                    {(parties.data ?? []).map((p) => (
-                      <NativeSelectOption key={p.id} value={p.id}>
-                        {p.taxCode ? `${p.name} (${p.taxCode})` : p.name}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
+                  <PartyCombobox
+                    value={l.partyId}
+                    noneLabel={needsParty(account(l)) ? t('chooseParty') : t('noParty')}
+                    inputProps={{ ...linked(lineProblem === 'party'), 'aria-label': t('lineParty', { line }) }}
+                    onChange={(partyId) => setLine(l.key, { partyId })}
+                  />
                   <AmountInput
                     {...linked(amountInvalid)}
                     aria-label={t('lineDebit', { line })}

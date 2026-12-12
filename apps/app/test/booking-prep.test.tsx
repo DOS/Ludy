@@ -53,6 +53,8 @@ const booking = (over: Partial<BookingItem> = {}): BookingItem =>
     startsAt: new Date(Date.now() + 3_600_000).toISOString(),
     endsAt: new Date(Date.now() + 5_400_000).toISOString(),
     partyId: `${ID}30`,
+    partyUnverified: false,
+    znsConsent: { recorded: false, proven: false, source: null },
     ...over,
   }) as BookingItem;
 

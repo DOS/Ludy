@@ -19,21 +19,28 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { DateInput } from '../components/date-input.tsx';
+import { DecimalInput } from '../components/decimal-input.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { defaultCashRegisterSeries, quickRetailPresetSeriesId, seriesKindOf } from '../lib/einvoice-connections.ts';
 import { reasonButtonOff, reasonFill } from '../lib/einvoice-reason.ts';
+import { decimalToSend, showDecimal } from '../lib/decimal-input.ts';
 import { applyPrevious } from '../lib/invoice-copy.ts';
 import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
+import { useDebouncedValue } from '../lib/use-debounced-value.ts';
 import { appendSource, bookingDay, bookingSourceText, dealSourceText } from '../lib/invoice-crm-source.ts';
 import { ClientError, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient, uploadAgreement } from '../lib/api.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } from '../lib/project-acceptance-pdf.ts';
 
+// How long the invoice form stays still before the live check asks the server (#8172).
+const CHECK_DEBOUNCE_MS = 300;
 const NUM = 'text-right tabular-nums';
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 const vatRateOptionsFor = (current: string): readonly string[] => (current === '' || (VAT_RATES as readonly string[]).includes(current) ? VAT_RATES : [...VAT_RATES, current]);
@@ -73,7 +80,8 @@ const quickRetailForm = (series: readonly { id: string; symbol: string; isDefaul
     buyer: { ...form.buyer, kind: 'consumer' },
   };
 };
-const fromDraft = (d: EInvoiceDraft): FormState => ({
+// A quantity or a price comes from the server as a plain decimal ("1.5", "12500.5"): it enters the form once, written the reader's way, so what is on screen reads back as the same number (#8169).
+export const fromDraft = (d: EInvoiceDraft, locale: Locale): FormState => ({
   draftId: d.id,
   buyerAi: false,
   date: d.date,
@@ -82,11 +90,12 @@ const fromDraft = (d: EInvoiceDraft): FormState => ({
   seriesId: d.seriesId ?? '',
   correction: d.correction,
   buyer: { kind: d.buyer.kind as BuyerKind, partyId: d.buyer.partyId, taxCode: d.buyer.taxCode ?? '', name: d.buyer.name ?? '', address: d.buyer.address ?? '', email: d.buyer.email ?? '', identityKind: d.buyer.identity?.kind ?? '', identity: d.buyer.identity?.value ?? '', nationality: d.buyer.identity?.nationality ?? '' },
-  lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate, ai: null })),
+  lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: null })),
 });
 const orNull = (value: string): string | null => (value.trim() === '' ? null : value.trim());
-// The form as the server takes it. A quantity or price that is not yet a number goes as typed, and the server's check says so on the field.
-const toInput = (s: FormState): EInvoiceDraftForm => ({
+// The form as the server takes it. A quantity or price is read the reader's way ("1.500.000", "1,5") into the plain decimal; one that is empty or unclear goes
+// as empty, so the server's check says so on the field and the app never picks a meaning (#8169).
+const toInput = (s: FormState, locale: Locale): EInvoiceDraftForm => ({
   date: s.date,
   saleDate: s.saleDate === '' ? null : s.saleDate,
   lateReason: orNull(s.lateReason),
@@ -109,7 +118,7 @@ const toInput = (s: FormState): EInvoiceDraftForm => ({
               ? { kind: s.buyer.identityKind, value: s.buyer.identity.trim(), nationality: s.buyer.identityKind === 'passport' ? (orNull(s.buyer.nationality)?.toUpperCase() ?? null) : null }
               : null,
         },
-  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: l.quantity.trim(), unitPrice: l.unitPrice.trim(), vatRate: l.vatRate })),
+  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: decimalToSend(l.quantity, locale), unitPrice: decimalToSend(l.unitPrice, locale, { signed: s.correction?.kind === 'adjustment' }), vatRate: l.vatRate })),
 });
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.einvoice.key() });
@@ -118,8 +127,8 @@ const isBlankLine = (l: LineState) => l.description.trim() === '' && l.unit.trim
 
 // What the coworker proposed, put into the form (#2505). The proposed lines take the place of the blank ones, or follow the lines a person already wrote (at most what a draft holds); the buyer is
 // filled only while the form has none of its own. Everything is marked as the coworker's until it is edited, and nothing is saved.
-function applySuggestion(s: FormState, proposal: EInvoiceSuggested): FormState {
-  const proposed: LineState[] = proposal.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate, ai: l.vatFrom }));
+export function applySuggestion(s: FormState, proposal: EInvoiceSuggested, locale: Locale): FormState {
+  const proposed: LineState[] = proposal.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: showDecimal(l.quantity, locale), unitPrice: showDecimal(l.unitPrice, locale), vatRate: l.vatRate, ai: l.vatFrom }));
   const kept = s.lines.filter((l) => !isBlankLine(l));
   const lines = [...kept, ...proposed].slice(0, EINVOICE_DRAFT_MAX_LINES);
   const b = s.buyer;
@@ -352,21 +361,25 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const t = useTranslations('salesInvoices');
   const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const [form, setForm] = useState(initial);
   const [sourceInvoice, setSourceInvoice] = useState<{ draftId: string; buyerPartyId: string } | null>(null);
   const [aiText, setAiText] = useState('');
   // The buyer of the invoice copied last: a second copy replaces that buyer, never one a person typed or a proposal brought.
   const copiedBuyer = useRef<string | null>(null);
-  const deferred = useDeferredValue(form);
-  const input = useMemo(() => ({ ...toInput(deferred), correction: deferred.correction ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis } : null }), [deferred]);
+  // The live check asks the server once the form has stayed still for CHECK_DEBOUNCE_MS (#8172), not on every keystroke. While it waits, or while the answer for the new text is on its way, the answer on screen is
+  // the previous text's: it is shown as pending and Save waits, so a person never saves on a result of older text (the server validates the save again, as before).
+  const deferred = useDebouncedValue(form, CHECK_DEBOUNCE_MS);
+  const input = useMemo(() => ({ ...toInput(deferred, locale), correction: deferred.correction ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis } : null }), [deferred, locale]);
   const check = useQuery({ ...orpc.einvoice.drafts.check.queryOptions({ input }), placeholderData: (previous) => previous });
   const save = useMutation({
-    mutationFn: () => client.einvoice.drafts.save({ ...toInput(form), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
+    mutationFn: () => client.einvoice.drafts.save({ ...toInput(form, locale), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
     onSuccess: async () => {
       await refresh();
       onClose();
     },
   });
+  const checkPending = deferred !== form || check.isPlaceholderData;
   const issues = check.data?.issues ?? [];
   // What cannot be stored yet (a date, a quantity or a price that is not a value): the rest is saved with its issues shown.
   const unsaveable = issues.some((i) => (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code)) || check.data === undefined;
@@ -464,14 +477,14 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
         onCopy={(invoice) => {
           // The counts come from the form as it is now; the form itself changes through the updater, so a proposal that lands in the same tick is not overwritten.
           const replaceBuyerOf = copiedBuyer.current;
-          const done = applyPrevious(form, invoice, replaceBuyerOf);
+          const done = applyPrevious(form, invoice, replaceBuyerOf, locale);
           copiedBuyer.current = invoice.buyer.partyId;
-          setForm((s) => applyPrevious(s, invoice, replaceBuyerOf).state);
+          setForm((s) => applyPrevious(s, invoice, replaceBuyerOf, locale).state);
           return { added: done.added, rateChanged: done.rateChanged };
         }}
       />
       <CrmSource onAdd={(sentence) => setAiText((text) => appendSource(text, sentence, EINVOICE_SUGGEST_TEXT_MAX))} />
-      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal))} />
+      <CoworkerBox date={form.date} room={EINVOICE_DRAFT_MAX_LINES - form.lines.filter((l) => !isBlankLine(l)).length} legalEntityId={legalEntityId} invoiceSource={sourceInvoice} buyerPartyId={form.buyer.kind !== 'consumer' ? form.buyer.partyId : null} text={aiText} onText={setAiText} onProposal={(proposal) => setForm((s) => applySuggestion(s, proposal, locale))} />
       {form.buyerAi && (
         <p className="mt-3 text-xs text-subtle-foreground" data-testid="invoice-buyer-ai">
           <Badge variant="proposal">{t('ai.badge')}</Badge> <span className="ml-1">{t('ai.buyerNote')}</span>
@@ -534,31 +547,31 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
             <div key={index}>
             <div className={`grid items-end gap-2 sm:grid-cols-[2fr_0.6fr_0.8fr_1fr_0.8fr_1fr_auto]${line.ai !== null ? ' rounded-md border border-dashed border-proposal/60 p-2' : ''}`} data-testid="invoice-line">
               <div className="space-y-1">
-                <Label htmlFor={`${id}-d${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-d${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('description')}
                 </Label>
                 <Input id={`${id}-d${index}`} value={line.description} maxLength={500} aria-invalid={bad(at('description'))} onChange={(e) => setLine(index, { description: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-u${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-u${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('unit')}
                 </Label>
                 <Input id={`${id}-u${index}`} value={line.unit} maxLength={50} onChange={(e) => setLine(index, { unit: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-q${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-q${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('quantity')}
                 </Label>
-                <Input id={`${id}-q${index}`} value={line.quantity} inputMode="decimal" aria-invalid={bad(at('quantity'))} onChange={(e) => setLine(index, { quantity: e.target.value })} />
+                <DecimalInput id={`${id}-q${index}`} value={line.quantity} aria-invalid={bad(at('quantity'))} onChange={(quantity) => setLine(index, { quantity })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-p${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-p${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('unitPrice')}
                 </Label>
-                <Input id={`${id}-p${index}`} value={line.unitPrice} inputMode={form.correction?.kind === 'adjustment' ? 'text' : 'decimal'} aria-invalid={bad(at('unitPrice'))} onChange={(e) => setLine(index, { unitPrice: e.target.value })} />
+                <DecimalInput id={`${id}-p${index}`} value={line.unitPrice} signed={form.correction?.kind === 'adjustment'} aria-invalid={bad(at('unitPrice'))} onChange={(unitPrice) => setLine(index, { unitPrice })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-v${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-v${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('vatRate')}
                 </Label>
                 <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
@@ -607,6 +620,11 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       </dl>
       <p className="mt-1 text-xs text-subtle-foreground">{t('computedHint')}</p>
 
+      {checkPending && (
+        <p className="mt-2 text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-check-pending">
+          {t('checkPending')}
+        </p>
+      )}
       {issues.length > 0 && (
         <Alert className="mt-3" data-testid="invoice-issues">
           <AlertDescription>
@@ -622,7 +640,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button className="min-h-11 min-w-11" loading={save.isPending} disabled={unsaveable} onClick={() => save.mutate()} data-testid="invoice-save">
+        <Button className="min-h-11 min-w-11" loading={save.isPending} disabled={unsaveable || checkPending} onClick={() => save.mutate()} data-testid="invoice-save">
           {t('save')}
         </Button>
         <Button className="min-h-11 min-w-11" variant="ghost" onClick={onClose}>
@@ -1167,9 +1185,28 @@ const DRAFT_ERRORS = [
 type DraftErrorCode = (typeof DRAFT_ERRORS)[number];
 const isDraftError = (code: string): code is DraftErrorCode => (DRAFT_ERRORS as readonly string[]).includes(code);
 
+// Deleting a draft cannot be taken back, so the button asks first, naming the buyer, the total and the date (#8169).
+export function DraftDeleteAction({ draft, pending, onDelete }: { draft: EInvoiceDraftSummary; pending: boolean; onDelete: () => void }) {
+  const t = useTranslations('salesInvoices');
+  const f = useFormat();
+  return (
+    <ConfirmDialog
+      title={t('deleteConfirm.title', { total: f.money(draft.total, 'VND') })}
+      description={t('deleteConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
+      confirm={t('deleteConfirm.yes')}
+      cancel={t('deleteConfirm.keep')}
+      destructive
+      render={<Button variant="ghost" size="sm" loading={pending} data-testid="invoice-delete" />}
+      onConfirm={onDelete}
+    >
+      {t('delete')}
+    </ConfirmDialog>
+  );
+}
+
 // Asking to issue a draft (ADR-0044 point 3): the request is made here and the approval is an owner's or an admin's, who may be the one asking when nobody else can
 // approve (the one-person path). The approval needs a fresh second factor; where another person must approve, the request waits in the Inbox.
-function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canApprove: boolean }) {
+export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canApprove: boolean }) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
   const [requestKey] = useState(() => crypto.randomUUID());
@@ -1202,9 +1239,18 @@ function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary; canAp
     <div className="mt-2" data-testid="invoice-issue">
       {notice === null && !stepUp && (
         <div className="inline-flex items-center gap-1.5">
-          <Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} disabled={busy} onClick={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())} data-testid="invoice-issue-button" title={t('issueHint')}>
+          {/* An issued invoice cannot be edited or taken back, so the button asks first, naming the buyer and the total (#8169). */}
+          <ConfirmDialog
+            disabled={busy}
+            title={t('issueConfirm.title', { total: f.money(draft.total, 'VND') })}
+            description={t('issueConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
+            confirm={t('issueConfirm.yes')}
+            cancel={t('issueConfirm.keep')}
+            render={<Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} data-testid="invoice-issue-button" title={t('issueHint')} />}
+            onConfirm={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())}
+          >
             {t('issue')}
-          </Button>
+          </ConfirmDialog>
           <InfoPopover label={t('issue')} side="top" align="start">
             {t('issueHintInfo')}
           </InfoPopover>
@@ -1286,6 +1332,7 @@ function EodTransmissionAlert({ draft }: { draft: EInvoiceDraftSummary }) {
 export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSearch } = {}) {
   const t = useTranslations('salesInvoices');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const entity = useChosenEntity();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const org = useQuery(orpc.org.get.queryOptions());
@@ -1365,7 +1412,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
             {
               ...blankLine(),
               description: prefillDescription,
-              ...(prefill?.unitPrice ? { unitPrice: prefill.unitPrice } : {}),
+              ...(prefill?.unitPrice ? { unitPrice: showDecimal(prefill.unitPrice, locale) } : {}),
               ...(prefill?.vatRate ? { vatRate: prefill.vatRate } : {}),
             },
           ],
@@ -1388,7 +1435,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       setEditing(blankForm(defaultSeries?.id ?? ''));
       return;
     }
-    setEditing(fromDraft(await client.einvoice.drafts.get({ draftId })));
+    setEditing(fromDraft(await client.einvoice.drafts.get({ draftId }), locale));
   };
 
   return (
@@ -1536,9 +1583,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
                     <Button variant="ghost" size="sm" disabled={activeForm !== null} onClick={() => void open(d.id)} data-testid="invoice-edit">
                       {t('edit')}
                     </Button>
-                    <Button variant="ghost" size="sm" loading={remove.isPending && remove.variables === d.id} onClick={() => remove.mutate(d.id)} data-testid="invoice-delete">
-                      {t('delete')}
-                    </Button>
+                    <DraftDeleteAction draft={d} pending={remove.isPending && remove.variables === d.id} onDelete={() => remove.mutate(d.id)} />
                   </span>
                 )}
               </TableCell>

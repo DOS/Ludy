@@ -12,6 +12,7 @@ import { SIGNAL_PARTIAL_VIEW_CODE } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -68,6 +69,7 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, $6), ($1, $2, 2, $4, 0, $5, $6)`,
           [orgId, entry, debit, credit, amount, entity],
         );
+        await syncPeriodBalanceDelta(c, orgId, entry);
         await c.query('COMMIT');
       });
     const read = async (userId: string, input: unknown = {}) => rt.query<Record<string, unknown>>('finance.mcp.overview', input, { actor: mcp(userId, await grant(userId)), orgId });

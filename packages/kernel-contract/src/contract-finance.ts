@@ -86,6 +86,7 @@ import {
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
+import { zCostingProfitabilityInput, zCostingProfitabilityReport } from './finance-costing.ts';
 import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import { zFinanceRiskControlSummary, zFinanceRiskControlSummaryInput } from './finance-risk-control.ts';
 import {
@@ -266,6 +267,8 @@ import {
 } from './supplier-bank.ts';
 import {
   zBankSupplierMatch,
+  zBankSupplierMatches,
+  zBankSupplierMatchesInput,
   zSupplierPayableLine,
   zSupplierPayableLineAsk,
   zSupplierPayableList,
@@ -421,6 +424,7 @@ import {
   zStaffAdvancesInput,
 } from './staff-advances.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
+import { zCashCountWorksheet, zCashCountWorksheetInput } from './cash-count.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
@@ -506,6 +510,9 @@ import {
   zBankFeedMap,
   zBankImportPreview,
   zBankImportResult,
+  zBankLinkVoucherInput,
+  zBankLinkVoucherResult,
+  zBankLinkableVouchers,
   zBankLineVoucher,
   zBankLines,
   zBankMatchGroups,
@@ -514,6 +521,8 @@ import {
   zBankPayrollExplainAsk,
   zBankPayrollExplanation,
   zBankPayrollMatch,
+  zBankPayrollMatches,
+  zBankPayrollMatchesInput,
   zBankPlatformLines,
   zBankSignDepositExplainAsk,
   zBankSignDepositExplanation,
@@ -523,13 +532,20 @@ import {
   zBankSignDepositMatches,
   zBankSignDepositMatchesInput,
   zBankStatementImport,
+  zBankUnlinkVoucherInput,
+  zBankUnlinkVoucherResult,
   zStatementLines,
 } from './bank-statement.ts';
 import { zMisaCode, zMisaGoodsCode } from './misa-goods.ts';
 
 export const financeContractParts = {
   journal: {
-    list: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.array(zJournalEntry)),
+    // Newest first. limit (up to 1000) and before (the id of the last entry of the page shown) read the journal a page at a time (#8172); without a limit the newest 1000 come back, as before.
+    list: oc
+      .input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional(), limit: z.number().int().min(1).max(1000).optional(), before: zId.optional() }))
+      .output(z.array(zJournalEntry)),
+    // How many entries the same filters match, for "N of M" (#8172). JOURNAL_CURSOR_NOT_FOUND (404) when `before` names no entry of the org.
+    count: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.object({ total: z.number().int().nonnegative() })),
     // One entry, for example the one a reversal proposal names.
     get: oc.input(z.object({ id: zId })).output(zJournalEntry),
   },
@@ -1152,6 +1168,10 @@ export const financeContractParts = {
   // period against the period before, the six months' results and the expense mix, all read from the books; explain is the finance coworker's sentence on the
   // biggest change, asked of the model outside any transaction from the aggregated figures only, and its text is dropped when it states a number the figures
   // do not hold (ai says why there is none).
+  // The cash count worksheet (kiểm quỹ, #8158 slice 1), every role, read only: the book balance of each cash account (111) of one legal entity on a date. The count, the difference and the voucher it starts are the SPA's.
+  cashCount: {
+    worksheet: oc.input(zCashCountWorksheetInput).output(zCashCountWorksheet),
+  },
   financeCashForecast: {
     get: oc.input(zFinanceCashForecastInput).output(zCashForecast),
     explain: oc.input(zFinanceCashForecastExplainAsk).output(zCashForecastExplanation),
@@ -1196,6 +1216,10 @@ export const financeContractParts = {
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
   financePeriodic: {
     checklist: oc.input(zFinancePeriodicChecklistInput).output(zFinancePeriodicChecklist),
+  },
+  // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
+  financeCosting: {
+    profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of
@@ -1299,7 +1323,8 @@ export const financeContractParts = {
   // party, and the general ledger of one account. The Excel workbook is GET /api/export/ledger.xlsx?period=<period>.
   ledger: {
     period: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zLedgerReport),
-    account: oc.input(z.object({ period: zLedgerPeriod, accountCode: zAccountCode, legalEntityId: zId.optional() })).output(zAccountLedger),
+    // offset and limit (1 to 500) ask for a window of the account's lines (#8172); without a limit every line comes back. total is the number of lines of the whole account, the figures are those of the whole account.
+    account: oc.input(z.object({ period: zLedgerPeriod, accountCode: zAccountCode, legalEntityId: zId.optional(), offset: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(500).optional() })).output(zAccountLedger),
     // Issue #154: the DRAFT B01-DNN at the period's last day and B02-DNN for the period. The Excel workbook is
     // GET /api/export/statements.xlsx?period=<period>.
     statements: oc.input(z.object({ period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zFinancialStatements),
@@ -1381,8 +1406,12 @@ export const financeContractParts = {
     lineVoucher: oc.input(z.object({ bankLineId: zId })).output(zBankLineVoucher),
     // The payroll payments a money-out line may be, by amount (#2532); owners and admins.
     payrollMatch: oc.input(z.object({ bankLineId: zId })).output(zBankPayrollMatch),
+    // Batched lookup of payroll payments across up to 100 open money-out bank lines (#8170); owners and admins.
+    payrollMatches: oc.input(zBankPayrollMatchesInput).output(zBankPayrollMatches),
     // The approved supplier payments a money-out line may be, by amount and the rules of the payment (#3700 S3c); owners and admins. The settlement is asked for with inbox.request.
     supplierMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSupplierMatch),
+    // Batched lookup of approved supplier payments across up to 100 open money-out bank lines (#8170); owners and admins.
+    supplierMatches: oc.input(zBankSupplierMatchesInput).output(zBankSupplierMatches),
     // Completed non-confidential eSign envelopes whose frozen deposit amount and CK-<CODE> memo match an open money-in bank line (#4723). Read-only prefill hint, zero auto-posting.
     signDepositMatch: oc.input(z.object({ bankLineId: zId })).output(zBankSignDepositMatch),
     // Batched lookup of post-sign VietQR deposit matches across up to 50 open money-in bank lines (#4837).
@@ -1410,6 +1439,12 @@ export const financeContractParts = {
     matched: oc.input(z.object({ bankAccount: zAccountCode.optional(), period: zLedgerPeriod, legalEntityId: zId.optional() })).output(zBankMatched),
     // The open lines per bank account, for the Inbox (stage 2b). Every member.
     openLines: oc.input(zLegalEntityChoice.optional()).output(zBankOpenLines),
+    // Already-posted unlinked bank vouchers matching an open bank line (#8168). Owners, admins and members.
+    linkableVouchers: oc.input(z.object({ bankLineId: zId })).output(zBankLinkableVouchers),
+    // Link an open bank statement line to an already-posted bank voucher (#8168). R1; owners, admins and members.
+    linkVoucher: oc.input(zBankLinkVoucherInput).output(zBankLinkVoucherResult),
+    // Soft-unlink a bank statement line from its linked voucher (#8168). R1; owners, admins and members.
+    unlinkVoucher: oc.input(zBankUnlinkVoucherInput).output(zBankUnlinkVoucherResult),
   },
   // Bank feeds (ADR-0039, #2044): a connection's accounts mapped to the org's bank accounts. Every member lists the
   // mappings of the entities they read; owners and admins connect, map and unmap. Read-only feeds: nothing here moves

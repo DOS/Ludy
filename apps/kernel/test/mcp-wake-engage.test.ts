@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { adsItems, channelItems, conversationItems, crmItems, crmSignalItems, emailItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmShipmentItems, crmSignalItems, emailItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -145,6 +145,28 @@ describe('Engage wake feed helpers', () => {
     expect(crmSignalItems({ quotesViewed: [], dealsStale: [] })).toEqual([]);
     expect(socialItems({ postsFailed: [], queuesLow: [] })).toEqual([]);
     expect(channelItems({ channels: [] })).toEqual([]);
+  });
+
+  it('turns shipment tracking updates into distinct keys per (shipment, status) and unshipped orders into one key per order (#8176)', () => {
+    const [order, shipment, unshippedOrder] = [randomUUID(), randomUUID(), randomUUID()];
+    const items = crmShipmentItems({
+      shipmentUpdates: [
+        { orderId: order, shipmentId: shipment, status: 'delivering', on: '2026-12-12' },
+        { orderId: order, shipmentId: shipment, status: 'delivery_failed', on: '2026-12-12' },
+      ],
+      ordersUnshipped: [{ orderId: unshippedOrder, confirmedOn: '2026-12-10' }],
+    });
+    expect(items).toHaveLength(3);
+    expect(items[0]?.key).toBe(`engage_shipment_update:${shipment}:${SHIPMENT_STATUS_KEY_IDS.delivering}:2026-12-12`);
+    expect(items[1]?.key).toBe(`engage_shipment_update:${shipment}:${SHIPMENT_STATUS_KEY_IDS.delivery_failed}:2026-12-12`);
+    expect(items[0]?.key).not.toBe(items[1]?.key);
+    expect(items[2]?.key).toBe(`engage_order_unshipped:${unshippedOrder}:2026-12-10`);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmShipmentItems({ shipmentUpdates: [], ordersUnshipped: [] })).toEqual([]);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

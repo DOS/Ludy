@@ -205,6 +205,7 @@ describe('VAT payment proof prefill and picker (#6645)', () => {
   it('renders pre-selected suggested voucher, one-click bulk mark button, and supplier filter toggle', () => {
     const qc = new QueryClient();
     const report = {
+      period: { period: '2026-10' },
       input: { documents: [{ ...invoice, postingDate: '2026-10-05', saleDate: null, subtotal: '12500000', vatAmount: '1250000', total: '13750000', correction: null }] },
       paymentChecks: { items: [checkItem], vatAtRisk: '1250000', notDeductibleVat: '0', unchecked: 1, suggested25: '1250000' },
     } as never;

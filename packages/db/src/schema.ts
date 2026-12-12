@@ -1121,6 +1121,8 @@ export type PortalInvoiceRowTable = Refine<
 
 // Finance tables refined only for their legal entity (#1280).
 export type BankLineTable = Refine<G.FinanceBankLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
+// Links between open bank statement lines and already-posted bank vouchers (#8168); one-way soft-unlink.
+export type BankLineVoucherLinkTable = Refine<G.FinanceBankLineVoucherLinkTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 // The disposal voucher proposal of a fixed asset's end (#6715): append-only, the latest row of an asset is the live link; the entity is the asset's, filled by the database.
 export type FixedAssetEndProposalTable = Refine<G.FinanceFixedAssetEndProposalTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 export type DepreciationLineTable = Refine<G.FinanceDepreciationLineTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
@@ -1350,9 +1352,9 @@ export type CrmImportRowTable = Refine<
   G.CrmImportRowTable,
   { kind: Generated<(typeof PARTY_KINDS)[number]>; outcome: (typeof IMPORT_ROW_OUTCOMES)[number]; company_state: Generated<(typeof IMPORT_ROW_COMPANY_STATES)[number]> }
 >;
-// The conversation core (#2303): a thread is a comment thread or a private message, and is new until a member answers, pending
+// The conversation core (#2303, #8175): a thread is a comment thread, a private message, an email, or a read-only lead form; it is new until a member answers or handles it, pending
 // while the customer has not, resolved when a person closes it; an outbound message is queued, sending, sent, failed or unknown.
-export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email'] as const;
+export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
 // The intent a person applies to a conversation (CV3, #2306); what the AI coworker suggests is never stored, only this decision is.
 export const CONVERSATION_INTENTS = ['question', 'order_or_price', 'complaint', 'invoice_request', 'spam'] as const;
@@ -1423,8 +1425,8 @@ export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
 // How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
 export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
-// Zalo ZNS booking reminders (#6829): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
-export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'manual'] as const;
+// Zalo ZNS booking reminders (#6829, #8197): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
+export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'page_unverified', 'zalo_share_info', 'manual'] as const;
 export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off'] as const;
 export const BOOKING_ZNS_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
 export type CrmBookingTable = Refine<
@@ -1447,7 +1449,23 @@ export type CrmBookingZnsSendTable = Refine<
   }
 >;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
-export const SALES_ORDER_SHIPMENT_STATUSES = ['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled'] as const;
+export const SALES_ORDER_SHIPMENT_STATUSES = [
+  'quoting',
+  'quoted',
+  'queued',
+  'created',
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+  'failed',
+  'unknown',
+] as const;
 export type CrmShippingCarrierConfigTable = Refine<
   G.CrmShippingCarrierConfigTable,
   {
@@ -3666,6 +3684,7 @@ type Refined = Tables<{
   'ludy_finance.portal_invoice_list': PortalInvoiceListTable;
   'ludy_finance.portal_invoice_row': PortalInvoiceRowTable;
   'ludy_finance.bank_line': BankLineTable;
+  'ludy_finance.bank_line_voucher_link': BankLineVoucherLinkTable;
   'ludy_finance.depreciation_line': DepreciationLineTable;
   'ludy_finance.purchase_line': PurchaseLineTable;
   'ludy_finance.purchase_tax_rate': PurchaseTaxRateTable;

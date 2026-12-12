@@ -100,6 +100,16 @@ export type BookingRequest = z.infer<typeof zBookingRequest>;
 export const BOOKING_ZNS_CONSENT_VERSION = '2026-12-zns-booking-v1';
 export const BOOKING_ZNS_CONSENT_LINE_VI = 'Tôi đồng ý nhận tin nhắn nhắc lịch hẹn qua Zalo ZNS đến số điện thoại này.';
 export const BOOKING_ZNS_CONSENT_LINE_EN = 'I agree to receive booking reminder notices via Zalo ZNS at this phone number.';
+// PDPL consent provenance on a booking (#6829, #8197): only 'manual' (member confirmed) and 'zalo_share_info'
+// (Zalo OA follower shared phone, #8183) count as proven for paid ZNS sends; 'page_unverified' (and legacy 'page')
+// never trigger automatic or one-off ZNS sends.
+export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'page_unverified', 'zalo_share_info', 'manual'] as const;
+export type BookingZnsConsentSource = (typeof BOOKING_ZNS_CONSENT_SOURCES)[number];
+export const BOOKING_ZNS_PER_PHONE_MONTHLY_MAX = 4;
+
+export function isProvenZnsConsentSource(source: string | null | undefined): boolean {
+  return source === 'manual' || source === 'zalo_share_info';
+}
 
 // Normalizes a Vietnamese mobile number into Zalo ZNS format (`84xxxxxxxxx`, 11 digits). Returns null for invalid or non-VN numbers.
 export function normalizeVietnamZnsPhone(raw: string | null | undefined): string | null {
@@ -130,6 +140,16 @@ export const zBookingZnsRemind = z.strictObject({
   bookingId: zId,
 });
 export type BookingZnsRemindInput = z.infer<typeof zBookingZnsRemind>;
+
+export const zBookingConfirmContact = z.strictObject({
+  bookingId: zId,
+});
+export type BookingConfirmContactInput = z.infer<typeof zBookingConfirmContact>;
+
+export const zBookingConfirmZnsConsent = z.strictObject({
+  bookingId: zId,
+});
+export type BookingConfirmZnsConsentInput = z.infer<typeof zBookingConfirmZnsConsent>;
 
 export const zBookingZnsConfigView = z.strictObject({
   configured: z.boolean(),
@@ -229,6 +249,14 @@ export const zBookingItem = z.strictObject({
   // Null once a personal-data erasure cleared them.
   visitor: z.strictObject({ name: z.string().nullable(), email: z.string().nullable(), phone: z.string().nullable(), note: z.string().nullable() }),
   partyId: z.string().nullable(),
+  // True when a public booking matched an existing live contact by typed email without a sent deal link (#8197).
+  partyUnverified: z.boolean(),
+  // Zalo ZNS PDPL consent state on the booking (#6829, #8197): proven only after member confirmation or verified Zalo OA shared phone.
+  znsConsent: z.strictObject({
+    recorded: z.boolean(),
+    proven: z.boolean(),
+    source: z.enum(BOOKING_ZNS_CONSENT_SOURCES).nullable(),
+  }),
   // The calendar event that holds the booking on the host's calendar (the meetings module links a recorded meeting to it, L1 #2587).
   calendarEventId: z.string(),
   // The Google Meet of the booking (C7, #1375): its state, and the join link once it is ready.
@@ -281,11 +309,40 @@ export const zBookingSuggestion = z.object({
 });
 export type BookingSuggestion = z.infer<typeof zBookingSuggestion>;
 
-// GHN shipping from a sales order (#6823, owner decision 2026-12-06):
+// GHN shipping and shipment tracking from a sales order (#6823, #8176, owner decisions 2026-12-06 and 2026-12-12):
 // - Shop's own GHN API token is sealed in ludy_kernel.credential via kernel.channel.connect (provider = 'shipping_ghn').
-// - Money amounts are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
+// - Money amounts (quoted/actual fee, COD amount/collected) are decimal strings (VND). COD accounting posting stays out of scope (accountant #61).
 export const zShippingCarrier = z.enum(['ghn']);
-export const zSalesOrderShipmentStatus = z.enum(['quoting', 'quoted', 'queued', 'created', 'failed', 'unknown', 'cancelled']);
+export const SHIPMENT_TRACKING_STATUSES = [
+  'picking',
+  'in_transit',
+  'delivering',
+  'delivery_failed',
+  'delivered',
+  'returning',
+  'returned',
+  'cancelled',
+  'lost',
+] as const;
+export type ShipmentTrackingStatus = (typeof SHIPMENT_TRACKING_STATUSES)[number];
+export const SHIPMENT_POLLABLE_STATUSES = ['created', 'picking', 'in_transit', 'delivering', 'delivery_failed', 'returning'] as const;
+export const SHIPMENT_FINAL_TRACKING_STATUSES = ['delivered', 'returned', 'cancelled', 'lost'] as const;
+export const zShipmentTrackingStatus = z.enum(SHIPMENT_TRACKING_STATUSES);
+export const zSalesOrderShipmentStatus = z.enum([
+  'quoting',
+  'quoted',
+  'queued',
+  'created',
+  ...SHIPMENT_TRACKING_STATUSES,
+  'failed',
+  'unknown',
+]);
+export type SalesOrderShipmentStatus = z.infer<typeof zSalesOrderShipmentStatus>;
+export const zShipmentStatusHistoryEntry = z.strictObject({
+  status: zShipmentTrackingStatus,
+  at: z.string(),
+});
+export type ShipmentStatusHistoryEntry = z.infer<typeof zShipmentStatusHistoryEntry>;
 const zNonNegativeMoneyText = z
   .string()
   .trim()
@@ -366,9 +423,12 @@ export const zOrderShipmentView = z.strictObject({
   orderId: z.string(),
   carrier: zShippingCarrier,
   status: zSalesOrderShipmentStatus,
+  statusAt: z.string().nullable(),
+  statusHistory: z.array(zShipmentStatusHistoryEntry),
   quotedFeeVnd: z.string(),
   actualFeeVnd: z.string().nullable(),
   codAmountVnd: z.string(),
+  codCollectedVnd: z.string().nullable(),
   weightGrams: z.number().int(),
   serviceTypeId: z.number().int(),
   recipientName: z.string(),
@@ -382,6 +442,7 @@ export const zOrderShipmentView = z.strictObject({
   errorCode: z.string().nullable(),
   createdAt: z.string(),
   settledAt: z.string().nullable(),
+  lastPolledAt: z.string().nullable(),
 });
 export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
 
@@ -390,9 +451,11 @@ export const zMcpOrderShipment = z.strictObject({
   orderId: z.string(),
   carrier: zShippingCarrier,
   status: zSalesOrderShipmentStatus,
+  statusAt: z.string().nullable(),
   quotedFeeVnd: z.string(),
   actualFeeVnd: z.string().nullable(),
   codAmountVnd: z.string(),
+  codCollectedVnd: z.string().nullable(),
   weightGrams: z.number().int(),
   trackingCode: z.string().nullable(),
   expectedDeliveryAt: z.string().nullable(),

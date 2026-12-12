@@ -74,8 +74,10 @@ export function FollowupForm({
   noteStatusPending = false,
   initialStyle = 'structured',
   versionLanguage,
+  bilingual = false,
   onStageChange,
   onVersionLanguageChange,
+  onBilingualChange,
   onStyleChange,
   onSent,
   onReload,
@@ -85,8 +87,10 @@ export function FollowupForm({
   noteStatusPending?: boolean | undefined;
   initialStyle?: FollowupStyle | undefined;
   versionLanguage?: MeetingLanguage | undefined;
+  bilingual?: boolean | undefined;
   onStageChange?: ((stage: FollowupStage) => void) | undefined;
   onVersionLanguageChange?: ((language: MeetingLanguage | undefined) => void) | undefined;
+  onBilingualChange?: ((on: boolean) => void) | undefined;
   onStyleChange?: ((style: FollowupStyle) => void) | undefined;
   onSent: (queued: number) => void;
   onReload?: (() => void) | undefined;
@@ -95,10 +99,11 @@ export function FollowupForm({
   const tt = useTranslations('meetings.translationTargets');
   const effectiveStage: FollowupStage = draft.stage ?? 'published';
   const availableVersions = (draft.availableVersions ?? []).filter((v): v is MeetingLanguage => v === 'vi' || v === 'en');
+  const effectiveBilingual = effectiveStage === 'published' && availableVersions.length > 0 && (bilingual || draft.bilingual === true);
   const effectiveVersionLanguage: MeetingLanguage | undefined =
-    effectiveStage === 'published' && versionLanguage && availableVersions.includes(versionLanguage) ? versionLanguage : undefined;
+    !effectiveBilingual && effectiveStage === 'published' && versionLanguage && availableVersions.includes(versionLanguage) ? versionLanguage : undefined;
   const versionNames: Record<MeetingLanguage, string> = { vi: tt('names.vi'), en: tt('names.en') };
-  const [style, setStyle] = useState<FollowupStyle>(initialStyle);
+  const [style, setStyle] = useState<FollowupStyle>(effectiveBilingual ? 'structured' : initialStyle);
   const [subject, setSubject] = useState(draft.words.subject);
   const [greeting, setGreeting] = useState(draft.words.greeting);
   const [lead, setLead] = useState(draft.words.lead);
@@ -172,7 +177,11 @@ export function FollowupForm({
         meetingId: draft.meetingId,
         style,
         stage: effectiveStage,
-        ...(effectiveVersionLanguage ? { versionLanguage: effectiveVersionLanguage } : {}),
+        ...(effectiveBilingual && style === 'structured'
+          ? { bilingual: true }
+          : effectiveVersionLanguage
+            ? { versionLanguage: effectiveVersionLanguage }
+            : {}),
         factsKey: draft.factsKey,
         subject,
         ...(style === 'personal_note'
@@ -291,6 +300,38 @@ export function FollowupForm({
           </div>
         )}
       </div>
+      {draft.secondary && (
+        <div className="space-y-1">
+          <h4 className="text-xs font-medium text-muted-foreground">{t('secondaryFactsTitle', { language: versionNames[draft.secondary.lang] })}</h4>
+          <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-sm" lang={draft.secondary.lang} data-testid="followup-facts-secondary">
+            {draft.secondary.facts.summary && <p className="whitespace-pre-wrap">{draft.secondary.facts.summary}</p>}
+            {draft.secondary.facts.decisions.length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-muted-foreground">{t('decisions')}</p>
+                <ul className="list-disc space-y-1 pl-5">
+                  {draft.secondary.facts.decisions.map((d, i) => (
+                    <li key={i}>{d}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {draft.secondary.facts.items.length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-muted-foreground">{t('items')}</p>
+                <ul className="list-disc space-y-1 pl-5">
+                  {draft.secondary.facts.items.map((item, i) => (
+                    <li key={i}>
+                      {item.title}
+                      {item.who ? `, ${t('owner')}: ${item.who}` : ''}
+                      {item.when ? `, ${t('due')}: ${item.when}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       <p className="text-xs text-muted-foreground">{note}</p>
     </div>
   );
@@ -332,10 +373,13 @@ export function FollowupForm({
             type="button"
             size="sm"
             className="min-h-11"
-            variant={effectiveVersionLanguage === undefined ? 'secondary' : 'outline'}
-            aria-pressed={effectiveVersionLanguage === undefined}
+            variant={!effectiveBilingual && effectiveVersionLanguage === undefined ? 'secondary' : 'outline'}
+            aria-pressed={!effectiveBilingual && effectiveVersionLanguage === undefined}
             disabled={send.isPending || busyAi}
-            onClick={() => onVersionLanguageChange?.(undefined)}
+            onClick={() => {
+              onBilingualChange?.(false);
+              onVersionLanguageChange?.(undefined);
+            }}
             data-testid="followup-version-original"
           >
             {t('versionOriginal')}
@@ -346,16 +390,36 @@ export function FollowupForm({
               type="button"
               size="sm"
               className="min-h-11"
-              variant={effectiveVersionLanguage === lang ? 'secondary' : 'outline'}
-              aria-pressed={effectiveVersionLanguage === lang}
+              variant={!effectiveBilingual && effectiveVersionLanguage === lang ? 'secondary' : 'outline'}
+              aria-pressed={!effectiveBilingual && effectiveVersionLanguage === lang}
               lang={lang}
               disabled={send.isPending || busyAi}
-              onClick={() => onVersionLanguageChange?.(lang)}
+              onClick={() => {
+                onBilingualChange?.(false);
+                onVersionLanguageChange?.(lang);
+              }}
               data-testid={`followup-version-${lang}`}
             >
               {versionNames[lang]}
             </Button>
           ))}
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-11"
+            variant={effectiveBilingual ? 'secondary' : 'outline'}
+            aria-pressed={effectiveBilingual}
+            disabled={send.isPending || busyAi}
+            onClick={() => {
+              setStyle('structured');
+              onStyleChange?.('structured');
+              onVersionLanguageChange?.(undefined);
+              onBilingualChange?.(true);
+            }}
+            data-testid="followup-version-bilingual"
+          >
+            {t('versionBilingual')}
+          </Button>
         </div>
       )}
 
@@ -387,7 +451,12 @@ export function FollowupForm({
           variant={style === 'personal_note' ? 'secondary' : 'outline'}
           aria-pressed={style === 'personal_note'}
           disabled={send.isPending || busyAi}
-          onClick={() => { setStyle('personal_note'); onStyleChange?.('personal_note'); touch(); }}
+          onClick={() => {
+            setStyle('personal_note');
+            onStyleChange?.('personal_note');
+            if (effectiveBilingual) onBilingualChange?.(false);
+            touch();
+          }}
           data-testid="followup-style-personal"
         >
           {t('stylePersonalNote')}
@@ -680,19 +749,31 @@ export function versionAfterLoadError(choice: MeetingLanguage | undefined, error
     : choice;
 }
 
+/**
+ * Bilingual mode after a failed load (#8238): reset to single-language original when the published translation is removed, incomplete or stage falls back to draft.
+ */
+export function bilingualAfterLoadError(choice: boolean, error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  return choice && (code === 'MINUTES_VERSION_NOT_FOUND' || code === 'MINUTES_VERSION_STAGE' || code === 'MINUTES_VERSION_INCOMPLETE' || code === 'NO_PUBLISHED_SUMMARY')
+    ? false
+    : choice;
+}
+
 function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queued: number) => void }) {
   const [stageChoice, setStageChoice] = useState<FollowupStage | undefined>(undefined);
   const [versionChoice, setVersionChoice] = useState<MeetingLanguage | undefined>(undefined);
+  const [bilingualChoice, setBilingualChoice] = useState(false);
   // Said above the form when the chosen version was refused as incomplete and the original is shown instead (#5784): never a silent switch.
   const [versionNotice, setVersionNotice] = useState<string | null>(null);
   const [style, setStyle] = useState<FollowupStyle>('structured');
-  const effectiveVersionChoice = stageChoice === 'draft' ? undefined : versionChoice;
+  const effectiveBilingualChoice = stageChoice === 'draft' ? false : bilingualChoice;
+  const effectiveVersionChoice = stageChoice === 'draft' || effectiveBilingualChoice ? undefined : versionChoice;
   const draft = useQuery({
     ...orpc.meetings.followup.draft.queryOptions({
       input: {
         meetingId,
         ...(stageChoice ? { stage: stageChoice } : {}),
-        ...(effectiveVersionChoice ? { versionLanguage: effectiveVersionChoice } : {}),
+        ...(effectiveBilingualChoice ? { bilingual: true } : effectiveVersionChoice ? { versionLanguage: effectiveVersionChoice } : {}),
       },
     }),
     ...FRESH,
@@ -703,6 +784,7 @@ function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queue
   });
   const fallback = draft.error ? stageAfterLoadError(stageChoice, draft.error) : stageChoice;
   const fallbackVersion = draft.error ? versionAfterLoadError(effectiveVersionChoice, draft.error) : effectiveVersionChoice;
+  const fallbackBilingual = draft.error ? bilingualAfterLoadError(effectiveBilingualChoice, draft.error) : effectiveBilingualChoice;
   useEffect(() => {
     if (fallback !== stageChoice) setStageChoice(fallback);
   }, [fallback, stageChoice]);
@@ -712,28 +794,42 @@ function FollowupBody({ meetingId, onSent }: { meetingId: string; onSent: (queue
       setVersionChoice(fallbackVersion);
     }
   }, [fallbackVersion, effectiveVersionChoice, stageChoice, draft.error]);
+  useEffect(() => {
+    if (fallbackBilingual !== effectiveBilingualChoice && stageChoice !== 'draft') {
+      if ((draft.error as { code?: string } | null)?.code === 'MINUTES_VERSION_INCOMPLETE') setVersionNotice(errorMessage(draft.error));
+      setBilingualChoice(fallbackBilingual);
+    }
+  }, [fallbackBilingual, effectiveBilingualChoice, stageChoice, draft.error]);
   if (draft.isPending) return null;
   // The default stage or original version is being asked for: nothing is shown for the one render before it loads, not the error of the version that is gone.
-  if (draft.error && (fallback !== stageChoice || fallbackVersion !== effectiveVersionChoice)) return null;
+  if (draft.error && (fallback !== stageChoice || fallbackVersion !== effectiveVersionChoice || fallbackBilingual !== effectiveBilingualChoice)) return null;
   if (draft.error) return <ErrorText>{errorMessage(draft.error)}</ErrorText>;
   return (
     <>
       {versionNotice !== null && <ErrorText>{versionNotice}</ErrorText>}
       <FollowupForm
-        key={`${draft.data.stage ?? 'published'}-${draft.data.lang}-${draft.data.factsKey}`}
+        key={`${draft.data.stage ?? 'published'}-${draft.data.lang}-${effectiveBilingualChoice ? 'bi' : 'mono'}-${draft.data.factsKey}`}
         draft={draft.data}
         noteStatus={noteStatus.data ?? null}
         noteStatusPending={noteStatus.isPending}
         initialStyle={style}
         versionLanguage={effectiveVersionChoice}
+        bilingual={effectiveBilingualChoice}
         onStageChange={(next) => {
           setVersionNotice(null);
           setStageChoice(next);
-          if (next === 'draft') setVersionChoice(undefined);
+          if (next === 'draft') {
+            setVersionChoice(undefined);
+            setBilingualChoice(false);
+          }
         }}
         onVersionLanguageChange={(next) => {
           setVersionNotice(null);
           setVersionChoice(next);
+        }}
+        onBilingualChange={(next) => {
+          setVersionNotice(null);
+          setBilingualChoice(next);
         }}
         onStyleChange={setStyle}
         onSent={onSent}

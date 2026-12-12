@@ -40,7 +40,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { canApproveProposals } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
@@ -61,12 +61,14 @@ import type { SheetRows } from '../lib/xlsx.ts';
 const NUM = 'text-right tabular-nums';
 // The preview lists this many rows; the counts cover them all.
 const PREVIEW_ROWS = 300;
-// Owners and admins see the payroll payment an open money-out line may be for the first lines of the month only: one read per line, so a big month does not ask for hundreds at once.
+// Owners and admins see payroll and supplier payment matches on the first open money-out lines of the month (#8170).
 const PAYROLL_LINES_MAX = 50;
 // Members see eSign VietQR deposit matches on the first open money-in lines of the month (#4723).
 const SIGN_DEPOSIT_LINES_MAX = 50;
 // Members see internal transfer pair matches and cash deposit/withdrawal hints on the first open lines (#6764).
 const INTERNAL_TRANSFER_LINES_MAX = 50;
+// Longer staleTime for batched bank line match queries so tab switches and re-renders do not refetch immediately (#8170).
+const BANK_MATCH_STALE_TIME_MS = 60_000;
 
 type FileState =
   | { status: 'none' }
@@ -390,11 +392,140 @@ function LineVoucher({ slug, line, onClose }: { slug: string; line: BankLine; on
   return <VoucherFormPanel slug={slug} onClose={onClose} fromLine={made.data} />;
 }
 
-function LineState({ slug, line, canEnter, onEnter }: { slug: string; line: BankLine; canEnter: boolean; onEnter: () => void }) {
+// Link an open bank statement line to an already-posted unlinked bank voucher (#8168).
+function LinkVoucherPanel({ line, onClose }: { line: BankLine; onClose: () => void }) {
   const t = useTranslations('bank');
   const f = useFormat();
+  const list = useQuery(orpc.bank.linkableVouchers.queryOptions({ input: { bankLineId: line.id } }));
+  const [linkingId, setLinkingId] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<unknown>(null);
+
+  async function doLink(voucherId: string) {
+    setLinkingId(voucherId);
+    setLinkError(null);
+    try {
+      await client.bank.linkVoucher({ bankLineId: line.id, voucherId });
+      await queryClient.invalidateQueries();
+      onClose();
+    } catch (err) {
+      setLinkError(err);
+    } finally {
+      setLinkingId(null);
+    }
+  }
+
+  if (list.isLoading) return <CardSkeleton className="mb-6" />;
+  if (list.isError) return <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />;
+  const vouchers = list.data?.vouchers ?? [];
+
+  return (
+    <Card className="mb-6 p-4" data-testid="bank-link-voucher-panel">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-foreground">{t('linkPanel.title')}</h2>
+          <p className="mt-0.5 text-xs text-subtle-foreground">
+            {t('linkPanel.subtitle', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
+          </p>
+        </div>
+        <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-11" onClick={onClose}>
+          {t('linkPanel.close')}
+        </Button>
+      </div>
+      {linkError !== null && (
+        <div className="mt-2">
+          <ErrorText>{errorMessage(linkError)}</ErrorText>
+        </div>
+      )}
+      {vouchers.length === 0 ? (
+        <Alert className="mt-3">
+          <AlertDescription>{t('linkPanel.empty')}</AlertDescription>
+        </Alert>
+      ) : (
+        <ul className="mt-3 divide-y divide-border rounded-md border border-border">
+          {vouchers.map((v) => (
+            <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-medium text-foreground">{v.code}</span>
+                  <span className="text-muted-foreground tabular-nums">{f.date(v.date)}</span>
+                  <Badge variant="outline">
+                    {v.daysApart === 0 ? t('linkPanel.sameDay') : t('linkPanel.daysApart', { days: String(v.daysApart) })}
+                  </Badge>
+                </div>
+                {v.party && <p className="text-foreground">{v.party.name}</p>}
+                <p className="truncate text-muted-foreground">{v.description}</p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="pointer-coarse:min-h-11"
+                loading={linkingId === v.id}
+                disabled={linkingId !== null && linkingId !== v.id}
+                onClick={() => void doLink(v.id)}
+              >
+                {t('linkPanel.choose')}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function LineState({
+  slug,
+  line,
+  canEnter,
+  onEnter,
+  onLink,
+}: {
+  slug: string;
+  line: BankLine;
+  canEnter: boolean;
+  onEnter: () => void;
+  onLink: () => void;
+}) {
+  const t = useTranslations('bank');
+  const f = useFormat();
+  const [unlinking, setUnlinking] = useState(false);
+  const [unlinkError, setUnlinkError] = useState<unknown>(null);
+
+  async function handleUnlink(linkId: string) {
+    setUnlinking(true);
+    setUnlinkError(null);
+    try {
+      await client.bank.unlinkVoucher({ linkId });
+      await queryClient.invalidateQueries();
+    } catch (err) {
+      setUnlinkError(err);
+    } finally {
+      setUnlinking(false);
+    }
+  }
+
   if (line.state.status === 'matched') {
-    return <Badge variant="success">{line.state.code}</Badge>;
+    const linkId = line.state.linkId;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant="success">{line.state.code}</Badge>
+        {canEnter && linkId ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="pointer-coarse:min-h-11"
+            loading={unlinking}
+            aria-label={t('unlinkVoucherFor', { code: line.state.code })}
+            onClick={() => void handleUnlink(linkId)}
+          >
+            {t('unlinkVoucher')}
+          </Button>
+        ) : null}
+        {unlinkError !== null && <ErrorText>{errorMessage(unlinkError)}</ErrorText>}
+      </div>
+    );
   }
   if (line.state.status === 'proposed') {
     return (
@@ -406,15 +537,28 @@ function LineState({ slug, line, canEnter, onEnter }: { slug: string; line: Bank
   }
   if (!canEnter) return <span className="text-subtle-foreground">{t('state.open')}</span>;
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      aria-label={t('makeVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
-      onClick={onEnter}
-    >
-      {t('makeVoucher')}
-    </Button>
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="pointer-coarse:min-h-11"
+        aria-label={t('makeVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
+        onClick={onEnter}
+      >
+        {t('makeVoucher')}
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="pointer-coarse:min-h-11"
+        aria-label={t('linkVoucherFor', { date: f.date(line.date), amount: f.money(line.amount.replace(/^-/, '')) })}
+        onClick={onLink}
+      >
+        {t('linkVoucher')}
+      </Button>
+    </div>
   );
 }
 
@@ -525,14 +669,29 @@ export function BankPage() {
     enabled: entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
   });
   const accountBalanceCheck = balanceCheck.data?.accounts[0] ?? null;
-  // The first open money-out lines of the month, for owners and admins: the ones that are asked what payroll payment they may be.
-  const openOutflowLines = new Set(
-    canManageAccounts
-      ? (lines.data?.lines ?? [])
-          .filter((l) => l.amount.startsWith('-') && l.state.status === 'open')
-          .slice(0, PAYROLL_LINES_MAX)
-          .map((l) => l.id)
-      : [],
+  // The first open money-out lines of the month, for owners and admins: batched payroll and supplier payment matches (#8170).
+  const openOutflowLineIds = canManageAccounts
+    ? (lines.data?.lines ?? [])
+        .filter((l) => l.amount.startsWith('-') && l.state.status === 'open')
+        .slice(0, PAYROLL_LINES_MAX)
+        .map((l) => l.id)
+    : [];
+  const openOutflowLines = new Set(openOutflowLineIds);
+  const payrollMatches = useQuery({
+    ...orpc.bank.payrollMatches.queryOptions({ input: { bankLineIds: openOutflowLineIds } }),
+    enabled: canManageAccounts && openOutflowLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const payrollCandidatesByLine = new Map(
+    (payrollMatches.data?.matches ?? []).map((m) => [m.bankLineId, m.candidates]),
+  );
+  const supplierMatches = useQuery({
+    ...orpc.bank.supplierMatches.queryOptions({ input: { bankLineIds: openOutflowLineIds } }),
+    enabled: canManageAccounts && openOutflowLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const supplierMatchByLine = new Map(
+    (supplierMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
   );
   const openInflowLineIds = canImport
     ? (lines.data?.lines ?? [])
@@ -544,6 +703,7 @@ export function BankPage() {
   const signDepositMatches = useQuery({
     ...orpc.bank.signDepositMatches.queryOptions({ input: { bankLineIds: openInflowLineIds } }),
     enabled: openInflowLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const signDepositCandidatesByLine = new Map(
     (signDepositMatches.data?.matches ?? []).map((m) => [m.bankLineId, m.candidates]),
@@ -558,12 +718,14 @@ export function BankPage() {
   const internalTransferMatches = useQuery({
     ...orpc.bank.internalTransferMatches.queryOptions({ input: { bankLineIds: openLineIds } }),
     enabled: openLineIds.length > 0,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const internalTransferByLine = new Map(
     (internalTransferMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
   );
   // The line whose voucher is being entered.
   const [entering, setEntering] = useState<BankLine | null>(null);
+  const [linking, setLinking] = useState<BankLine | null>(null);
   const [enteringDeposit, setEnteringDeposit] = useState<BankLineVoucher | null>(null);
   const [enteringTransfer, setEnteringTransfer] = useState<{
     fromLine: BankLineVoucher;
@@ -641,6 +803,7 @@ export function BankPage() {
             <BankMatchGroups key={`${account}:${month}`} slug={slug} bankAccount={account} month={month} canApprove={canApproveProposals(org.data?.role, org.data?.permissions)} />
           )}
           {entering && <LineVoucher key={entering.id} slug={slug} line={entering} onClose={() => setEntering(null)} />}
+          {linking && <LinkVoucherPanel key={`link:${linking.id}`} line={linking} onClose={() => setLinking(null)} />}
           {enteringDeposit && <VoucherFormPanel key={`deposit:${enteringDeposit.line.id}`} slug={slug} onClose={() => setEnteringDeposit(null)} fromLine={enteringDeposit} />}
           {enteringTransfer && (
             <VoucherFormPanel
@@ -737,8 +900,21 @@ export function BankPage() {
                         {t('status.ambiguous')}
                       </Badge>
                     )}
-                    {openOutflowLines.has(line.id) && <BankPayrollLine slug={slug} line={line} bankAccount={account} />}
-                    {openOutflowLines.has(line.id) && <BankSupplierLine slug={slug} line={line} />}
+                    {openOutflowLines.has(line.id) && (
+                      <BankPayrollLine
+                        slug={slug}
+                        line={line}
+                        bankAccount={account}
+                        candidates={payrollMatches.isError ? [] : (payrollCandidatesByLine.get(line.id) ?? [])}
+                      />
+                    )}
+                    {openOutflowLines.has(line.id) && (
+                      <BankSupplierLine
+                        slug={slug}
+                        line={line}
+                        match={supplierMatches.isError ? null : (supplierMatchByLine.get(line.id) ?? null)}
+                      />
+                    )}
                     {openInflowLines.has(line.id) && (
                       <BankSignDepositLine
                         line={line}
@@ -828,7 +1004,14 @@ export function BankPage() {
                       onEnter={() => {
                         setEnteringDeposit(null);
                         setEnteringTransfer(null);
+                        setLinking(null);
                         setEntering(line);
+                      }}
+                      onLink={() => {
+                        setEntering(null);
+                        setEnteringDeposit(null);
+                        setEnteringTransfer(null);
+                        setLinking(line);
                       }}
                     />
                   </TableCell>

@@ -24,6 +24,7 @@ export const financeManifest = defineModule({
       bank_feed_webhook_notice: columns(['org_id', 'id', 'hook_id', 'request_id', 'notice_timestamp', 'signature', 'received_at'], { body: 'pii' }),
       // MISA AMIS's callback results waiting for the worker (#3903): ids, codes and flags, and MISA's own capped text for a refusal (untrusted, never logged), deleted once the relay is done.
       bank_line: columns(['org_id', 'id', 'import_id', 'position', 'value_date', 'amount', 'running_balance', 'bank_ref', 'dedupe_key', 'ambiguous', 'created_by', 'created_at', 'legal_entity_id'], { bank_account: 'payment', counterparty_account: 'payment', description: 'pii' }),
+      bank_line_voucher_link: columns(['org_id', 'id', 'legal_entity_id', 'bank_line_id', 'voucher_id', 'linked_by', 'linked_at', 'unlinked_by', 'unlinked_at']),
       bank_party_rule: columns(['org_id', 'id', 'legal_entity_id', 'kind', 'party_id', 'confirmed_by', 'confirmed_at', 'source_voucher_id', 'created_at'], { key_hash: 'pii', account_mask: 'payment' }),
       // The items an owner enters into the 90-day cash forecast (#5326): the label is the owner's own words and may name a person (a landlord, an employee), so it is classified pii: never sent to a model, never in an audit row.
       cash_forecast_item: columns(['org_id', 'id', 'legal_entity_id', 'category', 'direction', 'amount', 'first_date', 'recurrence', 'end_date', 'created_by', 'created_at', 'updated_at'], { label: 'pii' }),

@@ -22,17 +22,17 @@ export const esignEn: EsignCopy = {
   },
   how: {
     title: 'Four steps to a sealed contract',
-    lead: 'Works out of the box with SME defaults, even with AI off.',
+    lead: 'Works with AI off; Vietnam business-hours send advisor & .ics calendar queue speed signing.',
     steps: [
       { name: 'Pick template or file', body: 'Use 9 SME templates, 5 multi-file SME bundles, 1-click duplicate or PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Place fields, multi-party page initials, VAT pricing, docs & VND approval rules.', outcome: 'Approved to send', tone: 'accent' },
       { name: 'Send via Zalo or QR', body: 'Zalo PIN, counter kiosk queue, draft autosave & 1-tap restore, missing-field jump.', outcome: 'Sent to signers', tone: 'ok' },
-      { name: 'Seal & collect deposit', body: 'Post-seal QR Zalo receipt, 1-click handover ZIP, installment VietQR & Projects.', outcome: 'Sealed & archived', tone: 'ok' },
+      { name: 'Seal & collect deposit', body: 'VietQR deposit, Q1-Q4 accounting scorecard, handover CSV & printable A4 minutes.', outcome: 'Sealed & archived', tone: 'ok' },
     ],
   },
   groups: {
     title: 'What Ludy eSign does today',
-    lead: 'Complete flow from drafting and mobile signing to deposits and audit dossiers.',
+    lead: 'From drafting and mobile 3-line pre-sign summary (sender, total, expiry) to deposits and audit dossiers.',
     items: [
       {
         id: 'templates-and-drafting',
@@ -46,9 +46,9 @@ export const esignEn: EsignCopy = {
       {
         id: 'suite-handoffs',
         title: 'Pricing, VietQR receivables & Finance',
-        lead: 'Quote-to-installment presets, VietQR receivables, accountant CSV & quarterly .xlsx/PDF.',
+        lead: 'Quote-to-installment presets, VietQR receivables, accountant CSV & quarterly .xlsx/PDF export.',
         points: [
-          'Interactive pricing table with VAT, Zalo OA & 1-click Ludy Projects kickoff',
+          'Interactive pricing table, 1-click Ludy Projects kickoff & Q1-Q4 A4 handover',
           'Dynamic 36-bank VietQR (per-milestone QR) & 1-click Finance draft invoice',
         ],
       },
@@ -66,17 +66,17 @@ export const esignEn: EsignCopy = {
         title: 'SHA-256 seal, status portal & Vault',
         lead: 'Zero-login public QR verification, status portal & paper-signed contract archive.',
         points: [
-          'Signature & stamp photo cleanup for 1-tap countersign; public QR SHA-256 verify',
+          'Signature & stamp photo cleanup; Q1-Q4 folder presets, bulk filing & archive CSV',
           'Bulk paper-signed PDF archive, counterparty lineage, Folders, Starred & ZIP',
         ],
       },
       {
         id: 'obligations-playbook-and-vy',
-        title: 'Conversion pulse, Radar & SME playbook',
+        title: 'Renewal compare, Radar & SME playbook',
         lead: `Conversion pulse, stuck >48h filter, Deposit Radar, obligation task reminders & 3-line ${N.gm}.`,
         points: [
-          'Auto VietQR installment reminders, filter progress by staff & 1-tap Zalo nudge',
-          '6 SME playbook rules (value/VAT, 8% cap), 1-click renewal addendum & lineage',
+          'Side-by-side old-vs-new diff (value, dates/gaps, deposit/bank, installments)',
+          '6 rules (value/VAT, 8%), 1-click renewal addendum & filter progress by staff',
         ],
       },
       {
@@ -126,7 +126,7 @@ export const esignEn: EsignCopy = {
     lead: 'Simple for solo founders, connected across teams or ready to self-host.',
     items: [
       { title: 'Solo founders & small businesses', body: '9 SME templates, 5 multi-file SME bundles, counter kiosk queue, VND rules & VietQR AI off.' },
-      { title: 'Sales, project, finance & HR teams', body: 'Combined multi-installment invoice, quarterly .xlsx/PDF export, handover ZIP & paper archive.' },
+      { title: 'Sales, project, finance & HR teams', body: 'Combined multi-installment invoice, completion & speed analytics by staff/template (UTF-8 CSV).' },
       { title: 'Technical teams who self-host', body: 'AGPL-3.0 open source on Docker Compose with signed webhooks, MCP and REST API.' },
     ],
   },
@@ -147,7 +147,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
-        a: 'No. Quote-to-installment presets compute VAT; multi-installment per-milestone QR, auto nudges & quarterly .xlsx/PDF/CSV appear after signing. Funds go to you.',
+        a: 'No. Auto VietQR installment reminders, per-milestone QR, quarterly .xlsx/PDF & accounting pack appear only after signing. Funds go straight to you.',
       },
     ],
   },
@@ -218,7 +218,7 @@ export const esignEn: EsignCopy = {
     },
     handoffs: {
       title: 'Zalo OA & 36-bank VietQR',
-      sub: 'Collect deposits right on sign',
+      sub: 'VN business hours (.ics) · Collect on sign',
       zaloHeader: 'Zalo OA · Gạo Sạch Mekong',
       zaloLive: 'Active',
       zaloCardTitle: 'Q4/2026 packaging contract',
@@ -238,16 +238,16 @@ export const esignEn: EsignCopy = {
       gpsBadge: 'GPS cleared',
     },
     sealing: {
-      title: 'SHA-256 sealing',
-      sub: 'Public QR verify · Audit ZIP',
+      title: 'SHA-256 sealing & Q1-Q4 Vault',
+      sub: 'QR verify · Bulk folder filing & A4 minutes',
       badge: 'SHA-256',
       certCode: 'CS-7F3A-91C2',
-      nodes: ['Signed', 'QR verify', 'Quarterly ZIP'],
+      nodes: ['Signed', 'Q1-Q4 folders', 'A4 minutes'],
     },
     obligationsAndPlaybook: {
-      title: 'Renewal & Deposit Radar + Playbook',
+      title: 'Renewal Compare, Radar & Playbook',
       sub: `3-line ${N.gm} brief · 6-rule playbook`,
-      milestones: ['Pulse & >48h', 'VietQR & CSV', '1-click addendum'],
+      milestones: ['Old-vs-new diff', 'VietQR & >48h', '1-click addendum'],
       diffOld: 'Penalty 12%',
       diffNew: 'Penalty ≤ 8%',
       lineageCode: '2026 -> 2027',
@@ -276,14 +276,14 @@ export const esignEn: EsignCopy = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Self-host & custom branding', values: ['AGPL-3.0, zero seat fees, custom logo', 'Community self-host; branding paid', 'Closed SaaS, annual per-user fees', 'Closed SaaS + doc packs & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo PIN, kiosk queue, compact reader & draft save', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo PIN, kiosk, 3-line pre-sign, .ics & reader', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
       { id: 'docx-multi-doc', label: 'Word, clause snippets & pricing table', values: ['9 SME templates, 5 bundles, CRM tax ID & VND rules', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
-      { id: 'post-sign-vietqr', label: 'Dynamic VietQR deposits & accounting', values: ['Installment VietQR, combined invoice, .xlsx & CSV', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
-      { id: 'vn-signatures-kyc', label: 'Initials, red stamp & ID check', values: ['Multi-party initials, red stamp, countersign & ID', 'Manual initials, no KYC check', 'Stamps upper tiers, no CCCD', 'Initials, seal & eKYC'] },
+      { id: 'post-sign-vietqr', label: 'Dynamic VietQR deposits & accounting', values: ['VietQR, combined invoice, Q1-Q4 scorecard & A4 CSV', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
+      { id: 'vn-signatures-kyc', label: 'Initials, red stamp & ID check', values: ['Multi-party initials, stamp, 1-tap countersign & ID', 'Manual initials, no KYC check', 'Stamps upper tiers, no CCCD', 'Initials, seal & eKYC'] },
       { id: 'public-ca-decree-337', label: 'Vietnam Public CA signing', values: ['Sandbox PAdES; live CA soon', 'Generic X.509, no Vietnam CA', 'Global CAs, no VN labor sync', 'Built-in MISA eSign CA'] },
       { id: 'ai-coworker-parity', label: 'AI coworker & AI-off parity', values: [`Metered ${N.gm}; 100% parity AI off`, 'Rate-limited AI, no VN playbook', 'Paid Iris AI, no AI-off mode', 'Templates without AI review'] },
-      { id: 'renewal-addendum-chain', label: 'Renewal & Deposit Radar + redlines', values: ['Radar, obligation tasks, 1-click addendum & chain', 'Standalone envelopes, no diff', 'Renewals on upper IAM tiers', 'Addendum templates, no diff'] },
-      { id: 'audit-dossier-zip', label: 'Contract Vault, QR verify & Audit ZIP', values: ['Status portal, bulk paper Vault, QR verify & ZIP', 'Title search & single PDF', 'AI search & bulk upper tiers', 'Status lookup in AMIS'] },
+      { id: 'renewal-addendum-chain', label: 'Renewal & Deposit Radar + redlines', values: ['Radar, old-vs-new terms diff, speed CSV & addendum', 'Standalone envelopes, no diff', 'Renewals on upper IAM tiers', 'Addendum templates, no diff'] },
+      { id: 'audit-dossier-zip', label: 'Contract Vault, QR verify & Audit ZIP', values: ['1-click Q1-Q4 folders, bulk CSV, paper Vault & QR', 'Title search & single PDF', 'AI search & bulk upper tiers', 'Status lookup in AMIS'] },
     ],
     note: 'Comparison reflects live Ludy eSign capabilities and public vendor docs as of December 2026. Live public CA stays under Coming soon.',
   },

@@ -148,6 +148,7 @@ export const EXPORT_TABLES = {
   // drafts and their series, the VAT checks and returns, the period locks and balances, and each entity's regime and, for a household business, its profile (the
   // representative's name is kept_legal and belongs to the owner's copy). Sync cursors and the e-invoice idempotency key are machinery and stay out.
   'finance.bank_line': { from: 'ludy_finance.bank_line', omit: [] },
+  'finance.bank_line_voucher_link': { from: 'ludy_finance.bank_line_voucher_link', omit: [] },
   'finance.bank_feed_account': { from: 'ludy_finance.bank_feed_account', omit: ['cursor'] },
   'finance.bank_feed_listed_account': { from: 'ludy_finance.bank_feed_listed_account', omit: [] },
   'finance.bank_account_number': { from: 'ludy_finance.bank_account_number', omit: [] },

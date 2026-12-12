@@ -154,6 +154,119 @@ export const crmToday = defineQuery({
         href: '/bookings',
       });
     }
+
+    // GHN shipment alerts (#8176): failed deliveries and GHN-delivered orders that still have unmarked goods lines.
+    // Scoped to the org for owner/admin and to the member's own deals for member; viewers see none.
+    if (ctx.role !== 'viewer') {
+      const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+      const shipmentCounts = await sql<{ failed_orders: string; delivered_unmarked_orders: string }>`
+        SELECT
+          COUNT(DISTINCT CASE WHEN s.status = 'delivery_failed' THEN o.id END)::text AS failed_orders,
+          COUNT(DISTINCT CASE
+            WHEN s.status = 'delivered' AND EXISTS (
+              SELECT 1 FROM ludy_crm.sales_order_line l
+              WHERE l.org_id = o.org_id AND l.order_id = o.id AND l.kind = 'item'
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_crm.sales_order_delivery dl
+                  WHERE dl.org_id = l.org_id AND dl.order_id = l.order_id AND dl.line_no = l.line_no AND dl.kind = 'delivery'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM ludy_crm.sales_order_delivery rv
+                      WHERE rv.org_id = dl.org_id AND rv.reverses_id = dl.id AND rv.kind = 'reversal'
+                    )
+                )
+            ) THEN o.id END)::text AS delivered_unmarked_orders
+        FROM ludy_crm.sales_order_shipment s
+        JOIN ludy_crm.sales_order o ON o.org_id = s.org_id AND o.id = s.order_id
+        JOIN ludy_crm.deal d ON d.org_id = o.org_id AND d.id = o.deal_id
+        WHERE s.org_id = ${ctx.orgId}::uuid
+          AND s.carrier = 'ghn'
+          AND s.status IN ('delivery_failed', 'delivered')
+          AND o.status = 'confirmed'
+          AND (${isManager}::boolean OR d.owner_user_id = ${me}::uuid)`.execute(ctx.trx);
+      const counts = shipmentCounts.rows[0];
+      const failedCount = Number(counts?.failed_orders ?? 0);
+      const deliveredUnmarkedCount = Number(counts?.delivered_unmarked_orders ?? 0);
+      if (failedCount > 0) {
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: 'shipments-delivery-failed',
+          title: { key: 'crm.shipmentsDeliveryFailed', params: { count: failedCount } },
+          count: failedCount,
+          severity: 'warn',
+          href: '/deals',
+        });
+      }
+      if (deliveredUnmarkedCount > 0) {
+        items.push({
+          kind: 'flag',
+          app: 'crm',
+          id: 'shipments-delivered-unmarked',
+          title: { key: 'crm.shipmentsDeliveredUnmarked', params: { count: deliveredUnmarkedCount } },
+          count: deliveredUnmarkedCount,
+          severity: 'info',
+          href: '/deals',
+        });
+      }
+
+      // Uncontacted Meta Lead Ads leads (#8175): open `lead` threads older than 1 hour with no note, task, quote, or booking.
+      // Runs in the member's own transaction under RLS (ludy_kernel.conversation_access filters private lead visibility).
+      const leadCutoff = new Date(now.getTime() - 3_600_000);
+      const { rows: leadRows } = await sql<{ n: string }>`
+        SELECT pg_catalog.count(*)::text AS n
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.kind = 'lead'
+          AND c.status IN ('new', 'pending')
+          AND c.opened_at <= ${leadCutoff}::timestamptz
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.conversation_note n
+            WHERE n.org_id = c.org_id AND n.conversation_id = c.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.task t
+            WHERE t.org_id = c.org_id
+              AND t.source_ref @> pg_catalog.jsonb_build_object('type', 'kernel.conversation', 'id', c.id::text)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.deal d
+            INNER JOIN ludy_crm.quote q ON q.org_id = d.org_id AND q.deal_id = d.id
+            WHERE d.org_id = c.org_id AND d.source_conversation_id = c.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.quote q
+            WHERE q.org_id = c.org_id
+              AND c.party_id IS NOT NULL
+              AND q.party_id = c.party_id
+              AND q.created_at >= c.opened_at
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.deal d
+            INNER JOIN ludy_crm.booking b ON b.org_id = d.org_id AND b.deal_id = d.id
+            WHERE d.org_id = c.org_id
+              AND d.source_conversation_id = c.id
+              AND b.status <> 'cancelled'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.booking b
+            WHERE b.org_id = c.org_id
+              AND b.status <> 'cancelled'
+              AND c.party_id IS NOT NULL
+              AND b.party_id = c.party_id
+              AND b.created_at >= c.opened_at
+          )`.execute(ctx.trx);
+      const uncontactedLeads = Number(leadRows[0]?.n ?? 0);
+      if (uncontactedLeads > 0) {
+        items.push({
+          kind: 'message',
+          app: 'crm',
+          id: 'uncontacted-leads',
+          title: { key: 'crm.uncontactedLeads', params: { count: uncontactedLeads } },
+          count: uncontactedLeads,
+          href: '/social/inbox?kind=lead',
+        });
+      }
+    }
     return zTodayItems.parse(items);
   },
 });
