@@ -29,6 +29,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireChannelLocks, acquireChannelLocksForStoredRow } from './advisory-lock.ts';
+import { eraseConnectionConversations } from './conversation-erase.ts';
 import { notifyMembers, ownersAndAdmins, TELEGRAM_CHAT_DISPLACED } from './notifications.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -306,6 +307,11 @@ export const channelDisconnect = defineCommand({
     }
     // Forget the tokens even when the row was already revoked: a disconnect leaves nothing to decrypt.
     await sql`SELECT ludy_kernel.credential_drop(${input.connectionId}::uuid)`.execute(ctx.trx).catch(credentialError);
+    // TikTok Shop buyer chat (#8186): platform buyer-data rule mandates automatic deletion of all threads, messages, and orphan buyer identities on disconnect.
+    if (row.provider === 'tiktok_shop') {
+      const erased = await eraseConnectionConversations(ctx, input.connectionId);
+      ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
+    }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
 });
@@ -392,6 +398,10 @@ export const channelRevokeByPlatform = defineCommand({
       await ctx.emit('kernel.channel.disconnected', { connection_id: input.connectionId, provider: row.provider });
     }
     await sql`SELECT ludy_kernel.credential_drop(${input.connectionId}::uuid)`.execute(ctx.trx).catch(credentialError);
+    if (row.provider === 'tiktok_shop') {
+      const erased = await eraseConnectionConversations(ctx, input.connectionId);
+      ctx.audit({ connection_id: input.connectionId, provider: row.provider, erased_threads: erased.threads, erased_messages: erased.messages, erased_identities: erased.identities });
+    }
     return { connectionId: input.connectionId, status: 'revoked' as const };
   },
 });
@@ -802,10 +812,11 @@ export const channelsList = defineQuery({
       // Nor the Inbox's email connection (#2439): it is made by the first customer mail and is not a place to publish. The screen that limits which
       // channels a member may read (includeEmail) lists it, since reading email is one of those channels.
       .where('provider', input.includeEmail ? 'is not' : '<>', input.includeEmail ? null : 'email')
-      // Nor a messaging-only channel's (WhatsApp #3131, bio inquiry #6828), which never publishes: the composer and every Social picker would offer a channel nothing can post to.
+      // Nor a messaging-only channel's (WhatsApp #3131, bio inquiry #6828, TikTok Shop buyer chat #8186), which never publishes: the composer and every Social picker would offer a channel nothing can post to.
       // The Channels screen and the Inbox ask for it (includeMessaging), and a member's channel access list (includeEmail) has it with the rest.
       .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'whatsapp')
-      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'bio_inquiry');
+      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'bio_inquiry')
+      .where('provider', input.includeEmail || input.includeMessaging ? 'is not' : '<>', input.includeEmail || input.includeMessaging ? null : 'tiktok_shop');
     if (!input.includeRevoked) q = q.where('status', '<>', 'revoked');
     const rows = await q.orderBy(sql`status = 'revoked'`).orderBy('connected_at', 'desc').limit(500).execute();
     const seesBusiness = ctx.actor.type === 'user' && (ctx.role === 'owner' || ctx.role === 'admin');
@@ -1540,5 +1551,82 @@ const mcpReviewLinks = defineQuery({
   },
 });
 
-export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow];
+// System-only sync of a TikTok Shop buyer-chat channel (#8186) from an authorized `marketplace_tiktok_shop` connection.
+// Runs inside `finance.marketplace_connection.authorize_complete` so seller authorization activates Hộp thư without a second OAuth flow,
+// inheriting `connected_by` from the authorized marketplace connection so member removal / demotion revokes both together.
+const channelSyncMarketplaceChat = defineCommand({
+  name: 'kernel.channel.sync_marketplace_chat',
+  input: z.strictObject({
+    sourceConnectionId: zId,
+    provider: z.literal('tiktok_shop'),
+    externalAccountId: z.string().min(1).max(200),
+    displayName: z.string().min(1).max(200),
+    scopes: z.array(z.string().min(1).max(120)).max(20),
+    expiresAt: z.iso.datetime({ offset: true }).nullable(),
+    credential: z.strictObject({ keyId: zKeyId, envelope: zEnvelope }),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.sourceConnectionId }),
+  handler: async (ctx, input): Promise<{ connectionId: string; reconnected: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    const source = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'status', 'connected_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.sourceConnectionId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (!source || source.provider !== 'marketplace_tiktok_shop' || source.status !== 'active') {
+      throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kết nối sàn TikTok Shop đang hoạt động');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', input.provider)
+      .where('external_account_id', '=', input.externalAccountId)
+      .where('status', '<>', 'revoked')
+      .forUpdate()
+      .executeTakeFirst();
+    const values = {
+      display_name: input.displayName,
+      scopes: input.scopes,
+      status: 'active' as const,
+      status_reason: null,
+      connected_by: source.connected_by,
+      expires_at: input.expiresAt ? new Date(input.expiresAt) : null,
+      connected_at: ctx.now,
+      updated_at: ctx.now,
+      refresh_last_error: null,
+      refresh_failures: 0,
+      refresh_next_at: null,
+    };
+    let id: string;
+    if (existing) {
+      id = existing.id;
+      await ctx.trx
+        .updateTable('ludy_kernel.channel_connection')
+        .set(values)
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', id)
+        .execute();
+    } else {
+      const inserted = await ctx.trx
+        .insertInto('ludy_kernel.channel_connection')
+        .values({ org_id: ctx.orgId, provider: input.provider, external_account_id: input.externalAccountId, ...values })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      id = inserted.id;
+    }
+    await sql`SELECT ludy_kernel.credential_put(${id}::uuid, ${input.credential.keyId}, decode(${input.credential.envelope}, 'base64'))`
+      .execute(ctx.trx)
+      .catch(credentialError);
+    ctx.audit({ connection_id: id, source_connection_id: input.sourceConnectionId, provider: input.provider, reconnected: Boolean(existing) });
+    return { connectionId: id, reconnected: Boolean(existing) };
+  },
+});
+
+export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow];
 export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks];

@@ -341,6 +341,22 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} bài khác sắp tới giờ đăng nhưng chưa được duyệt',
     en: '{count} more scheduled post(s) awaiting approval',
   },
+  'social.pack_tet': {
+    vi: '{days} ngày nữa đến Tết: chuẩn bị bộ bài',
+    en: '{days} day(s) to Tết: get the pack ready',
+  },
+  'social.pack_women_day': {
+    vi: '{days} ngày nữa đến 8/3: chuẩn bị bộ bài',
+    en: '{days} day(s) to 8/3: get the pack ready',
+  },
+  'social.pack_vietnam_women_day': {
+    vi: '{days} ngày nữa đến 20/10: chuẩn bị bộ bài',
+    en: '{days} day(s) to 20/10: get the pack ready',
+  },
+  'social.pack_black_friday': {
+    vi: '{days} ngày nữa đến Black Friday: chuẩn bị bộ bài',
+    en: '{days} day(s) to Black Friday: get the pack ready',
+  },
   'ads.paceOrg': {
     vi: 'Với tốc độ hiện tại, tổ chức sẽ vượt hạn mức chi tiêu tháng',
     en: 'At this pace the org passes its monthly spend cap',

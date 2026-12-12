@@ -24,10 +24,18 @@ const CANARY = 'BÍ MẬT-3860';
 // A character a person cannot see or that breaks the line, but a model reads.
 const HIDDEN_IN_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
-// Step 0 (#8186): read-only linked TikTok Shop order reference (`marketplaceOrderNo: string | null`, zero buyer PII) may join the thread projection when Step 1 lands; graduates into THREAD_KEYS in Step 1.
-const THREAD_KEYS_PENDING: readonly string[] = ['marketplaceOrderNo'];
+const THREAD_KEYS = ['assigneeUserId', 'channel', 'contact', 'id', 'intent', 'kind', 'lastInboundAt', 'lastMessageAt', 'lastSeq', 'marketplaceOrderNo', 'postId', 'preview', 'replyWindowUntil', 'senderUnverified', 'status', 'subject', 'tainted'];
+const CONTACT_KEYS = ['address', 'displayName', 'idTail', 'partyId', 'partyName'];
+// Step 0 (#8183): `hasShareConsent` (strict boolean: whether a Decree 13 Zalo OA share-info consent record exists for the thread/contact, never proof text, purpose text, phone, or address) joins `thread.contact` in Step 1. Optional here before Step 1 adds it; when present, it must be a boolean. Step 1 graduates it into CONTACT_KEYS.
+const CONTACT_KEYS_PENDING = ['hasShareConsent'];
 const MESSAGE_KEYS = ['authorKind', 'authorName', 'body', 'bodyTruncated', 'direction', 'hidden', 'id', 'images', 'removed', 'sendErrorCode', 'sendState', 'sentAt', 'seq', 'tainted'];
+
+function expectContactShape(contact: Thread['contact'], label: string): void {
+  const contactKeys = Object.keys(contact).sort();
+  expect(contactKeys.filter((k) => !CONTACT_KEYS_PENDING.includes(k)), label).toEqual(CONTACT_KEYS);
+  expect(contactKeys.filter((k) => !CONTACT_KEYS.includes(k) && !CONTACT_KEYS_PENDING.includes(k)), label).toEqual([]);
+  if ('hasShareConsent' in contact) expect(typeof contact.hasShareConsent, label).toBe('boolean');
+}
 
 interface Thread {
   id: string;
@@ -206,10 +214,9 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
   it('returns exactly the keys of the projection and marks every thread tainted; the customer\'s text is one plain line', async () => {
     const listed = await list('owner', 'company');
     for (const thread of listed.conversations) {
-      const keys = Object.keys(thread).sort();
-      expect(keys.filter((k) => !THREAD_KEYS_PENDING.includes(k)), thread.id).toEqual(THREAD_KEYS);
-      if ('marketplaceOrderNo' in thread) expect(thread.marketplaceOrderNo, thread.id).toBeNull();
-      expect(Object.keys(thread.contact).sort()).toEqual(['address', 'displayName', 'idTail', 'partyId', 'partyName']);
+      expect(Object.keys(thread).sort(), thread.id).toEqual(THREAD_KEYS);
+      expect(thread.marketplaceOrderNo, thread.id).toBeNull();
+      expectContactShape(thread.contact, thread.id);
       expect(thread.tainted).toBe(true);
       for (const text of [thread.preview, thread.contact.displayName ?? '', thread.contact.idTail]) expect(text, thread.id).not.toMatch(HIDDEN_IN_LINE);
       // The platform id leaves as its last four characters; only an email thread carries the sender's address.
@@ -234,9 +241,8 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
   it('reads one thread with its latest messages oldest first: the keys, the taint, a removed message without its text, and the notes and drafts left out', async () => {
     const detail = await get('owner', 'company', { conversationId: conv.a1c });
     expect(Object.keys(detail).sort()).toEqual(['conversation', 'earlierBefore', 'messages']);
-    const detailKeys = Object.keys(detail.conversation).sort();
-    expect(detailKeys.filter((k) => !THREAD_KEYS_PENDING.includes(k))).toEqual(THREAD_KEYS);
-    if ('marketplaceOrderNo' in detail.conversation) expect(detail.conversation.marketplaceOrderNo).toBeNull();
+    expect(Object.keys(detail.conversation).sort()).toEqual(THREAD_KEYS);
+    expect(detail.conversation.marketplaceOrderNo).toBeNull();
     expect(detail.messages.map((m) => m.seq)).toEqual([1, 2, 3]);
     for (const m of detail.messages) expect(Object.keys(m).sort(), String(m.seq)).toEqual(MESSAGE_KEYS);
     const [customer, answer, removed] = detail.messages as [Message, Message, Message];
@@ -253,6 +259,7 @@ suite('what an MCP grant reads of Hộp thư through the conversation reads, and
     expect(json).not.toContain('u-a1c-12345678');
     expect(detail.earlierBefore).toBeNull();
     expect(detail.conversation.id).toBe(conv.a1c);
+    expectContactShape(detail.conversation.contact, detail.conversation.id);
   });
 
   it('caps the pages: more than 30 threads or more than 50 messages in one request is refused, and a message number past the database\'s range too', async () => {

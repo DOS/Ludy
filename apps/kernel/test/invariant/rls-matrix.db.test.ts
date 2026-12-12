@@ -106,6 +106,9 @@ const MACHINERY = new Set([
   'ludy_meetings.chat_channel_target',
   // #3168: the message of a queued post to a minutes channel, kept only while the post is queued and deleted when it settles: reached only by definers, no login role grant.
   'ludy_meetings.chat_post_body',
+  // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges (otp_sha256, email_hash, attempts) for OTP-gated shared org note links (mirroring ADR-0062 portal_otp):
+  // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_notes.note_share_otp',
   // #5157 Step 0 / #5158 Slice 1 (Projects GitHub Integration, ADR-0060): idempotent sync delivery ledger
   // (carries RESTRICTIVE project_visibility alongside REVOKE ALL), per-connection webhook secret hashes, and
   // transient PAT raw webhook notice buffer (deleted on claim and by 10-minute keeping sweep). Definer-only with RLS
@@ -184,14 +187,19 @@ const PENDING_TABLES = new Set<string>([
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #8182 (Zalo OA follower broadcast, step 0): broadcast draft/send ledger, per-OA monthly VND cap/cooldown config, and hashed follower unfollow/opt-out ledger. Land before their tables.
-  'ludy_kernel.zalo_broadcast',
-  'ludy_kernel.zalo_broadcast_config',
-  'ludy_kernel.zalo_broadcast_opt_out',
+  // #8183 (Zalo OA share-info card, step 0): Decree 13 consent record and pending phone/name/address suggestion for a Zalo OA share-info submission (scoped through its conversation). Lands before its table.
+  'ludy_kernel.contact_share_consent',
+  // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
+  // #8344 (Wave 17A Slice 2, step 0): public read-only capability share link for shared org notes (token_hash only, strictly forbidden on private notes). Lands before its migration.
+  'ludy_notes.note_share_link',
+  // #8344 (Wave 17A Slice 2, step 0b): short-lived hashed 6-digit email OTP challenges for OTP-gated shared org note links (MACHINERY, zero login role grants). Lands before its migration.
+  'ludy_notes.note_share_otp',
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
+  // #8350 (Wave 17C Slice 2, step 0; ADR-0037): author-only saved smart filters on My Work. Lands before its migration.
+  'ludy_notes.todo_filter',
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -203,6 +211,8 @@ const PENDING_TABLES = new Set<string>([
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
+  // #8318 (per-org switch to turn an occasion campaign pack wake off, step 0): tenant table of switched-off pack occasions under apply_tenant_rls (NO_UPDATE: insert and delete only). Lands before its table.
+  'ludy_social.occasion_off',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -323,6 +333,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
   ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
+  ['ludy_kernel.contact_share_consent', () => 'false'], // Reads through its conversation (#8183).
   ['ludy_kernel.conversation', () => 'false'], // The inbox is read per member.
   ['ludy_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_composing', () => 'false'], // Per member.
@@ -390,11 +401,13 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ],
   ['ludy_notes.note', (m) => `(t.visibility OPERATOR(pg_catalog.=) 'org'::text OR t.author_user_id OPERATOR(pg_catalog.=) '${m}'::uuid)`],
   ['ludy_notes.note_meta', () => 'false'], // #7656: the metadata of a member's own notes, read by its author in a user context and by a member-bound MCP grant; member Vy reads none.
+  ['ludy_notes.note_share_link', () => 'false'], // Public share links for shared org notes (#8344); read in user and system contexts only, agent contexts read none.
   ['ludy_notes.note_template', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.note_version', () => 'false'], // Not in member_vy_table; reads through parent note with ctx_agent_id() IS NULL.
   ['ludy_notes.notebook', () => 'false'], // Not in member_vy_table; keyed to ctx_user_id() per ADR-0037.
   ['ludy_notes.todo', () => 'false'], // A to-do is its owner's alone.
   ['ludy_notes.todo_feed', () => 'false'], // Per-member to-do ICS feed (#6748 / #6752, ADR-0067); owner-only in user context, agent contexts read none.
+  ['ludy_notes.todo_filter', () => 'false'], // Author-only saved smart filters on My Work (#8350, ADR-0037); owner-only in user context, agent contexts read none.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
   ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
   ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
@@ -648,6 +661,11 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.note', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // #7656: the metadata of a member's own notes is its author's alone, the system context's included (a trigger on the notes keeps it).
   ['ludy_notes.note_meta', 'false'],
+  // A share link belongs to a shared ('org') note only (#8344): org members and the system context (for export) read it; only users write/revoke it, never system or agents.
+  [
+    'ludy_notes.note_share_link',
+    "EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id OPERATOR(pg_catalog.=) t.org_id AND n.id OPERATOR(pg_catalog.=) t.note_id AND n.visibility OPERATOR(pg_catalog.=) 'org'::text)",
+  ],
   // The system context reads shared note templates (visibility = 'org'), never private ones (ADR-0037).
   ['ludy_notes.note_template', "t.visibility OPERATOR(pg_catalog.=) 'org'::text"],
   // A note version reads through its parent note: the system context sees shared notes' snapshots only (ADR-0037).
@@ -661,6 +679,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_notes.todo', 'false'],
   // A member's personal to-do ICS feed (#6748 / #6752, ADR-0067): owner-only, the system context's included.
   ['ludy_notes.todo_feed', 'false'],
+  // Author-only saved smart filters on My Work (#8350, ADR-0037): owner-only, the system context's included.
+  ['ludy_notes.todo_filter', 'false'],
   // A personal to-do list is its owner's alone, the system context's included (ADR-0037).
   ['ludy_notes.todo_list', 'false'],
   // Per-member starred envelope state (#7358 / #7353 Slice 15a): read and written by that member alone in a user context; the system context sees and changes none of it.
@@ -750,6 +770,8 @@ const APPEND_ONLY = new Set<string>([
 const NO_UPDATE = new Set<string>([
   // #544 (Email E7, step 1 of 2): audience list memberships are added or removed, never updated in place.
   'ludy_email.audience_member',
+  // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.
+  'ludy_social.occasion_off',
 ]);
 // Tables whose SELECT policy restricts reads strictly to user and system contexts (ctx_actor_type() IN ('user', 'system')),
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
@@ -846,6 +868,10 @@ interface RowFactory {
   // The table is written by the system context alone (a RESTRICTIVE policy with a WITH CHECK on the actor): a member context's own-org
   // insert and update are refused (42501) instead of being the controls, and the system actor runs the controls. The reason is why.
   systemWritesOnly?: string;
+  // The table's INSERT policy admits the system context alone (a RESTRICTIVE policy on the actor, e.g. verified webhook intake),
+  // while members update or delete their own rows: a member context's own-org insert is refused (42501) instead of being the control,
+  // and the system actor runs the own-org insert control. The reason is why.
+  insertsBySystemOnly?: string;
   // The table's UPDATE policy admits the system context alone (a RESTRICTIVE policy on the actor, the day of the last mail), while members insert
   // and delete their own rows: a member context's own-org update finds no row to change, instead of being the control. The reason is why.
   updatesBySystemOnly?: string;
@@ -1019,6 +1045,8 @@ const mailMessageRow = (o: { id: string }) => ({
 const ZERO_HASH = `sha256:${'0'.repeat(64)}`;
 const MUTE_KINDS = ['review_requested', 'decided', 'failed', 'comment'] as const;
 const muteRows = new Map<string, number>();
+const OCCASION_OFF_IDS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
+const occasionOffRows = new Map<string, number>();
 // Gapless numbering (ADR-0021 §2, #1401): a series counter, of the org's default legal entity (filled by the table's
 // trigger), for a document type of its own, so each row is a new series.
 const numberSeriesRow = (o: { id: string }) => ({ org_id: o.id, id: randomUUID(), doc_type: `rls_${tag()}`, period_key: '2026', next_number: 2 });
@@ -5610,6 +5638,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), party_id: o.party, kind: 'email', value_norm: `cp-${tag()}@rls.test`, source_trust: 'user' },
     }),
   },
+  // #8183 (Zalo OA share-info card, step 0): Decree 13 consent record and any pending phone/name/address suggestion for a Zalo OA share-info submission.
+  // Inserted by the system context alone (verified Zalo OA webhook intake, never user sessions); read, updated (pending phone resolution), and deleted (contact erasure) through its conversation (same scope as conversation_note). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.contact_share_consent': {
+    update: { set: 'updated_at = updated_at' },
+    insertsBySystemOnly: 'only the system context (verified Zalo OA webhook intake) may insert a Decree 13 share-info consent record; user sessions may only resolve pending phone suggestions or erase on contact deletion (#8183)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'zalo_oa' };
+      const identity = randomUUID();
+      const thread = randomUUID();
+      const zaloUserId = `zalo-u-${tag()}`;
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation_identity', values: { org_id: o.id, id: identity, provider: 'zalo_oa', account_scope: connection.external_account_id, external_user_id: zaloUserId, display_name: 'RLS Zalo user' } },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: zaloUserId, identity_id: identity, party_id: o.party } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          conversation_id: thread,
+          identity_id: identity,
+          channel_connection_id: connection.id,
+          party_id: o.party,
+          source: 'zalo_share_info',
+          event_key: `zalo_submit:${tag()}`,
+          purpose_text: 'Chia sẻ thông tin để shop giao hàng và chăm sóc',
+          shared_at: '2026-12-12T00:00:00Z',
+        },
+      };
+    },
+  },
   // Definer-only machinery: the sealed token of a connection, one row per connection. The envelope is opaque bytes
   // here; only the vault in the worker opens a real one.
   // The conversation core (#2303, plan docs/plan/conversations.md section 5): a thread of comments or messages on a channel.
@@ -6898,6 +6957,52 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Wave 17A Slice 2 (#8344, step 0): public read-only capability share link for shared ('org') notes only (token_hash only, strictly forbidden on private notes). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.note_share_link': {
+    make: (o) => {
+      const note = notesNoteRow(o, 'org');
+      return {
+        setup: [{ table: 'ludy_notes.note', values: note }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          note_id: note.id,
+          token_hash: hex64(),
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Definer-only machinery (Wave 17A Slice 2, #8344, step 0b): short-lived hashed 6-digit email OTP challenges for OTP-gated note share links (mirroring ADR-0062 portal_otp). Lands in PENDING_TABLES before its migration.
+  'ludy_notes.note_share_otp': {
+    make: (o) => {
+      const note = notesNoteRow(o, 'org');
+      const link = {
+        org_id: o.id,
+        id: randomUUID(),
+        note_id: note.id,
+        token_hash: hex64(),
+        created_by: o.owner,
+      };
+      return {
+        setup: [
+          { table: 'ludy_notes.note', values: note },
+          { table: 'ludy_notes.note_share_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          share_link_id: link.id,
+          email: 'reader@rls.test',
+          email_hash: hex64(),
+          ip_hash: hex64(),
+          otp_sha256: hex64(),
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+          attempts: 0,
+        },
+      };
+    },
+  },
   // A shared note template, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.note_template': { make: (o) => ({ setup: [{ table: 'ludy_notes.note_template', values: notesTemplateRow(o, 'private') }], row: notesTemplateRow(o, 'org') }) },
   'ludy_notes.note_version': {
@@ -6924,6 +7029,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_notes.todo_feed': {
     update: { set: 'revoked_at = revoked_at' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), owner_user_id: o.owner, token_sha256: hex64() } }),
+  },
+  // Wave 17C Slice 2 (#8350, step 0; ADR-0037): author-only saved smart filters on My Work. Lands in PENDING_TABLES before its migration.
+  'ludy_notes.todo_filter': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        owner_user_id: o.owner,
+        name: `RLS matrix filter ${tag()}`,
+        criteria: '{}',
+      },
+    }),
   },
   // Private by nature: the system context reads none.
   'ludy_notes.todo_list': {
@@ -8640,6 +8757,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       return { row: { org_id: o.id, user_id: o.owner, kind: MUTE_KINDS[n === 0 ? 0 : 1 + ((n - 1) % (MUTE_KINDS.length - 1))] ?? 'comment' } };
     },
   },
+  // An occasion of the campaign pack an org switched off (#8318): one row per org and occasion (PRIMARY KEY (org_id, id),
+  // UNIQUE (org_id, occasion)). An org's first row (the seeded one) takes the first occasion, every later row (a probe, rolled back) another one.
+  'ludy_social.occasion_off': {
+    make: (o) => {
+      const n = occasionOffRows.get(o.id) ?? 0;
+      occasionOffRows.set(o.id, n + 1);
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          occasion: OCCASION_OFF_IDS[n === 0 ? 0 : 1 + ((n - 1) % (OCCASION_OFF_IDS.length - 1))] ?? 'women_day',
+        },
+      };
+    },
+  },
   'ludy_social.post': { make: (o) => ({ row: socialPostRow(o) }) },
   // Append-only review decisions: tenant roles may only read and insert.
   'ludy_social.post_approval': {
@@ -9920,9 +10052,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expectDenied(own, AGENT_FORBIDDEN, `${actor.name} inserting into ${table} for its own org: refused by the member-mode guard`);
             continue;
           }
-          if (factory.systemWritesOnly && !actor.system) {
-            // Written by the system context alone: the member's own-org insert is refused by the row policy.
-            expect(await probe(actor, insertOwn), `${actor.name} inserting into ${table} for its own org: ${factory.systemWritesOnly}`).toMatchObject({ ok: false, code: '42501' });
+          if ((factory.systemWritesOnly || factory.insertsBySystemOnly) && !actor.system) {
+            // Written (or inserted) by the system context alone: the member's own-org insert is refused by the row policy.
+            const reason = factory.systemWritesOnly ?? factory.insertsBySystemOnly;
+            expect(await probe(actor, insertOwn), `${actor.name} inserting into ${table} for its own org: ${reason}`).toMatchObject({ ok: false, code: '42501' });
             continue;
           }
           let controlActor = actor;

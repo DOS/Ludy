@@ -15,6 +15,7 @@ import {
   HR_CONTRACT_TYPES,
   HR_PAY_FUNCTIONS,
   HR_REGIONS,
+  HR_SME_JD_TEMPLATES,
   vietnamToday,
   type HrCandidateSource,
   type HrCandidateSourceChannel,
@@ -30,6 +31,7 @@ import {
   type HrPayFunction,
   type HrRecruitingBriefResult,
   type HrRegion,
+  type HrSmeJdRoleKey,
   type LegalEntity,
 } from '@ludy/kernel-contract';
 import { checkCandidateTransition } from '@ludy/l10n-vn';
@@ -60,6 +62,7 @@ import {
 import { HrPreboardingPanel } from '../components/hr-preboarding-panel.tsx';
 import { CandidateEmailPanel } from '../components/hr-recruiting-stage12c.tsx';
 import { CandidateScreenPanel } from '../components/hr-recruiting-stage14b.tsx';
+import { HrRecruitingFollowUpPanel } from '../components/hr-recruiting-followup-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
 
@@ -70,6 +73,7 @@ export {
   CvIntakePanel,
   EngageInvitePanel,
   FunnelAnalyticsSection,
+  HrRecruitingFollowUpPanel,
   InterviewBookingLinksPanel,
   InterviewScorecardsPanel,
   JobOffersPanel,
@@ -213,6 +217,28 @@ export function OpeningForm({
   const [workLocation, setWorkLocation] = useState(opening?.workLocation ?? '');
   const [publicDescription, setPublicDescription] = useState(opening?.publicDescription ?? '');
   const [jdProposal, setJdProposal] = useState<HrJdDraftResult | null>(null);
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState<HrSmeJdRoleKey | ''>('');
+
+  const appliedTemplate = selectedTemplateKey
+    ? HR_SME_JD_TEMPLATES.find((tpl) => tpl.roleKey === selectedTemplateKey) ?? null
+    : null;
+
+  const applySmeTemplate = (roleKey: HrSmeJdRoleKey | '') => {
+    setSelectedTemplateKey(roleKey);
+    if (!roleKey) return;
+    const tpl = HR_SME_JD_TEMPLATES.find((item) => item.roleKey === roleKey);
+    if (!tpl) return;
+    const localized = locale === 'en' ? tpl.en : tpl.vi;
+    setTitle(localized.title);
+    setPublicDescription(localized.description);
+    setContractType(tpl.contractType);
+    setPayFunction(tpl.payFunction);
+    setPayFunctionManual(true);
+    setBudgetMinWage(tpl.suggestedMinWage);
+    setBudgetMaxWage(tpl.suggestedMaxWage);
+    setSkillsText(localized.requiredSkills.join(', '));
+    setJdProposal(null);
+  };
 
   const minOk = budgetMinWage.trim() === '' || WAGE_RE.test(budgetMinWage.trim());
   const maxOk = budgetMaxWage.trim() === '' || WAGE_RE.test(budgetMaxWage.trim());
@@ -290,6 +316,46 @@ export function OpeningForm({
         <Button variant="ghost" size="sm" onClick={onClose}>
           {t('close')}
         </Button>
+      </div>
+      <div className="mb-4 space-y-2 rounded-md border border-border bg-muted/20 p-3" data-testid="hr-opening-sme-template-box">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor="hr-open-sme-template" className="text-xs font-medium text-foreground">
+            {t('smeTemplates.pickerLabel')}
+          </Label>
+          {appliedTemplate && <Badge variant="secondary">{t('smeTemplates.appliedBadge')}</Badge>}
+        </div>
+        <NativeSelect
+          id="hr-open-sme-template"
+          className="min-h-11 [&_select]:min-h-11"
+          value={selectedTemplateKey}
+          onChange={(e) => applySmeTemplate(e.target.value as HrSmeJdRoleKey | '')}
+          data-testid="hr-opening-sme-template-select"
+        >
+          <NativeSelectOption value="">{t('smeTemplates.pickerPlaceholder')}</NativeSelectOption>
+          {HR_SME_JD_TEMPLATES.map((tpl) => {
+            const localized = locale === 'en' ? tpl.en : tpl.vi;
+            return (
+              <NativeSelectOption key={tpl.roleKey} value={tpl.roleKey}>
+                {localized.title}
+              </NativeSelectOption>
+            );
+          })}
+        </NativeSelect>
+        {appliedTemplate && (
+          <div className="space-y-1 text-xs text-muted-foreground" data-testid="hr-opening-sme-template-criteria">
+            <p className="font-medium text-foreground">{t('smeTemplates.criteriaTitle')}</p>
+            <ul className="list-disc space-y-0.5 pl-5">
+              {(locale === 'en' ? appliedTemplate.en : appliedTemplate.vi).evaluationCriteria.map((criterion) => (
+                <li key={criterion}>{criterion}</li>
+              ))}
+            </ul>
+            <p className="text-subtle-foreground">
+              {t('smeTemplates.probationTierHint', {
+                tier: t(`smeTemplates.probationTiers.${appliedTemplate.probationRoleTier}`),
+              })}
+            </p>
+          </div>
+        )}
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {!opening && entities.length > 1 && (
@@ -1669,6 +1735,12 @@ export function CandidateDetailPanel({
   );
 }
 
+function readInitialCandidateId(): string | null {
+  if (typeof window === 'undefined') return null;
+  const candidateId = new URLSearchParams(window.location.search).get('candidateId');
+  return candidateId && /^[0-9a-f-]{36}$/i.test(candidateId) ? candidateId : null;
+}
+
 export function HrRecruitingContent() {
   const t = useTranslations('hrRecruiting');
   const f = useFormat();
@@ -1686,7 +1758,7 @@ export function HrRecruitingContent() {
   const [cvDraftProposal, setCvDraftProposal] = useState<HrCvExtractDraft | null>(null);
   const [cvDraftSeq, setCvDraftSeq] = useState(0);
   const [addingCandidate, setAddingCandidate] = useState(false);
-  const [openCandidateId, setOpenCandidateId] = useState<string | null>(null);
+  const [openCandidateId, setOpenCandidateId] = useState<string | null>(readInitialCandidateId);
 
   const entitiesQuery = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
   const deptQuery = useQuery({ ...orpc.hr.departments.list.queryOptions({ input: { includeArchived: false } }), ...ONCE });
@@ -1725,7 +1797,13 @@ export function HrRecruitingContent() {
   const departments = deptQuery.data ?? [];
   const visibleOpenings = showClosed ? openings : openings.filter((o) => o.status === 'open');
   const candidates = flattenCandidatePages(candidatesQuery.data?.pages);
-  const selectedCandidate = openCandidateId ? candidates.find((c) => c.id === openCandidateId) ?? null : null;
+  const candidateFromList = openCandidateId ? candidates.find((c) => c.id === openCandidateId) ?? null : null;
+  const deepLinkCandidateQuery = useQuery({
+    ...orpc.hr.recruiting.candidates.get.queryOptions({ input: { candidateId: openCandidateId ?? '' } }),
+    enabled: Boolean(openCandidateId) && candidateFromList === null,
+    ...ONCE,
+  });
+  const selectedCandidate = candidateFromList ?? deepLinkCandidateQuery.data ?? null;
   const trustworthyTotal =
     knownTotalCandidates !== undefined &&
     knownTotalCandidates >= candidates.length &&
@@ -1824,6 +1902,11 @@ export function HrRecruitingContent() {
           }}
         />
       )}
+      {openCandidateId && !selectedCandidate && deepLinkCandidateQuery.error && (
+        <div className="mb-4" role="alert" data-testid="hr-recruiting-deeplink-error">
+          <ErrorText>{errorMessage(deepLinkCandidateQuery.error)}</ErrorText>
+        </div>
+      )}
       {selectedCandidate && (
         <CandidateDetailPanel key={selectedCandidate.id} candidate={selectedCandidate} openings={openings} departments={departments} owner={owner} onClose={() => setOpenCandidateId(null)} />
       )}
@@ -1855,6 +1938,12 @@ export function HrRecruitingContent() {
 
       {isManager && <FunnelAnalyticsSection {...(selectedOpeningId ? { selectedOpeningId } : {})} />}
       {isManager && <HrPreboardingPanel candidates={candidates} />}
+      {isManager && (
+        <HrRecruitingFollowUpPanel
+          entities={entities}
+          onReviewCandidate={(candidateId) => setOpenCandidateId(candidateId)}
+        />
+      )}
 
       {openings.some((o) => o.status === 'open' && o.publicEnabled) && (
         <PublicCareersLinkBar orgSlug={org.data?.slug} />

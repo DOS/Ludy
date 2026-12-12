@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for VyDrawer (#7940): verifies desktop (>= 1024px) renders a non-modal docked <aside>
-// with zero Sheet backdrop/dialog, while mobile/tablet (< 1024px) and SSR fall back to <Sheet>.
+// Unit tests for VyDrawer (#7940, #8388): verifies desktop (>= 1024px) keeps a smooth-animated
+// non-modal docked <aside> mounted with `inert` when closed and compact non-repetitive copy,
+// while mobile/tablet (< 1024px) and SSR fall back to <Sheet>.
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -130,31 +131,58 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     expect(isDesktopLgViewport()).toBe(true);
   });
 
-  it('renders non-modal docked <aside> on desktop >= 1024px with zero Sheet backdrop or dialog', () => {
+  it('renders smooth-animated non-modal docked <aside> on desktop >= 1024px with compact header and inert closed state (#8388)', () => {
     stubViewport(true);
-    const openHtml = render('vi', <VyDrawer {...baseProps} open />);
+    const openHtml = render('vi', <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" open />);
 
     expect(openHtml).toContain('<aside');
     expect(openHtml).toContain('data-testid="vy-drawer"');
     expect(openHtml).toContain('data-mode="docked"');
+    expect(openHtml).toContain('data-state="open"');
+    expect(openHtml).toContain('transition-[width,opacity]');
+    expect(openHtml).toContain('duration-200');
+    expect(openHtml).toContain('ease-out');
+    expect(openHtml).toContain('motion-reduce:transition-none');
+    expect(openHtml).toContain('overflow-hidden');
     expect(openHtml).toContain('w-[380px]');
     expect(openHtml).toContain('xl:w-[420px]');
+    expect(openHtml).toContain('opacity-100');
     expect(openHtml).toContain('border-l');
     expect(openHtml).toContain('bg-card');
     expect(openHtml).toContain('sticky top-12');
+    expect(openHtml).toContain('aria-hidden="false"');
+    expect(openHtml).not.toContain(' inert=""');
     expect(openHtml).toContain('data-testid="vy-drawer-close"');
     expect(openHtml).toContain('min-h-11 min-w-11');
     expect(openHtml).toContain('data-slot="vy-drawer-body"');
-    expect(openHtml).toContain('data-testid="vy-drawer-ready"');
     expect(openHtml).toContain('data-testid="vy-drawer-today-summary"');
+    // Compact single-row header: Vy identity shown once, sr-only h2 preserves heading order before h3 sections,
+    // and no redundant readyHint/disclaimer boxes.
+    expect(openHtml).toContain('<h2 class="sr-only">');
+    expect(openHtml.match(/data-testid="coworker-attribution"/g)?.length).toBe(1);
+    expect(openHtml).not.toContain('data-testid="vy-drawer-ready"');
+    expect(openHtml).not.toContain('data-testid="vy-drawer-status"');
+    expect(openHtml).not.toContain('data-testid="coworker-chat-disclaimer"');
     expect(openHtml).not.toContain('data-slot="sheet"');
     expect(openHtml).not.toContain('data-slot="sheet-overlay"');
     expect(openHtml).not.toContain('role="dialog"');
     expect(openHtml).not.toContain('data-mode="sheet"');
     expect(openHtml.match(/data-testid="vy-drawer"/g)?.length).toBe(1);
 
-    const closedHtml = render('vi', <VyDrawer {...baseProps} open={false} />);
-    expect(closedHtml).toBe('');
+    const closedHtml = render('vi', <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" open={false} />);
+    expect(closedHtml).toContain('<aside');
+    expect(closedHtml).toContain('data-testid="vy-drawer"');
+    expect(closedHtml).toContain('data-mode="docked"');
+    expect(closedHtml).toContain('data-state="closed"');
+    expect(closedHtml).toContain('w-0');
+    expect(closedHtml).toContain('opacity-0');
+    expect(closedHtml).toContain('border-l-0');
+    expect(closedHtml).toContain('pointer-events-none');
+    expect(closedHtml).toContain('aria-hidden="true"');
+    expect(closedHtml).toContain('inert=""');
+    // Closed docked rail keeps its transition wrapper mounted without leaking inner attribution or AiMeter DOM.
+    expect(closedHtml).not.toContain('data-testid="coworker-attribution"');
+    expect(closedHtml).not.toContain('data-testid="ai-meter"');
   });
 
   it('renders slide-over <Sheet> on mobile/tablet (< 1024px) and SSR', () => {
@@ -168,7 +196,10 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
       expect(openHtml).toContain('data-testid="vy-drawer"');
       expect(openHtml).toContain('data-mode="sheet"');
       expect(openHtml).toContain('data-slot="vy-drawer-body"');
-      expect(openHtml).toContain('data-testid="vy-drawer-ready"');
+      expect(openHtml).toContain('data-slot="sheet-title"');
+      expect(openHtml).toContain('sr-only');
+      expect(openHtml).not.toContain('data-slot="sheet-description"');
+      expect(openHtml).not.toContain('data-testid="vy-drawer-ready"');
       expect(openHtml).not.toContain('<aside');
       expect(openHtml).not.toContain('data-mode="docked"');
       expect(openHtml.match(/data-testid="vy-drawer"/g)?.length).toBe(1);

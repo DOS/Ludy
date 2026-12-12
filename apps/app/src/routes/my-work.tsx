@@ -57,6 +57,7 @@ import { MyWorkFocusBar } from '../components/my-work/my-work-focus-bar.tsx';
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
 import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
+import { MyWorkShutdownModal } from '../components/my-work/my-work-shutdown-modal.tsx';
 import { OverdueReschedulePopover } from '../components/my-work/overdue-reschedule-popover.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { refreshNotes } from '../components/notes-panel.tsx';
@@ -1273,6 +1274,7 @@ export function MyWorkPage() {
   const [calendarMode, setCalendarMode] = useState<MyWorkCalendarMode>('day');
   const [calendarAnchor, setCalendarAnchor] = useState<string>(() => today);
   const [vyOpen, setVyOpen] = useState(false);
+  const [shutdownOpen, setShutdownOpen] = useState(false);
   const vyTriggerRef = useRef<HTMLButtonElement>(null);
   const quickAdd = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -3419,6 +3421,7 @@ export function MyWorkPage() {
         vyOpen={vyOpen}
         onToggleVy={() => setVyOpen((v) => !v)}
         vyTriggerRef={vyTriggerRef}
+        onOpenShutdown={() => setShutdownOpen(true)}
         writer={writer}
         onOpenFeedDialog={() => setFeedDialogOpen(true)}
         onOpenImportDialog={() => setImportOpen(true)}
@@ -3481,6 +3484,14 @@ export function MyWorkPage() {
         triggerRef={vyTriggerRef}
         onClose={() => setVyOpen(false)}
       />
+      {writer && (
+        <MyWorkShutdownModal
+          slug={slug}
+          open={shutdownOpen}
+          onOpenChange={setShutdownOpen}
+          viewerTz={viewerTz}
+        />
+      )}
       <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
         <div className="min-w-0 space-y-3">
           <TodoQuickAddBar

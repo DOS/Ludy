@@ -1640,3 +1640,78 @@ export const zNoteSelectionTransformResult = z.object({
   tainted: z.boolean(),
 });
 export type NoteSelectionTransformResult = z.infer<typeof zNoteSelectionTransformResult>;
+
+// End-of-Day Shutdown Ritual & Vy Daily Review (Wave 17C Slice 3, #8351, Epic #8339, ADR-0037, ADR-0049):
+// strictly caller-scoped summary of completed personal to-dos + assigned team tasks, deterministic rollover
+// suggestions, tomorrow's Top 3 priorities, and an editable 2-line team standup draft (100% functional with AI off).
+export const DAILY_REVIEW_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export type DailyReviewAiState = (typeof DAILY_REVIEW_AI_STATES)[number];
+export const DAILY_REVIEW_ITEM_KINDS = ['todo', 'task'] as const;
+export type DailyReviewItemKind = (typeof DAILY_REVIEW_ITEM_KINDS)[number];
+
+export const zDailyReviewInput = z.strictObject({
+  timeZone: zTimeZone.optional(),
+  date: zDay.optional(),
+  language: zNoteAiLanguage.default('vi'),
+});
+export type DailyReviewInput = z.input<typeof zDailyReviewInput>;
+
+export const zDailyReviewCompletedItem = z.object({
+  id: zId,
+  kind: z.enum(DAILY_REVIEW_ITEM_KINDS),
+  title: z.string(),
+  priority: zTodoPriority.nullable(),
+  tags: zTags,
+  projectName: z.string().nullable(),
+  completedAt: z.string(),
+});
+export type DailyReviewCompletedItem = z.infer<typeof zDailyReviewCompletedItem>;
+
+export const zDailyReviewUnfinishedItem = z.object({
+  id: zId,
+  kind: z.enum(DAILY_REVIEW_ITEM_KINDS),
+  title: z.string(),
+  priority: zTodoPriority.nullable(),
+  dueOn: zDay.nullable(),
+  overdue: z.boolean(),
+  tags: zTags,
+  revision: z.number().int().min(1).nullable(),
+  projectName: z.string().nullable(),
+  suggestedDueOn: zDay,
+  reason: z.string(),
+});
+export type DailyReviewUnfinishedItem = z.infer<typeof zDailyReviewUnfinishedItem>;
+
+export const zDailyReviewTopPriority = z.object({
+  id: zId,
+  kind: z.enum(DAILY_REVIEW_ITEM_KINDS),
+  title: z.string(),
+  priority: zTodoPriority.nullable(),
+  dueOn: zDay.nullable(),
+  reason: z.string(),
+});
+export type DailyReviewTopPriority = z.infer<typeof zDailyReviewTopPriority>;
+
+export const zDailyReviewCounts = z.object({
+  completedToday: z.number().int().min(0),
+  completedTodosToday: z.number().int().min(0),
+  completedTasksToday: z.number().int().min(0),
+  unfinishedToday: z.number().int().min(0),
+  overdue: z.number().int().min(0),
+});
+export type DailyReviewCounts = z.infer<typeof zDailyReviewCounts>;
+
+export const zDailyReviewResult = z.object({
+  ai: z.enum(DAILY_REVIEW_AI_STATES),
+  tainted: z.boolean(),
+  runId: zId.nullable(),
+  today: zDay,
+  tomorrow: zDay,
+  counts: zDailyReviewCounts,
+  summary: z.string(),
+  completedToday: z.array(zDailyReviewCompletedItem),
+  unfinished: z.array(zDailyReviewUnfinishedItem),
+  tomorrowTop3: z.array(zDailyReviewTopPriority),
+  standupDraft: z.string(),
+});
+export type DailyReviewResult = z.infer<typeof zDailyReviewResult>;
