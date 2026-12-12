@@ -1505,6 +1505,9 @@ const signBulkSendSetup = (o: { id: string; owner: string; file: string }) => {
 // An org has one opening entry in force, and an opening invoice (#6898) can only hang on a line of it (the check trigger refuses any other entry): the first factory call for an org builds it (the seed's,
 // committed, dated 2000-01-01 so every entry of the fixture comes after it) and every later call names it, as a probe's own transaction cannot post a second one.
 const openingEntries = new Map<string, string>();
+// A bank-line voucher link (#8168) requires an unlinked posted bank voucher whose journal_entry already exists (tenant roles hold no INSERT on journal_entry). The first factory call for an org (beforeAll, as admin)
+// seeds both the linked voucher and one spare unlinked posted voucher cached here; every later probe links a fresh bank_line to the cached spare voucher and rolls back.
+const bankLineLinkProbeVouchers = new Map<string, string>();
 const journalEntry = (org: string, id: string): Row => ({
   table: 'ludy_finance.journal_entry',
   values: { org_id: org, id, entry_date: '2026-10-01', description: 'rls matrix', source_type: 'rls.matrix', source_id: randomUUID() },
@@ -2790,11 +2793,26 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // #8168 (Step 0): links an open bank statement line to an already-posted bank voucher (same account, direction, amount, and date window),
   // with one-way soft-unlink (column-level UPDATE on unlinked_at/unlinked_by, no DELETE). Entity is filled by b_legal_entity. Lands in PENDING_TABLES before its migration.
   'ludy_finance.bank_line_voucher_link': {
-    update: { set: 'unlinked_at = unlinked_at', blindSet: 'unlinked_at = NULL' },
+    update: { set: 'unlinked_at = pg_catalog.now()', where: 'unlinked_at IS NULL', blindSet: 'unlinked_at = pg_catalog.now()' },
     make: (o) => {
       const bankLine = randomUUID();
-      const voucher = randomUUID();
-      const entry = randomUUID();
+      const cachedVoucher = bankLineLinkProbeVouchers.get(o.id);
+      if (cachedVoucher) {
+        return {
+          setup: [
+            {
+              table: 'ludy_finance.bank_line',
+              values: { org_id: o.id, id: bankLine, bank_account: '1121', import_id: randomUUID(), position: 1, value_date: '2026-10-15', description: 'RLS matrix', amount: '-100000' },
+            },
+          ],
+          row: { org_id: o.id, id: randomUUID(), bank_line_id: bankLine, voucher_id: cachedVoucher, linked_by: o.owner },
+        };
+      }
+      const seedVoucher = randomUUID();
+      const seedEntry = randomUUID();
+      const probeVoucher = randomUUID();
+      const probeEntry = randomUUID();
+      bankLineLinkProbeVouchers.set(o.id, probeVoucher);
       return {
         setup: [
           {
@@ -2803,15 +2821,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           },
           {
             table: 'ludy_finance.cash_voucher',
-            values: { org_id: o.id, id: voucher, voucher_type: 'bank_debit', voucher_date: '2026-10-15', cash_account: '1121', description: 'RLS matrix', amount: '100000' },
+            values: { org_id: o.id, id: seedVoucher, voucher_type: 'bank_debit', voucher_date: '2026-10-15', cash_account: '1121', description: 'RLS matrix', amount: '100000' },
           },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, seedEntry).values, entry_date: '2026-10-15', source_type: 'finance.cash_voucher', source_id: seedVoucher } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: seedEntry, line_no: 1, account_code: '6422', debit: '100000', credit: '0' } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: seedEntry, line_no: 2, account_code: '1121', debit: '0', credit: '100000' } },
+          {
+            table: 'ludy_finance.cash_voucher',
+            values: { org_id: o.id, id: probeVoucher, voucher_type: 'bank_debit', voucher_date: '2026-10-15', cash_account: '1121', description: 'RLS matrix probe', amount: '100000' },
+          },
+          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, probeEntry).values, entry_date: '2026-10-15', source_type: 'finance.cash_voucher', source_id: probeVoucher } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: probeEntry, line_no: 1, account_code: '6422', debit: '100000', credit: '0' } },
+          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: probeEntry, line_no: 2, account_code: '1121', debit: '0', credit: '100000' } },
         ],
-        row: { org_id: o.id, id: randomUUID(), bank_line_id: bankLine, voucher_id: voucher, linked_by: o.owner },
-        complete: [
-          { table: 'ludy_finance.journal_entry', values: { ...journalEntry(o.id, entry).values, entry_date: '2026-10-15', source_type: 'finance.cash_voucher', source_id: voucher } },
-          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 1, account_code: '6422', debit: '100000', credit: '0' } },
-          { table: 'ludy_finance.journal_line', values: { org_id: o.id, entry_id: entry, line_no: 2, account_code: '1121', debit: '0', credit: '100000' } },
-        ],
+        row: { org_id: o.id, id: randomUUID(), bank_line_id: bankLine, voucher_id: seedVoucher, linked_by: o.owner },
       };
     },
   },
