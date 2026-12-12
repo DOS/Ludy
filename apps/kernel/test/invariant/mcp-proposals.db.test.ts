@@ -120,8 +120,12 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       // #6823: the twin that creates a GHN shipment from a confirmed sales order with the quoted fee shown on the approval card (R2: it runs only from an approved proposal, as the approver).
       'crm.order.shipment_create_approved': 'ludy.engage.write',
     };
-    // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
-    const ENGAGE_TWINS_PENDING: Record<string, string> = {};
+    // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
+    const ENGAGE_TWINS_PENDING: Record<string, string> = {
+      // #8176 (GHN shipment tracking, step 0): proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel an order, run as the approver once approved.
+      'crm.sales_order.deliver_approved': 'ludy.engage.write',
+      'crm.sales_order.cancel_approved': 'ludy.engage.write',
+    };
     const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
