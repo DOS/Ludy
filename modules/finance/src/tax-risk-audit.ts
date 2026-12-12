@@ -48,7 +48,7 @@ import { databaseToday } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
 import { statementsBooks } from './statements-regime.ts';
-import { financeUnusualEntries } from './unusual-entries.ts';
+import { financeUnusualEntryOpenCounts } from './unusual-entries.ts';
 import { loadVatReport } from './vat.ts';
 import { vatLedgerTie } from './vat-ledger-tie.ts';
 
@@ -455,11 +455,17 @@ async function readCashPaymentVouchersAboveThreshold(
   b: MonthBounds,
 ): Promise<{ count: number; total: string }> {
   const { rows } = await sql<{ id: string; voucher_date: string; amount: string; party_id: string | null }>`
-    SELECT v.id, pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date, v.amount::text AS amount, v.party_id
+    SELECT
+      v.id,
+      pg_catalog.to_char(v.voucher_date, 'YYYY-MM-DD') AS voucher_date,
+      v.amount::text AS amount,
+      COALESCE(p.duplicate_of, v.party_id) AS party_id
     FROM ludy_finance.cash_voucher v
+    LEFT JOIN ludy_kernel.party p
+      ON p.org_id = v.org_id AND p.id = v.party_id
     WHERE v.org_id = ${ctx.orgId}::uuid
       AND v.legal_entity_id = ${entity}::uuid
-      AND v.voucher_type = 'payment'
+      AND v.voucher_type = 'cash_payment'
       AND v.cash_account LIKE '111%'
       AND v.voucher_date >= ${b.from}::date
       AND v.voucher_date <= ${b.last}::date
@@ -541,14 +547,12 @@ export async function financeTaxRiskAuditPeriod(
   let unreviewedNewAccounts = 0;
   let unreviewedOffDay = 0;
   if (monthOver(b, today)) {
-    const unusual = await financeUnusualEntries(ctx, { month: b.month, legalEntityId: entity });
-    for (const hit of unusual.hits) {
-      if (hit.rule === 'duplicate_invoice') unreviewedDuplicateInvoices += 1;
-      else if (hit.rule === 'control_manual') unreviewedControlManual += 1;
-      else if (hit.rule === 'amount_outlier') unreviewedAmountOutliers += 1;
-      else if (hit.rule === 'new_account') unreviewedNewAccounts += 1;
-      else if (hit.rule === 'off_day') unreviewedOffDay += 1;
-    }
+    const counts = await financeUnusualEntryOpenCounts(ctx, { month: b.month, legalEntityId: entity });
+    unreviewedDuplicateInvoices = counts.duplicate_invoice;
+    unreviewedControlManual = counts.control_manual;
+    unreviewedAmountOutliers = counts.amount_outlier;
+    unreviewedNewAccounts = counts.new_account;
+    unreviewedOffDay = counts.off_day;
   }
 
   return evaluateTaxRiskAudit({
