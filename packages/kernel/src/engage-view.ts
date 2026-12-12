@@ -401,7 +401,7 @@ async function packApplyAbout(trx: Transaction<Database>, orgId: string, p: Reco
   const ideas = Array.isArray(p.ideas) ? p.ideas.slice(0, PACK_LINES_MAX) : [];
   const ideaLines = ideas.flatMap((i) => {
     const idea = i as { title?: unknown; note?: unknown } | null;
-    return idea && typeof idea.title === 'string' ? [`• ${textOf(idea.title).slice(0, 200)}${typeof idea.note === 'string' ? ` (${textOf(idea.note).slice(0, 200)})` : ''}`] : [];
+    return idea && typeof idea.title === 'string' ? [`• ${textOf(idea.title).slice(0, 200)}${typeof idea.note === 'string' ? ` (${textOf(idea.note).slice(0, 500)})` : ''}`] : [];
   });
   if (ideaLines.length > 0) push(out, 'packIdeas', [String(ideaLines.length), ...ideaLines].join('\n'), 4800);
   return out;

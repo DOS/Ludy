@@ -94,12 +94,10 @@ suite('the occasion pack apply proposal (#8177)', () => {
     expect(await count('ludy_social.label WHERE org_id = $1 AND name = $2', [LABEL])).toBe(1);
   });
 
-  it('refuses a day that is not the occasion\'s at the approval and leaves the proposal pending; a rejection does nothing', async () => {
+  it('refuses a day that is not the occasion\'s already at the ask (nothing waits that could never run); a rejection does nothing', async () => {
     const { actor } = await h.grant();
-    const wrong = await h.propose(actor, TWIN, { occasion: 'women_day', on: '2027-03-09' });
-    await expect(h.approve(wrong.proposalId)).rejects.toMatchObject({ code: 'VALIDATION' });
-    expect(await status(wrong.proposalId)).toBe('pending');
-    expect(await h.executions('social.occasion.pack_apply', wrong.proposalId)).toBe(0);
+    await expect(h.propose(actor, TWIN, { occasion: 'women_day', on: '2027-03-09' })).rejects.toBeDefined();
+    await expect(h.propose(actor, TWIN, { occasion: 'tet', on: '2027-03-08' })).rejects.toBeDefined();
     const rejected = await h.propose(actor, TWIN, { occasion: 'vietnam_women_day', on: '2027-10-20', ideas: [{ title: 'Ý tưởng bị từ chối' }] });
     await h.reject(rejected.proposalId);
     await expect(h.approve(rejected.proposalId)).rejects.toBeDefined();

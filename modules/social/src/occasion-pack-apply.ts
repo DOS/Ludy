@@ -31,7 +31,7 @@ export const zPackApply = z.strictObject({
   postIds: z.array(zId).max(PACK_APPLY_POSTS_MAX).refine((ids) => new Set(ids.map((i) => i.toLowerCase())).size === ids.length, 'posts repeat').default([]),
   notes: z.array(z.strictObject({ on: zDay, title: zLine(120) })).max(PACK_APPLY_NOTES_MAX).default([]),
   ideas: z.array(z.strictObject({ title: zLine(200), note: zLine(500).optional() })).max(PACK_APPLY_IDEAS_MAX).default([]),
-});
+}).refine((v) => packOccasionsBetween(v.on, v.on).some((o) => o.id === v.occasion && o.date === v.on), { message: 'the day is not the occasion\'s day', path: ['on'] });
 export type PackApply = z.infer<typeof zPackApply>;
 
 export interface PackSkip {
@@ -63,17 +63,32 @@ export const occasionPackApply = defineCommand({
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(${`ludy_social.occasion_pack:${ctx.orgId}`}))`.execute(ctx.trx);
 
     const skipped: PackSkip[] = [];
+    // The label and the day's note are made when missing. An org at its label or note limit does not fail the pack: the posts that needed the label are reported as skipped, and the rest still applies.
     const existingLabel = await ctx.trx.selectFrom('ludy_social.label').select('id').where('org_id', '=', ctx.orgId).where(sql<boolean>`lower(name) = lower(${name})`).executeTakeFirst();
-    const labelId = existingLabel ? existingLabel.id : (await ctx.run<{ labelId: string }>('social.label.create', { name, color: 'orange' })).labelId;
+    let labelId: string | null = existingLabel ? existingLabel.id : null;
+    if (labelId === null) {
+      const made = await ctx.tryRun<{ labelId: string }>('social.label.create', { name, color: 'orange' }, { recover: refused });
+      labelId = made.status === 'ok' ? made.value.labelId : null;
+    }
 
     const existingNote = await ctx.trx.selectFrom('ludy_social.calendar_note').select('id').where('org_id', '=', ctx.orgId).where('starts_on', '=', input.on).where('ends_on', '=', input.on).where('title', '=', name).executeTakeFirst();
-    const noteId = existingNote ? existingNote.id : (await ctx.run<{ noteId: string }>('social.calendar_note.save', { startsOn: input.on, endsOn: input.on, title: name, color: 'orange' })).noteId;
+    let noteId: string | null = existingNote ? existingNote.id : null;
+    if (noteId === null) {
+      const saved = await ctx.tryRun<{ noteId: string }>('social.calendar_note.save', { startsOn: input.on, endsOn: input.on, title: name, color: 'orange' }, { recover: refused });
+      if (saved.status === 'ok') noteId = saved.value.noteId;
+      else skipped.push({ type: 'note', ref: input.on, reason: 'refused' });
+    }
 
     // Posts: only ones of this org that are still a draft or queued; the label is added to the labels the post has.
-    const posts = input.postIds.length === 0 ? [] : await ctx.trx.selectFrom('ludy_social.post').select(['id', 'status', 'archived_at']).where('org_id', '=', ctx.orgId).where('id', 'in', input.postIds).execute();
+    // Locked until the commit, so a post cannot be published between this read and the label going on.
+    const posts = input.postIds.length === 0 || labelId === null ? [] : await ctx.trx.selectFrom('ludy_social.post').select(['id', 'status', 'archived_at']).where('org_id', '=', ctx.orgId).where('id', 'in', input.postIds).orderBy('id').forUpdate().execute();
     const byId = new Map(posts.map((p) => [p.id.toLowerCase(), p]));
     const labelled: string[] = [];
     for (const id of input.postIds) {
+      if (labelId === null) {
+        skipped.push({ type: 'post', ref: id, reason: 'label_unavailable' });
+        continue;
+      }
       const post = byId.get(id.toLowerCase());
       if (!post) {
         skipped.push({ type: 'post', ref: id, reason: 'not_found' });
