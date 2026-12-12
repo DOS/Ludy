@@ -304,7 +304,7 @@ suite('bank line to existing posted voucher linking (#8168)', () => {
       { month: '2026-10', legalEntityId: entityA },
       { actor: asUser(o.member), orgId: o.orgId },
     );
-    expect(monthCloseAfter.items.find((i) => i.id === 'bank')?.count ?? 0).toBe(0);
+    expect(monthCloseAfter.items.find((i) => i.key === 'bank')?.count ?? 0).toBe(0);
 
     // 5. Creating a new voucher for the linked line is refused (command + DB trigger).
     await expect(
