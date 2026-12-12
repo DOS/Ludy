@@ -277,7 +277,7 @@ suite('Wave 17C Slice 3 daily_review PG17 integration (#8351)', () => {
     expect(aiRes.tainted).toBe(true);
     expect(aiRes.runId).toBeTruthy();
     expect(aiRes.unfinished.find((u) => u.id === overdueId)?.suggestedDueOn).toBe(tomorrow);
-    expect(aiRes.unfinished.find((u) => u.id === todayOpenId)?.suggestedDueOn).toBeGreaterThanOrEqual(tomorrow);
+    expect((aiRes.unfinished.find((u) => u.id === todayOpenId)?.suggestedDueOn ?? '') >= tomorrow).toBe(true);
     expect(aiRes.tomorrowTop3.map((t) => t.id)).toEqual([overdueId, todayOpenId]);
 
     // Verify member_vy_result stores counts-only JSON (zero private to-do titles persisted).
@@ -295,7 +295,7 @@ suite('Wave 17C Slice 3 daily_review PG17 integration (#8351)', () => {
     // 6. Mid-run budget exhaustion falls back cleanly to deterministic output.
     const exhaustedModel: ModelPort = {
       generate: vi.fn(async () => {
-        throw new AiBudgetExhaustedError('notes.todo_plan', 'notes');
+        throw new AiBudgetExhaustedError('module', null);
       }),
     };
     const budgetRes = await runNotesDailyReview(makeDeps(exhaustedModel), orgId, asUser(alice.userId), {

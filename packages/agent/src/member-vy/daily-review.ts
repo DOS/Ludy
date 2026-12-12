@@ -17,6 +17,7 @@ import { privateText, revealPrivateText } from '../private-text.ts';
 import {
   extractJsonObject,
   hasPromptTagLeak,
+  NoteAiError,
   sanitizeNoteAiText,
   type NoteAiLanguage,
 } from './note-ai.ts';
@@ -156,14 +157,14 @@ export function nextBusinessDayAfter(today: string, tomorrow: string): string {
 }
 
 function cleanSingleLine(text: string, maxChars: number): string {
-  return sanitizeNoteAiText(text).replace(/\s+/g, ' ').trim().slice(0, maxChars).trim();
+  return sanitizeNoteAiText(text, maxChars).replace(/\s+/g, ' ').trim().slice(0, maxChars).trim();
 }
 
 function cleanMultiline(text: string, maxChars: number): string {
-  return sanitizeNoteAiText(text)
+  return text
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .map((line) => sanitizeNoteAiText(line, maxChars).replace(/[ \t]+/g, ' ').trim())
     .filter((line) => line.length > 0)
     .slice(0, 4)
     .join('\n')
@@ -343,14 +344,21 @@ const zRawDailyReview = z.object({
   standupDraft: z.string().max(1200).optional(),
 });
 
-function isSafeGeneratedText(text: string, sourceText: string): boolean {
-  if (text.length === 0) return false;
-  if (hasStealthControls(text)) return false;
-  if (hasPromptTagLeak(text) || hasPromptTagOrFenceLeak(text)) return false;
-  if (hasAutonomousActionDirective(text)) return false;
-  if (hasObfuscatedContactOrLink(text)) return false;
-  if (hasUngroundedMoneyOrIdToken(text, sourceText)) return false;
-  if (hasUngroundedMoneyOrScaleWords(text, sourceText)) return false;
+function isSafeGeneratedText(
+  rawText: string,
+  cleanedText: string,
+  sourceText: string,
+  sourceHasMoneyScaleWords: boolean,
+): boolean {
+  if (cleanedText.length === 0) return false;
+  for (const sample of [rawText, cleanedText]) {
+    if (hasStealthControls(sample)) return false;
+    if (hasPromptTagLeak(sample) || hasPromptTagOrFenceLeak(sample)) return false;
+    if (hasAutonomousActionDirective(sample)) return false;
+    if (hasObfuscatedContactOrLink(sample)) return false;
+    if (hasUngroundedMoneyOrIdToken(sample, [sourceText])) return false;
+    if (!sourceHasMoneyScaleWords && hasUngroundedMoneyOrScaleWords(sample)) return false;
+  }
   return true;
 }
 
@@ -372,13 +380,12 @@ function buildInstruction(language: NoteAiLanguage, today: string, tomorrow: str
 
 export function checkDailyReview(rawText: string, input: DailyReviewAiInput): CheckedDailyReview {
   const det = buildDeterministicDailyReview(input);
-  const extracted = extractJsonObject(rawText);
-  if (!extracted) throw new DailyReviewError('DAILY_REVIEW_UNPARSABLE');
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(extracted);
-  } catch {
-    throw new DailyReviewError('DAILY_REVIEW_UNPARSABLE');
+    parsedJson = extractJsonObject(rawText, 'NOTE_SUMMARY_UNPARSABLE');
+  } catch (error) {
+    if (error instanceof NoteAiError) throw new DailyReviewError('DAILY_REVIEW_UNPARSABLE');
+    throw error;
   }
   const checked = zRawDailyReview.safeParse(parsedJson);
   if (!checked.success) throw new DailyReviewError('DAILY_REVIEW_UNPARSABLE');
@@ -390,25 +397,28 @@ export function checkDailyReview(rawText: string, input: DailyReviewAiInput): Ch
     ...input.unfinishedTodayAndOverdue.map((i) => `${i.title} ${i.projectName ?? ''} ${i.dueOn ?? ''}`),
     ...input.upcomingCandidates.map((i) => `${i.title} ${i.projectName ?? ''} ${i.dueOn ?? ''}`),
   ].join('\n');
+  const sourceHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(sourceText);
 
   let dropped = 0;
 
   let summary = det.summary;
   if (checked.data.summary !== undefined) {
-    const candidate = cleanSingleLine(checked.data.summary, DAILY_REVIEW_LIMITS.maxSummaryChars);
-    if (isSafeGeneratedText(candidate, sourceText)) {
+    const rawSummary = checked.data.summary.trim();
+    const candidate = cleanSingleLine(rawSummary, DAILY_REVIEW_LIMITS.maxSummaryChars);
+    if (rawSummary.length > 0 && isSafeGeneratedText(rawSummary, candidate, sourceText, sourceHasMoneyScaleWords)) {
       summary = candidate;
-    } else if (candidate.length > 0) {
+    } else if (rawSummary.length > 0) {
       dropped += 1;
     }
   }
 
   let standupDraft = det.standupDraft;
   if (checked.data.standupDraft !== undefined) {
-    const candidate = cleanMultiline(checked.data.standupDraft, DAILY_REVIEW_LIMITS.maxStandupChars);
-    if (isSafeGeneratedText(candidate, sourceText)) {
+    const rawStandup = checked.data.standupDraft.trim();
+    const candidate = cleanMultiline(rawStandup, DAILY_REVIEW_LIMITS.maxStandupChars);
+    if (rawStandup.length > 0 && isSafeGeneratedText(rawStandup, candidate, sourceText, sourceHasMoneyScaleWords)) {
       standupDraft = candidate;
-    } else if (candidate.length > 0) {
+    } else if (rawStandup.length > 0) {
       dropped += 1;
     }
   }
@@ -427,10 +437,11 @@ export function checkDailyReview(rawText: string, input: DailyReviewAiInput): Ch
       dropped += 1;
       continue;
     }
-    const rawReason = row.reason ? cleanSingleLine(row.reason, DAILY_REVIEW_LIMITS.maxReasonChars) : '';
+    const rawReason = (row.reason ?? '').trim();
+    const cleanedReason = rawReason ? cleanSingleLine(rawReason, DAILY_REVIEW_LIMITS.maxReasonChars) : '';
     const reason =
-      rawReason.length > 0 && isSafeGeneratedText(rawReason, sourceText)
-        ? rawReason
+      rawReason.length > 0 && isSafeGeneratedText(rawReason, cleanedReason, sourceText, sourceHasMoneyScaleWords)
+        ? cleanedReason
         : defaultRolloverReason(item, input.language);
     aiRollovers.set(row.id, { id: row.id, suggestedDueOn: row.suggestedDueOn, reason });
   }
@@ -449,11 +460,15 @@ export function checkDailyReview(rawText: string, input: DailyReviewAiInput): Ch
       dropped += 1;
       continue;
     }
-    const rawReason = row.reason ? cleanSingleLine(row.reason, DAILY_REVIEW_LIMITS.maxReasonChars) : '';
+    const rawReason = (row.reason ?? '').trim();
+    const cleanedReason = rawReason ? cleanSingleLine(rawReason, DAILY_REVIEW_LIMITS.maxReasonChars) : '';
     const fallbackReason =
       det.tomorrowTop3.find((f) => f.id === row.id)?.reason ??
       (input.language === 'en' ? 'Priority focus for tomorrow.' : 'Đầu việc ưu tiên cho ngày mai.');
-    const reason = rawReason.length > 0 && isSafeGeneratedText(rawReason, sourceText) ? rawReason : fallbackReason;
+    const reason =
+      rawReason.length > 0 && isSafeGeneratedText(rawReason, cleanedReason, sourceText, sourceHasMoneyScaleWords)
+        ? cleanedReason
+        : fallbackReason;
     topSeen.add(row.id);
     aiTop3.push({ id: row.id, reason });
   }

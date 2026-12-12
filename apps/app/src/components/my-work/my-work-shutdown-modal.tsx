@@ -130,7 +130,7 @@ export function MyWorkShutdownModal({
   const t = useTranslations('myWork.shutdown');
   const common = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const api = useRef(clientForOrg(slug)).current;
+  const api = useMemo(() => clientForOrg(slug), [slug]);
 
   const [review, setReview] = useState<DailyReviewResult | null>(initialReview);
   const [rolloverDrafts, setRolloverDrafts] = useState<Record<string, ShutdownRolloverDraft>>(() =>
@@ -283,7 +283,7 @@ export function MyWorkShutdownModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         closeLabel={common('close')}
-        className="max-h-[90dvh] max-w-2xl overflow-y-auto"
+        className="max-h-[90dvh] sm:max-w-2xl overflow-y-auto"
         data-testid="my-work-shutdown-modal"
       >
         <DialogHeader>
@@ -294,7 +294,7 @@ export function MyWorkShutdownModal({
             </DialogTitle>
             {review && (
               <Badge
-                variant={review.ai === 'used' ? 'brand' : 'secondary'}
+                variant={review.ai === 'used' ? 'proposal' : 'secondary'}
                 data-testid="shutdown-ai-mode-badge"
               >
                 {review.ai === 'used' ? (
@@ -320,7 +320,7 @@ export function MyWorkShutdownModal({
           </div>
         ) : reviewMutation.isError && !review ? (
           <div className="space-y-3 py-2">
-            <ErrorText error={reviewMutation.error} />
+            <ErrorText>{errorMessage(reviewMutation.error)}</ErrorText>
             <Button
               type="button"
               variant="outline"

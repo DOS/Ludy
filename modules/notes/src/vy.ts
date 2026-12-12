@@ -918,6 +918,8 @@ export const notesVyDailyReviewInputs = defineQuery({
       })
       .slice(0, DAILY_REVIEW_UPCOMING_LIMIT);
 
+    const completedTodosToday = completedToday.filter((item) => item.kind === 'todo').length;
+    const completedTasksToday = completedToday.filter((item) => item.kind === 'task').length;
     const unfinishedToday = unfinishedTodayAndOverdue.filter((item) => !item.overdue).length;
     const overdue = unfinishedTodayAndOverdue.filter((item) => item.overdue).length;
 
@@ -929,8 +931,8 @@ export const notesVyDailyReviewInputs = defineQuery({
       upcomingCandidates,
       counts: {
         completedToday: completedToday.length,
-        completedTodosToday: completedTodos.length,
-        completedTasksToday: completedTasks.length,
+        completedTodosToday,
+        completedTasksToday,
         unfinishedToday,
         overdue,
       },
