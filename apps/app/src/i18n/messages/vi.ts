@@ -399,6 +399,25 @@ export const vi = {
       promptMatches: '{count, plural, other {Tìm thấy # đầu việc liên quan trong Hôm nay cần bạn.}}',
       promptMatchesEmpty: 'Chưa có đầu việc khớp trực tiếp trong Hôm nay cần bạn; bạn có thể mở nhanh các màn hình bên dưới.',
       promptHint: 'Mọi khoản tiền, tin nhắn và chi tiêu đều cần bạn xác nhận ở màn hình bên dưới.',
+      financePromptsHeading: 'Hỏi nhanh tài chính',
+      financePrompts: {
+        apAr: {
+          label: 'Công nợ 131/331',
+          prompt: 'Tóm tắt công nợ phải thu 131 và phải trả 331 quá hạn hiện tại.',
+        },
+        cashflow30d: {
+          label: 'Dòng tiền 30 ngày',
+          prompt: 'Dự báo dòng tiền thu chi trong 30 ngày tới và các khoản cần chú ý.',
+        },
+        monthClose: {
+          label: 'Khóa sổ cuối tháng',
+          prompt: 'Kiểm tra danh mục khóa sổ cuối tháng và các mục còn vướng.',
+        },
+        marginRisk: {
+          label: 'Biên lãi & rủi ro thuế',
+          prompt: 'Phân tích biên lãi gộp và các cảnh báo rủi ro thuế cần xử lý trước.',
+        },
+      },
     },
     aiPill: {
       label: 'Ngân sách AI tháng này: {percent}%',
@@ -412,7 +431,6 @@ export const vi = {
     subtitle: 'Trao đổi nhanh theo quyền của bạn trong tổ chức.',
     trigger: 'Hỏi {name}',
     close: 'Đóng trò chuyện đồng nghiệp AI',
-    switcherLabel: 'Chọn đồng nghiệp AI',
     roles: {
       gm: 'Tổng quản điều phối các ứng dụng',
       finance: 'Đồng nghiệp Tài chính & Nhân sự',

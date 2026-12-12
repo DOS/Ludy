@@ -103,7 +103,7 @@ const TARGET_PATTERNS: ReadonlyArray<{
 }> = [
   {
     chip: { id: 'pendingApprovals', to: '/o/$slug/inbox' },
-    pattern: /\b(hoa don|chung tu|duyet|de xuat|thue|vat|invoice|approval|proposal|tax|ledger)\b/,
+    pattern: /\b(hoa don|chung tu|duyet|de xuat|thue|vat|cong no|131|331|dong tien|khoa so|bien lai|invoice|approval|proposal|tax|ledger|cashflow|cash|month-close|margin|overdue)\b/,
     apps: ['finance'],
     eligible: ({ modules, canApproveFinance }) => modules.includes('finance') && canApproveFinance,
   },

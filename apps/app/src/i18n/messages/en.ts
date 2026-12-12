@@ -397,6 +397,25 @@ export const en = {
       promptMatches: '{count, plural, one {Found # matching item in Needs you today.} other {Found # matching items in Needs you today.}}',
       promptMatchesEmpty: 'No direct match in Needs you today; use the shortcuts below to inspect.',
       promptHint: 'Every money, message, or spend action requires your approval in the screens below.',
+      financePromptsHeading: 'Finance quick questions',
+      financePrompts: {
+        apAr: {
+          label: 'AP/AR 131/331',
+          prompt: 'Summarize current overdue AR (131) and AP (331) balances.',
+        },
+        cashflow30d: {
+          label: '30-day cashflow',
+          prompt: 'Forecast cash inflows and outflows for the next 30 days and highlight risks.',
+        },
+        monthClose: {
+          label: 'Month-close checklist',
+          prompt: 'Review the month-close checklist and any remaining blockers.',
+        },
+        marginRisk: {
+          label: 'Margin & tax risk',
+          prompt: 'Analyze gross margin and top tax risk warnings to address first.',
+        },
+      },
     },
     aiPill: {
       label: 'Monthly AI budget: {percent}%',
@@ -410,7 +429,6 @@ export const en = {
     subtitle: 'Quick conversation scoped to your organization permissions.',
     trigger: 'Ask {name}',
     close: 'Close AI coworker chat',
-    switcherLabel: 'Choose AI coworker',
     roles: {
       gm: 'General manager across apps',
       finance: 'Finance & HR coworker',
