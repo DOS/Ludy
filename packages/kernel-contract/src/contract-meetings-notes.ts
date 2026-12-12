@@ -117,6 +117,12 @@ import {
   zTodoFeedRevoked,
   zTodoFeedSetIncludeTitles,
   zTodoFeedView,
+  zTodoFilterCreate,
+  zTodoFilterDeleted,
+  zTodoFilterRef,
+  zTodoFilterUpdate,
+  zTodoFilterWritten,
+  zTodoFiltersResponse,
   zTodoFromMeetingActionItems,
   zTodoFromMeetingActionItemsResult,
   zTodoQuickCapture,
@@ -529,6 +535,13 @@ export const notesContract = {
       create: oc.input(zTodoListCreate).output(zTodoListWritten),
       update: oc.input(zTodoListUpdate).output(zTodoListWritten),
       delete: oc.input(zTodoListRef).output(zTodoListWritten),
+    },
+    // Author-only saved smart filters on My Work (#8350, ADR-0037).
+    filters: {
+      list: oc.input(z.strictObject({})).output(zTodoFiltersResponse),
+      create: oc.input(zTodoFilterCreate).output(zTodoFilterWritten),
+      update: oc.input(zTodoFilterUpdate).output(zTodoFilterWritten),
+      delete: oc.input(zTodoFilterRef).output(zTodoFilterDeleted),
     },
   },
 };

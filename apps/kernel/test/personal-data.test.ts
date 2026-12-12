@@ -111,6 +111,11 @@ describe('personal-data registry: notes (#1874)', () => {
     expect(pending.filter((key) => !classified.includes(key))).toEqual([]);
     expect(pending.filter((key) => key in PERSONAL_DATA_COLUMNS)).toEqual([]);
   });
+
+  it('registers ludy_notes.todo_filter name and criteria as private free_text erased after notice (#8350)', () => {
+    expect(entries['ludy_notes.todo_filter.name']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
+    expect(entries['ludy_notes.todo_filter.criteria']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
+  });
 });
 
 // Meetings (ADR-0047 point 7, #2578): ludy_meetings is scanned, and every column its manifest classifies as personal data

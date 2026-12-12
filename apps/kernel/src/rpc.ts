@@ -3550,6 +3550,12 @@ export function createRpcHandler(
           update: os.notes.todos.lists.update.handler(notesCommand('notes.todo_list.update')),
           delete: os.notes.todos.lists.delete.handler(notesCommand('notes.todo_list.delete')),
         },
+        filters: {
+          list: os.notes.todos.filters.list.handler(notesQuery('notes.todo_filter.list')),
+          create: os.notes.todos.filters.create.handler(notesCommand('notes.todo_filter.create')),
+          update: os.notes.todos.filters.update.handler(notesCommand('notes.todo_filter.update')),
+          delete: os.notes.todos.filters.delete.handler(notesCommand('notes.todo_filter.delete')),
+        },
       },
     },
     meetings: {
