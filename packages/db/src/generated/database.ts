@@ -7377,6 +7377,8 @@ export interface ProjectsTimeEntryTable {
   note: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  billed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  invoice_ref: string | null;
 }
 
 /** ludy_sign.ai_analysis */
