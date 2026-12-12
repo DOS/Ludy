@@ -154,6 +154,66 @@ export const crmToday = defineQuery({
         href: '/bookings',
       });
     }
+
+    // Uncontacted Meta Lead Ads leads (#8175): open `lead` threads older than 1 hour with no note, task, quote, or booking.
+    // Runs in the member's own transaction under RLS (ludy_kernel.conversation_access filters private lead visibility).
+    if (ctx.role !== 'viewer') {
+      const leadCutoff = new Date(now.getTime() - 3_600_000);
+      const { rows: leadRows } = await sql<{ n: string }>`
+        SELECT pg_catalog.count(*)::text AS n
+        FROM ludy_kernel.conversation c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.kind = 'lead'
+          AND c.status IN ('new', 'pending')
+          AND c.opened_at <= ${leadCutoff}::timestamptz
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.conversation_note n
+            WHERE n.org_id = c.org_id AND n.conversation_id = c.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.task t
+            WHERE t.org_id = c.org_id
+              AND t.source_ref @> pg_catalog.jsonb_build_object('type', 'kernel.conversation', 'id', c.id::text)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.deal d
+            INNER JOIN ludy_crm.quote q ON q.org_id = d.org_id AND q.deal_id = d.id
+            WHERE d.org_id = c.org_id AND d.source_conversation_id = c.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.quote q
+            WHERE q.org_id = c.org_id
+              AND c.party_id IS NOT NULL
+              AND q.party_id = c.party_id
+              AND q.created_at >= c.opened_at
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.deal d
+            INNER JOIN ludy_crm.booking b ON b.org_id = d.org_id AND b.deal_id = d.id
+            WHERE d.org_id = c.org_id
+              AND d.source_conversation_id = c.id
+              AND b.status <> 'cancelled'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_crm.booking b
+            WHERE b.org_id = c.org_id
+              AND b.status <> 'cancelled'
+              AND c.party_id IS NOT NULL
+              AND b.party_id = c.party_id
+              AND b.created_at >= c.opened_at
+          )`.execute(ctx.trx);
+      const uncontactedLeads = Number(leadRows[0]?.n ?? 0);
+      if (uncontactedLeads > 0) {
+        items.push({
+          kind: 'message',
+          app: 'crm',
+          id: 'uncontacted-leads',
+          title: { key: 'crm.uncontactedLeads', params: { count: uncontactedLeads } },
+          count: uncontactedLeads,
+          href: '/social/inbox?kind=lead',
+        });
+      }
+    }
     return zTodayItems.parse(items);
   },
 });
