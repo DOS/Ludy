@@ -63,9 +63,15 @@ export const financePeriodicChecklistQuery = defineQuery({
             THEN
               CASE
                 WHEN month_calc.month_index < f.months - 1
-                THEN pg_catalog.div(f.cost - f.brought_forward_amount, (f.months - f.brought_forward_months)::numeric)
+                THEN pg_catalog.div(
+                  f.cost - f.brought_forward_amount,
+                  pg_catalog.nullif(f.months - f.brought_forward_months, 0)::numeric
+                )
                 ELSE (f.cost - f.brought_forward_amount)
-                  - pg_catalog.div(f.cost - f.brought_forward_amount, (f.months - f.brought_forward_months)::numeric)
+                  - pg_catalog.div(
+                    f.cost - f.brought_forward_amount,
+                    pg_catalog.nullif(f.months - f.brought_forward_months, 0)::numeric
+                  )
                   * (f.months - f.brought_forward_months - 1)
               END
             ELSE 0::numeric

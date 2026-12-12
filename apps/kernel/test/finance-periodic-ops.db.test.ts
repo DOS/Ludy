@@ -465,7 +465,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
 
       // 4. Seed 5 unposted fixed assets with higher UUIDs (beyond the former 500-row cap):
       //    - 4 assets in their last month (10,000,000 / 3 -> remainder month = 3,333,334 each = 13,333,336)
-      //    - 1 brought-forward asset ((10,000,000 - 4,000,000) / (10 - 4) = 1,000,000)
+      //    - 1 brought-forward asset ((10,000,000 - 2,500,000) / (10 - 4) = 1,250,000, distinct from naive 10,000,000 / 10 = 1,000,000)
       await c.query(
         `INSERT INTO ludy_finance.fixed_asset (
            org_id, id, kind, name, cost, asset_account, accumulated_account, expense_account,
@@ -475,7 +475,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
            ($1, $4, 'fixed_asset', 'TSCĐ dư #2', 10000000, '2111', '2141', '6422', '2026-06-01', 3, $2, 0, 0),
            ($1, $5, 'fixed_asset', 'TSCĐ dư #3', 10000000, '2111', '2141', '6422', '2026-06-01', 3, $2, 0, 0),
            ($1, $6, 'fixed_asset', 'TSCĐ dư #4', 10000000, '2111', '2141', '6422', '2026-06-01', 3, $2, 0, 0),
-           ($1, $7, 'fixed_asset', 'TSCĐ đầu kỳ', 10000000, '2111', '2141', '6422', '2026-01-01', 10, $2, 4000000, 4)`,
+           ($1, $7, 'fixed_asset', 'TSCĐ đầu kỳ', 10000000, '2111', '2141', '6422', '2026-01-01', 10, $2, 2500000, 4)`,
         [org.orgId, org.entity, ...unpostedFixedIds],
       );
 
@@ -528,7 +528,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       key: 'depreciation_fixed_assets',
       status: 'action_needed',
       count: 5,
-      estimatedAmount: '514333336',
+      estimatedAmount: '514583336',
     });
     expect(partial.steps[1]).toEqual({
       key: 'allocation_prepaid_tools',
@@ -549,7 +549,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-         VALUES ($1, $2, 1, '6422', 14833336, 0, $3), ($1, $2, 2, '2141', 0, 14833336, $3)`,
+         VALUES ($1, $2, 1, '6422', 15083336, 0, $3), ($1, $2, 2, '2141', 0, 15083336, $3)`,
         [org.orgId, tailEntryId, org.entity],
       );
       await c.query(
@@ -558,7 +558,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
            ($1, $5, $2::date, 3333334, $3, $10, 1),
            ($1, $6, $2::date, 3333334, $3, $10, 1),
            ($1, $7, $2::date, 3333334, $3, $10, 1),
-           ($1, $8, $2::date, 1000000, $3, $10, 1),
+           ($1, $8, $2::date, 1250000, $3, $10, 1),
            ($1, $9, $2::date, 500000, $3, $10, 2)`,
         [org.orgId, monthStart, tailEntryId, ...unpostedFixedIds, prepaidIds[2], org.entity],
       );
@@ -574,7 +574,7 @@ suite('unified batch periodic operations checklist (Wave 69b)', () => {
       key: 'depreciation_fixed_assets',
       status: 'done',
       count: 505,
-      estimatedAmount: '514333336',
+      estimatedAmount: '514583336',
     });
     expect(complete.steps[1]).toEqual({
       key: 'allocation_prepaid_tools',
