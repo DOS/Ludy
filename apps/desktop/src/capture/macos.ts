@@ -15,9 +15,38 @@ const execFileAsync = promisify(execFile);
 export const MIN_DARWIN_MAJOR = 23;
 export const MIN_DARWIN_MINOR = 2;
 
-// Hardcoded macOS System Settings deep link for System Audio Recording Only permission (never user-supplied).
+// Hardcoded macOS System Settings deep links for audio privacy permissions (never user-supplied).
 export const MAC_AUDIO_CAPTURE_SETTINGS_URL =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture';
+export const MAC_MICROPHONE_SETTINGS_URL =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
+
+export type MacPrivacySettingsTarget = 'microphone' | 'audio-capture';
+export type MacMicAccessStatus = 'granted' | 'denied' | 'restricted' | 'not-determined' | 'unknown';
+
+const MAC_PRIVACY_SETTINGS_URLS: Readonly<Record<MacPrivacySettingsTarget, string>> = {
+  microphone: MAC_MICROPHONE_SETTINGS_URL,
+  'audio-capture': MAC_AUDIO_CAPTURE_SETTINGS_URL,
+};
+
+/** Maps a strictly allowlisted macOS privacy target to its hardcoded System Settings URL, or null. */
+export function macPrivacySettingsUrl(target: unknown): string | null {
+  if (typeof target !== 'string' || !Object.hasOwn(MAC_PRIVACY_SETTINGS_URLS, target)) return null;
+  return MAC_PRIVACY_SETTINGS_URLS[target as MacPrivacySettingsTarget];
+}
+
+/** Normalizes Electron's systemPreferences.getMediaAccessStatus('microphone') string to a known union. */
+export function normalizeMacMicAccessStatus(raw: string): MacMicAccessStatus {
+  switch (raw) {
+    case 'granted':
+    case 'denied':
+    case 'restricted':
+    case 'not-determined':
+      return raw;
+    default:
+      return 'unknown';
+  }
+}
 
 export function resolveMacHelperPath(
   options: {
