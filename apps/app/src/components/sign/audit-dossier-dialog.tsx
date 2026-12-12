@@ -38,6 +38,7 @@ import {
 } from '../../lib/sign-api.ts';
 import type { SignEnvelopeStatus } from '../../lib/sign-fields.ts';
 import { toast } from '../../lib/toast.ts';
+import { AuditHandoverPackBar } from './audit-handover-pack-bar.tsx';
 
 export interface AuditDossierDialogProps {
   open: boolean;
@@ -226,6 +227,20 @@ export function AuditDossierDialog({
         </DialogHeader>
 
         <div className="space-y-4">
+          <AuditHandoverPackBar
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            locale={vyLanguage}
+            orgLabel={orgSlug}
+            readiness={readiness}
+            vyResult={vyResult}
+            onSelectPeriod={(nextFrom, nextTo) => {
+              setDateFrom(nextFrom);
+              setDateTo(nextTo);
+              setVyState(null);
+            }}
+          />
+
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
