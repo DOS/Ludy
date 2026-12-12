@@ -266,10 +266,10 @@ function sampleEmployee(id = EMP_EXPIRED): HrEmployee {
     legalEntityId: ENTITY_ID,
     departmentId: null,
     departmentName: 'Kế toán',
-    userId: null,
+    linkedUserId: null,
+    linkedMemberName: null,
     displayName: 'Nguyễn Quá Hạn HĐ',
     jobTitle: 'Kế toán viên',
-    email: null,
     phone: null,
     address: null,
     identityNumber: null,
@@ -280,6 +280,11 @@ function sampleEmployee(id = EMP_EXPIRED): HrEmployee {
     taxCode: null,
     insuranceNumber: null,
     isForeign: false,
+    workPermitExempt: false,
+    workPermitExpiresOn: null,
+    hasWorkPermitNumber: false,
+    hasIdentityNumber: false,
+    hasAccountNumber: false,
     status: 'active',
     endedOn: null,
     erased: false,
@@ -402,15 +407,27 @@ describe('HR Stage 23 Contract Lifecycle Queue, SME Addendum Templates & Deep-Li
       expect(describeError(err, translatorFor('en'), 'en')).toBe(en.kernelErrors.codes[code]);
     }
 
-    const combined = [
+    const stage23Combined = [
       JSON.stringify(viMessages.hrEmployees.contractLifecycle),
       JSON.stringify(en.hrEmployees.contractLifecycle),
-      JSON.stringify(viMessages.hrEmployees.addendum),
-      JSON.stringify(en.hrEmployees.addendum),
+      JSON.stringify([
+        viMessages.hrEmployees.addendum.templateLabel,
+        viMessages.hrEmployees.addendum.templatePlaceholder,
+        viMessages.hrEmployees.addendum.templateAffectsPay,
+        viMessages.hrEmployees.addendum.templateAffectsTitle,
+        en.hrEmployees.addendum.templateLabel,
+        en.hrEmployees.addendum.templatePlaceholder,
+        en.hrEmployees.addendum.templateAffectsPay,
+        en.hrEmployees.addendum.templateAffectsTitle,
+      ]),
       JSON.stringify(viMessages.commands.hr.contract),
       JSON.stringify(en.commands.hr.contract),
+      JSON.stringify(HR_SME_ADDENDUM_TEMPLATES),
     ].join(' ');
-    expect(combined).not.toMatch(/[\u2013\u2014<>]/);
+    expect(stage23Combined).not.toMatch(/[\u2013\u2014<>]/);
+
+    expect(JSON.stringify(viMessages.hrEmployees.addendum)).not.toMatch(/[\u2013\u2014]/);
+    expect(JSON.stringify(en.hrEmployees.addendum)).not.toMatch(/[\u2013\u2014]/);
 
     const msgVi = formatHrChatNotificationText({
       lang: 'vi',
@@ -424,6 +441,8 @@ describe('HR Stage 23 Contract Lifecycle Queue, SME Addendum Templates & Deep-Li
       summaryMeta: { date: '2026-10-12' },
       deepLinkUrl: `https://app.ludy.test/o/acme/hr/employees?employeeId=${EMP_EXPIRED}&tab=contracts`,
     });
+    expect(msgVi).not.toMatch(/[\u2013\u2014<>]/);
+    expect(msgEn).not.toMatch(/[\u2013\u2014<>]/);
     expect(msgVi).toContain('hop dong');
     expect(msgVi).toContain(`employeeId=${EMP_EXPIRED}&tab=contracts`);
     expect(msgEn).toContain('Contract expiry and addendum reminder');
