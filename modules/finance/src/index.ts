@@ -73,6 +73,7 @@ import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { financeYearEndQuery } from './year-end.ts';
+import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
 import { financeExpenseVarianceQuery } from './expense-variance.ts';
 import { expenseBudgetCommands, expenseBudgetQueries } from './expense-budgets.ts';
@@ -521,6 +522,7 @@ export const financeQueries: FinanceQueryList = [
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
   financeYearEndQuery,
+  financeBadDebtProvisionQuery,
   financeFxRevaluationQuery,
   financeExpenseVarianceQuery,
   ...expenseBudgetQueries,

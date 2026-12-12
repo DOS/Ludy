@@ -6277,6 +6277,9 @@ export function createRpcHandler(
         ),
       },
     },
+    financeBadDebtProvision: {
+      get: os.financeBadDebtProvision.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.bad_debt.provision', input, { actor, orgId }))),
+    },
     financeFxRevaluation: {
       get: os.financeFxRevaluation.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FxRevaluation>('finance.fx.revaluation', input, { actor, orgId }))),
     },
