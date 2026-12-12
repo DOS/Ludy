@@ -114,6 +114,7 @@ describe('personal-data registry: notes (#1874)', () => {
 
   it('registers ludy_notes.todo_filter name and criteria as private free_text erased after notice (#8350)', () => {
     expect(entries['ludy_notes.todo_filter.name']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
+    expect(entries['ludy_notes.todo_filter.icon']).toMatchObject({ kind: 'other', handling: 'not_personal' });
     expect(entries['ludy_notes.todo_filter.criteria']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
   });
 });

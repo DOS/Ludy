@@ -153,12 +153,13 @@ export const todoFilterUpdate = defineCommand({
   access: WRITERS,
   target: filterTarget,
   handler: async (ctx, input): Promise<TodoFilterWritten> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     await lockNotesEraseShared(ctx);
     const before = await ctx.trx
       .selectFrom('ludy_notes.todo_filter')
       .select(['id', 'revision', 'sort_order'])
       .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
       .where('id', '=', input.filterId)
       .forUpdate()
       .executeTakeFirst();
@@ -178,6 +179,7 @@ export const todoFilterUpdate = defineCommand({
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
       .where('id', '=', input.filterId)
       .returning(['id', 'revision', 'pinned'])
       .executeTakeFirstOrThrow();
@@ -194,12 +196,13 @@ export const todoFilterDelete = defineCommand({
   access: WRITERS,
   target: filterTarget,
   handler: async (ctx, input): Promise<TodoFilterDeleted> => {
-    userOf(ctx.actor);
+    const userId = userOf(ctx.actor);
     await lockNotesEraseShared(ctx);
     const before = await ctx.trx
       .selectFrom('ludy_notes.todo_filter')
       .select(['id', 'pinned'])
       .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
       .where('id', '=', input.filterId)
       .forUpdate()
       .executeTakeFirst();
@@ -207,6 +210,7 @@ export const todoFilterDelete = defineCommand({
     await ctx.trx
       .deleteFrom('ludy_notes.todo_filter')
       .where('org_id', '=', ctx.orgId)
+      .where('owner_user_id', '=', userId)
       .where('id', '=', input.filterId)
       .execute();
     ctx.audit({ filterId: before.id, pinned: before.pinned });

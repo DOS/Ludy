@@ -194,12 +194,27 @@ suite('notes author-only saved smart filters on PostgreSQL (#8350)', () => {
       }),
     ).rejects.toMatchObject({ code: 'TODO_FILTER_REVISION_CONFLICT', status: 409 });
 
+    // Invalid icon values containing digits, @, or whitespace are rejected by both command schema and SQL CHECK.
+    for (const badIcon of ['icon123', 'a@b.example', 'flag icon', 'Flag']) {
+      await expect(
+        o.exec(o.a, 'notes.todo_filter.create', { name: 'Icon lỗi', icon: badIcon, criteria: {} }),
+      ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+      await expect(
+        inSqlContext(appPool, o.orgId, { type: 'user', userId: o.a }, (c) =>
+          c.query(
+            "INSERT INTO ludy_notes.todo_filter (org_id, owner_user_id, name, icon, criteria) VALUES ($1, $2, 'Icon SQL', $3, '{}'::jsonb)",
+            [o.orgId, o.a, badIcon],
+          ),
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+    }
+
     // Valid update bumps revision.
     const updated = await o.exec<TodoFilterWritten>(o.a, 'notes.todo_filter.update', {
       filterId: created.filterId,
       revision: 1,
       name: 'Việc gấp tuần này',
-      icon: 'flag',
+      icon: 'calendar-days',
       color: 'blue',
       pinned: false,
       criteria: { priorities: ['p1'], dueBucket: 'next7' },

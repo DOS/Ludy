@@ -678,6 +678,7 @@ export const TODO_FILTER_SCOPES = ['all', 'personal', 'team'] as const;
 export type TodoFilterScope = (typeof TODO_FILTER_SCOPES)[number];
 export const TODO_FILTER_NAME_MAX = 80;
 export const TODO_FILTER_ICON_MAX = 32;
+const TODO_FILTER_ICON_RE = /^[a-z][a-z-]{0,31}$/;
 export const TODO_FILTER_QUERY_MAX = 200;
 export const TODO_FILTER_TAGS_MAX = 20;
 export const TODO_FILTERS_MAX = 50;
@@ -703,7 +704,7 @@ export type TodoFilterCriteriaInput = z.input<typeof zTodoFilterCriteria>;
 
 export const zTodoFilterCreate = z.strictObject({
   name: z.string().trim().min(1).max(TODO_FILTER_NAME_MAX),
-  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).nullable().default(null),
+  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).regex(TODO_FILTER_ICON_RE).nullable().default(null),
   color: z.enum(TODO_FILTER_COLORS).nullable().default(null),
   pinned: z.boolean().default(false),
   sortOrder: z.number().int().min(0).max(10_000).optional(),
@@ -715,7 +716,7 @@ export const zTodoFilterUpdate = z.strictObject({
   filterId: zId,
   revision: z.number().int().positive(),
   name: z.string().trim().min(1).max(TODO_FILTER_NAME_MAX),
-  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).nullable(),
+  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).regex(TODO_FILTER_ICON_RE).nullable(),
   color: z.enum(TODO_FILTER_COLORS).nullable(),
   pinned: z.boolean(),
   sortOrder: z.number().int().min(0).max(10_000).optional(),

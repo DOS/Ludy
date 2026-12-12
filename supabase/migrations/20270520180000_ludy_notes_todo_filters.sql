@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS ludy_notes.todo_filter (
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   owner_user_id uuid NOT NULL REFERENCES ludy_kernel.user_account (id) ON DELETE CASCADE,
   name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 80),
-  icon text NULL CHECK (icon IS NULL OR char_length(btrim(icon)) BETWEEN 1 AND 32),
+  icon text NULL CHECK (icon IS NULL OR icon ~ '^[a-z][a-z-]{0,31}$'),
   color text NULL CHECK (color IS NULL OR color IN ('slate', 'blue', 'emerald', 'amber', 'rose', 'violet')),
   pinned boolean NOT NULL DEFAULT false,
   sort_order integer NOT NULL DEFAULT 0,
