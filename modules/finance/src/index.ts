@@ -70,6 +70,7 @@ import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
+import { financeCostingProfitabilityQuery } from './costing.ts';
 import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { financeYearEndQuery } from './year-end.ts';
@@ -624,6 +625,7 @@ export const financeQueries: FinanceQueryList = [
   financeRecoveryVoidedListQuery,
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
+  financeCostingProfitabilityQuery,
 ];
 export {
   EINVOICE_NOTICE_MAIL_SOURCE,
@@ -672,6 +674,7 @@ export * from './domain/workbench.ts';
 export * from './domain/risk-control.ts';
 export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
+export * from './domain/costing.ts';
 export * from './domain/fixed-assets-summary.ts';
 export * from './domain/form-01-tndn.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';
