@@ -3,7 +3,7 @@
 // its lines (decimal arithmetic, never a typed total) and the checks Decree 254 Art. 10 and the provider's rules ask of it. Pure:
 // no database, no provider. A failed check is a code on a field; nothing is sent either way.
 import { nextStatutoryWorkingDay, type BuyerIdentityKind, type BuyerKind, type DraftIssue, type DraftIssueCode } from '@ludy/kernel-contract';
-import { computeLineTotals, isCalendarDate, money, normalizeVatRate, parseTaxCode, reducedRateApplies, sumLineTotals } from '@ludy/l10n-vn';
+import { computeLineTotals, isCalendarDate, money, normalizeVatRate, parseTaxCode, reducedRateApplies, sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 
 export { normalizeVatRate };
 
@@ -58,10 +58,21 @@ export interface ComputedDraft {
 
 // The VAT rates and the rounding come from the one shared line-totals rule (@ludy/l10n-vn), which a quote uses too. Amounts of a
 // draft to the whole dong: each line is the quantity times the unit price and its VAT the rate of that amount, each rounded half
-// up; the totals are the sums of the rounded lines, so the invoice adds up as printed. A line that cannot be computed (a quantity
-// or price that is not a decimal) is left to the checks.
+// up; the totals are the sums of the rounded lines, so the invoice adds up as printed. Rejects malformed numeric amounts.
 export function computeDraft(lines: readonly DraftLineInput[]): ComputedDraft {
   const computed: ComputedLine[] = lines.map((line) => ({ ...line, ...computeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate }) }));
+  return { lines: computed, ...sumLineTotals(computed) };
+}
+
+// Live-typing preview variant used by the draft check endpoint while a person is editing fields: any line whose quantity or
+// unit price is empty or not yet a valid decimal previews as zero so checkDraft reports LINE_QUANTITY_INVALID / LINE_PRICE_INVALID.
+// Server persistence, issuance, and job verification paths must call strict computeDraft().
+export function computeDraftPreview(lines: readonly DraftLineInput[]): ComputedDraft {
+  const computed: ComputedLine[] = lines.map((line) => {
+    const totals = tryComputeLineTotals({ quantity: line.quantity, unitPrice: line.unitPrice, vatRate: line.vatRate });
+    if (totals !== null) return { ...line, ...totals };
+    return { ...line, vatRate: normalizeVatRate(line.vatRate) ?? line.vatRate, amount: '0', vatAmount: '0' };
+  });
   return { lines: computed, ...sumLineTotals(computed) };
 }
 

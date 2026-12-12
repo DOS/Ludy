@@ -259,7 +259,16 @@ describe('the VAT rates of a sales invoice on a date (#2505)', () => {
     expect(reducedRateApplies('2025-01-01')).toBe(true);
     expect(reducedRateApplies('2023-06-30')).toBe(false);
     expect(salesVatRatesOn('2026-11-05')).toEqual(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
+    expect(salesVatRatesOn('2026-12-31')).toEqual(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
     expect(salesVatRatesOn('2027-01-01')).toEqual(['0%', '5%', '10%', 'KCT', 'KKKNT']);
+  });
+
+  it('rejects non-calendar dates cleanly instead of matching a reduced-rate period by string order (#8282)', () => {
+    for (const bad of ['', '2026', '2026-06', '2026-02-30', '2026-12-31T23:59:59Z', 'not-a-date']) {
+      expect(reducedRateApplies(bad), bad).toBe(false);
+      expect(reducedRateRunEnd(bad), bad).toBeNull();
+      expect(salesVatRatesOn(bad), bad).toEqual(['0%', '5%', '10%', 'KCT', 'KKKNT']);
+    }
   });
 
   it('gives the end of the unbroken run of reduced-rate periods that covers a day, or null outside every period (#6639)', () => {

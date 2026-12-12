@@ -109,7 +109,9 @@ describe('checkEInvoiceDraft', () => {
   it('refuses a VAT rate the text does not state, or the date does not allow', () => {
     expect(checkEInvoiceDraft(REQUEST, answer([line({ vatRate: '10%' })]))).toEqual({ kind: 'none', code: 'RATE' });
     expect(checkEInvoiceDraft(REQUEST, answer([line({ vatRate: 'KCT' })]))).toEqual({ kind: 'none', code: 'RATE' });
-    // Stated, and a rate, but 8% is outside the periods of the reduced rate.
+    // Stated, and a rate: 8% is allowed on the last day of the reduced-rate period (2026-12-31) and refused starting 2027-01-01 (#8282).
+    expect(checkEInvoiceDraft({ ...REQUEST, date: '2026-12-31' }, answer([line()]))).toMatchObject({ kind: 'proposal', lines: [expect.objectContaining({ vatRate: '8%' })] });
+    expect(checkEInvoiceDraft({ ...REQUEST, date: '2027-01-01' }, answer([line()]))).toEqual({ kind: 'none', code: 'RATE' });
     expect(checkEInvoiceDraft({ ...REQUEST, date: '2027-03-01' }, answer([line()]))).toEqual({ kind: 'none', code: 'RATE' });
     // Not a plain rate at all.
     expect(checkEInvoiceDraft({ ...REQUEST, text: `${TEXT}, KHAC:5%` }, answer([line({ vatRate: 'KHAC:5%' })]))).toEqual({ kind: 'none', code: 'RATE' });
