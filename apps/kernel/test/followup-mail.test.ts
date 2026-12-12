@@ -117,7 +117,7 @@ describe('renderFollowupMail', () => {
     expect(out.text).toContain('This message was sent through Ludy by the person who recorded the meeting.');
     expect(out.html).toContain('<hr style="border:0;border-top:1px solid #d0d7de;margin:20px 0">');
     expect(out.html).toContain('<div lang="en">');
-    expect(out.html).toContain('<span lang="en">This message was sent through Ludy by the person who recorded the meeting.</span>');
+    expect(out.html).toContain('<span lang="en">This message was sent through Ludy by the person who recorded the meeting. You can reply to it.</span>');
     expect(out.html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(out.html).not.toContain('<img');
     expect(out.html).not.toContain('href=');
