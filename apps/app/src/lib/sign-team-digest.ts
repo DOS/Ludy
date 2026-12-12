@@ -4,7 +4,6 @@
 // reusing the Slice 56 staff grouping. Money stays a decimal string, totalled per currency with Decimal and never
 // summed across currencies. The texts are copy-only: a person pastes and sends them on Zalo; nothing is sent here.
 import type {
-  SignEnvelopeSummary,
   SignInstallmentPortfolioItem,
   SignObligationRenewalListItem,
   SignRadarDepositItem,
@@ -112,7 +111,7 @@ export interface BuildTeamDigestInput {
   renewals?: readonly SignObligationRenewalListItem[] | null | undefined;
   deposits?: readonly SignRadarDepositItem[] | null | undefined;
   /** Envelopes used only to find who sent a contract (installments and deposits do not carry it). */
-  envelopes?: readonly Pick<SignEnvelopeSummary, 'id' | 'createdBy'>[] | null | undefined;
+  envelopes?: readonly { id: string; createdBy?: string | null | undefined }[] | null | undefined;
   members?: readonly TeamDigestMember[] | null | undefined;
   renewalWindowDays?: number | undefined;
 }
