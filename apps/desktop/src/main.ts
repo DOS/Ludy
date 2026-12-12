@@ -46,6 +46,7 @@ import {
   resolveUiBundleFile,
   UI_CSP,
 } from './capture/ui-bundle.ts';
+import { buildHomeViewState } from './capture/ui/home-model.ts';
 import type { QuickAddViewState } from './capture/ui/quick-add-ui.ts';
 import type { SettingsViewState } from './capture/ui/settings-ui.ts';
 import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
@@ -595,8 +596,10 @@ async function main(): Promise<void> {
   let shortcutError: string | null = null;
   let quickAddWindow: BrowserWindow | null = null;
   let settingsWindow: BrowserWindow | null = null;
+  let homeWindow: BrowserWindow | null = null;
   let openingQuickAdd: Promise<void> | null = null;
   let openingSettings: Promise<void> | null = null;
+  let openingHome: Promise<void> | null = null;
   let lastDesktopTrayJson = '';
 
   const prefsController = createDesktopPrefsController<SettingsViewState>({
@@ -803,8 +806,55 @@ async function main(): Promise<void> {
     void prefsController.syncSession(desktop.currentSession());
   };
 
+  let lastSpec = describeTray(desktop.model());
+
+  const ensureHomeWindow = (): Promise<void> => {
+    if (openingHome) return openingHome;
+    const run = (async () => {
+      if (homeWindow && !homeWindow.isDestroyed()) {
+        homeWindow.show();
+        homeWindow.focus();
+        homeWindow.webContents.send('desktop:home-state', buildHomeViewState(lastSpec));
+        return;
+      }
+      const win = new BrowserWindow({
+        width: 400,
+        height: 520,
+        minWidth: 360,
+        minHeight: 420,
+        resizable: true,
+        maximizable: false,
+        autoHideMenuBar: true,
+        title: 'Ludy Desktop',
+        webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
+      });
+      homeWindow = win;
+      win.on('closed', () => {
+        if (homeWindow === win) homeWindow = null;
+      });
+      await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`);
+    })();
+    openingHome = run;
+    void run.finally(() => {
+      if (openingHome === run) openingHome = null;
+    });
+    return run;
+  };
+
+  const showPrimaryWindow = (): Promise<void> => {
+    for (const active of [consentWindow, settingsWindow, quickAddWindow]) {
+      if (active && !active.isDestroyed()) {
+        active.show();
+        active.focus();
+        return Promise.resolve();
+      }
+    }
+    return ensureHomeWindow();
+  };
+
   const isQuickAddSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, quickAddWindow, CAPTURE_UI_SPECS.origin);
   const isSettingsSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, settingsWindow, CAPTURE_UI_SPECS.origin);
+  const isHomeSender = (ev: IpcMainInvokeEvent): boolean => isWindowMainFrameSender(ev, homeWindow, CAPTURE_UI_SPECS.origin);
 
   ipcMain.handle('desktop:quick-add-init', (ev) => (isQuickAddSender(ev) ? buildQuickAddViewState() : null));
   ipcMain.handle('desktop:quick-add-submit', async (ev, draft: QuickAddInput) => {
@@ -934,6 +984,7 @@ async function main(): Promise<void> {
   };
   const render = (): void => {
     const spec = describeTray(desktop.model());
+    lastSpec = spec;
     tray.setImage(iconFor(spec.icon));
     tray.setToolTip(spec.tooltip);
     const template: MenuItemConstructorOptions[] = spec.items.map((item) => {
@@ -942,10 +993,21 @@ async function main(): Promise<void> {
       return { label: item.label, enabled: item.enabled, click: actions[item.id] };
     });
     tray.setContextMenu(Menu.buildFromTemplate(template));
+    if (homeWindow && !homeWindow.isDestroyed()) {
+      homeWindow.webContents.send('desktop:home-state', buildHomeViewState(spec));
+    }
   };
+  ipcMain.handle('desktop:home-init', (ev) => (isHomeSender(ev) ? buildHomeViewState(lastSpec) : null));
+  ipcMain.handle('desktop:home-action', (ev, id: unknown) => {
+    if (!isHomeSender(ev) || typeof id !== 'string' || !Object.hasOwn(actions, id)) return false;
+    const actionId = id as Extract<TrayItem, { kind: 'action' }>['id'];
+    const enabled = lastSpec.items.some((item) => item.kind === 'action' && item.id === actionId && item.enabled);
+    if (!enabled) return false;
+    actions[actionId]();
+    return true;
+  });
   // The Windows smoke channel (#4566): off unless LUDY_DESKTOP_SMOKE_DIR is set AND the Ludy address is a loopback one (src/smoke.ts).
   let secondInstances = 0;
-  let lastSpec = describeTray(desktop.model());
   const smoke =
     smokeDir === null
       ? null
@@ -1020,11 +1082,16 @@ async function main(): Promise<void> {
     }
   }, 10_000);
 
+  const interactiveLaunch = smokeDir === null && !process.env.LUDY_DESKTOP_USER_DATA;
   tray.on('click', () => tray.popUpContextMenu());
+  app.on('activate', () => {
+    if (interactiveLaunch) void showPrimaryWindow();
+  });
   app.on('second-instance', () => {
     secondInstances += 1;
     smoke?.report();
-    tray.popUpContextMenu();
+    if (interactiveLaunch) void showPrimaryWindow();
+    else tray.popUpContextMenu();
   });
 
   let quittingCleanly = false;
@@ -1053,6 +1120,7 @@ async function main(): Promise<void> {
     if (pillWindow && !pillWindow.isDestroyed()) pillWindow.setClosable(true);
     if (quickAddWindow && !quickAddWindow.isDestroyed()) quickAddWindow.close();
     if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+    if (homeWindow && !homeWindow.isDestroyed()) homeWindow.close();
     clearInterval(windowPoll);
     notificationPoller.stop();
     unregisterQuickAddShortcut();
@@ -1067,6 +1135,10 @@ async function main(): Promise<void> {
     sweepForSession();
   } else {
     void sweeper.run();
+  }
+  // Show the Home control window on normal interactive startup (skip during headless CI smoke / idle-memory runs).
+  if (interactiveLaunch) {
+    void ensureHomeWindow();
   }
 }
 
