@@ -481,11 +481,24 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     const due = await worker.query<AdsAutoboostDueRule[]>('ads.autoboost.due', {}, { actor: SYSTEM, orgId: o.orgId });
     expect(due[0]?.handledPostIds).toContain(post);
     // The rule's history says it, with the reason.
-    expect((await stateOf(o, o.owner))[0]?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'refused' })]);
+    expect((await stateOf(o, o.owner))[0]?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'refused', refusal: 'link_needed' })]);
     // A new approval of the rule releases the refusal: the post is eligible again, once per rule version.
     const again = await request(o, o.owner, { monthlyCap: '2000000' });
     await approve(o, o.admin, again.proposalId);
     expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, post])).toHaveLength(0);
+    expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
+  });
+
+  it('does not record a refusal that is the account’s and not the post’s: a cap too low stops the rule’s pass and the next run asks again (#8201)', async () => {
+    const o = await org();
+    const ruleId = await enable(o);
+    const post = randomUUID();
+    // The org's daily cap is below one boost's daily budget: every plan is refused for the cap, whatever the post.
+    await rows("UPDATE ludy_ads.ad_spend_cap SET amount = '50000' WHERE org_id = $1 AND period = 'daily'", [o.orgId]);
+    expect(await runOne(o, ruleId, post)).toEqual({ outcome: 'skipped', reason: 'account_cap' });
+    expect(await rows('SELECT 1 FROM ludy_ads.ad_autoboost_post WHERE org_id = $1', [o.orgId])).toHaveLength(0);
+    // The owner raises the cap: the same post goes out, with no new approval of the rule.
+    await rows("UPDATE ludy_ads.ad_spend_cap SET amount = '1000000' WHERE org_id = $1 AND period = 'daily'", [o.orgId]);
     expect(await runOne(o, ruleId, post)).toMatchObject({ outcome: 'launched' });
   });
 

@@ -222,11 +222,18 @@ async function releasePosts(ctx: Pick<CommandContext, 'trx'>, ruleId: string): P
   return rows[0]?.n ?? 0;
 }
 
-// A short code of why the plan rules refused a post: lower snake case, never words (the column's check holds it to that).
-const refusalCode = (code: string | undefined): string => (code !== undefined && /^[a-z_]{1,40}$/.test(code) ? code : 'plan_invalid');
+// What a refused plan is made of. A refusal about the POST itself (no link of its own, a missing field) is final for the rule's version: it is recorded as a handled row and the post is not
+// offered again. Anything about the rule or the account (a cap too low, a switch off, an unknown currency or Page, a budget too small) is not the post's fault and may change without the
+// rule changing, so it is not recorded: the run ends the rule's pass as a stop (the caps as `account_cap`, the rest as `account_not_ready`) and the next sweep asks again, one try for the
+// rule instead of one per post.
+const POST_REFUSALS: ReadonlySet<string> = new Set(['link_needed', 'missing_field']);
+const CAP_REFUSALS: ReadonlySet<string> = new Set(['no_cap', 'cap_currency', 'daily_cap_exceeded', 'monthly_cap_exceeded']);
+// The refusal that decides among several: one that is not the post's own wins, so a plan the account's caps refuse is never recorded against the post.
+const firstRefusal = (codes: string[]): string | undefined => codes.find((c) => !POST_REFUSALS.has(c)) ?? codes[0];
+const refusalOf = (code: string | undefined): string => (code !== undefined && /^[a-z_]{1,40}$/.test(code) ? code : 'plan_invalid');
 
-// A post the plan rules refuse is recorded once, as a handled row with its reason, so the sweep stops offering it every hour and its candidate slot goes to a post that can be boosted. The
-// next approval of the rule releases it (the rule may allow it then). It is still reported as skipped, as before.
+// A post the plan rules refuse for its own sake is recorded once, as a handled row with its reason, so the sweep stops offering it every hour and its candidate slot goes to a post that can be
+// boosted. The next approval of the rule releases it (the rule may allow it then). It is still reported as skipped, as before. A refusal that is not the post's own is not recorded (see above).
 async function refusePost(
   ctx: CommandContext,
   rule: { id: string; ad_account_id: string },
@@ -235,6 +242,7 @@ async function refusePost(
   total: string,
   refusal: string,
 ): Promise<AdsAutoboostRun> {
+  if (!POST_REFUSALS.has(refusal)) return skipped(CAP_REFUSALS.has(refusal) ? 'account_cap' : 'account_not_ready');
   await ctx.trx
     .insertInto('ludy_ads.ad_autoboost_post')
     .values({ org_id: ctx.orgId, rule_id: rule.id, ad_account_id: account.id, legal_entity_id: account.legalEntityId, post_id: postId, outcome: 'refused', refusal, amount: total })
@@ -306,7 +314,7 @@ export const adsAutoboostRunOne = defineCommand({
     const checked = validatePlan(made.plan, await planContext(ctx, account, rule.page_connection_id, ctx.now, base));
     const plan = completePlan(made.plan);
     if (!plan || checked.issues.some((i) => i.severity === 'error') || checked.maxSpend !== total || checked.days !== rule.days) {
-      return refusePost(ctx, rule, account, postId, total, refusalCode(checked.issues.find((i) => i.severity === 'error')?.code));
+      return refusePost(ctx, rule, account, postId, total, refusalOf(firstRefusal(checked.issues.filter((i) => i.severity === 'error').map((i) => i.code))));
     }
     // The account's and the org's caps (W2-2), exactly as the approval of a launch checks them, under the lock held here.
     try {
@@ -404,7 +412,7 @@ export const adsAutoboostState = defineQuery({
       const room = Decimal.max(0, new Decimal(r.monthly_cap).minus(committed));
       const posts = await ctx.trx
         .selectFrom('ludy_ads.ad_autoboost_post')
-        .select(['post_id', 'outcome', 'created_at', sql<string>`amount::text`.as('amount')])
+        .select(['post_id', 'outcome', 'refusal', 'created_at', sql<string>`amount::text`.as('amount')])
         .where('org_id', '=', ctx.orgId)
         .where('rule_id', '=', r.id)
         .orderBy('created_at', 'desc')
@@ -428,7 +436,7 @@ export const adsAutoboostState = defineQuery({
         expiresAt: r.expires_at,
         committedThisMonth: committed.toFixed(),
         roomThisMonth: room.toFixed(),
-        posts: posts.map((p) => ({ postId: p.post_id, outcome: p.outcome as 'launched' | 'needs_approval' | 'refused', amount: p.amount, at: new Date(p.created_at).toISOString() })),
+        posts: posts.map((p) => ({ postId: p.post_id, outcome: p.outcome as 'launched' | 'needs_approval' | 'refused', refusal: p.refusal, amount: p.amount, at: new Date(p.created_at).toISOString() })),
       });
     }
     return views;
