@@ -316,7 +316,7 @@ export function PublicNoteView({
 
 export function PublicNotePage({ token }: { token: string }) {
   usePrintInLight();
-  useEffect(() => addNoindexMeta(), []);
+  useEffect(() => addNoindexMeta(document), []);
   const qc = useQueryClient();
   const query = useQuery({
     queryKey: ['public-note-share', token],

@@ -306,7 +306,7 @@ export function NoteShareDialog({
                           {item.requireOtp && (
                             <Badge variant="secondary">
                               {item.allowedEmails && item.allowedEmails.length > 0
-                                ? t('publicShare.otpAllowlistBadge', { count: item.allowedEmails.length })
+                                ? t('publicShare.otpAllowlistBadge', { count: String(item.allowedEmails.length) })
                                 : t('publicShare.otpBadge')}
                             </Badge>
                           )}
