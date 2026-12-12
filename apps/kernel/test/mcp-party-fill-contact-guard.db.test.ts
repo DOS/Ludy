@@ -61,7 +61,7 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
 
   const aboutOf = async (actor: Awaited<ReturnType<Harness['grant']>>['actor'], command: string, payload: Record<string, unknown>): Promise<About> => {
     const made = await h.propose(actor, command, payload);
-    const detail = await h.runtime.query<InboxDetail>('kernel.inbox.get', { proposalId: made.proposalId }, { actor: h.person(h.owner), orgId: h.orgId });
+    const detail = await h.runtime.query<InboxDetail>('kernel.inbox.get', { id: made.proposalId }, { actor: h.person(h.owner), orgId: h.orgId });
     await h.reject(made.proposalId);
     return detail.engage?.about ?? [];
   };
@@ -122,10 +122,12 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
     } = {},
   ): Promise<string> {
     const msgId = randomUUID();
+    const direction = opts.direction ?? 'in';
+    const isOut = direction === 'out';
     await h.q(
       `INSERT INTO ludy_kernel.conversation_message
-         (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, author_identity_id, body, tainted, sender_verified, platform_removed_at, hidden_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9, $10, true, $11, $12, $13)`,
+         (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, author_user_id, author_identity_id, body, send_state, tainted, sender_verified, platform_removed_at, hidden_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
       [
         h.orgId,
         msgId,
@@ -133,10 +135,13 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
         opts.channelId ?? fbChannel,
         opts.kind ?? 'direct',
         opts.seq ?? 1,
-        opts.direction ?? 'in',
-        opts.authorKind ?? 'contact',
-        opts.authorIdentityId === undefined ? fbIdent : opts.authorIdentityId,
+        direction,
+        opts.authorKind ?? (isOut ? 'member' : 'contact'),
+        isOut ? h.owner : null,
+        opts.authorIdentityId === undefined ? (isOut ? null : fbIdent) : opts.authorIdentityId,
         body,
+        isOut ? 'sent' : null,
+        !isOut,
         opts.senderVerified ?? null,
         opts.removed ? new Date().toISOString() : null,
         opts.hidden ? new Date().toISOString() : null,
@@ -439,7 +444,7 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
       email: 'propose-ok@example.test',
       phone: '0900000007',
     });
-    const detail = await h.runtime.query<InboxDetail>('kernel.inbox.get', { proposalId: goodProp.proposalId }, { actor: h.person(h.owner), orgId: h.orgId });
+    const detail = await h.runtime.query<InboxDetail>('kernel.inbox.get', { id: goodProp.proposalId }, { actor: h.person(h.owner), orgId: h.orgId });
     expect(detail.engage?.about).toEqual(
       expect.arrayContaining([
         { label: 'party', value: 'Khách Đề Xuất' },
@@ -518,9 +523,8 @@ suite('MCP contact fill guard, per-field trust marks, and proposal twin (#8311)'
     );
 
     // 1. Quote send card (via email vs via link).
-    const stages = await h.runtime.query<PipelineStage[]>('crm.pipeline.stages', {}, { actor: h.person(h.owner), orgId: h.orgId });
-    const openStage = stages.find((s) => s.kind === 'open') as PipelineStage;
-    const deal = await exec<Deal>('crm.deal.create', { partyId: p, title: 'Đơn thử cảnh báo', amount: '1500000', stageId: openStage.id });
+    await exec<PipelineStage[]>('crm.pipeline.setup', {});
+    const deal = await exec<Deal>('crm.deal.create', { partyId: p, title: 'Đơn thử cảnh báo', amount: '1500000' });
     const quote = await exec<Quote>('crm.quote.save', {
       dealId: deal.id,
       validUntil: zonedDate(VN, Date.now() + 14 * DAY),

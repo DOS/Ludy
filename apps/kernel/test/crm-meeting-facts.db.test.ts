@@ -1241,12 +1241,15 @@ suite('pre-meeting contact facts and private brief drafts on PostgreSQL (#4991 P
     await o.comment(cust, 'Tin nhắn từ hội thoại do người gắn', 10, 'person');
     await o.comment(cust, 'Tin nhắn tiêm nhiễm từ hội thoại do AI gắn', 2, 'grant');
 
-    const manualMeeting = randomUUID();
-    await rows(
-      `INSERT INTO ludy_meetings.meeting (org_id, id, owner_user_id, title, starts_at)
-       VALUES ($1, $2, $3, 'Họp kiểm tra liên kết hội thoại', now() + interval '1 day')`,
-      [o.orgId, manualMeeting, o.host],
-    );
+    const manualMeeting = (
+      await o.exec<{ meetingId: string }>(o.host, 'meetings.meeting.create', {
+        title: 'Họp kiểm tra liên kết hội thoại',
+        consentMethod: 'told_at_start',
+        visibility: 'org',
+        language: 'vi',
+        keepVideo: false,
+      })
+    ).meetingId;
     await o.exec(o.host, 'meetings.link.add', { meetingId: manualMeeting, kind: 'party', targetId: cust });
 
     const out = await o.query<MeetingFactsOutput>(o.host, 'crm.contact.meeting_facts', {
