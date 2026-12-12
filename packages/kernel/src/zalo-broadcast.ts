@@ -3,9 +3,10 @@
 // - Counts-only audience read for Uy (kernel.mcp.zalo_audience, ludy.read, company grant only; zero follower PII).
 // - Direct tainted draft creation for Uy (kernel.mcp.zalo_broadcast_draft_save, ludy.social.draft, R1 internal).
 // - Owner/admin draft save, MFA-gated per-OA unit cost & monthly VND cap (default 0.00), and 7-day cooldown.
-// - Send command (kernel.zalo.broadcast_send, R2 external) checks enabled, cap > 0, spent + cost <= cap, cooldown,
-//   and audience > 0 under an org+OA advisory lock + FOR UPDATE; worker re-checks all invariants in
-//   kernel.zalo.broadcast_send_begin before any Zalo API call.
+// - Send command (kernel.zalo.broadcast_send, R2 external) checks revision, enabled, unit cost > 0, cap > 0,
+//   spent + cost <= cap, cooldown, and audience > 0 under an org+OA advisory lock + FOR UPDATE, locking
+//   approved_max_cost_vnd on the row; worker re-checks every invariant against the exact recipient list and
+//   approved_max_cost_vnd in kernel.zalo.broadcast_send_begin before any Zalo API call.
 // - All money arithmetic uses decimal.js (@ludy/l10n-vn money()) and PostgreSQL NUMERIC(18,2).
 // - Audit rows record ONLY IDs, audience counts, and VND decimal strings; never message body or follower PII.
 import { sql, type Transaction } from 'kysely';
@@ -14,6 +15,7 @@ import type { Database, MemberRole } from '@ludy/db';
 import {
   ZALO_BROADCAST_DEFAULT_COOLDOWN_DAYS,
   ZALO_BROADCAST_DEFAULT_RECENCY_DAYS,
+  ZALO_BROADCAST_MAX_RECIPIENTS,
   zId,
   zMcpZaloBroadcastDraftSave,
   zZaloAudienceInput,
@@ -34,6 +36,7 @@ import {
   defineQuery,
   hasFreshMfa,
   type CommandContext,
+  type ErrorStatus,
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
@@ -44,8 +47,7 @@ const OWNERS: readonly MemberRole[] = ['owner'];
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const ACTIVE_SPEND_STATUSES = ['queued', 'sending', 'sent', 'unknown'] as const;
-
-export const ZALO_BROADCAST_QUEUED_EVENT = 'kernel.zalo.broadcast_queued';
+const ZALO_BROADCAST_QUEUED_EVENT = 'kernel.zalo.broadcast_queued';
 
 function currentMonthKey(now: Date): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -125,25 +127,29 @@ async function requireActiveZaloChannel(
   return { id: row.id, displayName: row.display_name, externalAccountId: row.external_account_id };
 }
 
+// Verifies an attached broadcast image belongs to this org's active (non-archived) Social media library.
 async function requireSocialImageFile(
   trx: Transaction<Database>,
   orgId: string,
   mediaFileId: string,
 ): Promise<{ id: string; filename: string }> {
-  const file = await trx
-    .selectFrom('ludy_kernel.file')
-    .select(['id', 'filename', 'source', 'content_type'])
-    .where('org_id', '=', orgId)
-    .where('id', '=', mediaFileId)
-    .executeTakeFirst();
-  if (!file || file.source !== 'social' || !file.content_type.toLowerCase().startsWith('image/')) {
-    throw new DomainError('ZALO_BROADCAST_MEDIA_INVALID', 422, 'Ảnh đính kèm phải là ảnh trong thư viện Social của tổ chức');
+  const { rows } = await sql<{ id: string; filename: string }>`
+    SELECT f.id, f.filename
+    FROM ludy_kernel.file f
+    WHERE f.org_id = ${orgId}::uuid
+      AND f.id = ${mediaFileId}::uuid
+      AND f.source = 'social'
+      AND pg_catalog.lower(f.content_type) LIKE 'image/%'
+      AND ludy_kernel.mcp_social_library_media_ok(f.org_id, f.id)`.execute(trx);
+  const file = rows[0];
+  if (!file) {
+    throw new DomainError('ZALO_BROADCAST_MEDIA_INVALID', 422, 'Ảnh đính kèm phải là ảnh đang hoạt động trong thư viện Social của tổ chức');
   }
   return { id: file.id, filename: file.filename };
 }
 
-// Pure SQL count of eligible followers for one Zalo OA within `recencyDays`, excluding unfollows, opt-outs, and erased contacts.
-// Never returns follower identifiers or names.
+// Pure SQL count of eligible followers for one Zalo OA who sent an inbound message within `recencyDays`,
+// excluding unfollows, opt-outs, and erased contacts. Never returns follower identifiers or names.
 async function countEligibleFollowers(
   trx: Transaction<Database>,
   orgId: string,
@@ -162,7 +168,8 @@ async function countEligibleFollowers(
       AND ci.provider = 'zalo_oa'
       AND ci.erased_at IS NULL
       AND ci.external_user_id <> ''
-      AND COALESCE(c.last_inbound_at, c.last_message_at) >= pg_catalog.now() - pg_catalog.make_interval(days => ${recencyDays})
+      AND c.last_inbound_at IS NOT NULL
+      AND c.last_inbound_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${recencyDays})
       AND NOT EXISTS (
         SELECT 1
         FROM ludy_kernel.zalo_broadcast_opt_out o
@@ -175,17 +182,98 @@ async function countEligibleFollowers(
   return Number(rows[0]?.n ?? 0);
 }
 
-async function countOptedOut(
+interface ChannelRecencyCounts {
+  eligible: number;
+  days30: number;
+  days90: number;
+  days180: number;
+}
+
+// Single grouped scan across all requested Zalo OAs computing 30/90/180-day and per-channel target recency counts.
+async function countEligibleFollowersGrouped(
   trx: Transaction<Database>,
   orgId: string,
-  channelConnectionId: string,
-): Promise<number> {
-  const { rows } = await sql<{ n: string }>`
-    SELECT pg_catalog.count(*)::text AS n
+  channels: ReadonlyArray<{ id: string; recencyDays: number }>,
+): Promise<Map<string, ChannelRecencyCounts>> {
+  const result = new Map<string, ChannelRecencyCounts>();
+  if (channels.length === 0) return result;
+  const channelIds = channels.map((c) => c.id);
+  const recencies = channels.map((c) => c.recencyDays);
+  const maxDays = Math.max(180, ...recencies);
+  const { rows } = await sql<{
+    channel_connection_id: string;
+    eligible: string;
+    days30: string;
+    days90: string;
+    days180: string;
+  }>`
+    WITH targets AS (
+      SELECT * FROM pg_catalog.unnest(${channelIds}::uuid[], ${recencies}::integer[]) AS t(channel_connection_id, recency_days)
+    )
+    SELECT
+      c.channel_connection_id,
+      pg_catalog.count(DISTINCT ci.external_user_id) FILTER (
+        WHERE c.last_inbound_at >= pg_catalog.now() - pg_catalog.make_interval(days => t.recency_days)
+      )::text AS eligible,
+      pg_catalog.count(DISTINCT ci.external_user_id) FILTER (
+        WHERE c.last_inbound_at >= pg_catalog.now() - interval '30 days'
+      )::text AS days30,
+      pg_catalog.count(DISTINCT ci.external_user_id) FILTER (
+        WHERE c.last_inbound_at >= pg_catalog.now() - interval '90 days'
+      )::text AS days90,
+      pg_catalog.count(DISTINCT ci.external_user_id) FILTER (
+        WHERE c.last_inbound_at >= pg_catalog.now() - interval '180 days'
+      )::text AS days180
+    FROM ludy_kernel.conversation c
+    INNER JOIN targets t ON t.channel_connection_id = c.channel_connection_id
+    INNER JOIN ludy_kernel.conversation_identity ci
+      ON ci.org_id = c.org_id
+     AND ci.id = c.identity_id
+    WHERE c.org_id = ${orgId}::uuid
+      AND c.kind = 'direct'
+      AND ci.provider = 'zalo_oa'
+      AND ci.erased_at IS NULL
+      AND ci.external_user_id <> ''
+      AND c.last_inbound_at IS NOT NULL
+      AND c.last_inbound_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${maxDays})
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_kernel.zalo_broadcast_opt_out o
+        WHERE o.org_id = c.org_id
+          AND o.channel_connection_id = c.channel_connection_id
+          AND o.external_user_id_hash = ludy_kernel.mail_address_hash(
+            'zalo_broadcast:' || c.org_id::text || ':' || c.channel_connection_id::text || ':' || ci.external_user_id
+          )
+      )
+    GROUP BY c.channel_connection_id`.execute(trx);
+  for (const row of rows) {
+    result.set(row.channel_connection_id, {
+      eligible: Number(row.eligible ?? 0),
+      days30: Number(row.days30 ?? 0),
+      days90: Number(row.days90 ?? 0),
+      days180: Number(row.days180 ?? 0),
+    });
+  }
+  return result;
+}
+
+async function countOptedOutGrouped(
+  trx: Transaction<Database>,
+  orgId: string,
+  channelIds: readonly string[],
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (channelIds.length === 0) return result;
+  const { rows } = await sql<{ channel_connection_id: string; n: string }>`
+    SELECT channel_connection_id, pg_catalog.count(*)::text AS n
     FROM ludy_kernel.zalo_broadcast_opt_out
     WHERE org_id = ${orgId}::uuid
-      AND channel_connection_id = ${channelConnectionId}::uuid`.execute(trx);
-  return Number(rows[0]?.n ?? 0);
+      AND channel_connection_id = ANY(${[...channelIds]}::uuid[])
+    GROUP BY channel_connection_id`.execute(trx);
+  for (const row of rows) {
+    result.set(row.channel_connection_id, Number(row.n ?? 0));
+  }
+  return result;
 }
 
 // Used ONLY by the system worker right before calling Zalo OA API (kernel.zalo.broadcast_send_begin).
@@ -207,7 +295,8 @@ async function listEligibleFollowerIds(
       AND ci.provider = 'zalo_oa'
       AND ci.erased_at IS NULL
       AND ci.external_user_id <> ''
-      AND COALESCE(c.last_inbound_at, c.last_message_at) >= pg_catalog.now() - pg_catalog.make_interval(days => ${recencyDays})
+      AND c.last_inbound_at IS NOT NULL
+      AND c.last_inbound_at >= pg_catalog.now() - pg_catalog.make_interval(days => ${recencyDays})
       AND NOT EXISTS (
         SELECT 1
         FROM ludy_kernel.zalo_broadcast_opt_out o
@@ -217,7 +306,8 @@ async function listEligibleFollowerIds(
             'zalo_broadcast:' || c.org_id::text || ':' || c.channel_connection_id::text || ':' || ci.external_user_id
           )
       )
-    ORDER BY ci.external_user_id ASC`.execute(trx);
+    ORDER BY ci.external_user_id ASC
+    LIMIT ${ZALO_BROADCAST_MAX_RECIPIENTS}`.execute(trx);
   return rows.map((r) => r.external_user_id);
 }
 
@@ -277,18 +367,52 @@ interface ZaloBroadcastSendRefusal {
   code:
     | 'ZALO_BROADCAST_NOT_FOUND'
     | 'ZALO_BROADCAST_NOT_DRAFT'
+    | 'ZALO_BROADCAST_REVISION_MISMATCH'
     | 'ZALO_OA_INACTIVE'
     | 'ZALO_BROADCAST_DISABLED'
+    | 'ZALO_BROADCAST_UNIT_COST_ZERO'
     | 'ZALO_BROADCAST_CAP_ZERO'
     | 'ZALO_BROADCAST_NO_AUDIENCE'
     | 'ZALO_BROADCAST_CAP_EXCEEDED'
+    | 'ZALO_BROADCAST_COST_INCREASED'
     | 'ZALO_BROADCAST_COOLDOWN';
-  status: number;
+  status: ErrorStatus;
   message: string;
   detail?: Record<string, unknown>;
 }
 
+// Throws with explicit string-literal DomainError codes so kernel-errors.test.ts verifies every code is live.
+function throwBroadcastGuardError(refusal: ZaloBroadcastSendRefusal): never {
+  switch (refusal.code) {
+    case 'ZALO_BROADCAST_NOT_FOUND':
+      throw new DomainError('ZALO_BROADCAST_NOT_FOUND', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_NOT_DRAFT':
+      throw new DomainError('ZALO_BROADCAST_NOT_DRAFT', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_REVISION_MISMATCH':
+      throw new DomainError('ZALO_BROADCAST_REVISION_MISMATCH', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_OA_INACTIVE':
+      throw new DomainError('ZALO_OA_INACTIVE', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_DISABLED':
+      throw new DomainError('ZALO_BROADCAST_DISABLED', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_UNIT_COST_ZERO':
+      throw new DomainError('ZALO_BROADCAST_UNIT_COST_ZERO', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_CAP_ZERO':
+      throw new DomainError('ZALO_BROADCAST_CAP_ZERO', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_NO_AUDIENCE':
+      throw new DomainError('ZALO_BROADCAST_NO_AUDIENCE', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_CAP_EXCEEDED':
+      throw new DomainError('ZALO_BROADCAST_CAP_EXCEEDED', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_COST_INCREASED':
+      throw new DomainError('ZALO_BROADCAST_COST_INCREASED', refusal.status, refusal.message, refusal.detail);
+    case 'ZALO_BROADCAST_COOLDOWN':
+      throw new DomainError('ZALO_BROADCAST_COOLDOWN', refusal.status, refusal.message, refusal.detail);
+  }
+}
+
 // Shared deterministic guard evaluated at proposal creation, at approval/send, and again in the worker right before any API call.
+// When `explicitAudienceCount` is provided (e.g. exact recipient list length in worker begin), uses that exact count;
+// when `skipConversationQuery` is true (mcp_company_proposal context where conversation RLS is closed), validates config,
+// cap > 0, unit cost > 0, cooldown, and existing spend against cap without querying conversation rows.
 async function evaluateZaloBroadcastSendGuard(
   trx: Transaction<Database>,
   orgId: string,
@@ -296,9 +420,16 @@ async function evaluateZaloBroadcastSendGuard(
     id: string;
     channel_connection_id: string;
     recency_days: number;
+    audience_count?: number;
   },
   now: Date,
-  options: { lockConfig?: boolean; excludeSelf?: boolean } = {},
+  options: {
+    lockConfig?: boolean;
+    excludeSelf?: boolean;
+    explicitAudienceCount?: number;
+    skipConversationQuery?: boolean;
+    approvedMaxCostVnd?: string | null;
+  } = {},
 ): Promise<ZaloBroadcastSendCheck | ZaloBroadcastSendRefusal> {
   const channel = await trx
     .selectFrom('ludy_kernel.channel_connection')
@@ -322,6 +453,15 @@ async function evaluateZaloBroadcastSendGuard(
       code: 'ZALO_BROADCAST_DISABLED',
       status: 409,
       message: 'Tin quảng bá Zalo OA đang tắt cho tài khoản này; chủ sở hữu cần bật và đặt hạn mức tháng trước',
+    };
+  }
+  const unit = money(config.unitCostVnd);
+  if (unit.lessThanOrEqualTo(0)) {
+    return {
+      ok: false,
+      code: 'ZALO_BROADCAST_UNIT_COST_ZERO',
+      status: 409,
+      message: 'Cần nhập đơn giá tin quảng bá Zalo OA lớn hơn 0 VND trước khi gửi',
     };
   }
   const cap = money(config.monthlyCapVnd);
@@ -351,7 +491,51 @@ async function evaluateZaloBroadcastSendGuard(
     };
   }
 
-  const audienceCount = await countEligibleFollowers(trx, orgId, broadcast.channel_connection_id, broadcast.recency_days);
+  const monthKey = currentMonthKey(now);
+  const spent = await monthlySpentVnd(
+    trx,
+    orgId,
+    broadcast.channel_connection_id,
+    monthKey,
+    options.excludeSelf ? broadcast.id : undefined,
+  );
+
+  if (options.skipConversationQuery) {
+    // In mcp_company_proposal context (conversation table closed by RLS), enforce cap exhaustion and stored estimate.
+    const storedCount = Math.min(broadcast.audience_count ?? 0, ZALO_BROADCAST_MAX_RECIPIENTS);
+    const minNeeded = storedCount > 0 ? unit.times(storedCount) : unit;
+    if (spent.plus(minNeeded).greaterThan(cap)) {
+      return {
+        ok: false,
+        code: 'ZALO_BROADCAST_CAP_EXCEEDED',
+        status: 409,
+        message: 'Chi phí dự kiến vượt quá hạn mức tin quảng bá Zalo OA của tháng này',
+        detail: {
+          monthKey,
+          audienceCount: storedCount,
+          estimatedCostVnd: formatVndDecimal(minNeeded),
+          spentThisMonthVnd: formatVndDecimal(spent),
+          monthlyCapVnd: formatVndDecimal(cap),
+        },
+      };
+    }
+    return {
+      ok: true,
+      channelConnectionId: broadcast.channel_connection_id,
+      monthKey,
+      audienceCount: storedCount,
+      unitCostVnd: config.unitCostVnd,
+      estimatedCostVnd: formatVndDecimal(unit.times(storedCount)),
+      monthlyCapVnd: config.monthlyCapVnd,
+      spentThisMonthVnd: formatVndDecimal(spent),
+    };
+  }
+
+  const rawAudienceCount =
+    options.explicitAudienceCount !== undefined
+      ? options.explicitAudienceCount
+      : await countEligibleFollowers(trx, orgId, broadcast.channel_connection_id, broadcast.recency_days);
+  const audienceCount = Math.min(rawAudienceCount, ZALO_BROADCAST_MAX_RECIPIENTS);
   if (audienceCount <= 0) {
     return {
       ok: false,
@@ -361,16 +545,24 @@ async function evaluateZaloBroadcastSendGuard(
     };
   }
 
-  const monthKey = currentMonthKey(now);
-  const spent = await monthlySpentVnd(
-    trx,
-    orgId,
-    broadcast.channel_connection_id,
-    monthKey,
-    options.excludeSelf ? broadcast.id : undefined,
-  );
-  const unit = money(config.unitCostVnd);
   const estimated = unit.times(audienceCount);
+  if (options.approvedMaxCostVnd !== undefined && options.approvedMaxCostVnd !== null) {
+    const approvedMax = money(options.approvedMaxCostVnd);
+    if (estimated.greaterThan(approvedMax)) {
+      return {
+        ok: false,
+        code: 'ZALO_BROADCAST_COST_INCREASED',
+        status: 409,
+        message: 'Chi phí dự kiến hiện tại cao hơn mức đã duyệt do tăng số người nhận hoặc đơn giá; cần người duyệt lại',
+        detail: {
+          monthKey,
+          audienceCount,
+          estimatedCostVnd: formatVndDecimal(estimated),
+          approvedMaxCostVnd: formatVndDecimal(approvedMax),
+        },
+      };
+    }
+  }
   if (spent.plus(estimated).greaterThan(cap)) {
     return {
       ok: false,
@@ -399,16 +591,19 @@ async function evaluateZaloBroadcastSendGuard(
   };
 }
 
-// Preflight helper called by MCP proposal creation (ludy_zalo_broadcast_send) so over-cap / cap=0 / cooldown / empty-audience
-// asks fail closed BEFORE creating a pending proposal (#8182).
+// Preflight helper called by kernel.mcp.propose (mcp_company_proposal context) so cap=0 / disabled / unit_cost=0 /
+// cooldown / revision mismatch / over-cap asks fail closed BEFORE creating a pending proposal (#8182).
+// Does not read ludy_kernel.conversation (which mcp_company_proposal RLS keeps closed); MCP HTTP also runs
+// kernel.mcp.zalo_audience with broadcastId in mcp_company context right before calling propose.
 export async function preflightZaloBroadcastSendProposal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   broadcastId: string,
+  revision: number | undefined,
   now = new Date(),
 ): Promise<ZaloBroadcastSendCheck> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.zalo_broadcast')
-    .select(['id', 'channel_connection_id', 'status', 'recency_days'])
+    .select(['id', 'channel_connection_id', 'status', 'recency_days', 'revision', 'audience_count'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', broadcastId)
     .executeTakeFirst();
@@ -418,57 +613,82 @@ export async function preflightZaloBroadcastSendProposal(
   if (row.status !== 'draft') {
     throw new DomainError('ZALO_BROADCAST_NOT_DRAFT', 409, 'Chỉ gửi được bản nháp tin quảng bá chưa phát');
   }
-  const check = await evaluateZaloBroadcastSendGuard(ctx.trx, ctx.orgId, row, now);
+  if (revision !== undefined && row.revision !== revision) {
+    throw new DomainError(
+      'ZALO_BROADCAST_REVISION_MISMATCH',
+      409,
+      'Bản nháp tin quảng bá đã được chỉnh sửa kể từ lần xem trước; hãy kiểm tra lại phiên bản mới nhất trước khi gửi',
+      { expectedRevision: row.revision, givenRevision: revision },
+    );
+  }
+  const check = await evaluateZaloBroadcastSendGuard(ctx.trx, ctx.orgId, row, now, { skipConversationQuery: true });
   if (!check.ok) {
-    throw new DomainError(check.code, check.status, check.message, check.detail);
+    throwBroadcastGuardError(check);
   }
   return check;
 }
 
-async function buildAccountSummary(
+async function buildAccountSummaries(
   trx: Transaction<Database>,
   orgId: string,
-  channel: { id: string; display_name: string },
+  channels: ReadonlyArray<{ id: string; display_name: string }>,
   requestedRecencyDays: number | undefined,
   now: Date,
-): Promise<ZaloBroadcastConfigView> {
-  const config = await readConfig(trx, orgId, channel.id);
+): Promise<ZaloBroadcastConfigView[]> {
+  if (channels.length === 0) return [];
   const monthKey = currentMonthKey(now);
-  const spent = await monthlySpentVnd(trx, orgId, channel.id, monthKey);
-  const cap = money(config.monthlyCapVnd);
-  const remaining = cap.minus(spent).greaterThan(0) ? cap.minus(spent) : money('0');
-  const lastSentAt = await lastBroadcastActivityAt(trx, orgId, channel.id);
-  const cooldown = cooldownInfo(lastSentAt, config.cooldownDays, now);
-  const recency = requestedRecencyDays ?? config.defaultRecencyDays;
-  const [eligibleCount, days30, days90, days180, optedOutCount] = await Promise.all([
-    countEligibleFollowers(trx, orgId, channel.id, recency),
-    countEligibleFollowers(trx, orgId, channel.id, 30),
-    countEligibleFollowers(trx, orgId, channel.id, 90),
-    countEligibleFollowers(trx, orgId, channel.id, 180),
-    countOptedOut(trx, orgId, channel.id),
-  ]);
-  return {
-    channelConnectionId: channel.id,
-    displayName: channel.display_name,
-    enabled: config.enabled,
-    unitCostVnd: config.unitCostVnd,
-    monthlyCapVnd: config.monthlyCapVnd,
-    spentThisMonthVnd: formatVndDecimal(spent),
-    remainingThisMonthVnd: formatVndDecimal(remaining),
-    monthKey,
-    cooldownDays: config.cooldownDays,
-    defaultRecencyDays: config.defaultRecencyDays,
-    lastSentAt: lastSentAt ? lastSentAt.toISOString() : null,
-    nextAllowedAt: cooldown.nextAllowedAt ? cooldown.nextAllowedAt.toISOString() : null,
-    cooldownActive: cooldown.active,
-    eligibleCount,
-    optedOutCount,
-    countsByRecency: {
-      days30,
-      days90,
-      days180,
-    },
-  };
+  const configs = new Map<string, ConfigSnapshot>();
+  const spends = new Map<string, ReturnType<typeof money>>();
+  const lastSentMap = new Map<string, Date | null>();
+
+  for (const ch of channels) {
+    configs.set(ch.id, await readConfig(trx, orgId, ch.id));
+    spends.set(ch.id, await monthlySpentVnd(trx, orgId, ch.id, monthKey));
+    lastSentMap.set(ch.id, await lastBroadcastActivityAt(trx, orgId, ch.id));
+  }
+
+  const countInputs = channels.map((ch) => ({
+    id: ch.id,
+    recencyDays: requestedRecencyDays ?? (configs.get(ch.id)?.defaultRecencyDays ?? ZALO_BROADCAST_DEFAULT_RECENCY_DAYS),
+  }));
+  const recencyMap = await countEligibleFollowersGrouped(trx, orgId, countInputs);
+  const optedOutMap = await countOptedOutGrouped(
+    trx,
+    orgId,
+    channels.map((ch) => ch.id),
+  );
+
+  return channels.map((channel) => {
+    const config = configs.get(channel.id) ?? DEFAULT_CONFIG;
+    const spent = spends.get(channel.id) ?? money('0');
+    const cap = money(config.monthlyCapVnd);
+    const remaining = cap.minus(spent).greaterThan(0) ? cap.minus(spent) : money('0');
+    const lastSentAt = lastSentMap.get(channel.id) ?? null;
+    const cooldown = cooldownInfo(lastSentAt, config.cooldownDays, now);
+    const counts = recencyMap.get(channel.id) ?? { eligible: 0, days30: 0, days90: 0, days180: 0 };
+    return {
+      channelConnectionId: channel.id,
+      displayName: channel.display_name,
+      enabled: config.enabled,
+      unitCostVnd: config.unitCostVnd,
+      monthlyCapVnd: config.monthlyCapVnd,
+      spentThisMonthVnd: formatVndDecimal(spent),
+      remainingThisMonthVnd: formatVndDecimal(remaining),
+      monthKey,
+      cooldownDays: config.cooldownDays,
+      defaultRecencyDays: config.defaultRecencyDays,
+      lastSentAt: lastSentAt ? lastSentAt.toISOString() : null,
+      nextAllowedAt: cooldown.nextAllowedAt ? cooldown.nextAllowedAt.toISOString() : null,
+      cooldownActive: cooldown.active,
+      eligibleCount: Math.min(counts.eligible, ZALO_BROADCAST_MAX_RECIPIENTS),
+      optedOutCount: optedOutMap.get(channel.id) ?? 0,
+      countsByRecency: {
+        days30: Math.min(counts.days30, ZALO_BROADCAST_MAX_RECIPIENTS),
+        days90: Math.min(counts.days90, ZALO_BROADCAST_MAX_RECIPIENTS),
+        days180: Math.min(counts.days180, ZALO_BROADCAST_MAX_RECIPIENTS),
+      },
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -477,6 +697,7 @@ async function buildAccountSummary(
 
 // Counts-only Zalo OA audience read for Uy (ludy_zalo_audience, ludy.read, company grant only).
 // Accepts `{}` and returns strictly counts, cap, and cooldown status; never follower names, user IDs, or phone numbers.
+// When optional `broadcastId` is supplied, also returns that draft's exact live count and VND cost (no message body).
 const mcpZaloAudience = defineQuery({
   name: 'kernel.mcp.zalo_audience',
   input: zZaloAudienceInput,
@@ -486,6 +707,70 @@ const mcpZaloAudience = defineQuery({
     if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
     }
+    const now = new Date();
+    let draftEstimate:
+      | {
+          broadcastId: string;
+          channelConnectionId: string;
+          status: string;
+          revision: number;
+          recencyDays: number;
+          eligibleCount: number;
+          unitCostVnd: string;
+          estimatedCostVnd: string;
+          monthlyCapVnd: string;
+          spentThisMonthVnd: string;
+          enabled: boolean;
+          cooldownActive: boolean;
+          nextAllowedAt: string | null;
+          guardErrorCode: string | null;
+        }
+      | undefined;
+
+    let filterChannelId = input.channelConnectionId;
+    let filterRecency = input.recencyDays;
+
+    if (input.broadcastId) {
+      const draft = await ctx.trx
+        .selectFrom('ludy_kernel.zalo_broadcast')
+        .select(['id', 'channel_connection_id', 'status', 'revision', 'recency_days'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.broadcastId)
+        .executeTakeFirst();
+      if (!draft) {
+        throw new DomainError('ZALO_BROADCAST_NOT_FOUND', 404, 'Không tìm thấy bản nháp tin quảng bá Zalo OA');
+      }
+      filterChannelId = draft.channel_connection_id;
+      filterRecency = draft.recency_days;
+      const config = await readConfig(ctx.trx, ctx.orgId, draft.channel_connection_id);
+      const liveCount = Math.min(
+        await countEligibleFollowers(ctx.trx, ctx.orgId, draft.channel_connection_id, draft.recency_days),
+        ZALO_BROADCAST_MAX_RECIPIENTS,
+      );
+      const monthKey = currentMonthKey(now);
+      const spent = await monthlySpentVnd(ctx.trx, ctx.orgId, draft.channel_connection_id, monthKey);
+      const lastAt = await lastBroadcastActivityAt(ctx.trx, ctx.orgId, draft.channel_connection_id);
+      const cooldown = cooldownInfo(lastAt, config.cooldownDays, now);
+      const estimated = money(config.unitCostVnd).times(liveCount);
+      const guard = await evaluateZaloBroadcastSendGuard(ctx.trx, ctx.orgId, draft, now, { explicitAudienceCount: liveCount });
+      draftEstimate = {
+        broadcastId: draft.id,
+        channelConnectionId: draft.channel_connection_id,
+        status: draft.status,
+        revision: draft.revision,
+        recencyDays: draft.recency_days,
+        eligibleCount: liveCount,
+        unitCostVnd: config.unitCostVnd,
+        estimatedCostVnd: formatVndDecimal(estimated),
+        monthlyCapVnd: config.monthlyCapVnd,
+        spentThisMonthVnd: formatVndDecimal(spent),
+        enabled: config.enabled,
+        cooldownActive: cooldown.active,
+        nextAllowedAt: cooldown.nextAllowedAt ? cooldown.nextAllowedAt.toISOString() : null,
+        guardErrorCode: guard.ok ? null : guard.code,
+      };
+    }
+
     let query = ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'display_name'])
@@ -494,23 +779,20 @@ const mcpZaloAudience = defineQuery({
       .where('status', '=', 'active')
       .orderBy('display_name', 'asc')
       .orderBy('id', 'asc');
-    if (input.channelConnectionId) {
-      query = query.where('id', '=', input.channelConnectionId);
+    if (filterChannelId) {
+      query = query.where('id', '=', filterChannelId);
     }
     const channels = await query.execute();
-    const now = new Date();
-    const accounts: ZaloBroadcastConfigView[] = [];
-    for (const channel of channels) {
-      accounts.push(await buildAccountSummary(ctx.trx, ctx.orgId, channel, input.recencyDays, now));
-    }
+    const accounts = await buildAccountSummaries(ctx.trx, ctx.orgId, channels, filterRecency, now);
     return {
-      recencyDays: input.recencyDays ?? ZALO_BROADCAST_DEFAULT_RECENCY_DAYS,
+      recencyDays: filterRecency ?? ZALO_BROADCAST_DEFAULT_RECENCY_DAYS,
       accounts,
+      ...(draftEstimate ? { draftEstimate } : {}),
     };
   },
 });
 
-// Owner/admin UI overview: connected Zalo OA accounts (with live counts, cap, cooldown), recent broadcasts, and Social image library options.
+// Owner/admin UI overview: connected Zalo OA accounts (with live counts, cap, cooldown), recent broadcasts, and active Social image options.
 const zaloBroadcastOverview = defineQuery({
   name: 'kernel.zalo.broadcast_overview',
   input: zZaloBroadcastOverviewInput,
@@ -532,10 +814,7 @@ const zaloBroadcastOverview = defineQuery({
     }
     const channels = await channelQuery.execute();
     const now = new Date();
-    const accounts: ZaloBroadcastConfigView[] = [];
-    for (const channel of channels) {
-      accounts.push(await buildAccountSummary(ctx.trx, ctx.orgId, channel, input.recencyDays, now));
-    }
+    const accounts = await buildAccountSummaries(ctx.trx, ctx.orgId, channels, input.recencyDays, now);
 
     let broadcastQuery = ctx.trx
       .selectFrom('ludy_kernel.zalo_broadcast as b')
@@ -576,42 +855,64 @@ const zaloBroadcastOverview = defineQuery({
       broadcastQuery = broadcastQuery.where('b.channel_connection_id', '=', input.channelConnectionId);
     }
     const rows = await broadcastQuery.execute();
-    const broadcasts: ZaloBroadcastItemView[] = rows.map((r) => ({
-      id: r.id,
-      channelConnectionId: r.channel_connection_id,
-      channelDisplayName: r.channel_display_name,
-      status: r.status,
-      body: r.body,
-      mediaFileId: r.media_file_id,
-      mediaFilename: r.media_filename ?? null,
-      buttonLabel: r.button_label,
-      buttonUrl: r.button_url,
-      recencyDays: r.recency_days,
-      audienceCount: r.audience_count,
-      unitCostVnd: formatVndDecimal(money(r.unit_cost_vnd)),
-      estimatedCostVnd: formatVndDecimal(money(r.estimated_cost_vnd)),
-      origin: r.origin,
-      actorOrigin: r.actor_origin,
-      tainted: r.tainted,
-      revision: r.revision,
-      sentCount: r.sent_count,
-      failedCount: r.failed_count,
-      errorCode: r.error_code,
-      sentAt: r.sent_at ? r.sent_at.toISOString() : null,
-      createdAt: r.created_at.toISOString(),
-      updatedAt: r.updated_at.toISOString(),
-    }));
 
-    const files = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type'])
-      .where('org_id', '=', ctx.orgId)
-      .where('source', '=', 'social')
-      .where('content_type', 'like', 'image/%')
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(50)
-      .execute();
+    // Refresh live counts and cost estimates for draft rows (especially MCP drafts whose stored count starts at 0).
+    const accountById = new Map(accounts.map((a) => [a.channelConnectionId, a]));
+    const broadcasts: ZaloBroadcastItemView[] = [];
+    for (const r of rows) {
+      let audienceCount = r.audience_count;
+      let unitCostVnd = formatVndDecimal(money(r.unit_cost_vnd));
+      let estimatedCostVnd = formatVndDecimal(money(r.estimated_cost_vnd));
+      if (r.status === 'draft') {
+        const acct = accountById.get(r.channel_connection_id);
+        unitCostVnd = acct ? acct.unitCostVnd : unitCostVnd;
+        if (acct && r.recency_days === 30) audienceCount = acct.countsByRecency.days30;
+        else if (acct && r.recency_days === 90) audienceCount = acct.countsByRecency.days90;
+        else if (acct && r.recency_days === 180) audienceCount = acct.countsByRecency.days180;
+        else {
+          audienceCount = Math.min(
+            await countEligibleFollowers(ctx.trx, ctx.orgId, r.channel_connection_id, r.recency_days),
+            ZALO_BROADCAST_MAX_RECIPIENTS,
+          );
+        }
+        estimatedCostVnd = formatVndDecimal(money(unitCostVnd).times(audienceCount));
+      }
+      broadcasts.push({
+        id: r.id,
+        channelConnectionId: r.channel_connection_id,
+        channelDisplayName: r.channel_display_name,
+        status: r.status,
+        body: r.body,
+        mediaFileId: r.media_file_id,
+        mediaFilename: r.media_filename ?? null,
+        buttonLabel: r.button_label,
+        buttonUrl: r.button_url,
+        recencyDays: r.recency_days,
+        audienceCount,
+        unitCostVnd,
+        estimatedCostVnd,
+        origin: r.origin,
+        actorOrigin: r.actor_origin,
+        tainted: r.tainted,
+        revision: r.revision,
+        sentCount: r.sent_count,
+        failedCount: r.failed_count,
+        errorCode: r.error_code,
+        sentAt: r.sent_at ? r.sent_at.toISOString() : null,
+        createdAt: r.created_at.toISOString(),
+        updatedAt: r.updated_at.toISOString(),
+      });
+    }
+
+    const { rows: files } = await sql<{ id: string; filename: string; content_type: string }>`
+      SELECT f.id, f.filename, f.content_type
+      FROM ludy_kernel.file f
+      WHERE f.org_id = ${ctx.orgId}::uuid
+        AND f.source = 'social'
+        AND pg_catalog.lower(f.content_type) LIKE 'image/%'
+        AND ludy_kernel.mcp_social_library_media_ok(f.org_id, f.id)
+      ORDER BY f.created_at DESC, f.id DESC
+      LIMIT 50`.execute(ctx.trx);
 
     return {
       accounts,
@@ -630,7 +931,7 @@ const zaloBroadcastOverview = defineQuery({
 // ---------------------------------------------------------------------------
 
 // Owner configures per-OA unit price (VND), monthly cap (default 0.00), cooldown days (default 7), and enabled flag.
-// Requires fresh MFA (same guardrail as crm.booking.zns_config_set).
+// Requires fresh MFA (same guardrail as crm.booking.zns_config_set) and positive unit price + cap when enabling.
 const zaloBroadcastConfigSet = defineCommand({
   name: 'kernel.zalo.broadcast_config_set',
   input: zZaloBroadcastConfigSet,
@@ -647,6 +948,9 @@ const zaloBroadcastConfigSet = defineCommand({
     const cap = money(input.monthlyCapVnd);
     if (unit.lessThan(0) || cap.lessThan(0)) {
       throw new DomainError('VALIDATION', 422, 'Chi phí đơn vị và hạn mức tháng phải không âm');
+    }
+    if (input.enabled && unit.lessThanOrEqualTo(0)) {
+      throw new DomainError('ZALO_BROADCAST_UNIT_COST_ZERO', 422, 'Cần nhập đơn giá tin quảng bá lớn hơn 0 VND trước khi bật gửi trả phí');
     }
     if (input.enabled && cap.lessThanOrEqualTo(0)) {
       throw new DomainError('ZALO_BROADCAST_CAP_ZERO', 422, 'Cần đặt hạn mức tháng lớn hơn 0 VND trước khi bật tin quảng bá Zalo OA');
@@ -689,7 +993,14 @@ const zaloBroadcastConfigSet = defineCommand({
       cooldown_days: cooldownDays,
       default_recency_days: defaultRecencyDays,
     });
-    return buildAccountSummary(ctx.trx, ctx.orgId, { id: channel.id, display_name: channel.displayName }, undefined, ctx.now);
+    const summaries = await buildAccountSummaries(
+      ctx.trx,
+      ctx.orgId,
+      [{ id: channel.id, display_name: channel.displayName }],
+      undefined,
+      ctx.now,
+    );
+    return summaries[0]!;
   },
 });
 
@@ -715,7 +1026,15 @@ async function saveDraftRow(
   }
   const config = await readConfig(ctx.trx, ctx.orgId, input.channelConnectionId);
   const recencyDays = input.recencyDays ?? config.defaultRecencyDays;
-  const audienceCount = await countEligibleFollowers(ctx.trx, ctx.orgId, input.channelConnectionId, recencyDays);
+  // mcp_company_draft intentionally has no read access on ludy_kernel.conversation; MCP HTTP enriches the returned
+  // audienceCount & estimatedCostVnd immediately via kernel.mcp.zalo_audience (ludy.read), and UI/send always compute live.
+  const audienceCount =
+    actorOrigin === 'mcp'
+      ? 0
+      : Math.min(
+          await countEligibleFollowers(ctx.trx, ctx.orgId, input.channelConnectionId, recencyDays),
+          ZALO_BROADCAST_MAX_RECIPIENTS,
+        );
   const unit = money(config.unitCostVnd);
   const estimated = unit.times(audienceCount);
   const buttonLabel = input.buttonLabel ?? null;
@@ -733,11 +1052,13 @@ async function saveDraftRow(
     if (existing.status !== 'draft') {
       throw new DomainError('ZALO_BROADCAST_NOT_DRAFT', 409, 'Chỉ sửa được bản nháp tin quảng bá chưa gửi');
     }
+    if (existing.channel_connection_id !== input.channelConnectionId) {
+      throw new DomainError('VALIDATION', 422, 'Không thể đổi Zalo OA của bản nháp đã tạo; hãy tạo bản nháp mới cho OA khác');
+    }
     const nextRevision = existing.revision + 1;
     await ctx.trx
       .updateTable('ludy_kernel.zalo_broadcast')
       .set({
-        channel_connection_id: input.channelConnectionId,
         body: input.body,
         media_file_id: mediaFileId,
         button_label: buttonLabel,
@@ -853,8 +1174,8 @@ const mcpZaloBroadcastDraftSave = defineCommand({
 });
 
 // Owner/admin sends an approved or human-written broadcast (R2 external, spends).
-// Enforces enabled, monthly cap > 0, spent + cost <= cap, 7-day cooldown, and audience > 0 under org+OA advisory lock + FOR UPDATE.
-// Reserves monthly spend immediately on transition draft -> queued and emits kernel.zalo.broadcast_queued (IDs only).
+// Enforces revision match, enabled, unit cost > 0, monthly cap > 0, spent + cost <= cap, 7-day cooldown,
+// and audience > 0 under org+OA advisory lock + FOR UPDATE. Locks approved_max_cost_vnd on transition draft -> queued.
 const zaloBroadcastSend = defineCommand({
   name: 'kernel.zalo.broadcast_send',
   input: zZaloBroadcastSend,
@@ -880,7 +1201,7 @@ const zaloBroadcastSend = defineCommand({
 
     const row = await ctx.trx
       .selectFrom('ludy_kernel.zalo_broadcast')
-      .select(['id', 'channel_connection_id', 'status', 'recency_days', 'media_file_id'])
+      .select(['id', 'channel_connection_id', 'status', 'revision', 'recency_days', 'media_file_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.broadcastId)
       .forUpdate()
@@ -888,8 +1209,19 @@ const zaloBroadcastSend = defineCommand({
     if (!row) {
       throw new DomainError('ZALO_BROADCAST_NOT_FOUND', 404, 'Không tìm thấy bản nháp tin quảng bá Zalo OA');
     }
+    if (row.channel_connection_id !== lookup.channel_connection_id) {
+      await acquireAdvisoryXactLock(ctx.trx, broadcastLockKey(ctx.orgId, row.channel_connection_id));
+    }
     if (row.status !== 'draft') {
       throw new DomainError('ZALO_BROADCAST_NOT_DRAFT', 409, 'Bản tin quảng bá này đã được gửi hoặc đang xử lý');
+    }
+    if (row.revision !== input.revision) {
+      throw new DomainError(
+        'ZALO_BROADCAST_REVISION_MISMATCH',
+        409,
+        'Bản nháp tin quảng bá đã được chỉnh sửa sau khi mở thẻ duyệt; hãy kiểm tra lại nội dung và chi phí mới nhất',
+        { expectedRevision: row.revision, givenRevision: input.revision },
+      );
     }
     if (row.media_file_id !== null) {
       await requireSocialImageFile(ctx.trx, ctx.orgId, row.media_file_id);
@@ -897,7 +1229,7 @@ const zaloBroadcastSend = defineCommand({
 
     const check = await evaluateZaloBroadcastSendGuard(ctx.trx, ctx.orgId, row, ctx.now, { lockConfig: true });
     if (!check.ok) {
-      throw new DomainError(check.code, check.status, check.message, check.detail);
+      throwBroadcastGuardError(check);
     }
 
     await ctx.trx
@@ -907,6 +1239,7 @@ const zaloBroadcastSend = defineCommand({
         audience_count: check.audienceCount,
         unit_cost_vnd: check.unitCostVnd,
         estimated_cost_vnd: check.estimatedCostVnd,
+        approved_max_cost_vnd: check.estimatedCostVnd,
         month_key: check.monthKey,
         approved_by: ctx.actor.userId,
         approved_at: ctx.now,
@@ -922,6 +1255,7 @@ const zaloBroadcastSend = defineCommand({
     ctx.audit({
       broadcast_id: row.id,
       channel_connection_id: row.channel_connection_id,
+      revision: row.revision,
       audience_count: check.audienceCount,
       estimated_cost_vnd: check.estimatedCostVnd,
       month_key: check.monthKey,
@@ -951,10 +1285,12 @@ interface ZaloBroadcastBeginProceed {
   buttonUrl: string | null;
   mediaFile: {
     id: string;
+    filename: string;
     storageKey: string;
     generation: string | null;
     sha256: string;
     contentType: string;
+    sizeBytes: number;
   } | null;
   recipientUserIds: string[];
   audienceCount: number;
@@ -965,8 +1301,8 @@ export type ZaloBroadcastBeginResult =
   | ZaloBroadcastBeginProceed
   | { proceed: false; reason: string };
 
-// Worker pre-egress command: re-checks enabled, monthly cap, cooldown, and live audience under org+OA lock + FOR UPDATE
-// right before calling Zalo OA API. Transitions queued -> sending (or queued -> failed if any invariant no longer holds).
+// Worker pre-egress command: locks org+OA, fetches the exact eligible recipient list, then verifies enabled,
+// unit cost > 0, monthly cap, approved_max_cost_vnd, cooldown, and active media right before any Zalo API call.
 const zaloBroadcastSendBegin = defineCommand({
   name: 'kernel.zalo.broadcast_send_begin',
   input: z.strictObject({ broadcastId: zId }),
@@ -996,6 +1332,7 @@ const zaloBroadcastSendBegin = defineCommand({
         'button_label',
         'button_url',
         'recency_days',
+        'approved_max_cost_vnd',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.broadcastId)
@@ -1004,48 +1341,35 @@ const zaloBroadcastSendBegin = defineCommand({
     if (!row || row.status !== 'queued') {
       return { proceed: false, reason: 'NOT_QUEUED' };
     }
+    if (row.channel_connection_id !== lookup.channel_connection_id) {
+      await acquireAdvisoryXactLock(ctx.trx, broadcastLockKey(ctx.orgId, row.channel_connection_id));
+    }
 
+    const failQueued = async (code: string): Promise<ZaloBroadcastBeginResult> => {
+      await ctx.trx
+        .updateTable('ludy_kernel.zalo_broadcast')
+        .set({ status: 'failed', error_code: code, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .execute();
+      ctx.audit({
+        broadcast_id: row.id,
+        channel_connection_id: row.channel_connection_id,
+        error_code: code,
+      });
+      return { proceed: false, reason: code };
+    };
+
+    // Fetch the exact recipient list first so cap and approved_max_cost_vnd are checked on the exact list we will send to.
+    const recipients = await listEligibleFollowerIds(ctx.trx, ctx.orgId, row.channel_connection_id, row.recency_days);
     const check = await evaluateZaloBroadcastSendGuard(ctx.trx, ctx.orgId, row, ctx.now, {
       lockConfig: true,
       excludeSelf: true,
+      explicitAudienceCount: recipients.length,
+      approvedMaxCostVnd: row.approved_max_cost_vnd,
     });
     if (!check.ok) {
-      await ctx.trx
-        .updateTable('ludy_kernel.zalo_broadcast')
-        .set({
-          status: 'failed',
-          error_code: check.code,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.id)
-        .execute();
-      ctx.audit({
-        broadcast_id: row.id,
-        channel_connection_id: row.channel_connection_id,
-        error_code: check.code,
-      });
-      return { proceed: false, reason: check.code };
-    }
-
-    const recipients = await listEligibleFollowerIds(ctx.trx, ctx.orgId, row.channel_connection_id, row.recency_days);
-    if (recipients.length === 0) {
-      await ctx.trx
-        .updateTable('ludy_kernel.zalo_broadcast')
-        .set({
-          status: 'failed',
-          error_code: 'ZALO_BROADCAST_NO_AUDIENCE',
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.id)
-        .execute();
-      ctx.audit({
-        broadcast_id: row.id,
-        channel_connection_id: row.channel_connection_id,
-        error_code: 'ZALO_BROADCAST_NO_AUDIENCE',
-      });
-      return { proceed: false, reason: 'ZALO_BROADCAST_NO_AUDIENCE' };
+      return failQueued(check.code);
     }
 
     const channel = await ctx.trx
@@ -1055,50 +1379,49 @@ const zaloBroadcastSendBegin = defineCommand({
       .where('id', '=', row.channel_connection_id)
       .executeTakeFirst();
     if (!channel) {
-      await ctx.trx
-        .updateTable('ludy_kernel.zalo_broadcast')
-        .set({ status: 'failed', error_code: 'ZALO_OA_INACTIVE', updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.id)
-        .execute();
-      return { proceed: false, reason: 'ZALO_OA_INACTIVE' };
+      return failQueued('ZALO_OA_INACTIVE');
     }
 
     let mediaFile: ZaloBroadcastBeginProceed['mediaFile'] = null;
     if (row.media_file_id !== null) {
-      const f = await ctx.trx
-        .selectFrom('ludy_kernel.file')
-        .select(['id', 'storage_key', 'generation', 'sha256', 'content_type'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', row.media_file_id)
-        .where('source', '=', 'social')
-        .executeTakeFirst();
+      const { rows: fileRows } = await sql<{
+        id: string;
+        filename: string;
+        storage_key: string;
+        generation: string | null;
+        sha256: string;
+        content_type: string;
+        size_bytes: string;
+      }>`
+        SELECT f.id, f.filename, f.storage_key, f.generation, f.sha256, f.content_type, f.size_bytes::text AS size_bytes
+        FROM ludy_kernel.file f
+        WHERE f.org_id = ${ctx.orgId}::uuid
+          AND f.id = ${row.media_file_id}::uuid
+          AND f.source = 'social'
+          AND pg_catalog.lower(f.content_type) LIKE 'image/%'
+          AND ludy_kernel.mcp_social_library_media_ok(f.org_id, f.id)`.execute(ctx.trx);
+      const f = fileRows[0];
       if (!f) {
-        await ctx.trx
-          .updateTable('ludy_kernel.zalo_broadcast')
-          .set({ status: 'failed', error_code: 'ZALO_BROADCAST_MEDIA_INVALID', updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', row.id)
-          .execute();
-        return { proceed: false, reason: 'ZALO_BROADCAST_MEDIA_INVALID' };
+        return failQueued('ZALO_BROADCAST_MEDIA_INVALID');
       }
       mediaFile = {
         id: f.id,
+        filename: f.filename,
         storageKey: f.storage_key,
         generation: f.generation,
         sha256: f.sha256,
         contentType: f.content_type,
+        sizeBytes: Number(f.size_bytes),
       };
     }
 
-    const finalEstimated = formatVndDecimal(money(check.unitCostVnd).times(recipients.length));
     await ctx.trx
       .updateTable('ludy_kernel.zalo_broadcast')
       .set({
         status: 'sending',
         audience_count: recipients.length,
         unit_cost_vnd: check.unitCostVnd,
-        estimated_cost_vnd: finalEstimated,
+        estimated_cost_vnd: check.estimatedCostVnd,
         month_key: check.monthKey,
         updated_at: ctx.now,
       })
@@ -1110,7 +1433,7 @@ const zaloBroadcastSendBegin = defineCommand({
       broadcast_id: row.id,
       channel_connection_id: row.channel_connection_id,
       audience_count: recipients.length,
-      estimated_cost_vnd: finalEstimated,
+      estimated_cost_vnd: check.estimatedCostVnd,
     });
     return {
       proceed: true,
@@ -1123,12 +1446,93 @@ const zaloBroadcastSendBegin = defineCommand({
       mediaFile,
       recipientUserIds: recipients,
       audienceCount: recipients.length,
-      estimatedCostVnd: finalEstimated,
+      estimatedCostVnd: check.estimatedCostVnd,
     };
   },
 });
 
-// Worker settlement command: records final delivery counts and status after calling Zalo OA API.
+// Worker mid-send batch gate: re-checks OA enabled flag and filters out any follower who opted out after send began.
+const zaloBroadcastSendBatchCheck = defineCommand({
+  name: 'kernel.zalo.broadcast_send_batch_check',
+  input: z.strictObject({
+    channelConnectionId: zId,
+    userIds: z.array(z.string().min(1).max(64)).min(1).max(50),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.channelConnectionId }),
+  handler: async (ctx, input): Promise<{ allow: boolean; optedOutUserIds: string[] }> => {
+    const channel = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['status', 'provider'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.channelConnectionId)
+      .executeTakeFirst();
+    if (!channel || channel.provider !== 'zalo_oa' || channel.status !== 'active') {
+      return { allow: false, optedOutUserIds: [] };
+    }
+    const config = await readConfig(ctx.trx, ctx.orgId, input.channelConnectionId);
+    if (!config.enabled) {
+      return { allow: false, optedOutUserIds: [] };
+    }
+    const { rows } = await sql<{ user_id: string }>`
+      SELECT u.user_id
+      FROM pg_catalog.unnest(${input.userIds}::text[]) AS u(user_id)
+      WHERE EXISTS (
+        SELECT 1
+        FROM ludy_kernel.zalo_broadcast_opt_out o
+        WHERE o.org_id = ${ctx.orgId}::uuid
+          AND o.channel_connection_id = ${input.channelConnectionId}::uuid
+          AND o.external_user_id_hash = ludy_kernel.mail_address_hash(
+            'zalo_broadcast:' || ${ctx.orgId}::text || ':' || ${input.channelConnectionId}::text || ':' || u.user_id
+          )
+      )`.execute(ctx.trx);
+    return { allow: true, optedOutUserIds: rows.map((r) => r.user_id) };
+  },
+});
+
+// Worker stale-send sweep command: reconciles a broadcast stuck in 'sending' for >15 minutes to 'unknown' (never auto-resends).
+const zaloBroadcastSendStale = defineCommand({
+  name: 'kernel.zalo.broadcast_send_stale',
+  input: z.strictObject({ broadcastId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.zalo_broadcast', id: input.broadcastId }),
+  handler: async (ctx, input): Promise<{ settled: boolean }> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.zalo_broadcast')
+      .select(['id', 'channel_connection_id', 'status', 'updated_at', 'estimated_cost_vnd'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.broadcastId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.status !== 'sending') return { settled: false };
+    if (ctx.now.getTime() - row.updated_at.getTime() < 15 * 60_000) return { settled: false };
+    await ctx.trx
+      .updateTable('ludy_kernel.zalo_broadcast')
+      .set({
+        status: 'unknown',
+        error_code: 'SEND_TIMEOUT_UNCERTAIN',
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute();
+    ctx.audit({
+      broadcast_id: row.id,
+      channel_connection_id: row.channel_connection_id,
+      status: 'unknown',
+      error_code: 'SEND_TIMEOUT_UNCERTAIN',
+      estimated_cost_vnd: formatVndDecimal(money(row.estimated_cost_vnd)),
+    });
+    return { settled: true };
+  },
+});
+
+// Worker settlement command: records final delivery counts and status after calling Zalo OA API
+// (or fails a queued broadcast cleanly when the deployment has no channel worker configured).
 const zaloBroadcastSendSettle = defineCommand({
   name: 'kernel.zalo.broadcast_send_settle',
   input: z.strictObject({
@@ -1151,7 +1555,8 @@ const zaloBroadcastSendSettle = defineCommand({
       .where('id', '=', input.broadcastId)
       .forUpdate()
       .executeTakeFirst();
-    if (!row || row.status !== 'sending') {
+    const canSettle = row && (row.status === 'sending' || (row.status === 'queued' && input.status === 'failed'));
+    if (!canSettle) {
       return { broadcastId: input.broadcastId, status: row?.status ?? 'missing' };
     }
     await ctx.trx
@@ -1219,6 +1624,7 @@ const zaloBroadcastOptOutRecord = defineCommand({
 });
 
 // Staff manual opt-out from a Zalo OA conversation thread so that follower never receives broadcasts.
+// Enforces conversation write access (conversation_access(..., true)) just like other conversation write commands.
 const zaloBroadcastOptOutAdd = defineCommand({
   name: 'kernel.zalo.broadcast_opt_out_add',
   input: zZaloBroadcastOptOutAdd,
@@ -1235,12 +1641,17 @@ const zaloBroadcastOptOutAdd = defineCommand({
       .innerJoin('ludy_kernel.conversation_identity as ci', (join) =>
         join.onRef('ci.org_id', '=', 'c.org_id').onRef('ci.id', '=', 'c.identity_id'),
       )
-      .select(['c.channel_connection_id', 'ci.id as identity_id', 'ci.provider', 'ci.external_user_id'])
+      .select(['c.kind', 'c.channel_connection_id', 'ci.id as identity_id', 'ci.provider', 'ci.external_user_id'])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.id', '=', input.conversationId)
       .executeTakeFirst();
     if (!row || row.provider !== 'zalo_oa' || !row.external_user_id) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy hội thoại Zalo OA');
+    }
+    const { rows: accessRows } = await sql<{ ok: boolean }>`
+      SELECT ludy_kernel.conversation_access(${row.kind}, ${row.channel_connection_id}::uuid, true) AS ok`.execute(ctx.trx);
+    if (accessRows[0]?.ok !== true) {
+      throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền ghi trên hội thoại Zalo OA này');
     }
     const hashInput = `zalo_broadcast:${ctx.orgId}:${row.channel_connection_id}:${row.external_user_id}`;
     await sql`
@@ -1272,6 +1683,8 @@ export const zaloBroadcastCommands = [
   mcpZaloBroadcastDraftSave,
   zaloBroadcastSend,
   zaloBroadcastSendBegin,
+  zaloBroadcastSendBatchCheck,
+  zaloBroadcastSendStale,
   zaloBroadcastSendSettle,
   zaloBroadcastOptOutRecord,
   zaloBroadcastOptOutAdd,

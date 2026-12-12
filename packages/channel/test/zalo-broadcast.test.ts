@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ZaloOaPublisher, isZaloBroadcastStopText, parseZaloUnfollowEvent, type Fetch } from '../src/index.ts';
 
-const APP = { appId: 'test-oa-app', appSecret: 'test-zalo-secret' };
+const APP = { appId: '990001', appSecret: 'test-zalo-secret' };
 const SECRET = JSON.stringify({ accessToken: 'test-access', refreshToken: 'test-refresh' });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -111,6 +111,52 @@ describe('ZaloOaPublisher.sendBroadcast (#8182)', () => {
       expect(res.failedCount).toBe(2);
     }
     expect(n).toBe(2);
+  });
+
+  it('returns unknown without incrementing sentCount when HTTP 200 omits message_id', async () => {
+    const fetchImpl: Fetch = async () => jsonResponse({ error: 0, message: 'Success', data: {} });
+    const publisher = new ZaloOaPublisher(APP, fetchImpl);
+    const res = await publisher.sendBroadcast({
+      secret: SECRET,
+      recipientUserIds: ['u1', 'u2'],
+      body: 'Update',
+    });
+    expect(res).toEqual({
+      kind: 'unknown',
+      code: 'ZALO_BROADCAST_NO_MSG_ID',
+      sentCount: 0,
+      failedCount: 2,
+    });
+  });
+
+  it('honors beforeBatch opt-out skips and refreshed image URLs', async () => {
+    const called: Array<{ userId: string; imageUrl?: string }> = [];
+    const fetchImpl: Fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        recipient: { user_id: string };
+        message: { attachment: { payload: { elements: Array<{ type: string; image_url?: string }> } } };
+      };
+      const banner = body.message.attachment.payload.elements.find((e) => e.type === 'banner');
+      called.push({ userId: body.recipient.user_id, ...(banner?.image_url ? { imageUrl: banner.image_url } : {}) });
+      return jsonResponse({ error: 0, message: 'Success', data: { message_id: `m_${called.length}` } });
+    };
+    const publisher = new ZaloOaPublisher(APP, fetchImpl);
+    const res = await publisher.sendBroadcast({
+      secret: SECRET,
+      recipientUserIds: ['u1', 'u2', 'u3'],
+      body: 'Promo',
+      imageUrl: 'https://cdn.example.com/old.jpg',
+      beforeBatch: async () => ({
+        allow: true,
+        skipUserIds: new Set(['u2']),
+        imageUrl: 'https://cdn.example.com/fresh.jpg',
+      }),
+    });
+    expect(res).toEqual({ kind: 'sent', externalBroadcastId: 'm_1', sentCount: 2, failedCount: 1 });
+    expect(called).toEqual([
+      { userId: 'u1', imageUrl: 'https://cdn.example.com/fresh.jpg' },
+      { userId: 'u3', imageUrl: 'https://cdn.example.com/fresh.jpg' },
+    ]);
   });
 });
 

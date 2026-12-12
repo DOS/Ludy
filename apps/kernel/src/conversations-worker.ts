@@ -573,6 +573,42 @@ export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; no
   return settled;
 }
 
+// Stale Zalo OA broadcasts whose worker crashed after transitioning to 'sending' (>15 minutes, #8182):
+// reconciled to 'unknown' without ever auto-resending so a person can inspect them.
+let lastStaleBroadcastSweep = 0;
+export async function sweepStaleZaloBroadcasts(deps: { workerDb: Db; runtime: Runtime; now?: () => number }): Promise<number> {
+  const now = (deps.now ?? Date.now)();
+  if (now - lastStaleBroadcastSweep < STALE_SWEEP_MS) return 0;
+  lastStaleBroadcastSweep = now;
+  const { rows } = await sql<{ org_id: string; broadcast_id: string }>`SELECT org_id, broadcast_id FROM ludy_kernel.zalo_broadcast_stale_sends(25::int)`.execute(deps.workerDb);
+  let settled = 0;
+  for (const row of rows) {
+    const res = await deps.runtime.execute<{ settled: boolean }>(
+      'kernel.zalo.broadcast_send_stale',
+      { broadcastId: row.broadcast_id },
+      { actor: SYSTEM, orgId: row.org_id },
+    );
+    if (res.settled) settled++;
+  }
+  return settled;
+}
+
+// A Zalo OA broadcast queued where this worker has no channel publisher/broker configured (#8182):
+// settled cleanly to 'failed' so monthly budget and cooldown are released instead of staying queued forever.
+export async function failUnsendableZaloBroadcast(runtime: Runtime, orgId: string, broadcastId: string): Promise<void> {
+  await runtime.execute(
+    'kernel.zalo.broadcast_send_settle',
+    {
+      broadcastId,
+      status: 'failed',
+      sentCount: 0,
+      failedCount: 0,
+      errorCode: 'CHANNEL_NOT_CONFIGURED',
+    },
+    { actor: SYSTEM, orgId },
+  );
+}
+
 // A reply or a hide queued where this worker has no channel to send it through (no publisher or no credential broker): the call is
 // begun and recorded as refused, so the message shows as failed, a person may send it again once the deployment has the channel,
 // and nothing stays queued with no job. Nothing was sent.

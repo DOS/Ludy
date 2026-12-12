@@ -373,7 +373,8 @@ export const mcpPropose = defineCommand({
     if (Buffer.byteLength(JSON.stringify(input.payload), 'utf8') > PROPOSAL_PAYLOAD_MAX_BYTES) throw new DomainError('INVALID', 422, 'Nội dung đề xuất quá lớn');
     if (input.command === 'kernel.zalo.broadcast_send_approved') {
       const broadcastId = typeof input.payload.broadcastId === 'string' ? input.payload.broadcastId : '';
-      await preflightZaloBroadcastSendProposal(ctx, broadcastId, ctx.now);
+      const revision = typeof input.payload.revision === 'number' ? input.payload.revision : undefined;
+      await preflightZaloBroadcastSendProposal(ctx, broadcastId, revision, ctx.now);
     }
     const kind = info.proposalKind;
     // The Inbox renders a proposal by its kind and a title built here from the client's self-declared name (marked as such), never from text the call supplied.

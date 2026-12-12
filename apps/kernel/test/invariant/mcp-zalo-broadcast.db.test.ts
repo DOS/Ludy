@@ -3,12 +3,14 @@
 // - `kernel.mcp.zalo_audience` (ludy.read, company grant owner/admin only): returns counts only (30d/90d/180d + optedOut)
 //   plus cap/cooldown status; excludes unfollows, stop requests, manual opt-outs, and erased contacts; never returns
 //   follower names, user IDs, or phone numbers; refuses member-bound grants and browser sessions with 403.
+// - Signed Zalo OA `unfollow` webhooks are accepted & parked by `acceptZaloWebhook`, processed by `runConversationIntake`,
+//   and exclude the unfollowed user from audience counts and sends.
 // - `kernel.mcp.zalo_broadcast_draft_save` (ludy.social.draft, R1 internal): writes a tainted AI draft inside
-//   `mcp_company_draft`; rejects non-social and archived social library media (`AGENT_FORBIDDEN`); rejects UPDATE/DELETE
-//   on broadcast/config/opt_out tables from `mcp_company_draft`.
-// - Monthly VND cap defaults to 0.00: sending and proposal creation are refused until an owner raises the cap with fresh
-//   MFA; over-cap is refused at proposal creation, at approval/send, and again in `kernel.zalo.broadcast_send_begin`
-//   before any Zalo API call.
+//   `mcp_company_draft`; rejects non-social and archived social library media (`AGENT_FORBIDDEN` / `ZALO_BROADCAST_MEDIA_INVALID`).
+// - Monthly VND cap defaults to 0.00 and enabling requires positive unit price + cap with fresh MFA; over-cap is refused
+//   at proposal creation (`ludy_zalo_broadcast_send`), at approval, and again in `kernel.zalo.broadcast_send_begin`
+//   against the exact recipient list and locked `approved_max_cost_vnd`.
+// - Draft revision binding prevents silent edits after proposal creation (`ZALO_BROADCAST_REVISION_MISMATCH`).
 // - 7-day cooldown per OA, exact decimal.js/NUMERIC arithmetic, single-send idempotency, audit rows hold only IDs,
 //   audience count and VND cost (never body or follower PII), and cross-org RLS isolates all 3 tables.
 // Part of the invariant suite; imports package code under test, never helpers from outside test/invariant/.
@@ -16,10 +18,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb } from '@ludy/db';
+import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { runConversationIntake } from '../../src/conversations-worker.ts';
+import { engageProposalTools } from '../../src/mcp-proposal-tools.ts';
+import { acceptZaloWebhook } from '../../src/zalo-webhook.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
 
@@ -37,6 +42,8 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
   let orgB = '';
   const pools: pg.Pool[] = [];
   let runtime: Runtime;
+  let workerRuntime: Runtime;
+  let workerDb: Db;
   const users = { ownerA: '', ownerB: '' };
   const grants = { readA: '', draftA: '', engageA: '', memberA: '', readB: '' };
   const conns = { zaloA1: '', zaloA2: '', zaloB1: '' };
@@ -68,9 +75,18 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
 
   const systemActor = { type: 'system' as const, component: 'zalo-broadcast-test' };
 
-  async function seedFollower(orgId: string, connId: string, externalUserId: string, displayName: string, daysAgo: number, erased = false): Promise<{ identityId: string; conversationId: string }> {
+  async function seedFollower(
+    orgId: string,
+    connId: string,
+    externalUserId: string,
+    displayName: string,
+    daysAgo: number,
+    options: { erased?: boolean; inboundOnly?: boolean } = {},
+  ): Promise<{ identityId: string; conversationId: string }> {
     const identityId = randomUUID();
     const conversationId = randomUUID();
+    const erased = options.erased === true;
+    const hasInbound = options.inboundOnly !== false;
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, erased_at)
@@ -79,8 +95,8 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
       );
       await c.query(
         `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, last_inbound_at, last_message_at)
-         VALUES ($1, $2, $3, 'direct', $4, $5, now() - make_interval(days => $6), now() - make_interval(days => $6))`,
-        [orgId, conversationId, connId, `zalo-thread-${externalUserId}`, identityId, daysAgo],
+         VALUES ($1, $2, $3, 'direct', $4, $5, CASE WHEN $7 THEN now() - make_interval(days => $6) ELSE NULL END, now() - make_interval(days => $6))`,
+        [orgId, conversationId, connId, `zalo-thread-${externalUserId}`, identityId, daysAgo, hasInbound],
       );
     });
     return { identityId, conversationId };
@@ -97,7 +113,7 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     dbIds = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, dbIds, { app: 'test-app-pw', worker: 'test-worker-pw' });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
 
     const appUrl = new URL(adminUrl);
     appUrl.username = dbIds.roleName('ludy_app');
@@ -106,17 +122,25 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     workerUrl.username = dbIds.roleName('ludy_worker');
     workerUrl.password = 'test-worker-pw';
 
-    const appPool = createDbPool({ connectionString: appUrl.toString() }, dbIds);
-    const workerPool = createDbPool({ connectionString: workerUrl.toString() }, dbIds);
+    const appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+    const workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
     pools.push(appPool, workerPool);
 
     const db = createDb(appPool);
-    const workerDb = createDb(workerPool);
+    workerDb = createDb(workerPool);
+    runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: kernelCommands,
+      queries: kernelQueries({ inboundDomain: 'in.test' }),
+    });
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: kernelCommands,
+      queries: kernelQueries({ inboundDomain: 'in.test' }),
+    });
 
     users.ownerA = await upsertIdentity(db, { issuer: 'zalo-bc', subject: 'owner-a', email: 'owner-a@zalo-bc.test', name: 'Owner A' });
     users.ownerB = await upsertIdentity(db, { issuer: 'zalo-bc', subject: 'owner-b', email: 'owner-b@zalo-bc.test', name: 'Owner B' });
-    orgA = (await createOrg(db, { slug: 'zalo-bc-a', name: 'Shop A', ownerId: users.ownerA })).orgId;
-    orgB = (await createOrg(db, { slug: 'zalo-bc-b', name: 'Shop B', ownerId: users.ownerB })).orgId;
+    orgA = (await createOrg(runtime, browser(users.ownerA), 'Shop A')).orgId;
+    orgB = (await createOrg(runtime, browser(users.ownerB), 'Shop B')).orgId;
 
     conns.zaloA1 = randomUUID();
     conns.zaloA2 = randomUUID();
@@ -149,9 +173,11 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
         const id = randomUUID();
         grants[key] = id;
         await c.query(
-          `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, redirect_host, scopes, kind)
-           VALUES ($1, $2, $3, $4, 'Uy', 'uy.example', $5::text[], $6)`,
-          [org, id, uid, `client-${id}`, scopes, kind],
+          `INSERT INTO ludy_kernel.agent_grant
+             (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+           VALUES
+             ($1, $2, $3, $4, 'Uy', 'uy.example', $5::text[], $6, now(), now() + interval '30 days', $3, $7, $8)`,
+          [org, id, uid, `client-${id}`, scopes, `oauth-${id}`, kind, kind === 'member' ? uid : null],
         );
       }
 
@@ -177,16 +203,18 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     // - f_recent_2 (20 days ago): eligible in 30/90/180
     // - f_mid_3 (60 days ago): eligible in 90/180
     // - f_old_4 (120 days ago): eligible in 180 only
-    // - f_unfollow (10 days ago): will be opted out via unfollow
+    // - f_outbound_only (2 days ago, last_inbound_at NULL): excluded (OA-only outbound message)
+    // - f_unfollow (10 days ago): will be opted out via signed Zalo unfollow webhook -> worker intake
     // - f_stop (12 days ago): will be opted out via stop_request
     // - f_erased (8 days ago): erased contact, always excluded
     await seedFollower(orgA, conns.zaloA1, 'zalo_f_recent_1', 'Secret Customer Alpha', 5);
     await seedFollower(orgA, conns.zaloA1, 'zalo_f_recent_2', 'Secret Customer Beta', 20);
     await seedFollower(orgA, conns.zaloA1, 'zalo_f_mid_3', 'Secret Customer Gamma', 60);
     await seedFollower(orgA, conns.zaloA1, 'zalo_f_old_4', 'Secret Customer Delta', 120);
+    await seedFollower(orgA, conns.zaloA1, 'zalo_f_outbound_only', 'Secret Customer Outbound', 2, { inboundOnly: false });
     await seedFollower(orgA, conns.zaloA1, 'zalo_f_unfollow', 'Secret Customer Unfollow', 10);
     await seedFollower(orgA, conns.zaloA1, 'zalo_f_stop', 'Secret Customer Stop', 12);
-    await seedFollower(orgA, conns.zaloA1, 'zalo_f_erased', 'Secret Customer Erased', 8, true);
+    await seedFollower(orgA, conns.zaloA1, 'zalo_f_erased', 'Secret Customer Erased', 8, { erased: true });
 
     // Seed follower on Shop A Promo OA (for separate cooldown and cap testing)
     await seedFollower(orgA, conns.zaloA2, 'zalo_f_oa2_1', 'Promo Follower One', 3);
@@ -194,15 +222,26 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     // Seed follower on Shop B OA (for cross-org RLS test)
     await seedFollower(orgB, conns.zaloB1, 'zalo_f_b1', 'Org B Secret Follower', 4);
 
-    runtime = new Runtime(db, { manifests: TEST_MANIFESTS, workerDb });
-    runtime.register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: 'in.test' }) });
-
-    await runtime.execute(
-      'kernel.zalo.broadcast_opt_out_record',
-      { channelConnectionId: conns.zaloA1, externalUserId: 'zalo_f_unfollow', reason: 'unfollow' },
-      { actor: systemActor, orgId: orgA },
+    // Exercise the full signed Zalo unfollow webhook -> parked notice -> worker intake -> opt-out pipeline.
+    const nowMs = Date.now();
+    const unfollowText = JSON.stringify({
+      event_name: 'unfollow',
+      oa_id: '9000101',
+      follower: { id: 'zalo_f_unfollow' },
+      timestamp: String(nowMs),
+    });
+    const webhookAppId = '990001';
+    const webhookSecret = 'zalo-oa-webhook-secret';
+    const sig = `mac=${createHash('sha256').update(webhookAppId + unfollowText + String(nowMs) + webhookSecret).digest('hex')}`;
+    const webhookOutcome = await acceptZaloWebhook(
+      runtime,
+      { appId: webhookAppId, oaSecretKey: webhookSecret, now: () => nowMs },
+      { signature: sig, body: new TextEncoder().encode(unfollowText) },
     );
-    await runtime.execute(
+    expect(webhookOutcome).toEqual({ status: 200, parked: true });
+    await runConversationIntake({ workerDb, runtime: workerRuntime });
+
+    await workerRuntime.execute(
       'kernel.zalo.broadcast_opt_out_record',
       { channelConnectionId: conns.zaloA1, externalUserId: 'zalo_f_stop', reason: 'stop_request' },
       { actor: systemActor, orgId: orgA },
@@ -218,7 +257,7 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     await root.end();
   });
 
-  it('returns counts only on kernel.mcp.zalo_audience, excluding unfollows/opt-outs/erased, and refuses member grants and browser sessions', async () => {
+  it('returns counts only on kernel.mcp.zalo_audience, excluding unfollows/opt-outs/outbound-only/erased, and refuses member grants and browser sessions', async () => {
     const res = await runtime.query<{
       recencyDays: number;
       accounts: Array<{
@@ -241,7 +280,7 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     expect(oa1).toMatchObject({
       enabled: false,
       monthlyCapVnd: '0.00',
-      eligibleCount: 3, // f_recent_1, f_recent_2, f_mid_3 (excludes f_old_4, f_unfollow, f_stop, f_erased)
+      eligibleCount: 3, // f_recent_1, f_recent_2, f_mid_3 (excludes f_old_4, f_outbound_only, f_unfollow, f_stop, f_erased)
       optedOutCount: 2,
       countsByRecency: { days30: 2, days90: 3, days180: 4 },
     });
@@ -269,20 +308,26 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
       ),
     ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_MEDIA_INVALID' });
 
-    // Archived social library image rejected by DB trigger agent_write_guard (mcp_social_library_media_ok).
+    // Archived social library image rejected for both MCP and human drafts.
     await expect(
       runtime.execute(
         'kernel.mcp.zalo_broadcast_draft_save',
         { channelConnectionId: conns.zaloA1, body: 'Hello followers', mediaFileId: files.archivedImgA },
         { actor: uyDraft, orgId: orgA },
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_MEDIA_INVALID' });
+    await expect(
+      runtime.execute(
+        'kernel.zalo.broadcast_draft_save',
+        { channelConnectionId: conns.zaloA1, body: 'Human archived image', mediaFileId: files.archivedImgA },
+        { actor: browser(users.ownerA, true), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_MEDIA_INVALID' });
 
     // Valid active Social image + safe https button succeeds and stamps origin=ai, actor_origin=mcp, tainted=true, ai_grant_id.
     const saved = await runtime.execute<{
       broadcastId: string;
-      audienceCount: number;
-      estimatedCostVnd: string;
+      revision: number;
     }>(
       'kernel.mcp.zalo_broadcast_draft_save',
       {
@@ -294,7 +339,15 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
       },
       { actor: uyDraft, orgId: orgA },
     );
-    expect(saved.audienceCount).toBe(3);
+    expect(saved.revision).toBe(1);
+
+    // Live count for that draft via ludy.read (mcp_company) returns 3 eligible followers.
+    const est = await runtime.query<{ draftEstimate?: { eligibleCount: number } }>(
+      'kernel.mcp.zalo_audience',
+      { broadcastId: saved.broadcastId },
+      { actor: uyDraft, orgId: orgA },
+    );
+    expect(est.draftEstimate?.eligibleCount).toBe(3);
 
     const row = await admin(async (c) => {
       const r = await c.query<{ origin: string; actor_origin: string; tainted: boolean; ai_grant_id: string | null; status: string }>(
@@ -323,23 +376,26 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     expect(JSON.stringify(auditRows)).not.toContain('zalo_f_');
   });
 
-  it('enforces default 0.00 cap, exact decimal.js cost, over-cap refusal at proposal/approval/send, cooldown, and single-send execution', async () => {
+  it('enforces default 0.00 cap, positive unit price, revision binding, approved max cost, over-cap refusal at proposal/approval/send, cooldown, and single-send', async () => {
     const uyEngage = grantActor(users.ownerA, grants.engageA, ['ludy.read', 'ludy.social.draft', 'ludy.engage.write']);
-    const draft1 = await runtime.execute<{ broadcastId: string }>(
+    const sendTool = engageProposalTools(runtime, uyEngage, orgA).find((t) => t.name === 'ludy_zalo_broadcast_send');
+    expect(sendTool).toBeDefined();
+
+    const draft1 = await runtime.execute<{ broadcastId: string; revision: number }>(
       'kernel.mcp.zalo_broadcast_draft_save',
       { channelConnectionId: conns.zaloA1, body: 'Cap test broadcast #1' },
       { actor: uyEngage, orgId: orgA },
     );
 
-    // 1) Default cap is 0.00 (disabled): both MCP proposal creation and direct human send are refused!
+    // 1) Default cap is 0.00 (disabled): both MCP proposal creation and direct human send are refused.
     await expect(
-      runtime.execute('kernel.zalo.broadcast_send_approved', { payload: { broadcastId: draft1.broadcastId } }, { actor: uyEngage, orgId: orgA }),
+      sendTool!.read({ broadcastId: draft1.broadcastId, revision: draft1.revision }),
     ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_DISABLED' });
     await expect(
-      runtime.execute('kernel.zalo.broadcast_send', { broadcastId: draft1.broadcastId }, { actor: browser(users.ownerA, true), orgId: orgA }),
+      runtime.execute('kernel.zalo.broadcast_send', { broadcastId: draft1.broadcastId, revision: draft1.revision }, { actor: browser(users.ownerA, true), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_DISABLED' });
 
-    // 2) Setting cap requires fresh MFA (aal1 refused).
+    // 2) Setting cap requires fresh MFA (aal1 refused), and enabling requires positive unit price > 0.
     await expect(
       runtime.execute(
         'kernel.zalo.broadcast_config_set',
@@ -347,6 +403,13 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
         { actor: browser(users.ownerA, false), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' });
+    await expect(
+      runtime.execute(
+        'kernel.zalo.broadcast_config_set',
+        { channelConnectionId: conns.zaloA1, enabled: true, unitCostVnd: '0.00', monthlyCapVnd: '400.00', cooldownDays: 7 },
+        { actor: browser(users.ownerA, true), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_UNIT_COST_ZERO' });
 
     // Owner sets unit price 150.50 VND and monthly cap 400.00 VND (3 eligible followers => 451.50 VND > 400.00 cap).
     await runtime.execute(
@@ -355,22 +418,21 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
 
-    // Over-cap refused AT PROPOSAL CREATION (451.50 > 400.00).
+    // Over-cap refused AT PROPOSAL CREATION via MCP tool (451.50 > 400.00).
     await expect(
-      runtime.execute('kernel.zalo.broadcast_send_approved', { payload: { broadcastId: draft1.broadcastId } }, { actor: uyEngage, orgId: orgA }),
+      sendTool!.read({ broadcastId: draft1.broadcastId, revision: draft1.revision }),
     ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_CAP_EXCEEDED' });
 
-    // 3) Owner raises monthly cap to 500.00 VND -> proposal creation succeeds!
+    // 3) Owner raises monthly cap to 500.00 VND -> proposal creation succeeds.
     await runtime.execute(
       'kernel.zalo.broadcast_config_set',
       { channelConnectionId: conns.zaloA1, enabled: true, unitCostVnd: '150.50', monthlyCapVnd: '500.00', cooldownDays: 7 },
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
-    const proposed = await runtime.execute<{ proposalId: string; status: string }>(
-      'kernel.zalo.broadcast_send_approved',
-      { payload: { broadcastId: draft1.broadcastId } },
-      { actor: uyEngage, orgId: orgA },
-    );
+    const proposed = (await sendTool!.read({ broadcastId: draft1.broadcastId, revision: draft1.revision })) as {
+      proposalId: string;
+      status: string;
+    };
     expect(proposed.status).toBe('pending');
 
     // Server-owned approval card reads text, audience count, and exact VND cost (451.50 VND) from DB.
@@ -388,56 +450,69 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
       ]),
     );
 
-    // 4) If owner lowers cap to 400.00 BEFORE approving, approval fails closed with ZALO_BROADCAST_CAP_EXCEEDED!
+    // 4) Editing a draft after a proposal is created causes stale-revision refusal on approval.
+    const edited = await runtime.execute<{ broadcastId: string; revision: number }>(
+      'kernel.zalo.broadcast_draft_save',
+      { broadcastId: draft1.broadcastId, channelConnectionId: conns.zaloA1, body: 'Cap test broadcast #1 edited' },
+      { actor: browser(users.ownerA, true), orgId: orgA },
+    );
+    expect(edited.revision).toBe(2);
+    await expect(
+      runtime.execute('kernel.proposal.approve', { id: proposed.proposalId, revision: 1 }, { actor: browser(users.ownerA, true), orgId: orgA }),
+    ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_REVISION_MISMATCH' });
+
+    // Create a fresh proposal at revision 2.
+    const proposed2 = (await sendTool!.read({ broadcastId: draft1.broadcastId, revision: edited.revision })) as {
+      proposalId: string;
+      status: string;
+    };
+
+    // 5) Lowering cap to 400.00 BEFORE approving refuses approval with ZALO_BROADCAST_CAP_EXCEEDED.
     await runtime.execute(
       'kernel.zalo.broadcast_config_set',
       { channelConnectionId: conns.zaloA1, enabled: true, unitCostVnd: '150.50', monthlyCapVnd: '400.00', cooldownDays: 7 },
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
     await expect(
-      runtime.execute('kernel.proposal.approve', { proposalId: proposed.proposalId }, { actor: browser(users.ownerA, true), orgId: orgA }),
+      runtime.execute('kernel.proposal.approve', { id: proposed2.proposalId, revision: 1 }, { actor: browser(users.ownerA, true), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_CAP_EXCEEDED' });
 
-    // Raise cap back to 500.00 -> approval queues the broadcast (451.50 VND reserved).
+    // Raise cap back to 900.00 -> approval queues the broadcast locking approved_max_cost_vnd = 451.50.
     await runtime.execute(
       'kernel.zalo.broadcast_config_set',
-      { channelConnectionId: conns.zaloA1, enabled: true, unitCostVnd: '150.50', monthlyCapVnd: '500.00', cooldownDays: 7 },
+      { channelConnectionId: conns.zaloA1, enabled: true, unitCostVnd: '150.50', monthlyCapVnd: '900.00', cooldownDays: 7 },
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
-    await runtime.execute('kernel.proposal.approve', { proposalId: proposed.proposalId }, { actor: browser(users.ownerA, true), orgId: orgA });
+    await runtime.execute('kernel.proposal.approve', { id: proposed2.proposalId, revision: 1 }, { actor: browser(users.ownerA, true), orgId: orgA });
 
-    // 5) Worker re-checks cap right before calling Zalo API: if cap was lowered after approval, begin transitions to failed & does NOT proceed!
-    await runtime.execute(
-      'kernel.zalo.broadcast_config_set',
-      { channelConnectionId: conns.zaloA1, enabled: true, unitCostVnd: '150.50', monthlyCapVnd: '400.00', cooldownDays: 7 },
-      { actor: browser(users.ownerA, true), orgId: orgA },
-    );
-    const blockedAtSend = await runtime.execute<ZaloBroadcastBeginResult>(
+    // 6) Even though monthly cap is 900.00, adding a new follower raises cost to 602.00 > approved 451.50 -> worker refuses!
+    await seedFollower(orgA, conns.zaloA1, 'zalo_f_new_after_approve', 'Late Follower', 1);
+    const blockedByApprovedMax = await workerRuntime.execute<ZaloBroadcastBeginResult>(
       'kernel.zalo.broadcast_send_begin',
       { broadcastId: draft1.broadcastId },
       { actor: systemActor, orgId: orgA },
     );
-    expect(blockedAtSend).toEqual({ proceed: false, reason: 'ZALO_BROADCAST_CAP_EXCEEDED' });
+    expect(blockedByApprovedMax).toEqual({ proceed: false, reason: 'ZALO_BROADCAST_COST_INCREASED' });
 
-    // 6) On OA2, approve and execute a clean send end-to-end, then verify 7-day cooldown & single-send idempotency.
+    // 7) On OA2, approve and execute a clean send end-to-end, then verify 7-day cooldown & single-send idempotency.
     await runtime.execute(
       'kernel.zalo.broadcast_config_set',
       { channelConnectionId: conns.zaloA2, enabled: true, unitCostVnd: '200.00', monthlyCapVnd: '1000.00', cooldownDays: 7 },
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
-    const draft2 = await runtime.execute<{ broadcastId: string }>(
+    const draft2 = await runtime.execute<{ broadcastId: string; revision: number }>(
       'kernel.zalo.broadcast_draft_save',
       { channelConnectionId: conns.zaloA2, body: 'Direct human send on OA2' },
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
     const queued2 = await runtime.execute<{ status: string; estimatedCostVnd: string }>(
       'kernel.zalo.broadcast_send',
-      { broadcastId: draft2.broadcastId },
+      { broadcastId: draft2.broadcastId, revision: draft2.revision },
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
     expect(queued2).toMatchObject({ status: 'queued', estimatedCostVnd: '200.00' });
 
-    const begun = await runtime.execute<ZaloBroadcastBeginResult>(
+    const begun = await workerRuntime.execute<ZaloBroadcastBeginResult>(
       'kernel.zalo.broadcast_send_begin',
       { broadcastId: draft2.broadcastId },
       { actor: systemActor, orgId: orgA },
@@ -449,23 +524,23 @@ suite('Zalo OA follower broadcast invariants (#8182)', () => {
     }
     // Second begin returns proceed: false (single-send idempotency).
     expect(
-      await runtime.execute<ZaloBroadcastBeginResult>('kernel.zalo.broadcast_send_begin', { broadcastId: draft2.broadcastId }, { actor: systemActor, orgId: orgA }),
+      await workerRuntime.execute<ZaloBroadcastBeginResult>('kernel.zalo.broadcast_send_begin', { broadcastId: draft2.broadcastId }, { actor: systemActor, orgId: orgA }),
     ).toEqual({ proceed: false, reason: 'NOT_QUEUED' });
 
-    await runtime.execute(
+    await workerRuntime.execute(
       'kernel.zalo.broadcast_send_settle',
       { broadcastId: draft2.broadcastId, status: 'sent', externalBroadcastId: 'zalo_bc_msg_1', sentCount: 1, failedCount: 0 },
       { actor: systemActor, orgId: orgA },
     );
 
     // 7-day cooldown blocks a second broadcast on OA2 immediately.
-    const draft3 = await runtime.execute<{ broadcastId: string }>(
+    const draft3 = await runtime.execute<{ broadcastId: string; revision: number }>(
       'kernel.zalo.broadcast_draft_save',
       { channelConnectionId: conns.zaloA2, body: 'Too soon on OA2' },
       { actor: browser(users.ownerA, true), orgId: orgA },
     );
     await expect(
-      runtime.execute('kernel.zalo.broadcast_send', { broadcastId: draft3.broadcastId }, { actor: browser(users.ownerA, true), orgId: orgA }),
+      runtime.execute('kernel.zalo.broadcast_send', { broadcastId: draft3.broadcastId, revision: draft3.revision }, { actor: browser(users.ownerA, true), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'ZALO_BROADCAST_COOLDOWN' });
 
     // Audit rows for send / begin / settle hold only IDs, counts, and cost; never body or follower IDs.

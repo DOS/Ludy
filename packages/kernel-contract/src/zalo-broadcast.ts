@@ -17,6 +17,7 @@ const ZALO_BROADCAST_MAX_RECENCY_DAYS = 365;
 export const ZALO_BROADCAST_DEFAULT_COOLDOWN_DAYS = 7;
 const ZALO_BROADCAST_MIN_COOLDOWN_DAYS = 1;
 const ZALO_BROADCAST_MAX_COOLDOWN_DAYS = 90;
+export const ZALO_BROADCAST_MAX_RECIPIENTS = 5000;
 
 const zVndNonNegDecimal = z
   .string()
@@ -57,6 +58,7 @@ const zSafeHttpsUrl = z
 
 export const zZaloAudienceInput = z.strictObject({
   channelConnectionId: zId.optional().describe('Optional Zalo OA channel connection ID. Omit to list counts for every connected Zalo OA.'),
+  broadcastId: zId.optional().describe('Optional saved draft broadcast ID to evaluate its exact live audience count and VND cost estimate.'),
   recencyDays: z
     .number()
     .int()
@@ -111,6 +113,7 @@ export const zZaloBroadcastDraftSave = zZaloBroadcastDraftBase
 
 export const zZaloBroadcastSend = z.strictObject({
   broadcastId: zId,
+  revision: z.number().int().min(1).describe('The exact draft revision reviewed before approving or sending.'),
 });
 
 export const zZaloBroadcastOptOutAdd = z.strictObject({

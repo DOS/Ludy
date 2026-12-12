@@ -14,6 +14,7 @@ import {
   type ZaloBroadcastConfigView,
   type ZaloBroadcastItemView,
 } from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -26,17 +27,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { ErrorText } from './ui.tsx';
 
-// Integer minor-unit multiplication (x100) so VND previews never use JS floating-point arithmetic.
-function multiplyDecimalByInt(decimalStr: string, count: number): string {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(decimalStr.trim());
-  if (!match || !Number.isInteger(count) || count < 0) return '0.00';
-  const whole = BigInt(match[1] ?? '0');
-  const frac = BigInt((match[2] ?? '').padEnd(2, '0'));
-  const totalMinor = (whole * 100n + frac) * BigInt(count);
-  const outWhole = totalMinor / 100n;
-  const outFrac = (totalMinor % 100n).toString().padStart(2, '0');
-  return `${outWhole.toString()}.${outFrac}`;
-}
+const PRESET_RECENCY_DAYS = [30, 90, 180] as const;
 
 export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
   const t = useTranslations('conversations');
@@ -123,7 +114,8 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
 
   const sendBroadcast = useMutation({
     scope: { id: 'zalo-broadcast-send' },
-    mutationFn: (broadcastId: string) => client.conversations.zaloBroadcastSend({ broadcastId }),
+    mutationFn: (item: { broadcastId: string; revision: number }) =>
+      client.conversations.zaloBroadcastSend({ broadcastId: item.broadcastId, revision: item.revision }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: overviewKey });
     },
@@ -153,14 +145,20 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
     );
   }
 
+  const broadcastsForOa = overview.data.broadcasts.filter((b) => b.channelConnectionId === activeAccount.channelConnectionId);
+  const editingDraft = editingId ? broadcastsForOa.find((b) => b.id === editingId) : undefined;
+  const isPresetRecency = PRESET_RECENCY_DAYS.includes(recencyDays as (typeof PRESET_RECENCY_DAYS)[number]);
   const liveAudienceForRecency =
     recencyDays === 30
       ? activeAccount.countsByRecency.days30
-      : recencyDays === 180
-        ? activeAccount.countsByRecency.days180
-        : activeAccount.countsByRecency.days90;
-  const previewCostVnd = multiplyDecimalByInt(activeAccount.unitCostVnd, liveAudienceForRecency);
-  const broadcastsForOa = overview.data.broadcasts.filter((b) => b.channelConnectionId === activeAccount.channelConnectionId);
+      : recencyDays === 90
+        ? activeAccount.countsByRecency.days90
+        : recencyDays === 180
+          ? activeAccount.countsByRecency.days180
+          : editingDraft && editingDraft.recencyDays === recencyDays
+            ? editingDraft.audienceCount
+            : activeAccount.eligibleCount;
+  const previewCostVnd = money(activeAccount.unitCostVnd).times(liveAudienceForRecency).toFixed(2);
   const buttonMismatch = (buttonLabel.trim() === '') !== (buttonUrl.trim() === '');
 
   const loadDraftForEdit = (item: ZaloBroadcastItemView) => {
@@ -309,6 +307,9 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
             value={String(recencyDays)}
             onChange={(e) => setRecencyDays(Number.parseInt(e.target.value, 10))}
           >
+            {!isPresetRecency && (
+              <option value={String(recencyDays)}>{t('zaloBroadcast.recencyDaysOption', { days: recencyDays })}</option>
+            )}
             <option value="30">{t('zaloBroadcast.recencyDaysOption', { days: 30 })}</option>
             <option value="90">{t('zaloBroadcast.recencyDaysOption', { days: 90 })}</option>
             <option value="180">{t('zaloBroadcast.recencyDaysOption', { days: 180 })}</option>
@@ -441,7 +442,7 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
                     {t('zaloBroadcast.rowDelivered', { sent: item.sentCount, failed: item.failedCount })}
                   </p>
                 )}
-                {item.errorCode && <ErrorText>{item.errorCode}</ErrorText>}
+                {item.errorCode && <ErrorText>{errorMessage({ code: item.errorCode })}</ErrorText>}
                 {item.status === 'draft' && (
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => loadDraftForEdit(item)}>
@@ -452,7 +453,7 @@ export function ZaloBroadcastPanel({ isOwner }: { isOwner: boolean }) {
                       size="sm"
                       className="min-h-11"
                       disabled={sendBroadcast.isPending || !activeAccount.enabled || activeAccount.cooldownActive}
-                      onClick={() => sendBroadcast.mutate(item.id)}
+                      onClick={() => sendBroadcast.mutate({ broadcastId: item.id, revision: item.revision })}
                     >
                       {t('zaloBroadcast.sendAction')}
                     </Button>

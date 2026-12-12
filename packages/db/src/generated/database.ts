@@ -6000,6 +6000,7 @@ export interface KernelZaloBroadcastTable {
   audience_count: Generated<number>;
   unit_cost_vnd: Generated<string>;
   estimated_cost_vnd: Generated<string>;
+  approved_max_cost_vnd: string | null;
   month_key: string | null;
   origin: Generated<string>;
   actor_origin: Generated<string>;

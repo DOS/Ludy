@@ -960,12 +960,13 @@
         "openWorldHint": false
       },
       "inputProperties": [
+        "broadcastId",
         "channelConnectionId",
         "recencyDays"
       ],
       "required": [],
-      "inputSchemaSha256": "1ccf8c461b957ccee7a19e6985d774cf432d4041ea967618040aea7a1778bc2e",
-      "outputSchemaSha256": "6f194bc396ea8fb558cc7e58ef551083bd50415cbc5ee1913911540cbeefd2f4"
+      "inputSchemaSha256": "2bff3c86caabcecea60f0498a468572f6b363ff17a3f6f2c296c1fec73060420",
+      "outputSchemaSha256": "d45ed290ddd6b1173218c4880392eb59f76f9673245924905995b8bef8e42b7d"
     }
   ],
   "company_all_scopes": [
@@ -3147,12 +3148,13 @@
         "openWorldHint": false
       },
       "inputProperties": [
+        "broadcastId",
         "channelConnectionId",
         "recencyDays"
       ],
       "required": [],
-      "inputSchemaSha256": "1ccf8c461b957ccee7a19e6985d774cf432d4041ea967618040aea7a1778bc2e",
-      "outputSchemaSha256": "6f194bc396ea8fb558cc7e58ef551083bd50415cbc5ee1913911540cbeefd2f4"
+      "inputSchemaSha256": "2bff3c86caabcecea60f0498a468572f6b363ff17a3f6f2c296c1fec73060420",
+      "outputSchemaSha256": "d45ed290ddd6b1173218c4880392eb59f76f9673245924905995b8bef8e42b7d"
     },
     {
       "name": "ludy_zalo_broadcast_draft_save",
@@ -3190,12 +3192,14 @@
         "openWorldHint": false
       },
       "inputProperties": [
-        "broadcastId"
+        "broadcastId",
+        "revision"
       ],
       "required": [
-        "broadcastId"
+        "broadcastId",
+        "revision"
       ],
-      "inputSchemaSha256": "b6a2cca3a341507bb0422836bc0da6dee5738588c3ba146662059b6b9cc1308c",
+      "inputSchemaSha256": "fef601e55bf1ed3df74df746f8633fa32661ff0a2c0d07c7b182ad157b53b7b4",
       "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     }
   ],

@@ -5,7 +5,7 @@
 // client and its host. A person approves it in Ludy (the Inbox); only then does the original command run, as that person, with every check it has (the reply window, the platform's limits, the caps, the kill
 // switch). The tool answers `{ proposalId, status: 'pending' }`: asked, not done. The arguments are the original command's own strict input, checked here before anything runs.
 import { z } from 'zod';
-import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
 import type { McpWriteScopeId } from '@ludy/kernel-contract';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
@@ -71,7 +71,7 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_zalo_broadcast_send',
     title: 'Propose sending a Zalo OA follower broadcast',
     description:
-      'Proposes sending a saved Zalo OA follower broadcast draft (broadcastId from ludy_zalo_broadcast_draft_save). Refused at proposal creation, at approval, and again before delivery if broadcasts are disabled, the monthly VND cap is 0 or exceeded, the 7-day per-OA cooldown is active, or zero eligible followers remain. The approval card in Ludy reads the exact text, image, button link, live follower count, and VND cost directly from the database so an owner or admin approves the spend before Zalo is called.' +
+      'Proposes sending a saved Zalo OA follower broadcast draft (broadcastId and revision from ludy_zalo_broadcast_draft_save). Refused at proposal creation, at approval, and again before delivery if the draft revision changed, broadcasts are disabled, unit cost or monthly VND cap is 0 or exceeded, the 7-day per-OA cooldown is active, or zero eligible followers remain. The approval card in Ludy reads the exact text, image, full button link, live follower count, and VND cost directly from the database so an owner or admin approves the spend before Zalo is called.' +
       HOW,
   },
   {
@@ -265,7 +265,52 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
       outputSchema: PROPOSED,
       // Not read only; it changes nothing by itself (a proposal waits), so it is not destructive; a second call is a second proposal, so not idempotent.
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-      read: async (args) => await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId }),
+      read: async (args) => {
+        if (
+          spec.command === 'kernel.zalo.broadcast_send_approved' &&
+          typeof runtime.query === 'function' &&
+          actor.mcp?.scopes?.includes('ludy.read') &&
+          typeof args.broadcastId === 'string'
+        ) {
+          const pre = await runtime.query<{
+            draftEstimate?: {
+              status: string;
+              revision: number;
+              guardErrorCode: string | null;
+            };
+          }>('kernel.mcp.zalo_audience', { broadcastId: args.broadcastId }, { actor, orgId });
+          const est = pre.draftEstimate;
+          if (est) {
+            if (est.status !== 'draft') {
+              throw new DomainError('ZALO_BROADCAST_NOT_DRAFT', 409, 'Chỉ gửi được bản nháp tin quảng bá chưa phát');
+            }
+            if (typeof args.revision === 'number' && est.revision !== args.revision) {
+              throw new DomainError('ZALO_BROADCAST_REVISION_MISMATCH', 409, 'Bản nháp tin quảng bá đã được chỉnh sửa; hãy kiểm tra lại phiên bản mới nhất');
+            }
+            if (est.guardErrorCode) {
+              switch (est.guardErrorCode) {
+                case 'ZALO_OA_INACTIVE':
+                  throw new DomainError('ZALO_OA_INACTIVE', 409, 'Kết nối Zalo OA hiện không hoạt động');
+                case 'ZALO_BROADCAST_DISABLED':
+                  throw new DomainError('ZALO_BROADCAST_DISABLED', 409, 'Tin quảng bá Zalo OA đang tắt cho tài khoản này');
+                case 'ZALO_BROADCAST_UNIT_COST_ZERO':
+                  throw new DomainError('ZALO_BROADCAST_UNIT_COST_ZERO', 409, 'Cần nhập đơn giá tin quảng bá lớn hơn 0 VND trước khi gửi');
+                case 'ZALO_BROADCAST_CAP_ZERO':
+                  throw new DomainError('ZALO_BROADCAST_CAP_ZERO', 409, 'Hạn mức chi phí tin quảng bá Zalo OA tháng này đang là 0 VND');
+                case 'ZALO_BROADCAST_COOLDOWN':
+                  throw new DomainError('ZALO_BROADCAST_COOLDOWN', 409, 'Mỗi Zalo OA chỉ gửi tối đa 1 tin quảng bá trong thời gian giãn cách');
+                case 'ZALO_BROADCAST_NO_AUDIENCE':
+                  throw new DomainError('ZALO_BROADCAST_NO_AUDIENCE', 409, 'Không có người theo dõi Zalo OA nào đủ điều kiện nhận tin');
+                case 'ZALO_BROADCAST_CAP_EXCEEDED':
+                  throw new DomainError('ZALO_BROADCAST_CAP_EXCEEDED', 409, 'Chi phí dự kiến vượt quá hạn mức tin quảng bá Zalo OA của tháng này');
+                default:
+                  throw new DomainError('ZALO_BROADCAST_CAP_EXCEEDED', 409, 'Không đủ điều kiện gửi tin quảng bá Zalo OA');
+              }
+            }
+          }
+        }
+        return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
+      },
       // A proposal reads no business data, so the daily row budget is not charged.
       rows: () => 0,
     };

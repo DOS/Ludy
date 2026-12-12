@@ -26,9 +26,6 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.zalo_broadcast_config (
   FOREIGN KEY (org_id, channel_connection_id) REFERENCES ludy_kernel.channel_connection (org_id, id) ON DELETE RESTRICT
 );
 
-CREATE INDEX IF NOT EXISTS zalo_broadcast_config_channel_idx
-  ON ludy_kernel.zalo_broadcast_config (org_id, channel_connection_id);
-
 SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.zalo_broadcast_config');
 
 CREATE TABLE IF NOT EXISTS ludy_kernel.zalo_broadcast_opt_out (
@@ -67,6 +64,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.zalo_broadcast (
   audience_count integer NOT NULL DEFAULT 0 CHECK (audience_count >= 0),
   unit_cost_vnd numeric(18, 2) NOT NULL DEFAULT 0.00 CHECK (unit_cost_vnd >= 0),
   estimated_cost_vnd numeric(18, 2) NOT NULL DEFAULT 0.00 CHECK (estimated_cost_vnd >= 0),
+  approved_max_cost_vnd numeric(18, 2) CHECK (approved_max_cost_vnd IS NULL OR approved_max_cost_vnd >= 0),
   month_key text CHECK (month_key IS NULL OR month_key ~ '^\d{4}-\d{2}$'),
   origin text NOT NULL DEFAULT 'human' CHECK (origin IN ('human', 'ai')),
   actor_origin text NOT NULL DEFAULT 'ui' CHECK (actor_origin IN ('ui', 'mcp')),
@@ -103,7 +101,32 @@ CREATE INDEX IF NOT EXISTS zalo_broadcast_media_idx
   ON ludy_kernel.zalo_broadcast (org_id, media_file_id)
   WHERE media_file_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS zalo_broadcast_sending_idx
+  ON ludy_kernel.zalo_broadcast (updated_at)
+  WHERE status = 'sending';
+
 SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.zalo_broadcast');
+
+-- Broadcasts a worker began sending and never finished (process crashed or settle failed): >15 minutes in sending.
+-- Worker-only definer (never executable by ludy_app); the worker sweep settles each to 'unknown' for reconciliation without auto-resending.
+CREATE OR REPLACE FUNCTION ludy_kernel.zalo_broadcast_stale_sends(p_limit integer)
+RETURNS TABLE (org_id uuid, broadcast_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT b.org_id, b.id
+  FROM ludy_kernel.zalo_broadcast b
+  JOIN ludy_kernel.tenant t ON t.org_id = b.org_id AND t.status = 'active'
+  WHERE b.status = 'sending'
+    AND b.updated_at < pg_catalog.now() - pg_catalog.make_interval(mins => 15)
+  ORDER BY b.updated_at
+  LIMIT pg_catalog.greatest(1, pg_catalog.least(COALESCE(p_limit, 25), 100))
+$$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.zalo_broadcast_stale_sends(integer)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_kernel.zalo_broadcast_stale_sends(integer) TO ludy_worker;
+
+-- Allow tenant-scoped kernel queries and commands to reuse the SECURITY INVOKER social media archive check.
+GRANT EXECUTE ON FUNCTION ludy_kernel.mcp_social_library_media_ok(uuid, uuid) TO ludy_tenant;
 
 SELECT ludy_jobs.create_queue('kernel-zalo-broadcast-send', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 

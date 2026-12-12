@@ -2536,6 +2536,26 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
                     required: ['channelConnectionId', 'displayName', 'enabled', 'unitCostVnd', 'monthlyCapVnd', 'spentThisMonthVnd', 'remainingThisMonthVnd', 'monthKey', 'cooldownDays', 'defaultRecencyDays', 'lastSentAt', 'nextAllowedAt', 'cooldownActive', 'eligibleCount', 'optedOutCount', 'countsByRecency'],
                   },
                 },
+                draftEstimate: {
+                  type: 'object',
+                  properties: {
+                    broadcastId: { type: 'string' },
+                    channelConnectionId: { type: 'string' },
+                    status: { type: 'string' },
+                    revision: { type: 'integer' },
+                    recencyDays: { type: 'integer' },
+                    eligibleCount: { type: 'integer' },
+                    unitCostVnd: { type: 'string' },
+                    estimatedCostVnd: { type: 'string' },
+                    monthlyCapVnd: { type: 'string' },
+                    spentThisMonthVnd: { type: 'string' },
+                    enabled: { type: 'boolean' },
+                    cooldownActive: { type: 'boolean' },
+                    nextAllowedAt: NS,
+                    guardErrorCode: NS,
+                  },
+                  required: ['broadcastId', 'channelConnectionId', 'status', 'revision', 'recencyDays', 'eligibleCount', 'unitCostVnd', 'estimatedCostVnd', 'monthlyCapVnd', 'spentThisMonthVnd', 'enabled', 'cooldownActive', 'nextAllowedAt', 'guardErrorCode'],
+                },
               },
               required: ['recencyDays', 'accounts'],
             },
@@ -3675,6 +3695,20 @@ function zaloBroadcastDraftTool(runtime: Runtime, actor: UserActor, orgId: strin
           unitCostVnd: string;
           estimatedCostVnd: string;
         }>('kernel.mcp.zalo_broadcast_draft_save', args, { actor, orgId });
+        if (typeof runtime.query === 'function' && actor.mcp?.scopes?.includes('ludy.read')) {
+          const live = await runtime.query<{
+            draftEstimate?: { eligibleCount: number; unitCostVnd: string; estimatedCostVnd: string };
+          }>('kernel.mcp.zalo_audience', { broadcastId: saved.broadcastId }, { actor, orgId });
+          if (live.draftEstimate) {
+            return {
+              ...saved,
+              audienceCount: live.draftEstimate.eligibleCount,
+              unitCostVnd: live.draftEstimate.unitCostVnd,
+              estimatedCostVnd: live.draftEstimate.estimatedCostVnd,
+              status: 'draft' as const,
+            };
+          }
+        }
         return { ...saved, status: 'draft' as const };
       } finally {
         ticket.release();

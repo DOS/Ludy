@@ -3,7 +3,7 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { isEngageProposalKind, markHiddenText, type EngageProposalView } from '@ludy/kernel-contract';
+import { ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, type EngageProposalView } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 
@@ -433,7 +433,8 @@ async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: 
                AND ci.provider = 'zalo_oa'
                AND ci.erased_at IS NULL
                AND ci.external_user_id <> ''
-               AND COALESCE(c.last_inbound_at, c.last_message_at) >= pg_catalog.now() - pg_catalog.make_interval(days => b.recency_days)
+               AND c.last_inbound_at IS NOT NULL
+               AND c.last_inbound_at >= pg_catalog.now() - pg_catalog.make_interval(days => b.recency_days)
                AND NOT EXISTS (
                  SELECT 1 FROM ludy_kernel.zalo_broadcast_opt_out o
                  WHERE o.org_id = c.org_id
@@ -459,7 +460,7 @@ async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: 
     LIMIT 1`.execute(trx);
   const row = rows[0];
   if (!row) return [];
-  const count = Number(row.eligible_count ?? 0);
+  const count = Math.min(Number(row.eligible_count ?? 0), ZALO_BROADCAST_MAX_RECIPIENTS);
   const unit = money(row.unit_cost_vnd ?? '0');
   const cap = money(row.monthly_cap_vnd ?? '0');
   const cost = unit.times(count);
@@ -470,7 +471,7 @@ async function zaloBroadcastAbout(trx: Transaction<Database>, orgId: string, p: 
   if (row.channel) push(out, 'channel', `zalo_oa: ${row.channel}`);
   push(out, 'zaloBroadcastText', row.body, 2000);
   if (row.image_filename) push(out, 'zaloBroadcastImage', row.image_filename, 200);
-  if (row.button_label && row.button_url) push(out, 'zaloBroadcastButton', `${row.button_label} (${row.button_url})`, 400);
+  if (row.button_label && row.button_url) push(out, 'zaloBroadcastButton', `${row.button_label} (${row.button_url})`, 2150);
   push(out, 'zaloBroadcastAudience', `${count} (${row.recency_days}d)`);
   push(out, 'zaloBroadcastCost', `${cost.toFixed(2)} VND`);
   push(out, 'zaloBroadcastCap', `${cap.toFixed(2)} VND`);
