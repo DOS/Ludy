@@ -25,11 +25,14 @@ type FinishResult =
   | { kind: 'github'; displayName: string; projectId: string };
 
 // Read once per page load: the address bar is cleaned right after, so a reload never replays the code.
-function readCallback(provider: string): Callback {
+export function readCallback(provider: string): Callback {
   const params = new URLSearchParams(window.location.search);
   window.history.replaceState(null, '', window.location.pathname);
   const state = params.get('state') ?? '';
-  const code = provider === 'tiktok_ads' || provider === 'tiktokwrite_ads' ? (params.get('auth_code') || params.get('code')) : params.get('code');
+  const code =
+    provider === 'tiktok_ads' || provider === 'tiktokwrite_ads'
+      ? (params.get('auth_code') || params.get('code') || params.get('connection_id'))
+      : (params.get('code') || params.get('auth_code') || params.get('connection_id'));
 
   if (provider === 'github_app') {
     const github = state ? takeGithubOAuthAttempt(state) : null;

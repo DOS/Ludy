@@ -86,6 +86,7 @@ import {
   zMarketplaceStockWritebackSetResult,
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
+import { zCostingProfitabilityInput, zCostingProfitabilityReport } from './finance-costing.ts';
 import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import { zFinanceRiskControlSummary, zFinanceRiskControlSummaryInput } from './finance-risk-control.ts';
 import {
@@ -421,6 +422,7 @@ import {
   zStaffAdvancesInput,
 } from './staff-advances.ts';
 import { zCitEstimateExplanation, zCitYearInputSaved, zCitYearInputSet, zFinanceCitEstimate, zFinanceCitEstimateExplainAsk, zFinanceCitEstimateInput } from './finance-cit-estimate.ts';
+import { zCashCountWorksheet, zCashCountWorksheetInput } from './cash-count.ts';
 import { zCashVoucherPage, zCashVoucherPrintView, zOpenForeignInvoice, zVoucherCursor } from './cash-voucher.ts';
 import { zFixedAsset, zFixedAssetCreate, zFixedAssetEnd, zFixedAssetEndResult, zFixedAssetOpeningCheck, zUnregisteredAssets } from './fixed-asset.ts';
 import { zCashFlowMethod, zStatementsHtkkCheck, zStatementsHtkkExport, zStatementsHtkkYear } from './statements-htkk.ts';
@@ -1152,6 +1154,10 @@ export const financeContractParts = {
   // period against the period before, the six months' results and the expense mix, all read from the books; explain is the finance coworker's sentence on the
   // biggest change, asked of the model outside any transaction from the aggregated figures only, and its text is dropped when it states a number the figures
   // do not hold (ai says why there is none).
+  // The cash count worksheet (kiểm quỹ, #8158 slice 1), every role, read only: the book balance of each cash account (111) of one legal entity on a date. The count, the difference and the voucher it starts are the SPA's.
+  cashCount: {
+    worksheet: oc.input(zCashCountWorksheetInput).output(zCashCountWorksheet),
+  },
   financeCashForecast: {
     get: oc.input(zFinanceCashForecastInput).output(zCashForecast),
     explain: oc.input(zFinanceCashForecastExplainAsk).output(zCashForecastExplanation),
@@ -1196,6 +1202,10 @@ export const financeContractParts = {
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
   financePeriodic: {
     checklist: oc.input(zFinancePeriodicChecklistInput).output(zFinancePeriodicChecklist),
+  },
+  // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
+  financeCosting: {
+    profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
   },
   // The year-end checklist on the Kế toán screen (#5283), every role and read only: get answers, for one legal entity and one calendar year, each item's state (balances to review,
   // depreciation through December, the stock count, the closing entry, the period lock, the returns of a company or a household, the e-invoice series of the new year) and the due date of

@@ -269,6 +269,8 @@ import {
 import {
   zPayrollSettlement,
   zPayrollSettlementRef,
+  zHrBankFileSummary,
+  zHrBankFileSummaryQuery,
   zHrCoworkerAsk,
   zHrCoworkerExplained,
   zHrCoworkerFlagged,
@@ -1565,6 +1567,8 @@ export const hrContract = {
     departmentCostExport: oc.input(zHrDepartmentCostExportAsk).output(zHrDepartmentCostExportResult),
     // Stage 11E (S11-5, #7023): Per-employee VietQR payloads for Micro-SME approved runs (sensitive, step-up).
     vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
+    // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run (counts by bank, missing account/bank counts).
+    bankFileSummary: oc.input(zHrBankFileSummaryQuery).output(zHrBankFileSummary),
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),

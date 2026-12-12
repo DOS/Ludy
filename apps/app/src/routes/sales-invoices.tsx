@@ -33,11 +33,14 @@ import { reasonButtonOff, reasonFill } from '../lib/einvoice-reason.ts';
 import { decimalToSend } from '../lib/decimal-input.ts';
 import { applyPrevious } from '../lib/invoice-copy.ts';
 import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
+import { useDebouncedValue } from '../lib/use-debounced-value.ts';
 import { appendSource, bookingDay, bookingSourceText, dealSourceText } from '../lib/invoice-crm-source.ts';
 import { ClientError, client, errorMessage, getCurrentOrg, isStepUpRequired, orpc, queryClient, uploadAgreement } from '../lib/api.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { formatSalesInvoicePrefillDescription, type SalesInvoiceHandoffSearch } from '../lib/project-acceptance-pdf.ts';
 
+// How long the invoice form stays still before the live check asks the server (#8172).
+const CHECK_DEBOUNCE_MS = 300;
 const NUM = 'text-right tabular-nums';
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
 const vatRateOptionsFor = (current: string): readonly string[] => (current === '' || (VAT_RATES as readonly string[]).includes(current) ? VAT_RATES : [...VAT_RATES, current]);
@@ -363,7 +366,9 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const [aiText, setAiText] = useState('');
   // The buyer of the invoice copied last: a second copy replaces that buyer, never one a person typed or a proposal brought.
   const copiedBuyer = useRef<string | null>(null);
-  const deferred = useDeferredValue(form);
+  // The live check asks the server once the form has stayed still for CHECK_DEBOUNCE_MS (#8172), not on every keystroke. While it waits, or while the answer for the new text is on its way, the answer on screen is
+  // the previous text's: it is shown as pending and Save waits, so a person never saves on a result of older text (the server validates the save again, as before).
+  const deferred = useDebouncedValue(form, CHECK_DEBOUNCE_MS);
   const input = useMemo(() => ({ ...toInput(deferred, locale), correction: deferred.correction ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis } : null }), [deferred, locale]);
   const check = useQuery({ ...orpc.einvoice.drafts.check.queryOptions({ input }), placeholderData: (previous) => previous });
   const save = useMutation({
@@ -373,6 +378,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       onClose();
     },
   });
+  const checkPending = deferred !== form || check.isPlaceholderData;
   const issues = check.data?.issues ?? [];
   // What cannot be stored yet (a date, a quantity or a price that is not a value): the rest is saved with its issues shown.
   const unsaveable = issues.some((i) => (['DATE_REQUIRED', 'DATE_INVALID', 'SALE_DATE_INVALID', 'SALE_DATE_AFTER_INVOICE', 'RATE_DATE_INVALID', 'LINE_QUANTITY_INVALID', 'LINE_PRICE_INVALID', 'BUYER_NATIONALITY_REQUIRED', 'BUYER_NATIONALITY_INVALID'] as const).some((c) => c === i.code)) || check.data === undefined;
@@ -613,6 +619,11 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       </dl>
       <p className="mt-1 text-xs text-subtle-foreground">{t('computedHint')}</p>
 
+      {checkPending && (
+        <p className="mt-2 text-xs text-subtle-foreground" role="status" aria-live="polite" data-testid="invoice-check-pending">
+          {t('checkPending')}
+        </p>
+      )}
       {issues.length > 0 && (
         <Alert className="mt-3" data-testid="invoice-issues">
           <AlertDescription>
@@ -628,7 +639,7 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
       {check.error && <ErrorText>{errorMessage(check.error)}</ErrorText>}
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button className="min-h-11 min-w-11" loading={save.isPending} disabled={unsaveable} onClick={() => save.mutate()} data-testid="invoice-save">
+        <Button className="min-h-11 min-w-11" loading={save.isPending} disabled={unsaveable || checkPending} onClick={() => save.mutate()} data-testid="invoice-save">
           {t('save')}
         </Button>
         <Button className="min-h-11 min-w-11" variant="ghost" onClick={onClose}>

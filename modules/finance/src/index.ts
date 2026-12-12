@@ -70,6 +70,7 @@ import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
+import { financeCostingProfitabilityQuery } from './costing.ts';
 import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { financeYearEndQuery } from './year-end.ts';
@@ -189,6 +190,7 @@ import { payrollSettlement } from './payroll-settlement.ts';
 import { payrollPostingCommands } from './payroll-posting.ts';
 import { stockCloseCommands } from './stock-close.ts';
 import { stockCloseQueries } from './stock-close-check.ts';
+import { cashCountQueries } from './cash-count.ts';
 import { stockCountCommands, stockCountQueries } from './stock-count.ts';
 import { stockOpeningCommands, stockOpeningQueries } from './stock-opening.ts';
 import { stockExportCommands } from './stock-export.ts';
@@ -600,6 +602,7 @@ export const financeQueries: FinanceQueryList = [
   ...stockCountQueries,
   ...stockOpeningQueries,
   ...stockCloseQueries,
+  ...cashCountQueries,
   ...marketplaceQueries,
   ...marketplaceColumnProfileQueries,
   ...marketplaceColumnApplyQueries,
@@ -624,6 +627,7 @@ export const financeQueries: FinanceQueryList = [
   financeRecoveryVoidedListQuery,
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
+  financeCostingProfitabilityQuery,
 ];
 export {
   EINVOICE_NOTICE_MAIL_SOURCE,
@@ -672,6 +676,7 @@ export * from './domain/workbench.ts';
 export * from './domain/risk-control.ts';
 export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
+export * from './domain/costing.ts';
 export * from './domain/fixed-assets-summary.ts';
 export * from './domain/form-01-tndn.ts';
 export { AI_EFFICIENCY_ITEM_LIMIT } from './ai-efficiency.ts';

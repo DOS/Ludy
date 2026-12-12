@@ -8159,13 +8159,17 @@ export function createHttpApp(deps: HttpDeps) {
         if (!hasFreshMfa(actorOf(user))) throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thực hiện việc này');
         const columnsParam = c.req.query('columns');
         const templateParam = c.req.query('template');
+        const presetParam = c.req.query('preset');
+        const scopeParam = c.req.query('scope');
         const parsed = zHrBankFileQuery.safeParse({
           runId: file.slice(0, -'.xlsx'.length),
           bankName: c.req.query('bank') ?? '',
           ...(columnsParam ? { columns: columnsParam.split(',') } : {}),
           ...(templateParam ? { templateId: templateParam } : {}),
+          ...(presetParam ? { preset: presetParam } : {}),
+          ...(scopeParam ? { scope: scopeParam } : {}),
         });
-        if (!parsed.success) throw new DomainError('BAD_REQUEST', 400, `Yêu cầu không hợp lệ: cần số hiệu bảng lương, mã ngân hàng và các cột trong ${HR_BANK_FILE_COLUMNS.join(', ')} (hoặc một mẫu, không kèm cột)`);
+        if (!parsed.success) throw new DomainError('BAD_REQUEST', 400, `Yêu cầu không hợp lệ: cần số hiệu bảng lương, mã ngân hàng và tùy chọn cột (${HR_BANK_FILE_COLUMNS.join(', ')}), mẫu hoặc cấu hình ngân hàng có sẵn (không dùng chung với nhau)`);
         const release = exportSlots.tryAcquire(user.userId);
         if (!release) {
           c.header('retry-after', String(EXPORT_BUSY_RETRY_SECONDS));
@@ -8176,10 +8180,18 @@ export function createHttpApp(deps: HttpDeps) {
           const document = await runtime.query<HrBankFile>('hr.payroll.bank_file.get', parsed.data, { actor: actorOf(user), orgId });
           const bytes = await buildBankFileWorkbook(document, config.BRAND_NAME);
           await runtime.execute('hr.payroll.bank_file.export', { runId: document.runId, rows: document.rows.length, columns: document.columns.length }, { actor: actorOf(user), orgId });
+          const filenameParts: readonly (string | typeof ORG_SLUG)[] = [
+            brandSlug(config.BRAND_NAME),
+            'chuyen-luong',
+            document.month,
+            document.bankCode.toLowerCase(),
+            ...(document.scope === 'all_employees' ? ['lien-ngan-hang'] : []),
+            ORG_SLUG,
+          ];
           return new Response(held(new Uint8Array(bytes), release), {
             headers: {
               'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-              'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'chuyen-luong', document.month, document.bankCode.toLowerCase(), ORG_SLUG], 'xlsx'),
+              'content-disposition': attachmentDisposition(orgSlug, filenameParts, 'xlsx'),
               'x-content-type-options': 'nosniff',
               'cache-control': 'private, no-store',
             },
