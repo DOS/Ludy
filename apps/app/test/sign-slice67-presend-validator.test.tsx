@@ -118,7 +118,7 @@ describe('eSign Slice 67: Vietnam mobile phone and MST validators', () => {
     expect(validateVietnamMobilePhone('+84 38-123-4567')).toEqual({ valid: true, normalized: '0381234567' });
     expect(validateVietnamMobilePhone('079.123.4567')).toEqual({ valid: true, normalized: '0791234567' });
     expect(validateVietnamMobilePhone('84561234567')).toEqual({ valid: true, normalized: '0561234567' });
-    expect(validateVietnamMobilePhone('(088) 999-8877')).toEqual({ valid: true, normalized: '0889998877' });
+    expect(validateVietnamMobilePhone('(088) 123-4567')).toEqual({ valid: true, normalized: '0881234567' });
   });
 
   it('rejects empty, malformed, landline, or invalid-prefix phone numbers', () => {
