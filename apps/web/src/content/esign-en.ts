@@ -110,8 +110,8 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} is the AI coworker across Ludy, running inside your budget on request. Every core workflow works 100% with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Helps review pre-send gaps (fields, tags, VN phone/tax ID) & stamp/doc clarity',
-      'Checks 6 rules (value/VAT, 8% cap), 3-line briefs & overdue VietQR follow-up copy',
+      'Summarizes pre-approval gaps (fields, docs), checks stamp clarity & checklists',
+      'Checks 6 rules (value/VAT, 8% cap), drafts invite/3-line deposit & renewal briefs',
       'Suggests 2-step PDF fields, drafts Projects tasks & invoice payment memos',
     ],
     doesNotTitle: `${N.gm} does not`,
@@ -147,7 +147,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Does post-sign VietQR hold funds or block signing?',
-        a: 'No. Auto VietQR installment reminders, overdue aging queue & 1-tap Zalo/SMS/email copy (you approve) appear only after signing. Funds go straight to you.',
+        a: 'No. Auto VietQR installment reminders, overdue aging queue & 1-tap Zalo/SMS copy (you approve) appear only after signing. Funds go straight to you.',
       },
     ],
   },
@@ -208,7 +208,7 @@ export const esignEn: EsignCopy = {
     },
     templatesAndDrafting: {
       title: 'Word (.docx) → PDF A4',
-      sub: '9 SME templates · Pre-send VN phone & tax ID check',
+      sub: '9 SME templates · Pre-send (fields, tags, VN phone/tax ID)',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -229,8 +229,8 @@ export const esignEn: EsignCopy = {
       vietqrBadge: 'Bank match',
     },
     ceremony: {
-      title: 'QR standee kit & ID capture',
-      sub: 'Printable A5/A4/2-up/4-up · 5-min QR · Zero accounts',
+      title: 'Printed QR standees & 5-min kiosk',
+      sub: 'Printable A5/A4/2-up/4-up links · Screen QR rotates 5 min',
       qrBadge: 'Scan QR',
       qrUrl: 'qr.ludy.vn/quay',
       cccdLabel: 'CCCD',

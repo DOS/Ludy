@@ -111,8 +111,8 @@ export const esignVi = {
     lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách khi bạn yêu cầu. Tắt AI vẫn chạy đủ 100% luồng cốt lõi.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Hỗ trợ rà trước gửi (ô thiếu, thẻ trống, SĐT/MST VN), chữ ký & danh sách giấy tờ',
-      'Rà sổ tay kiểm giá trị/VAT & phạt 8%, tóm tắt 3 dòng và soạn mẫu nhắc cọc quá hạn',
+      'Tóm tắt trước duyệt (ô ký thiếu, hồ sơ), kiểm độ rõ chữ ký & danh sách giấy tờ',
+      'Rà sổ tay kiểm giá trị/VAT & phạt 8%, tóm tắt 3 dòng cọc/gia hạn & nháp lời mời',
       'Gợi ý ô ký PDF form 2 bước, soạn nháp việc Ludy Projects & ghi chú thanh toán',
     ],
     doesNotTitle: `${N.gm} không làm`,
@@ -148,7 +148,7 @@ export const esignVi = {
       },
       {
         q: 'VietQR sau ký có giữ tiền hộ hay chặn việc ký không?',
-        a: 'Không. Sau ký mới hiện nhắc thu VietQR tự động, hàng đợi cọc quá hạn theo nhóm ngày & mẫu nhắc Zalo/SMS/Email (bạn duyệt gửi). Tiền về thẳng bạn.',
+        a: 'Không. Sau ký mới hiện nhắc thu VietQR tự động, hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS (bạn duyệt gửi). Tiền về thẳng bạn.',
       },
     ],
   },
@@ -209,7 +209,7 @@ export const esignVi = {
     },
     templatesAndDrafting: {
       title: 'Word (.docx) sang PDF A4',
-      sub: '9 mẫu SME · Kiểm tra trước gửi (ô thiếu, SĐT/MST)',
+      sub: '9 mẫu SME · Rà trước gửi (ô thiếu, thẻ trống, SĐT/MST)',
       docxCode: '.docx',
       pdfCode: 'PDF A4',
       vatCode: 'VAT 10%',
@@ -230,8 +230,8 @@ export const esignVi = {
       vietqrBadge: 'Khớp sao kê',
     },
     ceremony: {
-      title: 'Standee QR quầy & Chụp CCCD',
-      sub: 'Standee QR A5/A4/2-up/4-up ngoại tuyến · QR 5 phút',
+      title: 'Standee QR in sẵn & Quầy 5 phút',
+      sub: 'In A5/A4/2-up/4-up tự ký · Màn hình quầy đổi QR 5 phút',
       qrBadge: 'Quét QR',
       qrUrl: 'qr.ludy.vn/quay',
       cccdLabel: 'CCCD',

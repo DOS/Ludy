@@ -154,7 +154,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Live Wave 14 eSign packages (#8234): post-sign fiscal-quarter folder presets (Q1-Q4), bulk filing & archive CSV (#8192),
       // structured renewal & addendum old-vs-new commercial terms comparator (#8193), quarterly Q1-Q4 accounting completeness scorecard, handover CSV & printable A4 minutes (#8194).
       // Live Wave 15 eSign packages (#8284): offline printable counter, branch & campaign A5/A4/2-up/4-up QR standee kit (#8235),
-      // pre-send readiness checklist & Vietnam phone/10-or-13-digit tax ID (MST) validator (#8236), overdue VietQR deposit & installment aging queue with 1-tap Zalo/SMS/email reminder copy (#8237).
+      // pre-send readiness checklist & Vietnam phone/10-or-13-digit tax ID (MST) validator (#8236), overdue VietQR deposit & installment aging queue with 1-tap Zalo/SMS reminder copy (#8237).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -225,7 +225,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'bảng điểm hồ sơ Q1-Q4, CSV & in biên bản bàn giao A4',
               'in standee QR A5/A4/2-up/4-up',
               'kiểm tra trước gửi (SĐT VN, MST 10/13 số)',
-              'hàng đợi cọc quá hạn theo nhóm ngày & mẫu nhắc Zalo/SMS/Email',
+              'hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS',
             ]
           : [
               'Folders',
@@ -295,7 +295,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Q1-Q4 accounting scorecard, handover CSV & printable A4 minutes',
               'offline printable A5/A4/2-up/4-up QR standees',
               'pre-send readiness (VN phone, 10/13-digit tax ID)',
-              'overdue aging queue & 1-tap Zalo/SMS/email copy',
+              'overdue aging queue & 1-tap Zalo/SMS copy',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
