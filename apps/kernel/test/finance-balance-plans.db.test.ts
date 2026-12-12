@@ -448,7 +448,7 @@ suite('finance balance rollup plans and parity (#8171)', () => {
     expect(tbRow(ledgerMar, '331')?.openingCredit).toBe(netByPrefix(rawFeb28, ['331'], 'credit', true));
     // Duplicate-party opening in Feb receivables ledger: 12M + 4M = 16M under customerKept only.
     expect(ledgerFeb.receivables.rows).toHaveLength(1);
-    expect(ledgerFeb.receivables.rows[0]?.openingDebit).toBe('16000000');
+    expect(ledgerFeb.receivables.rows[0]?.opening).toBe('16000000');
 
     // 3. finance.overview with mid-month asOf = 2025-03-15 (period_balance_delta < 2025-03-01 UNION ALL partial month 2025-03-01..2025-03-15).
     const overview = await rt.query<FinanceOverview>('finance.overview', { range: 'last_30_days', asOf: '2025-03-15', legalEntityId: parityEntityId }, { actor: asUser(owner), orgId: parityOrgId });

@@ -13,6 +13,7 @@ import { CASH_FORECAST_PARTIES_MAX, vietnamToday, type CashForecast, type Financ
 import { Runtime } from '@ludy/kernel-runtime';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -72,6 +73,7 @@ suite('the cash-flow forecast (#4391)', () => {
       await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'forecast test', $4, $5, $6)`, [o.orgId, id, date, doc ? 'finance.purchase_document' : 'finance.journal_voucher', doc ?? randomUUID(), entity]);
       let n = 1;
       for (const l of lines) await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [o.orgId, id, n++, l.account, l.debit ?? '0', l.credit ?? '0', l.party ?? null, entity]);
+      await syncPeriodBalanceDelta(c, o.orgId, id);
       await c.query('COMMIT');
       return doc;
     });
@@ -372,6 +374,7 @@ suite('the cash-flow forecast (#4391)', () => {
           [o.orgId, e, 1000 + i, p, o.entity],
         );
       }
+      await syncPeriodBalanceDelta(c, o.orgId);
       await c.query('COMMIT');
     });
     const f = await forecast(o);
