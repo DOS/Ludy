@@ -48,13 +48,6 @@ export const zLyOpsFallbackReason = z.enum(LY_OPS_FALLBACK_REASONS);
 export const zLyOpsLanguage = z.enum(['vi', 'en']);
 export type LyOpsLanguage = z.infer<typeof zLyOpsLanguage>;
 
-export const zLyOpsStreamRequest = z.strictObject({
-  message: z.string().trim().min(1).max(LY_OPS_MESSAGE_MAX_CHARS),
-  legalEntityId: zId.optional(),
-  language: zLyOpsLanguage.default('vi'),
-});
-export type LyOpsStreamRequest = z.infer<typeof zLyOpsStreamRequest>;
-
 export const zLyConfirmationActionCard = z.object({
   id: z.string().min(1).max(120),
   kind: zLyOpsActionKind,

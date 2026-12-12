@@ -10,7 +10,7 @@ import type { AiMeter } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 
-const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
+const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient, pathname: '/o/acme/overview' }));
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'finance', 'notes'], supportUrl: 'mailto:support@example.com' }),
@@ -30,7 +30,7 @@ vi.mock('@tanstack/react-router', () => ({
     );
   },
   useParams: () => ({ slug: 'acme' }),
-  useLocation: () => ({ pathname: '/o/acme/overview' }),
+  useLocation: () => ({ pathname: apiState.pathname }),
   useNavigate: () => () => Promise.resolve(),
 }));
 
@@ -119,6 +119,7 @@ const baseProps = {
 };
 
 afterEach(() => {
+  apiState.pathname = '/o/acme/overview';
   vi.unstubAllGlobals();
 });
 
@@ -207,5 +208,33 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
       const closedHtml = render('en', <VyDrawer {...baseProps} open={false} />);
       expect(closedHtml).toBe('');
     }
+  });
+
+  it('shows compact Finance contextual quick-prompt chips only on Finance screens without reintroducing disclaimers (#8434)', () => {
+    stubViewport(true);
+
+    // Non-Finance route: Finance quick-prompt chips stay hidden.
+    apiState.pathname = '/o/acme/overview';
+    const overviewHtml = render('vi', <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" open />);
+    expect(overviewHtml).not.toContain('data-testid="vy-drawer-finance-prompts"');
+
+    // Finance route: shows all 4 compact Finance quick-prompt chips inside the single Vy drawer.
+    apiState.pathname = '/o/acme/inbox';
+    const financeHtml = render('vi', <VyDrawer {...baseProps} orgId="00000000-0000-7000-8000-000000000010" open />);
+    expect(financeHtml).toContain('data-testid="vy-drawer-finance-prompts"');
+    expect(financeHtml).toContain('data-testid="vy-finance-prompt-apAr"');
+    expect(financeHtml).toContain('data-testid="vy-finance-prompt-cashflow30d"');
+    expect(financeHtml).toContain('data-testid="vy-finance-prompt-monthClose"');
+    expect(financeHtml).toContain('data-testid="vy-finance-prompt-marginRisk"');
+    expect(financeHtml).not.toContain('data-testid="coworker-chat-switcher"');
+    expect(financeHtml).not.toContain('data-testid="coworker-chat-disclaimer"');
+    expect(financeHtml.match(/data-testid="coworker-attribution"/g)?.length).toBe(1);
+
+    // Without vy.use permission or without finance module: Finance quick-prompt chips stay hidden.
+    const noPermHtml = render('en', <VyDrawer {...baseProps} canUseVy={false} open />);
+    expect(noPermHtml).not.toContain('data-testid="vy-drawer-finance-prompts"');
+
+    const noFinanceModuleHtml = render('en', <VyDrawer {...baseProps} modules={['kernel', 'notes']} open />);
+    expect(noFinanceModuleHtml).not.toContain('data-testid="vy-drawer-finance-prompts"');
   });
 });

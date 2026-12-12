@@ -3,7 +3,7 @@
 // so main content reflows side-by-side without a dimmed backdrop, and falls back to a slide-over Sheet on
 // mobile/tablet (< 1024px). Grounded in `vy.use` and AI meter state, with deterministic shortcuts when AI is off.
 import { useEffect, useRef, useState } from 'react';
-import { Link } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { todayCount, type AiMeter as AiMeterData, type TodayItem } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
@@ -11,8 +11,10 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
+import { appOfPath } from '../lib/apps.ts';
 import type { Role } from '../lib/members.ts';
 import { countMatchingTodayForPrompt, matchHomeVyTargets } from '../lib/home-vy.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { resolveVyDrawerStatus } from '../lib/vy.ts';
 import { AiMeter } from './ai-meter.tsx';
 import { CoworkerChatPanel } from './coworker-chat-drawer.tsx';
@@ -20,6 +22,8 @@ import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText } from './ui.tsx';
 
 const DESKTOP_LG_QUERY = '(min-width: 1024px)';
+
+const FINANCE_QUICK_PROMPT_KEYS = ['apAr', 'cashflow30d', 'monthClose', 'marginRisk'] as const;
 
 export function isDesktopLgViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -83,14 +87,23 @@ export function VyDrawerBody({
 }) {
   const t = useTranslations('nav.vyDrawer');
   const tv = useTranslations('overview.vy.chips');
+  const { pathname } = useLocation();
+  const [selectedQuickPrompt, setSelectedQuickPrompt] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedQuickPrompt(null);
+  }, [prompt, open, pathname, orgId]);
+
   const status = resolveVyDrawerStatus({ canUseVy, permissionsLoaded, meter: aiMeter });
   const totalToday = todayCount(todayItems);
   const notesOn = modules.includes('notes');
   const financeOn = modules.includes('finance');
+  const isFinanceScreen = financeOn && appOfPath(pathname) === 'finance';
   const canWrite = role === 'owner' || role === 'admin' || role === 'member';
-  const matchedTargets = prompt ? matchHomeVyTargets(prompt, { modules, role, canApproveFinance }) : [];
-  const promptMatchCount = prompt
-    ? countMatchingTodayForPrompt(prompt, todayItems, { modules, role, canApproveFinance })
+  const effectivePrompt = selectedQuickPrompt ?? prompt;
+  const matchedTargets = effectivePrompt ? matchHomeVyTargets(effectivePrompt, { modules, role, canApproveFinance }) : [];
+  const promptMatchCount = effectivePrompt
+    ? countMatchingTodayForPrompt(effectivePrompt, todayItems, { modules, role, canApproveFinance })
     : 0;
 
   const linkClass = cn(
@@ -100,10 +113,39 @@ export function VyDrawerBody({
 
   return (
     <div data-slot="vy-drawer-body" className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-      {prompt && status !== 'noPermission' && (
+      {isFinanceScreen && status !== 'noPermission' && (
+        <section
+          className="space-y-1.5"
+          aria-label={t('financePromptsHeading')}
+          data-testid="vy-drawer-finance-prompts"
+        >
+          <h3 className="text-xs font-medium text-subtle-foreground">{t('financePromptsHeading')}</h3>
+          <div className="flex flex-wrap gap-1.5">
+            {FINANCE_QUICK_PROMPT_KEYS.map((key) => {
+              const promptText = t(`financePrompts.${key}.prompt`);
+              const active = effectivePrompt === promptText;
+              return (
+                <Button
+                  key={key}
+                  type="button"
+                  size="xs"
+                  variant={active ? 'secondary' : 'outline'}
+                  aria-pressed={active}
+                  onClick={() => setSelectedQuickPrompt(promptText)}
+                  data-testid={`vy-finance-prompt-${key}`}
+                  className={cn('max-md:min-w-11', PHONE_TARGET)}
+                >
+                  {t(`financePrompts.${key}.label`)}
+                </Button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+      {effectivePrompt && status !== 'noPermission' && (
         <ProposalSurface proposed={false} className="space-y-2 p-3" data-testid="vy-drawer-prompt">
           <h3 className="text-xs font-medium text-subtle-foreground">{t('promptHeading')}</h3>
-          <p className="text-sm font-medium text-foreground">{prompt}</p>
+          <p className="text-sm font-medium text-foreground">{effectivePrompt}</p>
           {!todayLoading && !todayError && (
             <p className="text-xs text-foreground" data-testid="vy-drawer-prompt-summary">
               {promptMatchCount > 0 ? t('promptMatches', { count: promptMatchCount }) : t('promptMatchesEmpty')}
@@ -136,7 +178,7 @@ export function VyDrawerBody({
           canUseVy={canUseVy}
           permissionsLoaded={permissionsLoaded}
           aiMeter={aiMeter}
-          initialPrompt={prompt}
+          initialPrompt={effectivePrompt}
           onClose={onClose}
           embedded
         />

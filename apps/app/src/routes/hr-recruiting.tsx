@@ -65,6 +65,7 @@ import { CandidateScreenPanel } from '../components/hr-recruiting-stage14b.tsx';
 import { HrRecruitingFollowUpPanel } from '../components/hr-recruiting-followup-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrRecordMinutesPanel } from '../components/hr-record-minutes-panel.tsx';
+import { HrHireHandoverPanel } from '../components/hr-hire-handover-panel.tsx';
 
 export {
   CandidateCvAndConsentSummary,
@@ -1302,11 +1303,36 @@ export function HireCandidatePanel({
   departments: readonly HrDepartmentView[];
 }) {
   const t = useTranslations('hrRecruiting');
+  const canHireState = candidate.stage !== 'hired' && candidate.stage !== 'rejected' && candidate.erasedAt === null;
+  const hirePreviewQuery = useQuery({
+    ...orpc.hr.recruiting.candidates.hirePreview.queryOptions({
+      input: { candidateId: candidate.id },
+    }),
+    enabled: canHireState,
+    ...ONCE,
+  });
+  const preview = hirePreviewQuery.data ?? null;
+
   const entityDepartments = departments.filter((d) => d.archivedAt === null && d.legalEntityId === candidate.legalEntityId);
   const rawDefaults = buildHireDefaults(candidate, opening);
-  const defaultDepartmentId = entityDepartments.some((d) => d.id === rawDefaults.departmentId) ? rawDefaults.departmentId : '';
+  const matchedDeptName = preview?.acceptedOffer?.departmentName?.trim().toLowerCase();
+  const matchedOfferDeptId = matchedDeptName
+    ? (entityDepartments.find((d) => d.name.trim().toLowerCase() === matchedDeptName)?.id ?? '')
+    : '';
+  const defaultDepartmentId = entityDepartments.some((d) => d.id === rawDefaults.departmentId)
+    ? rawDefaults.departmentId
+    : matchedOfferDeptId;
+  const effectiveDefaultFrom =
+    preview?.acceptedOffer?.startOn ?? preview?.preboarding?.expectedStartDate ?? rawDefaults.effectiveFrom;
+  const effectiveDefaultWage = preview?.acceptedOffer?.offeredBaseWage ?? rawDefaults.baseWage;
+  const effectiveDefaultContractType = preview?.acceptedOffer?.contractType ?? rawDefaults.contractType;
+  const effectiveDefaultJobTitle = preview?.acceptedOffer?.jobTitle ?? rawDefaults.jobTitle;
   const initialDraft: HireFormDraft = {
     ...rawDefaults,
+    effectiveFrom: effectiveDefaultFrom,
+    baseWage: effectiveDefaultWage,
+    contractType: effectiveDefaultContractType,
+    jobTitle: effectiveDefaultJobTitle,
     departmentId: defaultDepartmentId,
     termMonths: '',
     contractEndOn: '',
@@ -1315,35 +1341,53 @@ export function HireCandidatePanel({
 
   const candidateIdRef = useRef(candidate.id);
   const dirtyRef = useRef(new Set<HireDraftField>());
+  const dirtyProbationRef = useRef(new Set<'probationWage' | 'probationEndOn'>());
   const [draft, setDraft] = useState<HireFormDraft>(initialDraft);
+  const [syncPreboarding, setSyncPreboarding] = useState(true);
+  const [probationWage, setProbationWage] = useState(preview?.acceptedOffer?.probationWage ?? '');
+  const [probationEndOn, setProbationEndOn] = useState(preview?.acceptedOffer?.suggestedProbationEndOn ?? '');
 
   useEffect(() => {
     const nextDefaults = {
-      effectiveFrom: rawDefaults.effectiveFrom,
-      baseWage: rawDefaults.baseWage,
-      contractType: rawDefaults.contractType,
+      effectiveFrom: effectiveDefaultFrom,
+      baseWage: effectiveDefaultWage,
+      contractType: effectiveDefaultContractType,
       region: rawDefaults.region,
       payFunction: rawDefaults.payFunction,
       departmentId: defaultDepartmentId,
-      jobTitle: rawDefaults.jobTitle,
+      jobTitle: effectiveDefaultJobTitle,
     };
+    const nextProbationWage = preview?.acceptedOffer?.probationWage ?? '';
+    const nextProbationEndOn = preview?.acceptedOffer?.suggestedProbationEndOn ?? '';
     if (candidateIdRef.current !== candidate.id) {
       candidateIdRef.current = candidate.id;
       dirtyRef.current.clear();
+      dirtyProbationRef.current.clear();
+      setSyncPreboarding(true);
+      setProbationWage(nextProbationWage);
+      setProbationEndOn(nextProbationEndOn);
       setDraft({ ...nextDefaults, termMonths: '', contractEndOn: '', allowDirectHire: false });
       return;
     }
     setDraft((prev) => mergeHireDraft(prev, dirtyRef.current, nextDefaults));
+    if (!dirtyProbationRef.current.has('probationWage')) {
+      setProbationWage(nextProbationWage);
+    }
+    if (!dirtyProbationRef.current.has('probationEndOn')) {
+      setProbationEndOn(nextProbationEndOn);
+    }
   }, [
     candidate.id,
     candidate.openingId,
-    rawDefaults.effectiveFrom,
-    rawDefaults.baseWage,
-    rawDefaults.contractType,
+    effectiveDefaultFrom,
+    effectiveDefaultWage,
+    effectiveDefaultContractType,
     rawDefaults.region,
     rawDefaults.payFunction,
     defaultDepartmentId,
-    rawDefaults.jobTitle,
+    effectiveDefaultJobTitle,
+    preview?.acceptedOffer?.probationWage,
+    preview?.acceptedOffer?.suggestedProbationEndOn,
   ]);
 
   const updateField = <K extends HireDraftField>(field: K, value: HireFormDraft[K]) => {
@@ -1360,10 +1404,15 @@ export function HireCandidatePanel({
   const fixedTermEndBeforeStart =
     draft.contractType === 'fixed_term' && draft.contractEndOn !== '' && draft.effectiveFrom !== '' && draft.contractEndOn < draft.effectiveFrom;
   const fixedTermValid = draft.contractType !== 'fixed_term' || (termMonthsValid && !fixedTermMissing && !fixedTermEndBeforeStart);
+  const trimmedProbationWage = probationWage.trim();
+  const trimmedProbationEndOn = probationEndOn.trim();
+  const probationWageValid = trimmedProbationWage === '' || WAGE_RE.test(trimmedProbationWage);
 
   const hire = useMutation({
-    mutationFn: () =>
-      client.hr.recruiting.candidates.hire({
+    mutationFn: () => {
+      const includeProbation = draft.contractType !== 'none';
+      const hasProbationTerms = includeProbation && (trimmedProbationWage !== '' || trimmedProbationEndOn !== '');
+      return client.hr.recruiting.candidates.hire({
         candidateId: candidate.id,
         effectiveFrom: draft.effectiveFrom,
         baseWage: draft.baseWage.trim(),
@@ -1374,8 +1423,22 @@ export function HireCandidatePanel({
         ...(draft.contractType === 'fixed_term' && draft.contractEndOn ? { contractEndOn: draft.contractEndOn } : {}),
         ...(draft.departmentId ? { departmentId: draft.departmentId } : { departmentId: null }),
         ...(draft.jobTitle.trim() ? { jobTitle: draft.jobTitle.trim() } : { jobTitle: null }),
+        ...(includeProbation && trimmedProbationWage !== ''
+          ? { probationWage: trimmedProbationWage }
+          : includeProbation && dirtyProbationRef.current.has('probationWage')
+            ? { probationWage: null }
+            : {}),
+        ...(includeProbation && trimmedProbationEndOn !== ''
+          ? { probationEndOn: trimmedProbationEndOn }
+          : includeProbation && dirtyProbationRef.current.has('probationEndOn')
+            ? { probationEndOn: null }
+            : {}),
+        ...(hasProbationTerms ? { probationRoleTier: 'college_or_above' as const } : {}),
+        syncOfferTerms: true,
+        syncPreboarding,
         allowDirectHire: draft.allowDirectHire,
-      }),
+      });
+    },
     onSuccess: async () => {
       await refresh();
     },
@@ -1391,11 +1454,22 @@ export function HireCandidatePanel({
   if (candidate.stage === 'rejected' || candidate.erasedAt !== null) return null;
 
   const canSubmit =
-    draft.effectiveFrom.trim() !== '' && WAGE_RE.test(draft.baseWage.trim()) && fixedTermValid && (!needsOverride || draft.allowDirectHire);
+    draft.effectiveFrom.trim() !== '' &&
+    WAGE_RE.test(draft.baseWage.trim()) &&
+    probationWageValid &&
+    fixedTermValid &&
+    (!needsOverride || draft.allowDirectHire);
+  const hasHandoverSync = Boolean(preview?.acceptedOffer || (preview?.preboarding && syncPreboarding));
 
   return (
     <section className="mt-4 border-t pt-4" data-testid="hr-hire-panel" data-date-block>
       <h3 className="mb-2 text-sm font-medium text-foreground">{t('hire.title')}</h3>
+      <HrHireHandoverPanel
+        preview={preview}
+        isLoading={hirePreviewQuery.isPending}
+        syncPreboarding={syncPreboarding}
+        onSyncPreboardingChange={setSyncPreboarding}
+      />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <div className="space-y-1">
           <Label htmlFor="hr-hire-date">{t('fields.plannedStartOn')}</Label>
@@ -1475,6 +1549,36 @@ export function HireCandidatePanel({
             </NativeSelect>
           </div>
         )}
+        {draft.contractType !== 'none' && (
+          <>
+            <div className="space-y-1">
+              <Label htmlFor="hr-hire-probation-wage">{t('fields.probationWage')}</Label>
+              <Input
+                id="hr-hire-probation-wage"
+                data-testid="hr-hire-probation-wage"
+                inputMode="numeric"
+                className="tabular-nums"
+                value={probationWage}
+                onChange={(e) => {
+                  dirtyProbationRef.current.add('probationWage');
+                  setProbationWage(e.target.value);
+                }}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="hr-hire-probation-end">{t('fields.probationEndOn')}</Label>
+              <DateInput
+                id="hr-hire-probation-end"
+                data-testid="hr-hire-probation-end"
+                value={probationEndOn}
+                onChange={(v) => {
+                  dirtyProbationRef.current.add('probationEndOn');
+                  setProbationEndOn(v);
+                }}
+              />
+            </div>
+          </>
+        )}
       </div>
       {draft.contractType === 'fixed_term' && !termMonthsValid && <ErrorText>{t('hire.fixedTermRangeError')}</ErrorText>}
       {fixedTermEndBeforeStart && <ErrorText>{t('hire.fixedTermEndBeforeStart')}</ErrorText>}
@@ -1494,8 +1598,16 @@ export function HireCandidatePanel({
       )}
       {hire.error && <ErrorText>{errorMessage(hire.error)}</ErrorText>}
       <div className="mt-3">
-        <Button loading={hire.isPending} disabled={!canSubmit} onClick={(ev) => { if (!datesBlockSave(ev.currentTarget)) hire.mutate(); }} data-testid="hr-candidate-hire">
-          {t('hire.submit')}
+        <Button
+          className="max-md:min-h-11"
+          loading={hire.isPending}
+          disabled={!canSubmit}
+          onClick={(ev) => {
+            if (!datesBlockSave(ev.currentTarget)) hire.mutate();
+          }}
+          data-testid="hr-candidate-hire"
+        >
+          {hasHandoverSync ? t('hireHandover.submitSync') : t('hire.submit')}
         </Button>
       </div>
     </section>

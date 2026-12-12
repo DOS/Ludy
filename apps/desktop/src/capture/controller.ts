@@ -86,6 +86,8 @@ export interface ConsentWindowViewState {
   agendaEvents: readonly AgendaEvent[];
   /** The one event the window may ASK about (never attached without the person's answer), else null. */
   suggestedEventId: string | null;
+  /** Optional event preselected when launched from Home's upcoming list (still requires explicit consent). */
+  preselectedEventId?: string | null;
   /** True once: the window drops its drop-down choice (the server refused the event). */
   clearEventSelection: boolean;
   strictConsentPolicy?: boolean;
@@ -317,6 +319,7 @@ export function createCaptureController(deps: CaptureControllerDeps) {
       agendaEnabled: Boolean(sess?.agendaEnabled),
       agendaEvents,
       suggestedEventId,
+      preselectedEventId: null,
       clearEventSelection: false,
       strictConsentPolicy: isStrictConsentPolicy(sess),
       macAudioSettingsAvailable: false,
@@ -335,12 +338,16 @@ export function createCaptureController(deps: CaptureControllerDeps) {
 
   async function refreshAgenda(): Promise<AgendaSuggestionView> {
     const sess = deps.getSession();
-    if (!sess || !sess.agendaEnabled) {
+    const key = sessionKeyOf(sess);
+    if (!sess || !sess.agendaEnabled || key === null) {
       agendaEvents = [];
       suggestedEventId = null;
       return { events: [], suggestedId: null };
     }
     const res = await fetchCaptureSuggest(deps.fetch, apiUrlOf(sess), sess.token).catch(() => null);
+    if (sessionKeyOf(deps.getSession()) !== key) {
+      return { events: [], suggestedId: null };
+    }
     agendaEvents = res?.enabled ? res.events : [];
     suggestedEventId = res?.enabled ? res.suggestedId : null;
     return { events: agendaEvents, suggestedId: suggestedEventId };
@@ -356,10 +363,12 @@ export function createCaptureController(deps: CaptureControllerDeps) {
     ...(run.macAudioSettingsAvailable ? { macAudioSettingsAvailable: true } : {}),
   });
 
-  async function openConsent(): Promise<ConsentWindowViewState> {
+  async function openConsent(options?: { preselectedEventId?: string | null }): Promise<ConsentWindowViewState> {
     if (phase === 'idle') phase = 'consent';
     await Promise.all([refreshWindows(), refreshAgenda()]);
-    const view = currentView();
+    const requestedId = typeof options?.preselectedEventId === 'string' && options.preselectedEventId.length > 0 ? options.preselectedEventId : null;
+    const preselectedEventId = requestedId !== null && agendaEvents.some((e) => e.id === requestedId) ? requestedId : null;
+    const view = currentView({ preselectedEventId });
     deps.ui.updateConsentState(view);
     return view;
   }

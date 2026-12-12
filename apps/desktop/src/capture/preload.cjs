@@ -70,6 +70,11 @@ contextBridge.exposeInMainWorld('ludyDesktopBridge', {
 
   homeInit: () => ipcRenderer.invoke('desktop:home-init'),
   homeAction: (id) => ipcRenderer.invoke('desktop:home-action', id),
+  homeRefreshAgenda: () => ipcRenderer.invoke('desktop:home-refresh-agenda'),
+  homeRecordEvent: (eventId) => ipcRenderer.invoke('desktop:home-record-event', eventId),
+  homeRefreshPermissions: () => ipcRenderer.invoke('desktop:home-refresh-permissions'),
+  homeRequestMacMic: () => ipcRenderer.invoke('desktop:home-request-mac-mic'),
+  homeOpenMacSettings: (target) => ipcRenderer.invoke('desktop:home-open-mac-settings', target),
   onHomeState: (cb) => {
     const listener = (_event, state) => cb(state);
     ipcRenderer.on('desktop:home-state', listener);

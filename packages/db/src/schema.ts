@@ -1687,7 +1687,7 @@ export type AdsAdCampaignRequestTable = Refine<
 // An automatic Boost rule (#6511, W6): the values an approval froze, and the posts the rule dealt with. The database's guards hold who writes them
 // (ludy_ads.autoboost_rule_guard, ludy_ads.autoboost_post_guard).
 export const AD_AUTOBOOST_AUDIENCES = ['vn_all', 'vn_young', 'vn_women', 'hcm_hn'] as const;
-export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval'] as const;
+export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval', 'refused'] as const;
 export type AdsAdAutoboostRuleTable = Refine<
   G.AdsAdAutoboostRuleTable,
   {
@@ -2710,6 +2710,8 @@ export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retain
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
 export type ProjectColumnStatus = (typeof PROJECT_COLUMN_STATUSES)[number];
 export const PROJECT_COLUMN_COLORS = ['neutral', 'primary', 'warning', 'proposal', 'success', 'destructive'] as const;
@@ -2731,6 +2733,7 @@ export type ProjectsProjectTable = Refine<
     visibility: Generated<ProjectVisibility>;
     billing_mode: ProjectBillingMode | null;
     budget_currency: Generated<ProjectBudgetCurrency>;
+    health_status: ProjectHealthStatus | null;
   }
 >;
 
