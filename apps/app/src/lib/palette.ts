@@ -2,10 +2,10 @@
 // key that opens it. No browser or React imports, so it is unit tested.
 
 // parties, documents and entries hold what the org's search found (#673); notes what the notes search found (#1675);
-// recent holds per-org MRU screens/records shown when the query is empty (#4525).
-export type PaletteGroup = 'recent' | 'go' | 'proposals' | 'parties' | 'documents' | 'entries' | 'notes' | 'orgs' | 'actions';
+// comms holds matching project discussion messages (#8340); recent holds per-org MRU screens/records shown when empty (#4525).
+export type PaletteGroup = 'recent' | 'go' | 'proposals' | 'parties' | 'documents' | 'entries' | 'notes' | 'comms' | 'orgs' | 'actions';
 
-export const PALETTE_GROUPS: readonly PaletteGroup[] = ['recent', 'go', 'proposals', 'parties', 'documents', 'entries', 'notes', 'orgs', 'actions'];
+export const PALETTE_GROUPS: readonly PaletteGroup[] = ['recent', 'go', 'proposals', 'parties', 'documents', 'entries', 'notes', 'comms', 'orgs', 'actions'];
 
 export const MAX_PALETTE_RECENTS = 5;
 

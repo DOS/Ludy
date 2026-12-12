@@ -336,7 +336,7 @@ export function OrgLayout() {
   }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
-  const typed = (financeOn || notesOn) && paletteOpen ? searchTerm(paletteQuery) : null;
+  const typed = (financeOn || notesOn || projectsOn) && paletteOpen ? searchTerm(paletteQuery) : null;
   const term = useSettled(typed, 250);
   // Documents and journal entries of the entity chosen in the shell (#1280), where the results link to.
   const entity = useChosenEntity();
@@ -352,12 +352,21 @@ export function OrgLayout() {
     enabled: notesOn && term !== null && term === typed,
     staleTime: 30_000,
   });
+  // Unaccented Vietnamese full-text search across Project Comms (#8340); RLS hides private projects and other users' unpublished scheduled drafts.
+  const commsFound = useQuery({
+    ...orpc.projects.comms.search.queryOptions({ input: { q: term ?? '', limit: 8 } }),
+    enabled: projectsOn && term !== null && term === typed,
+    staleTime: 30_000,
+  });
   const searchState =
     typed === null
       ? 'idle'
-      : (financeOn && found.isError) || (notesOn && notesFound.isError)
+      : (financeOn && found.isError) || (notesOn && notesFound.isError) || (projectsOn && commsFound.isError)
         ? 'failed'
-        : term !== typed || (financeOn && (!entity.ready || found.isFetching)) || (notesOn && notesFound.isFetching)
+        : term !== typed ||
+            (financeOn && (!entity.ready || found.isFetching)) ||
+            (notesOn && notesFound.isFetching) ||
+            (projectsOn && commsFound.isFetching)
           ? 'searching'
           : 'idle';
   const paletteKeys = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K';
@@ -511,6 +520,7 @@ export function OrgLayout() {
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
     const notes = (settled && notesOn ? notesFound.data : undefined) ?? [];
+    const commsHits = (settled && projectsOn ? commsFound.data?.hits : undefined) ?? [];
     const rememberSearchRecord = (path: string, label: string, detail?: string) => {
       const targetPathname = stripSearchAndHash(path).toLowerCase();
       const currentRelative = normalizeOrgRelativePath(resolvedPathname, slug)?.toLowerCase();
@@ -536,8 +546,26 @@ export function OrgLayout() {
         },
       };
     });
+    const commsEntries = commsHits.map((hit) => {
+      const detail = `${hit.projectName} · #${hit.channelName} · ${hit.excerpt}`;
+      const relPath = `/projects/${encodeURIComponent(hit.projectId)}?view=comms&channelId=${encodeURIComponent(hit.channelId)}&threadId=${encodeURIComponent(hit.threadId)}`;
+      return {
+        id: `comms:${hit.messageId}`,
+        group: 'comms' as const,
+        label: hit.threadTitle,
+        detail,
+        run: () => {
+          rememberSearchRecord(relPath, hit.threadTitle, `${hit.projectName} · #${hit.channelName}`);
+          void navigate({
+            to: '/o/$slug/projects/$id',
+            params: { slug, id: hit.projectId },
+            search: { view: 'comms', channelId: hit.channelId, threadId: hit.threadId } as never,
+          });
+        },
+      };
+    });
     const data = settled && financeOn ? found.data : undefined;
-    if (!data) return noteEntries;
+    if (!data) return [...noteEntries, ...commsEntries];
     return [
       ...data.parties.map((p) => {
         const detail = p.taxCode ? tp('taxCode', { code: p.taxCode }) : undefined;
@@ -602,8 +630,9 @@ export function OrgLayout() {
         };
       }),
       ...noteEntries,
+      ...commsEntries,
     ];
-  }, [found.data, notesFound.data, financeOn, notesOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, financeOn, notesOn, projectsOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
   const shellNav = ({ mode, onNavigate }: { mode: 'sidebar' | 'drawer'; onNavigate?: () => void }) => (
     <ShellNav

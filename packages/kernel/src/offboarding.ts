@@ -389,7 +389,7 @@ export const EXPORT_TABLES = {
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_comms_channel': { from: 'ludy_projects.project_comms_channel', omit: [] },
   'projects.project_comms_thread': { from: 'ludy_projects.project_comms_thread', omit: [] },
-  'projects.project_comms_message': { from: 'ludy_projects.project_comms_message', omit: [] },
+  'projects.project_comms_message': { from: 'ludy_projects.project_comms_message', omit: ['search'] },
   'projects.project_custom_field': { from: 'ludy_projects.project_custom_field', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },
