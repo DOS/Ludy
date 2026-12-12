@@ -408,7 +408,7 @@ suite('quiet past customer check-in rule (#6831)', () => {
               $3::timestamptz + ((u.ord - 1) * interval '5 minutes'),
               $3::timestamptz + (u.ord * interval '5 minutes'),
               'confirmed', 'Guest ' || u.ord::text, 'guest' || u.ord::text || '@quiet.test', 'Asia/Ho_Chi_Minh'
-       FROM pg_catalog.unnest($4::uuid[], $5::uuid[]) WITH ORDINALITY AS u(bk_id, cal_id, ord)`,
+       FROM UNNEST($4::uuid[], $5::uuid[]) WITH ORDINALITY AS u(bk_id, cal_id, ord)`,
       [o.orgId, eventTypeId, tomorrowStart, bkIds, calIds],
     );
 
