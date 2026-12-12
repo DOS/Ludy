@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure helpers for cloning a contract envelope with counterparty recipient swaps (#8070, Slice 54).
+import { isServerRefusal } from '@ludy/client';
 import {
   SIGN_MAX_SIGNERS,
   type SignFieldCondition,
@@ -202,9 +203,9 @@ function normalizedRoleLabel(signer: CloneSignerLike): string {
  * Fails closed (returns null) whenever the mapping is not provably unique, so
  * signature fields are never moved to the wrong person (#8113):
  * - A signer with identity fields matches only the single cloned signer with the
- *   same identity tuple (routingOrder, role, name, email, phone). When several
- *   cloned signers share that tuple, the role label may break the tie; if it does
- *   not, the result is null. A missing identity match (for example the signer was
+ *   same identity tuple (routingOrder, role, name, email, phone), and only when no
+ *   other source signer shares that tuple. When the tuple is shared on either
+ *   side, a role label unique on both sides may break the tie; otherwise null. A missing identity match (for example the signer was
  *   removed concurrently) is null too, never a positional guess.
  * - A signer without identity fields matches by routingOrder only when it is the
  *   sole original signer in that routing step and exactly one cloned signer
@@ -226,21 +227,24 @@ export function matchClonedSignerId(
       (candidate) =>
         hasSignerIdentityFields(candidate) && signerIdentityKey(candidate) === targetKey,
     );
-    if (identityMatches.length === 1) return identityMatches[0]?.id ?? null;
-    if (identityMatches.length > 1) {
-      const targetLabel = normalizedRoleLabel(orig);
-      const labelMatches = identityMatches.filter(
-        (candidate) => normalizedRoleLabel(candidate) === targetLabel,
-      );
-      const sameLabelOriginals = originalSigners.filter(
-        (s) =>
-          hasSignerIdentityFields(s) &&
-          signerIdentityKey(s) === targetKey &&
-          normalizedRoleLabel(s) === targetLabel,
-      );
-      if (labelMatches.length === 1 && sameLabelOriginals.length === 1) {
-        return labelMatches[0]?.id ?? null;
-      }
+    const sameKeyOriginals = originalSigners.filter(
+      (s) => hasSignerIdentityFields(s) && signerIdentityKey(s) === targetKey,
+    );
+    if (sameKeyOriginals.length === 1 && identityMatches.length === 1) {
+      return identityMatches[0]?.id ?? null;
+    }
+    // The identity tuple is shared on either side: only a role label that is
+    // unique on BOTH sides may break the tie, even when a single clone is left
+    // (the other source signer may have been removed concurrently).
+    const targetLabel = normalizedRoleLabel(orig);
+    const labelMatches = identityMatches.filter(
+      (candidate) => normalizedRoleLabel(candidate) === targetLabel,
+    );
+    const sameLabelOriginals = sameKeyOriginals.filter(
+      (s) => normalizedRoleLabel(s) === targetLabel,
+    );
+    if (labelMatches.length === 1 && sameLabelOriginals.length === 1) {
+      return labelMatches[0]?.id ?? null;
     }
     return null;
   }
@@ -277,12 +281,13 @@ export interface CloneSignerSwapInput {
  * signer's fields to it, then remove the old signer. Fields are persisted before
  * the removal because Postgres cascades field deletion when a signer is removed.
  *
- * When `setFields` fails after the new signer was added, the new signer is rolled
- * back best effort so the draft does not keep a duplicate signer with no fields
- * (#8113). The rollback first re-reads the draft and skips the removal when the
- * new signer already owns fields (the write landed despite the error) or when the
- * re-read fails, so a rollback never deletes fields. The original error is always
- * rethrown so the caller reports the partial clone.
+ * When `setFields` is refused by the server (HTTP 4xx) after the new signer was
+ * added, the new signer is rolled back best effort so the draft does not keep a
+ * duplicate signer with no fields (#8113). The rollback first re-reads the draft
+ * and skips the removal when the new signer owns fields or the re-read fails. A
+ * network error or 5xx leaves the outcome unknown, so the new signer is kept
+ * rather than risk deleting moved fields. The original error is always rethrown
+ * so the caller reports the partial clone.
  *
  * Returns the field list as it stands after the swap.
  */
@@ -305,12 +310,20 @@ export async function swapClonedSigner({
     try {
       await api.setFields(envelopeId, remapped);
     } catch (err) {
-      await rollbackAddedSigner(api, envelopeId, added.signerId);
+      // Roll back only on a definite refusal (HTTP 4xx): the command's
+      // transaction rolled back, so the new signer owns no fields. On a network
+      // error or 5xx the write may still land after we look, and removing the
+      // new signer would cascade-delete the moved fields, so it is kept.
+      if (isServerRefusal(err)) {
+        await rollbackAddedSigner(api, envelopeId, added.signerId);
+      }
       throw err;
     }
     nextFields = remapped;
   }
 
+  // If this removal fails the draft keeps the old signer with no fields next to
+  // the new one; the error is rethrown and the caller reports the partial clone.
   await api.removeSigner(envelopeId, oldClonedSignerId);
   return nextFields;
 }

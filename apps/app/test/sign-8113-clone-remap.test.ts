@@ -4,7 +4,8 @@
 //   - ambiguous identity matches return null instead of an arbitrary pick
 //   - identity-bearing signers missing from the clone never fall back to position
 //   - identity-less signers still match by a unique routing step
-//   - a failed setFields rolls back the newly added signer, best effort
+//   - a refused setFields rolls back the newly added signer, best effort; an
+//     unknown outcome (network error, 5xx) keeps it so no fields are deleted
 import { describe, expect, it, vi } from 'vitest';
 import {
   matchClonedSignerId,
@@ -90,6 +91,26 @@ describe('matchClonedSignerId fails closed (#8113)', () => {
     expect(matchClonedSignerId(sameLabelOrig, sameLabelCloned, 'orig-1')).toBeNull();
   });
 
+  it('returns null when a shared-identity source signer was removed before the clone was read', () => {
+    const shared = { email: 'same@example.com' };
+    const orig = [
+      signer('orig-party', 1, 'Nguyen Van An', { ...shared, roleLabel: 'Bên A' }),
+      signer('orig-guarantor', 1, 'Nguyen Van An', { ...shared, roleLabel: 'Bảo lãnh' }),
+    ];
+    // orig-party was removed concurrently: only the guarantor copy exists, and it
+    // must never receive the new counterparty's swap.
+    const cloned = [signer('clone-guarantor', 1, 'Nguyen Van An', { ...shared, roleLabel: 'Bảo lãnh' })];
+    expect(matchClonedSignerId(orig, cloned, 'orig-party')).toBeNull();
+    expect(matchClonedSignerId(orig, cloned, 'orig-guarantor')).toBe('clone-guarantor');
+
+    const unlabeledOrig = [
+      signer('orig-1', 1, 'Nguyen Van An', shared),
+      signer('orig-2', 1, 'Nguyen Van An', shared),
+    ];
+    const oneLeft = [signer('clone-2', 1, 'Nguyen Van An', shared)];
+    expect(matchClonedSignerId(unlabeledOrig, oneLeft, 'orig-1')).toBeNull();
+  });
+
   it('still matches the single identity candidate left after earlier matches are excluded', () => {
     const orig = [signer('orig-a', 1, 'Nguyen Van An'), signer('orig-b', 1, 'Tran Thi Bich')];
     const cloned = [
@@ -137,6 +158,10 @@ describe('matchClonedSignerId fails closed (#8113)', () => {
   });
 });
 
+function refusal(code: string, status = 409): Error {
+  return Object.assign(new Error(code), { code, status });
+}
+
 function makeApi(overrides: Partial<CloneSignerSwapApi> = {}) {
   const api = {
     setFields: vi.fn<CloneSignerSwapApi['setFields']>(() => Promise.resolve({})),
@@ -166,8 +191,8 @@ describe('swapClonedSigner rollback (#8113)', () => {
     expect(api.removeSigner).toHaveBeenCalledWith('dup-1', 'clone-old');
   });
 
-  it('removes the newly added signer when setFields fails and rethrows the original error', async () => {
-    const failure = new Error('SET_FIELDS_FAILED');
+  it('removes the newly added signer when setFields is refused and rethrows the original error', async () => {
+    const failure = refusal('SIGN_FIELD_INVALID', 422);
     const api = makeApi({ setFields: vi.fn(() => Promise.reject(failure)) });
     await expect(
       swapClonedSigner({
@@ -185,7 +210,7 @@ describe('swapClonedSigner rollback (#8113)', () => {
   });
 
   it('still rethrows the setFields error when the rollback removeSigner fails', async () => {
-    const failure = new Error('SET_FIELDS_FAILED');
+    const failure = refusal('SIGN_FIELD_INVALID');
     const api = makeApi({
       setFields: vi.fn(() => Promise.reject(failure)),
       removeSigner: vi.fn(() => Promise.reject(new Error('REMOVE_FAILED'))),
@@ -202,8 +227,8 @@ describe('swapClonedSigner rollback (#8113)', () => {
     expect(api.removeSigner).toHaveBeenCalledWith('dup-1', 'new-1');
   });
 
-  it('keeps the new signer when the failed write actually landed, so no fields are deleted', async () => {
-    const failure = new Error('NETWORK_ERROR');
+  it('keeps the new signer when the refused write still shows fields on it, so no fields are deleted', async () => {
+    const failure = refusal('SIGN_FIELD_INVALID');
     const api = makeApi({
       setFields: vi.fn(() => Promise.reject(failure)),
       getEnvelope: vi.fn(() => Promise.resolve({ fields: [{ signerId: 'new-1' }] })),
@@ -220,8 +245,25 @@ describe('swapClonedSigner rollback (#8113)', () => {
     expect(api.removeSigner).not.toHaveBeenCalled();
   });
 
+  it('keeps the new signer when the write outcome is unknown (network error or 5xx)', async () => {
+    for (const failure of [new TypeError('Failed to fetch'), refusal('INTERNAL', 503)]) {
+      const api = makeApi({ setFields: vi.fn(() => Promise.reject(failure)) });
+      await expect(
+        swapClonedSigner({
+          api,
+          envelopeId: 'dup-1',
+          oldClonedSignerId: 'clone-old',
+          currentFields: fields,
+          addNewSigner: () => Promise.resolve({ signerId: 'new-1' }),
+        }),
+      ).rejects.toBe(failure);
+      expect(api.getEnvelope).not.toHaveBeenCalled();
+      expect(api.removeSigner).not.toHaveBeenCalled();
+    }
+  });
+
   it('skips the rollback removal when the draft cannot be re-read', async () => {
-    const failure = new Error('SET_FIELDS_FAILED');
+    const failure = refusal('SIGN_FIELD_INVALID');
     const api = makeApi({
       setFields: vi.fn(() => Promise.reject(failure)),
       getEnvelope: vi.fn(() => Promise.reject(new Error('READ_FAILED'))),
