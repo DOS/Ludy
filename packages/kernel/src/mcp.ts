@@ -474,8 +474,8 @@ async function supersedeOlderReplies(
     .where('id', 'in', ids)
     .execute();
   // Ids only. No `kernel.proposal.decided` wake: the app made the replacement itself and learns of it from its own call, so waking it for the old one would be noise.
-  const note = proposal.command === 'kernel.conversation.reply_approved' ? 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI' : 'Thay bằng đề xuất mới hơn của cùng ứng dụng AI cho cùng một việc';
-  for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', note);
+  const why = proposal.command === 'kernel.conversation.reply_approved' ? 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI' : 'Thay bằng đề xuất mới hơn của cùng ứng dụng AI cho cùng một việc';
+  for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', why);
   return ids;
 }
 

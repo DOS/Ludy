@@ -34560,6 +34560,8 @@ export const vi = {
         save: 'Lưu ghi chú trên lịch',
       },
       occasion: {
+        pack_apply: 'Áp dụng bộ bài đã duyệt cho một dịp bán hàng: nhãn trên các bài, ghi chú trên lịch và ý tưởng',
+        pack_apply_approved: 'Áp dụng bộ bài của một dịp bán hàng (do đồng nghiệp AI đề xuất, người duyệt)',
         pack_create: 'Tạo bộ bài cho một dịp bán hàng lớn: nhãn, ghi chú trên lịch và ba bản nháp dàn ý',
       },
       channel: {

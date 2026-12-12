@@ -133,7 +133,7 @@ export const occasionPackApply = defineCommand({
       if (made.status === 'ok') ideas++;
       else skipped.push({ type: 'idea', ref: idea.title.slice(0, 40), reason: 'refused' });
     }
-    ctx.audit({ occasion: input.occasion, posts_labelled: labelled.length, notes, ideas, skipped: skipped.length });
+    ctx.audit({ occasion: input.occasion, posts_labelled: labelled.length, calendar_marks: notes, ideas_added: ideas, left_out: skipped.length });
     return { labelId, noteId, labelName: name, applied: { posts: labelled.length, notes, ideas }, skipped };
   },
 });

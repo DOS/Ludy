@@ -34556,6 +34556,8 @@ export const en = {
         save: 'Save a calendar note',
       },
       occasion: {
+        pack_apply: 'Apply an approved occasion campaign pack: the label on its posts, calendar notes and ideas',
+        pack_apply_approved: 'Apply an occasion campaign pack (asked for by an AI coworker, approved by a person)',
         pack_create: 'Set up the campaign pack of a big selling occasion: a label, a calendar note and three draft outlines',
       },
       channel: {

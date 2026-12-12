@@ -38,7 +38,7 @@ suite('the occasion pack apply proposal (#8177)', () => {
   it('waits as a tainted proposal, changes nothing, then applies the whole pack once on approval and reports what it skipped', async () => {
     const [p1, p2, p3, p4] = [await draft('Bài một'), await draft('Bài hai'), await draft('Bài ba (đã đăng)'), await draft('Bài bốn (đã lưu trữ)')];
     await h.q("UPDATE ludy_social.post SET status = 'published' WHERE org_id = $1 AND id = $2", [h.orgId, p3]);
-    await h.q('UPDATE ludy_social.post SET archived_at = now() WHERE org_id = $1 AND id = $2', [h.orgId, p4]);
+    await h.q('UPDATE ludy_social.post SET archived_at = now(), archived_by = created_by WHERE org_id = $1 AND id = $2', [h.orgId, p4]);
     const { actor } = await h.grant();
     const missing = randomUUID();
     const payload = {
