@@ -667,6 +667,88 @@ export const zTodoListsResponse = z.object({
 });
 export type TodoListsResponse = z.infer<typeof zTodoListsResponse>;
 
+// Author-only saved smart filters on My Work (#8350, Refs #8339; ADR-0037).
+export const TODO_FILTER_COLORS = ['slate', 'blue', 'emerald', 'amber', 'rose', 'violet'] as const;
+export type TodoFilterColor = (typeof TODO_FILTER_COLORS)[number];
+export const TODO_FILTER_PRIORITIES = ['p1', 'p2', 'p3', 'p4'] as const;
+export type TodoFilterPriority = (typeof TODO_FILTER_PRIORITIES)[number];
+export const TODO_FILTER_DUE_BUCKETS = ['overdue', 'today', 'next7', 'no_date', 'all'] as const;
+export type TodoFilterDueBucket = (typeof TODO_FILTER_DUE_BUCKETS)[number];
+export const TODO_FILTER_SCOPES = ['all', 'personal', 'team'] as const;
+export type TodoFilterScope = (typeof TODO_FILTER_SCOPES)[number];
+export const TODO_FILTER_NAME_MAX = 80;
+export const TODO_FILTER_ICON_MAX = 32;
+const TODO_FILTER_ICON_RE = /^[a-z][a-z-]{0,31}$/;
+export const TODO_FILTER_QUERY_MAX = 200;
+export const TODO_FILTER_TAGS_MAX = 20;
+export const TODO_FILTERS_MAX = 50;
+
+const zTodoFilterTag = z
+  .string()
+  .trim()
+  .min(1)
+  .max(NOTE_TAG_MAX)
+  .transform((t) => t.toLowerCase());
+
+export const zTodoFilterCriteria = z.strictObject({
+  priorities: z.array(z.enum(TODO_FILTER_PRIORITIES)).max(4).optional(),
+  tags: z.array(zTodoFilterTag).max(TODO_FILTER_TAGS_MAX).optional(),
+  listId: z.union([zId, z.literal('inbox')]).nullable().optional(),
+  projectId: z.union([zId, z.literal('none')]).nullable().optional(),
+  dueBucket: z.enum(TODO_FILTER_DUE_BUCKETS).optional(),
+  query: z.string().trim().max(TODO_FILTER_QUERY_MAX).optional(),
+  scope: z.enum(TODO_FILTER_SCOPES).optional(),
+});
+export type TodoFilterCriteria = z.infer<typeof zTodoFilterCriteria>;
+export type TodoFilterCriteriaInput = z.input<typeof zTodoFilterCriteria>;
+
+export const zTodoFilterCreate = z.strictObject({
+  name: z.string().trim().min(1).max(TODO_FILTER_NAME_MAX),
+  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).regex(TODO_FILTER_ICON_RE).nullable().default(null),
+  color: z.enum(TODO_FILTER_COLORS).nullable().default(null),
+  pinned: z.boolean().default(false),
+  sortOrder: z.number().int().min(0).max(10_000).optional(),
+  criteria: zTodoFilterCriteria.default({}),
+});
+export type TodoFilterCreateInput = z.input<typeof zTodoFilterCreate>;
+
+export const zTodoFilterUpdate = z.strictObject({
+  filterId: zId,
+  revision: z.number().int().positive(),
+  name: z.string().trim().min(1).max(TODO_FILTER_NAME_MAX),
+  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).regex(TODO_FILTER_ICON_RE).nullable(),
+  color: z.enum(TODO_FILTER_COLORS).nullable(),
+  pinned: z.boolean(),
+  sortOrder: z.number().int().min(0).max(10_000).optional(),
+  criteria: zTodoFilterCriteria,
+});
+export type TodoFilterUpdateInput = z.input<typeof zTodoFilterUpdate>;
+
+export const zTodoFilterRef = z.strictObject({ filterId: zId });
+export const zTodoFilterWritten = z.object({ filterId: z.string(), revision: z.number().int() });
+export type TodoFilterWritten = z.infer<typeof zTodoFilterWritten>;
+export const zTodoFilterDeleted = z.object({ filterId: z.string(), deleted: z.literal(true) });
+export type TodoFilterDeleted = z.infer<typeof zTodoFilterDeleted>;
+
+export const zTodoFilterView = z.object({
+  id: z.string(),
+  name: z.string(),
+  icon: z.string().nullable(),
+  color: z.enum(TODO_FILTER_COLORS).nullable(),
+  pinned: z.boolean(),
+  sortOrder: z.number().int(),
+  criteria: zTodoFilterCriteria,
+  revision: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TodoFilterSummary = z.infer<typeof zTodoFilterView>;
+
+export const zTodoFiltersResponse = z.object({
+  filters: z.array(zTodoFilterView),
+});
+export type TodoFiltersResponse = z.infer<typeof zTodoFiltersResponse>;
+
 const zTodoTagFilter = z
   .string()
   .trim()
@@ -1640,6 +1722,49 @@ export const zNoteSelectionTransformResult = z.object({
   tainted: z.boolean(),
 });
 export type NoteSelectionTransformResult = z.infer<typeof zNoteSelectionTransformResult>;
+
+// Member-scoped @Vy Knowledge Base Q&A (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049 stage A):
+// caller RLS-filtered search across caller's private notes + shared org notes with clickable citations
+// and deterministic keyword-snippet fallback when AI is off, over budget, or unavailable.
+export const NOTE_KNOWLEDGE_QA_QUESTION_MIN = 2;
+export const NOTE_KNOWLEDGE_QA_QUESTION_MAX = 400;
+export const NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT = 8;
+export const NOTE_KNOWLEDGE_QA_LIMIT_MAX = 12;
+export const NOTE_KNOWLEDGE_QA_EXCERPT_MAX = 320;
+export const NOTE_KNOWLEDGE_QA_AI_STATES = ['used', 'off', 'budget', 'unavailable', 'no_matches'] as const;
+export type NoteKnowledgeQaAiState = (typeof NOTE_KNOWLEDGE_QA_AI_STATES)[number];
+
+export const zNoteKnowledgeSearchInput = z.strictObject({
+  question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
+  limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).default(NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT),
+});
+export type NoteKnowledgeSearchInput = z.input<typeof zNoteKnowledgeSearchInput>;
+
+export const zNoteKnowledgeCitation = z.object({
+  noteId: zId,
+  title: z.string(),
+  visibility: z.enum(NOTE_VISIBILITIES),
+  editableByOrg: z.boolean(),
+  updatedAt: z.string(),
+  excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),
+});
+export type NoteKnowledgeCitation = z.infer<typeof zNoteKnowledgeCitation>;
+
+export const zNoteKnowledgeQaInput = z.strictObject({
+  question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
+  limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).optional(),
+  language: zNoteAiLanguage.default('vi'),
+});
+export type NoteKnowledgeQaInput = z.input<typeof zNoteKnowledgeQaInput>;
+
+export const zNoteKnowledgeQaResult = z.object({
+  ai: z.enum(NOTE_KNOWLEDGE_QA_AI_STATES),
+  answer: z.string(),
+  citations: z.array(zNoteKnowledgeCitation),
+  matchedCount: z.number().int().min(0),
+  tainted: z.boolean(),
+});
+export type NoteKnowledgeQaResult = z.infer<typeof zNoteKnowledgeQaResult>;
 
 // End-of-Day Shutdown Ritual & Vy Daily Review (Wave 17C Slice 3, #8351, Epic #8339, ADR-0037, ADR-0049):
 // strictly caller-scoped summary of completed personal to-dos + assigned team tasks, deterministic rollover

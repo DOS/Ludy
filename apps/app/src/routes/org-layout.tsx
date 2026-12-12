@@ -478,10 +478,13 @@ export function OrgLayout() {
         theme,
         canQuickCapture,
         canCreateTeamTask,
+        canAskNotesVy: notesOn,
         strings: {
           newTask: tp('newTask'),
           quickCapturePalette: tmw('quickCapturePalette'),
           tasksLabel: t('tasks'),
+          askNotesVy: tp('askNotesVy'),
+          askNotesVyDetail: tp('askNotesVyDetail'),
           switchThemeAction: tp('switchThemeAction'),
           switchOrgAction: tp('switchOrgAction'),
           currentChoice: tp('currentChoice'),
@@ -494,6 +497,7 @@ export function OrgLayout() {
         },
         onQuickCapture: () => setQuickCaptureOpen(true),
         onNewTeamTask: () => void navigate({ to: '/o/$slug/tasks', params: { slug }, search: { new: '1' } }),
+        onAskNotesVy: () => void navigate({ to: '/o/$slug/notes', params: { slug }, search: { askVy: '1' } }),
         onSwitchOrg: (orgSlug) => void navigate({ to: '/o/$slug/overview', params: { slug: orgSlug } }),
         onOpenClients: () => void navigate({ to: '/clients' }),
         onAddOrg: () => void navigate({ to: '/onboarding' }),
@@ -502,7 +506,7 @@ export function OrgLayout() {
         onSignOut: () => void signOut(),
       }),
     ],
-    [recentEntries, NAV, pending.data, reviews.data, socialOn, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
+    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
   );
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
