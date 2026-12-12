@@ -6,11 +6,14 @@
 //   finance.intake.item_apply_ai.
 // - Batch approval (finance.intake.approve_batch) is bounded to 100 clean high-confidence items and NEVER auto-posts
 //   to journal_entry.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
+import { readAccessibleOrgFile, type AccessibleOrgFile } from '@ludy/kernel';
 import {
+  MAX_UPLOAD_BYTES,
   zDocumentDirection,
   zId,
   zIntakeExtractedPreview,
@@ -21,6 +24,7 @@ import {
   DomainError,
   defineCommand,
   defineQuery,
+  fileKey,
   type CommandContext,
   type CommandDef,
   type QueryContext,
@@ -32,10 +36,16 @@ export type FinanceCommandList = CommandDef<any, any>[];
 // oxlint-disable-next-line typescript/no-explicit-any -- collapses TS2590 union explosion in modules/finance/src/index.ts.
 export type FinanceQueryList = QueryDef<any, any>[];
 import {
+  INTAKE_ALLOWED_FILE_SOURCES,
   INTAKE_UNRESOLVED_REASON_VI,
+  canManageIntakeRules,
   classifyIntakeTier1,
   classifyIntakeTier1_5,
+  isAllowedIntakeFileSource,
   isCleanHighConfidenceItem,
+  isValidIntakeAiReason,
+  isValidIntakeSha256,
+  isValidIntakeTargetDirection,
   normalizeIntakeMatchText,
   normalizeIntakeTaxCode,
   routedCommandForTargetKind,
@@ -46,6 +56,7 @@ import {
   type IntakeTargetKind,
 } from './domain/intake-classifier.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { isFinanceAiKillSwitchStopped } from './ly-ops-tools.ts';
 import { loadOwnTaxCodes } from './own-tax-code.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -62,6 +73,107 @@ function actorUserId(ctx: CommandContext): string {
     throw new DomainError('USER_ACTOR_REQUIRED', 403, 'Chỉ tài khoản người dùng mới được thực hiện thao tác này');
   }
   return ctx.actor.userId;
+}
+
+export interface IntakeAiApplyGrant {
+  orgId: string;
+  userId: string;
+  itemId: string;
+  targetKind: IntakeRuleTargetKind;
+  direction: 'purchase' | 'sale' | null;
+  confidenceTier: IntakeConfidenceTier;
+  reason: string;
+}
+
+interface IntakeAiApplyGrantState extends IntakeAiApplyGrant {
+  consumed: boolean;
+}
+
+// Single-use in-process capability scope bound to one verified Tier 2 Ly AI classification result (#8276).
+// Prevents direct calls to finance.intake.item_apply_ai from bypassing runIntakeTier2Ai, DraftBudget,
+// the AI budget meter, or the kill switch.
+const intakeAiApplyStorage = new AsyncLocalStorage<IntakeAiApplyGrantState>();
+
+export function withIntakeAiApplyAuth<T>(grant: IntakeAiApplyGrant, fn: () => Promise<T>): Promise<T> {
+  return intakeAiApplyStorage.run({ ...grant, consumed: false }, fn);
+}
+
+function consumeIntakeAiApplyAuth(
+  orgId: string,
+  userId: string,
+  input: {
+    itemId: string;
+    targetKind: IntakeRuleTargetKind;
+    direction: 'purchase' | 'sale' | null;
+    confidenceTier: IntakeConfidenceTier;
+    reason: string;
+  },
+): void {
+  const grant = intakeAiApplyStorage.getStore();
+  if (
+    !grant ||
+    grant.consumed ||
+    grant.orgId.toLowerCase() !== orgId.toLowerCase() ||
+    grant.userId.toLowerCase() !== userId.toLowerCase() ||
+    grant.itemId.toLowerCase() !== input.itemId.toLowerCase() ||
+    grant.targetKind !== input.targetKind ||
+    grant.direction !== input.direction ||
+    grant.confidenceTier !== input.confidenceTier ||
+    grant.reason !== input.reason
+  ) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ luồng phân loại AI hợp lệ của hệ thống mới được áp dụng kết quả phân loại chứng từ',
+    );
+  }
+  grant.consumed = true;
+}
+
+async function assertValidIntakeFile(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  fileId: string,
+  expectedCreatorId: string,
+  legalEntityId: string,
+): Promise<AccessibleOrgFile> {
+  // Enforce the exact kernel.file.get gate (org ownership, ludy_sign.can_read_sign_file 404 parity for sealed
+  // HR/eSign artifacts, and original_deleted_at 409) before checking upload source, creator, entity, and integrity (#8276).
+  const file = await readAccessibleOrgFile(ctx, fileId);
+  if (file.id.toLowerCase() !== fileId.toLowerCase()) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+  }
+  if (!isAllowedIntakeFileSource(file.source)) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ được gắn tệp chứng từ đã tải lên trực tiếp vào hàng đợi tiếp nhận',
+    );
+  }
+  if (!file.created_by || file.created_by.toLowerCase() !== expectedCreatorId.toLowerCase()) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ người đã tải tệp lên mới được gắn tệp đó vào đợt tiếp nhận chứng từ',
+    );
+  }
+  if (file.upload_entity_id !== null && file.upload_entity_id.toLowerCase() !== legalEntityId.toLowerCase()) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Tệp đã tải lên thuộc pháp nhân khác với đợt tiếp nhận chứng từ',
+    );
+  }
+  if (!isValidIntakeSha256(file.sha256)) {
+    throw new DomainError('INVALID', 422, 'Mã băm SHA-256 của tệp chứng từ không hợp lệ');
+  }
+  if (file.storage_key !== fileKey(ctx.orgId.toLowerCase(), file.sha256.toLowerCase())) {
+    throw new DomainError('INVALID', 422, 'Khóa lưu trữ của tệp chứng từ không khớp với bản đã tải lên');
+  }
+  const sizeBytes = Number(file.size_bytes);
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_UPLOAD_BYTES) {
+    throw new DomainError('INVALID', 422, 'Kích thước tệp chứng từ không hợp lệ');
+  }
+  return file;
 }
 
 function parseWarningsJson(raw: unknown): string[] {
@@ -221,15 +333,7 @@ export const addIntakeItem = defineCommand({
       throw new DomainError('INTAKE_BATCH_NOT_FOUND', 404, 'Không tìm thấy đợt tải chứng từ này');
     }
 
-    const file = await ctx.trx
-      .selectFrom('ludy_kernel.file')
-      .select(['id', 'filename', 'content_type'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.fileId)
-      .executeTakeFirst();
-    if (!file) {
-      throw new DomainError('INTAKE_FILE_NOT_FOUND', 404, 'Không tìm thấy tệp chứng từ đã tải lên');
-    }
+    const file = await assertValidIntakeFile(ctx, input.fileId, userId, batch.legal_entity_id);
 
     const own = await loadOwnTaxCodes(ctx);
     const ownTaxCodes = [
@@ -319,10 +423,21 @@ export const applyIntakeItemAi = defineCommand({
     targetKind: zIntakeRuleTargetKind,
     direction: zDocumentDirection.nullable(),
     confidenceTier: z.enum(['high', 'medium', 'low']),
-    reason: z.string().trim().min(1).max(300),
+    reason: z.string().min(1).max(300),
   }),
   handler: async (ctx, input) => {
-    actorUserId(ctx);
+    const userId = actorUserId(ctx);
+    consumeIntakeAiApplyAuth(ctx.orgId, userId, input);
+    if (!isValidIntakeTargetDirection(input.targetKind, input.direction)) {
+      throw new DomainError('INVALID', 422, 'Chiều chứng từ không khớp với loại chứng từ được phân loại');
+    }
+    if (!isValidIntakeAiReason(input.reason)) {
+      throw new DomainError('INVALID', 422, 'Lý do phân loại AI chứa ký tự không hợp lệ');
+    }
+    if (await isFinanceAiKillSwitchStopped(ctx, userId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Tính năng AI kế toán đang tạm dừng', { reason: 'kill_switch' });
+    }
+
     const existing = await ctx.trx
       .selectFrom('ludy_finance.intake_item')
       .selectAll()
@@ -332,7 +447,13 @@ export const applyIntakeItemAi = defineCommand({
     if (!existing) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục chứng từ này');
     }
-    if (existing.reclassified_by !== null || (existing.status !== 'pending' && existing.status !== 'classified')) {
+    if (existing.created_by.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người tạo mục tiếp nhận mới được áp dụng phân loại AI cho mục này');
+    }
+    await assertValidIntakeFile(ctx, existing.file_id, existing.created_by, existing.legal_entity_id);
+
+    // Tier 2 AI only classifies unresolved pending items; never overwrites deterministic Tier 1, Tier 1.5, or manual results.
+    if (existing.reclassified_by !== null || existing.status !== 'pending' || existing.target_kind !== 'unknown') {
       return serializeItem(existing);
     }
 
@@ -344,13 +465,15 @@ export const applyIntakeItemAi = defineCommand({
         direction: input.direction,
         confidence_tier: input.confidenceTier,
         classifier_tier: 'tier2_ai',
-        reason: input.reason,
+        reason: input.reason.trim(),
         updated_at: new Date(),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
+      .where('created_by', '=', existing.created_by)
       .where('reclassified_by', 'is', null)
-      .where('status', 'in', ['pending', 'classified'])
+      .where('status', '=', 'pending')
+      .where('target_kind', '=', 'unknown')
       .returningAll()
       .executeTakeFirst();
 
@@ -395,15 +518,24 @@ export const reclassifyIntakeItem = defineCommand({
   }),
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
+    if (input.teachRule && !canManageIntakeRules(ctx.role)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên mới được tạo hoặc cập nhật quy tắc phân loại của tổ chức',
+      );
+    }
+
     const existing = await ctx.trx
       .selectFrom('ludy_finance.intake_item')
-      .select(['id', 'legal_entity_id'])
+      .select(['id', 'legal_entity_id', 'file_id', 'created_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.itemId)
       .executeTakeFirst();
     if (!existing) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục chứng từ này');
     }
+    await assertValidIntakeFile(ctx, existing.file_id, existing.created_by, existing.legal_entity_id);
 
     const direction =
       input.direction !== undefined
@@ -413,6 +545,9 @@ export const reclassifyIntakeItem = defineCommand({
           : input.targetKind === 'sale_invoice'
             ? 'sale'
             : null;
+    if (!isValidIntakeTargetDirection(input.targetKind, direction)) {
+      throw new DomainError('INVALID', 422, 'Chiều chứng từ không khớp với loại chứng từ đã chọn');
+    }
 
     let learnedRuleId: string | null = null;
     if (input.teachRule) {
@@ -512,23 +647,39 @@ export const approveIntakeBatch = defineCommand({
     const requestedIds = input.itemIds ? [...new Set(input.itemIds)] : null;
 
     let query = ctx.trx
-      .selectFrom('ludy_finance.intake_item')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('batch_id', '=', batch.id);
+      .selectFrom('ludy_finance.intake_item as i')
+      .innerJoin('ludy_kernel.file as f', (join) =>
+        join.onRef('f.org_id', '=', 'i.org_id').onRef('f.id', '=', 'i.file_id'),
+      )
+      .selectAll('i')
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.batch_id', '=', batch.id)
+      .where('f.source', 'in', [...INTAKE_ALLOWED_FILE_SOURCES])
+      .where('f.created_by', 'is not', null)
+      .where((eb) => eb('f.created_by', '=', eb.ref('i.created_by')))
+      .where('f.original_deleted_at', 'is', null)
+      .where(sql<boolean>`f.size_bytes > 0 AND f.size_bytes <= ${MAX_UPLOAD_BYTES}`)
+      .where(sql<boolean>`f.sha256 ~ '^[0-9a-fA-F]{64}$'`)
+      .where(sql<boolean>`f.storage_key = 'org/' || lower(i.org_id::text) || '/' || lower(f.sha256)`)
+      .where((eb) =>
+        eb.or([
+          eb('f.upload_entity_id', 'is', null),
+          eb('f.upload_entity_id', '=', eb.ref('i.legal_entity_id')),
+        ]),
+      );
 
     if (requestedIds) {
-      query = query.where('id', 'in', requestedIds);
+      query = query.where('i.id', 'in', requestedIds);
     } else {
       query = query
-        .where('status', '=', 'classified')
-        .where('confidence_tier', '=', 'high')
-        .where('target_kind', '!=', 'unknown')
-        .where(sql<boolean>`pg_catalog.jsonb_array_length(warnings) = 0`)
+        .where('i.status', '=', 'classified')
+        .where('i.confidence_tier', '=', 'high')
+        .where('i.target_kind', '!=', 'unknown')
+        .where(sql<boolean>`pg_catalog.jsonb_array_length(i.warnings) = 0`)
         .limit(INTAKE_APPROVE_BATCH_MAX);
     }
 
-    const candidates = await query.orderBy('created_at', 'asc').orderBy('id', 'asc').execute();
+    const candidates = await query.orderBy('i.created_at', 'asc').orderBy('i.id', 'asc').execute();
 
     if (requestedIds && candidates.length !== requestedIds.length) {
       throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Một hoặc nhiều mục chứng từ không tồn tại trong đợt này');
@@ -575,11 +726,27 @@ export const approveIntakeBatch = defineCommand({
     }
 
     const remaining = await ctx.trx
-      .selectFrom('ludy_finance.intake_item')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('batch_id', '=', batch.id)
-      .where('status', 'in', ['pending', 'classified'])
+      .selectFrom('ludy_finance.intake_item as i')
+      .innerJoin('ludy_kernel.file as f', (join) =>
+        join.onRef('f.org_id', '=', 'i.org_id').onRef('f.id', '=', 'i.file_id'),
+      )
+      .select('i.id')
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.batch_id', '=', batch.id)
+      .where('i.status', 'in', ['pending', 'classified'])
+      .where('f.source', 'in', [...INTAKE_ALLOWED_FILE_SOURCES])
+      .where('f.created_by', 'is not', null)
+      .where((eb) => eb('f.created_by', '=', eb.ref('i.created_by')))
+      .where('f.original_deleted_at', 'is', null)
+      .where(sql<boolean>`f.size_bytes > 0 AND f.size_bytes <= ${MAX_UPLOAD_BYTES}`)
+      .where(sql<boolean>`f.sha256 ~ '^[0-9a-fA-F]{64}$'`)
+      .where(sql<boolean>`f.storage_key = 'org/' || lower(i.org_id::text) || '/' || lower(f.sha256)`)
+      .where((eb) =>
+        eb.or([
+          eb('f.upload_entity_id', 'is', null),
+          eb('f.upload_entity_id', '=', eb.ref('i.legal_entity_id')),
+        ]),
+      )
       .limit(1)
       .executeTakeFirst();
 
@@ -617,6 +784,13 @@ export const deleteIntakeRule = defineCommand({
   input: z.object({ id: zId }),
   handler: async (ctx, input) => {
     actorUserId(ctx);
+    if (!canManageIntakeRules(ctx.role)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên mới được xóa quy tắc phân loại của tổ chức',
+      );
+    }
     const deleted = await ctx.trx
       .deleteFrom('ludy_finance.intake_classification_rule')
       .where('org_id', '=', ctx.orgId)
@@ -678,12 +852,28 @@ export const getIntakeBatch = defineQuery({
     }
 
     const rows = await ctx.trx
-      .selectFrom('ludy_finance.intake_item')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('batch_id', '=', batch.id)
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
+      .selectFrom('ludy_finance.intake_item as i')
+      .innerJoin('ludy_kernel.file as f', (join) =>
+        join.onRef('f.org_id', '=', 'i.org_id').onRef('f.id', '=', 'i.file_id'),
+      )
+      .selectAll('i')
+      .where('i.org_id', '=', ctx.orgId)
+      .where('i.batch_id', '=', batch.id)
+      .where('f.source', 'in', [...INTAKE_ALLOWED_FILE_SOURCES])
+      .where('f.created_by', 'is not', null)
+      .where((eb) => eb('f.created_by', '=', eb.ref('i.created_by')))
+      .where('f.original_deleted_at', 'is', null)
+      .where(sql<boolean>`f.size_bytes > 0 AND f.size_bytes <= ${MAX_UPLOAD_BYTES}`)
+      .where(sql<boolean>`f.sha256 ~ '^[0-9a-fA-F]{64}$'`)
+      .where(sql<boolean>`f.storage_key = 'org/' || lower(i.org_id::text) || '/' || lower(f.sha256)`)
+      .where((eb) =>
+        eb.or([
+          eb('f.upload_entity_id', 'is', null),
+          eb('f.upload_entity_id', '=', eb.ref('i.legal_entity_id')),
+        ]),
+      )
+      .orderBy('i.created_at', 'desc')
+      .orderBy('i.id', 'desc')
       .limit(INTAKE_ITEM_LIST_LIMIT)
       .execute();
 

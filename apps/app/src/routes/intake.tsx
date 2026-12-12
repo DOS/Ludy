@@ -45,6 +45,8 @@ export function IntakePage() {
   const t = useTranslations('financeIntake');
   const chosenEntity = useChosenEntity();
   const legalEntityId = chosenEntity.legalEntityId ?? undefined;
+  const orgQuery = useQuery(orpc.org.get.queryOptions());
+  const canManageRules = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   const ai = useAiAvailability('finance');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -350,38 +352,42 @@ export function IntakePage() {
                                   </NativeSelectOption>
                                 ))}
                               </NativeSelect>
-                              <label className="flex items-center gap-2 text-xs text-foreground">
-                                <Checkbox
-                                  checked={teachRule}
-                                  onCheckedChange={(checked) => setTeachRule(checked === true)}
-                                />
-                                <span>{t('teachRuleLabel')}</span>
-                              </label>
-                              {teachRule ? (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <NativeSelect
-                                    aria-label={t('colMatchKind')}
-                                    value={teachMatchKind}
-                                    onChange={(e) => setTeachMatchKind(e.target.value as IntakeRuleMatchKindContract)}
-                                    className="min-h-11 w-40"
-                                  >
-                                    <NativeSelectOption value="filename_keyword">
-                                      {t('matchKinds.filename_keyword')}
-                                    </NativeSelectOption>
-                                    <NativeSelectOption value="header_keyword">
-                                      {t('matchKinds.header_keyword')}
-                                    </NativeSelectOption>
-                                    <NativeSelectOption value="tax_code">
-                                      {t('matchKinds.tax_code')}
-                                    </NativeSelectOption>
-                                  </NativeSelect>
-                                  <Input
-                                    value={teachMatchText}
-                                    onChange={(e) => setTeachMatchText(e.target.value)}
-                                    placeholder={t('teachMatchPlaceholder')}
-                                    className="min-h-11 w-44"
-                                  />
-                                </div>
+                              {canManageRules ? (
+                                <>
+                                  <label className="flex items-center gap-2 text-xs text-foreground">
+                                    <Checkbox
+                                      checked={teachRule}
+                                      onCheckedChange={(checked) => setTeachRule(checked === true)}
+                                    />
+                                    <span>{t('teachRuleLabel')}</span>
+                                  </label>
+                                  {teachRule ? (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <NativeSelect
+                                        aria-label={t('colMatchKind')}
+                                        value={teachMatchKind}
+                                        onChange={(e) => setTeachMatchKind(e.target.value as IntakeRuleMatchKindContract)}
+                                        className="min-h-11 w-40"
+                                      >
+                                        <NativeSelectOption value="filename_keyword">
+                                          {t('matchKinds.filename_keyword')}
+                                        </NativeSelectOption>
+                                        <NativeSelectOption value="header_keyword">
+                                          {t('matchKinds.header_keyword')}
+                                        </NativeSelectOption>
+                                        <NativeSelectOption value="tax_code">
+                                          {t('matchKinds.tax_code')}
+                                        </NativeSelectOption>
+                                      </NativeSelect>
+                                      <Input
+                                        value={teachMatchText}
+                                        onChange={(e) => setTeachMatchText(e.target.value)}
+                                        placeholder={t('teachMatchPlaceholder')}
+                                        className="min-h-11 w-44"
+                                      />
+                                    </div>
+                                  ) : null}
+                                </>
                               ) : null}
                               <div className="flex gap-2">
                                 <Button
@@ -393,7 +399,7 @@ export function IntakePage() {
                                     reclassifyMutation.mutate({
                                       itemId: item.id,
                                       targetKind: editTargetKind,
-                                      ...(teachRule && teachMatchText.trim()
+                                      ...(canManageRules && teachRule && teachMatchText.trim()
                                         ? { teachRule: { matchKind: teachMatchKind, matchText: teachMatchText.trim() } }
                                         : {}),
                                     })
@@ -486,7 +492,7 @@ export function IntakePage() {
                     <TableHead>{t('colMatchKind')}</TableHead>
                     <TableHead>{t('colMatchText')}</TableHead>
                     <TableHead>{t('colTargetKind')}</TableHead>
-                    <TableHead className="text-right">{t('colActions')}</TableHead>
+                    {canManageRules ? <TableHead className="text-right">{t('colActions')}</TableHead> : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -497,18 +503,20 @@ export function IntakePage() {
                         <CodeText>{rule.matchText}</CodeText>
                       </TableCell>
                       <TableCell>{t(`targetKinds.${rule.targetKind}`)}</TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-11"
-                          disabled={deleteRuleMutation.isPending}
-                          onClick={() => deleteRuleMutation.mutate(rule.id)}
-                        >
-                          {t('deleteRuleBtn')}
-                        </Button>
-                      </TableCell>
+                      {canManageRules ? (
+                        <TableCell className="text-right">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-11"
+                            disabled={deleteRuleMutation.isPending}
+                            onClick={() => deleteRuleMutation.mutate(rule.id)}
+                          >
+                            {t('deleteRuleBtn')}
+                          </Button>
+                        </TableCell>
+                      ) : null}
                     </TableRow>
                   ))}
                 </TableBody>
