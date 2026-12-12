@@ -547,6 +547,7 @@ export function SignBulkBatchDetailPage() {
             canManage={detail.canManage}
             slug={slug}
             formatRecipientError={formatRecipientError}
+            onRefreshBatch={() => void batchQuery.refetch()}
           />
 
           <Card className="overflow-hidden">

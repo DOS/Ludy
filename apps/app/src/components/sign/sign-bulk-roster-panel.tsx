@@ -4,7 +4,7 @@
 // Works 100% deterministically with AI off; never auto-sends any reminder message.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   SignBulkRecipientSummary,
@@ -45,6 +45,7 @@ import {
   computeBulkRosterSummary,
   downloadBulkRosterCsv,
   filterBulkRosterRows,
+  isErasedRecipientName,
   loadBulkRosterBranchOverrides,
   openBulkRosterPrintableSheet,
   sanitizeBranchTag,
@@ -66,6 +67,7 @@ export interface SignBulkRosterPanelProps {
   canManage: boolean;
   slug?: string | undefined;
   formatRecipientError: (errorCode: string | null) => string | null;
+  onRefreshBatch?: (() => void) | undefined;
   envelopesOverride?: readonly SignEnvelopeSummary[] | null | undefined;
   onVyDraftOverride?: ((input: SignInviteDraftInput) => Promise<SignInviteDraftResult>) | undefined;
 }
@@ -76,6 +78,7 @@ const STATUS_BADGE_VARIANT: Record<
 > = {
   signed: 'success',
   waiting: 'brand',
+  sent_unverified: 'outline',
   declined_or_expired: 'warning',
   dispatch_failed: 'destructive',
   queued: 'secondary',
@@ -93,6 +96,11 @@ function defaultReminderGroupForSummary(summary: {
   return 'waiting';
 }
 
+interface ScopedVyDraft {
+  scopeKey: string;
+  result: SignInviteDraftResult;
+}
+
 export function SignBulkRosterPanel({
   batch,
   templateTitle,
@@ -100,6 +108,7 @@ export function SignBulkRosterPanel({
   canManage,
   slug,
   formatRecipientError,
+  onRefreshBatch,
   envelopesOverride,
   onVyDraftOverride,
 }: SignBulkRosterPanelProps) {
@@ -121,7 +130,8 @@ export function SignBulkRosterPanel({
   const [reminderGroup, setReminderGroup] = useState<BulkRosterReminderGroup>('waiting');
   const [reminderGroupTouched, setReminderGroupTouched] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [vyDraft, setVyDraft] = useState<SignInviteDraftResult | null>(null);
+  const [vyDraftState, setVyDraftState] = useState<ScopedVyDraft | null>(null);
+  const vyReqSeqRef = useRef(0);
 
   useEffect(() => {
     setBranchOverrides(loadBulkRosterBranchOverrides(batch.id));
@@ -132,8 +142,23 @@ export function SignBulkRosterPanel({
     setBranchDraft('');
     setReminderGroupTouched(false);
     setPreviewOpen(false);
-    setVyDraft(null);
+    setVyDraftState(null);
+    vyReqSeqRef.current += 1;
   }, [batch.id]);
+
+  // Prune any locally stored branch override for recipients whose personal data was erased.
+  useEffect(() => {
+    const erasedIds = recipients
+      .filter((r) => isErasedRecipientName(r.recipientName) && Boolean(branchOverrides[r.id]))
+      .map((r) => r.id);
+    if (erasedIds.length === 0) return;
+    const next = { ...branchOverrides };
+    for (const id of erasedIds) {
+      delete next[id];
+    }
+    setBranchOverrides(next);
+    saveBulkRosterBranchOverrides(batch.id, next);
+  }, [batch.id, recipients, branchOverrides]);
 
   const hasListEnvelopes =
     typeof (signApi as { listEnvelopes?: unknown } | undefined)?.listEnvelopes === 'function';
@@ -146,8 +171,8 @@ export function SignBulkRosterPanel({
     queryKey: ['sign', 'bulk', 'roster-envelopes', batch.id],
     queryFn: () => signApi.listEnvelopes({ limit: 100 }),
     enabled: envelopesOverride === undefined && hasListEnvelopes && hasAnyEnvelopeId,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
+    staleTime: 15_000,
+    refetchOnWindowFocus: true,
     retry: false,
   });
 
@@ -183,6 +208,8 @@ export function SignBulkRosterPanel({
       }),
     [rosterRows, branchFilter, statusFilter, searchText],
   );
+
+  const filteredSummary = useMemo(() => computeBulkRosterSummary(filteredRows), [filteredRows]);
 
   const activeBranchLabel = useMemo(() => {
     if (branchFilter === 'all') return null;
@@ -241,9 +268,33 @@ export function SignBulkRosterPanel({
     [batch.title, templateTitle, effectiveReminderGroup, reminderScopeRows, activeBranchLabel, locale],
   );
 
+  const currentVyScopeKey = `${batch.id}::${branchFilter}::${effectiveReminderGroup}::${locale}`;
+  const activeVyDraft =
+    vyDraftState && vyDraftState.scopeKey === currentVyScopeKey ? vyDraftState.result : null;
+
+  const displayedVyCopy = useMemo(() => {
+    if (!activeVyDraft) return null;
+    if (activeVyDraft.ai === 'used') {
+      return {
+        subject: activeVyDraft.subject,
+        message: activeVyDraft.message,
+        usedAi: true,
+      };
+    }
+    return {
+      subject: emailReminder.subject,
+      message: zaloReminder.body,
+      usedAi: false,
+    };
+  }, [activeVyDraft, emailReminder.subject, zaloReminder.body]);
+
   const aiAvailability = useAiAvailability('sign');
   const aiUnavailable = aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop';
-  const vyBlockedReason = aiUnavailable ? t('vyAiOffNotice') : null;
+  const vyBlockedReason = !canManage
+    ? t('vyViewerBlockedReason')
+    : aiUnavailable
+      ? t('vyAiOffNotice')
+      : null;
 
   const draftInviteOrpc = (
     orpc as {
@@ -255,39 +306,44 @@ export function SignBulkRosterPanel({
     } | undefined
   )?.sign?.ai?.draft_invite;
 
-  const vyDraftMutation = useMutation(
-    onVyDraftOverride
-      ? {
-          mutationFn: onVyDraftOverride,
-          onSuccess: (res) => {
-            setVyDraft(res);
-          },
-          onError: (err) => {
-            toast(errorMessage(err) || t('vyUnavailableToast'), 'error');
-          },
+  const vyDraftMutation = useMutation({
+    mutationFn: async (vars: {
+      input: SignInviteDraftInput;
+      scopeKey: string;
+      reqId: number;
+    }): Promise<{ result: SignInviteDraftResult; scopeKey: string; reqId: number }> => {
+      if (onVyDraftOverride) {
+        const result = await onVyDraftOverride(vars.input);
+        return { result, scopeKey: vars.scopeKey, reqId: vars.reqId };
+      }
+      if (draftInviteOrpc) {
+        const opts = draftInviteOrpc.mutationOptions();
+        if (typeof opts.mutationFn === 'function') {
+          const result = await opts.mutationFn(vars.input, {} as never);
+          return { result, scopeKey: vars.scopeKey, reqId: vars.reqId };
         }
-      : draftInviteOrpc
-        ? {
-            ...draftInviteOrpc.mutationOptions(),
-            onSuccess: (res) => {
-              setVyDraft(res);
-            },
-            onError: (err) => {
-              toast(errorMessage(err) || t('vyUnavailableToast'), 'error');
-            },
-          }
-        : {
-            mutationFn: async (_input: SignInviteDraftInput): Promise<SignInviteDraftResult> => {
-              throw new Error(t('vyUnavailableToast'));
-            },
-            onError: () => {
-              toast(t('vyUnavailableToast'), 'error');
-            },
-          },
-  );
+      }
+      throw new Error(t('vyUnavailableToast'));
+    },
+    onSuccess: ({ result, scopeKey, reqId }) => {
+      if (reqId !== vyReqSeqRef.current) return;
+      setVyDraftState({ scopeKey, result });
+    },
+    onError: (err, vars) => {
+      if (vars.reqId !== vyReqSeqRef.current) return;
+      toast(errorMessage(err) || t('vyUnavailableToast'), 'error');
+    },
+  });
 
   const hasActiveFilters =
     branchFilter !== 'all' || statusFilter !== 'all' || searchText.trim().length > 0;
+
+  const handleRefreshStatus = () => {
+    if (envelopesOverride === undefined && hasListEnvelopes && hasAnyEnvelopeId) {
+      void envelopesQuery.refetch();
+    }
+    onRefreshBatch?.();
+  };
 
   const handleCopyReminder = async (channel: BulkRosterReminderChannel) => {
     const target = channel === 'zalo_sms' ? zaloReminder : emailReminder;
@@ -322,8 +378,8 @@ export function SignBulkRosterPanel({
 
   const handlePrintAttendance = () => {
     const vyNoteText =
-      vyDraft && vyDraft.message.trim().length > 0
-        ? `${vyDraft.subject ? `${vyDraft.subject}\n` : ''}${vyDraft.message}`
+      displayedVyCopy && displayedVyCopy.message.trim().length > 0
+        ? `${displayedVyCopy.subject ? `${displayedVyCopy.subject}\n` : ''}${displayedVyCopy.message}`
         : null;
     const html = buildBulkRosterPrintableHtml({
       batchTitle: batch.title,
@@ -332,9 +388,10 @@ export function SignBulkRosterPanel({
       branchFilterLabel: activeBranchLabel ?? t('branchAllOption'),
       statusFilterLabel:
         statusFilter === 'all'
-          ? t('summaryAll', { count: String(summary.total) })
+          ? t('summaryAll', { count: String(filteredSummary.total) })
           : t(`statusGroups.${statusFilter}`),
-      summary,
+      searchFilterLabel: searchText.trim() || null,
+      summary: filteredSummary,
       rows: filteredRows,
       locale,
       statusLabel: (status) => t(`statusGroups.${status}`),
@@ -352,7 +409,7 @@ export function SignBulkRosterPanel({
   };
 
   const handleSaveBranch = (recipientId: string, recipientName: string) => {
-    if (!canManage) return;
+    if (!canManage || isErasedRecipientName(recipientName)) return;
     const cleaned = sanitizeBranchTag(branchDraft);
     const next = { ...branchOverrides };
     if (cleaned) {
@@ -360,14 +417,14 @@ export function SignBulkRosterPanel({
     } else {
       delete next[recipientId];
     }
-    setBranchOverrides(next);
     const saved = saveBulkRosterBranchOverrides(batch.id, next);
-    setEditingRecipientId(null);
-    setBranchDraft('');
     if (!saved) {
       toast(t('branchSaveFailedToast'), 'error');
       return;
     }
+    setBranchOverrides(next);
+    setEditingRecipientId(null);
+    setBranchDraft('');
     toast(
       cleaned
         ? t('branchSavedToast', { name: recipientName })
@@ -380,35 +437,44 @@ export function SignBulkRosterPanel({
     if (!canManage) return;
     const next = { ...branchOverrides };
     delete next[recipientId];
+    const saved = saveBulkRosterBranchOverrides(batch.id, next);
+    if (!saved) {
+      toast(t('branchSaveFailedToast'), 'error');
+      return;
+    }
     setBranchOverrides(next);
-    saveBulkRosterBranchOverrides(batch.id, next);
     setEditingRecipientId(null);
     setBranchDraft('');
     toast(t('branchClearedToast', { name: recipientName }), 'success');
   };
 
   const handleAskVyReminder = () => {
-    if (aiUnavailable || vyDraftMutation.isPending) return;
+    if (vyBlockedReason !== null || vyDraftMutation.isPending) return;
     const count = reminderGroupCounts[effectiveReminderGroup];
     if (count === 0) return;
     const groupStatusName = t(`statusGroups.${effectiveReminderGroup}`);
     const scopeLabel = activeBranchLabel
       ? `${activeBranchLabel} - ${groupStatusName} (${String(count)})`
       : `${groupStatusName} (${String(count)})`;
+    const reqId = ++vyReqSeqRef.current;
     vyDraftMutation.mutate({
-      docTitle: batch.title.slice(0, 300),
-      recipientName: scopeLabel.slice(0, 200),
-      tone: 'friendly',
-      language: locale,
-      isReminder: true,
+      reqId,
+      scopeKey: currentVyScopeKey,
+      input: {
+        docTitle: batch.title.slice(0, 300),
+        recipientName: scopeLabel.slice(0, 200),
+        tone: 'friendly',
+        language: locale,
+        isReminder: true,
+      },
     });
   };
 
   const handleCopyVyDraft = async () => {
-    if (!vyDraft) return;
-    const composed = vyDraft.subject
-      ? `${vyDraft.subject}\n\n${vyDraft.message}`
-      : vyDraft.message;
+    if (!displayedVyCopy) return;
+    const composed = displayedVyCopy.subject
+      ? `${displayedVyCopy.subject}\n\n${displayedVyCopy.message}`
+      : displayedVyCopy.message;
     const copied = await copyTextToClipboard(composed);
     toast(copied ? t('vyCopiedToast') : t('copyFailedToast'), copied ? 'success' : 'error');
   };
@@ -416,6 +482,7 @@ export function SignBulkRosterPanel({
   const statusCountMap: Record<BulkRosterStatusGroup, number> = {
     signed: summary.signed,
     waiting: summary.waiting,
+    sent_unverified: summary.sentUnverified,
     declined_or_expired: summary.declinedOrExpired,
     dispatch_failed: summary.dispatchFailed,
     queued: summary.queued,
@@ -445,6 +512,19 @@ export function SignBulkRosterPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {hasListEnvelopes || onRefreshBatch ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11"
+              loading={envelopesQuery.isFetching}
+              onClick={handleRefreshStatus}
+              data-testid="sign-bulk-roster-refresh-btn"
+            >
+              {t('refreshStatusButton')}
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
@@ -474,7 +554,10 @@ export function SignBulkRosterPanel({
         <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-medium text-foreground">{t('completionLabel')}</span>
-            <span className="font-mono font-semibold tabular-nums text-foreground" data-testid="sign-bulk-roster-completion-text">
+            <span
+              className="font-mono font-semibold tabular-nums text-foreground"
+              data-testid="sign-bulk-roster-completion-text"
+            >
               {t('completionSummary', {
                 signed: String(summary.signed),
                 active: String(summary.active),
@@ -497,7 +580,10 @@ export function SignBulkRosterPanel({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1" data-testid="sign-bulk-roster-status-pills">
+          <div
+            className="flex flex-wrap items-center gap-2 pt-1"
+            data-testid="sign-bulk-roster-status-pills"
+          >
             <Button
               type="button"
               size="sm"
@@ -734,7 +820,7 @@ export function SignBulkRosterPanel({
                 variant="outline"
                 className="min-h-11 gap-1.5 text-xs"
                 disabled={
-                  !aiUnavailable &&
+                  vyBlockedReason === null &&
                   (reminderGroupCounts[effectiveReminderGroup] === 0 || vyDraftMutation.isPending)
                 }
                 loading={vyDraftMutation.isPending}
@@ -742,7 +828,9 @@ export function SignBulkRosterPanel({
                 data-testid="sign-bulk-roster-vy-draft-btn"
               >
                 <NavIcon name="appAi" className="text-proposal" />
-                <span>{vyDraftMutation.isPending ? t('vyDraftingButton') : t('vyDraftButton')}</span>
+                <span>
+                  {vyDraftMutation.isPending ? t('vyDraftingButton') : t('vyDraftButton')}
+                </span>
               </AiActionButton>
             </div>
           </div>
@@ -773,7 +861,7 @@ export function SignBulkRosterPanel({
             </div>
           ) : null}
 
-          {vyDraft ? (
+          {displayedVyCopy ? (
             <ProposalSurface
               proposed
               className="space-y-2.5 p-3"
@@ -782,19 +870,19 @@ export function SignBulkRosterPanel({
               <CoworkerAttribution
                 coworker="gm"
                 title={t('vyProposalTitle')}
-                badgeLabel={vyDraft.ai === 'used' ? t('vyProposalBadge') : t('vyRuleBadge')}
-                badgeVariant={vyDraft.ai === 'used' ? 'proposal' : 'secondary'}
-                tag={vyDraft.ai === 'used' ? 'ai' : 'rule'}
+                badgeLabel={displayedVyCopy.usedAi ? t('vyProposalBadge') : t('vyRuleBadge')}
+                badgeVariant={displayedVyCopy.usedAi ? 'proposal' : 'secondary'}
+                tag={displayedVyCopy.usedAi ? 'ai' : 'rule'}
                 source={t('vyAdvisorySource')}
               />
               <div className="space-y-1.5 rounded-md border border-border bg-card p-2.5 text-xs">
-                {vyDraft.subject ? (
+                {displayedVyCopy.subject ? (
                   <p className="font-semibold text-foreground [overflow-wrap:anywhere]">
-                    {vyDraft.subject}
+                    {displayedVyCopy.subject}
                   </p>
                 ) : null}
                 <p className="whitespace-pre-line text-foreground [overflow-wrap:anywhere]">
-                  {vyDraft.message}
+                  {displayedVyCopy.message}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -812,7 +900,7 @@ export function SignBulkRosterPanel({
                   size="sm"
                   variant="ghost"
                   className="min-h-11 text-xs"
-                  onClick={() => setVyDraft(null)}
+                  onClick={() => setVyDraftState(null)}
                   data-testid="sign-bulk-roster-vy-dismiss-btn"
                 >
                   {t('vyDismissButton')}
@@ -847,7 +935,9 @@ export function SignBulkRosterPanel({
               <TableBody>
                 {filteredRows.map((row) => {
                   const errText = formatRecipientError(row.recipient.errorCode);
-                  const isEditing = canManage && editingRecipientId === row.recipient.id;
+                  const isErased = isErasedRecipientName(row.recipient.recipientName);
+                  const canEditRowBranch = canManage && !isErased;
+                  const isEditing = canEditRowBranch && editingRecipientId === row.recipient.id;
                   const editInputId = `${idPrefix}-branch-edit-${row.recipient.id}`;
                   const sourceLabel =
                     row.branchSource === 'override'
@@ -866,7 +956,10 @@ export function SignBulkRosterPanel({
                       <TableCell data-label={t('colRow')} className="tabular-nums text-xs">
                         {String(row.recipient.rowIndex)}
                       </TableCell>
-                      <TableCell data-label={t('colName')} className="text-sm font-medium text-foreground">
+                      <TableCell
+                        data-label={t('colName')}
+                        className="text-sm font-medium text-foreground"
+                      >
                         {row.recipient.recipientName}
                       </TableCell>
                       <TableCell data-label={t('colBranch')} className="min-w-[170px]">
@@ -936,7 +1029,7 @@ export function SignBulkRosterPanel({
                             {sourceLabel ? (
                               <span className="text-xs text-muted-foreground">{sourceLabel}</span>
                             ) : null}
-                            {canManage ? (
+                            {canEditRowBranch ? (
                               <Button
                                 type="button"
                                 size="sm"
@@ -956,7 +1049,10 @@ export function SignBulkRosterPanel({
                           </div>
                         )}
                       </TableCell>
-                      <TableCell data-label={t('colContact')} className="text-xs text-muted-foreground">
+                      <TableCell
+                        data-label={t('colContact')}
+                        className="text-xs text-muted-foreground"
+                      >
                         <div>{row.recipient.recipientEmail || '-'}</div>
                         {row.recipient.recipientPhone ? (
                           <div>{row.recipient.recipientPhone}</div>

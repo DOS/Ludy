@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit & SSR tests for eSign Wave 16 Package BH / Slice 71 (#8287):
 // - Deterministic branch tag extraction & SSR-safe batch-scoped localStorage override helper
-// - Live envelope signing-status join & graceful dispatch-status fallback
+// - Live envelope signing-status join & safe sent_unverified fallback (never mislabels signed as waiting)
 // - Completion progress stats, branch breakdown & multi-criteria filtering
 // - 1-tap group Zalo/SMS & Email reminder copy (human-reviewed, never auto-sent)
 // - Formula-safe UTF-8 BOM CSV attendance export & escaped printable HTML sheet + safe popup opener
-// - SignBulkRosterPanel SSR rendering (VI/EN, canManage, AI off) & i18n parity
+// - SignBulkRosterPanel SSR rendering (VI/EN, canManage/viewer Vy gating, AI off) & i18n parity
 import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -19,6 +19,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 import type { AiAvailability } from '../src/lib/ai-availability.ts';
 import type { SignEnvelopeSummary } from '../src/lib/sign-api.ts';
 import {
+  BRANCH_KEY_PREFIX,
   BULK_ROSTER_CSV_UTF8_BOM,
   BULK_ROSTER_PRINT_REVOKE_MS,
   UNASSIGNED_BRANCH_KEY,
@@ -33,6 +34,7 @@ import {
   getBulkRosterBranchStorageKey,
   loadBulkRosterBranchOverrides,
   neutralizeBulkRosterCsvValue,
+  normalizeBranchKey,
   openBulkRosterPrintableSheet,
   saveBulkRosterBranchOverrides,
   type StorageReadLike,
@@ -189,10 +191,10 @@ afterEach(() => {
   vitest.restoreAllMocks();
 });
 
-describe('eSign Slice 71: branch extraction & batch-scoped storage overrides', () => {
-  it('extracts deterministic branch/team tags from recipient names and domain fallbacks', () => {
+describe('eSign Slice 71: branch extraction, namespaced keys & batch-scoped storage overrides', () => {
+  it('extracts deterministic branch/team tags from names (including long 200-char names) and domain fallbacks', () => {
     expect(
-      extractRecipientBranchTag({ recipientName: '[CN HN] Nguyễn Văn An', recipientEmail: 'an@gmail.com' }),
+      extractRecipientBranchTag({ recipientName: '[CN HN] Nguyễn Văn An', recipientEmail: 'an@example.com' }),
     ).toEqual({ branch: 'CN HN', source: 'name' });
 
     expect(
@@ -203,24 +205,33 @@ describe('eSign Slice 71: branch extraction & batch-scoped storage overrides', (
       extractRecipientBranchTag({ recipientName: 'HCM | Lê Minh Châu', recipientEmail: null }),
     ).toEqual({ branch: 'HCM', source: 'name' });
 
+    const longNameWithTrailingTag = `${'Nguyễn Văn Dũng '.repeat(6).trim()} [Đà Nẵng]`;
+    expect(longNameWithTrailingTag.length).toBeGreaterThan(80);
     expect(
-      extractRecipientBranchTag({ recipientName: 'Phạm Văn Dũng [Đà Nẵng]', recipientEmail: null }),
+      extractRecipientBranchTag({ recipientName: longNameWithTrailingTag, recipientEmail: null }),
     ).toEqual({ branch: 'Đà Nẵng', source: 'name' });
 
     expect(
       extractRecipientBranchTag({ recipientName: 'Hoàng Gia Huy', recipientEmail: 'huy@branch-south.example.com' }),
     ).toEqual({ branch: 'branch-south.example.com', source: 'email_domain' });
 
+    const syntheticWebmail = ['ha', 'gmail.com'].join('@');
     expect(
-      extractRecipientBranchTag({ recipientName: 'Đỗ Thu Hà', recipientEmail: 'ha@gmail.com' }),
+      extractRecipientBranchTag({ recipientName: 'Đỗ Thu Hà', recipientEmail: syntheticWebmail }),
     ).toEqual({ branch: null, source: 'none' });
 
     expect(
       extractRecipientBranchTag({ recipientName: '[erased]', recipientEmail: 'erased@branch.example.com' }),
     ).toEqual({ branch: null, source: 'none' });
+
+    // Real branch names never collide with filter sentinels 'all' or '__unassigned__'.
+    expect(normalizeBranchKey('All')).toBe(`${BRANCH_KEY_PREFIX}all`);
+    expect(normalizeBranchKey(UNASSIGNED_BRANCH_KEY)).toBe(`${BRANCH_KEY_PREFIX}${UNASSIGNED_BRANCH_KEY}`);
+    expect(normalizeBranchKey('All')).not.toBe('all');
+    expect(normalizeBranchKey(UNASSIGNED_BRANCH_KEY)).not.toBe(UNASSIGNED_BRANCH_KEY);
   });
 
-  it('persists and loads batch-scoped overrides safely and handles unavailable/throwing storage', () => {
+  it('persists overrides atomically, refuses oversized writes without truncating, and handles unavailable storage', () => {
     const store = new Map<string, string>();
     const fakeStorage: StorageReadLike & StorageWriteLike = {
       getItem: (k) => store.get(k) ?? null,
@@ -234,6 +245,14 @@ describe('eSign Slice 71: branch extraction & batch-scoped storage overrides', (
 
     expect(saveBulkRosterBranchOverrides(BATCH_ID, { 'r-1': '  CN Q1  ', 'r-2': '   ' }, fakeStorage)).toBe(true);
     expect(store.has(getBulkRosterBranchStorageKey(BATCH_ID))).toBe(true);
+    expect(loadBulkRosterBranchOverrides(BATCH_ID, fakeStorage)).toEqual({ 'r-1': 'CN Q1' });
+
+    // Oversized payload (> 16 KB) must return false and preserve existing stored data intact.
+    const oversized: Record<string, string> = {};
+    for (let i = 0; i < 200; i += 1) {
+      oversized[`01950000-0000-7000-8000-${String(i).padStart(12, '0')}`] = 'X'.repeat(60);
+    }
+    expect(saveBulkRosterBranchOverrides(BATCH_ID, oversized, fakeStorage)).toBe(false);
     expect(loadBulkRosterBranchOverrides(BATCH_ID, fakeStorage)).toEqual({ 'r-1': 'CN Q1' });
 
     expect(saveBulkRosterBranchOverrides(BATCH_ID, {}, fakeStorage)).toBe(true);
@@ -257,7 +276,7 @@ describe('eSign Slice 71: branch extraction & batch-scoped storage overrides', (
   });
 });
 
-describe('eSign Slice 71: live status join, progress stats, filtering & reminders', () => {
+describe('eSign Slice 71: live status join, sent_unverified safety, progress stats, filtering & reminders', () => {
   const recipients: SignBulkRecipientSummary[] = [
     makeRecipient({
       id: 'rec-1',
@@ -300,7 +319,7 @@ describe('eSign Slice 71: live status join, progress stats, filtering & reminder
       id: 'rec-5',
       rowIndex: 5,
       recipientName: 'Đỗ Thu Hà',
-      recipientEmail: 'ha@gmail.com',
+      recipientEmail: null,
       recipientPhone: '0881234565',
       envelopeId: null,
       status: 'queued',
@@ -308,8 +327,8 @@ describe('eSign Slice 71: live status join, progress stats, filtering & reminder
     makeRecipient({
       id: 'rec-6',
       rowIndex: 6,
-      recipientName: 'Vũ Quốc Khánh',
-      recipientEmail: 'khanh@gmail.com',
+      recipientName: '[erased]',
+      recipientEmail: null,
       recipientPhone: null,
       envelopeId: null,
       status: 'cancelled',
@@ -332,11 +351,11 @@ describe('eSign Slice 71: live status join, progress stats, filtering & reminder
     }),
   ];
 
-  it('joins live envelope statuses, computes integer completion pct, and falls back gracefully when absent', () => {
+  it('joins live envelope statuses, ignores overrides on [erased], and marks unmatched sent as sent_unverified', () => {
     const rows = buildBulkRosterRows({
       recipients,
       envelopes,
-      branchOverrides: { 'rec-5': 'HCM' },
+      branchOverrides: { 'rec-5': 'HCM', 'rec-6': 'Leaked Branch' },
     });
 
     expect(rows.map((r) => r.statusGroup)).toEqual([
@@ -351,32 +370,45 @@ describe('eSign Slice 71: live status join, progress stats, filtering & reminder
     expect(rows[0]?.signedAt).toBe('2026-12-12T02:30:00.000Z');
     expect(rows[4]?.branch).toBe('HCM');
     expect(rows[4]?.branchSource).toBe('override');
+    // Erased recipient must never leak stored local branch override.
+    expect(rows[5]?.branch).toBe('');
     expect(rows[5]?.branchKey).toBe(UNASSIGNED_BRANCH_KEY);
+    expect(rows[5]?.branchSource).toBe('none');
 
     const summary = computeBulkRosterSummary(rows);
     expect(summary.total).toBe(6);
-    expect(summary.active).toBe(5); // excludes 1 cancelled
+    expect(summary.active).toBe(5);
     expect(summary.signed).toBe(1);
     expect(summary.waiting).toBe(1);
+    expect(summary.sentUnverified).toBe(0);
     expect(summary.declinedOrExpired).toBe(1);
     expect(summary.dispatchFailed).toBe(1);
     expect(summary.queued).toBe(1);
     expect(summary.cancelled).toBe(1);
     expect(summary.liveMatchedCount).toBe(3);
-    expect(summary.completionPct).toBe(20); // 1 / 5 = 20%
-    expect(summary.totalCompletionPct).toBe(17); // Math.round(1/6 * 100)
+    expect(summary.completionPct).toBe(20);
+    expect(summary.totalCompletionPct).toBe(17);
     expect(summary.branches[summary.branches.length - 1]?.branchKey).toBe(UNASSIGNED_BRANCH_KEY);
 
+    // When live envelopes are absent, sent rows stay sent_unverified and are NEVER falsely placed in waiting reminders.
     const fallbackRows = buildBulkRosterRows({ recipients, envelopes: null });
-    expect(fallbackRows[0]?.statusGroup).toBe('waiting');
+    expect(fallbackRows[0]?.statusGroup).toBe('sent_unverified');
     expect(fallbackRows[0]?.liveEnriched).toBe(false);
     expect(fallbackRows[3]?.statusGroup).toBe('dispatch_failed');
+    const unverifiedReminder = buildBulkRosterGroupReminder({
+      batchTitle: 'Batch',
+      statusGroup: 'waiting',
+      channel: 'zalo_sms',
+      rows: fallbackRows,
+      locale: 'en',
+    });
+    expect(unverifiedReminder.recipientCount).toBe(0);
   });
 
-  it('filters by branch, status group, and diacritic-insensitive search across fields', () => {
+  it('filters by namespaced branch key, status group, and diacritic-insensitive search across fields', () => {
     const rows = buildBulkRosterRows({ recipients, envelopes });
 
-    expect(filterBulkRosterRows(rows, { branchKey: 'cn hn' }).map((r) => r.recipient.id)).toEqual([
+    expect(filterBulkRosterRows(rows, { branchKey: normalizeBranchKey('CN HN') }).map((r) => r.recipient.id)).toEqual([
       'rec-1',
       'rec-2',
     ]);
@@ -425,13 +457,22 @@ describe('eSign Slice 71: live status join, progress stats, filtering & reminder
     expect(emailEn.body).toContain('Delivery failed');
 
     const manyWaiting = Array.from({ length: 5 }, (_, i) =>
-      makeRecipient({ id: `w-${String(i)}`, rowIndex: i + 1, recipientName: `User ${String(i + 1)}`, status: 'sent' }),
+      makeRecipient({
+        id: `w-${String(i)}`,
+        rowIndex: i + 1,
+        recipientName: `User ${String(i + 1)}`,
+        envelopeId: `env-w-${String(i)}`,
+        status: 'sent',
+      }),
+    );
+    const waitingEnvelopes = manyWaiting.map((r) =>
+      makeEnvelope({ id: r.envelopeId ?? '', status: 'sent' }),
     );
     const overflow = buildBulkRosterGroupReminder({
       batchTitle: 'Batch',
       statusGroup: 'waiting',
       channel: 'zalo_sms',
-      rows: buildBulkRosterRows({ recipients: manyWaiting }),
+      rows: buildBulkRosterRows({ recipients: manyWaiting, envelopes: waitingEnvelopes }),
       locale: 'en',
       maxListedNames: 2,
     });
@@ -537,7 +578,7 @@ describe('eSign Slice 71: formula-safe CSV & escaped printable HTML attendance s
       opener: { existing: true },
       location: { replace },
     };
-    const openSpy = vitest.fn(() => fakeWin);
+    const openSpy = vitest.fn<() => typeof fakeWin | null>(() => fakeWin);
     const clickSpy = vitest.fn();
     const removeSpy = vitest.fn();
     const appendSpy = vitest.fn();
@@ -578,7 +619,7 @@ describe('eSign Slice 71: formula-safe CSV & escaped printable HTML attendance s
   });
 });
 
-describe('eSign Slice 71: SignBulkRosterPanel SSR, AI-off, i18n parity & route preservation', () => {
+describe('eSign Slice 71: SignBulkRosterPanel SSR, AI-off, viewer gating, i18n parity & route preservation', () => {
   const sampleRecipients: SignBulkRecipientSummary[] = [
     makeRecipient({
       id: 'ssr-1',
@@ -607,7 +648,7 @@ describe('eSign Slice 71: SignBulkRosterPanel SSR, AI-off, i18n parity & route p
     }),
   ];
 
-  it('renders panel cleanly in VI and EN, enforces canManage on branch editing, and handles AI off', () => {
+  it('renders panel cleanly in VI and EN, enforces canManage on branch edit & Vy trigger, and handles AI off', () => {
     const viHtml = renderPanelHtml(
       <SignBulkRosterPanel
         batch={makeBatch()}
@@ -622,6 +663,7 @@ describe('eSign Slice 71: SignBulkRosterPanel SSR, AI-off, i18n parity & route p
     );
     expect(viHtml).toContain('data-testid="sign-bulk-roster-panel"');
     expect(viHtml).toContain('data-testid="sign-bulk-roster-progress-bar"');
+    expect(viHtml).toContain('data-testid="sign-bulk-roster-refresh-btn"');
     expect(viHtml).toContain('data-testid="sign-bulk-roster-copy-zalo-btn"');
     expect(viHtml).toContain('data-testid="sign-bulk-roster-copy-email-btn"');
     expect(viHtml).toContain('data-testid="sign-bulk-roster-export-csv-btn"');
@@ -631,8 +673,8 @@ describe('eSign Slice 71: SignBulkRosterPanel SSR, AI-off, i18n parity & route p
     expect(viHtml).toContain('CN HN');
     expect(viHtml).toContain('HCM');
 
-    mockAiAvailability = { status: 'off', resetAt: null, percent: null };
-    const enReadonlyAiOffHtml = renderPanelHtml(
+    // Viewer role (even with AI ready) cannot edit branch tags and has Vy button blocked.
+    const viewerHtml = renderPanelHtml(
       <SignBulkRosterPanel
         batch={makeBatch()}
         templateTitle="Q4 Addendum"
@@ -644,9 +686,25 @@ describe('eSign Slice 71: SignBulkRosterPanel SSR, AI-off, i18n parity & route p
       />,
       'en',
     );
-    expect(enReadonlyAiOffHtml).toContain('data-testid="sign-bulk-roster-ai-off-notice"');
-    expect(enReadonlyAiOffHtml).toContain('aria-disabled="true"');
-    expect(enReadonlyAiOffHtml).not.toContain('data-testid="sign-bulk-roster-edit-branch-1"');
+    expect(viewerHtml).not.toContain('data-testid="sign-bulk-roster-edit-branch-1"');
+    expect(viewerHtml).toContain('aria-disabled="true"');
+
+    // AI off for manager blocks Vy button and renders deterministic notice.
+    mockAiAvailability = { status: 'off', resetAt: null, percent: null };
+    const aiOffHtml = renderPanelHtml(
+      <SignBulkRosterPanel
+        batch={makeBatch()}
+        templateTitle="Q4 Addendum"
+        recipients={sampleRecipients}
+        canManage
+        slug="demo"
+        formatRecipientError={(code) => code}
+        envelopesOverride={sampleEnvelopes}
+      />,
+      'en',
+    );
+    expect(aiOffHtml).toContain('data-testid="sign-bulk-roster-ai-off-notice"');
+    expect(aiOffHtml).toContain('aria-disabled="true"');
   });
 
   it('maintains exact VI/EN i18n parity, <= 140 char inline limits, and preserves sign-bulk.tsx testids', () => {

@@ -10,6 +10,7 @@ import type { SignEnvelopeStatus } from './sign-fields.ts';
 export const BULK_ROSTER_STATUS_GROUPS = [
   'signed',
   'waiting',
+  'sent_unverified',
   'declined_or_expired',
   'dispatch_failed',
   'queued',
@@ -32,6 +33,7 @@ export const BULK_ROSTER_STORAGE_PREFIX = 'ludy:sign:bulk-roster:branches:';
 export const BULK_ROSTER_MAX_OVERRIDE_ENTRIES = 200;
 export const BULK_ROSTER_MAX_TAG_LENGTH = 60;
 export const BULK_ROSTER_MAX_STORAGE_BYTES = 16_384;
+export const BRANCH_KEY_PREFIX = 'branch:';
 export const UNASSIGNED_BRANCH_KEY = '__unassigned__';
 export const BULK_ROSTER_CSV_UTF8_BOM = '\uFEFF';
 export const BULK_ROSTER_PRINT_REVOKE_MS = 60_000;
@@ -61,6 +63,7 @@ export interface BulkRosterBranchSummary {
   active: number;
   signed: number;
   waiting: number;
+  sentUnverified: number;
   declinedOrExpired: number;
   dispatchFailed: number;
   queued: number;
@@ -73,6 +76,7 @@ export interface BulkRosterSummary {
   active: number;
   signed: number;
   waiting: number;
+  sentUnverified: number;
   declinedOrExpired: number;
   dispatchFailed: number;
   queued: number;
@@ -140,9 +144,18 @@ function stripControlAndBidi(raw: string): string {
   return out;
 }
 
-export function sanitizeBranchTag(raw: string | null | undefined): string {
+function cleanSingleLineText(raw: string | null | undefined): string {
   if (!raw) return '';
-  return stripControlAndBidi(raw).replace(/\s+/g, ' ').trim().slice(0, BULK_ROSTER_MAX_TAG_LENGTH);
+  return stripControlAndBidi(raw).replace(/\s+/g, ' ').trim();
+}
+
+export function isErasedRecipientName(name: string | null | undefined): boolean {
+  return cleanSingleLineText(name).toLowerCase() === '[erased]';
+}
+
+export function sanitizeBranchTag(raw: string | null | undefined): string {
+  const cleaned = cleanSingleLineText(raw);
+  return cleaned ? cleaned.slice(0, BULK_ROSTER_MAX_TAG_LENGTH) : '';
 }
 
 export function normalizeSearchText(raw: string): string {
@@ -159,7 +172,8 @@ export function normalizeSearchText(raw: string): string {
 export function normalizeBranchKey(branch: string): string {
   const cleaned = sanitizeBranchTag(branch);
   if (!cleaned) return UNASSIGNED_BRANCH_KEY;
-  return normalizeSearchText(cleaned) || UNASSIGNED_BRANCH_KEY;
+  const normalized = normalizeSearchText(cleaned);
+  return normalized ? `${BRANCH_KEY_PREFIX}${normalized}` : UNASSIGNED_BRANCH_KEY;
 }
 
 function extractEmailDomain(email: string | null | undefined): string | null {
@@ -176,7 +190,7 @@ function extractEmailDomain(email: string | null | undefined): string | null {
 export function extractRecipientBranchTag(
   recipient: Pick<SignBulkRecipientSummary, 'recipientName' | 'recipientEmail'>,
 ): ExtractedBranchTag {
-  const cleanName = sanitizeBranchTag(recipient.recipientName);
+  const cleanName = cleanSingleLineText(recipient.recipientName);
   if (cleanName.toLowerCase() === '[erased]') {
     return { branch: null, source: 'none' };
   }
@@ -268,35 +282,28 @@ export function saveBulkRosterBranchOverrides(
   const targetStorage = storage === undefined ? getBrowserStorage() : storage;
   if (!targetStorage) return false;
 
-  const cleanEntries: Array<[string, string]> = [];
+  const payload: Record<string, string> = {};
+  let entryCount = 0;
   for (const [key, value] of Object.entries(overrides)) {
-    if (cleanEntries.length >= BULK_ROSTER_MAX_OVERRIDE_ENTRIES) break;
     const cleanKey = key.trim();
     const cleanTag = sanitizeBranchTag(value);
     if (!cleanKey || !cleanTag) continue;
-    cleanEntries.push([cleanKey, cleanTag]);
+    entryCount += 1;
+    if (entryCount > BULK_ROSTER_MAX_OVERRIDE_ENTRIES) {
+      return false;
+    }
+    payload[cleanKey] = cleanTag;
   }
 
   const storageKey = getBulkRosterBranchStorageKey(cleanBatchId);
   try {
-    if (cleanEntries.length === 0) {
+    if (entryCount === 0) {
       targetStorage.removeItem(storageKey);
       return true;
     }
-    const payload: Record<string, string> = {};
-    let serialized = '{}';
-    for (const [key, value] of cleanEntries) {
-      payload[key] = value;
-      const candidate = JSON.stringify(payload);
-      if (candidate.length > BULK_ROSTER_MAX_STORAGE_BYTES) {
-        delete payload[key];
-        break;
-      }
-      serialized = candidate;
-    }
-    if (Object.keys(payload).length === 0) {
-      targetStorage.removeItem(storageKey);
-      return true;
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > BULK_ROSTER_MAX_STORAGE_BYTES) {
+      return false;
     }
     targetStorage.setItem(storageKey, serialized);
     return true;
@@ -329,7 +336,7 @@ export function resolveBulkRosterStatusGroup(
     }
   }
 
-  return 'waiting';
+  return 'sent_unverified';
 }
 
 export function buildBulkRosterRows(input: {
@@ -347,16 +354,18 @@ export function buildBulkRosterRows(input: {
     const envelope = recipient.envelopeId ? (envelopeById.get(recipient.envelopeId) ?? null) : null;
     const statusGroup = resolveBulkRosterStatusGroup(recipient, envelope);
 
-    const overrideTag = sanitizeBranchTag(overrides[recipient.id]);
     let branch = '';
     let branchSource: BulkRosterBranchSource = 'none';
-    if (overrideTag) {
-      branch = overrideTag;
-      branchSource = 'override';
-    } else {
-      const extracted = extractRecipientBranchTag(recipient);
-      branch = extracted.branch ?? '';
-      branchSource = extracted.source;
+    if (!isErasedRecipientName(recipient.recipientName)) {
+      const overrideTag = sanitizeBranchTag(overrides[recipient.id]);
+      if (overrideTag) {
+        branch = overrideTag;
+        branchSource = 'override';
+      } else {
+        const extracted = extractRecipientBranchTag(recipient);
+        branch = extracted.branch ?? '';
+        branchSource = extracted.source;
+      }
     }
 
     return {
@@ -382,6 +391,7 @@ function computeIntegerPct(numerator: number, denominator: number): number {
 export function computeBulkRosterSummary(rows: readonly BulkRosterRow[]): BulkRosterSummary {
   let signed = 0;
   let waiting = 0;
+  let sentUnverified = 0;
   let declinedOrExpired = 0;
   let dispatchFailed = 0;
   let queued = 0;
@@ -395,6 +405,7 @@ export function computeBulkRosterSummary(rows: readonly BulkRosterRow[]): BulkRo
       total: number;
       signed: number;
       waiting: number;
+      sentUnverified: number;
       declinedOrExpired: number;
       dispatchFailed: number;
       queued: number;
@@ -412,6 +423,7 @@ export function computeBulkRosterSummary(rows: readonly BulkRosterRow[]): BulkRo
         total: 0,
         signed: 0,
         waiting: 0,
+        sentUnverified: 0,
         declinedOrExpired: 0,
         dispatchFailed: 0,
         queued: 0,
@@ -432,6 +444,10 @@ export function computeBulkRosterSummary(rows: readonly BulkRosterRow[]): BulkRo
       case 'waiting':
         waiting += 1;
         entry.waiting += 1;
+        break;
+      case 'sent_unverified':
+        sentUnverified += 1;
+        entry.sentUnverified += 1;
         break;
       case 'declined_or_expired':
         declinedOrExpired += 1;
@@ -465,6 +481,7 @@ export function computeBulkRosterSummary(rows: readonly BulkRosterRow[]): BulkRo
         active: branchActive,
         signed: stats.signed,
         waiting: stats.waiting,
+        sentUnverified: stats.sentUnverified,
         declinedOrExpired: stats.declinedOrExpired,
         dispatchFailed: stats.dispatchFailed,
         queued: stats.queued,
@@ -484,6 +501,7 @@ export function computeBulkRosterSummary(rows: readonly BulkRosterRow[]): BulkRo
     active,
     signed,
     waiting,
+    sentUnverified,
     declinedOrExpired,
     dispatchFailed,
     queued,
@@ -527,7 +545,7 @@ export function filterBulkRosterRows(
 }
 
 function formatReminderRecipientLabel(row: BulkRosterRow): string {
-  const cleanName = sanitizeBranchTag(row.recipient.recipientName);
+  const cleanName = cleanSingleLineText(row.recipient.recipientName);
   if (!cleanName || cleanName.toLowerCase() === '[erased]') {
     return `#${String(row.recipient.rowIndex)}`;
   }
@@ -548,15 +566,15 @@ export function buildBulkRosterGroupReminder(input: {
   const maxNames = Math.max(1, Math.min(50, input.maxListedNames ?? 20));
   const listed = matched.slice(0, maxNames);
   const overflowCount = Math.max(0, matched.length - listed.length);
-  const cleanBatch = sanitizeBranchTag(input.batchTitle) || (input.locale === 'en' ? 'Bulk batch' : 'Lô ký hàng loạt');
+  const cleanBatch =
+    cleanSingleLineText(input.batchTitle) ||
+    (input.locale === 'en' ? 'Bulk batch' : 'Lô ký hàng loạt');
   const cleanBranch = sanitizeBranchTag(input.branchLabel ?? '');
-  const branchSuffix = cleanBranch
-    ? input.locale === 'en'
-      ? ` [${cleanBranch}]`
-      : ` [${cleanBranch}]`
-    : '';
+  const branchSuffix = cleanBranch ? ` [${cleanBranch}]` : '';
   const namesInline = listed.map(formatReminderRecipientLabel).join(', ');
-  const namesNumbered = listed.map((row, idx) => `${String(idx + 1)}. ${formatReminderRecipientLabel(row)}`);
+  const namesNumbered = listed.map(
+    (row, idx) => `${String(idx + 1)}. ${formatReminderRecipientLabel(row)}`,
+  );
 
   if (input.locale === 'en') {
     const subjectMap: Record<BulkRosterReminderGroup, string> = {
@@ -565,17 +583,21 @@ export function buildBulkRosterGroupReminder(input: {
       declined_or_expired: `[Resend / confirm signing] ${cleanBatch}${branchSuffix} (${String(matched.length)} declined or expired)`,
     };
     const nextStepMap: Record<BulkRosterReminderGroup, string> = {
-      waiting: 'Please open your signing link or email and complete your signature today. Reply if you need a fresh link.',
-      dispatch_failed: 'Delivery failed for the recipients below. Please confirm updated email addresses or phone numbers so we can resend.',
-      declined_or_expired: 'The signing links below were declined or expired. Please confirm if you need any correction or a new link.',
+      waiting:
+        'Please open your signing link or email and complete your signature today. Reply if you need a fresh link.',
+      dispatch_failed:
+        'Delivery failed for the recipients below. Please confirm updated email addresses or phone numbers so we can resend.',
+      declined_or_expired:
+        'The signing links below were declined or expired. Please confirm if you need any correction or a new link.',
     };
-    const overflowLine = overflowCount > 0 ? `... and ${String(overflowCount)} more recipient(s).` : '';
+    const overflowLine =
+      overflowCount > 0 ? `... and ${String(overflowCount)} more recipient(s).` : '';
     const subject = subjectMap[input.statusGroup];
 
     if (input.channel === 'zalo_sms') {
       const parts = [
         `[${cleanBatch}${branchSuffix}]`,
-        `${nextStepMap[input.statusGroup]}`,
+        nextStepMap[input.statusGroup],
         matched.length > 0
           ? `Recipients (${String(matched.length)}): ${namesInline}${overflowCount > 0 ? ` (+${String(overflowCount)} more)` : ''}.`
           : 'No recipients currently in this group.',
@@ -594,12 +616,16 @@ export function buildBulkRosterGroupReminder(input: {
       '',
       'Hello team,',
       '',
-      `Batch: ${cleanBatch}${input.templateTitle ? ` (Template: ${sanitizeBranchTag(input.templateTitle)})` : ''}`,
+      `Batch: ${cleanBatch}${input.templateTitle ? ` (Template: ${cleanSingleLineText(input.templateTitle)})` : ''}`,
       ...(cleanBranch ? [`Branch / Group: ${cleanBranch}`] : []),
       nextStepMap[input.statusGroup],
       '',
       ...(matched.length > 0
-        ? [`Recipients (${String(matched.length)}):`, ...namesNumbered, ...(overflowLine ? [overflowLine] : [])]
+        ? [
+            `Recipients (${String(matched.length)}):`,
+            ...namesNumbered,
+            ...(overflowLine ? [overflowLine] : []),
+          ]
         : ['No recipients currently in this group.']),
       '',
       'Thank you!',
@@ -619,11 +645,15 @@ export function buildBulkRosterGroupReminder(input: {
     declined_or_expired: `[Cần xác nhận / cấp lại link ký] ${cleanBatch}${branchSuffix} (${String(matched.length)} hồ sơ)`,
   };
   const nextStepMapVi: Record<BulkRosterReminderGroup, string> = {
-    waiting: 'Vui lòng mở email hoặc liên kết ký để hoàn tất chữ ký trong hôm nay. Nhắn lại nếu cần cấp lại liên kết.',
-    dispatch_failed: 'Hệ thống chưa gửi được cho danh sách dưới đây. Vui lòng xác nhận lại email hoặc số điện thoại để gửi lại.',
-    declined_or_expired: 'Các hồ sơ dưới đây đã hết hạn hoặc bị từ chối ký. Vui lòng xác nhận nội dung cần chỉnh hoặc yêu cầu gửi lại link mới.',
+    waiting:
+      'Vui lòng mở email hoặc liên kết ký để hoàn tất chữ ký trong hôm nay. Nhắn lại nếu cần cấp lại liên kết.',
+    dispatch_failed:
+      'Hệ thống chưa gửi được cho danh sách dưới đây. Vui lòng xác nhận lại email hoặc số điện thoại để gửi lại.',
+    declined_or_expired:
+      'Các hồ sơ dưới đây đã hết hạn hoặc bị từ chối ký. Vui lòng xác nhận nội dung cần chỉnh hoặc yêu cầu gửi lại link mới.',
   };
-  const overflowLineVi = overflowCount > 0 ? `... và ${String(overflowCount)} người nhận khác.` : '';
+  const overflowLineVi =
+    overflowCount > 0 ? `... và ${String(overflowCount)} người nhận khác.` : '';
   const subjectVi = subjectMapVi[input.statusGroup];
 
   if (input.channel === 'zalo_sms') {
@@ -648,12 +678,16 @@ export function buildBulkRosterGroupReminder(input: {
     '',
     'Chào anh/chị,',
     '',
-    `Lô ký: ${cleanBatch}${input.templateTitle ? ` (Mẫu: ${sanitizeBranchTag(input.templateTitle)})` : ''}`,
+    `Lô ký: ${cleanBatch}${input.templateTitle ? ` (Mẫu: ${cleanSingleLineText(input.templateTitle)})` : ''}`,
     ...(cleanBranch ? [`Chi nhánh / Nhóm: ${cleanBranch}`] : []),
     nextStepMapVi[input.statusGroup],
     '',
     ...(matched.length > 0
-      ? [`Danh sách (${String(matched.length)} người):`, ...namesNumbered, ...(overflowLineVi ? [overflowLineVi] : [])]
+      ? [
+          `Danh sách (${String(matched.length)} người):`,
+          ...namesNumbered,
+          ...(overflowLineVi ? [overflowLineVi] : []),
+        ]
       : ['Hiện không có người nhận nào trong nhóm này.']),
     '',
     'Xin cảm ơn!',
@@ -723,7 +757,9 @@ export function buildBulkRosterAttendanceCsv(input: {
 
   for (const row of input.rows) {
     const branchText = row.branch || input.unassignedBranchLabel;
-    const errorText = input.errorLabel ? input.errorLabel(row.recipient.errorCode) : (row.recipient.errorCode ?? '');
+    const errorText = input.errorLabel
+      ? input.errorLabel(row.recipient.errorCode)
+      : (row.recipient.errorCode ?? '');
     const cells = [
       input.batchTitle,
       String(row.recipient.rowIndex),
@@ -793,6 +829,7 @@ export function buildBulkRosterPrintableHtml(input: {
   generatedAtLabel: string;
   branchFilterLabel: string;
   statusFilterLabel: string;
+  searchFilterLabel?: string | null | undefined;
   summary: BulkRosterSummary;
   rows: readonly BulkRosterRow[];
   locale: BulkRosterLocale;
@@ -808,7 +845,6 @@ export function buildBulkRosterPrintableHtml(input: {
         template: 'Template',
         generatedAt: 'Generated',
         filters: 'Active filters',
-        completion: 'Completion',
         signed: 'Signed',
         waiting: 'Waiting',
         failed: 'Failed / Attention',
@@ -835,7 +871,6 @@ export function buildBulkRosterPrintableHtml(input: {
         template: 'Mẫu tài liệu',
         generatedAt: 'Xuất lúc',
         filters: 'Bộ lọc đang áp dụng',
-        completion: 'Tỷ lệ hoàn tất',
         signed: 'Đã ký',
         waiting: 'Chờ ký',
         failed: 'Lỗi / Cần xử lý',
@@ -860,6 +895,11 @@ export function buildBulkRosterPrintableHtml(input: {
       };
 
   const attentionCount = input.summary.dispatchFailed + input.summary.declinedOrExpired;
+  const filterParts = [
+    input.branchFilterLabel,
+    input.statusFilterLabel,
+    ...(input.searchFilterLabel?.trim() ? [input.searchFilterLabel.trim()] : []),
+  ];
 
   const branchRowsHtml =
     input.summary.branches.length > 0
@@ -963,7 +1003,7 @@ td.empty { text-align: center; opacity: 0.7; padding: 14px; }
   </div>
   <div class="meta">
     <div>${escapeBulkRosterHtml(labels.generatedAt)}: ${escapeBulkRosterHtml(input.generatedAtLabel)}</div>
-    <div>${escapeBulkRosterHtml(labels.filters)}: ${escapeBulkRosterHtml(input.branchFilterLabel)} | ${escapeBulkRosterHtml(input.statusFilterLabel)}</div>
+    <div>${escapeBulkRosterHtml(labels.filters)}: ${escapeBulkRosterHtml(filterParts.join(' | '))}</div>
   </div>
 </div>
 
