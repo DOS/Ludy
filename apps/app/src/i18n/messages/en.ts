@@ -28842,6 +28842,8 @@ export const en = {
       PROJECT_OWNER_CANNOT_REMOVE: 'Cannot remove the project owner; change the project owner first.',
       PROJECT_PRIVATE_TEMPLATE_FORBIDDEN: 'Private projects cannot be saved as organization-wide templates.',
       PROJECT_PRIVATE_ACCEPTANCE_EXISTS: 'This project already has a shared eSign acceptance envelope and cannot become private.',
+      PROJECT_INVALID_BUDGET: 'Project budget amount and hours must be non-negative decimal values.',
+      PROJECT_CLIENT_PARTY_NOT_FOUND: 'The selected client party was not found in this organization.',
       TASK_ALREADY_IN_PROJECT: 'This task already belongs to another project.',
       COLUMN_NOT_FOUND: 'This board column was not found.',
       PROJECT_COLUMNS_MAX: 'Each project can have at most 12 board columns.',

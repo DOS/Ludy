@@ -28846,6 +28846,8 @@ export const vi = {
       PROJECT_OWNER_CANNOT_REMOVE: 'Không thể gỡ người phụ trách chính khỏi dự án; hãy đổi người phụ trách trước',
       PROJECT_PRIVATE_TEMPLATE_FORBIDDEN: 'Dự án riêng tư không thể lưu thành mẫu dùng chung cho toàn công ty',
       PROJECT_PRIVATE_ACCEPTANCE_EXISTS: 'Dự án đã có biên bản nghiệm thu eSign chia sẻ nên không thể chuyển sang riêng tư',
+      PROJECT_INVALID_BUDGET: 'Số tiền và số giờ dự toán phải là số thập phân không âm',
+      PROJECT_CLIENT_PARTY_NOT_FOUND: 'Không tìm thấy đối tác khách hàng trong tổ chức này',
       TASK_ALREADY_IN_PROJECT: 'Công việc này đã thuộc một dự án khác',
       COLUMN_NOT_FOUND: 'Không tìm thấy cột này trên bảng dự án',
       PROJECT_COLUMNS_MAX: 'Mỗi dự án chỉ có tối đa 12 cột',

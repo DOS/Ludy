@@ -139,11 +139,7 @@ suite('Wave 17B Slice 1: optional project budgets & burn nudges (Refs #8346, #83
 
   it('creates, updates, and clears optional project budgets across billing modes and client parties', async () => {
     const owner = await person('owner-crud');
-    const org = await createOrg(db, {
-      name: 'Budget Agency',
-      slug: `budget-agency-${randomUUID().slice(0, 6)}`,
-      ownerUserId: owner.userId,
-    });
+    const org = await createOrg(rt, asUser(owner.userId), 'Budget Agency');
     const clientPartyId = await seedParty(org.orgId, 'Acme Client Co');
 
     // Default project without budget has null fields and status='none'.
@@ -254,11 +250,7 @@ suite('Wave 17B Slice 1: optional project budgets & burn nudges (Refs #8346, #83
 
   it('computes exact decimal.js burn across billable/non-billable entries and emits 80%/100% projects.today nudges', async () => {
     const owner = await person('owner-burn');
-    const org = await createOrg(db, {
-      name: 'Precision Studio',
-      slug: `precision-studio-${randomUUID().slice(0, 6)}`,
-      ownerUserId: owner.userId,
-    });
+    const org = await createOrg(rt, asUser(owner.userId), 'Precision Studio');
 
     const { projectId } = await exec<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
       name: 'ERP Rollout',
@@ -397,16 +389,8 @@ suite('Wave 17B Slice 1: optional project budgets & burn nudges (Refs #8346, #83
     const viewerA = await person('viewer-a');
     const ownerB = await person('owner-b');
 
-    const orgA = await createOrg(db, {
-      name: 'Org A',
-      slug: `org-a-budget-${randomUUID().slice(0, 6)}`,
-      ownerUserId: ownerA.userId,
-    });
-    const orgB = await createOrg(db, {
-      name: 'Org B',
-      slug: `org-b-budget-${randomUUID().slice(0, 6)}`,
-      ownerUserId: ownerB.userId,
-    });
+    const orgA = await createOrg(rt, asUser(ownerA.userId), 'Org A');
+    const orgB = await createOrg(rt, asUser(ownerB.userId), 'Org B');
 
     await inviteAndJoin(orgA.orgId, ownerA.userId, memberA, 'member');
     await inviteAndJoin(orgA.orgId, ownerA.userId, viewerA, 'viewer');
