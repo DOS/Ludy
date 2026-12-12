@@ -13,8 +13,9 @@
 --       - ludy_projects.portal_deliverable_download(text,uuid,text)
 --   * ludy_projects.portal_link_open(text,text): add curated deliverables list, embedded non-OTP
 --     intakeForm metadata, and existing public eSign acceptance links on completed deliverables.
---   * ludy_kernel.org_purge restated from 20270522220000_ludy_kernel_org_purge_occasion_off.sql
---     preserving ludy_notes.todo_filter, ludy_kernel.contact_share_consent, and ludy_social.occasion_off,
+--   * ludy_kernel.org_purge restated from 20270523020000_ludy_notes_share_links.sql
+--     preserving ludy_notes.todo_filter, ludy_notes.note_share_otp, ludy_notes.note_share_link,
+--     ludy_kernel.contact_share_consent, and ludy_social.occasion_off,
 --     and adding ludy_projects.project_intake_form ahead of project.
 -- Idempotent; applied files stay untouched.
 SET LOCAL lock_timeout = '2s';
@@ -1553,9 +1554,10 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_open(text, text) TO ludy_app;
 
 -- ---------------------------------------------------------------------------
--- 9. ludy_kernel.org_purge restatement (cumulative on 20270522220000)
---    Preserves ludy_notes.todo_filter, ludy_kernel.contact_share_consent, and
---    ludy_social.occasion_off, adding ludy_projects.project_intake_form ahead of project.
+-- 9. ludy_kernel.org_purge restatement (cumulative on 20270523020000)
+--    Preserves ludy_notes.todo_filter, ludy_notes.note_share_otp, ludy_notes.note_share_link,
+--    ludy_kernel.contact_share_consent, and ludy_social.occasion_off,
+--    adding ludy_projects.project_intake_form ahead of project.
 -- ---------------------------------------------------------------------------
 
 -- migration-lint: cross-module #8342 adds ludy_projects.project_intake_form to ludy_kernel.org_purge
@@ -1611,7 +1613,7 @@ DECLARE
     'ludy_kernel.zalo_broadcast', 'ludy_kernel.zalo_broadcast_opt_out', 'ludy_kernel.zalo_broadcast_config',
     'ludy_kernel.saved_reply', 'ludy_kernel.conversation_setting', 'ludy_kernel.member_availability', 'ludy_kernel.conversation_composing', 'ludy_kernel.conversation_draft', 'ludy_kernel.contact_share_consent', 'ludy_kernel.conversation_note', 'ludy_kernel.conversation_read', 'ludy_kernel.conversation_attachment', 'ludy_kernel.conversation_message', 'ludy_kernel.conversation', 'ludy_kernel.conversation_identity', 'ludy_kernel.channel_access',
     'ludy_ads.ad_flag_setting', 'ludy_ads.ad_campaign_request', 'ludy_ads.ad_campaign_draft', 'ludy_ads.ad_spend_cap', 'ludy_ads.ad_org_setting', 'ludy_ads.ad_sync_run', 'ludy_ads.ad_spend_day', 'ludy_ads.ad_invoice', 'ludy_ads.ad_account',
-    'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
+    'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_intake_form',
     'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
