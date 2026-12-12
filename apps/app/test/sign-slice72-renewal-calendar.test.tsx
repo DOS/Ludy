@@ -888,7 +888,7 @@ describe('SignRenewalCalendar SSR rendering and i18n parity', () => {
 
   it('keeps VI/EN parity for sign.renewalCalendar without em dashes or forbidden terms', () => {
     expect(Object.keys(vi.sign.renewalCalendar).sort()).toEqual(Object.keys(en.sign.renewalCalendar).sort());
-    // Parameter names match across locales (EN may wrap a parameter in an ICU plural, VI need not).
+    // Parameter names match across locales (both wrap counts in the same ICU plural, so the typed arguments match).
     const params = (value: string) =>
       Array.from(new Set(Array.from(value.matchAll(/\{([a-z]+)\s*[,}]/gi), (match) => match[1]))).sort();
     for (const key of Object.keys(vi.sign.renewalCalendar) as Array<keyof typeof vi.sign.renewalCalendar>) {
