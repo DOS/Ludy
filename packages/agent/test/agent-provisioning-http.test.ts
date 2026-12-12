@@ -186,4 +186,91 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
   it('refuses an http gateway that is not on localhost, as the chat client does', () => {
     expect(() => createAgentProvisioningHttpClient({ ...config, gatewayUrl: 'http://gateway.example.test' })).toThrow(ExternalAgentValidationError);
   });
+
+  it('wires grant_id from POST responses into externalGrantId and omits it when absent, blank, pending, or gone (#7289)', async () => {
+    const withGrant = fakeGateway((call) =>
+      call.url.endsWith('/oauth/token')
+        ? json({ access_token: 't', expires_in: 300 })
+        : json({ agent_id: AGENT, grant_id: '  grant-123  ', role: 'vy', name: 'Vy', status: 'running' }, 201),
+    );
+    const client = createAgentProvisioningHttpClient(config, { fetch: withGrant.fetchImpl });
+    expect(await client.provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm', displayName: 'Vy', grantId: 'fallback-grant' })).toEqual({
+      externalAgentId: AGENT,
+      externalGrantId: 'grant-123',
+      status: 'active',
+    });
+    expect(await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'active', externalGrantId: 'fallback-grant' })).toEqual({
+      orgId: ORG,
+      coworkerKey: 'gm',
+      status: 'active',
+      externalAgentId: AGENT,
+      externalGrantId: 'grant-123',
+    });
+
+    const blankGrant = fakeGateway((call) =>
+      call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ agent_id: AGENT, grant_id: '   ', role: 'vy', status: 'running' }),
+    );
+    expect(await createAgentProvisioningHttpClient(config, { fetch: blankGrant.fetchImpl }).provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).toEqual({
+      externalAgentId: AGENT,
+      externalGrantId: null,
+      status: 'active',
+    });
+
+    for (const status of ['pending', 'gone']) {
+      const inactive = fakeGateway((call) =>
+        call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ agent_id: AGENT, grant_id: 'grant-should-omit', role: 'vy', status }),
+      );
+      expect(await createAgentProvisioningHttpClient(config, { fetch: inactive.fetchImpl }).provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).toEqual({
+        externalAgentId: AGENT,
+        externalGrantId: null,
+        status: 'active',
+      });
+    }
+  });
+
+  it('rejects a malformed grant_id from POST or GET responses (#7289)', async () => {
+    const badPost = fakeGateway((call) =>
+      call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ agent_id: AGENT, grant_id: 'grant\nbad', role: 'vy', status: 'running' }),
+    );
+    await expect(createAgentProvisioningHttpClient(config, { fetch: badPost.fetchImpl }).provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({
+      status: 502,
+      retryable: false,
+    });
+
+    const tooLongPost = fakeGateway((call) =>
+      call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ agent_id: AGENT, grant_id: 'g'.repeat(129), role: 'vy', status: 'running' }),
+    );
+    await expect(createAgentProvisioningHttpClient(config, { fetch: tooLongPost.fetchImpl }).provisionOrgDefault({ orgId: ORG, coworkerKey: 'gm' })).rejects.toMatchObject({
+      status: 502,
+      retryable: false,
+    });
+
+    // GET accepts a valid grant_id on a live item, ignores grant_id on pending/gone items, and rejects a malformed grant_id on a live item.
+    const validGet = fakeGateway((call) => {
+      if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+      if (call.method === 'GET') {
+        return json({
+          data: [
+            { agent_id: 'old', grant_id: 'bad\ngrant', role: 'vy', status: 'gone' },
+            { agent_id: AGENT, grant_id: 'grant-live', role: 'vy', status: 'running' },
+          ],
+        });
+      }
+      return json({ agent_id: AGENT, removed: true });
+    });
+    expect(await createAgentProvisioningHttpClient(config, { fetch: validGet.fetchImpl }).setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' })).toMatchObject({
+      externalAgentId: null,
+      externalGrantId: null,
+    });
+
+    const badGet = fakeGateway((call) =>
+      call.url.endsWith('/oauth/token')
+        ? json({ access_token: 't', expires_in: 300 })
+        : json({ data: [{ agent_id: AGENT, grant_id: 'grant\rbad', role: 'vy', status: 'running' }] }),
+    );
+    await expect(createAgentProvisioningHttpClient(config, { fetch: badGet.fetchImpl }).setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' })).rejects.toMatchObject({
+      status: 502,
+      retryable: false,
+    });
+  });
 });

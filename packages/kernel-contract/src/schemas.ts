@@ -586,8 +586,8 @@ export const OAUTH_CHANNEL_PROVIDERS = ['facebook_page', 'instagram', 'zalo_oa',
 // Accounts one OAuth grant connects in a request, one command each (#375): a Meta user may manage hundreds of Pages.
 export const OAUTH_MAX_ACCOUNTS_PER_GRANT = 100;
 // The ad platforms connected the same way (ADR-0040, #2218, #2220): the Ads screen offers them, never the Social channels one.
-// metawrite_ads, googlewrite_ads, and tiktokwrite_ads are the write connections of ad accounts (ADR-0043, W0b, #8082, #8084): the owner connects them while the org's switch is on.
-export const OAUTH_AD_PROVIDERS = ['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads'] as const;
+// metawrite_ads, googlewrite_ads, tiktokwrite_ads, and xwrite_ads are the write connections of ad accounts (ADR-0043, W0b, #8082, #8084, #8085): the owner connects them while the org's switch is on.
+export const OAUTH_AD_PROVIDERS = ['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads', 'xwrite_ads'] as const;
 export const zOAuthProvider = z.enum([...OAUTH_CHANNEL_PROVIDERS, ...OAUTH_AD_PROVIDERS]);
 export const zOAuthState = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 

@@ -28,6 +28,11 @@ import { TikTokAdManager } from './tiktok-manage.ts';
 import { TikTokAdStateReader } from './tiktok-state.ts';
 import { TIKTOK_WRITE_PROVIDER } from './tiktok-write-connector.ts';
 import { TikTokAdWriter } from './tiktok-write.ts';
+import { XAdActivator } from './x-activate.ts';
+import { XAdManager } from './x-manage.ts';
+import { XAdStateReader } from './x-state.ts';
+import { X_WRITE_PROVIDER } from './x-write-connector.ts';
+import { XAdWriter } from './x-write.ts';
 import type { AdWriter, AdWriterAccount, AdWriterVerification } from './writer.ts';
 
 export type LaunchWriter = Omit<Pick<AdWriter, 'capabilities' | 'verify' | 'resolveTargeting' | 'createCampaign' | 'createAdSet' | 'createCreative' | 'createAd' | 'findByTag'>, 'verify'> & {
@@ -60,6 +65,8 @@ export interface LaunchWritersOptions {
   google?: { clientId: string; clientSecret: string; developerToken: string; version?: string };
   // TikTok's: only a deployment that was told to launch live has it (ADS_LIVE_LAUNCH), with the write app credentials.
   tiktok?: { appId: string; appSecret: string; version?: string };
+  // X Ads v12: only when ADS_LIVE_LAUNCH is on, with the write app OAuth 2.0 client credentials.
+  x?: { clientId: string; clientSecret: string; version?: string };
 }
 
 // The launch writers of a deployment, by the provider id of the write connection they work with. A provider without one has no entry: its launches stay queued,
@@ -83,6 +90,10 @@ export function adLaunchWriters(options: LaunchWritersOptions): Readonly<Record<
     const version = options.tiktok.version;
     const tiktok = new TikTokAdWriter({ appId: options.tiktok.appId, appSecret: options.tiktok.appSecret, ...(version ? { version } : {}) });
     writers[tiktok.provider] = launchWriterOf(tiktok);
+  }
+  if (options.x) {
+    const xWriter = new XAdWriter(options.x);
+    writers[X_WRITE_PROVIDER] = launchWriterOf(xWriter);
   }
   return Object.freeze(writers);
 }
@@ -109,6 +120,10 @@ export function adPausers(options: LaunchWritersOptions): Readonly<Record<string
     const tiktok = new TikTokAdWriter({ appId: options.tiktok.appId, appSecret: options.tiktok.appSecret, ...(version ? { version } : {}) });
     pausers[tiktok.provider] = pauserOf(tiktok);
   }
+  if (options.x) {
+    const xWriter = new XAdWriter(options.x);
+    pausers[X_WRITE_PROVIDER] = pauserOf(xWriter);
+  }
   return Object.freeze(pausers);
 }
 
@@ -132,6 +147,9 @@ export function adActivators(options: LaunchWritersOptions): Readonly<Record<str
     const version = options.tiktok.version;
     activators[TIKTOK_WRITE_PROVIDER] = activatorOf(new TikTokAdActivator(version ? { version } : {}));
   }
+  if (options.x) {
+    activators[X_WRITE_PROVIDER] = activatorOf(new XAdActivator(options.x));
+  }
   return Object.freeze(activators);
 }
 
@@ -154,6 +172,9 @@ export function adStateReaders(options: LaunchWritersOptions): Readonly<Record<s
   if (options.tiktok) {
     const version = options.tiktok.version;
     readers[TIKTOK_WRITE_PROVIDER] = stateReaderOf(new TikTokAdStateReader(version ? { version } : {}));
+  }
+  if (options.x) {
+    readers[X_WRITE_PROVIDER] = stateReaderOf(new XAdStateReader(options.x));
   }
   return Object.freeze(readers);
 }
@@ -187,6 +208,11 @@ export function adManagers(options: LaunchWritersOptions): Readonly<Record<strin
     const tiktokWriter = new TikTokAdWriter({ appId: options.tiktok.appId, appSecret: options.tiktok.appSecret, ...versioned });
     const tiktokActivator = new TikTokAdActivator(versioned);
     managers[TIKTOK_WRITE_PROVIDER] = managerOf(new TikTokAdManager({ writer: tiktokWriter, activator: tiktokActivator, ...versioned }));
+  }
+  if (options.x) {
+    const xWriter = new XAdWriter(options.x);
+    const xActivator = new XAdActivator(options.x);
+    managers[X_WRITE_PROVIDER] = managerOf(new XAdManager({ ...options.x, writer: xWriter, activator: xActivator }));
   }
   return Object.freeze(managers);
 }
