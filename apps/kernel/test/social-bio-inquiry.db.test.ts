@@ -324,6 +324,9 @@ suite('bio page inquiry form end-to-end (#6828)', () => {
     expect(convRows.rows[0]?.kind).toBe('direct');
     expect(convRows.rows[0]?.status).toBe('new');
     expect(convRows.rows[0]?.tainted).toBe(true);
+    // Nobody vouched for the phone number or name the visitor typed (#8160): the thread is marked and brings no customer link.
+    const marked = await admin((c) => c.query<{ sender_unverified: boolean; party_id: string | null }>('SELECT sender_unverified, party_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [o.orgId, convId]));
+    expect(marked.rows[0]).toEqual({ sender_unverified: true, party_id: null });
     expect(convRows.rows[0]?.body).toContain('Nguyễn Minh');
     expect(convRows.rows[0]?.body).toContain('0000 000 104');
 
