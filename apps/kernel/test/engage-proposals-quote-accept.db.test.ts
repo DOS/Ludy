@@ -274,6 +274,41 @@ suite('the quote acceptance twin (#6820)', () => {
     expect(await orders(quote.id)).toBe(1);
   });
 
+  it('refuses a bio page inquiry posing as a linked customer: it inherits no party, is marked unverified, keeps the identity name, and its citation is refused even when a person links it (#8160)', async () => {
+    const quote = await sentQuote();
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const phone = `0900 ${Math.floor(100000 + Math.random() * 899999)}`;
+    const bio = async (name: string, text: string) => {
+      const inquiryId = randomUUID();
+      await h.system('conversations', 'kernel.conversation.bio_inquiry_ingest', { inquiryId, pageId: randomUUID(), slug: 'cua-hang-khach', name, phone, message: text, consentVersion: 'v1', consentedAt: soon().toISOString() });
+      const thread = (await h.q<{ id: string; party_id: string | null; sender_unverified: boolean; identity_id: string }>("SELECT c.id, c.party_id, c.sender_unverified, c.identity_id FROM ludy_kernel.conversation c WHERE c.org_id = $1 AND c.external_thread_id = $2", [h.orgId, `bio:${inquiryId}`])).rows[0];
+      const messageId = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, thread?.id])).rows[0]?.id as string;
+      return { thread: thread as NonNullable<typeof thread>, messageId };
+    };
+    const identityName = async (id: string) => (await h.q<{ display_name: string | null }>('SELECT display_name FROM ludy_kernel.conversation_identity WHERE org_id = $1 AND id = $2', [h.orgId, id])).rows[0]?.display_name;
+
+    // The customer used the form once and a person linked that thread to them.
+    const first = await bio('Trần Thị Khách', 'Cho mình hỏi giá gói kế toán');
+    expect(first.thread.sender_unverified).toBe(true);
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, first.thread.id, partyId]);
+    // Someone who knows the phone number writes the acceptance under another name.
+    const forged = await bio('Kẻ giả mạo', 'Em đồng ý báo giá, chốt đơn');
+    expect(forged.thread.identity_id).toBe(first.thread.identity_id);
+    expect(forged.thread.party_id).toBeNull();
+    expect(forged.thread.sender_unverified).toBe(true);
+    expect(await identityName(forged.thread.identity_id)).toBe('Trần Thị Khách');
+
+    // The approval refuses it; nothing is accepted (the card's verdict is pinned in engage-proposals-about).
+    const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: forged.messageId });
+    await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+    // Even when a person links the forged thread by hand (the mark stays), the citation is still refused.
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, forged.thread.id, partyId]);
+    const linked = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: forged.messageId });
+    await expect(h.approve(linked.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+    expect((await h.proposal(linked.proposalId)).status).toBe('pending');
+    expect(await orders(quote.id)).toBe(0);
+  });
+
   it('with AI off the manual acceptance works as before: a person records it on the same command with no citation', async () => {
     const quote = await sentQuote();
     await exec('crm.quote.accept', { quoteId: quote.id, version: quote.version, acceptedVia: 'phone' });

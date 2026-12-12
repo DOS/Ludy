@@ -811,6 +811,7 @@ export class FacebookPageConversations implements ConversationAdapter {
       answer = await this.graph.call<LeadgenAnswer>('GET', input.leadgenId, {
         token,
         params: { fields: 'id,created_time,field_data,form_id,ad_id,ad_name,form_name' },
+        timeoutMs: 10_000,
       });
     } catch (error) {
       const res = graphPublishResult(error);
@@ -824,7 +825,7 @@ export class FacebookPageConversations implements ConversationAdapter {
     if (returnedId !== null && returnedId !== input.leadgenId) {
       return { kind: 'failed', retry: false, code: 'LEAD_ID_MISMATCH' };
     }
-    const createdAt = atOf(answer.created_time) ?? new Date().toISOString();
+    const createdAt = atOf(answer.created_time);
     const rawFormId = idOf(answer.form_id);
     const rawAdId = idOf(answer.ad_id);
     const formId = rawFormId && META_REFERRAL_AD_ID.test(rawFormId) ? rawFormId : null;

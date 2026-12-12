@@ -5,7 +5,9 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   FACEBOOK_PAGE_INBOX_SCOPES,
+  FacebookPageConversations,
   FacebookPagePublisher,
+  Graph,
   InstagramPublisher,
   parseFacebookNotices,
   type Fetch,
@@ -140,7 +142,7 @@ describe('FacebookPageConversations.fetchLead, subscribe fallback, and read-only
   it('fetches lead answers with Bearer auth and appsecret_proof and parses fields, form_name, and ad_name', async () => {
     const calls: Array<{ url: string; auth: string | null }> = [];
     const fetchImpl: Fetch = async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url = input;
       const headers = new Headers(init?.headers);
       calls.push({ url, auth: headers.get('authorization') });
       return new Response(
@@ -237,8 +239,8 @@ describe('FacebookPageConversations.fetchLead, subscribe fallback, and read-only
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     };
 
-    const conversations = new FacebookPagePublisher({ appSecret: SECRET }, fetchImpl).conversations!;
-    await conversations.subscribe!({
+    const conversations = new FacebookPageConversations(new Graph(SECRET, undefined, fetchImpl));
+    await conversations.subscribe({
       externalAccountId: PAGE_ID,
       secret: TOKEN,
       fields: 'feed,leadgen',

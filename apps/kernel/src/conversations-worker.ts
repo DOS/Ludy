@@ -23,6 +23,7 @@ import {
   parseThreadsNotices,
   parseZaloNotice,
   type ConversationAdapter,
+  type ConversationLeadResult,
   type ConversationNotice,
 } from '@ludy/channel';
 import { sql } from 'kysely';
@@ -150,8 +151,8 @@ export const BUSINESS_LOOKUP_PER_CONNECTION = 10;
 // The most lookups one intake pass makes: each can wait on the Bot API client's 15-second deadline, so a pass that finds Telegram hanging waits 45 seconds at most, well inside its notices' lease of 120. A notice past this is
 // taken as an unknown connection (ignored); the next message of that id looks it up.
 export const BUSINESS_LOOKUP_PER_PASS = 3;
-// Maximum Meta Lead Ads Graph fetches per intake pass so a large batch stays well inside the 120s notice lease (#8175).
-export const LEAD_FETCH_PER_PASS = 10;
+// Maximum Meta Lead Ads Graph fetches per intake pass (6 x 10s timeout <= 60s, safely inside the 120s notice lease, #8175).
+export const LEAD_FETCH_PER_PASS = 6;
 const BUSINESS_LOOKUP_TRACKED = 2000;
 
 export interface BusinessLookup {
@@ -338,11 +339,17 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               );
               if (existing.exists) {
                 if (existing.conversationId && existing.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(target.orgId, 'crm', { fresh: true }))) {
-                  await deps.runtime.execute(
-                    'crm.deal.create_from_lead',
-                    { conversationId: existing.conversationId, partyId: existing.partyId, formName: existing.formName },
-                    { actor: SYSTEM, orgId: target.orgId },
-                  );
+                  try {
+                    await deps.runtime.execute(
+                      'crm.deal.create_from_lead',
+                      { conversationId: existing.conversationId, partyId: existing.partyId, formName: existing.formName },
+                      { actor: SYSTEM, orgId: target.orgId },
+                    );
+                  } catch (error) {
+                    const code = error instanceof DomainError ? error.code : 'DEAL_ERROR';
+                    log(`lead deal creation failed (${code})`);
+                    if (!isPermanent(error)) failed = true;
+                  }
                 }
                 continue;
               }
@@ -372,7 +379,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 continue;
               }
               leadFetches.left--;
-              let fetched;
+              let fetched: ConversationLeadResult;
               try {
                 fetched = await adapter.fetchLead({
                   externalAccountId: parsed.accountId,
@@ -398,7 +405,7 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                   formName: fetched.lead.formName,
                   adId: fetched.lead.adId ?? leadRef.adId ?? null,
                   adName: fetched.lead.adName,
-                  createdAt: fetched.lead.createdAt || leadRef.createdAt,
+                  createdAt: fetched.lead.createdAt || leadRef.createdAt || new Date().toISOString(),
                   fields: fetched.lead.fields,
                   receivedAt,
                 },
@@ -406,11 +413,17 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
               );
               out.stored += done.stored;
               if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(target.orgId, 'crm', { fresh: true }))) {
-                await deps.runtime.execute(
-                  'crm.deal.create_from_lead',
-                  { conversationId: done.conversationId, partyId: done.partyId, formName: done.formName },
-                  { actor: SYSTEM, orgId: target.orgId },
-                );
+                try {
+                  await deps.runtime.execute(
+                    'crm.deal.create_from_lead',
+                    { conversationId: done.conversationId, partyId: done.partyId, formName: done.formName },
+                    { actor: SYSTEM, orgId: target.orgId },
+                  );
+                } catch (error) {
+                  const code = error instanceof DomainError ? error.code : 'DEAL_ERROR';
+                  log(`lead deal creation failed (${code})`);
+                  if (!isPermanent(error)) failed = true;
+                }
               }
             }
           }

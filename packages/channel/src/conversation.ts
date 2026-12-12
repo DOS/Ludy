@@ -271,7 +271,7 @@ export interface ConversationLeadField {
 }
 export interface ConversationLeadData {
   leadgenId: string;
-  createdAt: string;
+  createdAt: string | null;
   formId: string | null;
   formName: string | null;
   adId: string | null;

@@ -218,7 +218,7 @@ suite('Meta Lead Ads intake on PostgreSQL (#8175)', () => {
 
     const fetchedLeadIds: string[] = [];
     const fetchImpl: Fetch = async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url = input;
       const match = /\/(\d+)\?/.exec(url);
       const id = match?.[1] ?? '';
       fetchedLeadIds.push(id);
