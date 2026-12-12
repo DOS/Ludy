@@ -288,7 +288,7 @@ export function SignClosedRecoveryView({
             data-testid={`sign-closed-recovery-window-${days}`}
             onClick={() => onWindowChange(days)}
           >
-            {t('windowDays', { days })}
+            {t('windowDays', { days: String(days) })}
           </Button>
         ))}
       </div>
@@ -315,12 +315,12 @@ export function SignClosedRecoveryView({
           ) : null}
           {queue.rowCount === 0 ? (
             <div data-testid="sign-closed-recovery-empty">
-              <Empty compact title={t('emptyTitle', { days: queue.windowDays })} hint={t('emptyHint')} />
+              <Empty compact title={t('emptyTitle', { days: String(queue.windowDays) })} hint={t('emptyHint')} />
             </div>
           ) : (
             <>
               <p className="text-xs text-muted-foreground" data-testid="sign-closed-recovery-summary">
-                {t('summaryLine', { count: queue.rowCount, days: queue.windowDays })}
+                {t('summaryLine', { count: queue.rowCount, days: String(queue.windowDays) })}
               </p>
               {queue.groups
                 .filter((group) => group.rows.length > 0)
@@ -369,7 +369,7 @@ export function SignClosedRecoveryView({
                           data-testid={`sign-closed-recovery-more-${group.reason}`}
                           onClick={() => onShowMore(group.reason)}
                         >
-                          {t('showMore', { count: group.rows.length - visible.length })}
+                          {t('showMore', { count: String(group.rows.length - visible.length) })}
                         </Button>
                       ) : null}
                     </section>
@@ -502,7 +502,7 @@ export function SignClosedRecoveryPanel({
   const [vyKey, setVyKey] = useState<string | null>(null);
   const vyMutation = useMutation(
     draftOrpc
-      ? { ...draftOrpc.mutationOptions(), onError: (err: unknown) => toast(errorMessage(err), 'error') }
+      ? { ...draftOrpc.mutationOptions(), onError: (err) => toast(errorMessage(err), 'error') }
       : {
           mutationFn: async (_input: SignInviteDraftInput): Promise<SignInviteDraftResult> => {
             throw new Error('sign.ai.draft_invite unavailable');
