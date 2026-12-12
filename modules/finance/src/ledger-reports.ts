@@ -151,7 +151,9 @@ async function loadLedgerData(ctx: QueryContext, periodText: string, legalEntity
     .orderBy('l.line_no')
     .limit(LEDGER_LINE_LIMIT + 1);
 
-  // The same entry filter for the probe, which counts the lines the statement would read.
+  // The same entry filter for the probe, which counts the lines the statement would read. For one account that is every line of each entry touching it, not only the account's own lines: the counter-account
+  // column of a line is the set of accounts on the other side of its entry, so those lines are what the answer is built from and what the limit must bound (#8172). Counting only the account's own lines
+  // would let any number of other lines through.
   const accountEntries =
     accounts === undefined
       ? sql``
