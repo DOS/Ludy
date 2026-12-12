@@ -163,7 +163,7 @@ export function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel
           </Button>
         </div>
       </form>
-      <div role="status" aria-live="polite" data-testid="ideas-suggest-results">
+      <div role="status" aria-live="polite" aria-atomic="false" data-testid="ideas-suggest-results">
         {ideas.length > 0 && (
           <ProposalSurface proposed className="space-y-3" data-testid="ideas-suggest-surface">
             <CoworkerAttribution

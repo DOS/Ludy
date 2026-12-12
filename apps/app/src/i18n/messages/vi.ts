@@ -27884,8 +27884,8 @@ export const vi = {
     aiRewrite: 'Nhờ {name} viết lại',
     aiRewrites: { shorten: 'Rút gọn cho vừa kênh', formal: 'Trang trọng hơn', casual: 'Thân mật hơn', translate_en: 'Dịch sang tiếng Anh', translate_vi: 'Dịch sang tiếng Việt', proofread: 'Soát chính tả, dấu câu' },
     // An AI proofread (#1167): what it would change, as a word diff.
-    aiProofreadHint: 'Đồng nghiệp AI {marketing} chỉ sửa chính tả, dấu tiếng Việt, khoảng trắng và dấu câu; liên kết, hashtag, tài khoản được nhắc (@), con số, giá và emoji được giữ nguyên. Bài có dùng chữ của AI sẽ được đánh dấu và vẫn cần người duyệt.',
-    aiProofreadClean: '{marketing} không thấy lỗi chính tả hay dấu câu nào cần sửa.',
+    aiProofreadHint: 'Đồng nghiệp AI {name} chỉ sửa chính tả, dấu tiếng Việt, khoảng trắng và dấu câu; liên kết, hashtag, tài khoản được nhắc (@), con số, giá và emoji được giữ nguyên. Bài có dùng chữ của AI sẽ được đánh dấu và vẫn cần người duyệt.',
+    aiProofreadClean: '{name} không thấy lỗi chính tả hay dấu câu nào cần sửa.',
     aiProofreadApply: 'Áp dụng',
     aiRewriteHint: 'Gợi ý của {name}; hãy đọc kỹ trước khi dùng. Bài có nội dung do {name} viết sẽ được đánh dấu và cần người duyệt.',
     aiRewriteUse: 'Dùng bản này',

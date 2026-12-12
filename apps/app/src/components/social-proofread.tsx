@@ -43,7 +43,7 @@ export function ProofreadProposal({
   if (!diff) {
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-sm text-foreground">{t('aiProofreadClean')}</p>
+        <p className="text-sm text-foreground">{t('aiProofreadClean', { name: coworkerName })}</p>
         <Button variant="ghost" size="sm" onClick={onDiscard}>
           {t('aiRewriteDrop')}
         </Button>
@@ -62,7 +62,7 @@ export function ProofreadProposal({
           <DiffText parts={diff.body} />
         </p>
       )}
-      <p className="text-xs text-subtle-foreground">{outdated ? t('aiRewriteOutdated', { name: coworkerName }) : t('aiProofreadHint')}</p>
+      <p className="text-xs text-subtle-foreground">{t(outdated ? 'aiRewriteOutdated' : 'aiProofreadHint', { name: coworkerName })}</p>
       <div className="flex gap-2">
         <Button size="sm" disabled={outdated} onClick={onApply}>
           {t('aiProofreadApply')}

@@ -27880,8 +27880,8 @@ export const en = {
     aiRewrite: 'Rewrite with {name}',
     aiRewrites: { shorten: 'Shorten to fit', formal: 'More formal', casual: 'More casual', translate_en: 'Translate to English', translate_vi: 'Translate to Vietnamese', proofread: 'Fix spelling and punctuation' },
     // An AI proofread (#1167): what it would change, as a word diff.
-    aiProofreadHint: '{marketing}, your AI coworker, fixes only spelling, diacritics, spacing and punctuation; links, hashtags, mentions, numbers, prices and emoji stay as they are. A post with AI text is marked so and still needs a reviewer.',
-    aiProofreadClean: '{marketing} found no spelling or punctuation to fix.',
+    aiProofreadHint: '{name}, your AI coworker, fixes only spelling, diacritics, spacing and punctuation; links, hashtags, mentions, numbers, prices and emoji stay as they are. A post with AI text is marked so and still needs a reviewer.',
+    aiProofreadClean: '{name} found no spelling or punctuation to fix.',
     aiProofreadApply: 'Apply',
     aiRewriteHint: 'A suggestion from {name}; read it before using it. A post with text by {name} is marked so and still needs a reviewer.',
     aiRewriteUse: 'Use this',

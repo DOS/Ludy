@@ -25,7 +25,7 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  harness.queryClient = new QC();
+  harness.queryClient = new QC({ defaultOptions: { queries: { retry: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_target, prop: string) => {
@@ -50,7 +50,11 @@ vi.mock('../src/lib/api.ts', async () => {
     queryClient: harness.queryClient,
     errorMessage: (e: unknown) => String(e),
     fetchFile: () => Promise.reject(new Error('not fetched')),
+    fetchConversationImage: () => Promise.reject(new Error('not fetched')),
     uploadFiles: () => Promise.reject(new Error('not uploaded')),
+    isStepUpRequired: () => false,
+    isUnauthenticated: () => false,
+    takeOrgLeftNotice: () => null,
     fetchEmailPreviewTicket: vi.fn(),
     isTrustedEmailPreviewUrl: () => true,
     client: {
@@ -198,15 +202,23 @@ const sampleCampaign = (over: Partial<EmailCampaign> = {}): EmailCampaign => ({
   subject: 'Ưu đãi tháng 10',
   preheader: 'Giảm 20% cuối tuần',
   blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
-  status: 'draft',
   revision: 1,
+  contentHash: '0'.repeat(64),
+  status: 'draft',
   aiDrafted: true,
-  queuedCount: 0,
-  totalRecipients: 120,
   scheduledAt: null,
-  approvedAt: null,
+  startedAt: null,
+  sentAt: null,
+  pausedAt: null,
+  pauseReason: null,
+  cancelledAt: null,
+  totalRecipients: 120,
+  queuedCount: 0,
+  skippedCount: 0,
+  createdBy: '99999999-9999-4999-8999-999999999999',
   createdAt: '2026-12-10T08:00:00.000Z',
   updatedAt: '2026-12-10T08:00:00.000Z',
+  lintIssues: [],
   ...over,
 });
 

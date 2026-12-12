@@ -112,10 +112,15 @@ function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: st
 }
 
 // What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether the marketing coworker drafted it (DESIGN.md 5.6, #8204).
-export function CampaignSenderSummary({ campaign }: { campaign: Pick<EmailCampaign, 'fromLocalPart' | 'replyTo' | 'aiDrafted'> }) {
+export function CampaignSenderSummary({
+  campaign,
+}: {
+  campaign: Pick<EmailCampaign, 'fromLocalPart' | 'replyTo' | 'aiDrafted'> & { status?: EmailCampaign['status'] };
+}) {
   const t = useTranslations('email.campaigns');
   const tSurface = useTranslations('proposalSurface');
   const marketingName = useCoworkerNames().marketing;
+  const isUnapproved = campaign.status === undefined || campaign.status === 'draft' || campaign.status === 'in_review';
   return (
     <div className="space-y-2 rounded-md border border-border p-3 text-sm" data-testid="email-campaign-detail-sender">
       <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[auto_1fr]">
@@ -125,7 +130,7 @@ export function CampaignSenderSummary({ campaign }: { campaign: Pick<EmailCampai
         <dd className="break-all text-foreground">{campaign.replyTo ?? t('detailReplyToNone')}</dd>
       </dl>
       {campaign.aiDrafted && (
-        <ProposalSurface proposed className="p-3" role="note" data-testid="email-campaign-detail-ai">
+        <ProposalSurface proposed={isUnapproved} className="p-3" role="note" data-testid="email-campaign-detail-ai">
           <CoworkerAttribution
             coworker="marketing"
             badgeLabel={tSurface('draftLabels.draftedBy', { name: marketingName })}
@@ -927,7 +932,7 @@ export function EmailCampaignsPanel({
                       </AiActionButton>
                     </div>
 
-                    <div role="status" aria-live="polite" data-testid="email-campaign-subject-variants">
+                    <div role="status" aria-live="polite" aria-atomic="false" data-testid="email-campaign-subject-variants">
                       {subjectVariants.length > 0 && (
                         <ProposalSurface proposed className="space-y-2 p-3">
                           <CoworkerAttribution

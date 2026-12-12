@@ -1730,7 +1730,7 @@ export function AiRewrite({ id, text, title, connectionId, onAccept }: { id?: st
         </Button>
       </div>
       {rewrite.error && <ErrorText>{errorMessage(rewrite.error)}</ErrorText>}
-      <div role="status" aria-live="polite" data-testid="ai-rewrite-result">
+      <div role="status" aria-live="polite" aria-atomic="false" data-testid="ai-rewrite-result">
         {rewrite.data && (
           <ProposalSurface proposed className="space-y-2.5 p-3" data-testid="ai-rewrite-proposal">
             <CoworkerAttribution
