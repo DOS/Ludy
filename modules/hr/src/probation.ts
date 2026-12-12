@@ -626,6 +626,7 @@ async function loadProbationDueQueue(
   const [
     tenantRow,
     employees,
+    employeeEntities,
     latestEmployments,
     latestReviews,
     memberRows,
@@ -639,6 +640,14 @@ async function loadProbationDueQueue(
       .where('org_id', '=', ctx.orgId)
       .executeTakeFirst(),
     empQuery.execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['user_id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', 'is not', null)
+      .where('status', '=', 'active')
+      .where('erased_at', 'is', null)
+      .execute(),
     ctx.trx
       .selectFrom('ludy_hr.payroll_employment')
       .distinctOn('employee_id')
@@ -700,12 +709,23 @@ async function loadProbationDueQueue(
     arr.push(ra.legal_entity_id);
     assignmentsByUser.set(ra.user_id, arr);
   }
+  const employeeEntityIdsByUser = new Map<string, Set<string>>();
+  for (const row of employeeEntities) {
+    if (row.user_id === null) continue;
+    const set = employeeEntityIdsByUser.get(row.user_id) ?? new Set<string>();
+    set.add(row.legal_entity_id);
+    employeeEntityIdsByUser.set(row.user_id, set);
+  }
   const inLeScope = (userId: string, legalEntityId: string): boolean => {
     const role = roleByUserId.get(userId);
-    if (role === 'owner' || role === 'admin') return true;
+    if (!role) return false;
+    if (role === 'owner') return true;
     const raList = assignmentsByUser.get(userId);
-    if (!raList || raList.length === 0 || raList.some((id) => id === null)) return true;
-    return raList.includes(legalEntityId);
+    if (raList && raList.length > 0) {
+      return raList.includes(null) || raList.includes(legalEntityId);
+    }
+    if (role === 'admin') return true;
+    return employeeEntityIdsByUser.get(userId)?.has(legalEntityId) ?? false;
   };
 
   const standingChannels = chatChannels.filter((c) => {

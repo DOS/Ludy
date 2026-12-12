@@ -644,4 +644,77 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       exec('scopedAdmin', 'hr.probation.reminders.send', { legalEntityId: legalEntityBId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
+
+  it('blocks cross-entity personal manager channel routing when plain-member manager belongs to another legal entity without role_assignment', async () => {
+    const today = vietnamToday();
+    const zaloCh = await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+      { kind: 'zalo_oa', label: 'Cross-LE Zalo OA', oaAccessToken: ZALO_OA_TOKEN },
+    );
+
+    // mgrNoOptIn is a plain 'member' whose active employee row is in Entity B (and has zero role_assignment rows).
+    await exec<HrSelfChatLinkState>('mgrNoOptIn', 'hr.self.chat_link.save', {
+      channelId: zaloCh.id,
+      externalChatId: ZALO_USER_ID,
+      consentAccepted: true,
+    });
+
+    // Assign mgrNoOptIn as manager of a department in Entity A and add a due probation employee in Entity A.
+    const crossDeptRes = await adminPool.query<{ id: string }>(
+      `INSERT INTO ludy_hr.department (org_id, legal_entity_id, name, manager_user_id)
+       VALUES ($1, $2, 'Phong Cheo LE', $3) RETURNING id`,
+      [orgId, legalEntityId, users.mgrNoOptIn],
+    );
+    const crossDeptId = crossDeptRes.rows[0]!.id;
+    const empInEntityA = await createEmployeeWithProbation({
+      name: 'Nhan vien Entity A',
+      departmentId: crossDeptId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -60)!,
+      probationEndOn: addCalendarDaysIso(today, 0)!,
+    });
+
+    try {
+      const queue = await query<HrProbationDueQueueView>('owner', 'hr.probation.due_queue', {
+        legalEntityId,
+      });
+      const entry = queue.items.find((i) => i.employeeId === empInEntityA)!;
+      expect(entry.managerUserId).toBe(users.mgrNoOptIn);
+      expect(entry.hasManagerChatOptIn).toBe(false);
+
+      // Without org Slack/Telegram admin fallback, reminder is skipped rather than leaking Entity A to Entity B manager.
+      const blockedSend = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {
+        employeeIds: [empInEntityA],
+      });
+      expect(blockedSend.queuedCount).toBe(0);
+      expect(blockedSend.skippedNoChannelCount).toBe(1);
+
+      // With org Slack fallback enabled, it routes to org admin channel (recipient_user_id = null), never mgrNoOptIn.
+      await saveHrChatChannel(
+        apiDeps(),
+        { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+        { kind: 'slack', label: 'HR Slack Fallback', webhookUrl: SLACK_URL },
+      );
+      const fallbackSend = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {
+        employeeIds: [empInEntityA],
+      });
+      expect(fallbackSend.queuedCount).toBe(1);
+
+      const deliveries = await adminPool.query<{ recipient_user_id: string | null }>(
+        `SELECT recipient_user_id FROM ludy_hr.chat_delivery WHERE org_id = $1 AND dedupe_key = $2`,
+        [orgId, `prob_rem:${empInEntityA}:due_or_overdue:${today}`],
+      );
+      expect(deliveries.rows).toEqual([{ recipient_user_id: null }]);
+    } finally {
+      await adminPool.query(
+        `DELETE FROM ludy_hr.payroll_employee WHERE org_id = $1 AND id = $2`,
+        [orgId, empInEntityA],
+      );
+      await adminPool.query(
+        `DELETE FROM ludy_hr.department WHERE org_id = $1 AND id = $2`,
+        [orgId, crossDeptId],
+      );
+    }
+  });
 });
