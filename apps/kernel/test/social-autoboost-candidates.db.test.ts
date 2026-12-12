@@ -211,7 +211,7 @@ suite('social autoboost candidates on PostgreSQL (#6539)', () => {
     );
     // A permalink, an http link or the post's link on a frozen variant that has none is never a destination for a link goal: those posts come back marked, unlinked, to be skipped and logged.
     expect(pairs(traffic.filter((x) => x.skip === 'no_own_link'))).toEqual(sorted([[frozenBare.postId, null], [onlyPermalink.postId, null], [insecure.postId, null]]));
-    expect(traffic.some((x) => x.linkUrl?.includes('facebook.com'))).toBe(false);
+    expect(traffic.some((x) => x.linkUrl !== null && new URL(x.linkUrl).hostname.endsWith('facebook.com'))).toBe(false);
     // The Messages goal needs no link: nothing is marked, the post's own link still goes first, and the permalink stands in only where there is none.
     const messages = await ask(o, { limit: 20, requireLink: false });
     expect(messages.every((x) => x.skip === undefined)).toBe(true);
