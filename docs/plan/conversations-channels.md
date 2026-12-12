@@ -14,7 +14,8 @@ Ranked for Vietnamese one-person companies and SMEs ("fit" is how much of their 
 | 4 | **Telegram** (bot chats, then Telegram Business) | Low to medium; strong in some communities, trading and tech | Yes: Bot API, webhook with a secret header | None for a bot; Telegram Premium on the owner's own account for Business mode [S] | Free for the business; Ludy never turns on paid broadcasts [O] | **Build** | P2 |
 | 5 | **Threads** (replies) | Low to medium; cheap because it reuses Meta's machinery | Yes: read and manage replies on the business's own posts [O] | New scopes, so a reconnect | Free | **Build** | P2 |
 | 6 | **YouTube** (comments) | Medium for creators and product-video sellers | Yes: Data API v3 comments, no push found [U] | Quota: 10,000 units a day per project [O]; a quota extension for Ludy Cloud | Free inside the quota | **Build** | P2 |
-| 7 | **Google Business Profile** (Google Maps reviews) | High for local shops, F&B, clinics and service SMEs | Yes: My Business API v4 reviews list and reply, polling (no webhook) [O] | Google Basic API Access approval for the project (same gate as GBP posts) | Free | **Build** (owner decision 2026-12-06, #6827) | P2 |
+| 7 | **Meta Lead Ads** (Facebook and Instagram lead forms) | High: shops and service SMEs run lead-form ads monthly and lose leads when copied late | Yes: Page `leadgen` webhook and `GET /{leadgen_id}` with Page token [M], [live] | Existing Facebook Page connection plus `leads_retrieval` permission (Meta App Review for Ludy Cloud) [U] | The business's own ad spend; no Ludy API fee | **Build** (owner decision 2026-12-12, #8175) | P1 |
+| 8 | **Google Business Profile** (Google Maps reviews) | High for local shops, F&B, clinics and service SMEs | Yes: My Business API v4 reviews list and reply, polling (no webhook) [O] | Google Basic API Access approval for the project (same gate as GBP posts) | Free | **Build** (owner decision 2026-12-06, #6827) | P2 |
 
 Left out, with reasons, in section 8: Zalo personal accounts, Viber, LINE, SMS, Instagram and Facebook (already built), email (built), Telegram groups, WhatsApp templates and marketing broadcasts.
 
@@ -257,6 +258,24 @@ The fit is the highest of any channel here for hộ kinh doanh (most of their cu
 - Wake event `engage.review_new` registered in `ENGAGE_WAKE_RULES`, `LINE_WAKE_EVENTS`, `ludy_kernel.mcp_wake_event_type` (migration `20270508150000`), and `kernel.wake.conversations` (`reviews: [{ id, since }]`).
 - Live check on a real location waits for Google Basic API Access approval (person-only step).
 
+### 4.8 Meta Lead Ads: Facebook and Instagram lead forms (build, P1, #8175)
+
+**Why (owner decision 2026-12-12, Engage PO popup).** Vietnamese shops and service SMEs run Facebook and Instagram lead-form ads every month and often copy leads out of Meta Business Suite or downloaded CSVs days late, losing customers who expect a call within hours. Ludy already connects Facebook Pages (`facebook_page` in `packages/channel/src/meta.ts`) with a public webhook (`POST /api/channels/facebook/webhook`), so lead forms reuse the connected Page with no new connection screen and no extra setting.
+
+| Need | What | Tag |
+|---|---|---|
+| Scope | `leads_retrieval` requested as an optional scope alongside the Page inbox scopes (`pages_manage_metadata`, `pages_show_list`, `pages_read_engagement`; exact live set [U]). A Page with lead forms starts delivering once the owner re-consents the permission | [U], [live] |
+| Subscribe | Subscribe the Page to `leadgen` alongside `feed`, `messages` and `message_echoes` (`POST /{page-id}/subscribed_apps`) when `leads_retrieval` is granted; falls back cleanly without `leadgen` if Meta refuses the field | [M], [live] |
+| Webhook | Existing `POST /api/channels/facebook/webhook` (`X-Hub-Signature-256` over raw bytes, replay window). `entry[].changes[]` with `field = leadgen` carries only ids (`leadgen_id`, `page_id`, `form_id`, `ad_id`, `created_time`) and zero form answers | [M], [live] |
+| Fetch lead | Worker opens the Page's sealed credential and calls `GET /{leadgen_id}?fields=id,created_time,field_data,form_id,ad_id,ad_name,form_name` through the Graph client (`graph.facebook.com` only, `appsecret_proof` attached). Deduplicated by `leadgen_id` before fetching and in the database | [M], [live] |
+| Thread model | One read-only conversation of `kind = lead` on the Page's connection, with `sender_unverified = true` (so a lead form can never spoof a verified quote-acceptance citation). Form answers are stored as one inbound tainted message; `lead_form_name`, `lead_ad_name` and `lead_form_id` provide context | [docs] |
+| Reply | None (`REPLY_NOT_SUPPORTED`): Meta Lead Ads has no reply path. The inbox renders a read-only Lead card with no reply box; assign, note, follow-up task, link contact, resolve and erase work as on any thread | [docs] |
+| Contact and deal | Deterministic with AI off: match an existing contact (`party`) by `phone_key` or normalized email, or create a new person party with `source_trust = external`, link it to the thread, and open a deal in the first open stage of the org's pipeline titled from `form_name` (Vietnamese default when missing) | [docs] |
+| Retention and erasure | Default inbox retention applies; revoking the Page connection or erasing the contact removes the lead thread and its personal data as for any other conversation. Lead form answers never appear in `audit_event`, wake bodies or logs | [docs] |
+| Home and AI coworker | Home "Hôm nay" counts open `lead` threads older than 1 hour with no note, task, quote or booking ("N khách để lại thông tin chưa ai liên hệ"). Dy wakes on `engage.lead_new` (`{ conversation_id, source, since }`, PR 2), reads the lead, and proposes a call task, booking or quote mail; nothing reaches the lead without a person's approval | [docs] |
+
+**Legal and owner prerequisites:** Meta App Review for `leads_retrieval` (owner action), live check on a real Page and form (#591), and lawyer review (#62) of lead form consent wording under Decree 13/2023 and follow-up contact under Decree 91/2020.
+
 ## 5. Who pays what
 
 | Channel | Who pays | What | Could it cost Ludy? |
@@ -267,6 +286,7 @@ The fit is the highest of any channel here for hộ kinh doanh (most of their cu
 | Threads | Nobody | Free | No |
 | YouTube | Nobody | Quota, not money; Ludy Cloud needs an extension (time) | No |
 | Google Business Profile | Nobody | Free under Basic API Access (rate-limited per location) | No |
+| Meta Lead Ads | The business, on its own Meta Ads account | Ad spend only; webhook and lead fetch carry no per-lead API fee | No |
 | All | **The AI draft**: model tokens through the AI budget meter, as today | A cost per draft, bounded by the org's monthly AI budget and half the daily limit | Only the existing metered AI cost, which the owner already approved |
 
 If any build issue finds a fee that would land on Ludy (an API plan, a partner fee, a per-message charge on Ludy's own account), it stops and the PO asks the owner. Nothing in this plan needs that approval today.
@@ -278,6 +298,7 @@ If any build issue finds a fee that would land on Ludy (an API plan, a partner f
 - **TikTok:** a TikTok Business Account, Ludy's app registered with TikTok and an application for Business Messaging access.
 - **Threads and YouTube:** the same apps Ludy already uses, with the extra scopes added and approved (App Review for Threads' reply scopes [U]; Google verification for the comment scope [U]); for YouTube on Ludy Cloud, a quota extension request.
 - **Google Business Profile:** Basic API Access approval on the Google Cloud project (`CHANNEL_GOOGLE_BUSINESS=true`) and a person's live check on a real verified location (#6827).
+- **Meta Lead Ads:** Meta App Review for `leads_retrieval` on the existing Meta Pages app, re-consenting the connected Page, and a person's live check with Meta's Lead Ads Testing Tool (#591, #8175).
 - **Legal:** the lawyer's read of Meta's and TikTok's rules on stored customer messages, already queued in [conversations.md](conversations.md) section 12, before Ludy Cloud serves other businesses.
 
 ## 7. The live check
@@ -294,6 +315,7 @@ The rows each runbook must settle (**[PERSON]** acts, **[AGENT]** reads the logs
 | Threads | The reply scopes granted; replies read and webhooked; the reply publishing limit; hide and unhide of a top-level reply; the webhook signing secret |
 | YouTube | The scope and verification state; units used by one poll and one reply against the day's quota; a reply appears on YouTube; polling interval against the budget |
 | Google Business Profile | Basic API Access active; reviews poll bounded per location; star rating and comment appear in Hộp thư; a reply appears on Google Maps; existing owner reply echoes as outbound |
+| Meta Lead Ads | Page subscribed to `leadgen` with `leads_retrieval`; test lead from Meta Lead Ads Testing Tool arrives in Hộp thư within 2 minutes as a read-only `lead` thread with linked contact and first-stage deal; duplicate delivery creates nothing new; disconnect and contact erasure remove all personal data |
 
 ## 8. What is left out, and why
 
@@ -318,6 +340,7 @@ Each channel is one end-to-end issue (migration if any, server, contract, UI, te
 | 4 | [#3134](https://github.com/DOS/Ludy/issues/3134) YouTube (P2) | Needs the polling reconcile and the quota budget, which is its own design; quota extension in parallel |
 | 5 | [#3135](https://github.com/DOS/Ludy/issues/3135) TikTok (P2, access-gated) | Starts when access is granted; its first step is reading the pages and applying (owner action) |
 | 6 | [#6827](https://github.com/DOS/Ludy/issues/6827) Google Business Profile reviews (P2, Basic API Access gated) | Owner decision 2026-12-06; reuses `business.manage` grant and sealed tokens, wakes `engage.review_new` for Dy |
+| 7 | [#8175](https://github.com/DOS/Ludy/issues/8175) Meta Lead Ads (P1, `leads_retrieval` App Review gated) | Owner decision 2026-12-12; reuses connected Facebook Page and webhook, lands as read-only `lead` thread with deterministic contact and first-stage deal, wakes `engage.lead_new` for Dy |
 | later | Marketplaces, no issue yet | After #2523 and #2522 (section 4.6) |
 
 Every issue starts by reading the official pages and upgrading the tags of its section (section 2), and ends with its live-check runbook (section 7).

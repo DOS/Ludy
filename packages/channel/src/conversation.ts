@@ -5,7 +5,16 @@
 // is never retried by the caller after an unknown answer.
 import { randomBytes } from 'node:crypto';
 
-export type ConversationKindId = 'comment_thread' | 'direct' | 'email';
+export type ConversationKindId = 'comment_thread' | 'direct' | 'email' | 'lead';
+
+// A Meta Lead Ads webhook reference (#8175): ids and timestamp only; zero form answers travel in the webhook or job payload.
+export interface InboundLeadRef {
+  leadgenId: string;
+  pageId: string;
+  formId?: string | undefined;
+  adId?: string | undefined;
+  createdAt: string;
+}
 
 // One thing a notice told us. `contact` is the customer of the thread; `direction` out is the org's own message seen from
 // the platform's inbox (an echo).
@@ -71,6 +80,8 @@ export interface ConversationNotice {
   // connection as enabled; and a change of that state, which the worker records through the connection's own command, never by itself.
   businessConnectionId?: string | undefined;
   businessState?: ConversationBusinessState | undefined;
+  // Meta Lead Ads webhook references (#8175): ids and timestamp only; worker fetches full form answers via Graph API.
+  leads?: InboundLeadRef[] | undefined;
 }
 
 export class ConversationNoticeError extends Error {
@@ -253,6 +264,31 @@ export type ConversationBusinessLookupResult =
   // `retry` is for the log only: the worker asks again no sooner than its window, whatever the answer. `code` is a short code, never a platform's words or an address.
   | { kind: 'failed'; retry: boolean; code: string };
 
+// One tainted question/answer pair from a Meta Lead Ads form submission (#8175).
+export interface ConversationLeadField {
+  name: string;
+  values: string[];
+}
+export interface ConversationLeadData {
+  leadgenId: string;
+  createdAt: string;
+  formId: string | null;
+  formName: string | null;
+  adId: string | null;
+  adName: string | null;
+  fields: ConversationLeadField[];
+}
+export interface ConversationLeadInput {
+  externalAccountId: string;
+  // The opened credential (the provider's own JSON); never logged or stored by the adapter.
+  secret: string;
+  leadgenId: string;
+}
+export type ConversationLeadResult =
+  | { kind: 'ok'; lead: ConversationLeadData }
+  // `code` is a short code, never Meta's message text or customer PII.
+  | { kind: 'failed'; retry: boolean; code: string };
+
 // What a provider can do with a conversation. Hide is idempotent on the platforms that have it, so it may be repeated.
 export interface ConversationAdapter {
   readonly provider: string;
@@ -267,6 +303,8 @@ export interface ConversationAdapter {
   chatHookBotId?(secret: string): string | null;
   // A Telegram Business connection Ludy has no record of, read back with the bot's own token (#3224).
   businessConnection?(input: ConversationBusinessLookupInput): Promise<ConversationBusinessLookupResult>;
+  // Fetches full Meta Lead Ads submission details (`GET /{leadgen_id}`) with the Page's sealed token (#8175).
+  fetchLead?(input: ConversationLeadInput): Promise<ConversationLeadResult>;
 }
 
 const MAX_NOTICE_BYTES = 262_144;

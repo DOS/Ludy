@@ -15,9 +15,13 @@ import {
   type ConversationHideResult,
   type ConversationHistoryInput,
   type ConversationHistoryResult,
+  type ConversationLeadField,
+  type ConversationLeadInput,
+  type ConversationLeadResult,
   type ConversationNotice,
   type ConversationReplyInput,
   type InboundConversationEvent,
+  type InboundLeadRef,
 } from './conversation.ts';
 import { Graph, GraphError, graphPublishResult } from './meta.ts';
 import { graphTime } from './recent.ts';
@@ -144,9 +148,17 @@ interface FeedCommentValue extends CommentAttachmentSource {
   hidden?: unknown;
 }
 
+interface LeadgenChangeValue {
+  leadgen_id?: unknown;
+  page_id?: unknown;
+  form_id?: unknown;
+  ad_id?: unknown;
+  created_time?: unknown;
+}
+
 interface WebhookChange {
   field?: unknown;
-  value?: FeedCommentValue | null;
+  value?: (FeedCommentValue & LeadgenChangeValue) | null;
 }
 
 interface MessagingAttachment {
@@ -409,8 +421,32 @@ const sortCommentEvents = (events: InboundConversationEvent[]): InboundConversat
     )
     .map(({ event }) => event);
 
-// Parses a Meta `object: 'page'` webhook payload into one ConversationNotice per Page entry in the batch. Non-comment feed changes (status,
-// photo, like, reaction) are ignored so the route acknowledges the delivery with 200 without storing noise.
+function leadFromChange(pageId: string, entryTime: unknown, change: WebhookChange, now: number): InboundLeadRef | null {
+  if (!change || typeof change !== 'object' || change.field !== 'leadgen') return null;
+  const v = change.value;
+  if (!v || typeof v !== 'object') return null;
+  const leadgenId = idOf(v.leadgen_id);
+  if (!leadgenId || !NUMERIC_ID.test(leadgenId)) return null;
+  const valuePageId = idOf(v.page_id);
+  if (valuePageId !== null && valuePageId !== pageId) return null;
+  const createdAt = atOf(v.created_time ?? entryTime, now);
+  if (!createdAt) return null;
+  const rawFormId = idOf(v.form_id);
+  const rawAdId = idOf(v.ad_id);
+  const formId = rawFormId && META_REFERRAL_AD_ID.test(rawFormId) ? rawFormId : undefined;
+  const adId = rawAdId && META_REFERRAL_AD_ID.test(rawAdId) ? rawAdId : undefined;
+  return {
+    leadgenId,
+    pageId,
+    ...(formId ? { formId } : {}),
+    ...(adId ? { adId } : {}),
+    createdAt,
+  };
+}
+
+// Parses a Meta `object: 'page'` webhook payload into one ConversationNotice per Page entry in the batch. Handles
+// `feed` comment changes, `messaging` (`messages`, `message_echoes`), and `leadgen` lead-form references (#8175).
+// Non-comment feed changes (status, photo, like, reaction) are ignored so the route acknowledges the delivery with 200 without storing noise.
 export function parseFacebookNotices(body: Uint8Array, now: number = Date.now()): ConversationNotice[] {
   if (body.byteLength === 0 || body.byteLength > FACEBOOK_MAX_NOTICE_BYTES) throw new ConversationNoticeError('malformed');
   let parsed: unknown;
@@ -423,23 +459,35 @@ export function parseFacebookNotices(body: Uint8Array, now: number = Date.now())
   const payload = parsed as WebhookPayload;
   if (typeof payload.object !== 'string' || !Array.isArray(payload.entry)) throw new ConversationNoticeError('malformed');
   if (payload.object !== 'page') return [];
-  const byPage = new Map<string, InboundConversationEvent[]>();
+  const byPage = new Map<string, { events: InboundConversationEvent[]; leads: Map<string, InboundLeadRef> }>();
   for (const entry of payload.entry) {
     if (!entry || typeof entry !== 'object') continue;
     const pageId = idOf(entry.id);
     if (!pageId || !NUMERIC_ID.test(pageId)) continue;
-    const list = byPage.get(pageId) ?? [];
+    let bucket = byPage.get(pageId);
+    if (!bucket) {
+      bucket = { events: [], leads: new Map() };
+      byPage.set(pageId, bucket);
+    }
     for (const change of Array.isArray(entry.changes) ? entry.changes : []) {
       const event = eventFromChange(pageId, entry.time, change, now);
-      if (event) list.push(event);
+      if (event) bucket.events.push(event);
+      const lead = leadFromChange(pageId, entry.time, change, now);
+      if (lead && !bucket.leads.has(lead.leadgenId)) bucket.leads.set(lead.leadgenId, lead);
     }
     for (const msg of Array.isArray(entry.messaging) ? entry.messaging : []) {
       const event = eventFromMessaging(pageId, entry.time, msg, now);
-      if (event) list.push(event);
+      if (event) bucket.events.push(event);
     }
-    byPage.set(pageId, list);
   }
-  return [...byPage.entries()].map(([accountId, events]) => ({ accountId, events: sortCommentEvents(events) }));
+  return [...byPage.entries()].map(([accountId, bucket]) => {
+    const leads = [...bucket.leads.values()];
+    return {
+      accountId,
+      events: sortCommentEvents(bucket.events),
+      ...(leads.length > 0 ? { leads } : {}),
+    };
+  });
 }
 
 // Single-notice helper for callers and tests when a webhook carries one Page entry.
@@ -448,7 +496,8 @@ export function parseFacebookNotice(body: Uint8Array, now: number = Date.now()):
   if (notices.length === 0) return { accountId: '', events: [] };
   if (notices.length === 1) return notices[0] as ConversationNotice;
   const first = notices[0] as ConversationNotice;
-  return { accountId: first.accountId, events: notices.flatMap((n) => n.events) };
+  const leads = notices.flatMap((n) => n.leads ?? []);
+  return { accountId: first.accountId, events: notices.flatMap((n) => n.events), ...(leads.length > 0 ? { leads } : {}) };
 }
 
 function eventFromInstagramChange(igId: string, entryTime: unknown, change: WebhookChange, now: number): InboundConversationEvent | null {
@@ -620,6 +669,7 @@ export class FacebookPageConversations implements ConversationAdapter {
   // Replies to a comment thread (`POST /{comment-id}/comments`) or sends a Messenger direct message / private reply to a comment
   // (`POST /{page-id}/messages`). Never retried automatically after an unclear answer because neither Graph endpoint takes an idempotency key.
   async reply(input: ConversationReplyInput): Promise<ConversationCallResult> {
+    if (input.kind === 'lead') return { kind: 'rejected', error: 'bad_request', code: 'FB_LEAD_READ_ONLY' };
     const token = pageToken(input.secret);
     if (!token) return { kind: 'rejected', error: 'token_expired', code: 'NO_PAGE_TOKEN' };
     if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_PAGE_ID' };
@@ -723,14 +773,97 @@ export class FacebookPageConversations implements ConversationAdapter {
       return answer.success === true ? { ok: true } : { ok: false, error: 'unknown', code: 'SUBSCRIBE_NOT_CONFIRMED' };
     } catch (error) {
       const res = graphPublishResult(error);
-      if ((!input.fields || input.fields === 'feed,messages,message_echoes') && res.kind === 'rejected' && res.error === 'permission') {
-        const feedOnly = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
-        if (feedOnly.ok || feedOnly.error !== 'permission') return feedOnly;
-        return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'messages,message_echoes' });
+      if (res.kind === 'rejected' && res.error === 'permission') {
+        const parts = fields.split(',').filter(Boolean);
+        if (parts.includes('leadgen') && parts.length > 1) {
+          const withoutLeadgen = parts.filter((f) => f !== 'leadgen').join(',');
+          return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: withoutLeadgen });
+        }
+        if (!input.fields || input.fields === 'feed,messages,message_echoes') {
+          const feedOnly = await this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'feed' });
+          if (feedOnly.ok || feedOnly.error !== 'permission') return feedOnly;
+          return this.subscribe({ externalAccountId: input.externalAccountId, secret: input.secret, fields: 'messages,message_echoes' });
+        }
       }
       if (res.kind === 'rejected') return { ok: false, error: res.error, ...(res.code ? { code: res.code } : {}) };
       return { ok: false, error: 'unknown', ...(res.kind === 'unknown' && res.code ? { code: res.code } : {}) };
     }
+  }
+
+  // Fetches one Meta Lead Ads submission (`GET /{leadgen_id}`) using the Page's sealed token + appsecret_proof (#8175).
+  // All returned form answers are tainted external data; errors return short codes only and never include PII or Meta text.
+  async fetchLead(input: ConversationLeadInput): Promise<ConversationLeadResult> {
+    const token = pageToken(input.secret);
+    if (!token) return { kind: 'failed', retry: false, code: 'NO_PAGE_TOKEN' };
+    if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'failed', retry: false, code: 'BAD_PAGE_ID' };
+    if (!NUMERIC_ID.test(input.leadgenId)) return { kind: 'failed', retry: false, code: 'BAD_LEADGEN_ID' };
+    interface LeadgenAnswer {
+      id?: unknown;
+      created_time?: unknown;
+      form_id?: unknown;
+      form_name?: unknown;
+      ad_id?: unknown;
+      ad_name?: unknown;
+      field_data?: Array<{ name?: unknown; values?: unknown }> | null;
+    }
+    let answer: LeadgenAnswer;
+    try {
+      answer = await this.graph.call<LeadgenAnswer>('GET', input.leadgenId, {
+        token,
+        params: { fields: 'id,created_time,field_data,form_id,ad_id,ad_name,form_name' },
+      });
+    } catch (error) {
+      const res = graphPublishResult(error);
+      if (res.kind === 'rejected') {
+        const retry = res.error === 'rate_limited' || res.error === 'transient';
+        return { kind: 'failed', retry, code: res.code ?? res.error.toUpperCase() };
+      }
+      return { kind: 'failed', retry: true, code: res.kind === 'unknown' && res.code ? res.code : 'UNKNOWN' };
+    }
+    const returnedId = idOf(answer.id);
+    if (returnedId !== null && returnedId !== input.leadgenId) {
+      return { kind: 'failed', retry: false, code: 'LEAD_ID_MISMATCH' };
+    }
+    const createdAt = atOf(answer.created_time) ?? new Date().toISOString();
+    const rawFormId = idOf(answer.form_id);
+    const rawAdId = idOf(answer.ad_id);
+    const formId = rawFormId && META_REFERRAL_AD_ID.test(rawFormId) ? rawFormId : null;
+    const adId = rawAdId && META_REFERRAL_AD_ID.test(rawAdId) ? rawAdId : null;
+    const trimMeta = (value: unknown, max: number): string | null => {
+      if (typeof value !== 'string') return null;
+      const s = clean(value).replace(/\s+/g, ' ').trim().slice(0, max);
+      return s !== '' ? s : null;
+    };
+    const formName = trimMeta(answer.form_name, 300);
+    const adName = trimMeta(answer.ad_name, 300);
+    const fields: ConversationLeadField[] = [];
+    for (const raw of Array.isArray(answer.field_data) ? answer.field_data : []) {
+      if (fields.length >= 50) break;
+      if (!raw || typeof raw !== 'object') continue;
+      const name = trimMeta(raw.name, 100);
+      if (!name) continue;
+      const values: string[] = [];
+      for (const item of Array.isArray(raw.values) ? raw.values : []) {
+        if (values.length >= 20) break;
+        if (typeof item === 'string' || typeof item === 'number') {
+          const val = clean(String(item)).trim().slice(0, 1000);
+          if (val !== '') values.push(val);
+        }
+      }
+      if (values.length > 0) fields.push({ name, values });
+    }
+    return {
+      kind: 'ok',
+      lead: {
+        leadgenId: input.leadgenId,
+        createdAt,
+        formId,
+        formName,
+        adId,
+        adName,
+        fields,
+      },
+    };
   }
 
   // Reconciles the Page's comment threads (plan section 6.3): re-subscribes the Page (idempotent, also repairing Messenger-only Pages
@@ -744,6 +877,7 @@ export class FacebookPageConversations implements ConversationAdapter {
       ? [
           ...(input.scopes.includes('pages_read_user_content') ? ['feed'] : []),
           ...(input.scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
+          ...(input.scopes.includes('leads_retrieval') ? ['leadgen'] : []),
         ].join(',')
       : undefined;
     const sub = await this.subscribe({
@@ -896,6 +1030,7 @@ export class InstagramConversations implements ConversationAdapter {
   // Replies to an Instagram comment thread (`POST /{ig-comment-id}/replies`) or sends an Instagram direct message / private reply to a
   // comment (`POST /{ig-account-id}/messages`). Never retried automatically after an unclear answer.
   async reply(input: ConversationReplyInput): Promise<ConversationCallResult> {
+    if (input.kind === 'lead') return { kind: 'rejected', error: 'bad_request', code: 'IG_LEAD_READ_ONLY' };
     const s = instagramSecret(input.secret);
     if (!s) return { kind: 'rejected', error: 'token_expired', code: 'NO_PAGE_TOKEN' };
     if (!NUMERIC_ID.test(input.externalAccountId)) return { kind: 'rejected', error: 'bad_request', code: 'BAD_IG_ID' };

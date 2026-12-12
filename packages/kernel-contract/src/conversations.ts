@@ -6,9 +6,11 @@
 // A platform's notice is turned by its adapter (@ludy/channel) into the events below, which are the only thing the intake
 // command takes: the org comes from the stored connection, never from an event. Text in an event is tainted external text.
 import { z } from 'zod';
+import { isMailAddress } from './mail-address.ts';
+import { phoneKey } from './phone.ts';
 import { zId, zTaskStatus } from './schemas.ts';
 
-export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email'] as const;
+export const CONVERSATION_KINDS = ['comment_thread', 'direct', 'email', 'lead'] as const;
 export type ConversationKind = (typeof CONVERSATION_KINDS)[number];
 export const CONVERSATION_STATUSES = ['new', 'pending', 'resolved'] as const;
 export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
@@ -66,10 +68,10 @@ export interface ConversationProviderRules {
 }
 export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationProviderRules>> = {
   sandbox: { kinds: ['comment_thread', 'direct'], replyMax: 2000, canHide: true, windowHours: null },
-  // Facebook Page comments and Messenger (CV2 #2307, CV4 #2308, plan section 6.2): public comment threads under Page posts (up to 8000
-  // characters, reversible hide/unhide, no reply window) and Messenger direct messages (up to 2000 characters, 24-hour standard window
-  // plus 7-day HUMAN_AGENT window = 168 hours).
-  facebook_page: { kinds: ['comment_thread', 'direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: true, windowHours: 168 },
+  // Facebook Page comments, Messenger, and Meta Lead Ads (CV2 #2307, CV4 #2308, #8175): public comment threads under Page posts (up to 8000
+  // characters, reversible hide/unhide, no reply window), Messenger direct messages (up to 2000 characters, 24-hour standard window
+  // plus 7-day HUMAN_AGENT window = 168 hours), and read-only Meta Lead Ads submissions (no reply path).
+  facebook_page: { kinds: ['comment_thread', 'direct', 'lead'], replyMax: CONVERSATION_REPLY_MAX, canHide: true, windowHours: 168 },
   // Instagram Business comments and direct messages (CV7 #2309, plan section 6.4): public comment threads under Instagram media (up to
   // 2200 characters, reversible hide/unhide, no reply window) and Instagram direct messages (up to 1000 characters, 24-hour standard
   // window plus 7-day HUMAN_AGENT window = 168 hours).
@@ -233,6 +235,119 @@ export const zConversationBioInquiryIngest = z.strictObject({
   consentedAt: z.iso.datetime({ offset: true }),
 });
 export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
+// Meta Lead Ads (#8175): one read-only `lead` thread per leadgen submission, with form answers stored as one tainted
+// inbound message, form/ad names as context, deterministic contact match/create, and an auto-opened first-stage deal.
+export const LEAD_DEAL_DEFAULT_TITLE = 'Khách để lại thông tin';
+export const LEAD_CONTACT_DEFAULT_NAME = 'Khách từ Meta Lead Ads';
+export const zConversationLeadField = z.strictObject({
+  name: zText(100).pipe(z.string().min(1)),
+  values: z.array(zText(1000).pipe(z.string().min(1))).min(1).max(20),
+});
+export type ConversationLeadFieldInput = z.infer<typeof zConversationLeadField>;
+export const zConversationLeadIngest = z.strictObject({
+  connectionId: zId,
+  leadgenId: z.string().regex(/^\d{1,32}$/),
+  formId: z.string().regex(REFERRAL_AD_ID).nullable().optional(),
+  formName: zText(300).nullable().optional(),
+  adId: z.string().regex(REFERRAL_AD_ID).nullable().optional(),
+  adName: zText(300).nullable().optional(),
+  createdAt: z.iso.datetime({ offset: true }),
+  fields: z.array(zConversationLeadField).max(50),
+  receivedAt: z.iso.datetime({ offset: true }).optional(),
+});
+export type ConversationLeadIngestInput = z.infer<typeof zConversationLeadIngest>;
+export const zConversationLeadIngested = z.strictObject({
+  stored: z.number().int().min(0),
+  duplicates: z.number().int().min(0),
+  conversationId: zId.nullable(),
+  partyId: zId.nullable(),
+  partyCreated: z.boolean(),
+  formName: z.string().nullable(),
+});
+export type ConversationLeadIngested = z.infer<typeof zConversationLeadIngested>;
+export const zConversationLeadExists = z.strictObject({
+  connectionId: zId,
+  leadgenId: z.string().regex(/^\d{1,32}$/),
+});
+export type ConversationLeadExistsInput = z.infer<typeof zConversationLeadExists>;
+
+const LEAD_FIELD_LABELS: Readonly<Record<string, string>> = {
+  full_name: 'Họ tên',
+  first_name: 'Tên',
+  last_name: 'Họ',
+  phone_number: 'Số điện thoại',
+  phone: 'Số điện thoại',
+  email: 'Email',
+  work_email: 'Email công việc',
+  city: 'Tỉnh/Thành phố',
+  company_name: 'Công ty',
+  job_title: 'Chức vụ',
+};
+
+const normalizeLeadKey = (name: string): string =>
+  name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+const cleanLeadLine = (value: string, max: number): string =>
+  value
+    .replace(/\p{Cc}/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+
+// Deterministically extracts contact name, phone, and email from tainted Meta Lead Ads fields (no model, AI off safe).
+export function extractLeadContact(fields: readonly ConversationLeadFieldInput[]): {
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+} {
+  let fullName: string | null = null;
+  let firstName: string | null = null;
+  let lastName: string | null = null;
+  let phone: string | null = null;
+  let email: string | null = null;
+  for (const field of fields) {
+    const key = normalizeLeadKey(field.name);
+    const firstVal = field.values.map((v) => cleanLeadLine(v, 200)).find((v) => v !== '') ?? null;
+    if (!firstVal) continue;
+    if (!fullName && (key === 'full_name' || key === 'ho_ten' || key === 'ho_va_ten' || key === 'name')) {
+      fullName = firstVal;
+    } else if (!firstName && (key === 'first_name' || key === 'ten')) {
+      firstName = firstVal;
+    } else if (!lastName && (key === 'last_name' || key === 'ho')) {
+      lastName = firstVal;
+    } else if (!phone && (key === 'phone_number' || key === 'phone' || key === 'so_dien_thoai' || key === 'sdt' || key === 'mobile' || key === 'work_phone_number')) {
+      const cleaned = firstVal.replace(/[^+\d\s().-]/g, '').trim().slice(0, 30);
+      if (cleaned !== '' && /^[+\d][\d\s().-]{0,29}$/.test(cleaned) && phoneKey(cleaned) !== null) phone = cleaned;
+    } else if (!email && (key === 'email' || key === 'work_email')) {
+      const candidate = firstVal.trim().toLowerCase();
+      if (candidate.length <= 254 && isMailAddress(candidate) && z.email().safeParse(candidate).success) email = candidate;
+    }
+  }
+  const combinedName = fullName ?? ([lastName, firstName].filter(Boolean).join(' ').trim() || null);
+  return { name: combinedName ? combinedName.slice(0, 200) : null, phone, email };
+}
+
+// Renders tainted Meta Lead Ads answers as one clean, bounded inbound message body.
+export function formatLeadBody(fields: readonly ConversationLeadFieldInput[]): string {
+  const lines: string[] = [];
+  for (const field of fields) {
+    const key = normalizeLeadKey(field.name);
+    const label = LEAD_FIELD_LABELS[key] ?? cleanLeadLine(field.name.replace(/_/g, ' '), 100);
+    const val = field.values
+      .map((v) => cleanLeadLine(v, 1000))
+      .filter((v) => v !== '')
+      .join(', ');
+    if (label && val) lines.push(`${label}: ${val}`);
+  }
+  const joined = lines.join('\n').slice(0, CONVERSATION_BODY_MAX);
+  return joined !== '' ? joined : '(không có nội dung)';
+}
 export const zConversationAwayReplyEnqueue = z.strictObject({
   conversationId: zId,
   connectionId: zId,
@@ -295,6 +410,14 @@ export const zConversationSummary = z.strictObject({
   subject: z.string().nullable().optional(),
   // An email thread that was opened by a mail whose sender the receiving server did not vouch for (#2439): shown with a mark.
   senderUnverified: z.boolean().optional(),
+  // Meta Lead Ads context (#8175): form and ad names for read-only `lead` threads; absent for every other kind.
+  lead: z
+    .strictObject({
+      formName: z.string().nullable(),
+      adName: z.string().nullable(),
+      formId: z.string().nullable(),
+    })
+    .optional(),
 });
 export type ConversationSummary = z.infer<typeof zConversationSummary>;
 

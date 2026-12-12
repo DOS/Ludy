@@ -55,9 +55,9 @@ export const FACEBOOK_PAGE_SCOPES = ['pages_show_list', 'pages_manage_posts', 'p
 // Asked for, not required: first comments (#609) need it, and a Page connects without it (its comments then fail with
 // permission, shown on the post). Meta may hold it back until App Review approves it.
 export const FACEBOOK_PAGE_COMMENT_SCOPES = ['pages_manage_engagement'] as const;
-// Asked for only when the member ticks "also read and answer comments and messages" on the Channels screen (CV2 #2307, CV4 #2308), so
-// connecting a Page for publishing alone never asks for comment-reading, Messenger or webhook-subscription permissions.
-export const FACEBOOK_PAGE_INBOX_SCOPES = ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'] as const;
+// Asked for only when the member ticks "also read and answer comments and messages" on the Channels screen (CV2 #2307, CV4 #2308, #8175), so
+// connecting a Page for publishing alone never asks for comment-reading, Messenger, Lead Ads or webhook-subscription permissions.
+export const FACEBOOK_PAGE_INBOX_SCOPES = ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging', 'leads_retrieval'] as const;
 
 export interface MetaAppConfig {
   appId: string;
@@ -352,10 +352,15 @@ export class FacebookPageConnector implements OAuthConnector {
     const { token, scopes } = await this.login.userToken(input, FACEBOOK_PAGE_INBOX_SCOPES);
     const me = await this.login.graph.call<{ id?: unknown }>('GET', 'me', { token, params: { fields: 'id' } }).catch(() => ({ id: undefined }));
     const grantedByHash = typeof me.id === 'string' && NUMERIC_ID.test(me.id) ? platformUserHash(this.app.appSecret, me.id) : undefined;
-    const subscribedFields = [
+    const baseSubscribedFields = [
       ...(scopes.includes('pages_read_user_content') ? ['feed'] : []),
       ...(scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
-    ].join(',');
+    ];
+    const subscribedFieldsList = [
+      ...baseSubscribedFields,
+      ...(scopes.includes('leads_retrieval') ? ['leadgen'] : []),
+    ];
+    const subscribedFields = subscribedFieldsList.join(',');
     const canSubscribe = scopes.includes('pages_manage_metadata') && subscribedFields !== '';
     const accounts: ConnectedAccount[] = [];
     for (const row of await this.login.pages(token, 'id,name,access_token,tasks')) {
@@ -364,9 +369,14 @@ export class FacebookPageConnector implements OAuthConnector {
       if (typeof row.id !== 'string' || !NUMERIC_ID.test(row.id) || typeof row.access_token !== 'string' || !row.access_token) continue;
       if (!tasks.includes('CREATE_CONTENT')) continue;
       if (canSubscribe) {
-        await this.login.graph
+        const subErr = await this.login.graph
           .call('POST', `${row.id}/subscribed_apps`, { token: row.access_token, form: { subscribed_fields: subscribedFields } })
-          .catch(() => undefined);
+          .then(() => null, (err: unknown) => err);
+        if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
+          await this.login.graph
+            .call('POST', `${row.id}/subscribed_apps`, { token: row.access_token, form: { subscribed_fields: baseSubscribedFields.join(',') } })
+            .catch(() => undefined);
+        }
       }
       const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim().slice(0, 200) : `Facebook Page ${row.id}`;
       accounts.push({
