@@ -148,6 +148,18 @@ export const zMarketplaceAuthorizeComplete = z.strictObject({
   // the secret it opens: a connection authorized before the seller was kept has no stored one yet). The command compares them with the stored one; it never opens a secret.
   sellerRef: zMarketplaceSellerRef.nullable().optional(),
   priorSellerRef: zMarketplaceSellerRef.nullable().optional(),
+  // Optional buyer-chat channel sync (#8186): when a TikTok Shop authorization grants customer-service scopes (`seller.cs.read`),
+  // the worker seals the authorized secret under `provider = 'tiktok_shop'` so Hộp thư activates in the same transaction.
+  chatSync: z
+    .strictObject({
+      provider: z.literal('tiktok_shop'),
+      externalAccountId: z.string().min(1).max(200),
+      displayName: z.string().min(1).max(200),
+      scopes: z.array(z.string().min(1).max(120)).max(20),
+      expiresAt: z.iso.datetime({ offset: true }).nullable(),
+      credential: z.strictObject({ keyId: z.string().min(1).max(64), envelope: z.string().min(1).max(8000) }),
+    })
+    .optional(),
 });
 
 // The seller's browser, on its way out and back (#4238): the address of the platform's consent page, and what the platform returns the seller to the app with (the state it was given and the one-time code).

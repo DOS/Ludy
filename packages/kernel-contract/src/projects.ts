@@ -1600,6 +1600,8 @@ export const PROJECT_TIME_DURATION_MIN = 1;
 export const PROJECT_TIME_DURATION_MAX = 14400;
 export const PROJECT_TIME_ENTRIES_PAGE_LIMIT = 50;
 export const PROJECT_TIME_EXPORT_LIMIT = 5000;
+export const PROJECT_TIME_INVOICE_REF_MAX = 120;
+export const PROJECT_TIME_BILLING_BATCH_MAX = 500;
 
 export const zProjectTimeHourlyRate = z
   .string()
@@ -1625,6 +1627,8 @@ export const zProjectTimeEntry = z.object({
   hourlyRate: zProjectTimeHourlyRate.nullable(),
   billableAmount: zProjectTimeMoneyTotal.nullable(),
   note: z.string().nullable(),
+  billedAt: z.string().nullable(),
+  invoiceRef: z.string().nullable(),
   running: z.boolean(),
   canManage: z.boolean(),
   createdAt: z.string(),
@@ -1641,6 +1645,8 @@ export const zProjectTimeTotals = z.object({
   billableHours: z.string(),
   nonBillableHours: z.string(),
   billableAmount: zProjectTimeMoneyTotal,
+  unbilledBillableMinutes: z.number().int().nonnegative(),
+  unbilledBillableAmount: zProjectTimeMoneyTotal,
 });
 export type ProjectTimeTotals = z.infer<typeof zProjectTimeTotals>;
 
@@ -1824,6 +1830,59 @@ export const zProjectTimeExportCsvResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectTimeExportCsvResult = z.infer<typeof zProjectTimeExportCsvResult>;
+
+// Wave 17B Slice 2 (Refs #8347, Refs #8338): 1-click unbilled time -> Finance draft sales invoice handoff.
+export const zProjectTimeInvoiceHandoffInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIME_BILLING_BATCH_MAX).optional(),
+});
+export type ProjectTimeInvoiceHandoffInput = z.infer<typeof zProjectTimeInvoiceHandoffInput>;
+
+export const zProjectTimeInvoiceHandoffResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  clientPartyId: zId.nullable(),
+  budgetCurrency: zProjectBudgetCurrency,
+  entryCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+  totalMinutes: z.number().int().nonnegative(),
+  totalHours: z.string(),
+  totalAmount: zProjectTimeMoneyTotal,
+  effectiveUnitPrice: zProjectTimeMoneyTotal,
+  lineDescription: z.string(),
+  suggestedRef: z.string(),
+  truncated: z.boolean(),
+});
+export type ProjectTimeInvoiceHandoffResult = z.infer<typeof zProjectTimeInvoiceHandoffResult>;
+
+export const zProjectTimeMarkBilledInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIME_BILLING_BATCH_MAX),
+  invoiceRef: z.string().trim().min(1).max(PROJECT_TIME_INVOICE_REF_MAX),
+});
+export type ProjectTimeMarkBilledInput = z.infer<typeof zProjectTimeMarkBilledInput>;
+
+export const zProjectTimeMarkBilledResult = z.object({
+  projectId: zId,
+  invoiceRef: z.string(),
+  billedAt: z.string(),
+  markedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+});
+export type ProjectTimeMarkBilledResult = z.infer<typeof zProjectTimeMarkBilledResult>;
+
+export const zProjectTimeUnmarkBilledInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIME_BILLING_BATCH_MAX),
+});
+export type ProjectTimeUnmarkBilledInput = z.infer<typeof zProjectTimeUnmarkBilledInput>;
+
+export const zProjectTimeUnmarkBilledResult = z.object({
+  projectId: zId,
+  unmarkedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+});
+export type ProjectTimeUnmarkBilledResult = z.infer<typeof zProjectTimeUnmarkBilledResult>;
 
 
 // Wave 8 resource planning, weekly team workload, and per-member capacity (#2602, #5461, ADR-0061).
