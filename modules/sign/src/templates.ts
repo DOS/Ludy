@@ -1171,6 +1171,16 @@ export const templateCreate = defineCommand({
           'Confidential HR contract or meeting minutes envelopes cannot be converted into organization-wide templates',
         );
       }
+      // Save-as-template copies a contract the org has already sent. Drafts,
+      // voided, declined or expired envelopes stay out (#8426), checked after
+      // the access and confidentiality guards so those keep their 404/403.
+      if (env.status !== 'sent' && env.status !== 'in_progress' && env.status !== 'completed') {
+        throw new DomainError(
+          'SIGN_ENVELOPE_NOT_ACTIVE',
+          409,
+          'Only sent, in progress or completed envelopes can be saved as a template',
+        );
+      }
       const envDocs = await ctx.trx
         .selectFrom('ludy_sign.envelope_document')
         .select([

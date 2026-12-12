@@ -4524,20 +4524,22 @@ export function SignEnvelopeDetailPage() {
           routingMode={envelope.routingMode}
           signerCount={signers.filter((signer) => signer.signerRole !== 'cc').length}
           fieldCount={detailQuery.data?.fields.length ?? 0}
+          envelopeSubject={envelope.subject}
+          envelopeMessage={envelope.message}
           canUseAi={Boolean(roleHere && roleHere !== 'viewer')}
-          onSaved={() => {
+          onSaved={({ templateId }) => {
             void queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
             toast(t('saveAsTemplate.savedToast'), 'success', {
               action: {
                 label: t('saveAsTemplate.openTemplateAction'),
                 run: () => {
-                  if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug } });
+                  if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug }, search: { template: templateId } });
                 },
               },
             });
           }}
-          onOpenTemplates={() => {
-            if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug } });
+          onOpenTemplate={(templateId) => {
+            if (slug) void navigate({ to: '/o/$slug/sign/templates', params: { slug }, search: { template: templateId } });
           }}
         />
       ) : null}
