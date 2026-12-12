@@ -360,6 +360,7 @@ import {
   NOTE_ATTACHMENT_EXTRACT_STATUSES,
   NOTE_SOURCE_KINDS,
   NOTE_VISIBILITIES,
+  TODO_FILTER_COLORS,
   MEETING_VISIBILITIES,
   MEETING_LANGUAGES,
   TRANSLATION_TARGET_LANGUAGES,
@@ -745,6 +746,7 @@ const UNIONS = unions({
   'ludy_notes.note_template.visibility': NOTE_VISIBILITIES,
   'ludy_notes.notebook.visibility': NOTE_VISIBILITIES,
   'ludy_notes.todo.status': TODO_STATUSES,
+  'ludy_notes.todo_filter.color': TODO_FILTER_COLORS,
   'ludy_projects.portal_feedback.verdict': PORTAL_FEEDBACK_VERDICTS,
   'ludy_projects.portal_update.status': PORTAL_UPDATE_STATUSES,
   'ludy_projects.project.billing_mode': PROJECT_BILLING_MODES,
@@ -1103,6 +1105,7 @@ function allowedValues(column: string, definition: string): string[] | null | 'u
     new RegExp(`^CHECK \\(\\(${col} = ANY \\(ARRAY\\[(.*)\\]\\)\\)\\)$`),
     new RegExp(`^CHECK \\(\\(\\(${col} IS NULL\\) OR \\(${col} = ANY \\(ARRAY\\[(.*)\\]\\)\\)\\)\\)$`),
     new RegExp(`^CHECK \\(\\(${col} = ('(?:[^']|'')*'::text)\\)\\)$`),
+    new RegExp(`^CHECK \\(\\(\\(${col} IS NULL\\) OR \\(${col} = ('(?:[^']|'')*'::text)\\)\\)\\)$`),
   ];
   for (const shape of shapes) {
     const list = shape.exec(definition)?.[1];

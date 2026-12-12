@@ -382,6 +382,7 @@ export interface LudyNotesSchema {
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
+  'ludy_notes.todo_filter': NotesTodoFilterTable;
   'ludy_notes.todo_list': NotesTodoListTable;
 }
 
@@ -560,6 +561,7 @@ export interface AdsAdAutoboostPostTable {
   launch_id: string | null;
   amount: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  refusal: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_ads.ad_autoboost_rule */
@@ -6655,6 +6657,22 @@ export interface NotesTodoFeedTable {
   token_sha256: ColumnType<string, string, NotGranted>;
   include_titles: Generated<boolean>;
   revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.todo_filter */
+export interface NotesTodoFilterTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  owner_user_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  icon: string | null;
+  color: string | null;
+  pinned: Generated<boolean>;
+  sort_order: Generated<number>;
+  criteria: ColumnType<unknown, string | undefined, string>;
+  revision: Generated<number>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

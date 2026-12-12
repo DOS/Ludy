@@ -51,7 +51,13 @@ suite('Zalo OA share-info card and Decree 13 consent invariants (#8183)', () => 
   let worker: Runtime;
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
-  const asMfa = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal2', mfaAt: new Date() });
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    sessionId: '7e1c2b4a-5d6f-4a8b-9c0d-1e2f3a4b5c6d',
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
 
   const rows = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []) => {
     const c = createDbClient({ connectionString: adminUrl }, dbIds);

@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { ZaloOaPublisher, parseZaloShareInfoEvent, type Fetch } from '../src/index.ts';
 
-const APP = { appId: 'app-8183', appSecret: 'test-zalo-secret-not-real' };
+const APP = { appId: '123456789', appSecret: 'test-zalo-secret-not-real' };
 const SECRET = JSON.stringify({ accessToken: 'zalo-access-token-test', refreshToken: 'zalo-refresh-token-test' });
 const bytes = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj));
 

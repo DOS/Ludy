@@ -28,13 +28,13 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { createPartyAs } from './parties.ts';
-import { ERASED_PARTY_NAME } from './personal-data.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 const REPLY_QUEUED_EVENT = 'kernel.conversation.reply_queued';
 const DEFAULT_ZALO_PARTY_NAME = 'Khách Zalo';
+const ERASED_PARTY_NAME = 'Đã xóa theo yêu cầu';
 
 function requirePerson(ctx: Pick<CommandContext, 'actor'>): string {
   if (ctx.actor.type !== 'user' || ctx.actor.mcp) {
@@ -166,11 +166,15 @@ export const conversationZaloShareInfoSettingSet = defineCommand({
       .values({ org_id: ctx.orgId, ...values, set_by: me })
       .onConflict((oc) => oc.column('org_id').doUpdateSet({ ...values, set_by: me, updated_at: ctx.now }))
       .execute();
+    const hasCustomTitle = input.title !== null;
+    const hasCustomSubtitle = input.subtitle !== null;
+    const titleLength = input.title?.length ?? 0;
+    const subtitleLength = input.subtitle?.length ?? 0;
     ctx.audit({
-      custom_title: input.title !== null,
-      custom_subtitle: input.subtitle !== null,
-      title_length: input.title?.length ?? 0,
-      subtitle_length: input.subtitle?.length ?? 0,
+      has_custom_title: hasCustomTitle,
+      has_custom_subtitle: hasCustomSubtitle,
+      title_length: titleLength,
+      subtitle_length: subtitleLength,
     });
     return zaloShareInfoSettingOf(ctx);
   },
@@ -344,7 +348,7 @@ export const conversationZaloShareInfoIngest = defineCommand({
       .where('erased_at', 'is not', null)
       .executeTakeFirst();
     if (tombstone?.erased_at && tombstone.erased_at.getTime() >= safeSharedAt.getTime()) {
-      ctx.audit({ connection_id: connection.id, skipped: 'erased' });
+      ctx.audit({ connection_id: connection.id, skip_reason: 'erased' });
       return { stored: false, duplicate: false, conversationId: null, partyId: null, pendingPhone: false };
     }
 
@@ -588,12 +592,13 @@ export const conversationZaloShareInfoIngest = defineCommand({
       })
       .execute();
 
+    const hasPendingSuggestion = pendingPhoneStatus === 'pending';
     ctx.audit({
       connection_id: connection.id,
       conversation_id: conversation.id,
       party_id: partyId,
       shared_fields: sharedFields,
-      pending_phone: pendingPhoneStatus === 'pending',
+      has_pending_suggestion: hasPendingSuggestion,
     });
     return {
       stored: true,
@@ -682,7 +687,10 @@ export const conversationSharePhoneResolve = defineCommand({
         .where('id', '=', canonicalId)
         .forUpdate()
         .executeTakeFirst();
-      if (!party || party.erased_at !== null || party.name === ERASED_PARTY_NAME || (await hasErasedContactPoint(ctx, party.id))) {
+      if (!party) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy liên hệ để cập nhật số điện thoại');
+      }
+      if (party.erased_at !== null || party.name === ERASED_PARTY_NAME || (await hasErasedContactPoint(ctx, party.id))) {
         throw new DomainError('PARTY_ERASED', 409, 'Liên hệ này đã bị xóa dữ liệu cá nhân nên không thể cập nhật');
       }
       await ctx.trx

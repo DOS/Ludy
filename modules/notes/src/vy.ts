@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Notes N8 (#1677, ADR-0037, ADR-0049): status check and explicit human acceptance commands for AI summary and suggested to-dos.
-import { sql } from 'kysely';
+import { sql, type Expression, type SqlBool } from 'kysely';
 import { z } from 'zod';
 import { busyOf, workingHoursOf } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
@@ -8,6 +8,7 @@ import {
   DEFAULT_TIME_ZONE,
   DEFAULT_WORKING_HOURS,
   NOTE_BODY_MAX,
+  NOTE_KNOWLEDGE_QA_EXCERPT_MAX,
   PROJECT_TASK_MAP_LIMIT,
   TODO_DURATION_MIN,
   TODO_LISTS_MAX,
@@ -15,11 +16,13 @@ import {
   weekdayOf,
   zId,
   zNoteAcceptSummary,
+  zNoteKnowledgeSearchInput,
   zTimeZone,
   zTodoAcceptSuggestions,
   zonedDate,
   zonedInstant,
   type Interval,
+  type NoteKnowledgeCitation,
   type NoteVyStatus,
   type NoteWritten,
   type ProjectTaskProjectEntry,
@@ -669,6 +672,161 @@ export const notesVyOrganizeInputs = defineQuery({
   },
 });
 
+const KNOWLEDGE_STOP_WORDS = new Set([
+  // Vietnamese common question / filler words (diacritic-folded)
+  'la', 'gi', 'nhu', 'the', 'nao', 'co', 'cua', 'va', 'cho', 'toi', 'minh', 'biet', 've', 'trong', 'cac', 'mot',
+  'nhung', 'khong', 'duoc', 'voi', 'tai', 'sao', 'bao', 'nhieu', 'khi', 'hay', 'hoi', 'vy', 'xem', 'tim', 'giup',
+  'ghi', 'chu', 'nay', 'kia', 'do', 'thi', 'ma', 'nen', 'can', 'de', 'tu', 'den', 'ra', 'vao', 'o',
+  // English common question / filler words
+  'what', 'how', 'when', 'where', 'why', 'who', 'which', 'is', 'are', 'was', 'were', 'do', 'does', 'did',
+  'can', 'could', 'should', 'would', 'the', 'and', 'for', 'with', 'from', 'about', 'into', 'this', 'that',
+  'our', 'my', 'your', 'in', 'on', 'to', 'of', 'at', 'by', 'an', 'be', 'it', 'please', 'ask', 'note', 'notes',
+]);
+
+function foldKnowledgeText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase();
+}
+
+function extractKnowledgeKeywords(question: string): string[] {
+  const folded = foldKnowledgeText(question);
+  const tokens = folded.match(/[a-z0-9]{2,}/g) ?? [];
+  const filtered: string[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (KNOWLEDGE_STOP_WORDS.has(token) || seen.has(token)) continue;
+    seen.add(token);
+    filtered.push(token);
+    if (filtered.length >= 8) break;
+  }
+  if (filtered.length > 0) return filtered;
+  for (const token of tokens) {
+    if (seen.has(token)) continue;
+    seen.add(token);
+    filtered.push(token);
+    if (filtered.length >= 6) break;
+  }
+  return filtered;
+}
+
+function escapeIlikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+function stripMarkdownForExcerpt(raw: string): string {
+  const plain = stripHtmlTags(raw)
+    .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~>#]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain;
+}
+
+function buildKnowledgeExcerpt(body: string, title: string, keywords: readonly string[]): string {
+  const cleaned = stripMarkdownForExcerpt(body) || stripMarkdownForExcerpt(title);
+  if (cleaned.length <= NOTE_KNOWLEDGE_QA_EXCERPT_MAX) return cleaned;
+
+  const folded = foldKnowledgeText(cleaned);
+  let hitIndex = -1;
+  for (const kw of keywords) {
+    const idx = folded.indexOf(kw);
+    if (idx >= 0 && (hitIndex < 0 || idx < hitIndex)) {
+      hitIndex = idx;
+    }
+  }
+
+  if (hitIndex <= 60) {
+    return `${cleaned.slice(0, NOTE_KNOWLEDGE_QA_EXCERPT_MAX - 1).trimEnd()}…`;
+  }
+  const start = Math.max(0, hitIndex - 80);
+  const budget = NOTE_KNOWLEDGE_QA_EXCERPT_MAX - 2;
+  const slice = cleaned.slice(start, start + budget).trim();
+  const suffix = start + budget < cleaned.length ? '…' : '';
+  return `…${slice}${suffix}`.slice(0, NOTE_KNOWLEDGE_QA_EXCERPT_MAX);
+}
+
+// Member-scoped caller RLS-filtered knowledge base search for @Vy Q&A (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049):
+// searches ONLY the caller's own private notes + shared org notes (never trashed notes, never another member's private notes).
+export const notesVyKnowledgeSearch = defineQuery({
+  name: 'notes.vy.knowledge_search',
+  input: zNoteKnowledgeSearchInput,
+  access: ALL_MEMBERS,
+  handler: async (ctx, input): Promise<NoteKnowledgeCitation[]> => {
+    const userId = userOf(ctx.actor);
+    const questionSlice = input.question.trim().slice(0, 200);
+    const keywords = extractKnowledgeKeywords(questionSlice);
+    const rankQuery = keywords.length > 0 ? keywords.join(' ') : questionSlice;
+    const candidateLimit = Math.min(40, Math.max(input.limit * 4, 24));
+    const ilikeFallback = `%${escapeIlikePattern(questionSlice.slice(0, 64))}%`;
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_notes.note')
+      .select(['id', 'title', 'body', 'tags', 'visibility', 'editable_by_org', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('deleted_at', 'is', null)
+      // Defense-in-depth on top of PG SELECT RLS: caller sees only own private notes + shared org notes.
+      .where((eb) => eb.or([eb('author_user_id', '=', userId), eb('visibility', '=', 'org')]))
+      .where((eb) => {
+        const predicates: Expression<SqlBool>[] = [sql<boolean>`note.search @@ ludy_kernel.search_query(${questionSlice})`];
+        if (rankQuery !== questionSlice) {
+          predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${rankQuery})`);
+        }
+        for (const kw of keywords) {
+          predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${kw})`);
+        }
+        if (keywords.length === 0) {
+          predicates.push(eb('title', 'ilike', ilikeFallback));
+          predicates.push(eb('body', 'ilike', ilikeFallback));
+        }
+        return eb.or(predicates);
+      })
+      .orderBy(sql`COALESCE(pg_catalog.ts_rank(note.search, ludy_kernel.search_query(${rankQuery})), 0)`, 'desc')
+      .orderBy('updated_at', 'desc')
+      .orderBy('id', 'asc')
+      .limit(candidateLimit)
+      .execute();
+
+    const scored = rows.map((row) => {
+      const foldedTitle = foldKnowledgeText(row.title);
+      const foldedTags = foldKnowledgeText(Array.isArray(row.tags) ? row.tags.join(' ') : '');
+      const foldedBody = foldKnowledgeText(row.body);
+      let score = 0;
+      let matchedKeywords = 0;
+      for (const kw of keywords) {
+        const inTitle = foldedTitle.includes(kw);
+        const inTags = foldedTags.includes(kw);
+        const inBody = foldedBody.includes(kw);
+        if (inTitle || inTags || inBody) {
+          matchedKeywords += 1;
+          score += (inTitle ? 4 : 0) + (inTags ? 2 : 0) + (inBody ? 1 : 0);
+        }
+      }
+      if (keywords.length > 0 && matchedKeywords === keywords.length) {
+        score += 6;
+      }
+      const updatedMs = new Date(row.updated_at).getTime();
+      return { row, score, updatedMs };
+    });
+
+    scored.sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs || a.row.id.localeCompare(b.row.id));
+
+    return scored.slice(0, input.limit).map(({ row }) => ({
+      noteId: row.id,
+      title: row.title,
+      visibility: row.visibility as 'private' | 'org',
+      editableByOrg: Boolean(row.editable_by_org),
+      updatedAt: new Date(row.updated_at).toISOString(),
+      excerpt: buildKnowledgeExcerpt(row.body, row.title, keywords),
+    }));
+  },
+});
+
 const DAILY_REVIEW_BUCKET_LIMIT = 50;
 const DAILY_REVIEW_UPCOMING_LIMIT = 30;
 const DAILY_REVIEW_OPEN_TASK_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review'] as const;
@@ -943,4 +1101,4 @@ export const notesVyDailyReviewInputs = defineQuery({
 });
 
 export const vyCommands = [noteAcceptSummary, todoAcceptSuggestions];
-export const vyQueries = [notesVyStatus, notesVyAccepted, notesVyPlanInputs, notesVyOrganizeInputs, notesVyDailyReviewInputs];
+export const vyQueries = [notesVyStatus, notesVyAccepted, notesVyPlanInputs, notesVyOrganizeInputs, notesVyKnowledgeSearch, notesVyDailyReviewInputs];
