@@ -152,8 +152,7 @@ export function DraftsFromMediaPanel({
         <Button size="sm" variant="ghost" onClick={onClose}>
           {t('close')}
         </Button>
-        <Button size="sm" disabled={!request || create.isPending} onClick={() => create.mutate()}>
-          {create.isPending ? <Spinner className="text-current" /> : null}
+        <Button size="sm" loading={create.isPending} disabled={!request || create.isPending} onClick={() => create.mutate()}>
           {t('create', { count: files.length })}
         </Button>
       </DialogFooter>

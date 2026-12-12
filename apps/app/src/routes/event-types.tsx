@@ -14,7 +14,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { FormPanel } from '../components/form-panel.tsx';
-import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { CopyBookingLinkButton, OpenBookingPageLink, bookingUrlOf } from '../components/booking-link.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { appOrigin, BOOKING_EVENT_TYPES_ID, bookingLinkOf } from '../lib/booking.ts';
@@ -400,7 +400,7 @@ export function EventTypesCard({ slug, members, me, role }: { slug: string; memb
       {types.isLoading ? (
         <RowsSkeleton />
       ) : types.error ? (
-        <ErrorText>{errorMessage(types.error)}</ErrorText>
+        <LoadError error={types.error} refetch={types.refetch} isFetching={types.isFetching} />
       ) : (
         <>
           {(types.data ?? []).length === 0 ? (
