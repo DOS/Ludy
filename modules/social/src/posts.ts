@@ -63,6 +63,7 @@ import { channelSetCommands, channelSetQueries } from './channel-sets.ts';
 import { calendarNoteCommands, calendarNoteQueries } from './calendar-notes.ts';
 import { occasionPackCommands } from './occasion-pack.ts';
 import { OPEN_SLOT_DAYS, readOpenSlots } from './open-slots-read.ts';
+import { occasionPackApplyCommands } from './occasion-pack-apply.ts';
 import { calendarFeedCommands, calendarFeedQueries } from './calendar-feed.ts';
 import { CONTENT_MANAGER_TEMPLATE, preReviewTask, type PreReview } from './agent.ts';
 import { reviewLinkCommands, reviewLinkQueries } from './review-links.ts';
@@ -2249,6 +2250,7 @@ export const socialCommands = [
   ...channelSetCommands,
   ...calendarNoteCommands,
   ...occasionPackCommands,
+  ...occasionPackApplyCommands,
   ...calendarFeedCommands,
   ...reviewLinkCommands,
   ...activityCommands,
