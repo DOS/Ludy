@@ -87,6 +87,7 @@ const ABOUT_KEYS = [
   'campaignTopic',
   'campaignAi',
   'citationState',
+  'recipientMismatch',
 ] as const satisfies readonly EngageProposalView['about'][number]['label'][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView['about'][number]['label'] extends (typeof ABOUT_KEYS)[number] ? true : never = true;
@@ -102,13 +103,80 @@ const isStateKey = (value: string): value is (typeof STATE_KEYS)[number] => (STA
 const isKindKey = (key: string): key is (typeof KIND_KEYS)[number] => (KIND_KEYS as readonly string[]).includes(key);
 const isFieldKey = (key: string): key is (typeof FIELD_KEYS)[number] => (FIELD_KEYS as readonly string[]).includes(key);
 
+// The primary button of the approval page names the act of each kind (a message, a pickup, a booking), not one verb for all (#8200). A kind without words keeps the generic verb.
+export const engageApproveKey = (kind: string): 'approveEngage' | `engageApprove.${(typeof KIND_KEYS)[number]}` => {
+  const key = kind.replaceAll('.', '_');
+  return isKindKey(key) ? `engageApprove.${key}` : 'approveEngage';
+};
+
+// Amounts, ids and yes/no values the AI sent as text, shown as a person reads them (#8200). The text is still the stored one: only its look changes, never a number (money is formatted from the decimal string, no arithmetic).
+const DECIMAL_TEXT = /^-?\d+(\.\d+)?$/;
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// An amount in the about lines is "<decimal> <ISO currency>" (or a bare decimal, in dong).
+const ABOUT_AMOUNT = /^(-?\d+(?:\.\d+)?)(?: ([A-Z]{3}))?$/;
+const ABOUT_MONEY_LABELS = ['quoteTotal', 'quotedFee', 'launchBudget', 'changeTo'] as const;
+// Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
+const DONG_FIELDS = ['quotedFeeVnd', 'codAmountVnd'] as const;
+const BOOLEAN_FIELDS = ['hidden', 'queue'] as const;
+// A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
+const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
+  conversationId: ['contact', 'channel', 'customerMessage'],
+  messageId: ['contact', 'channel', 'customerMessage'],
+  quoteId: ['quote'],
+  bookingId: ['guest', 'eventType', 'bookingTime'],
+  partyId: ['party'],
+  eventTypeId: ['eventType'],
+  postId: ['post'],
+  variantIds: ['channels'],
+  launchId: ['launch'],
+  changeId: ['changeKind'],
+  orderId: ['order'],
+  assigneePositionId: ['assignee'],
+  id: ['campaign'],
+};
+// Opaque references no person reads (a draft, a saved reply, a shipment quote): never shown as a UUID.
+const OPAQUE_ID_FIELDS = ['draftId', 'savedReplyId', 'shipmentId'] as const;
+const isIdList = (value: string): boolean => {
+  try {
+    const list: unknown = JSON.parse(value);
+    return Array.isArray(list) && list.every((v) => typeof v === 'string' && UUID_TEXT.test(v));
+  } catch {
+    return false;
+  }
+};
+const isBooleanText = (value: string): boolean => value === 'true' || value === 'false';
+
 export function EngageProposalCard({ engage, kind, status, client, slug }: { engage: EngageProposalView; kind: string; status: string; client: { client: string; host: string } | null; slug: string }) {
   const t = useTranslations('inboxDetail');
   const fmt = useFormat();
   const kindKey = kind.replaceAll('.', '_');
   const screen = screenOf(kind, engage.fields);
+  const aboutLabels = new Set<string>(engage.about.map((a) => a.label));
+  // The currency of an ads budget is the launch's own, from the about block; dong when it names none.
+  const budgetCurrency = ABOUT_AMOUNT.exec(engage.about.find((a) => a.label === 'launchBudget')?.value ?? '')?.[2] ?? 'VND';
+  const hiddenId = (f: { key: string; value: string }): boolean => {
+    if ((OPAQUE_ID_FIELDS as readonly string[]).includes(f.key)) return UUID_TEXT.test(f.value);
+    const named = ID_FIELD_ABOUT[f.key];
+    if (!named || !named.some((label) => aboutLabels.has(label))) return false;
+    // A list of ids (the channels of a post) is dropped only when every item is an id.
+    if (f.key === 'variantIds') return isIdList(f.value);
+    return UUID_TEXT.test(f.value);
+  };
+  const fieldValue = (f: { key: string; value: string }): string => {
+    if ((TIME_KEYS as readonly string[]).includes(f.key) && ISO_INSTANT.test(f.value)) return `${fmt.dateTime(f.value)} (${f.value})`;
+    if (f.key === 'assigneePositionId' && f.value === 'null') return t('engageField.rootSeat');
+    if ((DONG_FIELDS as readonly string[]).includes(f.key) && DECIMAL_TEXT.test(f.value)) return fmt.money(f.value, 'VND');
+    if (f.key === 'dailyBudget' && DECIMAL_TEXT.test(f.value)) return fmt.money(f.value, budgetCurrency);
+    if ((BOOLEAN_FIELDS as readonly string[]).includes(f.key) && isBooleanText(f.value)) return f.key === 'hidden' ? t(`engageAboutValue.hidden_${f.value as 'true' | 'false'}`) : t(f.value === 'true' ? 'engageAboutValue.yes' : 'engageAboutValue.no');
+    return f.value;
+  };
+  const mismatch = aboutLabels.has('recipientMismatch');
   // A booking's current time is shown in the reader's own clock beside the instant, like the proposed time below; a state in words.
   const aboutValue = (a: { label: string; value: string }): string => {
+    if ((ABOUT_MONEY_LABELS as readonly string[]).includes(a.label)) {
+      const amount = ABOUT_AMOUNT.exec(a.value);
+      if (amount) return fmt.money(amount[1], amount[2] ?? 'VND');
+    }
     if (a.label === 'bookingTime' && ISO_INSTANT.test(a.value)) return `${fmt.dateTime(a.value)} (${a.value})`;
     if ((a.label === 'quoteStatus' || a.label === 'launchState' || a.label === 'changeState' || a.label === 'campaignState') && isStateKey(a.value)) return t(`engageAboutValue.${a.value}`);
     // A resume sets no number or day: the part of the ad it would start again, in words.
@@ -130,7 +198,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
       <p className="text-sm text-muted-foreground">{t('engageTainted')}</p>
       {engage.about.length > 0 && (
         <dl className="space-y-2 rounded-md border border-border p-3" data-testid="engage-about">
-          {engage.about.filter((a) => (ABOUT_KEYS as readonly string[]).includes(a.label)).map((a) => (
+          {engage.about.filter((a) => a.label !== 'recipientMismatch' && (ABOUT_KEYS as readonly string[]).includes(a.label)).map((a) => (
             <div key={a.label}>
               <dt className="text-sm text-muted-foreground">{t(`engageAbout.${a.label}`)}</dt>
               <dd className="whitespace-pre-wrap break-words text-base text-foreground" data-testid={`engage-about-${a.label}`}>
@@ -140,8 +208,14 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
           ))}
         </dl>
       )}
+      {mismatch && (
+        // The address the AI would send to is not the customer's own on file: said in words, not left for the approver to notice.
+        <p role="note" className="rounded-md border border-warning/40 bg-warning/10 p-3 text-sm font-medium text-foreground" data-testid="engage-recipient-mismatch">
+          {t('engageAboutValue.recipientMismatch')}
+        </p>
+      )}
       <dl className="space-y-2" data-testid="engage-fields">
-        {engage.fields.map((f) => (
+        {engage.fields.filter((f) => !hiddenId(f)).map((f) => (
           <div key={f.key}>
             <dt className="text-sm text-muted-foreground">{f.key === 'startsAt' && kindKey === 'crm_booking_create' ? t('engageField.bookingStartsAt') : f.key === 'id' && kindKey === 'email_campaign_schedule' ? t('engageField.campaignId') : isFieldKey(f.key) ? t(`engageField.${f.key}`) : f.key}</dt>
             {f.long ? (
@@ -151,7 +225,7 @@ export function EngageProposalCard({ engage, kind, status, client, slug }: { eng
               </dd>
             ) : (
               <dd className="break-words text-base text-foreground" data-testid={`engage-field-${f.key}`}>
-                {(TIME_KEYS as readonly string[]).includes(f.key) && ISO_INSTANT.test(f.value) ? `${fmt.dateTime(f.value)} (${f.value})` : f.key === 'assigneePositionId' && f.value === 'null' ? t('engageField.rootSeat') : f.value}
+                {fieldValue(f)}
               </dd>
             )}
           </div>

@@ -127,8 +127,11 @@ describe('the card of an AI coworker\'s ask', () => {
       expect(shown[0]).toContain('Nguyễn Văn Khách');
       expect(shown[0]).toContain('2026-12-01T02:00:00Z');
       expect(shown[0]).toMatch(/09:00/);
-      expect(shown[1]).toContain('3300000.0000');
-      expect(shown[3]).toContain('100000 VND');
+      // Money is grouped as the locale writes it, never the database text (#8200).
+      expect(shown[1]).toContain(locale === 'vi' ? '3.300.000' : '3,300,000');
+      expect(shown[1]).not.toContain('3300000');
+      expect(shown[3]).toContain(locale === 'vi' ? '100.000' : '100,000');
+      expect(shown[3]).not.toContain('100000 VND');
     }
     expect(render('en', 'pending', withAbout([{ label: 'launchState', value: 'odd_state' }]))).toContain('odd_state');
   });
@@ -163,9 +166,9 @@ describe('the card of an AI coworker\'s ask', () => {
       { label: 'changeTo', value: '150000 VND' },
     ] } satisfies EngageProposalView;
     const vi = render('vi', 'pending', cancel, 'ads.manage_cancel');
-    for (const word of ['Hủy một thay đổi đang chờ', 'Loại thay đổi', 'Thay đổi đang chờ (mã)', 'Tăng ngân sách ngày', 'Trạng thái của thay đổi', 'Đang chờ chạy', 'Điều nó sẽ đặt', '150000 VND']) expect(vi, word).toContain(word);
+    for (const word of ['Hủy một thay đổi đang chờ', 'Loại thay đổi', 'Thay đổi đang chờ (mã)', 'Tăng ngân sách ngày', 'Trạng thái của thay đổi', 'Đang chờ chạy', 'Điều nó sẽ đặt', '150.000']) expect(vi, word).toContain(word);
     const en = render('en', 'pending', cancel, 'ads.manage_cancel');
-    for (const word of ['Cancel a waiting change', 'Kind of change', 'Waiting change (reference)', 'Raise the daily budget', 'State of the change', 'Waiting to start', 'What it would set', '150000 VND']) expect(en, word).toContain(word);
+    for (const word of ['Cancel a waiting change', 'Kind of change', 'Waiting change (reference)', 'Raise the daily budget', 'State of the change', 'Waiting to start', 'What it would set', '150,000']) expect(en, word).toContain(word);
     for (const html of [vi, en]) expect(html).not.toContain('engageAbout');
     // A resume's part of the ad is in words, never the raw slot.
     const resume = { ...cancel, about: [{ label: 'changeKind', value: 'resume' }, { label: 'changeTo', value: 'ad_1' }] } satisfies EngageProposalView;
@@ -337,14 +340,17 @@ describe('the Email campaign send card (#6441)', () => {
     const vi = render('vi', 'pending', shipmentAsk, 'crm.order_shipment_create');
     expect(vi).toContain('Tạo vận đơn GHN từ đơn hàng đã xác nhận');
     expect(vi).toContain('DH-2026-0001');
-    expect(vi).toContain('32500.00 VND');
-    expect(vi).toContain('Phí vận chuyển ước tính (VND)');
-    expect(vi).toContain('Tiền thu hộ COD (VND)');
+    expect(vi).toContain('32.500');
+    expect(vi).not.toContain('32500.00');
+    expect(vi).toContain('250.000');
+    expect(vi).toContain('Phí vận chuyển ước tính');
+    expect(vi).toContain('Tiền thu hộ COD');
     expect(vi).toContain('Địa chỉ giao hàng');
     const en = render('en', 'pending', shipmentAsk, 'crm.order_shipment_create');
     expect(en).toContain('Create a GHN shipment from a confirmed sales order');
-    expect(en).toContain('Quoted shipping fee (VND)');
-    expect(en).toContain('COD amount (VND)');
+    expect(en).toContain('Quoted shipping fee');
+    expect(en).toContain('COD amount');
+    expect(en).toContain('250,000');
     expect(en).toContain('Delivery address');
   });
 
@@ -413,5 +419,105 @@ describe('the plain card a member or a viewer sees instead (L4 of #4160)', () =>
     expect(hidden('en', 'rejected')).toContain('nothing was done');
     expect(hidden('en', 'expired')).toContain('closed');
     expect(hidden('en', 'pending', null)).not.toContain('Asked by');
+  });
+});
+
+// #8200: the card shows what a person reads, never a UUID, `true`/`false` or ungrouped database money, on every kind of ask, and the button names the act.
+describe('typed renderers on every kind of card (#8200)', () => {
+  const U = (n: number) => `6f1c0000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const f = (key: string, value: string, long = false) => ({ key, value, long });
+  const about = (...pairs: [EngageProposalView['about'][number]['label'], string][]): EngageProposalView['about'] => pairs.map(([label, value]) => ({ label, value }));
+  // One realistic ask per kind: the payload as the database stores it (ids are UUIDs, amounts decimal strings, flags booleans), and the about block the kernel builds.
+  const KINDS: { kind: string; view: EngageProposalView }[] = [
+    { kind: 'kernel.conversation_reply', view: { command: 'kernel.conversation.reply_approved', about: about(['contact', 'Trần Thị Khách']), fields: [f('conversationId', U(1)), f('body', 'Dạ 100k ạ'), f('lastSeenSeq', '3'), f('queue', 'false'), f('draftId', U(2))] } },
+    { kind: 'kernel.conversation_reply_privately', view: { command: 'kernel.conversation.reply_privately_approved', about: about(['contact', 'Trần Thị Khách']), fields: [f('messageId', U(3)), f('body', 'Dạ em nhắn riêng ạ')] } },
+    { kind: 'kernel.conversation_hide', view: { command: 'kernel.conversation.hide_approved', about: about(['customerMessage', 'Spam link']), fields: [f('messageId', U(4)), f('hidden', 'true')] } },
+    { kind: 'kernel.conversation_follow_up', view: { command: 'kernel.conversation.follow_up_approved', about: about(['contact', 'Trần Thị Khách'], ['assignee', 'Bán hàng']), fields: [f('conversationId', U(5)), f('title', 'Gọi lại chị Lan'), f('assigneePositionId', U(6))] } },
+    { kind: 'crm.quote_send', view: { command: 'crm.quote.send_approved', about: about(['quote', 'BG-2026-0007'], ['quoteTotal', '32832000.0000'], ['party', 'Công ty Khách']), fields: [f('quoteId', U(7)), f('version', '2'), f('via', 'email'), f('to', 'khach@example.test')] } },
+    { kind: 'crm.quote_accept', view: { command: 'crm.quote.accept_approved', about: about(['quote', 'BG-2026-0007'], ['customerMessage', 'Đồng ý nhé, chốt giúp mình'], ['citationState', 'ok']), fields: [f('quoteId', U(8)), f('version', '2'), f('messageId', U(9))] } },
+    { kind: 'crm.booking_create', view: { command: 'crm.booking.create_approved', about: about(['party', 'Công ty Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('eventTypeId', U(10)), f('partyId', U(11)), f('startsAt', '2026-12-20T02:00:00Z')] } },
+    { kind: 'crm.booking_move', view: { command: 'crm.booking.move_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['bookingTime', '2026-12-18T02:00:00Z']), fields: [f('bookingId', U(12)), f('startsAt', '2026-12-20T02:00:00Z')] } },
+    { kind: 'crm.booking_cancel', view: { command: 'crm.booking.cancel_approved', about: about(['guest', 'Nguyễn Văn Khách'], ['eventType', 'Tư vấn thuế']), fields: [f('bookingId', U(13))] } },
+    { kind: 'crm.booking_zns_remind', view: { command: 'crm.booking.zns_remind_approved', about: about(['guest', 'Nguyễn Văn Khách']), fields: [f('bookingId', U(14))] } },
+    { kind: 'crm.order_shipment_create', view: { command: 'crm.order.shipment_create_approved', about: about(['order', 'DH-2026-0001'], ['quotedFee', '32832000.00 VND']), fields: [f('orderId', U(15)), f('shipmentId', U(16)), f('quotedFeeVnd', '32832000.00'), f('codAmountVnd', '1250000.00')] } },
+    { kind: 'crm.sales_order_deliver', view: { command: 'crm.sales_order.deliver_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(17)), f('lineNo', '1')] } },
+    { kind: 'crm.sales_order_cancel', view: { command: 'crm.sales_order.cancel_approved', about: about(['order', 'DH-2026-0002']), fields: [f('orderId', U(18)), f('reason', 'Khách đổi ý')] } },
+    { kind: 'social.post_submit', view: { command: 'social.post.submit_approved', about: about(['post', 'Khuyến mãi tháng 12'], ['channels', 'Kênh thử']), fields: [f('postId', U(19)), f('variantIds', JSON.stringify([U(20), U(21)]))] } },
+    { kind: 'social.variant_schedule', view: { command: 'social.variant.schedule_approved', about: about(['post', 'Khuyến mãi tháng 12']), fields: [f('postId', U(22)), f('queue', 'true')] } },
+    { kind: 'email.campaign_schedule', view: { command: 'email.campaign.schedule_approved', about: about(['campaign', 'Bản tin tháng 12']), fields: [f('id', U(23))] } },
+    { kind: 'ads.launch_stop', view: { command: 'ads.launch.stop_approved', about: about(['launch', 'Khuyến mãi Tết'], ['launchBudget', '200000.00 VND']), fields: [f('launchId', U(24))] } },
+    { kind: 'ads.pause_all', view: { command: 'ads.pause_all_approved', about: [], fields: [] } },
+    { kind: 'ads.object_pause', view: { command: 'ads.object.pause_approved', about: about(['launch', 'Khuyến mãi Tết']), fields: [f('launchId', U(25)), f('slot', 'ad_1')] } },
+    { kind: 'ads.object_archive', view: { command: 'ads.object.archive_approved', about: about(['launch', 'Khuyến mãi Tết']), fields: [f('launchId', U(26)), f('slot', 'ad_1')] } },
+    { kind: 'ads.budget_lower', view: { command: 'ads.budget.lower_approved', about: about(['launch', 'Khuyến mãi Tết'], ['launchBudget', '200000.00 VND']), fields: [f('launchId', U(27)), f('dailyBudget', '150000.00')] } },
+    { kind: 'ads.schedule_shorten', view: { command: 'ads.schedule.shorten_approved', about: about(['launch', 'Khuyến mãi Tết'], ['launchEnds', '2026-12-30']), fields: [f('launchId', U(28)), f('endOn', '2026-12-25')] } },
+    { kind: 'ads.manage_cancel', view: { command: 'ads.manage.cancel_approved', about: about(['launch', 'Khuyến mãi Tết'], ['changeKind', 'budget_raise'], ['changeTo', '300000.00 VND']), fields: [f('changeId', U(29))] } },
+  ];
+  const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+  it('shows no UUID, no true/false and no ungrouped money on any kind, in both languages', () => {
+    for (const locale of ['vi', 'en'] as const) {
+      for (const { kind, view } of KINDS) {
+        const html = render(locale, 'pending', view, kind);
+        const body = html.replace(/data-testid="[^"]*"/g, '');
+        expect(body, `${locale} ${kind} uuid`).not.toMatch(UUID);
+        expect(body, `${locale} ${kind} boolean`).not.toMatch(/>(true|false)</);
+        expect(body, `${locale} ${kind} money`).not.toMatch(/\d{5,}\.\d{2}/);
+        expect(body, `${locale} ${kind} raw money`).not.toMatch(/>\d{6,}</);
+      }
+    }
+  });
+
+  it('writes money grouped as the locale does and flags in words', () => {
+    const ship = KINDS.find((k) => k.kind === 'crm.order_shipment_create')!;
+    expect(render('vi', 'pending', ship.view, ship.kind)).toContain('32.832.000');
+    expect(render('en', 'pending', ship.view, ship.kind)).toContain('32,832,000');
+    const hide = KINDS.find((k) => k.kind === 'kernel.conversation_hide')!;
+    expect(render('vi', 'pending', hide.view, hide.kind)).toContain('Ẩn bình luận');
+    expect(render('en', 'pending', hide.view, hide.kind)).toContain('Hide the comment');
+    const reply = KINDS.find((k) => k.kind === 'kernel.conversation_reply')!;
+    expect(render('vi', 'pending', reply.view, reply.kind)).toContain('Không');
+    expect(render('en', 'pending', reply.view, reply.kind)).toContain('>No<');
+    // An ads budget is written in the launch's own currency.
+    const usd: EngageProposalView = { command: 'ads.budget.lower_approved', about: about(['launchBudget', '20.00 USD']), fields: [f('dailyBudget', '15.00')] };
+    expect(render('en', 'pending', usd, 'ads.budget_lower')).toContain('15.00');
+  });
+
+  it('keeps an id the about block does not name, and a value that is not an amount, as it is', () => {
+    const odd: EngageProposalView = { command: 'crm.order.shipment_create_approved', about: [], fields: [f('orderId', U(40)), f('quotedFeeVnd', 'about 30k')] };
+    const html = render('en', 'pending', odd, 'crm.order_shipment_create');
+    expect(html).toContain(U(40));
+    expect(html).toContain('about 30k');
+    // A body that merely says "true" is text, never turned into a word.
+    const text: EngageProposalView = { command: 'kernel.conversation.reply_approved', about: [], fields: [f('body', 'true')] };
+    expect(render('en', 'pending', text, 'kernel.conversation_reply')).toContain('>true<');
+  });
+
+  it('flags an address that is not the customer\'s own, in both languages, and shows nothing when there is no mismatch', () => {
+    const base = KINDS.find((k) => k.kind === 'crm.quote_send')!;
+    const flagged: EngageProposalView = { ...base.view, about: [...base.view.about, { label: 'recipientMismatch', value: 'yes' }] };
+    const vi = render('vi', 'pending', flagged, base.kind);
+    expect(vi).toContain('data-testid="engage-recipient-mismatch"');
+    expect(vi).toContain('khác email đã lưu của khách');
+    expect(render('en', 'pending', flagged, base.kind)).toContain('differs from the customer');
+    expect(render('en', 'pending', base.view, base.kind)).not.toContain('engage-recipient-mismatch');
+    expect(vi).not.toContain('engageAbout');
+  });
+
+  it('names the act on the approve button of every kind, in both languages, and the generic verb for an unknown kind', async () => {
+    const { engageApproveKey } = await import('../src/components/engage-proposal-card.tsx');
+    const verbs = new Set<string>();
+    for (const locale of ['vi', 'en'] as const) {
+      const messages = catalog(locale) as unknown as { inboxDetail: Record<string, unknown> & { engageApprove: Record<string, string> } };
+      for (const { kind } of KINDS) {
+        const key = engageApproveKey(kind);
+        expect(key, kind).toMatch(/^engageApprove\./);
+        const verb = messages.inboxDetail.engageApprove[key.slice('engageApprove.'.length)];
+        expect(verb, `${locale} ${kind}`).toBeTruthy();
+        if (locale === 'en') verbs.add(verb as string);
+      }
+    }
+    expect(verbs.size).toBe(KINDS.length);
+    expect(engageApproveKey('crm.unheard_of')).toBe('approveEngage');
   });
 });

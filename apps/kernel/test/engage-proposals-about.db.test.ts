@@ -163,8 +163,15 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       { label: 'quoteTotal', value: '3300000.0000' },
       { label: 'party', value: 'Công ty Khách' },
       { label: 'partyEmail', value: 'khach@example.test' },
+      // The address is not the customer's own on file: flagged (#8200).
+      { label: 'recipientMismatch', value: 'yes' },
     ]);
     expect(card.engage?.fields.find((f) => f.key === 'to')?.value).toBe('someone-else@example.test');
+    // The customer's own address (any case, with spaces) is no mismatch; so is no address at all (the mail goes to the customer's).
+    const same = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'email', to: ' Khach@Example.test ' });
+    expect(same.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
+    const none = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'email' });
+    expect(none.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
     // Sent, it has its number.
     await exec('crm.quote.send', { quoteId: quote.id, version: quote.version, via: 'link' });
     const sentNumber = (await h.q<{ number: string }>('SELECT number FROM ludy_crm.quote WHERE org_id = $1 AND id = $2', [h.orgId, quote.id])).rows[0]?.number as string;
