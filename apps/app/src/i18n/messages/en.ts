@@ -19931,6 +19931,7 @@ export const en = {
       crm_booking_move: 'Move booking',
       crm_booking_cancel: 'Cancel booking',
       crm_booking_zns_remind: 'Send reminder',
+      crm_order_zns_notify: 'Send Zalo notice',
       crm_order_shipment_create: 'Create GHN shipment',
       crm_sales_order_deliver: 'Mark delivered',
       crm_sales_order_cancel: 'Cancel order',

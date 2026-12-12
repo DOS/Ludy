@@ -19930,6 +19930,7 @@ export const vi = {
       crm_booking_move: 'Dời lịch',
       crm_booking_cancel: 'Hủy lịch',
       crm_booking_zns_remind: 'Gửi nhắc lịch',
+      crm_order_zns_notify: 'Gửi thông báo Zalo',
       crm_order_shipment_create: 'Tạo vận đơn GHN',
       crm_sales_order_deliver: 'Ghi nhận đã giao',
       crm_sales_order_cancel: 'Hủy đơn hàng',
