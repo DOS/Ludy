@@ -479,3 +479,43 @@ describe('serializeXml', () => {
     expect(() => serializeXml(el('x', [el('<y>')]))).toThrow(/XML name/);
   });
 });
+
+// Output VAT in the 'other' rate bucket is in no indicator, so the file is refused (#8166).
+describe('buildVat01Xml with VAT in the other rate bucket', () => {
+  const other = (id: string, otherRate: 'khac' | 'unreadable', vat = '120000'): VatInvoiceView => ({
+    ...invoice(id, [{ rate: 'other', taxable: '0', vat }]),
+    otherRate,
+  });
+  const refusal = (d: VatDeclaration): string => {
+    try {
+      buildVat01Xml(d, '2026-10-19');
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'OTHER_RATE_VAT', status: 422 });
+      return (error as Error).message;
+    }
+    throw new Error('expected the export to be refused');
+  };
+
+  it('refuses an unreadable rate, names the invoice and says how to fix it', () => {
+    const message = refusal(declaration('2026-09', [], [other('HD001', 'unreadable')]));
+    expect(message).toContain('C26TAB-HD001 (15/09/2026, Công ty TNHH ABC, thuế 120.000 đồng)');
+    expect(message).toContain('hủy bút toán rồi ghi lại');
+    expect(message).not.toContain('HTKK và nhập tay');
+  });
+
+  it('refuses a KHAC rate with the HTKK by-hand message', () => {
+    const message = refusal(declaration('2026-09', [], [other('HD002', 'khac')]));
+    expect(message).toContain('C26TAB-HD002');
+    expect(message).toContain('nhập tay');
+    expect(message).not.toContain('hủy bút toán');
+  });
+
+  it('refuses when the invoice is only a supplementary item', () => {
+    refusal(declaration('2026-09', [], [], 'Công ty TNHH Ludy Demo', null, [other('HD003', 'unreadable')]));
+  });
+
+  it('still builds when the other bucket has taxable value but no VAT', () => {
+    const d = declaration('2026-09', [], [invoice('HD004', [{ rate: 'other', taxable: '1000000', vat: '0' }])]);
+    expect(() => buildVat01Xml(d, '2026-10-19')).not.toThrow();
+  });
+});
