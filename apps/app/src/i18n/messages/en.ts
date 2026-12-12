@@ -32648,6 +32648,7 @@ export const en = {
       wake: {
         channels: 'Let an AI app read which Social sign-ins expired or broke, by id and since when (no channel name)',
         conversations: 'Let an AI app and Home read which conversations wait, by id and since when (no message text)',
+        leads: 'Let an AI app read which Meta Lead Ads submissions arrived, by id and since when (no form answers)',
         today: 'Read the inbox rules that need you today',
       },
       mcp: {
@@ -32656,6 +32657,7 @@ export const en = {
         conversation_note: 'Lets a connected AI app add an internal note to an inbox conversation',
         conversation_reopen: 'Lets a connected AI app reopen a resolved inbox conversation',
         conversation_resolve: 'Lets a connected AI app mark an inbox conversation resolved',
+        conversation_set_intent: 'Lets a connected AI app set or clear the intent label on an inbox conversation',
         party_create: 'Lets a connected AI app add a contact',
         party_fill_contact: 'Let an AI app fill a missing contact email or phone from a conversation',
         conversation: 'Let an AI app read one inbox conversation with its messages',
