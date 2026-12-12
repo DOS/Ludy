@@ -15134,7 +15134,7 @@ export const en = {
     remove: 'Remove',
     removeOf: 'Remove account number {number}',
     removeConfirmTitle: 'Remove bank account number?',
-    removeConfirmDesc: 'Manually recorded account number {number} will be removed and will no longer appear as a receiving account on payment reminders. Bank feeds (if any), imported statements, and vouchers are not affected.',
+    removeConfirmDesc: 'Removes manually recorded number {number} from payment reminder options. Existing bank feeds (if any) stay connected.',
     removeConfirmBtn: 'Remove number',
     noBankAccounts: 'No bank account (112) is in use yet; create one in the chart of accounts.',
     bank: 'Bank',
