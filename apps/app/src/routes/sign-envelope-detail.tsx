@@ -3950,7 +3950,7 @@ export function SignEnvelopeDetailPage() {
                 envelope={envelope}
                 signers={signers}
                 orgName={orgQuery.data?.name}
-                draftScope={`${slug}:${currentUserId ?? ''}`}
+                draftScope={currentUserId ? `${slug}:${currentUserId}` : null}
                 canUseAi={Boolean(roleHere && roleHere !== 'viewer')}
               />
             </DetailSidebarSection>
@@ -4512,7 +4512,7 @@ export function SignEnvelopeDetailPage() {
         />
       ) : null}
 
-      {saveTemplateOpen && envelope && canSaveAsTemplate ? (
+      {saveTemplateOpen && envelope ? (
         <SaveAsTemplateDialog
           open={saveTemplateOpen}
           onOpenChange={setSaveTemplateOpen}

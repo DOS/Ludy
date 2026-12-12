@@ -35664,7 +35664,7 @@ export const vi = {
       checkMissingLegend: 'Có {count} ô có thể còn thiếu. Chọn ô muốn thêm vào mẫu:',
       pageLabel: 'Trang {page}',
       applyButton: 'Thêm {count} ô đã chọn',
-      applyHint: 'Ô được thêm cho vai trò ký đầu tiên. Bạn chỉnh vị trí trong trang Mẫu.',
+      applyHint: 'Ô được thêm cho vai trò của đối tác ký, hoặc vai trò ký đầu tiên nếu không có. Bạn chỉnh vị trí trong trang Mẫu.',
       applyFailed: 'Chưa thêm được ô vào mẫu. Vui lòng thử lại.',
       applyNoRole: 'Mẫu chưa có vai trò ký để gắn ô. Hãy thêm vai trò trong trang Mẫu.',
       appliedNotice: 'Đã thêm {count} ô vào mẫu.',

@@ -35660,7 +35660,7 @@ export const en = {
       checkMissingLegend: '{count} fields may be missing. Choose the ones to add to the template:',
       pageLabel: 'Page {page}',
       applyButton: 'Add {count} selected fields',
-      applyHint: 'Fields are added for the first signer role. Adjust their position on the Templates page.',
+      applyHint: 'Fields are added for the outside signer\'s role, or the first signer role if there is none. Adjust their position on the Templates page.',
       applyFailed: 'Could not add the fields to the template. Try again.',
       applyNoRole: 'The template has no signer role to attach fields to. Add a role on the Templates page.',
       appliedNotice: 'Added {count} fields to the template.',

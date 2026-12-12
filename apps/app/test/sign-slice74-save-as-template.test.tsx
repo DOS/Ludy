@@ -93,6 +93,7 @@ const {
   classifySaveAsTemplateError,
   isSaveAsTemplateEligible,
   missingSuggestedTemplateFields,
+  placeSuggestedField,
 } = await import('../src/components/sign/save-as-template-dialog.tsx');
 
 const DASH_RE = /[\u2013\u2014]/;
@@ -179,6 +180,26 @@ describe('save as template helpers (#8404)', () => {
     expect(missingSuggestedTemplateFields([...existing, { fieldKey: 'd1', fieldType: 'date' }], suggestions)).toHaveLength(1);
     expect(missingSuggestedTemplateFields([], [])).toEqual([]);
   });
+
+  it('keeps a suggested field on the first document and inside the page', () => {
+    const inside = placeSuggestedField({ pageNumber: 2, xNorm: 0.1, yNorm: 0.2, wNorm: 0.3, hNorm: 0.05 }, 3);
+    expect(inside).toEqual({ pageNumber: 2, xNorm: 0.1, yNorm: 0.2, wNorm: 0.3, hNorm: 0.05 });
+    // A page past the first document's end is pulled back to its last page; page 0 or less becomes page 1.
+    expect(placeSuggestedField({ pageNumber: 9, xNorm: 0, yNorm: 0, wNorm: 0.2, hNorm: 0.05 }, 3).pageNumber).toBe(3);
+    expect(placeSuggestedField({ pageNumber: 0, xNorm: 0, yNorm: 0, wNorm: 0.2, hNorm: 0.05 }, 3).pageNumber).toBe(1);
+    // An unknown page count keeps the page as suggested.
+    expect(placeSuggestedField({ pageNumber: 7, xNorm: 0, yNorm: 0, wNorm: 0.2, hNorm: 0.05 }, null).pageNumber).toBe(7);
+    // A box running off the page is moved back inside, within the schema's [0, 1) and (0, 1] ranges.
+    const edge = placeSuggestedField({ pageNumber: 1, xNorm: 0.95, yNorm: 1.2, wNorm: 0.3, hNorm: 2 }, 1);
+    expect(edge.wNorm).toBe(0.3);
+    expect(edge.hNorm).toBe(0.9);
+    expect(edge.xNorm + edge.wNorm).toBeLessThanOrEqual(1);
+    expect(edge.yNorm + edge.hNorm).toBeLessThanOrEqual(1);
+    expect(edge.xNorm).toBeLessThan(1);
+    expect(edge.yNorm).toBeLessThan(1);
+    const bad = placeSuggestedField({ pageNumber: Number.NaN, xNorm: Number.NaN, yNorm: -1, wNorm: 0, hNorm: Number.NaN }, 2);
+    expect(bad).toEqual({ pageNumber: 1, xNorm: 0, yNorm: 0, wNorm: 0.01, hNorm: 0.05 });
+  });
 });
 
 describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
@@ -253,6 +274,10 @@ describe('SaveAsTemplateDialog render and i18n (#8404)', () => {
     expect(dialog).toContain('copyRolesAndFields: true');
     expect(dialog).toContain('sourceEnvelopeId: envelopeId');
     expect(dialog).toContain('signApi.suggestTemplateFields(');
+    // The field check stays live with AI off or the budget spent: the server then returns its rule-based field set.
+    expect(dialog).toContain('blockedReason={null}');
+    expect(dialog).toContain("aiAvailability.status === 'budgetStop'");
+    expect(dialog).toContain('submittingRef.current');
   });
 });
 

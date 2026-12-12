@@ -5,6 +5,7 @@
 // the template lacks; nothing is added until the person ticks the fields and confirms. Works fully with AI off: the
 // check then returns the rule-based field set.
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -141,6 +142,26 @@ export function missingSuggestedTemplateFields<T extends SaveAsTemplateSuggestio
   return out;
 }
 
+/**
+ * Keeps a suggested field on the first document and inside the page: the page is clamped to that document's page count
+ * (when known) and the box to the [0, 1) range the field schema accepts, so one off-page suggestion never makes the
+ * server refuse the whole field set.
+ */
+export function placeSuggestedField(
+  field: Pick<SaveAsTemplateSuggestion, 'pageNumber' | 'xNorm' | 'yNorm' | 'wNorm' | 'hNorm'>,
+  firstDocPageCount: number | null | undefined,
+): { pageNumber: number; xNorm: number; yNorm: number; wNorm: number; hNorm: number } {
+  const finite = (value: number, fallback: number) => (Number.isFinite(value) ? value : fallback);
+  const maxPage = firstDocPageCount && firstDocPageCount > 0 ? Math.floor(firstDocPageCount) : null;
+  let pageNumber = Math.max(1, Math.floor(finite(field.pageNumber, 1)));
+  if (maxPage !== null) pageNumber = Math.min(pageNumber, maxPage);
+  const wNorm = Math.min(0.9, Math.max(0.01, finite(field.wNorm, 0.2)));
+  const hNorm = Math.min(0.9, Math.max(0.01, finite(field.hNorm, 0.05)));
+  const xNorm = Math.min(1 - wNorm, Math.max(0, finite(field.xNorm, 0)));
+  const yNorm = Math.min(1 - hNorm, Math.max(0, finite(field.yNorm, 0)));
+  return { pageNumber, xNorm, yNorm, wNorm, hNorm };
+}
+
 export interface SaveAsTemplateDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -180,6 +201,8 @@ export function SaveAsTemplateDialog({
   const aiAvailability = useAiAvailability('sign');
   const idPrefix = useId();
   const wasOpenRef = useRef(false);
+  const submittingRef = useRef(false);
+  const queryClient = useQueryClient();
 
   const [title, setTitle] = useState(() => buildSaveAsTemplateTitle(t('defaultTitle', { title: envelopeTitle })));
   const [description, setDescription] = useState('');
@@ -222,7 +245,8 @@ export function SaveAsTemplateDialog({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || savedTemplateId) return;
+    // A ref, not state: a fast double Enter must never create two templates.
+    if (submittingRef.current || submitting || savedTemplateId) return;
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
       setTitleError(true);
@@ -230,6 +254,7 @@ export function SaveAsTemplateDialog({
     }
     setTitleError(false);
     setSubmitError(null);
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const trimmedDescription = description.trim();
@@ -245,6 +270,7 @@ export function SaveAsTemplateDialog({
     } catch (err) {
       setSubmitError(err);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -277,7 +303,13 @@ export function SaveAsTemplateDialog({
     try {
       // setTemplateFields replaces the whole set, so read the saved fields first and send them back with the picks.
       const detail = await signApi.getTemplate(savedTemplateId);
-      const targetRole = detail.roles.find((role) => role.signerRole !== 'cc' && !role.fixedUserId) ?? null;
+      // Prefer the outside party's role (no fixed member); a template of members only falls back to its first signer.
+      const targetRole =
+        detail.roles.find((role) => role.signerRole !== 'cc' && !role.fixedUserId) ??
+        detail.roles.find((role) => role.signerRole !== 'cc') ??
+        null;
+      const firstDocPageCount =
+        detail.documents?.find((doc) => doc.docIndex === 1)?.pageCount ?? detail.template.pageCount;
       if (!targetRole) {
         setApplyError(new Error(t('applyNoRole')));
         return;
@@ -304,16 +336,13 @@ export function SaveAsTemplateDialog({
           templateRoleId: targetRole.id,
           fieldKey: field.fieldKey,
           fieldType: field.fieldType,
-          pageNumber: field.pageNumber,
-          xNorm: field.xNorm,
-          yNorm: field.yNorm,
-          wNorm: field.wNorm,
-          hNorm: field.hNorm,
+          ...placeSuggestedField(field, firstDocPageCount),
           label: field.label,
           required: field.required,
           fontSizePt: null,
         })),
       ]);
+      void queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
       setAppliedCount(picked.length);
       setCheck({
         phase: 'ready',
@@ -428,7 +457,7 @@ export function SaveAsTemplateDialog({
           </form>
         ) : (
           <div className="space-y-4" data-testid="sign-save-as-template-saved">
-            <Alert>
+            <Alert role="status">
               <AlertDescription>{t('savedNotice')}</AlertDescription>
             </Alert>
 
@@ -454,6 +483,9 @@ export function SaveAsTemplateDialog({
                   size="sm"
                   variant="secondary"
                   aiModule="sign"
+                  // The screen decides: with AI off or the budget spent the server still answers with the rule-based
+                  // field set, so the check must stay usable (the hint below says which one runs).
+                  blockedReason={null}
                   className="max-md:min-h-11"
                   loading={check.phase === 'loading'}
                   disabled={busy}
@@ -463,7 +495,7 @@ export function SaveAsTemplateDialog({
                   {check.phase === 'ready' ? t('checkAgainButton') : t('checkButton')}
                 </AiActionButton>
               ) : null}
-              {canUseAi && aiAvailability.status === 'off' ? (
+              {canUseAi && (aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop') ? (
                 <p className="text-sm text-muted-foreground" data-testid="sign-save-as-template-ai-off">
                   {t('aiOffHint')}
                 </p>
@@ -499,7 +531,10 @@ export function SaveAsTemplateDialog({
                             onCheckedChange={(checked) => toggleKey(field.fieldKey, checked === true)}
                             data-testid={`sign-save-as-template-missing-${field.fieldKey}`}
                           />
-                          <Label htmlFor={id} className="flex-1 cursor-pointer text-sm font-normal">
+                          <Label
+                            htmlFor={id}
+                            className="flex min-h-11 flex-1 cursor-pointer items-center self-stretch text-sm font-normal md:min-h-9"
+                          >
                             {field.label}
                           </Label>
                           <span className="text-xs text-muted-foreground">
@@ -527,11 +562,10 @@ export function SaveAsTemplateDialog({
               {applyError !== null ? (
                 <ErrorText>{errorMessage(applyError) || t('applyFailed')}</ErrorText>
               ) : null}
-              {appliedCount !== null ? (
-                <p className="text-sm text-foreground" role="status" data-testid="sign-save-as-template-applied">
-                  {t('appliedNotice', { count: String(appliedCount) })}
-                </p>
-              ) : null}
+              {/* Always mounted so screen readers announce the text when it appears. */}
+              <p className="text-sm text-foreground empty:hidden" role="status" data-testid="sign-save-as-template-applied">
+                {appliedCount !== null ? t('appliedNotice', { count: String(appliedCount) }) : ''}
+              </p>
             </section>
 
             <DialogFooter className="gap-2">
