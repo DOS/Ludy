@@ -430,6 +430,20 @@ describe('sign-renewal-calendar money honesty', () => {
     });
     expect(undated.undatedCount).toBe(1);
     expect(undated.rowCount).toBe(0);
+
+    // A dated radar twin of an undated installment takes its place instead of dropping out of the calendar.
+    const datedTwin = buildRenewalCalendar({
+      installments: [makeInstallment({ id: envId(424), envelopeId: envId(425), dueDate: null, paymentCode: 'CK-U2' })],
+      deposits: [
+        makeDeposit({ envelopeId: envId(425), memoToken: 'CK-U2', dueDate: '2026-12-20' }),
+        makeDeposit({ envelopeId: envId(425), memoToken: 'ck-u2', dueDate: null, daysUntilDue: null }),
+      ],
+      todayYmd: TODAY,
+      mode: 'month',
+    });
+    expect(datedTwin.undatedCount).toBe(0);
+    expect(datedTwin.rowCount).toBe(1);
+    expect(datedTwin.groups[0]?.rows.map((row) => `${row.kind}:${row.date}`)).toEqual(['deposit:2026-12-20']);
   });
 
   it('keeps a deposit the signer reported as paid out of the amounts to collect, awaiting a check', () => {

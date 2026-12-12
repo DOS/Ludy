@@ -201,8 +201,7 @@ function parseAmount(raw: string | null | undefined): DecimalValue | null {
 }
 
 function normalizeCurrency(raw: string | null | undefined): string {
-  const cleaned = raw?.trim().toUpperCase();
-  return cleaned && cleaned.length > 0 ? cleaned : 'VND';
+  return raw?.trim().toUpperCase() || 'VND';
 }
 
 function canonicalAmount(dec: DecimalValue, currency: string): string {
@@ -314,6 +313,9 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
   const rows: RenewalCalendarRow[] = [];
   const seen = new Set<string>();
   const seenEnvelopeMemo = new Set<string>();
+  // Memos of installments with no usable date (counted in `undatedCount`): a radar deposit with the same memo and a
+  // date takes the place of the undated installment instead of dropping out.
+  const undatedEnvelopeMemo = new Set<string>();
   let undatedCount = 0;
   let earlierCount = 0;
   const memoKey = (envelopeId: string, memo: string): string => `${envelopeId}::${memo.toUpperCase()}`;
@@ -351,14 +353,16 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
     if (envStatus === 'voided' || envStatus === 'declined' || envStatus === 'expired') continue;
     const code = inst.paymentCode.trim();
     if (seen.has(inst.id)) continue;
-    if (code && seenEnvelopeMemo.has(memoKey(inst.envelopeId, code))) continue;
-    if (code) seenEnvelopeMemo.add(memoKey(inst.envelopeId, code));
+    const key = code ? memoKey(inst.envelopeId, code) : '';
+    if (key && (seenEnvelopeMemo.has(key) || undatedEnvelopeMemo.has(key))) continue;
     const date = validYmd(inst.dueDate);
     if (!date) {
       seen.add(inst.id);
+      if (key) undatedEnvelopeMemo.add(key);
       undatedCount += 1;
       continue;
     }
+    if (key) seenEnvelopeMemo.add(key);
     const daysUntil = diffYmdDays(date, todayYmd);
     if (daysUntil === null) continue;
     const currency = normalizeCurrency(inst.currency);
@@ -384,21 +388,24 @@ export function buildRenewalCalendar(input: BuildRenewalCalendarInput): RenewalC
 
   for (const dep of input.deposits ?? []) {
     const memo = dep.memoToken.trim();
-    if (memo && seenEnvelopeMemo.has(memoKey(dep.envelopeId, memo))) continue;
+    const key = memo ? memoKey(dep.envelopeId, memo) : '';
+    if (key && seenEnvelopeMemo.has(key)) continue;
+    // Same payment as an undated installment, already counted as undated.
+    const replacesUndated = key !== '' && undatedEnvelopeMemo.has(key);
     let date = validYmd(dep.dueDate);
     if (!date && typeof dep.daysUntilDue === 'number' && Number.isFinite(dep.daysUntilDue)) {
       date = addDaysToYmd(todayYmd, Math.trunc(dep.daysUntilDue));
     }
-    if (!date) {
-      undatedCount += 1;
+    const daysUntil = date ? diffYmdDays(date, todayYmd) : null;
+    if (!date || daysUntil === null) {
+      if (!replacesUndated) undatedCount += 1;
       continue;
     }
-    const daysUntil = diffYmdDays(date, todayYmd);
-    if (daysUntil === null) {
-      undatedCount += 1;
-      continue;
+    if (replacesUndated) {
+      undatedEnvelopeMemo.delete(key);
+      undatedCount -= 1;
     }
-    if (memo) seenEnvelopeMemo.add(memoKey(dep.envelopeId, memo));
+    if (key) seenEnvelopeMemo.add(key);
     const currency = normalizeCurrency(dep.currency);
     push({
       id: `deposit:${dep.envelopeId}:${memo || date}`,

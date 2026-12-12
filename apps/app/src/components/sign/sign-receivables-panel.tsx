@@ -806,16 +806,17 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
     (renewalItems !== undefined && renewalItems.length >= 100);
 
   // The Vy summary spends AI budget, so it follows the same rule as the renewal radar (`canAskVy = canWriteSign`):
-  // viewers read the calendar but get no Vy control. A result is kept with the org it was asked for, so a summary
-  // (or a late reply) from one business never shows on another's calendar.
+  // viewers read the calendar but get no Vy control. Results are kept per org it was asked for, so a summary (or a
+  // late reply) from one business never shows on, or replaces, another's; a request in flight for one org never
+  // blocks a request for another.
   const aiAvailability = useAiAvailability('sign');
-  const [renewalBrief, setRenewalBrief] = useState<{ slug: string; result: SignRenewalBriefResult } | null>(null);
+  const [renewalBriefs, setRenewalBriefs] = useState<Readonly<Record<string, SignRenewalBriefResult>>>({});
   const renewalBriefSupported = typeof signApi.getRenewalBrief === 'function';
   const orgKey = slug ?? '';
   const renewalBriefMutation = useMutation({
     mutationFn: (vars: { language: 'vi' | 'en'; slug: string }) =>
       signApi.getRenewalBrief({ language: vars.language }),
-    onSuccess: (res, vars) => setRenewalBrief({ slug: vars.slug, result: res }),
+    onSuccess: (res, vars) => setRenewalBriefs((prev) => ({ ...prev, [vars.slug]: res })),
     onError: (err) => toast(errorMessage(err), 'error'),
   });
   const renewalBriefPendingHere =
@@ -825,9 +826,9 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
       ? {
           aiStatus: aiAvailability.status,
           pending: renewalBriefPendingHere,
-          result: renewalBrief?.slug === orgKey ? renewalBrief.result : null,
+          result: renewalBriefs[orgKey] ?? null,
           onRequest: () => {
-            if (!canWriteSign || renewalBriefMutation.isPending) return;
+            if (!canWriteSign || renewalBriefPendingHere) return;
             renewalBriefMutation.mutate({ language: locale === 'en' ? 'en' : 'vi', slug: orgKey });
           },
         }
