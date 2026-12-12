@@ -29998,6 +29998,7 @@ export const vi = {
       CALENDAR_NOTE_RANGE: 'Ghi chú phải kết thúc cùng ngày hoặc sau ngày bắt đầu, và dài tối đa 31 ngày',
       CALENDAR_NOTE_NOT_FOUND: 'Ghi chú này không còn nữa',
       CALENDAR_NOTE_LIMIT: 'Mỗi tổ chức có tối đa 1.000 ghi chú trên lịch',
+      OCCASION_DATE_INVALID: 'Ngày này không phải ngày của dịp đã chọn',
       AI_VISION_OFF: 'Mô hình AI hiện có chưa đọc được ảnh. Liên hệ người quản trị hệ thống.',
       ALT_TEXT_IMAGE_ONLY: '{marketing} chỉ mô tả được ảnh',
       ALT_TEXT_IMAGE_TOO_LARGE: 'Ảnh lớn hơn 10 MB nên {marketing} không đọc được',

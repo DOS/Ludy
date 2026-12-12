@@ -29994,6 +29994,7 @@ export const en = {
       CALENDAR_NOTE_RANGE: 'A note ends on or after the day it starts, and covers at most 31 days',
       CALENDAR_NOTE_NOT_FOUND: 'This note is no longer there',
       CALENDAR_NOTE_LIMIT: 'An organization keeps at most 1,000 calendar notes',
+      OCCASION_DATE_INVALID: 'That day is not the day of the chosen occasion',
       AI_VISION_OFF: 'The AI model in use does not read images yet. Ask your system administrator.',
       ALT_TEXT_IMAGE_ONLY: '{marketing} describes images only',
       ALT_TEXT_IMAGE_TOO_LARGE: 'The image is larger than 10 MB, too large for {marketing} to read',
