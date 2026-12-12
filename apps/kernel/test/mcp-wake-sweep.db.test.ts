@@ -259,8 +259,29 @@ suite('the wake-up sweep and delivery (#3024, step b)', () => {
     await stampPast(grantId, 'signals_checked_at', '6 minutes');
     await sweep();
     expect(await checkedAhead()).toBeLessThanOrEqual(0);
-    // Thirty-one minutes after that wake the grant is quiet again and backs off.
+    // Thirty-one minutes after that wake the grant is quiet again and backs off, never by more than ten minutes.
     await admin((c) => c.query(`UPDATE ludy_kernel.agent_wake_delivery SET created_at = now() - interval '31 minutes' WHERE grant_id = $1`, [grantId]));
+    await stampPast(grantId, 'signals_checked_at', '6 minutes');
+    await sweep();
+    expect(await checkedAhead()).toBeGreaterThan(9 * 60);
+    expect(await checkedAhead()).toBeLessThanOrEqual(10 * 60);
+    // An unanswered conversation with its reply window still open keeps the five-minute cadence (a customer's new message must not wait behind the backoff); once the window has closed the grant backs off again.
+    const channel = randomUUID();
+    const identity = randomUUID();
+    const thread = randomUUID();
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by) VALUES ($1, $2, 'facebook_page', $3, 'Trang', $4)`, [orgId, channel, `ext-${channel.slice(0, 8)}`, ownerId]);
+      await c.query(`INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name) VALUES ($1, $2, 'facebook', $3, 'Khach')`, [orgId, identity, `u-${identity.slice(0, 8)}`]);
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, status, last_seq, last_inbound_at, last_message_at, reply_window_until)
+         VALUES ($1, $2, $3, 'direct', $4, $5, 'new', 1, now() - interval '1 hour', now() - interval '1 hour', now() + interval '20 hours')`,
+        [orgId, thread, channel, `t-${thread}`, identity],
+      );
+    });
+    await stampPast(grantId, 'signals_checked_at', '6 minutes');
+    await sweep();
+    expect(await checkedAhead()).toBeLessThanOrEqual(0);
+    await admin((c) => c.query(`UPDATE ludy_kernel.conversation SET reply_window_until = now() - interval '1 minute' WHERE id = $1`, [thread]));
     await stampPast(grantId, 'signals_checked_at', '6 minutes');
     await sweep();
     expect(await checkedAhead()).toBeGreaterThan(9 * 60);
