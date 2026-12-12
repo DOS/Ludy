@@ -1057,15 +1057,28 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       const ids = Array.from({ length: count }, () => randomUUID());
       const hashes = ids.map((id) => sha256Hex(`${orgId}-${id}`));
       const headers = ids.map((id) => `<${id}@example.test>`);
-      const statuses = ids.map((_, idx) => (idx < hardBounces ? 'bounced' : 'delivered'));
+      const bounceIds = ids.slice(0, hardBounces);
+      // Step through mail_message_guard's valid state transitions (sending -> sent -> delivered/bounced).
       await admin(
-        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at, sent_at)
-         SELECT $1::uuid, u.id, 'marketing', 'email.campaign', 'email.campaign', u.to_hash, u.header, u.status, $6::timestamptz, $6::timestamptz, $6::timestamptz
-           FROM pg_catalog.unnest($2::uuid[], $3::text[], $4::text[], $5::text[]) AS u(id, to_hash, header, status)`,
-        [orgId, ids, hashes, headers, statuses, sentAt],
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at)
+         SELECT $1::uuid, u.id, 'marketing', 'email.campaign', 'email.campaign', u.to_hash, u.header, 'sending', $5::timestamptz, $5::timestamptz
+           FROM pg_catalog.unnest($2::uuid[], $3::text[], $4::text[]) AS u(id, to_hash, header)`,
+        [orgId, ids, hashes, headers, sentAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent', sent_at = $3::timestamptz, updated_at = $3::timestamptz
+          WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+        [orgId, ids, sentAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = CASE WHEN id = ANY($3::uuid[]) THEN 'bounced' ELSE 'delivered' END,
+                updated_at = $4::timestamptz
+          WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+        [orgId, ids, bounceIds, sentAt],
       );
       if (hardBounces > 0) {
-        const bounceIds = ids.slice(0, hardBounces);
         const eventIds = bounceIds.map((id) => `ev-${id}`);
         await admin(
           `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at)

@@ -50,8 +50,9 @@ describe('vietnamYesterday, vietnamDayBounds, and secondsUntilVietnamMidnight', 
     expect(secondsUntilVietnamMidnight(new Date('2026-12-12T16:59:59.500Z'))).toBe(1);
   });
 
-  it('rejects malformed dates in vietnamDayBounds', () => {
+  it('rejects malformed and impossible calendar dates in vietnamDayBounds', () => {
     expect(() => vietnamDayBounds('2026-12')).toThrow(RangeError);
+    expect(() => vietnamDayBounds('2026-02-31')).toThrow(RangeError);
     expect(() => vietnamDayBounds('not-a-date')).toThrow(RangeError);
   });
 });

@@ -105,7 +105,7 @@ export function evaluateWarmupScale(input: WarmupScaleInput): WarmupScaleDecisio
   const shouldScale = safeCurrent < safeMax && sent >= minRequiredSent && ratesClean;
   return {
     shouldScale,
-    nextCap: shouldScale ? nextWarmupCap(safeCurrent, safeMax) : safeCurrent,
+    nextCap: shouldScale ? Math.min(safeMax, nextWarmupCap(safeCurrent, safeMax)) : safeCurrent,
     minRequiredSent,
     complaintRate: guard.complaintRate,
     hardBounceRate: guard.hardBounceRate,

@@ -35,7 +35,7 @@ export function vietnamDayBounds(day: string): { start: Date; end: Date } {
     throw new RangeError(`Invalid Vietnam calendar day: ${day}`);
   }
   const startMs = Date.parse(`${day}T00:00:00+07:00`);
-  if (Number.isNaN(startMs)) {
+  if (Number.isNaN(startMs) || vietnamToday(new Date(startMs)) !== day) {
     throw new RangeError(`Invalid Vietnam calendar day: ${day}`);
   }
   return { start: new Date(startMs), end: new Date(startMs + DAY_MS) };
