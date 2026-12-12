@@ -86,7 +86,7 @@ function BadDebtTable({ data, texts, bad, onType }: { data: BadDebtProvision; te
                 </TableCell>
                 <TableCell className="py-2 pr-3 pl-0 whitespace-nowrap">
                   {f.date(r.dueDate)}
-                  <span className="block text-xs text-subtle-foreground">{t('overdue', { months: r.monthsOverdue, days: r.daysOverdue })}</span>
+                  <span className="block text-xs text-subtle-foreground">{t('overdue', { months: String(r.monthsOverdue), days: String(r.daysOverdue) })}</span>
                 </TableCell>
                 <TableCell className="py-2 pr-3 pl-0">
                   {bands(r.band)}
@@ -162,7 +162,7 @@ export function BadDebtProvisionCard({ slug, legalEntityId, ready, today = new D
   });
   const canPropose = canEnterVoucher(org.data?.role);
   const posted = data && journal.data ? postedBadDebtProvision(journal.data, data.asOf) : null;
-  const voucherResult = data ? badDebtVoucher(data, { body: t('voucher.description'), memo: t('voucher.memo', { count: data.rows.length, overrides: data.overrideCount }), expiredNote: t('voucher.expiredNote') }) : null;
+  const voucherResult = data ? badDebtVoucher(data, { body: t('voucher.description'), memo: t('voucher.memo', { count: String(data.rows.length), overrides: String(data.overrideCount) }), expiredNote: t('voucher.expiredNote') }) : null;
   const ask = () => {
     setVoucherOpen(null);
     setAsked({ asOf, overrides: overridesOf(texts).overrides });
