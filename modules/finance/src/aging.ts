@@ -17,6 +17,7 @@ import type { MemberRole } from '@ludy/db';
 import { CASH_FORECAST_DOCUMENTS_MAX, CASH_FORECAST_PARTIES_MAX, zId, zLocalDate } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT, RECEIVABLE_ACCOUNT } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { allocatePayable } from './domain/cash-forecast.ts';
 import { buildAging, type AgingBucket, type AgingInvoice } from './domain/aging.ts';
 import { canonical } from './domain/money.ts';
@@ -57,14 +58,14 @@ export interface FinanceAging {
 // lines that name no party are not here.
 async function advanceTotal(ctx: QueryContext, entity: string, side: 'receivable' | 'payable', asOf: string): Promise<string> {
   const balance = side === 'receivable' ? sql`l.debit - l.credit` : sql`l.credit - l.debit`;
-  const prefix = `${side === 'receivable' ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT}%`;
+  const accountPrefix = side === 'receivable' ? RECEIVABLE_ACCOUNT : PAYABLE_ACCOUNT;
   const { rows } = await sql<{ total: string | null }>`
     SELECT sum(-t.balance) AS total FROM (
       SELECT sum(${balance}) AS balance
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
       JOIN ludy_kernel.party x ON x.org_id = l.org_id AND x.id = l.party_id
-      WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND l.account_code LIKE ${prefix} AND j.entry_date <= ${asOf}::date
+      WHERE l.org_id = ${ctx.orgId}::uuid AND l.legal_entity_id = ${entity}::uuid AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)} AND j.entry_date <= ${asOf}::date
       GROUP BY coalesce(x.duplicate_of, x.id)
       HAVING sum(${balance}) < 0) t`.execute(ctx.trx);
   return canonical(new Decimal(rows[0]?.total ?? '0'));
