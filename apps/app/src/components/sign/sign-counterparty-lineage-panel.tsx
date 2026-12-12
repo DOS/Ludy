@@ -17,6 +17,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { Empty, ErrorText, TableSkeleton } from '../ui.tsx';
 import { errorMessage } from '../../lib/api.ts';
@@ -225,17 +226,17 @@ function CounterpartyDossierToolbar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <NativeSelect
             aria-label={td('sortLabel')}
             value={sort}
             onChange={(event) => onSortChange(event.target.value as CounterpartyDossierSort)}
             data-testid="counterparty-dossier-sort"
-            className="min-h-11 rounded-md border border-input bg-background px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="min-w-[180px]"
           >
-            <option value="activity">{td('sortActivity')}</option>
-            <option value="expiring_soon">{td('sortExpiringSoon')}</option>
-            <option value="overdue_exposure">{td('sortOverdueExposure')}</option>
-          </select>
+            <NativeSelectOption value="activity">{td('sortActivity')}</NativeSelectOption>
+            <NativeSelectOption value="expiring_soon">{td('sortExpiringSoon')}</NativeSelectOption>
+            <NativeSelectOption value="overdue_exposure">{td('sortOverdueExposure')}</NativeSelectOption>
+          </NativeSelect>
 
           <Button
             type="button"
@@ -433,6 +434,14 @@ export function SignCounterpartyLineagePanel({
   const [dossierFilter, setDossierFilter] = useState<CounterpartyDossierFilter>('all');
   const [dossierSort, setDossierSort] = useState<CounterpartyDossierSort>('activity');
   const [selectedDossierKey, setSelectedDossierKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedDossierKey(null);
+    setExpandedOverrides({});
+    setDossierFilter('all');
+    setSearchInput('');
+    setDebouncedSearch('');
+  }, [slug]);
 
   useEffect(() => {
     const next = searchInput.trim();
@@ -705,9 +714,9 @@ export function SignCounterpartyLineagePanel({
                       <Badge variant="outline" className="text-xs">
                         {t('counterparties.activeCount', { count: String(group.activeCount) })}
                       </Badge>
-                      {group.expiringCount > 0 ? (
+                      {dossier.expiringCount > 0 ? (
                         <Badge variant="warning" className="text-xs">
-                          {t('counterparties.expiringCount', { count: String(group.expiringCount) })}
+                          {t('counterparties.expiringCount', { count: String(dossier.expiringCount) })}
                         </Badge>
                       ) : null}
                       {dossier.overdueItemCount > 0 ? (
@@ -922,6 +931,7 @@ export function SignCounterpartyLineagePanel({
       {selectedDossier ? (
         <Suspense fallback={null}>
           <LazyCounterpartyDossierPanel
+            key={`${slug ?? ''}:${selectedDossier.counterpartyKey}`}
             open={true}
             onOpenChange={(nextOpen) => {
               if (!nextOpen) setSelectedDossierKey(null);

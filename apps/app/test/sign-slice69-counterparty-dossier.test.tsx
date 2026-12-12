@@ -1060,30 +1060,20 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
           },
         ],
       };
-      const installment: SignInstallmentPortfolioItem = {
-        id: `01950000-0000-7000-8000-10000000${key.slice(-4)}`,
+      const deposit: SignRadarDepositItem = {
         envelopeId: envId,
-        envelopeTitle: `Contract ${name}`,
-        envelopeStatus: 'completed',
-        seq: 1,
-        label: 'Dot 1',
+        title: `Contract ${name}`,
         amount,
         currency,
-        percent: '100',
+        memoToken: `CK-${key.slice(-4)}`,
+        dueDays: 7,
         dueDate: '2026-12-01', // Same 9 days overdue across all 3
-        dueTrigger: null,
-        paymentCode: `CK-${key.slice(-4)}`,
-        status: 'pending',
-        bucket: 'overdue',
-        paidAt: null,
-        paidNote: null,
-        autoRemindEnabled: false,
-        lastRemindedAt: null,
-        reminderCount: 0,
+        daysUntilDue: -9,
+        completedAt: '2026-12-02T00:00:00.000Z',
+        signerNoticeAt: null,
         signerName: name,
-        signerEmail: `${name.toLowerCase()}@example.com`,
       };
-      return { group, installment };
+      return { group, deposit };
     };
 
     const p1 = makeOverdueDossier('email:0001', 'PartnerA', '10000000', 'VND');
@@ -1092,7 +1082,7 @@ describe('sign-counterparty-dossier engine (#8285)', () => {
 
     const dossiers = buildCounterpartyDossiers({
       groups: [p1.group, p2.group, p3.group],
-      installments: [p1.installment, p2.installment, p3.installment],
+      deposits: [p1.deposit, p2.deposit, p3.deposit],
       todayYmd: TODAY_YMD,
     });
 

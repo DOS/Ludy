@@ -226,7 +226,9 @@ function VyCounterpartyBriefAction({
 }
 
 interface VyBriefRequest {
+  readonly orgLabel: string;
   readonly counterpartyKey: string;
+  readonly scopeKey: string;
   readonly displayName: string;
   readonly locale: DossierLocale;
   readonly envelopeIds: ReadonlySet<string>;
@@ -248,20 +250,34 @@ export function SignCounterpartyDossierContent({
   const localeRaw = useLocale();
   const locale: DossierLocale = localeRaw === 'en' ? 'en' : 'vi';
 
-  const [vyLines, setVyLines] = useState<readonly string[] | null>(null);
-  const [vyNotice, setVyNotice] = useState<'off' | 'empty' | 'out_of_scope' | 'error' | null>(null);
-  const activeTargetRef = useRef({ counterpartyKey: dossier.counterpartyKey, locale });
-  activeTargetRef.current = { counterpartyKey: dossier.counterpartyKey, locale };
-
-  useEffect(() => {
-    setVyLines(null);
-    setVyNotice(null);
-  }, [dossier.counterpartyKey, locale]);
-
   const dossierEnvelopeIds = useMemo(
     () => new Set(dossier.contracts.map((row) => row.node.id)),
     [dossier.contracts],
   );
+  const dossierScopeKey = useMemo(
+    () => Array.from(dossierEnvelopeIds).sort().join(','),
+    [dossierEnvelopeIds],
+  );
+
+  const [vyLines, setVyLines] = useState<readonly string[] | null>(null);
+  const [vyNotice, setVyNotice] = useState<'off' | 'empty' | 'out_of_scope' | 'error' | null>(null);
+  const activeTargetRef = useRef({
+    orgLabel,
+    counterpartyKey: dossier.counterpartyKey,
+    scopeKey: dossierScopeKey,
+    locale,
+  });
+  activeTargetRef.current = {
+    orgLabel,
+    counterpartyKey: dossier.counterpartyKey,
+    scopeKey: dossierScopeKey,
+    locale,
+  };
+
+  useEffect(() => {
+    setVyLines(null);
+    setVyNotice(null);
+  }, [orgLabel, dossier.counterpartyKey, dossierScopeKey, locale]);
 
   const deterministicBrief = useMemo(
     () => buildDeterministicCounterpartyBrief(dossier, locale),
@@ -288,10 +304,11 @@ export function SignCounterpartyDossierContent({
 
   const vyMutation = useMutation({
     mutationFn: async (req: VyBriefRequest) => {
+      const safeDisplayName = req.displayName.replace(/[\r\n"]+/g, ' ').trim().slice(0, 120);
       const prompt =
         req.locale === 'en'
-          ? `Summarize completed contracts, upcoming renewals, and key obligations strictly for counterparty "${req.displayName}" as 3 concise numbered points formatted "1) ... 2) ... 3) ...".`
-          : `Tóm tắt các hợp đồng đã hoàn tất, hạn gia hạn và nghĩa vụ chính chỉ riêng của đối tác "${req.displayName}" thành đúng 3 ý đánh số dạng "1) ... 2) ... 3) ...".`;
+          ? `Summarize completed contracts, upcoming renewals, and key obligations strictly for counterparty "${safeDisplayName}" as 3 concise numbered points formatted "1) ... 2) ... 3) ...".`
+          : `Tóm tắt các hợp đồng đã hoàn tất, hạn gia hạn và nghĩa vụ chính chỉ riêng của đối tác "${safeDisplayName}" thành đúng 3 ý đánh số dạng "1) ... 2) ... 3) ...".`;
       return signApi.askVault({
         question: prompt.slice(0, 500),
         status: 'completed',
@@ -300,7 +317,9 @@ export function SignCounterpartyDossierContent({
     },
     onSuccess: (res, req) => {
       if (
+        activeTargetRef.current.orgLabel !== req.orgLabel ||
         activeTargetRef.current.counterpartyKey !== req.counterpartyKey ||
+        activeTargetRef.current.scopeKey !== req.scopeKey ||
         activeTargetRef.current.locale !== req.locale
       ) {
         return;
@@ -327,7 +346,9 @@ export function SignCounterpartyDossierContent({
     },
     onError: (_err, req) => {
       if (
+        activeTargetRef.current.orgLabel !== req.orgLabel ||
         activeTargetRef.current.counterpartyKey !== req.counterpartyKey ||
+        activeTargetRef.current.scopeKey !== req.scopeKey ||
         activeTargetRef.current.locale !== req.locale
       ) {
         return;
@@ -565,7 +586,9 @@ export function SignCounterpartyDossierContent({
                 isPending={vyMutation.isPending}
                 onAskVy={() =>
                   vyMutation.mutate({
+                    orgLabel,
                     counterpartyKey: dossier.counterpartyKey,
+                    scopeKey: dossierScopeKey,
                     displayName: dossier.displayName,
                     locale,
                     envelopeIds: dossierEnvelopeIds,
