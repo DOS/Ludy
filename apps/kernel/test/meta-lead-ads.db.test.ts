@@ -52,7 +52,7 @@ suite('Meta Lead Ads intake on PostgreSQL (#8175)', () => {
   let worker: Runtime;
   const broker = new CredentialVault([{ id: 'k1', key: randomBytes(32) }]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, mfaAt: new Date() });
+  const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
