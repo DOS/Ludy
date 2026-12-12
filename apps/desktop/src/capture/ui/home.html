@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ludy Desktop</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="home-main">
+      <header class="home-header">
+        <div class="home-brand">
+          <svg class="home-logo" width="36" height="36" viewBox="0 0 64 64" aria-hidden="true">
+            <rect x="6" y="6" width="24" height="24" rx="7" fill="#6366f1" />
+            <rect x="34" y="6" width="24" height="24" rx="7" fill="#818cf8" />
+            <rect x="6" y="34" width="24" height="24" rx="7" fill="#4f46e5" />
+            <rect x="34" y="34" width="24" height="24" rx="7" fill="#10b981" />
+          </svg>
+          <div>
+            <h1 id="home-heading" tabindex="-1">Ludy Desktop</h1>
+            <p class="hint home-subtitle">Ghi cuộc họp và lưu nhanh về Ludy</p>
+          </div>
+        </div>
+        <span id="home-dot" class="home-dot" data-state="signed-out" aria-hidden="true"></span>
+      </header>
+
+      <section id="home-status" class="home-status" aria-live="polite" aria-label="Trạng thái hiện tại">
+        <ul id="home-status-list" class="home-status-list"></ul>
+      </section>
+
+      <section id="home-primary-actions" class="home-actions" aria-label="Thao tác chính"></section>
+
+      <section id="home-secondary-actions" class="home-secondary" aria-label="Thao tác khác"></section>
+
+      <p class="hint home-footer">Đóng cửa sổ này chỉ ẩn xuống thanh menu hoặc khay hệ thống để Ludy tiếp tục chạy nền.</p>
+    </main>
+    <script type="module" src="./home-ui.js"></script>
+  </body>
+</html>

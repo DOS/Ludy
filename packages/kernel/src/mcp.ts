@@ -17,7 +17,7 @@
 // - kernel.mcp.engage_reads_notify: the worker's one-time notice (#4069) to a person who connected an AI app before the Engage reads (Hộp thư, bookings, ads) existed, naming what the app can now read.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { MCP_SCOPE_IDS, plainLine, zId, zMcpGrantRevoke, zMcpMemberGrantsSet, zMcpMemberGrantsView, type McpGrantView } from '@ludy/kernel-contract';
+import { MCP_SCOPE_IDS, plainLine, zId, zMcpGrantRevoke, zMcpMemberGrantsSet, zMcpMemberGrantsView, type McpGrantView, type ZnsNoticeConsent } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, MCP_PROPOSE_COMMAND, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { hasApprovalPolicy } from './approval.ts';
@@ -25,6 +25,7 @@ import { uploaderEntity } from './extraction.ts';
 import { APPROVAL_WAITING, MCP_ENGAGE_READS_NOTICE, notifyMembers } from './notifications.ts';
 import { approversNow } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS } from './proposal-resubmit.ts';
+import { resolvePartyZnsConsents } from './zns-consent.ts';
 import { mcpConversationQueries } from './mcp-conversations.ts';
 import { mcpPartyTimelineQueries } from './mcp-party-timeline.ts';
 import { mcpSavedReplyQueries } from './mcp-saved-replies.ts';
@@ -241,6 +242,8 @@ export interface McpPartyRow {
   taxCode: string | null;
   // Who put the row in: 'user' (staff typed it), 'external' (a visitor, a public form or an import), 'system'. A client treats an `external` value as less trusted.
   sourceTrust: 'external' | 'user' | 'system';
+  // Proven PDPL Zalo ZNS notice consent state (#8178, #8197): proven flag, valid VN mobile flag, and last 3 phone digits only.
+  znsNoticeConsent: ZnsNoticeConsent;
 }
 export interface McpParties {
   parties: McpPartyRow[];
@@ -283,31 +286,43 @@ export const mcpParties = defineQuery({
       address: string | null;
       tax_code: string | null;
       source_trust: 'external' | 'user' | 'system';
+      erased_at: Date | string | null;
     }>`
       SELECT p.id, p.kind, p.name, c.name AS company_name, to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS created_on,
-        p.email, p.phone, p.address, p.tax_code, p.source_trust
+        p.email, p.phone, p.address, p.tax_code, p.source_trust, p.erased_at
       FROM ludy_kernel.party p
       LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
       LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
       WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)
       ORDER BY p.created_at DESC, p.id DESC
       LIMIT ${input.limit}`.execute(ctx.trx);
-    const count = await sql<{ n: number }>`
-      SELECT count(*)::int AS n FROM ludy_kernel.party p
-      WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx);
+    const [count, consents] = await Promise.all([
+      sql<{ n: number }>`
+        SELECT count(*)::int AS n FROM ludy_kernel.party p
+        WHERE p.org_id = ${ctx.orgId}::uuid AND p.duplicate_of IS NULL AND (${kind}::text IS NULL OR p.kind = ${kind}::text)`.execute(ctx.trx),
+      resolvePartyZnsConsents(ctx, found.rows),
+    ]);
     const total = count.rows[0]?.n ?? 0;
-    const parties = found.rows.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      name: plainLine(r.name, 300),
-      companyName: optionalLine(r.company_name, 300),
-      createdOn: r.created_on,
-      email: optionalLine(r.email, 254),
-      phone: optionalLine(r.phone, 40),
-      address: optionalLine(r.address, 500),
-      taxCode: optionalLine(r.tax_code, 30),
-      sourceTrust: r.source_trust,
-    }));
+    const parties = found.rows.map((r) => {
+      const c = consents.get(r.id);
+      return {
+        id: r.id,
+        kind: r.kind,
+        name: plainLine(r.name, 300),
+        companyName: optionalLine(r.company_name, 300),
+        createdOn: r.created_on,
+        email: optionalLine(r.email, 254),
+        phone: optionalLine(r.phone, 40),
+        address: optionalLine(r.address, 500),
+        taxCode: optionalLine(r.tax_code, 30),
+        sourceTrust: r.source_trust,
+        znsNoticeConsent: {
+          proven: c?.proven ?? false,
+          validPhone: c?.validPhone ?? false,
+          phoneLast3: c?.phoneLast3 ?? null,
+        },
+      };
+    });
     return { parties, total, truncated: total > parties.length };
   },
 });
@@ -410,6 +425,46 @@ export const mcpPropose = defineCommand({
   },
 });
 
+// A reply the AI app asks for fixes the last message it read (`lastSeenSeq`): once the customer writes again it can never be approved, and the app proposes a new one (#8200 part 2b). So a NEW pending reply of a
+// grant for a thread replaces that grant's older pending replies for the same thread: they expire, as a proposal does when nobody decides (pending to expired with the day, no decider, no note), so the Inbox
+// shows one reply per thread to decide and the app needs no way to withdraw its own. It runs here, as the system, in the worker's pass that follows the proposal (within the notice sweep), and not in the sealed
+// proposal context, which writes the one proposal row and nothing else and stays so. Only this grant's own pending replies of the same command and thread, only older ones, and a person's decision is never
+// overridden (a decided proposal is not pending). Returns the ids it expired (the caller puts them in its audit row, ids only).
+const SUPERSEDED_COMMANDS: readonly string[] = ['kernel.conversation.reply_approved'];
+async function supersedeOlderReplies(
+  ctx: CommandContext,
+  proposal: { id: string; command: string; requested_by_grant: string | null; payload: unknown },
+): Promise<string[]> {
+  if (!SUPERSEDED_COMMANDS.includes(proposal.command) || proposal.requested_by_grant === null) return [];
+  const thread = proposal.payload && typeof proposal.payload === 'object' ? (proposal.payload as { conversationId?: unknown }).conversationId : undefined;
+  if (typeof thread !== 'string') return [];
+  // Older is judged by the database (created_at to the microsecond, then id), and the thread by its lower-case id, as the command's input accepts either spelling.
+  const older = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('requested_by_grant', '=', proposal.requested_by_grant)
+    .where('command', '=', proposal.command)
+    .where('status', '=', 'pending')
+    .where(sql<boolean>`(created_at, id) < (SELECT n.created_at, n.id FROM ludy_kernel.proposal n WHERE n.org_id = ${ctx.orgId} AND n.id = ${proposal.id})`)
+    .where(sql<string>`pg_catalog.lower(payload ->> 'conversationId')`, '=', thread.toLowerCase())
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+  if (older.length === 0) return [];
+  const ids = older.map((r) => r.id);
+  await ctx.trx
+    .updateTable('ludy_kernel.proposal')
+    .set({ status: 'expired', decided_at: ctx.now })
+    .where('org_id', '=', ctx.orgId)
+    .where('status', '=', 'pending')
+    .where('id', 'in', ids)
+    .execute();
+  // Ids only. No `kernel.proposal.decided` wake: the app made the replacement itself and learns of it from its own call, so waking it for the old one would be noise.
+  for (const id of ids) await ctx.activity('kernel.proposal', id, 'proposal.superseded', 'Thay bằng đề xuất trả lời mới hơn của cùng ứng dụng AI');
+  return ids;
+}
+
 // Telling the approvers (E5, #4180, owner decision 2026-11-19, "Cho làm, việc lớn chờ duyệt"): a proposal of an AI coworker waits for an owner or an admin, and nothing else would tell them it is there.
 // kernel.mcp.propose cannot do it itself: it runs in the sealed proposal context, which writes that one proposal row and no event and no notification. The worker's sweep (mcp-proposal-notice.ts, every
 // 30 seconds) finds the pending proposals of a grant that were not told yet (ludy_kernel.mcp_proposals_to_tell) and runs this, under the proposal's lock: the people who could approve it now (the snapshot at
@@ -428,13 +483,14 @@ export const mcpProposalNotify = defineCommand({
   handler: async (ctx, input) => {
     const proposal = await ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'command', 'status', 'eligible_approvers', 'authors', 'co_authors', 'legal_entity_id', 'requested_by_grant', 'approvers_told_at'])
+      .select(['id', 'command', 'status', 'eligible_approvers', 'authors', 'co_authors', 'legal_entity_id', 'requested_by_grant', 'approvers_told_at', 'payload'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.proposalId)
       .forUpdate()
       .executeTakeFirst();
     // Only the pending proposal of a grant that was not told yet; a person's or an agent's proposal has its own event.
     if (!proposal || proposal.status !== 'pending' || proposal.requested_by_grant === null || proposal.approvers_told_at !== null) return { sent: 0 };
+    const superseded = await supersedeOlderReplies(ctx, proposal);
     const approvers = await approversNow(ctx, proposal);
     const sent = await notifyMembers(ctx, {
       kind: APPROVAL_WAITING,
@@ -446,7 +502,7 @@ export const mcpProposalNotify = defineCommand({
     });
     await ctx.trx.updateTable('ludy_kernel.proposal').set({ approvers_told_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', proposal.id).execute();
     // Counts only: who was told is the notification table's, and the proposal's content is never read here.
-    ctx.audit({ approvers: approvers.length, sent });
+    ctx.audit({ approvers: approvers.length, sent, superseded: superseded.length, ...(superseded.length > 0 ? { superseded_proposal_ids: superseded } : {}) });
     return { sent };
   },
 });

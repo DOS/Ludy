@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lunarToSolar, occasionsBetween } from '../src/domain/occasions.ts';
+import { PACK_OCCASIONS, addDays, daysBetween, lunarToSolar, occasionsBetween, packLabelName, packOccasionsBetween, packOccasionsDue } from '../src/domain/occasions.ts';
 
 const dateOf = (id: string, year: number) => occasionsBetween(`${year}-01-01`, `${year}-12-31`).filter((o) => o.id === id).map((o) => o.date);
 
@@ -53,5 +53,49 @@ describe('Vietnamese occasions (#702)', () => {
     expect(occasionsBetween('x', 'y')).toEqual([]);
     expect(occasionsBetween('', '')).toEqual([]);
     expect(occasionsBetween('0001-01-01', '0001-12-31')).toEqual([]);
+  });
+});
+
+describe('the occasion campaign pack (#8177)', () => {
+  it('moves and counts calendar days across month and year ends', () => {
+    expect(addDays('2027-01-16', 21)).toBe('2027-02-06');
+    expect(addDays('2026-12-25', 10)).toBe('2027-01-04');
+    expect(addDays('2028-03-01', -1)).toBe('2028-02-29');
+    expect(daysBetween('2027-01-16', '2027-02-06')).toBe(21);
+    expect(daysBetween('2027-02-06', '2027-01-16')).toBe(-21);
+  });
+
+  it('wakes 21 days before Tết 2027 (2027-02-06), from the lunar rule and never a typed date', () => {
+    expect(packOccasionsDue('2027-01-16')).toEqual([{ id: 'tet', kind: 'lunar', date: '2027-02-06' }]);
+    expect(packOccasionsDue('2027-01-15')).toEqual([]);
+  });
+
+  it('keeps the wake open for a late sweep for seven more days, and no longer', () => {
+    expect(packOccasionsDue('2027-01-23').map((o) => o.id)).toEqual(['tet']);
+    expect(packOccasionsDue('2027-01-24')).toEqual([]);
+  });
+
+  it('knows only the four pack occasions', () => {
+    expect([...PACK_OCCASIONS]).toEqual(['tet', 'women_day', 'vietnam_women_day', 'black_friday']);
+    const year = packOccasionsBetween('2027-01-01', '2027-12-31');
+    expect(year.map((o) => [o.id, o.date])).toEqual([
+      ['tet', '2027-02-06'],
+      ['women_day', '2027-03-08'],
+      ['vietnam_women_day', '2027-10-20'],
+      ['black_friday', '2027-11-26'],
+    ]);
+    // 8/3, 20/10 and Black Friday each get their wake three weeks ahead.
+    expect(packOccasionsDue('2027-02-15').map((o) => o.id)).toEqual(['women_day']);
+    expect(packOccasionsDue('2027-09-29').map((o) => o.id)).toEqual(['vietnam_women_day']);
+    expect(packOccasionsDue('2027-11-05').map((o) => o.id)).toEqual(['black_friday']);
+    // A day with no pack occasion near it (Mother's Day is not in the pack).
+    expect(packOccasionsDue('2027-04-20')).toEqual([]);
+  });
+
+  it('names the label after the occasion and the year of its day', () => {
+    expect(packLabelName('tet', '2027-02-06')).toBe('Tết 2027');
+    expect(packLabelName('women_day', '2027-03-08')).toBe('8/3 2027');
+    expect(packLabelName('vietnam_women_day', '2027-10-20')).toBe('20/10 2027');
+    expect(packLabelName('black_friday', '2027-11-26')).toBe('Black Friday 2027');
   });
 });

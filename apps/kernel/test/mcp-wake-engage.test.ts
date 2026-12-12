@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmShipmentItems, crmSignalItems, emailItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -147,6 +147,29 @@ describe('Engage wake feed helpers', () => {
     expect(channelItems({ channels: [] })).toEqual([]);
   });
 
+  it('wakes the occasion pack three weeks ahead from the date rules: Tết 2027 on 2027-01-16 (Vietnam), once, with the occasion word and the day only (#8177)', () => {
+    // 2027-01-15T18:00Z is 01:00 on 2027-01-16 in Vietnam.
+    const items = occasionItems(new Date('2027-01-15T18:00:00.000Z'));
+    expect(items).toEqual([
+      { type: 'social.occasion_ahead', key: `social_occasion_ahead:${OCCASION_KEY_IDS.tet}:2027-02-06`, data: { occasion: 'tet', on: '2027-02-06' } },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.keys(i.data).sort()).toEqual(['occasion', 'on']);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    // The same key a day later while the window is open (the sweep sends a key once), none the day before the window and none after it.
+    expect(occasionItems(new Date('2027-01-20T05:00:00.000Z')).map((i) => i.key)).toEqual(items.map((i) => i.key));
+    expect(occasionItems(new Date('2027-01-14T18:00:00.000Z'))).toEqual([]);
+    expect(occasionItems(new Date('2027-01-24T05:00:00.000Z'))).toEqual([]);
+    // 8/3, 20/10 and Black Friday of 2027 each wake once on their own day's key.
+    expect(occasionItems(new Date('2027-02-15T05:00:00.000Z')).map((i) => i.data)).toEqual([{ occasion: 'women_day', on: '2027-03-08' }]);
+    expect(occasionItems(new Date('2027-09-29T05:00:00.000Z')).map((i) => i.data)).toEqual([{ occasion: 'vietnam_women_day', on: '2027-10-20' }]);
+    expect(occasionItems(new Date('2027-11-05T05:00:00.000Z')).map((i) => i.data)).toEqual([{ occasion: 'black_friday', on: '2027-11-26' }]);
+    // A year later the same occasion is a new key, so it wakes again.
+    expect(occasionItems(new Date('2028-01-05T05:00:00.000Z')).map((i) => i.key)).toEqual([`social_occasion_ahead:${OCCASION_KEY_IDS.tet}:2028-01-26`]);
+  });
+
   it('turns shipment tracking updates into distinct keys per (shipment, status) and unshipped orders into one key per order (#8176)', () => {
     const [order, shipment, unshippedOrder] = [randomUUID(), randomUUID(), randomUUID()];
     const items = crmShipmentItems({
@@ -167,6 +190,23 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
     expect(crmShipmentItems({ shipmentUpdates: [], ordersUnshipped: [] })).toEqual([]);
+  });
+
+  it('turns newly arrived Meta Lead Ads rows into engage.lead_new events by Vietnam calendar day (#8175)', () => {
+    const leadId = randomUUID();
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const items = leadItems({ leads: [{ id: leadId, since: '2026-12-12T18:00:00.000Z' }] });
+    expect(items).toEqual([
+      {
+        type: 'engage.lead_new',
+        key: `engage_lead_new:${leadId}:2026-12-13`,
+        data: { conversation_id: leadId, since: '2026-12-13' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
+    expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
+    expect(leadItems({ leads: [] })).toEqual([]);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

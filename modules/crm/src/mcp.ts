@@ -26,7 +26,8 @@
 // security and the `org_id` filters keep other orgs out.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type SalesOrderDelivery, type SalesOrderStatus } from '@ludy/kernel-contract';
+import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_STATUSES, isProvenZnsConsentSource, normalizeVietnamZnsPhone, plainLine, zId, zonedDate, zonedInstant, type EventTypeAssignment, type EventTypeLocationKind, type SalesOrderDelivery, type SalesOrderStatus, type ZnsNoticeConsent } from '@ludy/kernel-contract';
+import { resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -356,6 +357,7 @@ export interface McpSalesOrderFull extends McpSalesOrderSummary {
   cancelReason: string | null;
   lines: McpSalesOrderLine[];
   deliveries: SalesOrderDelivery[];
+  znsNoticeConsent: ZnsNoticeConsent;
 }
 
 interface SalesOrderBaseRow {
@@ -509,6 +511,18 @@ export const mcpSalesOrder = defineQuery({
     const rawLines = await loadOrderLines(ctx, row.id);
     const deliveries = await loadOrderDeliveries(ctx, row.id);
     const buyer = buyerOf({ buyer_name: row.buyer_name, buyer_tax_code: row.buyer_tax_code, buyer_address: null, buyer_email: null });
+    const partyRows = await sql<{ id: string; phone: string | null; erased_at: Date | string | null }>`
+      SELECT p.id, p.phone, p.erased_at
+      FROM ludy_kernel.party p0
+      INNER JOIN ludy_kernel.party p
+        ON p.org_id = p0.org_id
+       AND p.id = COALESCE(p0.duplicate_of, p0.id)
+      WHERE p0.org_id = ${ctx.orgId}::uuid
+        AND p0.id = ${row.party_id}::uuid
+      LIMIT 1`.execute(ctx.trx);
+    const party = partyRows.rows[0];
+    const consents = party ? await resolvePartyZnsConsents(ctx, [party]) : new Map();
+    const consent = party ? consents.get(party.id) : undefined;
     return {
       ...salesOrderSummaryOf(row, {
         lineCount: rawLines.length,
@@ -531,6 +545,11 @@ export const mcpSalesOrder = defineQuery({
         vatAmount: l.vatAmount,
       })),
       deliveries,
+      znsNoticeConsent: {
+        proven: consent?.proven ?? false,
+        validPhone: consent?.validPhone ?? false,
+        phoneLast3: consent?.phoneLast3 ?? null,
+      },
     };
   },
 });

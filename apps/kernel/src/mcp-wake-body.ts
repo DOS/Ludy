@@ -9,6 +9,7 @@ import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BAN
 import {
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   MINUTES_WAKE_TYPE,
+  SOCIAL_PACK_OCCASIONS,
   PROJECTS_AUTOMATION_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
   PROPOSAL_DECIDED_OUTCOMES,
@@ -104,14 +105,18 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'engage.quote_viewed': { scope: ENGAGE, fields: { quote_id: 'id', deal_id: 'id', viewed_on: 'date' } },
   'engage.deal_stale': { scope: ENGAGE, fields: { deal_id: 'id', next_step_id: 'id', reason: ['no_activity', 'past_close'], since: 'date' } },
   'engage.channel_broken': { scope: ENGAGE, fields: { connection_id: 'id', status: ['expired', 'error'], since: 'date' } },
-  // GHN shipment tracking (#8176; migration 20270516060000): ids, closed status word, and Vietnam calendar day only.
+  // GHN shipment tracking (#8176; migration 20270516130000): ids, closed status word, and Vietnam calendar day only.
   'engage.shipment_update': { scope: ENGAGE, fields: { order_id: 'id', shipment_id: 'id', status: ENGAGE_WAKE_SHIPMENT_STATUSES, on: 'date' } },
   'engage.order_unshipped': { scope: ENGAGE, fields: { order_id: 'id', confirmed_on: 'date' } },
+  // Meta Lead Ads (#8175 PR 2; migration 20270516170000): conversation id and Vietnam calendar day only; zero customer PII.
+  'engage.lead_new': { scope: ENGAGE, fields: { conversation_id: 'id', since: 'date' } },
   // A person decided a proposal this grant made (#6817): the proposal's id, the outcome word and the day; the person's note is read through ludy_my_proposals, never carried here. Not a sweep rule (ENGAGE_WAKE_RULES).
   'engage.proposal_decided': { scope: ENGAGE, fields: { proposal_id: 'id', outcome: PROPOSAL_DECIDED_OUTCOMES, decided_on: 'date' } },
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },
   'social.post_failed': { scope: SOCIAL, fields: { post_id: 'id', variant_id: 'id', failed_on: 'date' } },
   'social.queue_low': { scope: SOCIAL, fields: { queue_id: 'id', alerted_on: 'date' } },
+  // The occasion campaign pack (#8177; migration 20270517090000): one of four occasion words and the day of the occasion, three weeks ahead. The coworker reads the rest through ludy_social_occasions.
+  'social.occasion_ahead': { scope: SOCIAL, fields: { occasion: SOCIAL_PACK_OCCASIONS, on: 'date' } },
   'ads.pace_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], month: 'date', projected: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.daily_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.monthly_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },

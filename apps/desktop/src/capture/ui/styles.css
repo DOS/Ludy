@@ -366,3 +366,86 @@ input[type='time'] {
 .hidden {
   display: none;
 }
+
+.home-main {
+  gap: 16px;
+}
+
+.home-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.home-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.home-logo {
+  flex-shrink: 0;
+  border-radius: 8px;
+}
+
+.home-subtitle {
+  margin-top: 2px;
+}
+
+.home-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #8a8f98;
+}
+
+.home-dot[data-state='signed-in'] {
+  background: #1fa35b;
+}
+
+.home-dot[data-state='recording'] {
+  background: #e11d48;
+}
+
+.home-dot[data-state='update'] {
+  background: #2f6fed;
+}
+
+.home-dot[data-state='error'] {
+  background: #d64545;
+}
+
+.home-status {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface);
+}
+
+.home-status-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.home-actions,
+.home-secondary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.home-actions button,
+.home-secondary button {
+  width: 100%;
+  text-align: center;
+}
+
+.home-footer {
+  margin-top: 2px;
+  text-align: center;
+}

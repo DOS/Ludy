@@ -143,9 +143,13 @@ export function formatHrChatNotificationText(input: {
                       ? input.lang === 'vi'
                         ? 'Ludy HR: Ban co dau muc ban giao nghi viec can hoan tat'
                         : 'Ludy HR: You have pending offboarding clearance items to complete'
-                      : input.lang === 'vi'
-                        ? 'Ludy HR: Ban co mot cap nhat moi can xem'
-                        : 'Ludy HR: You have a new HR update';
+                      : input.kind === 'probation_milestone_reminder'
+                        ? input.lang === 'vi'
+                          ? 'Ludy HR: Nhac moc danh gia thu viec nhan su'
+                          : 'Ludy HR: Probation milestone check-in or review reminder'
+                        : input.lang === 'vi'
+                          ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+                          : 'Ludy HR: You have a new HR update';
   const periodOrDate =
     typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
       ? input.summaryMeta.period.trim()
