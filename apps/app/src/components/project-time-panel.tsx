@@ -25,6 +25,7 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput } from './date-input.tsx';
+import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
 import { ErrorText, RowsSkeleton, focusFirstInvalid } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -63,6 +64,8 @@ import { taskTitleText } from '../lib/task-title.ts';
 
 function refreshTimeQueries() {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.timeSummary.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.projects.get.key() });
   void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
 }
 
@@ -1505,6 +1508,12 @@ export function ProjectTimeTab({
         <RowsSkeleton rows={3} />
       ) : summary ? (
         <>
+          <ProjectBudgetSection
+            projectId={projectId}
+            summary={summary.budgetSummary}
+            canManage={effectiveCanWrite && summary.canManageProject}
+          />
+
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="project-time-summary-cards">
             <Card padding="sm">
               <dt className="text-xs text-subtle-foreground">{t('summaryTotalHours')}</dt>
