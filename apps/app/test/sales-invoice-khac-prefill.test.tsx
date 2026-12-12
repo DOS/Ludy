@@ -3,7 +3,7 @@
 // verifies the line VAT <select> preserves KHAC:7.5%, renders localized "Khac (7.5%)" / "Other (7.5%)" options
 // without falling back to 10% or 0%, and forwards the rate to compute accurate VAT (75,000) and total (1,075,000).
 import { QueryClientProvider } from '@tanstack/react-query';
-import { computeLineTotals, sumLineTotals } from '@ludy/l10n-vn';
+import { normalizeVatRate, sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EInvoiceDraftCheck, EInvoiceDraftForm } from '@ludy/kernel-contract';
@@ -43,11 +43,12 @@ vi.mock('../src/lib/api.ts', async () => {
                 queryFn: async (): Promise<EInvoiceDraftCheck> => {
                   testState.checkCalls.push(form);
                   const computed = form.lines.map((line, idx) => {
-                    const totals = computeLineTotals({
-                      quantity: line.quantity,
-                      unitPrice: line.unitPrice,
-                      vatRate: line.vatRate,
-                    });
+                    const totals =
+                      tryComputeLineTotals({
+                        quantity: line.quantity,
+                        unitPrice: line.unitPrice,
+                        vatRate: line.vatRate,
+                      }) ?? { vatRate: normalizeVatRate(line.vatRate) ?? line.vatRate, amount: '0', vatAmount: '0' };
                     return {
                       lineNo: idx + 1,
                       description: line.description,

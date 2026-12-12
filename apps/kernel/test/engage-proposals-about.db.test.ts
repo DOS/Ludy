@@ -163,8 +163,18 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       { label: 'quoteTotal', value: '3300000.0000' },
       { label: 'party', value: 'Công ty Khách' },
       { label: 'partyEmail', value: 'khach@example.test' },
+      // The address is not the customer's own on file: flagged (#8200).
+      { label: 'recipientMismatch', value: 'yes' },
     ]);
     expect(card.engage?.fields.find((f) => f.key === 'to')?.value).toBe('someone-else@example.test');
+    // The customer's own address (any case, with spaces) is no mismatch; so is no address at all (the mail goes to the customer's).
+    const same = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'email', to: ' Khach@Example.test ' });
+    expect(same.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
+    // By link the address is not used, so there is nothing to flag.
+    const byLink = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'link', to: 'someone-else@example.test' });
+    expect(byLink.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
+    const none = await cardOf('crm.quote.send_approved', { quoteId: quote.id, version: quote.version, via: 'email' });
+    expect(none.about?.some((a) => a.label === 'recipientMismatch')).toBe(false);
     // Sent, it has its number.
     await exec('crm.quote.send', { quoteId: quote.id, version: quote.version, via: 'link' });
     const sentNumber = (await h.q<{ number: string }>('SELECT number FROM ludy_crm.quote WHERE org_id = $1 AND id = $2', [h.orgId, quote.id])).rows[0]?.number as string;
@@ -185,7 +195,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       const event = { kind: 'comment_thread' as const, threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in' as const, contact: { id: `u-${threadId}`, name: 'Trần Thị Khách' }, text: 'Đồng ý nhé, chốt giúp mình', at: at.toISOString() };
       await h.system('conversations', 'kernel.conversation.ingest', { connectionId, events: [event] });
       const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
-      if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
+      if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
       return (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, conversation])).rows[0]?.id as string;
     };
     const verdict = async (messageId: string) => {
@@ -217,9 +227,20 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     const bioInquiryId = randomUUID();
     await h.system('conversations', 'kernel.conversation.bio_inquiry_ingest', { inquiryId: bioInquiryId, pageId: randomUUID(), slug: 'cua-hang-khach', name: 'Trần Thị Khách', phone: '0900 123 456', message: 'Đồng ý nhé, chốt giúp mình', consentVersion: 'v1', consentedAt: new Date(Date.now() + 5_000).toISOString() });
     const bioConversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [h.orgId, `bio:${bioInquiryId}`])).rows[0]?.id as string;
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2', [h.orgId, bioConversation, partyId]);
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, bioConversation, partyId]);
     const bioMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, bioConversation])).rows[0]?.id as string;
     expect(await verdict(bioMessage)).toBe('not_customer');
+
+    // A thread a connected AI app linked to the customer (#8188): the verdict says so, and a person's confirmation turns it to ok.
+    const { actor: dy } = await h.grant();
+    const appThreadId = `thread-${randomUUID().slice(0, 8)}`;
+    await h.system('conversations', 'kernel.conversation.ingest', { connectionId, events: [{ kind: 'comment_thread', threadId: appThreadId, postId: 'post-1', messageId: `m-${appThreadId}`, direction: 'in', contact: { id: `u-${appThreadId}`, name: 'Người lạ' }, text: 'Đồng ý, chốt nhé', at: new Date(Date.now() + 5_000).toISOString() }] });
+    const appConversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, appThreadId])).rows[0]?.id as string;
+    const appMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, appConversation])).rows[0]?.id as string;
+    await h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: appConversation, partyId }, { actor: dy, orgId: h.orgId });
+    expect(await verdict(appMessage)).toBe('linked_by_app');
+    await exec('kernel.conversation.link_contact', { conversationId: appConversation, partyId });
+    expect(await verdict(appMessage)).toBe('ok');
   });
 
   it('post submit and variant schedule: the post\'s title (or the start of its text) and the channels of the variants the ask names, all of them when it names none', async () => {

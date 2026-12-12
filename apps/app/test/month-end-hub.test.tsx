@@ -293,6 +293,7 @@ async function renderHub(opts: {
   role?: 'owner' | 'admin' | 'member' | 'viewer';
   aiMeter?: Pick<AiMeter, 'aiOn' | 'state' | 'resetAt'>;
   summary?: FinanceMonthEndSummaryOut | null;
+  today?: Date | undefined;
 }): Promise<string> {
   cache.current.clear();
   cache.current.setQueryData(['org', 'get'], { role: opts.role ?? 'owner' });
@@ -312,7 +313,7 @@ async function renderHub(opts: {
     component: () => (
       <QueryClientProvider client={cache.current}>
         <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-          <MonthEndHubView slug="demo" today={TODAY} initialTab={opts.initialTab} />
+          <MonthEndHubView slug="demo" today={opts.today ?? TODAY} initialTab={opts.initialTab} />
         </IntlProvider>
       </QueryClientProvider>
     ),
@@ -460,5 +461,49 @@ describe('MonthEndHubView rendering', () => {
     expect(viewerHtml).not.toContain('data-testid="receipt-upload-form"');
     expect(viewerHtml).toContain('data-testid="receipt-no-permission"');
     expect(viewerHtml).toContain('TB01-AC-2026-10.pdf');
+  });
+
+  it('defaults submittedOn to Asia/Ho_Chi_Minh calendar date across the 00:00-06:59 VN timezone boundary', async () => {
+    const extractSubmittedOnValue = (html: string): string | null => {
+      const match = /<input[^>]*data-testid="receipt-submitted-on"[^>]*>/i.exec(html);
+      const valueMatch = match?.[0] ? /value="([^"]+)"/.exec(match[0]) : null;
+      return valueMatch?.[1] ?? null;
+    };
+
+    // 2026-11-18T17:00:00Z is 2026-11-19 00:00:00 Asia/Ho_Chi_Minh (previous day in UTC).
+    const vnMidnight = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-18T17:00:00.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnMidnight)).toBe('2026-11-19');
+
+    // 2026-11-18T23:59:59Z is 2026-11-19 06:59:59 Asia/Ho_Chi_Minh (still previous day in UTC).
+    const vnEarlyMorning = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-18T23:59:59.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnEarlyMorning)).toBe('2026-11-19');
+
+    // 2026-11-18T16:59:59Z is 2026-11-18 23:59:59 Asia/Ho_Chi_Minh (same calendar day).
+    const vnLateNight = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-18T16:59:59.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnLateNight)).toBe('2026-11-18');
+
+    // 2026-11-19T00:00:00Z is 2026-11-19 07:00:00 Asia/Ho_Chi_Minh.
+    const vnSevenAm = await renderHub({
+      locale: 'vi',
+      initialTab: 'receipts',
+      role: 'owner',
+      today: new Date('2026-11-19T00:00:00.000Z'),
+    });
+    expect(extractSubmittedOnValue(vnSevenAm)).toBe('2026-11-19');
   });
 });

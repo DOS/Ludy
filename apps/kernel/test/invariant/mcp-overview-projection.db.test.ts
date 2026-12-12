@@ -150,6 +150,17 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, memo) VALUES ($1, $2, 1, $3, $5, 0, $6, $7), ($1, $2, 2, $4, 0, $5, $6, $7)`,
           [orgId, entry, debit, credit, amount, entity, journalMemo],
         );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta (org_id, legal_entity_id, entry_id, account_code, period_month, debit, credit, line_count)
+           SELECT l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date,
+                  pg_catalog.sum(l.debit), pg_catalog.sum(l.credit), pg_catalog.count(*)::int
+           FROM ludy_finance.journal_line AS l
+           JOIN ludy_finance.journal_entry AS j ON j.org_id = l.org_id AND j.id = l.entry_id
+           WHERE l.org_id = $1::uuid AND l.entry_id = $2::uuid
+           GROUP BY l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date
+           ON CONFLICT (org_id, entry_id, account_code) DO NOTHING`,
+          [orgId, entry],
+        );
         await c.query('COMMIT');
       });
     // A sale or purchase document with its purchase_line description and balanced journal entry, in one transaction.
@@ -173,6 +184,17 @@ suite('finance.mcp.overview on PostgreSQL (#3849)', () => {
         await c.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id, memo) VALUES ($1, $2, 1, $5, $3, 0, $4, $6, $7), ($1, $2, 2, $8, 0, $3, $4, $6, $7)`,
           [orgId, entry, total, partyId, debit, entity, journalMemo, credit],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta (org_id, legal_entity_id, entry_id, account_code, period_month, debit, credit, line_count)
+           SELECT l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date,
+                  pg_catalog.sum(l.debit), pg_catalog.sum(l.credit), pg_catalog.count(*)::int
+           FROM ludy_finance.journal_line AS l
+           JOIN ludy_finance.journal_entry AS j ON j.org_id = l.org_id AND j.id = l.entry_id
+           WHERE l.org_id = $1::uuid AND l.entry_id = $2::uuid
+           GROUP BY l.org_id, l.legal_entity_id, l.entry_id, l.account_code, pg_catalog.date_trunc('month', j.entry_date)::date
+           ON CONFLICT (org_id, entry_id, account_code) DO NOTHING`,
+          [orgId, entry],
         );
         await c.query('COMMIT');
         return doc;

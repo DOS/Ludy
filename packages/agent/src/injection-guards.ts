@@ -139,9 +139,10 @@ function isGuardedConnectorMatch(match: string, before: string, after: string): 
 export function stripTrustedPhrases(
   text: string,
   trustedTexts: readonly string[],
-  options?: { caseInsensitive?: boolean },
+  options?: { caseInsensitive?: boolean; maxOccurrences?: number },
 ): string {
   const caseInsensitive = options?.caseInsensitive ?? false;
+  const maxOccurrences = options?.maxOccurrences ?? Number.POSITIVE_INFINITY;
   const deduped: string[] = [];
   const seen = new Set<string>();
   for (const raw of trustedTexts) {
@@ -164,7 +165,9 @@ export function stripTrustedPhrases(
     const checkEnd = BOUNDARY_WORD_CHAR_RE.test(lastNfkc) || CONNECTOR_CHAR_RE.test(lastNfkc);
     const startsWord = BOUNDARY_WORD_CHAR_RE.test(chars[0] ?? '');
     const endsWord = BOUNDARY_WORD_CHAR_RE.test(chars[chars.length - 1] ?? '');
+    let replaced = 0;
     out = out.replace(new RegExp(escaped, flags), (match, offset: number, full: string) => {
+      if (replaced >= maxOccurrences) return match;
       const before = full.slice(Math.max(0, offset - 32), offset);
       const after = full.slice(offset + match.length, offset + match.length + 32);
       if (isGuardedConnectorMatch(match, before, after)) return match;
@@ -176,6 +179,7 @@ export function stripTrustedPhrases(
         if (FOLLOWING_NFKC_CONNECTOR_RE.test(after.normalize('NFKC'))) return match;
         if (endsWord && FOLLOWING_ASCII_HYPHEN_RE.test(after)) return match;
       }
+      replaced += 1;
       return ' ';
     });
   }
@@ -248,6 +252,13 @@ const STRICT_NUMBER_WORD_RE = new RegExp(
 );
 const STRICT_VI_NUMBER_BEFORE_UNIT_RE = new RegExp(
   '(?<![\\p{L}])(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi|mốt|lăm|mấy)(?:\\s+(?:mươi|mốt|lăm|mười))?\\s+(?:ngày|tuần|tháng|quý|năm|đồng|đô|giờ|phút)(?![\\p{L}])',
+  'iu',
+);
+// 4+ consecutive spelled-out Vietnamese digit words (accented or unaccented), catching spoken bank-account/phone numbers
+// without colliding with natural phrases such as "hai bên" or "lần thứ hai" (#8256).
+const VI_DIGIT_WORD = '(?:không|khong|một|mot|mốt|hai|ba|bốn|bon|tư|tu|năm|nam|lăm|lam|sáu|sau|bảy|bay|tám|tam|chín|chin)';
+const STRICT_VI_DIGIT_RUN_RE = new RegExp(
+  `(?<![\\p{L}])${VI_DIGIT_WORD}(?:[\\s,.-]+${VI_DIGIT_WORD}){3,}(?![\\p{L}])`,
   'iu',
 );
 const ADDRESS_RE = /\p{L}\.\p{L}|\p{L}\s*\[\.\]\s*\p{L}|\p{L}\s*\(dot\)\s*\p{L}|\p{L}\s+dot\s+\p{L}|\(at\)|@|:\/\/|(?<![\p{L}])www(?![\p{L}])/iu;
@@ -337,14 +348,18 @@ export function ungroundedMoneyOrScaleMatches(text: string): string[] {
   return out;
 }
 
-/** Whether a text says a number in words (either language): "twenty", "hai mươi ngày". */
+/** Whether a text says a number in words (either language): "twenty", "hai mươi ngày", "một chín không ba...". */
 export function hasNumberWords(text: string): boolean {
   const read = stripStealthControls(text).normalize('NFKC');
-  return STRICT_NUMBER_WORD_RE.test(read) || STRICT_VI_NUMBER_BEFORE_UNIT_RE.test(read);
+  return STRICT_NUMBER_WORD_RE.test(read) || STRICT_VI_NUMBER_BEFORE_UNIT_RE.test(read) || STRICT_VI_DIGIT_RUN_RE.test(read);
 }
 
-// Global copies of the two patterns, built once (matchAll works on a clone, so they hold no state between calls).
-const NUMBER_WORD_SCANS = [new RegExp(STRICT_NUMBER_WORD_RE.source, 'giu'), new RegExp(STRICT_VI_NUMBER_BEFORE_UNIT_RE.source, 'giu')];
+// Global copies of the patterns, built once (matchAll works on a clone, so they hold no state between calls).
+const NUMBER_WORD_SCANS = [
+  new RegExp(STRICT_NUMBER_WORD_RE.source, 'giu'),
+  new RegExp(STRICT_VI_NUMBER_BEFORE_UNIT_RE.source, 'giu'),
+  new RegExp(STRICT_VI_DIGIT_RUN_RE.source, 'giu'),
+];
 
 /** The numbers a text says in words (the matches of hasNumberWords), lower case with single spaces: "hai ngày", "twenty". */
 export function numberWordsIn(text: string): string[] {

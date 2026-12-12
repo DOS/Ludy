@@ -401,7 +401,31 @@ import {
 import { bookingFeed, renderBookingFeedIcs } from './booking-feed.ts';
 import { CALENDAR_FEED_HITS_PER_MINUTE, calendarFeed, renderIcs } from './calendar-feed.ts';
 import { notesTodoFeed, renderTodoFeedIcs } from './notes-todo-feed.ts';
-import { BIO_HITS_PER_MINUTE, BIO_INQUIRY_BODY_MAX, BIO_INQUIRY_PER_SLUG_PER_MINUTE, BIO_INQUIRY_REQUESTS_PER_MINUTE, BIO_PAGE_CSP, bioGo, bioImage, bioInquirySubmit, bioView, renderBioPage } from './bio-page.ts';
+import {
+  BIO_HITS_PER_MINUTE,
+  BIO_IMAGE_MAX_CONCURRENT_READS,
+  BIO_INQUIRY_BODY_MAX,
+  BIO_INQUIRY_PER_IP_PER_SLUG_PER_HOUR,
+  BIO_INQUIRY_PER_SLUG_PER_MINUTE,
+  BIO_INQUIRY_REQUESTS_PER_MINUTE,
+  BIO_PAGE_CSP,
+  bioGo,
+  bioImage,
+  bioInquirySubmit,
+  bioView,
+  isValidBioSlug,
+  renderBioPage,
+  type BioInquiryFormValues,
+} from './bio-page.ts';
+import {
+  ChallengeStore,
+  ConcurrencySemaphore,
+  WindowRateLimiter,
+  deriveEdgeChallengeSecret,
+  formError,
+  rateLimit,
+  wantsJson,
+} from './public-edge.ts';
 import {
   EMAIL_SIGNUP_PER_FORM_PER_MINUTE,
   EMAIL_SIGNUP_SUBMITS_PER_MINUTE,
@@ -743,9 +767,17 @@ export interface HttpDeps {
   }>;
   // The posting calendar feed's budget per client (#862). Unset: CALENDAR_FEED_HITS_PER_MINUTE.
   calendarFeedLimit?: RateLimiter;
-  // The per-client budget of link-in-bio pages, their links and images (#707), replaceable in tests.
+  // The per-client budget of link-in-bio pages, their links and images (#707, #8199), replaceable in tests.
   bioLimit?: RateLimiter;
-  bioInquiryLimits?: { requests?: RateLimiter; perSlug?: RateLimiter };
+  bioInquiryLimits?: {
+    requests?: RateLimiter;
+    perSlug?: RateLimiter;
+    perIpPerSlugHour?: WindowRateLimiter;
+    challengeSecret?: string | Buffer;
+    challengeDifficulty?: number;
+    now?: () => number;
+  };
+  bioImageSemaphore?: ConcurrencySemaphore;
   // The public booking page (#1318): page reads, requests per address, and requests per event type.
   bookingLimits?: { views: RateLimiter; requests: RateLimiter; perType: RateLimiter; polls: RateLimiter };
   // Checks a booking request's Turnstile token (#1353); unset, built from TURNSTILE_SECRET when the deployment sets it.
@@ -4510,7 +4542,13 @@ export function createHttpApp(deps: HttpDeps) {
         c.header(header, value);
       }
       try {
-        const resolved = await resolveCampaignClickRedirect(runtime, c.req.param('token'), unsubscribeKeyRing);
+        const resolved = await resolveCampaignClickRedirect(
+          runtime,
+          c.req.param('token'),
+          unsubscribeKeyRing,
+          undefined,
+          c.req.header('user-agent'),
+        );
         if (!resolved) {
           return c.text('Not found', 404, EMAIL_CLICK_HEADERS);
         }
@@ -4570,13 +4608,37 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
-    // An org's link-in-bio page (#707): the page, its counted links and its images, under one per-client budget. An
-    // unpublished or unknown page is a plain 404 for all three. Inquiry submissions (#6828) share the booking-page
-    // abuse gate pattern: tighter per-IP and per-slug budgets plus a 4 KB body cap.
+    // An org's link-in-bio page (#707, #8199): the page, its counted links and its images, under one per-client budget.
+    // Inquiry submissions (#6828, #8199) use the shared public-edge kit: per-IP burst limit with zero-third-party
+    // challenge, fair per-(IP, slug) hourly share so one IP cannot exhaust the DB 30/hr cap, HTML error re-rendering
+    // for browser form posts vs application/problem+json for JSON clients, and bounded concurrent image reads.
     const bioLimit = deps.bioLimit ?? new RateLimiter({ perMinute: BIO_HITS_PER_MINUTE });
     const bioInquiryLimit = deps.bioInquiryLimits?.requests ?? new RateLimiter({ perMinute: BIO_INQUIRY_REQUESTS_PER_MINUTE });
     const bioInquiryPerSlug = deps.bioInquiryLimits?.perSlug ?? new RateLimiter({ perMinute: BIO_INQUIRY_PER_SLUG_PER_MINUTE });
+    const bioInquiryPerIpPerSlugHour =
+      deps.bioInquiryLimits?.perIpPerSlugHour ??
+      new WindowRateLimiter({
+        limit: BIO_INQUIRY_PER_IP_PER_SLUG_PER_HOUR,
+        windowMs: 3_600_000,
+        now: deps.bioInquiryLimits?.now,
+      });
+    // Per-instance secret (unless injected for deterministic tests) binds challenge tokens to this instance's ChallengeStore,
+    // preventing cross-replica replay of single-use tokens.
+    const bioInquiryChallengeSecret = deriveEdgeChallengeSecret(deps.bioInquiryLimits?.challengeSecret);
+    const bioInquiryChallengeStore = new ChallengeStore();
+    // Separate render budget for HTML form error/challenge re-renders so failed inquiry POSTs never starve normal GET /b/:slug reads.
+    const bioInquiryErrorRenders = new RateLimiter({ perMinute: 30 });
+    const bioImageSemaphore = deps.bioImageSemaphore ?? new ConcurrencySemaphore({ maxConcurrent: BIO_IMAGE_MAX_CONCURRENT_READS });
     const notFound = (c: Context) => c.text('Không tìm thấy trang này', 404);
+    const renderBioInquiryPage = async (
+      slug: string,
+      state: Parameters<typeof renderBioPage>[3],
+    ): Promise<string | null> => {
+      if (!isValidBioSlug(slug)) return null;
+      const view = await bioView(runtime, slug).catch(() => null);
+      if (!view || !view.inquiryEnabled) return null;
+      return renderBioPage(slug, view, config.BRAND_NAME, state);
+    };
     app.get('/b/:slug', async (c) => {
       const limited = reviewBudget(c, bioLimit);
       if (limited) return limited;
@@ -4590,35 +4652,145 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
-    app.post('/b/:slug/inquiry', bodyLimit({ maxSize: BIO_INQUIRY_BODY_MAX }), async (c) => {
-      const slug = c.req.param('slug');
-      const limited = reviewBudget(c, bioInquiryLimit) ?? reviewBudget(c, bioInquiryPerSlug, slug);
-      if (limited) return limited;
-      c.header('cache-control', 'no-store');
-      c.header('referrer-policy', 'no-referrer');
-      const contentType = c.req.header('content-type') ?? '';
-      const isJson = contentType.toLowerCase().includes('application/json');
-      let payload: unknown = null;
-      if (isJson) {
-        payload = await c.req.json().catch(() => null);
-      } else {
-        const form = await c.req.parseBody().catch(() => null);
-        if (form && typeof form === 'object') {
-          const obj: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(form)) {
-            if (typeof v === 'string') obj[k] = v;
+    app.post(
+      '/b/:slug/inquiry',
+      bodyLimit({
+        maxSize: BIO_INQUIRY_BODY_MAX,
+        onError: async (c) => {
+          const slug = c.req.param('slug') ?? '';
+          const message = 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại';
+          const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+          const canRenderPage = !wantsJson(c) && isValidBioSlug(slug) && bioInquiryErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderBioInquiryPage(slug, { error: message }) : null,
+            message,
+            {
+              status: 413,
+              code: 'TOO_LARGE',
+              backHref: isValidBioSlug(slug) ? `/b/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+            },
+          );
+        },
+      }),
+      async (c) => {
+        const slug = c.req.param('slug');
+        c.header('cache-control', 'no-store');
+        c.header('referrer-policy', 'no-referrer');
+        const isJson = wantsJson(c);
+        const contentType = (c.req.header('content-type') ?? '').toLowerCase();
+        let rawPayload: Record<string, unknown> | null = null;
+        if (contentType.includes('application/json') || contentType.includes('+json')) {
+          const parsed = await c.req.json().catch(() => null);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawPayload = parsed as Record<string, unknown>;
           }
-          payload = obj;
+        } else {
+          const form = await c.req.parseBody().catch(() => null);
+          if (form && typeof form === 'object') {
+            const obj: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(form)) {
+              if (typeof v === 'string') obj[k] = v;
+            }
+            rawPayload = obj;
+          }
         }
-      }
-      try {
-        const result = await bioInquirySubmit(runtime, slug, payload);
-        if (!result) return notFound(c);
-        return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/b/${slug}?inquiry=sent`, 303);
-      } catch (error) {
-        return problem(c, error);
-      }
-    });
+        const challengeToken = typeof rawPayload?.challengeToken === 'string' ? rawPayload.challengeToken : undefined;
+        const challengeAnswer = typeof rawPayload?.challengeAnswer === 'string' ? rawPayload.challengeAnswer : undefined;
+        const challengeNonce = typeof rawPayload?.challengeNonce === 'string' ? rawPayload.challengeNonce : undefined;
+        let inquiryPayload: unknown = rawPayload;
+        if (rawPayload && ('challengeToken' in rawPayload || 'challengeAnswer' in rawPayload || 'challengeNonce' in rawPayload)) {
+          const stripped: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (k !== 'challengeToken' && k !== 'challengeAnswer' && k !== 'challengeNonce') stripped[k] = v;
+          }
+          inquiryPayload = stripped;
+        }
+        const safeValues: BioInquiryFormValues = {
+          ...(typeof rawPayload?.name === 'string' ? { name: rawPayload.name } : {}),
+          ...(typeof rawPayload?.phone === 'string' ? { phone: rawPayload.phone } : {}),
+          ...(typeof rawPayload?.message === 'string' ? { message: rawPayload.message } : {}),
+          ...(rawPayload?.consent === true || rawPayload?.consent === 'on' || rawPayload?.consent === 'true' || rawPayload?.consent === '1'
+            ? { consent: true }
+            : {}),
+        };
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const rl = rateLimit(c, {
+          ipKey,
+          target: slug,
+          perIp: bioInquiryLimit,
+          perTarget: bioInquiryPerSlug,
+          perIpPerTarget: bioInquiryPerIpPerSlugHour,
+          challenge: {
+            secret: bioInquiryChallengeSecret,
+            store: bioInquiryChallengeStore,
+            kind: isJson ? 'pow' : 'math',
+            token: challengeToken,
+            answer: challengeAnswer,
+            nonce: challengeNonce,
+            difficulty: deps.bioInquiryLimits?.challengeDifficulty,
+            nowMs: deps.bioInquiryLimits?.now?.(),
+          },
+          onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+        });
+        if (!rl.allowed) {
+          const message = rl.challenge
+            ? 'Bạn gửi nhiều yêu cầu liên tiếp. Vui lòng hoàn thành bước xác minh bên dưới để tiếp tục.'
+            : rl.scope === 'per_ip_target_hour'
+              ? 'Bạn đã đạt giới hạn gửi tin nhắn trong giờ này cho trang này, vui lòng thử lại sau.'
+              : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
+          const canRenderPage = !isJson && Boolean(rl.challenge) && bioInquiryErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage
+              ? () => renderBioInquiryPage(slug, { error: message, values: safeValues, challenge: rl.challenge })
+              : null,
+            message,
+            {
+              status: 429,
+              code: rl.challenge ? 'CHALLENGE_REQUIRED' : 'RATE_LIMITED',
+              retryAfterSeconds: rl.retryAfterSeconds,
+              challenge: rl.challenge,
+              backHref: isValidBioSlug(slug) ? `/b/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+            },
+          );
+        }
+        try {
+          const result = await bioInquirySubmit(runtime, slug, inquiryPayload);
+          if (!result) {
+            rl.refundNotStored();
+            return notFound(c);
+          }
+          return isJson ? c.json({ accepted: true }, 202) : c.redirect(`/b/${slug}?inquiry=sent`, 303);
+        } catch (error) {
+          if (error instanceof DomainError && (error.status === 422 || error.status === 429)) {
+            rl.refundNotStored();
+          }
+          const domain = error instanceof DomainError ? error : null;
+          const status: 400 | 403 | 404 | 413 | 422 | 429 | 500 | 503 =
+            domain && (domain.status === 400 || domain.status === 403 || domain.status === 404 || domain.status === 413 || domain.status === 422 || domain.status === 429 || domain.status === 503)
+              ? domain.status
+              : 500;
+          if (status === 500) console.error('[http]', error);
+          const message = domain ? domain.message : 'Lỗi hệ thống, vui lòng thử lại sau';
+          const code = domain ? domain.code : 'INTERNAL';
+          const canRenderPage = !isJson && (status === 422 || status === 429) && bioInquiryErrorRenders.take(ipKey).allowed;
+          return formError(
+            c,
+            canRenderPage ? () => renderBioInquiryPage(slug, { error: message, values: safeValues }) : null,
+            message,
+            {
+              status,
+              code,
+              backHref: isValidBioSlug(slug) ? `/b/${slug}` : undefined,
+              brand: config.BRAND_NAME,
+            },
+          );
+        }
+      },
+    );
     app.get('/b/:slug/go/:target', async (c) => {
       const limited = reviewBudget(c, bioLimit);
       if (limited) return limited;
@@ -4635,12 +4807,28 @@ export function createHttpApp(deps: HttpDeps) {
       const limited = reviewBudget(c, bioLimit);
       if (limited) return limited;
       try {
-        const image = await bioImage(runtime, store, c.req.param('slug'), c.req.param('file'));
+        const size = c.req.query('size') === 'thumb' ? 'thumb' : 'full';
+        const image = await bioImage(runtime, store, c.req.param('slug'), c.req.param('file'), {
+          size,
+          semaphore: bioImageSemaphore,
+        });
         if (!image) return notFound(c);
         return new Response(body(image.bytes), {
-          headers: { 'content-type': image.contentType, 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" },
+          headers: {
+            'content-type': image.contentType,
+            'cache-control': 'public, max-age=300',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+            'x-ludy-image-variant': image.variant,
+          },
         });
       } catch (error) {
+        if (error instanceof DomainError && error.code === 'BUSY') {
+          const wait = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+          if (typeof wait === 'number' && Number.isFinite(wait) && wait > 0) {
+            c.header('retry-after', String(Math.ceil(wait)));
+          }
+        }
         return problem(c, error);
       }
     });

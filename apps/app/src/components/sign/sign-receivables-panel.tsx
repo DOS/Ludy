@@ -7,12 +7,14 @@ import { Link } from '@tanstack/react-router';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
+  SignDepositProfileContract,
   SignInstallmentPortfolioBucketFilter,
   SignInstallmentPortfolioItem,
   SignInstallmentPortfolioListResult,
   SignInstallmentPortfolioQuarter,
   SignInstallmentReminderChannel,
   SignInstallmentRowBucket,
+  SignRadarDepositItem,
 } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -31,6 +33,7 @@ import {
 } from '@ludy/ui/components/table';
 import { FormDialog } from '../form-dialog.tsx';
 import { Empty, ErrorText, TableSkeleton } from '../ui.tsx';
+import { SignOverdueFollowupPanel } from './sign-overdue-followup-panel.tsx';
 import { errorMessage, queryClient } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
 import {
@@ -57,6 +60,14 @@ const QUARTER_OPTIONS: readonly ReceivablesQuarterFilter[] = ['all', 'Q1', 'Q2',
 
 function currentVnYear(): number {
   return new Date(Date.now() + 7 * 60 * 60 * 1000).getUTCFullYear();
+}
+
+function currentVnTodayYmd(): string {
+  const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const y = String(vn.getUTCFullYear()).padStart(4, '0');
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function buildYearOptions(anchorYear: number): number[] {
@@ -142,6 +153,8 @@ export interface SignReceivablesPanelViewProps {
   batchOutcomes: readonly BatchRemindOutcomeItem[] | null;
   onCloseBatchDialog: () => void;
   onSubmitBatchRemind: (event: FormEvent<HTMLFormElement>) => void;
+  radarDeposits?: readonly SignRadarDepositItem[] | undefined;
+  depositProfile?: SignDepositProfileContract | null | undefined;
 }
 
 export function SignReceivablesPanelView({
@@ -174,6 +187,8 @@ export function SignReceivablesPanelView({
   batchOutcomes,
   onCloseBatchDialog,
   onSubmitBatchRemind,
+  radarDeposits,
+  depositProfile,
 }: SignReceivablesPanelViewProps) {
   const t = useTranslations('sign.receivables');
   const locale = useLocale();
@@ -308,6 +323,16 @@ export function SignReceivablesPanelView({
             })}
           </span>
         </div>
+      ) : null}
+
+      {!isLoading && !isError ? (
+        <SignOverdueFollowupPanel
+          slug={slug}
+          installments={items}
+          deposits={radarDeposits}
+          bankProfile={depositProfile}
+          todayYmd={data?.todayYmd ?? currentVnTodayYmd()}
+        />
       ) : null}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -701,6 +726,23 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
       }),
   });
 
+  const renewalsSupported = typeof signApi.listRenewalEnvelopes === 'function';
+  const depositProfileSupported = typeof signApi.getDepositProfile === 'function';
+
+  const renewalsQuery = useQuery({
+    queryKey: ['sign', 'receivables', 'radar-deposits', slug ?? ''],
+    queryFn: () => signApi.listRenewalEnvelopes({ limit: 100 }),
+    enabled: renewalsSupported,
+    retry: false,
+  });
+
+  const depositProfileQuery = useQuery({
+    queryKey: ['sign', 'receivables', 'deposit-profile', slug ?? ''],
+    queryFn: () => signApi.getDepositProfile(),
+    enabled: depositProfileSupported,
+    retry: false,
+  });
+
   const items: readonly SignInstallmentPortfolioItem[] = portfolioQuery.data?.items ?? [];
 
   const isRemindableItem = (item: SignInstallmentPortfolioItem): boolean =>
@@ -951,6 +993,8 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
         if (!batchSending) setBatchDialogOpen(false);
       }}
       onSubmitBatchRemind={(event) => void handleSubmitBatchRemind(event)}
+      radarDeposits={renewalsQuery.data?.deposits}
+      depositProfile={depositProfileQuery.data?.profile ?? null}
     />
   );
 }

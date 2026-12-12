@@ -123,8 +123,12 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     await expect(draft.getByTestId('reminder-wording')).toBeDisabled();
     await expect(draft.getByTestId('reminder-ai-off')).toContainText('AI đang tắt');
     await expect(draft.getByLabel('Mở đầu')).toHaveValue(OPENING);
-    // The words are editable; what they say about money is only words.
-    await draft.getByLabel('Mở đầu').fill('Kính nhờ Quý khách kiểm tra giúp các hóa đơn dưới đây. Con số 1 đồng trong câu này chỉ là lời, không phải số liệu.');
+    // Anti-BEC guard (#8256): digits and bank accounts in manual wording are refused and the invalid field is marked.
+    await draft.getByLabel('Mở đầu').fill('Kính nhờ Quý khách chuyển sang STK 1903555666777.');
+    await page.getByTestId('reminder-send').click();
+    await expect(draft.getByLabel('Mở đầu')).toHaveAttribute('aria-invalid', 'true');
+    // Clean plain-language manual wording succeeds while the facts block is still built strictly from the books.
+    await draft.getByLabel('Mở đầu').fill('Kính nhờ Quý khách kiểm tra giúp các hóa đơn dưới đây. Xin cảm ơn Quý khách đã đồng hành cùng chúng tôi.');
     await page.getByTestId('reminder-send').click();
     await expect(page.getByTestId('reminder-sent')).toBeVisible();
     await closeReviewSheet(page);
@@ -138,7 +142,7 @@ test('lists an overdue customer, drafts the reminder, sends it on a click with t
     expect(mail?.Text).toContain('Kính nhờ Quý khách kiểm tra giúp các hóa đơn dưới đây.');
     expect(mail?.Text).toContain('1.980.000 đồng');
     expect(mail?.Text).toContain('Tổng cộng: 1.980.000 đồng');
-    expect(mail?.Text).not.toContain('Tổng cộng: 1 đồng');
+    expect(mail?.Text).not.toContain('1903555666777');
   });
 
   await test.step('the list shows the reminder, and a second send of the level asks to be confirmed', async () => {

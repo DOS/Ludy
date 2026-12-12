@@ -13,6 +13,7 @@ import { SIGNAL_PARTIAL_VIEW_CODE, type CashForecast, type MonthClose } from '@l
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -60,6 +61,7 @@ suite('the finance MCP reads of the cash forecast and the month-close checklist 
         const entry = randomUUID();
         await c.query(`INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, ${day(-ago)}, 'test', 'finance.test', $3, $4)`, [orgId, entry, randomUUID(), entity]);
         await c.query(`INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, $6), ($1, $2, 2, $4, 0, $5, $6)`, [orgId, entry, debit, credit, amount, entity]);
+        await syncPeriodBalanceDelta(c, orgId, entry);
         await c.query('COMMIT');
       });
     const item = (label: string, category: string, direction: 'in' | 'out', amount: string, firstOffset: number, recurrence: 'once' | 'monthly' | 'quarterly') =>

@@ -150,6 +150,9 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
+  // #8178 (Zalo ZNS order notices, step 0): per-notice-type owner-approved fixed template config (default off) and proven customer ZNS consent ledger (phone_hash + member confirmation / Zalo OA share-info). Land before their tables.
+  'ludy_crm.order_zns_template',
+  'ludy_crm.party_zns_consent',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -160,8 +163,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #8168 (Step 0): links an open bank line to an already-posted bank voucher (column-level UPDATE on unlinked_at/unlinked_by, no DELETE). Lands before its table.
-  'ludy_finance.bank_line_voucher_link',
+  // #8168: ludy_finance.bank_line_voucher_link graduated to active RLS checks.
   // #7918 -> #7929 (Wave 65a, step 1; Refs #7892): ludy_finance.expense_budget, ludy_finance.recurring_expense_generation, and ludy_finance.recurring_expense_template graduated to active RLS checks.
   // #7986 -> #7990 (Wave 66c, step 1; Refs #7895): ludy_finance.export_template graduated to active RLS checks.
   // #7986 / #7989 (Wave 66a; Refs #7895): ludy_finance.intake_batch, ludy_finance.intake_classification_rule, and ludy_finance.intake_item graduated to active RLS checks.
@@ -2013,6 +2015,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #8178 (Zalo ZNS order notices, step 0): per-notice-type owner-approved fixed template and switch (UNIQUE (org_id, notice_type), default off). Lands in PENDING_TABLES before its migration.
+  'ludy_crm.order_zns_template': {
+    noInsertControl: 'at most three rows per org (UNIQUE (org_id, notice_type)); only the org owner with fresh MFA writes it through crm.order.zns_template_set (crm-order-zns.db.test.ts tests it)',
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        notice_type: 'order_confirmed',
+        enabled: 'false',
+        template_id: 'rls_order_tmpl_1',
+        template_name: 'RLS order confirmed',
+        template_preview: 'Order {{order_number}} confirmed',
+        param_map: '{}',
+        unit_cost_vnd: '350.00',
+        approved_by: o.owner,
+        updated_by: o.owner,
+      },
+    }),
+  },
   // Per-member seen mark for a contact attention item (#4993): user context alone for owner/admin/member, column update on seen_event_at/seen_at, no delete.
   'ludy_crm.party_attention_seen': {
     make: (o) => ({
@@ -2027,6 +2048,25 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
     update: { set: 'seen_event_at = seen_event_at' },
+  },
+  // #8178 (Zalo ZNS order notices, step 0): explicit proven PDPL consent for customer Zalo ZNS notices, keyed by org_id + party_id and bound to org-keyed phone_hash. Lands in PENDING_TABLES before its migration.
+  'ludy_crm.party_zns_consent': {
+    make: (o) => {
+      const partyId = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: partyId, kind: 'person', name: `RLS ZNS consent party ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: partyId,
+          phone_hash: hex64(),
+          consent_version: '2026-12-zns-order-v1',
+          consent_source: 'manual',
+          confirmed_by: o.owner,
+          confirmed_at: '2026-12-12T00:00:00Z',
+        },
+      };
+    },
   },
   // A stage of the CRM pipeline (#2225): open stages only here, since an org has one won and one lost stage at most.
   'ludy_crm.pipeline_stage': { make: (o) => ({ row: { org_id: o.id, id: randomUUID(), name: `RLS ${tag()}`, kind: 'open', position: stagePosition++ } }) },

@@ -16,6 +16,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { money, sum } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries, type FinancialStatements } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 import { contextToken } from './context-token.ts';
 
 // The part of the VAT working this file reads (the contract exports its schema, not its type): the indicators of form 01/GTGT and the filed mark.
@@ -128,6 +129,7 @@ suite('the quarter in plain words (#5183)', () => {
         for (const [account, debit, credit, party] of lines) {
           await a.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id) VALUES ($1, $2, $3, $4, $5, $6, $7)', [orgId, id, no++, account, debit, credit, party ?? null]);
         }
+        await syncPeriodBalanceDelta(a, orgId, id);
         await a.query('COMMIT');
         return id;
       } catch (error) {

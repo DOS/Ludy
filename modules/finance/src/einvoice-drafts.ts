@@ -20,7 +20,7 @@ import { zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId,
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { buyerNameOnInvoice, classifyEInvoiceSeries, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
-import { checkDraft, computeDraft, isLateSale, isNationalityCode, maskBuyerIdentity, type ComputedDraft, type DraftInput } from './domain/einvoice-draft.ts';
+import { checkDraft, computeDraft, computeDraftPreview, isLateSale, isNationalityCode, maskBuyerIdentity, type ComputedDraft, type DraftInput } from './domain/einvoice-draft.ts';
 import { correctionRateDate } from './domain/einvoice-correction-rate.ts';
 import { einvoiceDraftSuggestSource, einvoicePreviousInvoice } from './einvoice-suggest.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -351,7 +351,7 @@ export const einvoiceDraftCheck = defineQuery({
       const original = await selectDrafts(ctx).select('invoice_date').where('id', '=', input.correction.originalDraftId).executeTakeFirst();
       draft.rateDate = correctionRateDate(input.correction.rateBasis, original?.invoice_date ?? null, input.date);
     }
-    const computed = computeDraft(draft.lines);
+    const computed = computeDraftPreview(draft.lines);
     return {
       lines: computed.lines.map((l, i) => ({ lineNo: i + 1, description: l.description, unit: l.unit, quantity: l.quantity, unitPrice: l.unitPrice, amount: l.amount, vatRate: l.vatRate, vatAmount: l.vatAmount })),
       subtotal: computed.subtotal,
