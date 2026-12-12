@@ -12,18 +12,21 @@ import {
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   vietnamToday,
   zEngageWakeCrm,
+  zEngageWakeCrmDueBack,
   zEngageWakeCrmInput,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeOffsetInput,
   type EngageWakeCrm,
+  type EngageWakeCrmDueBack,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { queryDueBackCustomers } from './due-back.ts';
 import { queryQuietCustomers } from './quiet-customers.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
@@ -226,4 +229,33 @@ const crmWakeReviewAsks = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks];
+// Customer due-back wake facts (#8179, ADR-0051 decision 13): ids and Vietnam calendar dueOn day only.
+// Never returns customer names, contact details, booking notes, or event type titles. Company grants of owner/admin alone.
+// Mail suppression is post-filtered outside `mcp_company` via `kernel.mail.suppressed_parties` in `mcp-wake-engage.ts` (fail-closed).
+const crmWakeDueBack = defineQuery({
+  name: 'crm.wake.due_back',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmDueBack> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const items = await queryDueBackCustomers(ctx, {
+      limit: ENGAGE_WAKE_ROWS_MAX,
+      offset: input.offset,
+      includeMailSuppression: false,
+      includeConversation: false,
+    });
+    return zEngageWakeCrmDueBack.parse({
+      items: items.map((r) => ({
+        partyId: r.partyId,
+        eventTypeId: r.eventTypeId,
+        lastBookingId: r.lastBookingId,
+        dueOn: r.dueOn,
+      })),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack];

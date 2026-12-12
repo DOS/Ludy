@@ -81,6 +81,7 @@ export const zMcpSalesOrderInput = z.strictObject({ orderId: zId });
 export const zMcpBookingsInput = z.strictObject({
   period: z.enum(['upcoming', 'past']).default('upcoming').describe('upcoming (not ended yet, the earliest first) or past (ended, the latest first).'),
   dealId: zId.optional().describe('Only bookings linked to this deal.'),
+  partyId: zId.optional().describe('Only verified bookings of this customer (a party id from ludy_parties_list or a wake event, including merged duplicate records).'),
   limit: zLimit,
   cursor: z.strictObject({ startsAt: z.iso.datetime({ offset: true }), id: zId }).optional().describe('The `next` of the previous answer, to read the following page (leave the other inputs as they were).'),
 });
@@ -598,6 +599,27 @@ export const mcpBookings = defineQuery({
       .where('b.status', 'in', ['confirmed', 'cancelled'])
       .where('b.ends_at', upcoming ? '>' : '<=', new Date());
     if (input.dealId) q = q.where('b.deal_id', '=', input.dealId);
+    if (input.partyId) {
+      // Match verified bookings across the target customer's canonical/duplicate cluster inside this org only;
+      // erased parties and unverified public-page bookings are excluded so spoofed emails cannot inject notes into a customer's history.
+      q = q
+        .where('b.party_id', 'is not', null)
+        .where('b.party_unverified', '=', false)
+        .where(
+          sql<boolean>`EXISTS (
+            SELECT 1
+            FROM ludy_kernel.party target_p
+            JOIN ludy_kernel.party booking_p
+              ON booking_p.org_id = target_p.org_id
+             AND booking_p.id = b.party_id
+             AND booking_p.erased_at IS NULL
+            WHERE target_p.org_id = ${ctx.orgId}::uuid
+              AND target_p.id = ${input.partyId}::uuid
+              AND target_p.erased_at IS NULL
+              AND COALESCE(booking_p.duplicate_of, booking_p.id) = COALESCE(target_p.duplicate_of, target_p.id)
+          )`,
+        );
+    }
     // The page key is (starts_at, id), in the direction of the list: after the cursor going forward (upcoming), before it going back (past).
     if (input.cursor) q = q.where(sql<boolean>`(b.starts_at, b.id) ${sql.raw(upcoming ? '>' : '<')} (${new Date(input.cursor.startsAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.orderBy('b.starts_at', upcoming ? 'asc' : 'desc').orderBy('b.id', upcoming ? 'asc' : 'desc').limit(input.limit + 1).execute();

@@ -39,6 +39,14 @@ export const QUIET_CUSTOMER_DAYS = 60;
 export const QUIET_CUSTOMER_CHANNELS = ['email', 'telegram'] as const;
 export type QuietCustomerChannel = (typeof QUIET_CUSTOMER_CHANNELS)[number];
 
+// Customer due-back reminder per booking type (#8179; plan docs/plan/crm.md section 12):
+// Deterministic rule: >= 2 attended bookings of the same type, no upcoming booking, overdue past previous gap by 7+ days
+// (or optional event_type.due_back_days overriding personal gap, even after 1 booking), with a 60-day due-window lookback.
+export const DUE_BACK_OVERDUE_BUFFER_DAYS = 7;
+export const DUE_BACK_LOOKBACK_DAYS = 60;
+export const DUE_BACK_SNOOZE_DAYS = [7, 14, 30] as const;
+export type DueBackSnoozeDays = (typeof DUE_BACK_SNOOZE_DAYS)[number];
+
 // Google review ask rule (#8180; extends #6827): deterministic, strictly non-gated (zero sentiment/rating inputs).
 // A customer becomes due 3 days after all goods lines of a sales order are delivered, or 1 day after an attended booking ends,
 // with a 180-day cooldown recorded on the party timeline (`engage.review_ask_sent`).
@@ -222,6 +230,19 @@ export const zEngageWakeCrmReviewAsks = z.strictObject({
 });
 export type EngageWakeCrmReviewAsks = z.infer<typeof zEngageWakeCrmReviewAsks>;
 
+// crm.wake.due_back (#8179): ids-only wake read for `engage.customer_due_back`.
+// Never returns customer names, contact details, booking notes, or event type titles. Company grants alone.
+const zEngageWakeCrmDueBackItem = z.strictObject({
+  partyId: zId,
+  eventTypeId: zId,
+  lastBookingId: zId,
+  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmDueBack = z.strictObject({
+  items: z.array(zEngageWakeCrmDueBackItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmDueBack = z.infer<typeof zEngageWakeCrmDueBack>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -298,6 +319,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },

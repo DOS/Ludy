@@ -159,6 +159,9 @@ const REACHABLE = [
   // - `kernel.mcp.review_links`: active Google Business Profile location review links (`https://search.google.com/local/writereview?placeid=<id>`) with `tainted: true` only (never tokens, external account ids, or customer PII).
   // Both are owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
   'crm.wake.review_asks:ludy.read',
+  // Customer due-back reminder wake read (#8179, graduated from Step 0 #8413): ids and Vietnam dueOn calendar day only for `engage.customer_due_back`
+  // (never customer names, contact details, booking notes, or event type titles). Owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
+  'crm.wake.due_back:ludy.read',
   'kernel.mcp.review_links:ludy.read',
   'social.wake.facts:ludy.read',
   'kernel.wake.channels:ludy.read',
@@ -257,10 +260,9 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
 // `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
-// `crm.wake.due_back:ludy.read` (#8179, step 0): ids-only company-grant wake read for `engage.customer_due_back` (partyId, eventTypeId, lastBookingId, and Vietnam dueOn calendar day only; never customer names, contact details, booking notes, or event type titles), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.wake.due_back:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` graduated into REACHABLE in #8175 PR 2 Step 1 (step 0 was #8246).

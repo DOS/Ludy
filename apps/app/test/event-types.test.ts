@@ -39,6 +39,7 @@ describe('event type form', () => {
         minNoticeMin: 90,
         horizonDays: 60,
         dailyLimit: null,
+        dueBackDays: null,
         locationKind: 'video',
         locationValue: null,
         hostUserId: ME,
@@ -48,6 +49,8 @@ describe('event type form', () => {
     });
     expect(inputOf({ ...draft, durationMin: '30.5' })).toEqual({ invalid: 'durationMin' });
     expect(inputOf({ ...draft, dailyLimit: 'x' })).toEqual({ invalid: 'dailyLimit' });
+    expect(inputOf({ ...draft, dueBackDays: '0' })).toEqual({ invalid: 'dueBackDays' });
+    expect(inputOf({ ...draft, dueBackDays: '366' })).toEqual({ invalid: 'dueBackDays' });
     expect(inputOf({ ...draft, minNoticeHours: '' })).toEqual({ invalid: 'minNoticeHours' });
   });
 
@@ -71,6 +74,7 @@ describe('event type form', () => {
       minNoticeMin: 120,
       horizonDays: 30,
       dailyLimit: 3,
+      dueBackDays: 28,
       locationKind: 'phone',
       locationValue: '0901234567',
       hostUserId: OTHER,
