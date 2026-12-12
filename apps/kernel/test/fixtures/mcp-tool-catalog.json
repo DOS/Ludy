@@ -3641,6 +3641,63 @@
       "outputSchemaSha256": "ac2d27d6248c18b4642b1ce7933ad3c3f65cc05e883ad9efff98af9368afd7b6"
     },
     {
+      "name": "ludy_my_meetings",
+      "module": "meetings",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "from",
+        "limit",
+        "to"
+      ],
+      "required": [],
+      "inputSchemaSha256": "d867b5adbed19c4132e8fd8025f6c0b8dc5aa0a8dd3db23c501bc27d3d32cea4",
+      "outputSchemaSha256": "1388aef31ce292c4e5cd91438014d161b63c108b42078428363cdf51d0fc66d3"
+    },
+    {
+      "name": "ludy_my_notes",
+      "module": "notes",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "includeArchived",
+        "limit",
+        "notebookId",
+        "tag"
+      ],
+      "required": [],
+      "inputSchemaSha256": "78e51e5e63e14c895d2a33988516058d2ef82b054b96737709826f6bf730704f",
+      "outputSchemaSha256": "4144f1418ec14669d7e9506a06a6532c0463a084988a95ba0547c300869b84c8"
+    },
+    {
+      "name": "ludy_my_tasks",
+      "module": null,
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "limit",
+        "status"
+      ],
+      "required": [],
+      "inputSchemaSha256": "5282f0a629274044593f614bacd2d4c0602d7a994d1e381845393e82c9ecbdeb",
+      "outputSchemaSha256": "8ed70ce72428f4608b06afeb60241db60ee0d3f3aad5c9b32cd0ec56d312af3c"
+    },
+    {
       "name": "ludy_order_shipments",
       "module": null,
       "writeScope": null,

@@ -156,7 +156,7 @@ function MemberGrantsSwitch() {
   if (!current.data) return null;
   return (
     <div className="space-y-1 rounded-lg border p-3 text-sm" data-testid="org-mcp-member-grants">
-      <label className="flex items-center gap-2 text-foreground">
+      <label className="flex cursor-pointer items-center gap-2 text-foreground max-md:min-h-11">
         <Checkbox checked={current.data.enabled} disabled={set.isPending} onCheckedChange={(checked) => set.mutate({ enabled: checked === true })} />
         <span className="font-medium">{t('memberSwitch')}</span>
       </label>
@@ -223,7 +223,9 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
                 {r.kind === 'member' && <Badge variant="outline">{t('memberKind')}</Badge>}
                 {r.clientId.startsWith('pairing:') && <Badge variant="outline">{t('pairingKind')}</Badge>}
                 {badgeKeys(r.scopes).map((key) => (
-                  <Badge key={key}>{t(`scope.${key}`)}</Badge>
+                  <Badge key={key} variant={key === 'ludy_member_read' ? 'warning' : 'default'} data-testid={key === 'ludy_member_read' ? 'org-mcp-grant-private-scope' : undefined}>
+                    {t(`scope.${key}`)}
+                  </Badge>
                 ))}
               </p>
               <p className="text-xs text-subtle-foreground">
@@ -241,15 +243,15 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
             </div>
             {confirm === r.id ? (
               <div className="flex shrink-0 gap-2" role="alertdialog" aria-label={t('confirm', { name: r.clientName })}>
-                <Button size="sm" variant="destructive" disabled={revoke.isPending} onClick={() => revoke.mutate({ grantId: r.id })}>
+                <Button size="sm" variant="destructive" className="max-md:min-h-11" disabled={revoke.isPending} onClick={() => revoke.mutate({ grantId: r.id })}>
                   {t('revoke')}
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => ask(null)}>
+                <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={() => ask(null)}>
                   {t('cancel')}
                 </Button>
               </div>
             ) : (
-              <Button size="sm" variant="outline" className="shrink-0" aria-label={t('disconnectOf', { name: r.clientName })} onClick={() => ask(r.id)}>
+              <Button size="sm" variant="outline" className="shrink-0 max-md:min-h-11" aria-label={t('disconnectOf', { name: r.clientName })} onClick={() => ask(r.id)}>
                 {t('disconnect')}
               </Button>
             )}
@@ -262,7 +264,14 @@ export function OrgMcpGrants({ members, viewerRole = 'admin' }: { members: reado
             {ended.map((r) => (
               <li key={r.id} className="flex items-center justify-between gap-3 py-2">
                 <span className="truncate text-foreground">{`${r.clientName} · ${nameOf(r.userId)}`}</span>
-                <Badge variant="destructive">{r.revokedAt ? t('revoked') : t('expired')}</Badge>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {r.scopes.includes('ludy.member.read') && (
+                    <Badge variant="outline" data-testid="org-mcp-grant-private-scope">
+                      {t('scope.ludy_member_read')}
+                    </Badge>
+                  )}
+                  <Badge variant="destructive">{r.revokedAt ? t('revoked') : t('expired')}</Badge>
+                </div>
               </li>
             ))}
           </ul>

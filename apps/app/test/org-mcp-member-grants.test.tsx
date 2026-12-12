@@ -93,6 +93,26 @@ describe('OrgMcpGrants by role', () => {
     expect(render('admin', 'en', [{ ...other, mine: true }])).toContain('org-mcp-wake');
   });
 
+  it('highlights grants that hold the private member read scope in Settings and in ended history (#7647)', () => {
+    const withPrivate = { ...grant, id: 'g-priv', kind: 'member' as const, mine: true, scopes: ['ludy.read', 'ludy.member.read'] };
+    const enHtml = render('member', 'en', [withPrivate]);
+    expect(enHtml).toContain('data-testid="org-mcp-grant-private-scope"');
+    expect(enHtml).toContain(en.orgMcpGrants.memberKind);
+    expect(enHtml).toContain(en.orgMcpGrants.scope.ludy_member_read);
+    const viHtml = render('member', 'vi', [withPrivate]);
+    expect(viHtml).toContain('data-testid="org-mcp-grant-private-scope"');
+    expect(viHtml).toContain(viMessages.orgMcpGrants.memberKind);
+    expect(viHtml).toContain(viMessages.orgMcpGrants.scope.ludy_member_read);
+    // Plain member grant without ludy.member.read does not carry the private badge.
+    const plain = { ...grant, id: 'g-plain', kind: 'member' as const, mine: true, scopes: ['ludy.read'] };
+    expect(render('member', 'en', [plain])).not.toContain('data-testid="org-mcp-grant-private-scope"');
+    // Revoked private grant still shows its private scope badge in ended history.
+    const endedPrivate = { ...withPrivate, id: 'g-priv-ended', revokedAt: '2026-11-02T00:00:00.000Z' };
+    const endedHtml = render('owner', 'en', [endedPrivate]);
+    expect(endedHtml).toContain('data-testid="org-mcp-grant-private-scope"');
+    expect(endedHtml).toContain(en.orgMcpGrants.scope.ludy_member_read);
+  });
+
   it('speaks Vietnamese with the same keys as English, for the new strings too', () => {
     expect(render('owner', 'vi')).toContain(viMessages.orgMcpGrants.memberSwitch);
     const keys = (o: object, p = ''): string[] => Object.entries(o).flatMap(([k, v]) => (typeof v === 'object' && v ? keys(v, `${p}${k}.`) : [`${p}${k}`]));

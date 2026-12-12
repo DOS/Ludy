@@ -15,13 +15,14 @@
 //
 // A meeting that is unknown, of another org, of attendees only, not published, or whose text period ended answers one and the same MEETING_NOT_FOUND, so a client learns nothing about meetings it may not read.
 import { sql } from 'kysely';
-import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_SEARCH_FIELDS, MCP_SEARCH_MEETINGS_MAX, MCP_SUMMARY_LINES_MAX, plainLine, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMinutesInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMeetingVisibleIdsInput } from '@ludy/kernel-contract';
+import { MCP_ACTIONS_MAX, MCP_DECISIONS_MAX, MCP_LINE_MAX, MCP_MEMBER_READ_SCOPE_ID, MCP_SEARCH_FIELDS, MCP_SEARCH_MEETINGS_MAX, MCP_SUMMARY_LINES_MAX, plainLine, zMcpDecisionsInput, zMcpMeetingsInput, zMcpMinutesInput, zMcpMyMeetingsInput, zMcpOpenActionsInput, zMcpSearchInput, zMcpSeriesOpenItemsInput, zMeetingVisibleIdsInput, type McpMyMeetingsInput } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { foldQuery, matchLine, snippetAround } from './mcp-search.ts';
 import { vnDay } from './retention.ts';
 
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
+const MEETING_MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const TITLE_MAX = 300;
 const WHO_MAX = 200;
 
@@ -84,9 +85,25 @@ export interface McpMinutes extends McpMeetingRow {
   actions: Array<{ title: string; who: string | null; dueDate: string | null; status: 'open' | 'task_made' }>;
   actionsTruncated: boolean;
 }
+export interface McpMyMeetings {
+  meetings: McpMinutes[];
+  truncated: boolean;
+  tainted: true;
+}
 
 function requireCompanyGrant(ctx: Pick<QueryContext, 'actor'>): void {
   if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+}
+
+function requireMemberPrivateGrant(ctx: Pick<QueryContext, 'actor'>): void {
+  if (
+    ctx.actor.type !== 'user' ||
+    !ctx.actor.mcp ||
+    ctx.actor.mcp.kind !== 'member' ||
+    !ctx.actor.mcp.scopes.includes(MCP_MEMBER_READ_SCOPE_ID)
+  ) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ kết nối MCP riêng của thành viên có quyền đọc mục riêng tư mới dùng được truy vấn này', { rule: 'mcp_scope' });
+  }
 }
 
 const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
@@ -422,4 +439,76 @@ export const mcpMeetingVisibleIds = defineQuery({
   },
 });
 
-export const mcpMeetingsQueries = [mcpMeetings, mcpMinutes, mcpOpenActions, mcpSeriesOpenItems, mcpDecisions, mcpSearch, mcpMeetingVisibleIds];
+// `ludy_my_meetings` (#7647, ADR-0049, ADR-0051 decision 2): a member's own meetings (recorded by or attended by the sealed member via `is_mcp_member_meeting_reader` RLS)
+// with their published minutes (summaryLines, decisions) and unflagged published action items, strictly excluding expired `text_retention_date` rows, drafts, transcripts, notes,
+// translations, live lines, consent records, and user ids. Viewer role is excluded by both `access` and `is_mcp_member_meeting_reader`.
+export const mcpMyMeetings = defineQuery({
+  name: 'meetings.mcp.my_meetings',
+  input: zMcpMyMeetingsInput,
+  access: MEETING_MEMBERS,
+  mcp: { scope: MCP_MEMBER_READ_SCOPE_ID },
+  handler: async (ctx, input: McpMyMeetingsInput): Promise<McpMyMeetings> => {
+    requireMemberPrivateGrant(ctx);
+    let q = ctx.trx
+      .selectFrom('ludy_meetings.meeting as m')
+      .innerJoin('ludy_meetings.meeting_result as r', (join) => join.onRef('r.org_id', '=', 'm.org_id').onRef('r.meeting_id', '=', 'm.id').on('r.stage', '=', 'published'))
+      .where('m.org_id', '=', ctx.orgId)
+      // Enforce unexpired text retention period at query layer as well (PO security review of #7647 Step 1).
+      .where(sql<boolean>`(m.text_retention_date IS NULL OR m.text_retention_date > ${vnDay(new Date())}::date)`);
+    if (input.from) q = q.where(sql<boolean>`coalesce(m.started_at, m.created_at) >= ${new Date(input.from)}`);
+    if (input.to) q = q.where(sql<boolean>`coalesce(m.started_at, m.created_at) < ${new Date(input.to)}`);
+    const rows = await q
+      .select(['m.id', 'm.title', startOf.as('at'), 'm.length_seconds', 'm.language', 'r.updated_at as published_at', 'r.summary', 'r.decisions'])
+      .orderBy(startOf, 'desc')
+      .orderBy('m.id', 'desc')
+      .limit(input.limit + 1)
+      .execute();
+
+    const truncated = rows.length > input.limit;
+    const page = rows.slice(0, input.limit);
+    if (page.length === 0) return { meetings: [], truncated, tainted: true };
+
+    const meetingIds = page.map((r) => r.id);
+    const actionRows = await sql<{ meeting_id: string; title: string; who_drafted: string; when_parsed: string | null; task_id: string | null }>`
+      SELECT x.meeting_id, x.title, x.who_drafted, x.when_parsed, x.task_id
+        FROM (
+          SELECT a.meeting_id, a.title, a.who_drafted, a.when_parsed::text AS when_parsed, a.task_id,
+                 row_number() OVER (PARTITION BY a.meeting_id ORDER BY a.transcript_seconds, a.created_at, a.id) AS n
+            FROM ludy_meetings.action_item a
+           WHERE a.org_id = ${ctx.orgId}
+             AND a.stage = 'published'
+             AND a.flags = '[]'::jsonb
+             AND a.meeting_id = ANY(${meetingIds}::uuid[])
+        ) x
+       WHERE x.n <= ${MCP_ACTIONS_MAX + 1}
+       ORDER BY x.meeting_id, x.n`.execute(ctx.trx);
+
+    const actionsByMeeting = new Map<string, Array<{ title: string; who_drafted: string; when_parsed: string | null; task_id: string | null }>>();
+    for (const a of actionRows.rows) {
+      const list = actionsByMeeting.get(a.meeting_id);
+      if (list) list.push(a);
+      else actionsByMeeting.set(a.meeting_id, [a]);
+    }
+
+    const meetings: McpMinutes[] = page.map((row) => {
+      const summary = linesOf(row.summary, MCP_SUMMARY_LINES_MAX);
+      const decisions = decisionLinesOf(row.decisions);
+      const items = actionsByMeeting.get(row.id) ?? [];
+      return {
+        ...rowOf(row as MeetingRowSql),
+        summaryLines: summary.lines,
+        summaryTruncated: summary.truncated,
+        decisions: decisions.lines.slice(0, MCP_DECISIONS_MAX),
+        decisionsTruncated: decisions.cut || decisions.lines.length > MCP_DECISIONS_MAX,
+        actions: items.slice(0, MCP_ACTIONS_MAX).map((i) => {
+          const who = plainLine(i.who_drafted, WHO_MAX);
+          return { title: plainLine(i.title, TITLE_MAX), who: who === '' ? null : who, dueDate: i.when_parsed, status: i.task_id !== null ? ('task_made' as const) : ('open' as const) };
+        }),
+        actionsTruncated: items.length > MCP_ACTIONS_MAX,
+      };
+    });
+    return { meetings, truncated, tainted: true };
+  },
+});
+
+export const mcpMeetingsQueries = [mcpMeetings, mcpMinutes, mcpOpenActions, mcpSeriesOpenItems, mcpDecisions, mcpSearch, mcpMeetingVisibleIds, mcpMyMeetings];

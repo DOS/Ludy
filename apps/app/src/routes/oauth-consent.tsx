@@ -6,6 +6,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -44,13 +45,18 @@ export function OauthConsentPage({ uid }: { uid: string }) {
   const offeredWrites = org !== undefined && kind === 'company' ? askedWrites : [];
   const writesOn = offeredWrites.filter((option) => ticked.includes(option.scope));
   const toggle = (scope: string, on: boolean) => setTicked((current) => (on ? [...current.filter((s) => s !== scope), scope] : current.filter((s) => s !== scope)));
+  // The member private read scope (#7647): offered as its own unticked checkbox ONLY for a member grant when the client asked for `ludy.member.read`, never for a company grant.
+  const [memberReadTicked, setMemberReadTicked] = useState(false);
+  const askedMemberRead = details.data?.scopes.includes('ludy.member.read') === true;
+  const offeredMemberRead = org !== undefined && kind === 'member' && askedMemberRead;
+  const memberReadOn = offeredMemberRead && memberReadTicked;
 
   const answer = useMutation({
     mutationFn: async (decision: 'approve' | 'deny') => {
       const response = await apiFetch(`/oauth/interaction/${encodeURIComponent(uid)}/consent`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(decision === 'approve' ? { decision, orgId: org?.orgId, kind, writes: writesOn.map((option) => option.scope) } : { decision }),
+        body: JSON.stringify(decision === 'approve' ? { decision, orgId: org?.orgId, kind, writes: writesOn.map((option) => option.scope), memberRead: memberReadOn } : { decision }),
       });
       const body = (await response.json()) as { redirectTo?: string };
       return safeResume(body.redirectTo ?? '', window.location.origin);
@@ -80,7 +86,7 @@ export function OauthConsentPage({ uid }: { uid: string }) {
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium text-foreground">{t('chooseOrg')}</legend>
               {orgs.map((o) => (
-                <label key={o.orgId} className="flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm text-foreground">
+                <label key={o.orgId} className="flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm text-foreground max-md:min-h-11">
                   <input type="radio" name="org" value={o.orgId} checked={org?.orgId === o.orgId} onChange={() => setChosen(o.orgId)} />
                   <span className="truncate">{o.name}</span>
                 </label>
@@ -90,19 +96,41 @@ export function OauthConsentPage({ uid }: { uid: string }) {
               <fieldset className="space-y-2">
                 <legend className="text-sm font-medium text-foreground">{t('chooseKind')}</legend>
                 {(['company', 'member'] as const).map((k) => (
-                  <label key={k} className="flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm text-foreground">
+                  <label key={k} className="flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm text-foreground max-md:min-h-11">
                     <input type="radio" name="kind" value={k} checked={kind === k} onChange={() => setChosenKind(k)} />
                     <span>{t(k === 'company' ? 'kindCompany' : 'kindMember')}</span>
                   </label>
                 ))}
               </fieldset>
             )}
+            {offeredMemberRead && (
+              <fieldset className="space-y-2" data-testid="oauth-consent-member-read-section">
+                <legend className="text-sm font-medium text-foreground">{t('choosePrivate')}</legend>
+                <div className="flex items-start justify-between gap-2 rounded-lg border p-3 text-sm text-foreground" data-testid="oauth-consent-member-read">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 max-md:min-h-11">
+                    <Checkbox className="mt-0.5" checked={memberReadTicked} onCheckedChange={(checked) => setMemberReadTicked(checked === true)} />
+                    <span className="space-y-1">
+                      <span className="block font-medium leading-snug">{t('memberReadOption')}</span>
+                      <span className="block text-xs text-muted-foreground">{t('memberReadHint')}</span>
+                    </span>
+                  </label>
+                  <InfoPopover label={`${t('scopeDetailsLabel')}: ${t('memberReadOption')}`} side="top" align="end">
+                    <p className="text-xs">{t('scope.memberReadDetails')}</p>
+                  </InfoPopover>
+                </div>
+              </fieldset>
+            )}
+            {askedMemberRead && org && kind === 'company' && (
+              <p className="text-sm text-muted-foreground" data-testid="oauth-consent-member-read-member-only">
+                {t('memberReadMemberOnly')}
+              </p>
+            )}
             {offeredWrites.length > 0 && (
               <fieldset className="space-y-2" data-testid="oauth-consent-writes">
                 <legend className="text-sm font-medium text-foreground">{t('chooseWrites')}</legend>
                 {offeredWrites.map((option) => (
                   <div key={option.scope} className="flex items-start justify-between gap-2 rounded-lg border p-3 text-sm text-foreground" data-testid={option.testId}>
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 max-md:min-h-11">
                       <Checkbox className="mt-0.5" checked={ticked.includes(option.scope)} onCheckedChange={(checked) => toggle(option.scope, checked === true)} />
                       <span className="font-medium leading-snug">{t(option.option)}</span>
                     </label>
@@ -118,7 +146,19 @@ export function OauthConsentPage({ uid }: { uid: string }) {
                 {t(privileged ? 'writeCompanyOnly' : 'writeOwnerOnly')}
               </p>
             )}
-            {org && <p className="text-sm font-medium text-foreground">{t(writesOn.length > 0 ? 'allowWrite' : 'allow', { client: details.data.client.name, org: org.name })}</p>}
+            {org && (
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-foreground">{t(writesOn.length > 0 ? 'allowWrite' : 'allow', { client: details.data.client.name, org: org.name })}</p>
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="oauth-consent-badges">
+                  <Badge variant="outline">{t(kind === 'member' ? 'badgeMember' : 'badgeCompany')}</Badge>
+                  {memberReadOn && (
+                    <Badge variant="warning" data-testid="oauth-consent-private-badge">
+                      {t('badgePrivate')}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+            )}
             {org && kind === 'member' && (
               <p className="text-sm text-foreground" data-testid="oauth-consent-member-only">
                 {t('memberOnly', { org: org.name })}
@@ -126,6 +166,7 @@ export function OauthConsentPage({ uid }: { uid: string }) {
             )}
             <ul className="list-disc space-y-1.5 pl-5 text-sm text-muted-foreground">
               <li>{t(writesOn.length > 0 ? 'scopeBullets.readWriteOn' : 'scopeBullets.read')}</li>
+              {memberReadOn && <li data-testid="oauth-consent-member-read-bullet">{t('scopeBullets.memberRead')}</li>}
               {writesOn.map((option) => (
                 <li key={option.scope}>{t(option.option)}</li>
               ))}
@@ -137,12 +178,13 @@ export function OauthConsentPage({ uid }: { uid: string }) {
             <DisclosureCard title={t('scopeDetailsTitle')} data-testid="oauth-consent-full-disclosure">
               <ul className="list-disc space-y-2 pl-5 text-xs text-muted-foreground">
                 <li>{t(writesOn.length > 0 ? 'scope.readWriteOn' : 'scope.read')}</li>
+                {memberReadOn && <li>{t('scope.memberReadDetails')}</li>}
                 {writesOn.map((option) => (
                   <li key={option.scope}>{t(option.detail)}</li>
                 ))}
                 {kind === 'company' && <li>{t('scope.meetings')}</li>}
                 <li>{kind === 'company' ? t('scope.engageReads') : t('scope.engageReadsMember', { org: org?.name ?? '' })}</li>
-                <li>{t('actsAs')}</li>
+                <li>{t(memberReadOn ? 'actsAsMemberReadDetails' : 'actsAs')}</li>
               </ul>
             </DisclosureCard>
             {answer.error && <ErrorText>{errorMessage(answer.error)}</ErrorText>}

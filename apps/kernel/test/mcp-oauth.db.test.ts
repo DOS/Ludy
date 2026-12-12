@@ -134,7 +134,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
   }
 
   // The whole consent: authorize, the page's details call, the approve call, the resumed authorization, the code.
-  async function consent(owner: string, orgOf: string = orgId, decision: 'approve' | 'deny' = 'approve', kind?: 'company' | 'member', opts: { scope?: string; draft?: boolean; writes?: string[] } = {}) {
+  async function consent(owner: string, orgOf: string = orgId, decision: 'approve' | 'deny' = 'approve', kind?: 'company' | 'member', opts: { scope?: string; draft?: boolean; writes?: string[]; memberRead?: boolean } = {}) {
     const reg = await register();
     expect(reg.status, JSON.stringify(reg.body)).toBe(201);
     const clientId = String(reg.body.client_id);
@@ -144,7 +144,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     const uid = new URL(started.location, base).pathname.split('/').pop() as string;
     const headers = { ...(await asBrowser(owner, null)), cookie: started.cookie };
     const detailsResponse = await fetch(`${base}/oauth/interaction/${uid}/details`, { headers });
-    const approved = await fetch(`${base}/oauth/interaction/${uid}/consent`, { method: 'POST', headers, body: JSON.stringify(decision === 'approve' ? { decision, orgId: orgOf, ...(kind ? { kind } : {}), ...(opts.draft !== undefined ? { draft: opts.draft } : {}), ...(opts.writes !== undefined ? { writes: opts.writes } : {}) } : { decision }) });
+    const approved = await fetch(`${base}/oauth/interaction/${uid}/consent`, { method: 'POST', headers, body: JSON.stringify(decision === 'approve' ? { decision, orgId: orgOf, ...(kind ? { kind } : {}), ...(opts.draft !== undefined ? { draft: opts.draft } : {}), ...(opts.writes !== undefined ? { writes: opts.writes } : {}), ...(opts.memberRead !== undefined ? { memberRead: opts.memberRead } : {}) } : { decision }) });
     const answer = (await approved.json()) as { redirectTo?: string; message?: string; code?: string };
     return { clientId, verifier, redirect: reg.redirect, uid, started, details: { status: detailsResponse.status, body: (await detailsResponse.json()) as Record<string, unknown> }, consentStatus: approved.status, redirectTo: answer.redirectTo ?? '', cookie: started.cookie + '; ' + cookiesOf(approved) };
   }
@@ -255,7 +255,7 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
 
   it('publishes its metadata: the resource, the issuer, S256 only, registration, revocation', async () => {
     const protectedResource = (await (await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).json()) as Record<string, unknown>;
-    expect(protectedResource).toMatchObject({ resource, authorization_servers: [base], scopes_supported: ['ludy.read', 'ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] });
+    expect(protectedResource).toMatchObject({ resource, authorization_servers: [base], scopes_supported: ['ludy.read', 'ludy.member.read', 'ludy.social.draft', 'ludy.engage.write', 'ludy.ads.draft', 'ludy.notes.draft_write'] });
     for (const path of ['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration']) {
       const meta = (await (await fetch(`${base}${path}`)).json()) as Record<string, any>;
       expect(meta.issuer).toBe(base);
@@ -1138,5 +1138,49 @@ suite('the MCP endpoint and its authorization server (#2975)', () => {
     expect(answers.filter((a) => /^Too many drafts just now; try again in \d+ seconds$/.test(a)).length).toBe(8 - made);
     const after = Number((await admin((client) => client.query(`SELECT count(*) AS n FROM ludy_social.post WHERE org_id = $1`, [orgId]))).rows[0].n);
     expect(after - before).toBe(made);
+  });
+
+  // The member private read scope (#7647, owner decision 2026-12-09): offered only when asked, ticked only on a member grant, never on a company grant.
+  const MEMBER_READ = 'ludy.member.read';
+  const PRIVATE_TOOLS = ['ludy_my_tasks', 'ludy_my_meetings', 'ludy_my_notes'];
+
+  it('keeps the private scope off on a member grant unless ticked, and lists the three private tools only once ticked (#7647)', async () => {
+    for (const memberRead of [false, undefined]) {
+      const unticked = await consent('owner', orgId, 'approve', 'member', { scope: `ludy.read ${MEMBER_READ}`, ...(memberRead !== undefined ? { memberRead } : {}) });
+      expect(unticked.details.body).toMatchObject({ scopes: ['ludy.read', MEMBER_READ] });
+      const access = await tokenOf(unticked);
+      expect(claimsOf(access).scope).toBe('ludy.read');
+      expect((await admin((client) => client.query(`SELECT scopes, kind FROM ludy_kernel.agent_grant WHERE client_id = $1`, [unticked.clientId]))).rows[0]).toEqual({ scopes: ['ludy.read'], kind: 'member' });
+      const names = await toolNames(access);
+      for (const name of PRIVATE_TOOLS) expect(names, name).not.toContain(name);
+      expect((await mcpModern(access, 'tools/call', { name: 'ludy_my_tasks', arguments: {} }, 'ludy_my_tasks')).body?.error?.message).toBe('Unknown tool');
+    }
+    const ticked = await consent('owner', orgId, 'approve', 'member', { scope: `ludy.read ${MEMBER_READ}`, memberRead: true });
+    expect(ticked.details.body).toMatchObject({ scopes: ['ludy.read', MEMBER_READ] });
+    const access = await tokenOf(ticked);
+    expect(claimsOf(access).scope.split(' ').sort()).toEqual([MEMBER_READ, 'ludy.read']);
+    expect((await admin((client) => client.query(`SELECT scopes, kind FROM ludy_kernel.agent_grant WHERE client_id = $1`, [ticked.clientId]))).rows[0]).toEqual({ scopes: ['ludy.read', MEMBER_READ], kind: 'member' });
+    const listed = ((await mcpModern(access, 'tools/list')).body?.result?.tools ?? []) as Array<{ name: string; annotations: Record<string, boolean> }>;
+    for (const name of PRIVATE_TOOLS) {
+      const tool = listed.find((t) => t.name === name);
+      expect(tool, name).toBeDefined();
+      expect(tool?.annotations).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    }
+    const tasks = await mcpModern(access, 'tools/call', { name: 'ludy_my_tasks', arguments: {} }, 'ludy_my_tasks');
+    expect(tasks.status).toBe(200);
+    expect(tasks.body?.result?.structuredContent).toEqual({ tasks: [], truncated: false, tainted: true });
+  });
+
+  it('refuses the private scope on a company grant, when the client did not ask for it, or without ludy.read (#7647)', async () => {
+    const asCompany = await consent('owner', orgId, 'approve', 'company', { scope: `ludy.read ${MEMBER_READ}`, memberRead: true });
+    expect(asCompany.consentStatus).toBe(422);
+    const notAsked = await consent('owner', orgId, 'approve', 'member', { scope: 'ludy.read', memberRead: true });
+    expect(notAsked.consentStatus).toBe(422);
+    const noRead = await consent('owner', orgId, 'approve', 'member', { scope: MEMBER_READ, memberRead: true });
+    expect(noRead.details.body).toMatchObject({ scopes: ['ludy.read'] });
+    expect(noRead.consentStatus).toBe(422);
+    for (const c of [asCompany, notAsked, noRead]) {
+      expect((await admin((client) => client.query(`SELECT count(*)::int AS n FROM ludy_kernel.agent_grant WHERE client_id = $1`, [c.clientId]))).rows[0].n).toBe(0);
+    }
   });
 });
