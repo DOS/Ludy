@@ -156,7 +156,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Live Wave 15 eSign packages (#8284): offline printable counter, branch & campaign A5/A4/2-up/4-up QR standee kit (#8235),
       // pre-send readiness checklist & Vietnam phone/10-or-13-digit tax ID (MST) validator (#8236), overdue VietQR deposit & installment aging queue with 1-tap Zalo/SMS reminder copy (#8237).
       // Live Wave 16 eSign packages (#8325): counterparty contract dossier with per-currency dues rollup, CSV & printable summary (#8285),
-      // Vietnam SME industry packet presets & 1-tap multi-doc bundle (#8286), bulk send progress roster by branch/status with print/CSV attendance & 1-tap group reminder (#8287).
+      // Vietnam SME industry packet presets & 1-tap multi-doc bundle (#8286), bulk send progress roster by branch/status with print/CSV attendance & group reminder copy (#8287).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -230,7 +230,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'hàng đợi cọc quá hạn theo nhóm ngày & sao chép nhắc Zalo/SMS',
               'Hồ sơ đối tác (công nợ theo tiền tệ, CSV & bản in)',
               'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm',
-              'tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & nhắc nhóm 1 chạm',
+              'tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & chép lời nhắc nhóm',
             ]
           : [
               'Folders',
@@ -303,7 +303,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'overdue aging queue & 1-tap Zalo/SMS copy',
               'Partner dossier (dues by currency, CSV & print)',
               'Industry packet presets, 1-tap multi-doc bundle',
-              'bulk send roster by branch/status, print/CSV & 1-tap group reminder',
+              'bulk send roster by branch/status, print/CSV & copy group reminder',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

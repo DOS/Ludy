@@ -33,7 +33,7 @@ export const esignVi = {
   },
   groups: {
     title: 'Việc Ludy eSign làm hôm nay',
-    lead: 'Từ soạn thảo, tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & nhắc nhóm 1 chạm đến thu cọc & kiểm toán.',
+    lead: 'Từ soạn thảo, tiến độ gửi lô theo chi nhánh/trạng thái, in/CSV điểm danh & chép lời nhắc nhóm đến thu cọc & kiểm toán.',
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
@@ -111,7 +111,7 @@ export const esignVi = {
     lead: `${N.gm} là đồng nghiệp AI điều phối trên Ludy, chạy trong ngân sách khi bạn yêu cầu. Tắt AI vẫn chạy đủ 100% luồng cốt lõi.`,
     doesTitle: `${N.gm} làm`,
     does: [
-      'Tóm tắt trước duyệt & hồ sơ đối tác, kiểm chữ ký, gợi ý giấy tờ thiếu trong bộ',
+      'Tóm tắt trước duyệt & hồ sơ đối tác, kiểm độ rõ chữ ký, gợi ý giấy tờ thiếu',
       'Rà sổ tay kiểm giá trị/VAT & phạt 8%, tóm tắt 3 dòng, nháp lời mời & nhắc nhóm',
       'Gợi ý ô ký PDF form 2 bước, soạn nháp việc Ludy Projects & ghi chú thanh toán',
     ],

@@ -32,7 +32,7 @@ export const esignEn: EsignCopy = {
   },
   groups: {
     title: 'What Ludy eSign does today',
-    lead: '3-line pre-sign summary, bulk send roster by branch/status, print/CSV & 1-tap group reminder, deposits & audit.',
+    lead: '3-line pre-sign summary, bulk send roster by branch/status, print/CSV & copy group reminder, deposits & audit.',
     items: [
       {
         id: 'templates-and-drafting',
@@ -110,7 +110,7 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} is the AI coworker across Ludy, running inside your budget on request. Every core workflow works 100% with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Briefs pre-approval gaps & partner dossiers, checks stamps, flags missing docs',
+      'Briefs pre-approval gaps & partner dossiers, checks stamp clarity, flags missing docs',
       'Checks 6 rules (value/VAT, 8% cap), drafts invites, 3-line briefs & group reminders',
       'Suggests 2-step PDF fields, drafts Projects tasks & invoice payment memos',
     ],
