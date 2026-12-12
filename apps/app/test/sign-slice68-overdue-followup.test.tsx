@@ -401,8 +401,22 @@ describe('sign-overdue-followup Zalo/SMS reminders & formula-safe CSV export', (
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain('Hợp đồng');
     expect(lines[1]).toContain('"\'=CMD(""calc"")"');
-    expect(lines[1]).toContain("'  +Nguyen Van A");
+    expect(lines[1]).toContain("'+Nguyen Van A");
     expect(lines[1]).toContain("'@MEMO01");
+
+    const directCsv = buildOverdueFollowupCsv(
+      [
+        {
+          ...queue.items[0]!,
+          counterpartyName: '  +Nguyen Van A',
+          paymentCode: '\t=1+1',
+        },
+      ],
+      'vi',
+    );
+    const directLines = directCsv.slice(OVERDUE_CSV_UTF8_BOM.length).split('\r\n');
+    expect(directLines[1]).toContain("'  +Nguyen Van A");
+    expect(directLines[1]).toContain("'\t=1+1");
 
     const csvEn = buildOverdueFollowupCsv(queue.items, 'en');
     expect(csvEn.slice(OVERDUE_CSV_UTF8_BOM.length).split('\r\n')[0]).toContain('Aging bucket');
