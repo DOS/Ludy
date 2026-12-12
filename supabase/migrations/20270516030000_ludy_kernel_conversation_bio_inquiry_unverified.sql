@@ -25,6 +25,8 @@ WHERE ch.org_id = c.org_id AND ch.id = c.channel_connection_id
     SELECT 1
     FROM ludy_kernel.audit_event a
     WHERE a.org_id = c.org_id
+      -- The bio form shipped with #6917 (2026-12-06): the occurred_at index bounds the scan of the hot audit table.
+      AND a.occurred_at >= '2026-12-06'
       AND a.command = 'kernel.conversation.link_contact'
       AND a.outcome = 'ok'
       AND a.target_id = c.id
