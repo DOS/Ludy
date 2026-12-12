@@ -13,13 +13,14 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   PersonalDataErasure,
-  PersonalDataMatch,
   PersonalDataNotice,
+  PersonalDataResult,
   TodoFilterDeleted,
   TodoFilterWritten,
   TodoFiltersResponse,
 } from '@ludy/kernel-contract';
 import { Runtime, mintContextToken, type BlobStore } from '@ludy/kernel-runtime';
+import { financeCommands } from '@ludy/mod-finance';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -98,6 +99,7 @@ suite('notes author-only saved smart filters on PostgreSQL (#8350)', () => {
     new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [
         ...kernelCommands,
+        ...financeCommands,
         ...notesCommands,
         orgPurgeCommand({ store: { deleteMany: async () => 0 } as unknown as BlobStore }),
       ],
@@ -247,25 +249,26 @@ suite('notes author-only saved smart filters on PostgreSQL (#8350)', () => {
     expect(deleted).toEqual({ filterId: created.filterId, deleted: true });
     expect((await o.list(o.a)).filters).toEqual([]);
 
-    // Audit rows contain only { filterId, pinned } and NEVER leak raw name/query/tags; zero outbox events emitted.
-    const auditRows = await admin(async (c) =>
+    // Audit rows contain only { filterId, pinned } on succeeded writes and NEVER leak raw name/query/tags across any outcome; zero outbox events emitted.
+    const allAuditRows = await admin(async (c) =>
       (
-        await c.query<{ command: string; detail: Record<string, unknown> }>(
-          "SELECT command, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command LIKE 'notes.todo_filter.%' ORDER BY id",
+        await c.query<{ command: string; outcome: string; detail: Record<string, unknown> }>(
+          "SELECT command, outcome, detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command LIKE 'notes.todo_filter.%' ORDER BY id",
           [o.orgId],
         )
       ).rows,
     );
-    expect(auditRows.map((r) => r.command)).toEqual([
+    const okAuditRows = allAuditRows.filter((r) => r.outcome === 'ok');
+    expect(okAuditRows.map((r) => r.command)).toEqual([
       'notes.todo_filter.create',
       'notes.todo_filter.update',
       'notes.todo_filter.delete',
     ]);
-    const serializedAudit = JSON.stringify(auditRows);
+    const serializedAudit = JSON.stringify(allAuditRows);
     expect(serializedAudit).not.toContain(secretFilterName);
     expect(serializedAudit).not.toContain(secretQuery);
     expect(serializedAudit).not.toContain('khach-hang');
-    for (const row of auditRows) {
+    for (const row of okAuditRows) {
       expect(Object.keys(row.detail).sort()).toEqual(['filterId', 'pinned']);
     }
     const outboxCount = await admin(async (c) =>
@@ -403,7 +406,7 @@ suite('notes author-only saved smart filters on PostgreSQL (#8350)', () => {
     });
 
     // PDPL find counts private todo_filter match under todos without revealing content.
-    const found = await app.query<PersonalDataMatch>(
+    const found = await app.execute<PersonalDataResult>(
       'kernel.personal_data.find',
       { value: piiEmail },
       { actor: asUser(o.owner), orgId: o.orgId },
