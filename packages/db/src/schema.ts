@@ -1687,7 +1687,7 @@ export type AdsAdCampaignRequestTable = Refine<
 // An automatic Boost rule (#6511, W6): the values an approval froze, and the posts the rule dealt with. The database's guards hold who writes them
 // (ludy_ads.autoboost_rule_guard, ludy_ads.autoboost_post_guard).
 export const AD_AUTOBOOST_AUDIENCES = ['vn_all', 'vn_young', 'vn_women', 'hcm_hn'] as const;
-export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval'] as const;
+export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval', 'refused'] as const;
 export type AdsAdAutoboostRuleTable = Refine<
   G.AdsAdAutoboostRuleTable,
   {

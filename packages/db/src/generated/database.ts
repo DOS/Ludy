@@ -561,6 +561,7 @@ export interface AdsAdAutoboostPostTable {
   launch_id: string | null;
   amount: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  refusal: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_ads.ad_autoboost_rule */
