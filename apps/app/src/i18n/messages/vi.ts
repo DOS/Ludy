@@ -29286,6 +29286,7 @@ export const vi = {
       EXPORT_TEMPLATE_LIMIT: 'Đã đạt giới hạn số mẫu xuất Excel cho pháp nhân này',
       AUDIT_EXPORT_TOO_LARGE: 'Nhật ký khớp bộ lọc có hơn 10.000 dòng; hãy thu hẹp bộ lọc rồi xuất lại',
       AUDIT_RANGE: 'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc',
+      JOURNAL_CURSOR_NOT_FOUND: 'Không đọc tiếp được sổ nhật ký vì bút toán mốc không còn trong sổ; hãy tải lại trang',
       PERIOD_TOO_LARGE: 'Kỳ này có quá nhiều hóa đơn hoặc bút toán để lập báo cáo một lần; hãy chọn kỳ ngắn hơn',
       TAX_CODE_REQUIRED: 'Pháp nhân này chưa có mã số thuế. Nhập mã số thuế trong Cài đặt rồi thử lại.',
       PERIOD_KIND_MISMATCH: 'Tổ chức khai thuế GTGT theo kỳ khác nên không xuất được tờ khai XML này. Chọn kỳ đúng loại đã đăng ký, hoặc đổi kỳ khai thuế GTGT trong Cài đặt.',

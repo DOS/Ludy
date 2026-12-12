@@ -29282,6 +29282,7 @@ export const en = {
       EXPORT_TEMPLATE_LIMIT: 'This legal entity has reached the maximum number of custom Excel export templates.',
       AUDIT_EXPORT_TOO_LARGE: 'More than 10,000 log rows match the filters. Narrow the filters and export again.',
       AUDIT_RANGE: 'The start date must be on or before the end date.',
+      JOURNAL_CURSOR_NOT_FOUND: 'The journal cannot be read further because the entry it continues from is not in this book; reload the page',
       PERIOD_TOO_LARGE: 'This period has too many invoices or entries to report at once; choose a shorter period.',
       TAX_CODE_REQUIRED: 'This legal entity has no tax code yet. Set it in Settings, then try again.',
       PERIOD_KIND_MISMATCH: 'Your organization files VAT by a different period kind, so this XML cannot be exported. Pick a period of the filing kind, or change the VAT filing period in Settings.',
