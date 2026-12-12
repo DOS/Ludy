@@ -182,7 +182,9 @@ function Editor({
   const navigate = useNavigate();
   const [values, setValues] = useState<NoteValues>(() => valuesOf(note));
   const [editorMode, setEditorMode] = useState<NoteEditorMode>(
-    note.mine || (note.visibility === 'org' && note.editableByOrg === true) ? 'write' : 'preview',
+    role !== undefined && role !== 'viewer' && (note.mine || (note.visibility === 'org' && note.editableByOrg === true))
+      ? 'write'
+      : 'preview',
   );
   const isPreviewOnly = editorMode === 'preview';
   const showPreview = editorMode === 'preview' || editorMode === 'split';

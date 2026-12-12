@@ -58,12 +58,12 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
       (error: { code?: string; message?: string }) => ({ ok: false as const, code: error.code ?? '', message: error.message ?? '' }),
     );
 
-  async function catchDomain(fn: () => Promise<unknown>): Promise<{ code: string; status: number; detail?: unknown }> {
+  async function catchDomain(fn: () => Promise<unknown>): Promise<{ code: string; status: number; details?: unknown }> {
     try {
       await fn();
       throw new Error('Expected DomainError');
     } catch (error) {
-      if (error instanceof DomainError) return { code: error.code, status: error.status, detail: error.detail };
+      if (error instanceof DomainError) return { code: error.code, status: error.status, details: error.details };
       throw error;
     }
   }
@@ -293,7 +293,7 @@ suite('Wave 17A Slice 1 (#8343, #8337): collaborative Wiki notes, 2-level sub-pa
           body: 'Ghi đè bản cũ',
         }),
       ),
-    ).resolves.toMatchObject({ code: 'NOTE_REVISION_CONFLICT', status: 409, detail: { revision: 3 } });
+    ).resolves.toMatchObject({ code: 'NOTE_REVISION_CONFLICT', status: 409, details: { revision: 3 } });
 
     // Non-author collaborator cannot change visibility, delete, archive, or tamper via raw SQL.
     await expect(

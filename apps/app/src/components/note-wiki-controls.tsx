@@ -113,8 +113,8 @@ export function NoteRevisionConflictBanner({
         type="button"
         size="sm"
         variant="outline"
-        loading={reloading}
-        disabled={reloading}
+        loading={Boolean(reloading)}
+        disabled={Boolean(reloading)}
         onClick={onReload}
         className="shrink-0 max-md:min-h-11"
         data-testid="note-reload-latest-btn"
