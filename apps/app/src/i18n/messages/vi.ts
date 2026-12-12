@@ -38555,6 +38555,7 @@ export const vi = {
     dropzoneHint: 'Hỗ trợ ND123 XML, PDF, ZIP, sao kê CSV/XLSX, bảng kê CQT và ảnh hóa đơn',
     uploadingFiles: 'Đang tải lên và phân loại {count} tệp...',
     uploadSuccess: 'Đã tải lên và phân loại {count} tệp chứng từ.',
+    uploadDuplicate: 'Tệp trùng nội dung đã được thành viên khác tải lên trước đó nên không thể gắn trùng.',
     cleanGroupTitle: 'Nhóm chứng từ sạch có độ tin cậy cao ({count} tệp)',
     cleanGroupHint: 'Các tệp này không có cảnh báo chặn và có thể duyệt định tuyến trong một lần bấm. Ghi sổ vẫn cần bạn duyệt đề xuất.',
     approveCleanGroup: 'Duyệt nhóm sạch ({count} tệp)',

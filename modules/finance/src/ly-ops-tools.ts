@@ -14,7 +14,7 @@ import {
   zOverviewRange,
   zVatPeriod,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext, type UserActor } from '@ludy/kernel-runtime';
 
 export const LY_FINANCE_TOOL_NAMES = [
   'ly_finance_overview',

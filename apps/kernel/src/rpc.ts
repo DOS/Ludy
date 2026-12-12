@@ -6549,6 +6549,9 @@ export function createRpcHandler(
               if (err instanceof DomainError && err.code === 'FORBIDDEN' && err.details?.reason === 'kill_switch') {
                 return { item: added.item, aiStatus: 'off' as const };
               }
+              if (err instanceof DomainError && err.code === 'INVALID') {
+                return { item: added.item, aiStatus: 'failed' as const };
+              }
               throw err;
             }
           }

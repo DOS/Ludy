@@ -35,6 +35,12 @@ const TARGET_KINDS: readonly IntakeRuleTargetKindContract[] = [
   'supporting_doc',
 ];
 
+function isForbiddenError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: unknown; code?: unknown };
+  return e.status === 403 || e.code === 'FORBIDDEN';
+}
+
 function confidenceBadgeVariant(tier: IntakeItemContract['confidenceTier']): 'success' | 'secondary' | 'outline' {
   if (tier === 'high') return 'success';
   if (tier === 'medium') return 'secondary';
@@ -114,15 +120,18 @@ export function IntakePage() {
         }
 
         for (const file of files) {
+          let duplicateUpload = false;
           try {
             const ingested = await uploadDocument(file, legalEntityId);
+            duplicateUpload = ingested.duplicate;
             await client.financeIntake.itemAdd({
               batchId,
               fileId: ingested.fileId,
             });
             uploaded += 1;
           } catch (err) {
-            failed.push(`${file.name}: ${errorMessage(err)}`);
+            const msg = duplicateUpload && isForbiddenError(err) ? t('uploadDuplicate') : errorMessage(err);
+            failed.push(`${file.name}: ${msg}`);
           }
         }
         if (uploaded > 0) {
@@ -354,7 +363,7 @@ export function IntakePage() {
                               </NativeSelect>
                               {canManageRules ? (
                                 <>
-                                  <label className="flex items-center gap-2 text-xs text-foreground">
+                                  <label className="flex min-h-11 items-center gap-2 text-xs text-foreground">
                                     <Checkbox
                                       checked={teachRule}
                                       onCheckedChange={(checked) => setTeachRule(checked === true)}
@@ -380,6 +389,7 @@ export function IntakePage() {
                                         </NativeSelectOption>
                                       </NativeSelect>
                                       <Input
+                                        aria-label={t('teachMatchPlaceholder')}
                                         value={teachMatchText}
                                         onChange={(e) => setTeachMatchText(e.target.value)}
                                         placeholder={t('teachMatchPlaceholder')}

@@ -38551,6 +38551,7 @@ export const en = {
     dropzoneHint: 'Supports ND123 XML, PDF, ZIP, CSV/XLSX bank statements, GDT portal exports, and receipt images',
     uploadingFiles: 'Uploading and classifying {count} files...',
     uploadSuccess: 'Uploaded and classified {count} document(s).',
+    uploadDuplicate: 'An identical file was already uploaded earlier by another member and cannot be attached again.',
     cleanGroupTitle: 'Clean high-confidence group ({count} files)',
     cleanGroupHint: 'These files have zero blocking warnings and can be routed in one click. Posting to the ledger still requires proposal approval.',
     approveCleanGroup: 'Approve clean group ({count} files)',
