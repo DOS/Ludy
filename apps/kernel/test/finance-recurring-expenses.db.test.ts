@@ -482,9 +482,9 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     const pResubmitFirst = firstRun.created.find((c) => c.templateId === tResubmitFirst.id)?.proposalId as string;
     const pGenerateFirst = firstRun.created.find((c) => c.templateId === tGenerateFirst.id)?.proposalId as string;
 
-    // Expire both initial proposals.
+    // Expire both initial proposals (proposal_status_guard requires decided_at IS NOT NULL for expired sources).
     await admin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
+      await c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
         o.orgId,
         [pResubmitFirst, pGenerateFirst],
       ]);
