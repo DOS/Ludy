@@ -560,7 +560,7 @@ export const en = {
       },
       conversations: {
         unanswered: '{count, plural, one {# customer message is} other {# customer messages are}} waiting for a reply',
-        oneUnanswered: '{provider, select, facebook_page {A customer on Facebook is} instagram {A customer on Instagram is} zalo_oa {A customer on Zalo is} telegram {A customer on Telegram is} whatsapp {A customer on WhatsApp is} other {A customer is}} waiting for a reply',
+        oneUnanswered: '{provider, select, facebook_page {A customer on Facebook is} instagram {A customer on Instagram is} zalo_oa {A customer on Zalo is} telegram {A customer on Telegram is} whatsapp {A customer on WhatsApp is} tiktok_shop {A customer on TikTok Shop is} other {A customer is}} waiting for a reply',
       },
       projects: {
         taskOverdue: 'A project task for you is overdue',
@@ -13573,6 +13573,8 @@ export const en = {
     hideSuggested: '{sales} thinks this may be spam. You decide whether to hide it.',
     fromComment: 'Started from a post comment',
     openParentComment: 'View comment',
+    marketplaceOrderShort: 'Order #{orderNo}',
+    marketplaceOrderBadge: 'TikTok Shop order #{orderNo} (read-only)',
     privateReplyOpen: 'Reply privately',
     privateReplyView: 'View private message',
     privateReplySent: 'Replied privately',
@@ -13766,6 +13768,7 @@ export const en = {
     retention: {
       title: 'How long conversations are kept',
       hint: 'Resolved conversations older than this are deleted every night (open ones are kept). Only owners and admins can change it.',
+      tiktokShopRule: 'TikTok Shop buyer chats are always deleted after 90 days and removed automatically when the channel is disconnected.',
       m6: '6 months',
       m12: '12 months',
       m24: '24 months',
@@ -29871,6 +29874,9 @@ export const en = {
       YOUTUBE_QUOTA_SPENT: 'YouTube’s daily quota is spent, so the reply was not sent or the comment was not hidden. Try again after the quota resets',
       YOUTUBE_ORG_QUOTA_SPENT: 'Your organization’s daily YouTube quota share is spent, so the reply was not sent or the comment was not hidden. Try again after the quota resets',
       YOUTUBE_SCOPE_MISSING: 'This YouTube channel has not allowed reading comments. Reconnect it and allow the comment permission',
+      TIKTOK_SHOP_WRITE_SCOPE_MISSING: 'This TikTok Shop connection does not have permission to reply to buyer chats; reconnect and re-authorize it',
+      MARKETPLACE_ORDER_NOT_FOUND: 'This marketplace order was not found',
+      MARKETPLACE_ORDER_AMBIGUOUS: 'Multiple legal entities hold this marketplace order number; unable to pick one order',
       HIDE_NOT_SUPPORTED: 'Only a customer\'s comment can be hidden, on a channel that supports hiding',
       MESSAGE_NOT_SETTLEABLE: 'This message needs nothing more',
       ASSIGNEE_NOT_ALLOWED: 'This person cannot handle this conversation',
@@ -31445,6 +31451,7 @@ export const en = {
       mcp: {
         cash_forecast: 'Let an AI app read the 30, 60 and 90-day cash forecast',
         invoices: 'Show an AI app the list of recorded invoices',
+        marketplace_order: 'Let an AI app read the status and item lines of one linked marketplace order',
         month_close: 'Let an AI app read what is still open for a month close',
         open_balances: 'Let an AI app read the open receivables and payables per party',
         overview: 'Let an AI app read the cash, profit, receivables and payables overview of a period',
@@ -32576,6 +32583,7 @@ export const en = {
         oauth_consume: 'Finish connecting a channel by sign-in',
         refresh: "Refresh a channel's credential",
         refresh_fail: 'Record a channel credential refresh failure and backoff',
+        sync_marketplace_chat: 'Sync a buyer chat channel from an authorized marketplace connection',
         reseal: "Re-encrypt a channel's credential",
         telegram_business_allow: 'Allow or stop the chats of a Telegram Business account',
         telegram_business_known: 'Check whether a Telegram Business account is already recorded',

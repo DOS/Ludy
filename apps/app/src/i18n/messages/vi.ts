@@ -562,7 +562,7 @@ export const vi = {
       },
       conversations: {
         unanswered: '{count, plural, other {# tin nhắn của khách}} đang chờ bạn trả lời',
-        oneUnanswered: '{provider, select, facebook_page {Một khách trên Facebook} instagram {Một khách trên Instagram} zalo_oa {Một khách trên Zalo} telegram {Một khách trên Telegram} whatsapp {Một khách trên WhatsApp} other {Một khách}} đang chờ bạn trả lời',
+        oneUnanswered: '{provider, select, facebook_page {Một khách trên Facebook} instagram {Một khách trên Instagram} zalo_oa {Một khách trên Zalo} telegram {Một khách trên Telegram} whatsapp {Một khách trên WhatsApp} tiktok_shop {Một khách trên TikTok Shop} other {Một khách}} đang chờ bạn trả lời',
       },
       projects: {
         taskOverdue: 'Một việc dự án của bạn đã quá hạn',
@@ -13574,6 +13574,8 @@ export const vi = {
     hideSuggested: '{sales} thấy đây có thể là spam. Ẩn hay không là do bạn quyết.',
     fromComment: 'Mở từ bình luận trên bài viết',
     openParentComment: 'Xem bình luận gốc',
+    marketplaceOrderShort: 'Đơn #{orderNo}',
+    marketplaceOrderBadge: 'Đơn TikTok Shop #{orderNo} (chỉ xem)',
     privateReplyOpen: 'Trả lời riêng',
     privateReplyView: 'Xem tin nhắn riêng',
     privateReplySent: 'Đã trả lời riêng',
@@ -13767,6 +13769,7 @@ export const vi = {
     retention: {
       title: 'Thời gian lưu hội thoại',
       hint: 'Hội thoại đã xong quá hạn này sẽ bị xóa mỗi đêm (hội thoại đang mở được giữ lại). Chỉ chủ sở hữu và quản trị viên đổi được.',
+      tiktokShopRule: 'Tin nhắn người mua từ TikTok Shop luôn được xóa tự động sau 90 ngày và xóa ngay khi ngắt kết nối kênh.',
       m6: '6 tháng',
       m12: '12 tháng',
       m24: '24 tháng',
@@ -29875,6 +29878,9 @@ export const vi = {
       YOUTUBE_QUOTA_SPENT: 'Hạn mức YouTube trong ngày đã hết, chưa gửi được trả lời hay ẩn được bình luận. Làm lại được sau khi hạn mức đặt lại',
       YOUTUBE_ORG_QUOTA_SPENT: 'Tổ chức đã dùng hết hạn mức YouTube được chia trong ngày, chưa gửi được trả lời hay ẩn được bình luận. Làm lại được sau khi hạn mức đặt lại',
       YOUTUBE_SCOPE_MISSING: 'Kênh YouTube này chưa cho phép đọc bình luận. Hãy kết nối lại và cho phép quyền quản lý bình luận',
+      TIKTOK_SHOP_WRITE_SCOPE_MISSING: 'Kết nối TikTok Shop này chưa có quyền trả lời tin nhắn khách hàng; hãy cấp quyền lại',
+      MARKETPLACE_ORDER_NOT_FOUND: 'Không tìm thấy đơn hàng sàn thương mại điện tử này',
+      MARKETPLACE_ORDER_AMBIGUOUS: 'Có nhiều pháp nhân cùng có mã đơn hàng này; không xác định được đơn cần đọc',
       HIDE_NOT_SUPPORTED: 'Chỉ ẩn được bình luận của khách, trên kênh có hỗ trợ ẩn',
       MESSAGE_NOT_SETTLEABLE: 'Tin nhắn này không cần xử lý thêm',
       ASSIGNEE_NOT_ALLOWED: 'Người này không xử lý được hội thoại này',
@@ -31449,6 +31455,7 @@ export const vi = {
       mcp: {
         cash_forecast: 'Cho ứng dụng AI xem dự báo dòng tiền 30, 60 và 90 ngày',
         invoices: 'Cho ứng dụng AI xem danh sách hóa đơn đã ghi sổ',
+        marketplace_order: 'Cho ứng dụng AI xem trạng thái và dòng hàng của một đơn sàn liên kết',
         month_close: 'Cho ứng dụng AI xem những việc còn mở khi chốt sổ một tháng',
         open_balances: 'Cho ứng dụng AI xem công nợ phải thu và phải trả còn mở theo từng đối tác',
         overview: 'Cho ứng dụng AI xem tổng quan tiền, lãi lỗ, công nợ phải thu và phải trả của một kỳ',
@@ -32580,6 +32587,7 @@ export const vi = {
         oauth_consume: 'Hoàn tất đăng nhập để kết nối kênh',
         refresh: 'Làm mới thông tin đăng nhập của kênh',
         refresh_fail: 'Ghi nhận lỗi và lịch thử lại làm mới thông tin đăng nhập kênh',
+        sync_marketplace_chat: 'Đồng bộ kênh tin nhắn khách hàng từ kết nối sàn thương mại điện tử',
         reseal: 'Mã hóa lại thông tin đăng nhập của kênh',
         telegram_business_allow: 'Cho phép hoặc ngừng nhận tin của một tài khoản Telegram Business',
         telegram_business_known: 'Kiểm tra tài khoản Telegram Business đã được ghi nhận chưa',
