@@ -25,10 +25,12 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
@@ -109,11 +111,13 @@ function updateFirstButton(blocks: readonly EmailBlock[], label: string, url: st
   return [...blocks, { type: 'button', label, url }];
 }
 
-// What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether an AI wrote it.
+// What a person decides on when they submit or approve a campaign: who it says it is from, where replies go, and whether the marketing coworker drafted it (DESIGN.md 5.6, #8204).
 export function CampaignSenderSummary({ campaign }: { campaign: Pick<EmailCampaign, 'fromLocalPart' | 'replyTo' | 'aiDrafted'> }) {
   const t = useTranslations('email.campaigns');
+  const tSurface = useTranslations('proposalSurface');
+  const marketingName = useCoworkerNames().marketing;
   return (
-    <div className="space-y-1 rounded-md border border-border p-3 text-sm" data-testid="email-campaign-detail-sender">
+    <div className="space-y-2 rounded-md border border-border p-3 text-sm" data-testid="email-campaign-detail-sender">
       <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[auto_1fr]">
         <dt className="text-muted-foreground">{t('detailFromLabel')}</dt>
         <dd className="break-all text-foreground">{campaign.fromLocalPart}</dd>
@@ -121,10 +125,15 @@ export function CampaignSenderSummary({ campaign }: { campaign: Pick<EmailCampai
         <dd className="break-all text-foreground">{campaign.replyTo ?? t('detailReplyToNone')}</dd>
       </dl>
       {campaign.aiDrafted && (
-        <p className="flex flex-wrap items-center gap-2 pt-1 text-xs text-foreground" role="note">
-          <Badge variant="outline">{t('aiDraftBadge')}</Badge>
-          {t('detailAiNote')}
-        </p>
+        <ProposalSurface proposed className="p-3" role="note" data-testid="email-campaign-detail-ai">
+          <CoworkerAttribution
+            coworker="marketing"
+            badgeLabel={tSurface('draftLabels.draftedBy', { name: marketingName })}
+            badgeVariant="proposal"
+            source={t('detailAiNote', { name: marketingName })}
+            tag="ai"
+          />
+        </ProposalSurface>
       )}
     </div>
   );
@@ -138,7 +147,9 @@ export function EmailCampaignsPanel({
   role: 'owner' | 'admin' | 'member';
 }) {
   const t = useTranslations('email.campaigns');
+  const tSurface = useTranslations('proposalSurface');
   const tCommon = useTranslations('common');
+  const marketingName = useCoworkerNames().marketing;
   const { dateTime } = useFormat();
   const canManage = role === 'owner' || role === 'admin';
   const isOwner = role === 'owner';
@@ -623,54 +634,66 @@ export function EmailCampaignsPanel({
           <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
         ) : (
           <div className="space-y-2">
-            {campaigns.map((camp) => (
-              <Card
-                key={camp.id}
-                className="flex flex-wrap items-center justify-between gap-3 p-3"
-                data-testid="email-campaign-card"
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      className={`${TOUCH_BUTTON} inline-flex items-center text-left font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
-                      onClick={() => openDetailSheet(camp.id)}
-                    >
-                      {camp.name}
-                    </button>
-                    <Badge variant={camp.status === 'paused' || camp.status === 'cancelled' ? 'destructive' : 'secondary'}>
-                      {t(`statuses.${camp.status}`)}
-                    </Badge>
-                    <Badge variant="outline">v{camp.revision}</Badge>
-                    {camp.aiDrafted && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
+            {campaigns.map((camp) => {
+              const isUnapprovedAi = camp.aiDrafted && (camp.status === 'draft' || camp.status === 'in_review');
+              return (
+                <ProposalSurface
+                  key={camp.id}
+                  proposed={isUnapprovedAi}
+                  className="flex flex-wrap items-center justify-between gap-3 p-3"
+                  data-testid="email-campaign-card"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {camp.aiDrafted && (
+                      <CoworkerAttribution
+                        coworker="marketing"
+                        showRole={false}
+                        badgeLabel={tSurface('draftLabels.draftedBy', { name: marketingName })}
+                        badgeVariant="proposal"
+                        tag="ai"
+                      />
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className={`${TOUCH_BUTTON} inline-flex items-center text-left font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                        onClick={() => openDetailSheet(camp.id)}
+                      >
+                        {camp.name}
+                      </button>
+                      <Badge variant={camp.status === 'paused' || camp.status === 'cancelled' ? 'destructive' : 'secondary'}>
+                        {t(`statuses.${camp.status}`)}
+                      </Badge>
+                      <Badge variant="outline">v{camp.revision}</Badge>
+                    </div>
+                    <p className="text-sm text-foreground">{camp.subject}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {camp.topicName} / {camp.audienceName} ({camp.queuedCount}/{camp.totalRecipients})
+                    </p>
                   </div>
-                  <p className="text-sm text-foreground">{camp.subject}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {camp.topicName} / {camp.audienceName} ({camp.queuedCount}/{camp.totalRecipients})
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant={selectedId === camp.id ? 'default' : 'outline'}
-                    className={TOUCH_BUTTON}
-                    onClick={() => openDetailSheet(camp.id)}
-                  >
-                    {t('inspectButton')}
-                  </Button>
-                  {(camp.status === 'draft' || camp.status === 'in_review' || camp.status === 'approved' || camp.status === 'scheduled') && (
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
-                      variant="outline"
+                      variant={selectedId === camp.id ? 'default' : 'outline'}
                       className={TOUCH_BUTTON}
-                      onClick={() => loadIntoComposer(camp)}
+                      onClick={() => openDetailSheet(camp.id)}
                     >
-                      {t('editButton')}
+                      {t('inspectButton')}
                     </Button>
-                  )}
-                </div>
-              </Card>
-            ))}
+                    {(camp.status === 'draft' || camp.status === 'in_review' || camp.status === 'approved' || camp.status === 'scheduled') && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className={TOUCH_BUTTON}
+                        onClick={() => loadIntoComposer(camp)}
+                      >
+                        {t('editButton')}
+                      </Button>
+                    )}
+                  </div>
+                </ProposalSurface>
+              );
+            })}
           </div>
         )}
       </div>
@@ -680,7 +703,11 @@ export function EmailCampaignsPanel({
           <SheetHeader>
             <div className="flex flex-wrap items-center gap-2">
               <SheetTitle>{editingId ? t('editTitle') : t('createTitle')}</SheetTitle>
-              {aiDrafted && <Badge variant="outline">{t('aiDraftBadge')}</Badge>}
+              {aiDrafted && (
+                <Badge variant="proposal" data-testid="email-campaign-composer-ai-badge">
+                  {tSurface('draftLabels.draftedBy', { name: marketingName })}
+                </Badge>
+              )}
             </div>
             <SheetDescription>{t('subtitle')}</SheetDescription>
           </SheetHeader>
@@ -694,21 +721,30 @@ export function EmailCampaignsPanel({
               )}
 
               {aiDrafted && (
-                <p
-                  className="rounded-md border border-proposal bg-proposal/10 px-3 py-2 text-xs text-foreground"
+                <ProposalSurface
+                  proposed
                   role="note"
+                  className="p-3"
                   data-testid="email-campaign-ai-tainted-banner"
                 >
-                  {t('aiTaintedBanner')}
-                </p>
+                  <CoworkerAttribution
+                    coworker="marketing"
+                    badgeLabel={tSurface('draftLabels.draftedBy', { name: marketingName })}
+                    badgeVariant="proposal"
+                    source={t('aiTaintedBanner', { name: marketingName })}
+                    tag="ai"
+                  />
+                </ProposalSurface>
               )}
 
               <div className="rounded-md border border-border bg-muted/40 p-3" data-testid="email-campaign-ai-coworker">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-medium text-foreground">{t('aiSectionTitle')}</h3>
-                    <p className="text-xs text-muted-foreground">{t('aiSectionHint')}</p>
-                  </div>
+                  <CoworkerAttribution
+                    coworker="marketing"
+                    title={t('aiSectionTitle', { name: marketingName })}
+                    titleAs="h3"
+                    source={t('aiSectionHint', { name: marketingName })}
+                  />
                   <Button
                     type="button"
                     variant="outline"
@@ -717,7 +753,7 @@ export function EmailCampaignsPanel({
                     className={TOUCH_BUTTON}
                     onClick={() => setAiOpen((prev) => !prev)}
                   >
-                    {aiOpen ? t('aiToggleClose') : t('aiToggleButton')}
+                    {aiOpen ? t('aiToggleClose') : t('aiToggleButton', { name: marketingName })}
                   </Button>
                 </div>
 
@@ -775,7 +811,7 @@ export function EmailCampaignsPanel({
                         disabled={aiDraftMutation.isPending}
                         onClick={() => {
                           if (!aiBrief.trim()) {
-                            setAiInputError(t('aiBriefNeeded'));
+                            setAiInputError(t('aiBriefNeeded', { name: marketingName }));
                             return;
                           }
                           setAiInputError(null);
@@ -891,28 +927,37 @@ export function EmailCampaignsPanel({
                       </AiActionButton>
                     </div>
 
-                    {subjectVariants.length > 0 && (
-                      <div className="space-y-1.5">
-                        <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
-                        <div className="flex flex-wrap gap-2">
-                          {subjectVariants.map((variant, idx) => (
-                            <Button
-                              key={`${idx}-${variant}`}
-                              type="button"
-                              variant="outline"
-                              className={TOUCH_BUTTON}
-                              onClick={() => {
-                                composerEpochRef.current += 1;
-                                setSubject(variant);
-                                setAiDrafted(true);
-                              }}
-                            >
-                              {variant}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+                    <div role="status" aria-live="polite" data-testid="email-campaign-subject-variants">
+                      {subjectVariants.length > 0 && (
+                        <ProposalSurface proposed className="space-y-2 p-3">
+                          <CoworkerAttribution
+                            coworker="marketing"
+                            showRole={false}
+                            badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+                            badgeVariant="proposal"
+                            tag="ai"
+                          />
+                          <p className="text-xs font-medium text-foreground">{t('aiSubjectVariantsTitle')}</p>
+                          <div className="flex flex-wrap gap-2">
+                            {subjectVariants.map((variant, idx) => (
+                              <Button
+                                key={`${idx}-${variant}`}
+                                type="button"
+                                variant="outline"
+                                className={TOUCH_BUTTON}
+                                onClick={() => {
+                                  composerEpochRef.current += 1;
+                                  setSubject(variant);
+                                  setAiDrafted(true);
+                                }}
+                              >
+                                {variant}
+                              </Button>
+                            ))}
+                          </div>
+                        </ProposalSurface>
+                      )}
+                    </div>
 
                     {aiInputError && <ErrorText>{aiInputError}</ErrorText>}
                     {aiDraftMutation.error && <ErrorText>{errorMessage(aiDraftMutation.error)}</ErrorText>}
