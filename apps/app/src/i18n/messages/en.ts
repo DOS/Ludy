@@ -8929,6 +8929,7 @@ export const en = {
     vat: 'VAT',
     total: 'Total',
     computedHint: 'The amounts are worked out from the lines; there is nothing to type.',
+    checkPending: 'Checking the invoice...',
     issuesTitle: '{count} to fix before issuing',
     issues: {
       DATE_REQUIRED: 'Enter the invoice date.',

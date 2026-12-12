@@ -8930,6 +8930,7 @@ export const vi = {
     vat: 'Tiền thuế GTGT',
     total: 'Tổng thanh toán',
     computedHint: 'Số tiền do hệ thống tính từ các dòng, không nhập tay.',
+    checkPending: 'Đang kiểm tra hóa đơn...',
     issuesTitle: '{count} điểm cần sửa trước khi phát hành',
     issues: {
       DATE_REQUIRED: 'Hãy nhập ngày lập hóa đơn.',
