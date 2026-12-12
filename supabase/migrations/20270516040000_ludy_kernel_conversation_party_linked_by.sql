@@ -31,13 +31,16 @@ BEGIN
     NEW.party_linked_by := NULL;
     RETURN NEW;
   END IF;
+  -- Nothing about the link changed (every other update of the thread, such as each new message): no question to ask, so the sealed-context check is not paid per message.
+  IF TG_OP = 'UPDATE' AND NEW.party_id IS NOT DISTINCT FROM OLD.party_id AND NEW.party_linked_by IS NOT DISTINCT FROM OLD.party_linked_by THEN
+    RETURN NEW;
+  END IF;
   IF ludy_kernel.ctx_mcp_engage_write() THEN
     -- The sealed context of a connected app: whatever it linked or changed is the app's, whatever the statement names.
-    IF TG_OP = 'INSERT' OR NEW.party_id IS DISTINCT FROM OLD.party_id OR NEW.party_linked_by IS DISTINCT FROM OLD.party_linked_by THEN
-      NEW.party_linked_by := 'grant';
-    END IF;
+    NEW.party_linked_by := 'grant';
   ELSIF NEW.party_linked_by IS NULL THEN
-    -- A path that set a customer and did not say who made the link: not a person's until it says so.
+    -- A path that set a customer and did not say who made the link: not a person's until it says so. (A path that changes the customer of a thread that already has a mark
+    -- and names no mark keeps the old one; every command that does this names the mark.)
     NEW.party_linked_by := 'grant';
   END IF;
   RETURN NEW;
@@ -70,7 +73,7 @@ SET party_linked_by = CASE
     SELECT 1 FROM grant_threads g
     WHERE g.org_id = c.org_id
       AND (g.conversation_id = c.id
-           OR (g.identity_id IS NOT NULL AND g.identity_id = c.identity_id AND g.kind = c.kind AND g.party_id = c.party_id::text AND NOT c.sender_unverified))
+           OR (g.identity_id IS NOT NULL AND g.identity_id = c.identity_id AND g.kind = c.kind AND pg_catalog.lower(g.party_id) = pg_catalog.lower(c.party_id::text) AND NOT c.sender_unverified))
   ) THEN 'grant'
   ELSE 'person'
 END
