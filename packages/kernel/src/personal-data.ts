@@ -4235,9 +4235,10 @@ export const personalDataErase = defineCommand({
         SELECT ludy_projects.personal_erase_portal_machinery(${probe.email}) AS counts`.execute(ctx.trx);
       add('ludy_projects.portal_otp.email', Number(portalMachinery[0]?.counts?.otps ?? 0));
 
-      const { rows: noteShareMachinery } = await sql<{ counts: { otps: number } }>`
+      const { rows: noteShareMachinery } = await sql<{ counts: { otps: number; private_links?: number } }>`
         SELECT ludy_notes.personal_erase_note_share_machinery(${probe.email}) AS counts`.execute(ctx.trx);
       add('ludy_notes.note_share_otp.email', Number(noteShareMachinery[0]?.counts?.otps ?? 0));
+      add('ludy_notes.note_share_link.allowed_emails', Number(noteShareMachinery[0]?.counts?.private_links ?? 0));
     }
 
     // The raw body of a bank feed notice that waits for the worker (#4203): a notice whose text mentions the value is deleted (it is only a hint to pull and is deleted, not redacted, so the short-number guard below does not apply to it: a short number can only delete a hint that is rebuilt by the next notice). Through the owner-only definer: the table has no login role grant.

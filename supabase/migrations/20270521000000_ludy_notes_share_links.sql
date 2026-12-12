@@ -1352,6 +1352,7 @@ DECLARE
   v_clean text := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_email, '')));
   v_email_hash text := ludy_notes.note_share_email_sha256(v_clean);
   v_otp_deleted integer := 0;
+  v_private_links_scrubbed integer := 0;
 BEGIN
   IF v_org IS NULL
      OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
@@ -1367,7 +1368,7 @@ BEGIN
   END IF;
 
   IF v_clean = '' THEN
-    RETURN pg_catalog.jsonb_build_object('otps', 0);
+    RETURN pg_catalog.jsonb_build_object('otps', 0, 'private_links', 0);
   END IF;
 
   DELETE FROM ludy_notes.note_share_otp o
@@ -1378,7 +1379,37 @@ BEGIN
     );
   GET DIAGNOSTICS v_otp_deleted = ROW_COUNT;
 
-  RETURN pg_catalog.jsonb_build_object('otps', v_otp_deleted);
+  -- Also scrub the erased email from allowed_emails on any share link whose parent note was unshared back to private
+  -- (so RLS on note_share_link would otherwise hide that revoked row from the owner's UPDATE).
+  UPDATE ludy_notes.note_share_link t
+     SET allowed_emails = CASE
+           WHEN COALESCE(
+             pg_catalog.cardinality(
+               ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> v_clean)
+             ),
+             0
+           ) = 0 THEN NULL
+           ELSE ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> v_clean)
+         END,
+         revoked_at = COALESCE(t.revoked_at, pg_catalog.now()),
+         updated_at = pg_catalog.now()
+   WHERE t.org_id = v_org
+     AND t.allowed_emails IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+         FROM pg_catalog.unnest(t.allowed_emails) AS r(v)
+        WHERE pg_catalog.lower(r.v) = v_clean
+     )
+     AND EXISTS (
+       SELECT 1
+         FROM ludy_notes.note n
+        WHERE n.org_id = t.org_id
+          AND n.id = t.note_id
+          AND n.visibility <> 'org'
+     );
+  GET DIAGNOSTICS v_private_links_scrubbed = ROW_COUNT;
+
+  RETURN pg_catalog.jsonb_build_object('otps', v_otp_deleted, 'private_links', v_private_links_scrubbed);
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_notes.personal_erase_note_share_machinery(text)
