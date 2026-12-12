@@ -30609,6 +30609,9 @@ export const vi = {
         opening_check: 'Đối chiếu khấu hao lũy kế mang sang với bút toán số dư đầu kỳ',
         unregistered: 'Xem dòng hóa đơn mua ở tài khoản tài sản chưa có trong sổ',
       },
+      bad_debt: {
+        provision: 'Tính dự phòng phải thu khó đòi cuối năm từ nợ quá hạn (bảng tính, chưa ghi sổ)',
+      },
       fx: {
         revaluation: 'Tính đánh giá lại số dư ngoại tệ cuối năm (bảng tính, chưa ghi sổ)',
       },

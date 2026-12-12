@@ -30605,6 +30605,9 @@ export const en = {
         opening_check: 'Check the depreciation brought forward against the opening entry',
         unregistered: 'List purchase lines on asset accounts that are not in the register',
       },
+      bad_debt: {
+        provision: 'Work out the year-end bad-debt provision from overdue receivables (worksheet, nothing posted)',
+      },
       fx: {
         revaluation: 'Work out the year-end revaluation of foreign-currency balances (worksheet, nothing posted)',
       },

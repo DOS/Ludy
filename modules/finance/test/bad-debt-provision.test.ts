@@ -68,7 +68,8 @@ describe('buildBadDebtProvision', () => {
     expect(built.rows[4]).toMatchObject({ percent: '12.5', tablePercent: '100', overridden: true, provision: '125000' });
     expect(built.rows[1]).toMatchObject({ overridden: false, percent: '30' });
     expect(built.overrideCount).toBe(2);
-    expect(built.required).toBe('1925000');
+    // 1,000,000 (typed 100) + 300,000 + 500,000 + 700,000 (table) + 125,000 (typed 12.5)
+    expect(built.required).toBe('2625000');
   });
 
   it('keeps a typed zero as an override (a debt the person decides not to provide for)', () => {
