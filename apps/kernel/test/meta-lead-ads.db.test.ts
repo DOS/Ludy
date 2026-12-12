@@ -17,6 +17,7 @@ import {
   LEAD_DEAL_DEFAULT_TITLE,
   type ConversationDetail,
   type ConversationErased,
+  type ConversationListed,
   type ConversationPersonalDataResult,
   type Deal,
   type TodayItem,
@@ -279,16 +280,16 @@ suite('Meta Lead Ads intake on PostgreSQL (#8175)', () => {
     expect(intakeDup).toEqual({ stored: 0, dropped: 0 });
     expect(fetchedLeadIds).toEqual(['9001001']);
 
-    const list1 = await rt.query<{ items: Array<{ id: string; kind: string; contact: { partyId: string | null }; lead?: { formName: string | null; adName: string | null; formId: string | null } }> }>(
+    const list1 = await rt.query<ConversationListed>(
       'kernel.conversation.list',
       { kind: 'lead', status: 'new' },
       { actor: asUser(owner), orgId },
     );
-    expect(list1.items).toHaveLength(1);
-    const lead1Id = list1.items[0]!.id;
-    const lead1PartyId = list1.items[0]!.contact.partyId!;
+    expect(list1.conversations).toHaveLength(1);
+    const lead1Id = list1.conversations[0]!.id;
+    const lead1PartyId = list1.conversations[0]!.contact.partyId!;
     expect(lead1PartyId).toBeTruthy();
-    expect(list1.items[0]!.lead).toEqual({ formName: 'Đăng ký báo giá hộp quà Tết', adName: 'Quảng cáo Tết 2027', formId: '44001' });
+    expect(list1.conversations[0]!.lead).toEqual({ formName: 'Đăng ký báo giá hộp quà Tết', adName: 'Quảng cáo Tết 2027', formId: '44001' });
 
     // Verify DB state: sender_unverified=true, message tainted=true, party source_trust='external', zero answer text in audit_event.
     const dbCheck = await admin(async (c) => {
