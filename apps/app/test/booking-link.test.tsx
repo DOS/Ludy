@@ -72,6 +72,7 @@ const type = (over: Partial<EventType>): EventType => ({
   minNoticeMin: 240,
   horizonDays: 60,
   dailyLimit: null,
+  dueBackDays: null,
   locationValue: null,
   assignment: 'single',
   coHostUserIds: [],

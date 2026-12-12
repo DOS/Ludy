@@ -37,7 +37,7 @@ export const esignVi = {
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
-        title: '9 mẫu SME, 5 bộ hồ sơ & kho điều khoản',
+        title: '9 mẫu SME, lưu hợp đồng đã gửi thành mẫu',
         lead: 'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm; biên bản nghiệm thu & thanh lý 1 chạm.',
         points: [
           '9 mẫu SME, kho điều khoản dùng lại, tự điền MST từ CRM & nhân bản đổi đối tác',
@@ -77,7 +77,7 @@ export const esignVi = {
         lead: 'Radar gia hạn, Nhịp chuyển đổi ký, lọc kẹt >48h & tạo việc nhắc nghĩa vụ lên Công việc.',
         points: [
           'So sánh cũ-mới (giá trị, ngày/hở hạn, cọc/TK, đợt) & lọc tiến độ theo nhân viên',
-          'Sổ tay 6 quy tắc (kiểm giá trị/VAT, phạt 8%) & phụ lục gia hạn 1 chạm',
+          'Bản tin tuần theo nhân viên chép Zalo, kiểm giá trị/VAT & phụ lục gia hạn 1 chạm',
         ],
       },
       {
@@ -140,7 +140,7 @@ export const esignVi = {
       },
       {
         q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?',
-        a: 'Không. Mở link Zalo/QR: thẻ tóm tắt 3 dòng trước ký (bên gửi, tiền, hạn), đọc gọn chỉnh cỡ chữ, tìm không dấu, xem lại & tải bản xem trước, không tài khoản.',
+        a: 'Không. Mở link Zalo/QR: thẻ tóm tắt 3 dòng trước ký, chọn tiếng Việt/Anh, đọc gọn chỉnh cỡ chữ, tìm không dấu, xem lại & tải bản xem trước, không tài khoản.',
       },
       {
         q: 'Tắt AI thì các tính năng ký có chạy bình thường không?',

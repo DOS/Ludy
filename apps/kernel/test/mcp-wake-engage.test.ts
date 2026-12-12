@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { containsGoogleReviewLink, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -252,6 +252,35 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
     expect(crmReviewAskItems({ items: [] })).toEqual([]);
+  });
+
+  it('turns customer due-back rows into engage.customer_due_back events keyed by party, event type, and due day (#8179)', () => {
+    const [partyA, typeA, bookingA, typeB, bookingB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmDueBackItems({
+      items: [
+        { partyId: partyA, eventTypeId: typeA, lastBookingId: bookingA, dueOn: '2026-12-12' },
+        { partyId: partyA, eventTypeId: typeB, lastBookingId: bookingB, dueOn: '2026-12-12' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.customer_due_back',
+        key: `engage_customer_due_back:${partyA}:${typeA}:2026-12-12`,
+        data: { party_id: partyA, event_type_id: typeA, last_booking_id: bookingA, due_on: '2026-12-12' },
+      },
+      {
+        type: 'engage.customer_due_back',
+        key: `engage_customer_due_back:${partyA}:${typeB}:2026-12-12`,
+        data: { party_id: partyA, event_type_id: typeB, last_booking_id: bookingB, due_on: '2026-12-12' },
+      },
+    ]);
+    expect(items[0]!.key).not.toBe(items[1]!.key);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmDueBackItems({ items: [] })).toEqual([]);
   });
 
   it('matches Google review links across query suffixes, fragments, param order, and case without prefix false positives (#8180)', () => {

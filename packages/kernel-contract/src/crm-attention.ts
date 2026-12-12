@@ -72,3 +72,39 @@ export const zQuietCustomersList = z.strictObject({
   thresholdDays: z.number().int().min(1),
 });
 export type QuietCustomersList = z.infer<typeof zQuietCustomersList>;
+
+// Customers due back per booking type for the CRM Next steps screen (#8179): works with AI off.
+export const zDueBackCustomerItem = z.strictObject({
+  partyId: zId,
+  partyName: z.string(),
+  eventTypeId: zId,
+  eventTypeTitle: z.string(),
+  lastBookingId: zId,
+  lastVisitOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  daysOverdue: z.number().int().min(0),
+  visitCount: z.number().int().min(1),
+  expectedGapDays: z.number().int().min(1),
+  usesTypeDefault: z.boolean(),
+  conversationId: zId.nullable(),
+});
+export type DueBackCustomerItem = z.infer<typeof zDueBackCustomerItem>;
+
+export const zDueBackCustomersList = z.strictObject({
+  items: z.array(zDueBackCustomerItem).max(100),
+  overdueBufferDays: z.number().int().min(1),
+  lookbackDays: z.number().int().min(1),
+});
+export type DueBackCustomersList = z.infer<typeof zDueBackCustomersList>;
+
+export const zDueBackSnoozeInput = z.strictObject({
+  bookingId: zId,
+  days: z.union([z.literal(7), z.literal(14), z.literal(30)]),
+});
+export type DueBackSnoozeInput = z.infer<typeof zDueBackSnoozeInput>;
+
+export const zDueBackSnoozed = z.strictObject({
+  bookingId: zId,
+  snoozedUntil: z.iso.datetime({ offset: true }),
+});
+export type DueBackSnoozed = z.infer<typeof zDueBackSnoozed>;
