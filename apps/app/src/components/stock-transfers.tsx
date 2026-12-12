@@ -21,6 +21,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { DataTable, Empty, ErrorText, LoadError, TableSkeleton } from './ui.tsx';
 
@@ -256,6 +257,8 @@ export function StockTransfersSection({
     mutationFn: (transferId: string) => client.stock.transfers.cancel({ transferId }),
     onSuccess: refreshStock,
   });
+
+  const transferBusy = confirmTransfer.isPending || cancelTransfer.isPending;
 
   const reverseTransfer = useMutation({
     mutationFn: (v: { transferId: string; reason: string }) => client.stock.transfers.reverse(v),
@@ -616,28 +619,56 @@ export function StockTransfersSection({
                   <div className="flex flex-wrap justify-end gap-1">
                     {tr.status === 'draft' && canWrite && (
                       <>
-                        <Button
-                          className="min-h-11"
-                          variant="outline"
-                          size="sm"
-                          loading={confirmTransfer.isPending && confirmTransfer.variables === tr.id}
-                          disabled={confirmTransfer.isPending}
-                          onClick={() => confirmTransfer.mutate(tr.id)}
-                          data-testid="stock-transfer-confirm"
+                        <ConfirmDialog
+                          disabled={transferBusy}
+                          title={t('confirmDialog.title', { transferNo: tr.transferNo })}
+                          description={t('confirmDialog.description', {
+                            transferNo: tr.transferNo,
+                            from: tr.fromWarehouseName,
+                            to: tr.toWarehouseName,
+                          })}
+                          confirm={t('confirmDialog.confirm')}
+                          render={
+                            <Button
+                              type="button"
+                              className="min-h-11"
+                              variant="outline"
+                              size="sm"
+                              loading={confirmTransfer.isPending && confirmTransfer.variables === tr.id}
+                              disabled={transferBusy}
+                              data-testid="stock-transfer-confirm"
+                            />
+                          }
+                          onConfirm={() => confirmTransfer.mutate(tr.id)}
                         >
                           {t('confirm')}
-                        </Button>
-                        <Button
-                          className="min-h-11"
-                          variant="ghost"
-                          size="sm"
-                          loading={cancelTransfer.isPending && cancelTransfer.variables === tr.id}
-                          disabled={cancelTransfer.isPending}
-                          onClick={() => cancelTransfer.mutate(tr.id)}
-                          data-testid="stock-transfer-cancel"
+                        </ConfirmDialog>
+                        <ConfirmDialog
+                          destructive
+                          disabled={transferBusy}
+                          title={t('cancelDialog.title', { transferNo: tr.transferNo })}
+                          description={t('cancelDialog.description', {
+                            transferNo: tr.transferNo,
+                            from: tr.fromWarehouseName,
+                            to: tr.toWarehouseName,
+                          })}
+                          confirm={t('cancelDialog.confirm')}
+                          cancel={t('cancelDialog.keep')}
+                          render={
+                            <Button
+                              type="button"
+                              className="min-h-11"
+                              variant="ghost"
+                              size="sm"
+                              loading={cancelTransfer.isPending && cancelTransfer.variables === tr.id}
+                              disabled={transferBusy}
+                              data-testid="stock-transfer-cancel"
+                            />
+                          }
+                          onConfirm={() => cancelTransfer.mutate(tr.id)}
                         >
                           {t('cancelDraft')}
-                        </Button>
+                        </ConfirmDialog>
                       </>
                     )}
                     {tr.status === 'confirmed' && (
