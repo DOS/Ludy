@@ -28105,6 +28105,7 @@ export const vi = {
       HR_OFFBOARDING_TASK_NOT_FOUND: 'Không tìm thấy hạng mục bàn giao nghỉ việc này',
       HR_OFFBOARDING_INCOMPLETE: 'Còn hạng mục bàn giao hoặc tài sản chưa hoàn tất; hãy xử lý hoặc nhập ghi chú ngoại lệ',
       HR_OFFBOARDING_DRAFT_PAYROLL_REQUIRED: 'Chưa có bảng lương nháp cho tháng nghỉ việc để đồng bộ quyết toán',
+      HR_OFFBOARDING_PAYROLL_MONTH_MISMATCH: 'Tháng của bảng lương được chọn không khớp với tháng nghỉ việc của nhân viên',
       HR_OFFBOARDING_PAYROLL_LINE_MISSING: 'Nhân viên chưa có dòng lương trong bảng lương nháp này',
       HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED: 'Dòng lương nháp của nhân viên chưa ở trạng thái đã tính hợp lệ',
       HR_OFFBOARDING_PAYROLL_LINE_REFUSED: 'Không thể tính lại dòng lương sau khi đồng bộ quyết toán',

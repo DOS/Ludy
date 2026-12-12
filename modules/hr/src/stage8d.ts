@@ -1320,61 +1320,23 @@ export const offboardingClearanceRemind = defineCommand({
       }
     }
 
-    const deliveries: Array<{
-      org_id: string;
-      channel_id: string;
-      recipient_user_id: string | null;
-      kind: string;
-      dedupe_key: string;
-      deep_link_path: string;
-      summary_meta: string;
-      status: 'queued';
-    }> = [];
-    let skippedNoOptInCount = 0;
+    const wantEmployee = input.targets === 'both' || input.targets === 'employee';
+    const wantHr = input.targets === 'both' || input.targets === 'hr';
 
-    if (input.targets === 'both' || input.targets === 'employee') {
-      const empChannelId =
-        state.linkedUserId && roleByUserId.has(state.linkedUserId)
-          ? linkByUser.get(state.linkedUserId)
-          : undefined;
-      if (!state.linkedUserId || !empChannelId) {
-        skippedNoOptInCount += 1;
-      } else {
-        const empDeepLink = buildHrDeepLinkPath(tenant?.slug, '/hr/my');
-        if (!empDeepLink) {
-          throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
-        }
-        const empMeta = validateHrChatSummaryMeta({
-          event: 'offboarding_clearance_reminder',
-          kind: 'offboarding_clearance_reminder',
-          date: todayVn,
-          count: boundedCount,
-          status: 'pending',
-          title: 'Ludy HR: Bạn có đầu mục bàn giao nghỉ việc cần hoàn tất',
-        });
-        if (!empMeta.ok) {
-          throw new DomainError(empMeta.code, 422, empMeta.message);
-        }
-        deliveries.push({
-          org_id: ctx.orgId,
-          channel_id: empChannelId,
-          recipient_user_id: state.linkedUserId,
-          kind: 'offboarding_clearance_reminder',
-          dedupe_key: `offboarding_clearance:${state.employeeId}:${todayVn}:employee`,
-          deep_link_path: empDeepLink,
-          summary_meta: JSON.stringify(empMeta.value),
-          status: 'queued',
-        });
-      }
-    }
+    const empChannelId = wantEmployee
+      ? state.linkedUserId && roleByUserId.has(state.linkedUserId)
+        ? (linkByUser.get(state.linkedUserId) ?? null)
+        : null
+      : null;
 
-    if (input.targets === 'both' || input.targets === 'hr') {
+    let hrChannelId: string | null = null;
+    let hrRecipientUserId: string | null = null;
+    if (wantHr) {
       const orgChannel =
         standingChannels.find((c) => c.kind === 'slack') ??
         standingChannels.find((c) => c.kind === 'telegram') ??
         null;
-      let hrChannelId: string | null = orgChannel?.id ?? null;
-      let hrRecipientUserId: string | null = null;
+      hrChannelId = orgChannel?.id ?? null;
       if (!hrChannelId) {
         const actorLinkChannel = linkByUser.get(actorUserId);
         if (actorLinkChannel) {
@@ -1392,25 +1354,86 @@ export const offboardingClearanceRemind = defineCommand({
           }
         }
       }
+    }
 
-      if (!hrChannelId) {
+    const encodedEmployeeId = encodeURIComponent(state.employeeId);
+    const empDeepLink =
+      wantEmployee && state.linkedUserId && empChannelId
+        ? buildHrDeepLinkPath(tenant?.slug, '/hr/my')
+        : null;
+    if (wantEmployee && state.linkedUserId && empChannelId && !empDeepLink) {
+      throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+    }
+    const empMeta =
+      wantEmployee && state.linkedUserId && empChannelId
+        ? validateHrChatSummaryMeta({
+            event: 'offboarding_clearance_reminder',
+            kind: 'offboarding_clearance_reminder',
+            date: todayVn,
+            count: boundedCount,
+            status: 'pending',
+            title: 'Ludy HR: Bạn có đầu mục bàn giao nghỉ việc cần hoàn tất',
+          })
+        : null;
+    if (empMeta && !empMeta.ok) {
+      throw new DomainError(empMeta.code, 422, empMeta.message);
+    }
+
+    const hrDeepLink =
+      wantHr && hrChannelId
+        ? buildHrDeepLinkPath(tenant?.slug, `/hr/employees?employeeId=${encodedEmployeeId}`)
+        : null;
+    if (wantHr && hrChannelId && !hrDeepLink) {
+      throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
+    }
+    const hrMeta =
+      wantHr && hrChannelId
+        ? validateHrChatSummaryMeta({
+            event: 'offboarding_clearance_reminder',
+            kind: 'offboarding_clearance_reminder',
+            date: todayVn,
+            count: boundedCount,
+            status: 'pending',
+            title: 'Ludy HR: Nhân sự sắp nghỉ việc còn đầu mục bàn giao cần xử lý',
+          })
+        : null;
+    if (hrMeta && !hrMeta.ok) {
+      throw new DomainError(hrMeta.code, 422, hrMeta.message);
+    }
+
+    const deliveries: Array<{
+      org_id: string;
+      channel_id: string;
+      recipient_user_id: string | null;
+      kind: string;
+      dedupe_key: string;
+      deep_link_path: string;
+      summary_meta: string;
+      status: 'queued';
+    }> = [];
+    let skippedNoOptInCount = 0;
+
+    if (wantEmployee) {
+      if (!state.linkedUserId || !empChannelId || !empDeepLink || !empMeta?.ok) {
         skippedNoOptInCount += 1;
       } else {
-        const hrDeepLink = buildHrDeepLinkPath(tenant?.slug, `/hr/employees?employeeId=${state.employeeId}`);
-        if (!hrDeepLink) {
-          throw new DomainError('HR_CHAT_DEEP_LINK_INVALID', 422, 'Đường dẫn thông báo HR không hợp lệ');
-        }
-        const hrMeta = validateHrChatSummaryMeta({
-          event: 'offboarding_clearance_reminder',
+        deliveries.push({
+          org_id: ctx.orgId,
+          channel_id: empChannelId,
+          recipient_user_id: state.linkedUserId,
           kind: 'offboarding_clearance_reminder',
-          date: todayVn,
-          count: boundedCount,
-          status: 'pending',
-          title: 'Ludy HR: Nhân sự sắp nghỉ việc còn đầu mục bàn giao cần xử lý',
+          dedupe_key: `offboarding_clearance:${state.employeeId}:${todayVn}:employee`,
+          deep_link_path: empDeepLink,
+          summary_meta: JSON.stringify(empMeta.value),
+          status: 'queued',
         });
-        if (!hrMeta.ok) {
-          throw new DomainError(hrMeta.code, 422, hrMeta.message);
-        }
+      }
+    }
+
+    if (wantHr) {
+      if (!hrChannelId || !hrDeepLink || !hrMeta?.ok) {
+        skippedNoOptInCount += 1;
+      } else {
         deliveries.push({
           org_id: ctx.orgId,
           channel_id: hrChannelId,
@@ -1512,6 +1535,13 @@ export const offboardingSyncFinalSettlement = defineCommand({
         'Bảng lương được chọn thuộc pháp nhân khác với nhân viên này',
       );
     }
+    if (targetDraft.month !== targetMonth) {
+      throw new DomainError(
+        'HR_OFFBOARDING_PAYROLL_MONTH_MISMATCH',
+        409,
+        `Bảng lương được chọn thuộc tháng ${targetDraft.month}, không khớp tháng nghỉ việc ${targetMonth}`,
+      );
+    }
     if (targetDraft.status !== 'draft') {
       throw new DomainError(
         'HR_RUN_NOT_DRAFT',
@@ -1522,7 +1552,7 @@ export const offboardingSyncFinalSettlement = defineCommand({
 
     const payLine = await ctx.trx
       .selectFrom('ludy_hr.payroll_line')
-      .select(['id', 'status', 'inputs'])
+      .select(['id', 'status', 'inputs', 'employment_id'])
       .where('org_id', '=', ctx.orgId)
       .where('run_id', '=', targetDraft.id)
       .where('employee_id', '=', emp.id)
@@ -1549,6 +1579,50 @@ export const offboardingSyncFinalSettlement = defineCommand({
       throw new DomainError('HR_EMPLOYEE_NOT_PAID', 409, 'Nhân viên này không có lương trong tháng của bảng lương này');
     }
 
+    let calcPerson = person;
+    if (payLine.employment_id !== null && person.terms.id !== payLine.employment_id) {
+      const lineTerm = await ctx.trx
+        .selectFrom('ludy_hr.payroll_employment')
+        .select([
+          'id',
+          'effective_from',
+          'contract_type',
+          'region',
+          'base_wage',
+          'pay_basis',
+          'hourly_rate',
+          'piece_rate',
+          'tax_resident',
+          'term_months',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('employee_id', '=', emp.id)
+        .where('id', '=', payLine.employment_id)
+        .executeTakeFirst();
+      if (!lineTerm) {
+        throw new DomainError(
+          'HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED',
+          409,
+          'Không tìm thấy hợp đồng lao động gắn với dòng lương nháp này',
+        );
+      }
+      calcPerson = {
+        ...person,
+        terms: {
+          id: lineTerm.id,
+          effectiveFrom: iso(lineTerm.effective_from),
+          contractType: lineTerm.contract_type,
+          region: lineTerm.region,
+          baseWage: lineTerm.base_wage,
+          payBasis: lineTerm.pay_basis ?? 'monthly',
+          hourlyRate: lineTerm.hourly_rate ?? null,
+          pieceRate: lineTerm.piece_rate ?? null,
+          taxResident: lineTerm.tax_resident ?? true,
+          termMonths: lineTerm.term_months ?? null,
+        },
+      };
+    }
+
     const leaveDec = input.includeUnusedLeave ? money(settlement.estimatedLeavePayoutAmount) : money('0');
     const sevDec = input.includeSeverance ? money(settlement.severanceAmount) : money('0');
     const syncedUnusedLeaveAmount = toMoney(leaveDec);
@@ -1561,7 +1635,7 @@ export const offboardingSyncFinalSettlement = defineCommand({
       offboardingLeavePayout: syncedUnusedLeaveAmount,
       offboardingSeverance: syncedSeveranceAmount,
     });
-    const figures = figuresOf(person, nextInputs, targetDraft.month, targetDraft.working_days);
+    const figures = figuresOf(calcPerson, nextInputs, targetDraft.month, targetDraft.working_days);
     if (figures.status === 'refused') {
       throw new DomainError(
         'HR_OFFBOARDING_PAYROLL_LINE_REFUSED',
@@ -1573,7 +1647,7 @@ export const offboardingSyncFinalSettlement = defineCommand({
     await ctx.trx
       .updateTable('ludy_hr.payroll_line')
       .set({
-        employment_id: person.terms.id,
+        employment_id: payLine.employment_id ?? calcPerson.terms.id,
         inputs: JSON.stringify(nextInputs),
         ...figures,
         updated_at: ctx.now,

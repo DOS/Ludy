@@ -28101,6 +28101,7 @@ export const en = {
       HR_OFFBOARDING_TASK_NOT_FOUND: 'This offboarding checklist task was not found',
       HR_OFFBOARDING_INCOMPLETE: 'Some offboarding tasks or company assets are still pending; complete them or provide an override note',
       HR_OFFBOARDING_DRAFT_PAYROLL_REQUIRED: 'No open draft payroll run exists for the termination month to sync final settlement',
+      HR_OFFBOARDING_PAYROLL_MONTH_MISMATCH: 'Selected payroll run month does not match the employee termination month',
       HR_OFFBOARDING_PAYROLL_LINE_MISSING: 'Employee has no pay line in this draft payroll run; recalculate the run first',
       HR_OFFBOARDING_PAYROLL_LINE_NOT_CALCULATED: 'Employee pay line in this draft payroll run is not calculated yet',
       HR_OFFBOARDING_PAYROLL_LINE_REFUSED: 'Could not recalculate the draft pay line after syncing offboarding settlement',

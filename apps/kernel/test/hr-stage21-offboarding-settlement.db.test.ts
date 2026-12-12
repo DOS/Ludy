@@ -536,6 +536,15 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
     const lineAfterRecalc = sheetAfterRecalc.lines.find((l) => l.employeeId === o1.emp1)!;
     expect(lineAfterRecalc.figures!.gross).toBe(lineAfter2.figures!.gross);
 
+    // Explicit payrollRunId whose month differs from endedOn month rejects 409 HR_OFFBOARDING_PAYROLL_MONTH_MISMATCH.
+    await expect(
+      o1.exec(o1.admin, 'hr.offboarding.sync_final_settlement', {
+        employeeId: o1.emp1,
+        payrollRunId: draftRun.runId,
+        endedOn: '2026-11-30',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_OFFBOARDING_PAYROLL_MONTH_MISMATCH', status: 409 });
+
     // Re-syncing with includeSeverance: false clears severance and exemptOffboardingSeverance cleanly.
     const syncLeaveOnly = await o1.exec<HrOffboardingSyncSettlementResult>(
       o1.admin,
@@ -636,9 +645,15 @@ suite('HR Stage 21 S21-2 offboarding pre-exit readiness, chat clearance & final 
       o1.exec(scopedUser, 'hr.offboarding.sync_final_settlement', { employeeId: o1.emp1, endedOn: exitDate }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Erased employee returns 409 HR_EMPLOYEE_ERASED.
+    // Erased employee returns 409 HR_EMPLOYEE_ERASED (end employment first and set erased_at past 10-year retention guard).
+    await o1.exec(
+      o1.owner,
+      'hr.payroll.employee.end',
+      { employeeId: o1.emp2, endedOn: exitDate },
+      asMfa(o1.owner),
+    );
     await adminPool.query(
-      `UPDATE ludy_hr.payroll_employee SET erased_at = now() WHERE org_id = $1 AND id = $2`,
+      `UPDATE ludy_hr.payroll_employee SET erased_at = '2040-01-01T00:00:00Z' WHERE org_id = $1 AND id = $2`,
       [o1.orgId, o1.emp2],
     );
     await expect(

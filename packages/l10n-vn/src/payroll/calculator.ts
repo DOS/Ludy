@@ -569,13 +569,12 @@ export function calculatePayroll(employment: PayrollEmployment, inputs: PayrollM
   // Night-work pay here is the premium alone, exempt under either reading; the row is still consulted so the month lists it.
   if (nightPay.greaterThan(0)) book.get('pit_overtime_exemption', 'default');
   const exemptNight = nightPay;
-  const rawTaxableIncome = gross
+  const taxableIncome = gross
     .minus(exemptMeal)
     .minus(exemptOtherAllowances)
     .minus(exemptOvertime)
     .minus(exemptNight)
     .minus(offboardingSeverance);
-  const taxableIncome = rawTaxableIncome.isNegative() ? zero : rawTaxableIncome;
 
   const dependents = inputs.dependents ?? [];
   const pension = amount('voluntaryPension', inputs.voluntaryPension);
