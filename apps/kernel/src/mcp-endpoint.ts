@@ -2039,7 +2039,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
       name: 'ludy_order_shipments',
       title: 'Sales order shipments',
       description:
-        'Lists the carrier shipments and fee quotes of one sales order (orderId from ludy_sales_orders_list): id, carrier (ghn), status (quoting, quoted, queued, created, picking, in_transit, delivering, delivery_failed, delivered, returning, returned, cancelled, lost, failed, unknown), statusAt, quotedFeeVnd, actualFeeVnd, codAmountVnd, codCollectedVnd (all decimal strings in VND), weightGrams, trackingCode, expectedDeliveryAt, errorCode, createdAt, settledAt. Never returns carrier tokens or recipient PII. Use this after a shipment is approved or when engage.shipment_update fires to read trackingCode, status, actualFeeVnd and codCollectedVnd and propose the customer notice via ludy_conversation_reply or delivery/cancel via ludy_sales_order_deliver / ludy_sales_order_cancel. Read only.',
+        'Lists the carrier shipments and fee quotes of one sales order (orderId from ludy_sales_orders_list): id, carrier (ghn), status (quoting, quoted, queued, created, picking, in_transit, delivering, delivery_failed, delivered, returning, returned, cancelled, lost, failed, unknown), statusAt, quotedFeeVnd, actualFeeVnd, codAmountVnd, codCollectedVnd (all decimal strings in VND), weightGrams, trackingCode, expectedDeliveryAt, errorCode, createdAt, quotedAt, settledAt. Never returns carrier tokens or recipient PII. Use this after ludy_order_shipment_quote to read the server-owned GHN quotedFeeVnd and quotedAt before proposing ludy_order_shipment_create, and after approval or when engage.shipment_update fires to read trackingCode, status, actualFeeVnd and codCollectedVnd and propose the customer notice via ludy_conversation_reply or delivery/cancel via ludy_sales_order_deliver / ludy_sales_order_cancel. Read only.',
       inputSchema: { type: 'object', properties: { orderId: { type: 'string', format: 'uuid' } }, required: ['orderId'], additionalProperties: false },
       argsSchema: z.strictObject({ orderId: z.uuid() }),
       outputSchema: {
@@ -2082,6 +2082,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
                 expectedDeliveryAt: NS,
                 errorCode: NS,
                 createdAt: { type: 'string' },
+                quotedAt: NS,
                 settledAt: NS,
               },
               required: [
@@ -2099,6 +2100,7 @@ function engageReadTools(runtime: Runtime, actor: UserActor, orgId: string): Too
                 'expectedDeliveryAt',
                 'errorCode',
                 'createdAt',
+                'quotedAt',
                 'settledAt',
               ],
             },

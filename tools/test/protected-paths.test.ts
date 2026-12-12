@@ -87,6 +87,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/mcp-wake-minutes.ts',
       'apps/kernel/src/mcp-wake-setup.ts',
       'apps/kernel/src/mcp-wake-sweep.ts',
+      'apps/kernel/src/public-edge.ts',
       'apps/kernel/src/public-page-gate.ts',
       'apps/kernel/src/sign-link.ts',
       'apps/kernel/src/sign-direct-link.ts',

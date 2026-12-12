@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// MISA-style Risk Control Hub (/o/$slug/accounting/risk-control, Wave 70a, Refs #8125):
+// MISA-style Risk Control Hub (/o/$slug/accounting/risk-control, Wave 70a, Refs #8125; Audit A9, Refs #8259):
 // Combines the 6-pair Tax Risk Cross-Audit (finance.tax_risk_audit.period) with deterministic
-// Risk Control checks (finance.risk_control.summary): duplicate supplier invoices, >= 20M VND
-// purchases missing supplier tax code (MST), and stale pending finance proposals (> 7 days).
+// Risk Control checks (finance.risk_control.summary): duplicate supplier invoices, high-value
+// purchases missing supplier tax code (MST) evaluated in VND against the dated statutory non-cash
+// threshold (5M VND from 2025-07-01 under Law on VAT 48/2024/QH15 Art. 14 & Decree 181/2025/ND-CP Art. 26;
+// 20M VND prior under Decree 209/2013/ND-CP Art. 9 & Circular 219/2013/TT-BTC Art. 15), and stale pending
+// finance proposals (> 7 days), with explicit truncation warnings so truncated scans never appear clean.
 // Works 100% deterministically with AI off; optional Ly Drawer trigger when AI is available.
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import type {
-  FinanceRiskControlSummary,
-  RiskControlSeverity,
-  RiskControlStatus,
-  TaxRiskAuditOut,
-  TaxRiskPairKeyContract,
-  TaxRiskSeverityContract,
+import {
+  RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND,
+  RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND,
+  RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE,
+  type FinanceRiskControlSummary,
+  type RiskControlSeverity,
+  type RiskControlStatus,
+  type TaxRiskAuditOut,
+  type TaxRiskPairKeyContract,
+  type TaxRiskSeverityContract,
 } from '@ludy/kernel-contract';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -136,6 +143,13 @@ export function RiskControlView({ slug }: { slug: string }) {
   const hasSummaryError = summaryQuery.isError;
   const hasAuditError = crossAuditQuery.isError;
 
+  const effectiveMonth = summary?.month ?? month;
+  const isLegacyPeriod = `${effectiveMonth}-01` < RISK_CONTROL_THRESHOLD_EFFECTIVE_DATE;
+  const activeThresholdVnd =
+    summary?.highValueThresholdVnd ??
+    (isLegacyPeriod ? RISK_CONTROL_LEGACY_HIGH_VALUE_THRESHOLD_VND : RISK_CONTROL_HIGH_VALUE_THRESHOLD_VND);
+  const formattedThreshold = formatMoney(activeThresholdVnd, locale, 'VND');
+
   const combinedHighCount =
     !hasSummaryError && !hasAuditError && summary && audit
       ? summary.severityCounts.high + audit.counts.high
@@ -240,11 +254,39 @@ export function RiskControlView({ slug }: { slug: string }) {
               : summaryQuery.isPending
                 ? '...'
                 : summary
-                  ? String(summary.stalePendingProposals.length)
+                  ? summary.staleProposalsTruncated
+                    ? `${summary.scannedStaleProposals}/${summary.totalStaleProposals}`
+                    : String(summary.stalePendingProposals.length)
                   : t('kpi.errorValue')
           }
         />
       </StatStrip>
+
+      {!hasSummaryError && summary?.truncated ? (
+        <Alert className="mb-4 border-warning/40 bg-warning/10 text-foreground" data-testid="risk-control-truncated-warning">
+          <AlertTitle>{t('truncation.title')}</AlertTitle>
+          <AlertDescription className="space-y-1 text-foreground">
+            {summary.purchaseInvoicesTruncated ? (
+              <p>
+                {t('truncation.invoices', {
+                  scanned: String(summary.scannedPurchaseInvoices),
+                  total: String(summary.totalPurchaseInvoices),
+                  skipped: String(Math.max(0, summary.totalPurchaseInvoices - summary.scannedPurchaseInvoices)),
+                })}
+              </p>
+            ) : null}
+            {summary.staleProposalsTruncated ? (
+              <p>
+                {t('truncation.proposals', {
+                  scanned: String(summary.scannedStaleProposals),
+                  total: String(summary.totalStaleProposals),
+                  skipped: String(Math.max(0, summary.totalStaleProposals - summary.scannedStaleProposals)),
+                })}
+              </p>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       {hasSummaryError ? (
         <div className="mb-4">
@@ -274,8 +316,18 @@ export function RiskControlView({ slug }: { slug: string }) {
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-foreground">{t('sections.duplicates.title')}</h2>
                 {!hasSummaryError && summary ? (
-                  <Badge variant={summary.duplicateInvoices.length > 0 ? 'destructive' : 'success'}>
-                    {t('sections.countBadge', { count: String(summary.duplicateInvoices.length) })}
+                  <Badge
+                    variant={
+                      summary.duplicateInvoices.length > 0
+                        ? 'destructive'
+                        : summary.purchaseInvoicesTruncated
+                          ? 'warning'
+                          : 'success'
+                    }
+                  >
+                    {summary.duplicateInvoices.length === 0 && summary.purchaseInvoicesTruncated
+                      ? t('truncation.partialBadge')
+                      : t('sections.countBadge', { count: String(summary.duplicateInvoices.length) })}
                   </Badge>
                 ) : null}
               </div>
@@ -292,7 +344,17 @@ export function RiskControlView({ slug }: { slug: string }) {
             </div>
           ) : !hasSummaryError && summary ? (
             summary.duplicateInvoices.length === 0 ? (
-              <Empty title={t('sections.duplicates.emptyTitle')} hint={t('sections.duplicates.emptyBody')} />
+              summary.purchaseInvoicesTruncated ? (
+                <Empty
+                  title={t('sections.duplicates.emptyTruncatedTitle')}
+                  hint={t('sections.duplicates.emptyTruncatedBody', {
+                    scanned: String(summary.scannedPurchaseInvoices),
+                    total: String(summary.totalPurchaseInvoices),
+                  })}
+                />
+              ) : (
+                <Empty title={t('sections.duplicates.emptyTitle')} hint={t('sections.duplicates.emptyBody')} />
+              )
             ) : (
               <Table>
                 <TableHeader>
@@ -314,6 +376,9 @@ export function RiskControlView({ slug }: { slug: string }) {
                       <TableCell>{group.latestInvoiceDate}</TableCell>
                       <TableCell className="text-right">
                         <MoneyText>{formatMoney(group.totalAmount, locale, 'VND')}</MoneyText>
+                        {group.hasMissingExchangeRate ? (
+                          <div className="text-xs text-warning">{t('table.partialFxTotal')}</div>
+                        ) : null}
                       </TableCell>
                       <TableCell>
                         <Badge variant={severityBadgeVariant(group.severity)}>{t(`severity.${group.severity}`)}</Badge>
@@ -326,19 +391,38 @@ export function RiskControlView({ slug }: { slug: string }) {
           ) : null}
         </Card>
 
-        {/* Section 2: High-value >= 20M VND missing tax code (MST) */}
+        {/* Section 2: High-value purchases missing tax code (MST) */}
         <Card className="p-4" data-testid="risk-control-missing-mst-card">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-foreground">{t('sections.missingTaxCode.title')}</h2>
+                <h2 className="text-base font-semibold text-foreground">
+                  {t('sections.missingTaxCode.title', { threshold: formattedThreshold })}
+                </h2>
                 {!hasSummaryError && summary ? (
-                  <Badge variant={summary.highValueMissingTaxCode.length > 0 ? 'destructive' : 'success'}>
-                    {t('sections.countBadge', { count: String(summary.highValueMissingTaxCode.length) })}
+                  <Badge
+                    variant={
+                      summary.highValueMissingTaxCode.length > 0
+                        ? 'destructive'
+                        : summary.purchaseInvoicesTruncated
+                          ? 'warning'
+                          : 'success'
+                    }
+                  >
+                    {summary.highValueMissingTaxCode.length === 0 && summary.purchaseInvoicesTruncated
+                      ? t('truncation.partialBadge')
+                      : t('sections.countBadge', { count: String(summary.highValueMissingTaxCode.length) })}
                   </Badge>
                 ) : null}
               </div>
-              <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.missingTaxCode.description')}</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {t('sections.missingTaxCode.description', { threshold: formattedThreshold })}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground" data-testid="risk-control-threshold-citation">
+                {isLegacyPeriod
+                  ? t('sections.missingTaxCode.statutoryLegacy')
+                  : t('sections.missingTaxCode.statutoryCurrent')}
+              </p>
             </div>
             <Link to="/o/$slug/vendors" params={{ slug }} className={LINK_CLASS} data-testid="risk-control-link-vendors">
               {t('actions.openVendors')}
@@ -351,7 +435,21 @@ export function RiskControlView({ slug }: { slug: string }) {
             </div>
           ) : !hasSummaryError && summary ? (
             summary.highValueMissingTaxCode.length === 0 ? (
-              <Empty title={t('sections.missingTaxCode.emptyTitle')} hint={t('sections.missingTaxCode.emptyBody')} />
+              summary.purchaseInvoicesTruncated ? (
+                <Empty
+                  title={t('sections.missingTaxCode.emptyTruncatedTitle')}
+                  hint={t('sections.missingTaxCode.emptyTruncatedBody', {
+                    scanned: String(summary.scannedPurchaseInvoices),
+                    total: String(summary.totalPurchaseInvoices),
+                    threshold: formattedThreshold,
+                  })}
+                />
+              ) : (
+                <Empty
+                  title={t('sections.missingTaxCode.emptyTitle')}
+                  hint={t('sections.missingTaxCode.emptyBody', { threshold: formattedThreshold })}
+                />
+              )
             ) : (
               <Table>
                 <TableHeader>
@@ -370,7 +468,22 @@ export function RiskControlView({ slug }: { slug: string }) {
                       <TableCell className="font-mono text-xs">{item.invoiceNumber}</TableCell>
                       <TableCell>{item.invoiceDate}</TableCell>
                       <TableCell className="text-right">
-                        <MoneyText>{formatMoney(item.total, locale, 'VND')}</MoneyText>
+                        <MoneyText>
+                          {formatMoney(
+                            item.currency.toUpperCase() !== 'VND' ? (item.foreignTotal ?? item.total) : item.total,
+                            locale,
+                            item.currency,
+                          )}
+                        </MoneyText>
+                        {item.currency.toUpperCase() !== 'VND' ? (
+                          item.missingExchangeRate || item.totalVnd === null ? (
+                            <div className="text-xs text-warning">{t('table.missingExchangeRate')}</div>
+                          ) : (
+                            <div className="text-xs text-muted-foreground">
+                              {t('table.vndEquivalent', { amount: formatMoney(item.totalVnd, locale, 'VND') })}
+                            </div>
+                          )
+                        ) : null}
                       </TableCell>
                       <TableCell>
                         <Badge variant={severityBadgeVariant(item.severity)}>{t(`severity.${item.severity}`)}</Badge>
@@ -390,8 +503,16 @@ export function RiskControlView({ slug }: { slug: string }) {
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-foreground">{t('sections.staleProposals.title')}</h2>
                 {!hasSummaryError && summary ? (
-                  <Badge variant={summary.stalePendingProposals.length > 0 ? 'warning' : 'success'}>
-                    {t('sections.countBadge', { count: String(summary.stalePendingProposals.length) })}
+                  <Badge
+                    variant={
+                      summary.stalePendingProposals.length > 0 || summary.staleProposalsTruncated
+                        ? 'warning'
+                        : 'success'
+                    }
+                  >
+                    {summary.stalePendingProposals.length === 0 && summary.staleProposalsTruncated
+                      ? t('truncation.partialBadge')
+                      : t('sections.countBadge', { count: String(summary.stalePendingProposals.length) })}
                   </Badge>
                 ) : null}
               </div>
@@ -400,6 +521,14 @@ export function RiskControlView({ slug }: { slug: string }) {
                   days: String(summary?.staleDays ?? 7),
                 })}
               </p>
+              {!hasSummaryError && summary?.staleProposalsTruncated ? (
+                <p className="mt-1 text-xs text-warning" role="status">
+                  {t('sections.staleProposals.truncatedNote', {
+                    scanned: String(summary.scannedStaleProposals),
+                    total: String(summary.totalStaleProposals),
+                  })}
+                </p>
+              ) : null}
             </div>
             <Link
               to="/o/$slug/inbox"
