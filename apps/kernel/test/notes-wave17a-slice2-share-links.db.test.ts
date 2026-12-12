@@ -82,7 +82,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
       AUTH_SESSION_CHECK: 'off',
       MIGRATIONS_DIR: MIGRATIONS,
       WEB_DIST: '/nonexistent',
-      PUBLIC_URL: 'https://app.ludy.test',
+      PUBLIC_URL: 'https://localhost:8443/',
     });
     return createHttpApp({
       config,
