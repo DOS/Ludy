@@ -66,21 +66,31 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
   let otherEntityId = '';
   let deptAId = '';
   let deptBId = '';
-  const users: Record<string, string> = {};
+  const USER_KEYS = ['owner', 'scopedAdmin', 'mgrZalo', 'mgrNoOptIn', 'member', 'viewer', 'otherOwner'] as const;
+  type UserKey = (typeof USER_KEYS)[number];
+  const users: Record<UserKey, string> = {
+    owner: '',
+    scopedAdmin: '',
+    mgrZalo: '',
+    mgrNoOptIn: '',
+    member: '',
+    viewer: '',
+    otherOwner: '',
+  };
 
   const vaultKey = parseVaultKey(randomBytes(32).toString('base64'));
   const vault = new CredentialVault([vaultKey]);
   const subjectVault = new SubjectVault(vault.deriveKeys(SUBJECT_WRAP_INFO));
 
-  const asUser = (who: string): UserActor => ({
+  const asUser = (who: UserKey): UserActor => ({
     type: 'user',
-    userId: users[who] as string,
+    userId: users[who],
     aal: 'aal1',
     sessionId: randomUUID(),
   });
-  const exec = <O = unknown>(who: string, name: string, input: unknown = {}, targetOrg = orgId) =>
+  const exec = <O = unknown>(who: UserKey, name: string, input: unknown = {}, targetOrg = orgId) =>
     runtime.execute<O>(name, input, { actor: asUser(who), orgId: targetOrg });
-  const query = <O = unknown>(who: string, name: string, input: unknown = {}, targetOrg = orgId) =>
+  const query = <O = unknown>(who: UserKey, name: string, input: unknown = {}, targetOrg = orgId) =>
     runtime.query<O>(name, input, { actor: asUser(who), orgId: targetOrg });
 
   const tgRequests: Array<{ url: string; body: string }> = [];
@@ -148,11 +158,11 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
 
   async function createEmployeeWithProbation(args: {
     name: string;
-    departmentId?: string | null;
-    legalEntityId?: string;
+    departmentId?: string | null | undefined;
+    legalEntityId?: string | undefined;
     effectiveFrom: string;
     probationEndOn: string | null;
-    userId?: string | null;
+    userId?: string | null | undefined;
   }): Promise<string> {
     const created = await exec<HrWritten>('owner', 'hr.payroll.employee.add', {
       ...(args.legalEntityId ? { legalEntityId: args.legalEntityId } : {}),
@@ -174,13 +184,17 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
           : {}),
       },
     });
+    const employeeId = created.employeeId;
+    if (!employeeId) {
+      throw new Error('Expected hr.payroll.employee.add to return employeeId');
+    }
     if (args.userId) {
       await exec('owner', 'hr.payroll.employee.link_member', {
-        employeeId: created.employeeId,
+        employeeId,
         userId: args.userId,
       });
     }
-    return created.employeeId;
+    return employeeId;
   }
 
   beforeAll(async () => {
@@ -220,7 +234,7 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
     }).register(defs);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS, subjectVault }).register(defs);
 
-    for (const key of ['owner', 'scopedAdmin', 'mgrZalo', 'mgrNoOptIn', 'member', 'viewer', 'otherOwner']) {
+    for (const key of USER_KEYS) {
       users[key] = await upsertIdentity(createDb(appPool), {
         issuer: 'hr21',
         subject: key,
