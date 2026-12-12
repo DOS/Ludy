@@ -260,6 +260,10 @@ export function ContactPanel({
     mutationFn: (partyId: string) => client.conversations.linkContact({ conversationId, partyId }),
     onSuccess: refresh,
   });
+  const resetConfirmLink = confirmLink.reset;
+  useEffect(() => {
+    resetConfirmLink();
+  }, [conversationId, resetConfirmLink]);
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const detailOptions = orpc.conversations.get.queryOptions({ input: { conversationId } });
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);

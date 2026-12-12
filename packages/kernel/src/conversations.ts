@@ -1544,15 +1544,18 @@ async function mergeConversationInto(ctx: CommandContext, sourceId: string, targ
       : undefined;
     if (!fresh) status = 'resolved';
   }
-  const mergedPartyId = target.party_id ?? source.party_id;
+  const sameIdentity = target.identity_id !== null && source.identity_id === target.identity_id;
+  const mergedPartyId = target.party_id ?? (sameIdentity ? source.party_id : null);
   const mergedPartyLinkedBy: ConversationPartyLinkedBy | null =
     mergedPartyId === null
       ? null
       : target.party_id !== null
-        ? target.party_linked_by === 'person' || (source.party_id === target.party_id && source.party_linked_by === 'person')
+        ? target.party_linked_by === 'person' || (sameIdentity && source.party_id === target.party_id && source.party_linked_by === 'person')
           ? 'person'
           : target.party_linked_by
-        : source.party_linked_by;
+        : sameIdentity
+          ? source.party_linked_by
+          : null;
   await ctx.trx
     .updateTable('ludy_kernel.conversation')
     .set({
@@ -3654,7 +3657,7 @@ export const conversationReplyRecord = defineCommand({
           .orderBy('updated_at', 'desc')
           .limit(1)
           .executeTakeFirst();
-        nextLinkedBy = (existingDirect?.party_linked_by as ConversationPartyLinkedBy | null | undefined) ?? 'person';
+        nextLinkedBy = (existingDirect?.party_linked_by as ConversationPartyLinkedBy | null | undefined) ?? null;
       }
       await ctx.trx
         .updateTable('ludy_kernel.conversation')

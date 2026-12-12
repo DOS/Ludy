@@ -141,7 +141,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       name: 'ludy_conversation_link_contact',
       scope: ENGAGE,
       title: 'Link an inbox thread to a contact',
-      description: `Links an inbox thread to a customer record (partyId from ludy_parties_list or ludy_party_create), or clears the link (null). The link also applies to the same customer's other threads of the same kind, as a person's does. ${LIMIT}${NEVER}`,
+      description: `Links an inbox thread to a customer record (partyId from ludy_parties_list or ludy_party_create), or clears a grant-made link (null). The link is recorded as grant-linked (party_linked_by: grant) rather than person-confirmed, applies to the same customer's other unlinked or grant-linked verified threads of the same kind, and cannot alter or downgrade a person-confirmed link. ${LIMIT}${NEVER}`,
       command: mcpConversationLinkContact,
       outputSchema: threadSchema,
       project: threadOut,

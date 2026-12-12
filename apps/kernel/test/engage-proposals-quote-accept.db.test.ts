@@ -412,4 +412,41 @@ suite('the quote acceptance twin (#6820)', () => {
     expect(await readLinkedBy(noAudit)).toBe('person');
     expect(await readLinkedBy(unlinked)).toBeNull();
   });
+
+  it('never escalates party_id or party_linked_by = person across different identities during conversation merge (#8188)', async () => {
+    const quote = await sentQuote();
+    const { actor } = await h.grant([ENGAGE_SCOPE]);
+    const makeThread = async (tag: string, contactExt: string, text: string) => {
+      await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', {
+        connectionId,
+        events: [{ kind: 'comment_thread', threadId: tag, postId: 'post-merge', messageId: `m-${tag}`, direction: 'in', contact: { id: contactExt, name: `User ${tag}` }, text, at: soon().toISOString() }],
+      });
+      const convId = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, tag])).rows[0]?.id as string;
+      const msgId = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, convId])).rows[0]?.id as string;
+      return { convId, msgId };
+    };
+    const suf = randomUUID().slice(0, 8);
+
+    // (a) Merging a person-linked source into an unlinked target with a different identity must not copy party_id or party_linked_by = 'person'.
+    const srcA = await makeThread(`m-src-a-${suf}`, `u-src-a-${suf}`, 'Real customer message');
+    const tgtA = await makeThread(`m-tgt-a-${suf}`, `u-tgt-a-${suf}`, 'Stranger message on unlinked thread');
+    await exec('kernel.conversation.link_contact', { conversationId: srcA.convId, partyId });
+    await h.system('conversations', 'kernel.conversation.merge', { sourceConversationId: srcA.convId, targetConversationId: tgtA.convId });
+    expect(
+      (await h.q<{ party_id: string | null; party_linked_by: string | null }>('SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, tgtA.convId])).rows[0],
+    ).toEqual({ party_id: null, party_linked_by: null });
+
+    // (b) Merging a person-linked source into a grant-linked target with a different identity must not promote target to 'person'.
+    const srcB = await makeThread(`m-src-b-${suf}`, `u-src-b-${suf}`, 'Real customer message');
+    const tgtB = await makeThread(`m-tgt-b-${suf}`, `u-tgt-b-${suf}`, 'Stranger accepts quote');
+    await exec('kernel.conversation.link_contact', { conversationId: srcB.convId, partyId });
+    await h.runtime.execute('kernel.mcp.conversation_link_contact', { conversationId: tgtB.convId, partyId }, { actor, orgId: h.orgId });
+    await h.system('conversations', 'kernel.conversation.merge', { sourceConversationId: srcB.convId, targetConversationId: tgtB.convId });
+    expect(
+      (await h.q<{ party_id: string | null; party_linked_by: string | null }>('SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2', [h.orgId, tgtB.convId])).rows[0],
+    ).toEqual({ party_id: partyId, party_linked_by: 'grant' });
+    const prop = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: tgtB.msgId });
+    await expect(h.approve(prop.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
+    expect(await orders(quote.id)).toBe(0);
+  });
 });

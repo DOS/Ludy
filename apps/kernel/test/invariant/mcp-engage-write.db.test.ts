@@ -352,6 +352,8 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
   it('lets the engage context update a thread\'s assignee, status, resolution and contact, and nothing else of it, and read its messages', async () => {
     const g = await grant(orgId, users.owner);
     const personConv = randomUUID();
+    const otherParty = randomUUID();
+    await q(`INSERT INTO ludy_kernel.party (org_id, id, kind, name, source_trust) VALUES ($1, $2, 'person', 'Khách khác', 'user')`, [orgId, otherParty]);
     await q(`INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, party_id, party_linked_by, last_seq, last_message_at, last_inbound_at) VALUES ($1, $2, $3, 'comment_thread', $4, $5, $6, 'person', 1, now(), now())`, [orgId, personConv, s.conn, `t-person-${personConv.slice(0, 8)}`, s.ident, s.party]);
     try {
       await inWrite(g, ENGAGE, async (attempt, c) => {
@@ -371,6 +373,9 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         expect((await c.query(`SELECT party_linked_by FROM ludy_kernel.conversation WHERE id = $1`, [personConv])).rows[0].party_linked_by).toBe('person');
         refused('downgrading a person link to grant', await attempt(`UPDATE ludy_kernel.conversation SET party_linked_by = 'grant', updated_at = now() WHERE org_id = $2 AND id = $1`, [personConv, orgId]));
         refused('unlinking a person-linked conversation', await attempt(`UPDATE ludy_kernel.conversation SET party_id = NULL, party_linked_by = NULL, updated_at = now() WHERE org_id = $2 AND id = $1`, [personConv, orgId]));
+        refused('overwriting a person-linked conversation with another party as grant', await attempt(`UPDATE ludy_kernel.conversation SET party_id = $2, party_linked_by = 'grant', updated_at = now() WHERE org_id = $3 AND id = $1`, [personConv, otherParty, orgId]));
+        refused('overwriting a person-linked conversation party_id alone', await attempt(`UPDATE ludy_kernel.conversation SET party_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [personConv, otherParty, orgId]));
+        expect((await c.query(`SELECT party_id, party_linked_by FROM ludy_kernel.conversation WHERE id = $1`, [personConv])).rows[0]).toEqual({ party_id: s.party, party_linked_by: 'person' });
         // A thread another member resolved keeps them when only its assignee or contact changes; the grantor becomes the resolver only when the resolution itself changes.
         expect(await attempt(`UPDATE ludy_kernel.conversation SET assignee_user_id = $2, updated_at = now() WHERE org_id = $3 AND id = $1`, [s.conv2, users.owner, orgId])).toBeNull();
         expect((await c.query(`SELECT resolved_by FROM ludy_kernel.conversation WHERE id = $1`, [s.conv2])).rows[0].resolved_by).toBe(users.admin);
@@ -403,6 +408,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       });
     } finally {
       await q(`DELETE FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`, [orgId, personConv]);
+      await q(`DELETE FROM ludy_kernel.party WHERE org_id = $1 AND id = $2`, [orgId, otherParty]);
     }
   });
 
