@@ -532,7 +532,7 @@ export function ProjectsPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div
-              className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5"
+              className="inline-flex max-w-full flex-wrap items-center rounded-lg border border-border bg-muted/40 p-0.5"
               role="group"
               aria-label={t('viewSwitcher.label')}
               data-testid="projects-view-switcher"

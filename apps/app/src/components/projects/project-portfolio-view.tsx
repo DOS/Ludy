@@ -43,6 +43,7 @@ import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.
 import { toast } from '../../lib/toast.ts';
 import { refreshProjectQueries } from '../project-task-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
+import { ProjectPortfolioBriefDialog } from './project-portfolio-brief-dialog.tsx';
 
 export type PortfolioHealthFilter = 'all' | ProjectHealthStatus | 'unset';
 
@@ -304,6 +305,7 @@ export function ProjectPortfolioView({
   const tp = useTranslations('projects.portfolio');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const [savingProjectId, setSavingProjectId] = useState<string | null>(null);
+  const [briefOpen, setBriefOpen] = useState(false);
 
   const updateProject = useMutation(orpc.projects.update.mutationOptions());
 
@@ -467,18 +469,31 @@ export function ProjectPortfolioView({
           </label>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="min-h-11 md:min-h-9"
-          disabled={projects.length === 0}
-          onClick={handleExportCsv}
-          data-testid="portfolio-export-csv"
-        >
-          <ProjectIcon name="download" />
-          {tp('exportCsv')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="min-h-11 md:min-h-9"
+            onClick={() => setBriefOpen(true)}
+            data-testid="portfolio-vy-brief-trigger"
+          >
+            <ProjectIcon name="sparkles" />
+            {tp('brief.trigger')}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-11 md:min-h-9"
+            disabled={projects.length === 0}
+            onClick={handleExportCsv}
+            data-testid="portfolio-export-csv"
+          >
+            <ProjectIcon name="download" />
+            {tp('exportCsv')}
+          </Button>
+        </div>
       </div>
 
       {isPending ? (
@@ -579,8 +594,14 @@ export function ProjectPortfolioView({
                 </p>
               )}
               <Card className="overflow-hidden">
-              <div className="overflow-x-auto">
-                <Table data-testid="portfolio-table">
+                <Table
+                  data-testid="portfolio-table"
+                  container={{
+                    tabIndex: 0,
+                    role: 'region',
+                    'aria-label': tp('tableAria'),
+                  }}
+                >
                   <TableHeader>
                     <TableRow>
                       <TableHead className="min-w-52">{tp('columns.project')}</TableHead>
@@ -722,12 +743,19 @@ export function ProjectPortfolioView({
                     })}
                   </TableBody>
                 </Table>
-              </div>
-            </Card>
+              </Card>
             </>
           )}
         </>
       )}
+
+      <ProjectPortfolioBriefDialog
+        slug={slug}
+        open={briefOpen}
+        onOpenChange={setBriefOpen}
+        includeArchived={includeArchived}
+        projects={projects}
+      />
     </div>
   );
 }

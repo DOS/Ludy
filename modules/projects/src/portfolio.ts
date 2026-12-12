@@ -3,23 +3,30 @@
 // Runs strictly under caller RLS (org_id + #2604 private-project visibility + le_scope task visibility)
 // with batched zero-N+1 SQL aggregations, derived schedule spans, and decimal.js budget burn summaries.
 import { sql } from 'kysely';
+import { z } from 'zod';
 import {
   PROJECT_LIST_LIMIT,
+  PROJECT_PORTFOLIO_BRIEF_OVERLOADED_LIMIT,
+  PROJECT_PORTFOLIO_BRIEF_RISKY_LIMIT,
   vietnamToday,
   zProjectPortfolioOverviewInput,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
   type ProjectHealthStatus,
   type ProjectMilestoneStatus,
+  type ProjectPortfolioBriefCounts,
+  type ProjectPortfolioBriefOverloadedMember,
+  type ProjectPortfolioBriefProjectSummary,
   type ProjectPortfolioItem,
   type ProjectPortfolioMilestone,
+  type ProjectPortfolioOverviewInput,
   type ProjectPortfolioOverviewResult,
   type ProjectPortfolioOwnerOption,
   type ProjectPortfolioOwnerWorkload,
   type ProjectStatus,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
-import { defineQuery } from '@ludy/kernel-runtime';
+import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   READERS,
   canManageProject,
@@ -56,14 +63,25 @@ function maxDate(...values: ReadonlyArray<string | null | undefined>): string | 
   return best;
 }
 
-export const projectsPortfolioOverview = defineQuery({
-  name: 'projects.portfolio.overview',
-  input: zProjectPortfolioOverviewInput,
-  access: READERS,
-  handler: async (ctx, input): Promise<ProjectPortfolioOverviewResult> => {
-    const userId = userOf(ctx.actor);
-    const asOfDate = vietnamToday(new Date());
-    const canWrite = ctx.role !== null && ctx.role !== 'viewer';
+export interface ProjectPortfolioExecutiveBriefInputs {
+  asOfDate: string;
+  counts: ProjectPortfolioBriefCounts;
+  attentionProjects: ProjectPortfolioBriefProjectSummary[];
+  overloadedMembers: ProjectPortfolioBriefOverloadedMember[];
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  canWrite: boolean;
+  truncated: boolean;
+}
+
+async function loadPortfolioOverviewData(
+  ctx: QueryContext,
+  input: ProjectPortfolioOverviewInput,
+  asOfDate: string,
+): Promise<ProjectPortfolioOverviewResult> {
+  const userId = userOf(ctx.actor);
+  const canWrite = ctx.role !== null && ctx.role !== 'viewer';
 
     const emptyResult = (owners: ProjectPortfolioOwnerOption[] = []): ProjectPortfolioOverviewResult => ({
       asOfDate,
@@ -397,6 +415,166 @@ export const projectsPortfolioOverview = defineQuery({
       },
       canWrite,
       truncated,
+    };
+}
+
+export const projectsPortfolioOverview = defineQuery({
+  name: 'projects.portfolio.overview',
+  input: zProjectPortfolioOverviewInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectPortfolioOverviewResult> => {
+    const asOfDate = vietnamToday(new Date());
+    return loadPortfolioOverviewData(ctx, input, asOfDate);
+  },
+});
+
+function attentionSeverity(
+  project: ProjectPortfolioItem,
+  hasSlippingMilestone: boolean,
+): number {
+  if (project.healthStatus === 'off_track') return 3;
+  if (project.healthStatus === 'at_risk') return 2;
+  if (
+    project.overdueTasks > 0 ||
+    hasSlippingMilestone ||
+    project.budgetSummary?.status === 'over_100' ||
+    project.budgetSummary?.status === 'warning_80'
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+const zProjectPortfolioExecutiveBriefInputsQueryInput = z.strictObject({
+  includeArchived: z.boolean().optional(),
+});
+
+export const projectsPortfolioExecutiveBriefInputs = defineQuery({
+  name: 'projects.portfolio.executive_brief_inputs',
+  input: zProjectPortfolioExecutiveBriefInputsQueryInput,
+  access: READERS,
+  handler: async (
+    ctx: QueryContext,
+    input: { includeArchived?: boolean | undefined },
+  ): Promise<ProjectPortfolioExecutiveBriefInputs> => {
+    userOf(ctx.actor);
+
+    const { rows: metaRows } = await sql<{
+      today_vn: string;
+      ai_stopped: boolean;
+      budget_spent: boolean;
+    }>`
+      SELECT
+        pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn,
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'projects'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent`.execute(ctx.trx);
+
+    const meta = metaRows[0];
+    const asOfDate = meta?.today_vn ?? vietnamToday(new Date());
+    const aiAllowed = ctx.role !== null && ctx.role !== 'viewer';
+    const aiStopped = meta?.ai_stopped === true;
+    const aiBudgetSpent = meta?.budget_spent === true;
+
+    const overview = await loadPortfolioOverviewData(
+      ctx,
+      input.includeArchived ? { includeArchived: true } : {},
+      asOfDate,
+    );
+
+    let slippingMilestoneCount = 0;
+    const rankedCandidates: Array<{
+      severity: number;
+      summary: ProjectPortfolioBriefProjectSummary;
+    }> = [];
+
+    for (const project of overview.projects) {
+      const slippingMilestones = project.milestones.filter(
+        (m): m is ProjectPortfolioMilestone & { dueOn: string } =>
+          m.status !== 'completed' && m.status !== 'archived' && m.dueOn !== null && m.dueOn < asOfDate,
+      );
+      slippingMilestoneCount += slippingMilestones.length;
+      const earliestSlipping = slippingMilestones[0] ?? null;
+
+      const severity = attentionSeverity(project, earliestSlipping !== null);
+      if (severity > 0) {
+        const effectiveTargetOn = project.targetOn ?? project.derivedTargetOn;
+        const budgetBurnPct = project.budgetSummary?.hasBudget
+          ? (project.budgetSummary.burnPct ?? project.budgetSummary.hoursBurnPct ?? null)
+          : null;
+        rankedCandidates.push({
+          severity,
+          summary: {
+            projectId: project.id,
+            name: project.name,
+            healthStatus: project.healthStatus,
+            overdueTasks: project.overdueTasks,
+            completionPct: project.completionPct,
+            targetOn: project.targetOn,
+            effectiveTargetOn,
+            nextSlippingMilestone: earliestSlipping
+              ? {
+                  id: earliestSlipping.id,
+                  name: earliestSlipping.name,
+                  dueOn: earliestSlipping.dueOn,
+                }
+              : null,
+            budgetBurnPct,
+          },
+        });
+      }
+    }
+
+    rankedCandidates.sort((a, b) => {
+      if (b.severity !== a.severity) return b.severity - a.severity;
+      if (b.summary.overdueTasks !== a.summary.overdueTasks) {
+        return b.summary.overdueTasks - a.summary.overdueTasks;
+      }
+      const aTarget = a.summary.effectiveTargetOn ?? '9999-12-31';
+      const bTarget = b.summary.effectiveTargetOn ?? '9999-12-31';
+      if (aTarget !== bTarget) return aTarget.localeCompare(bTarget);
+      return a.summary.name.localeCompare(b.summary.name);
+    });
+
+    const attentionProjects = rankedCandidates
+      .slice(0, PROJECT_PORTFOLIO_BRIEF_RISKY_LIMIT)
+      .map((item) => item.summary);
+
+    const overloadedMembers: ProjectPortfolioBriefOverloadedMember[] = overview.workload
+      .filter((m) => m.overdueTaskCount > 0 || m.activeTaskCount > 0)
+      .slice(0, PROJECT_PORTFOLIO_BRIEF_OVERLOADED_LIMIT)
+      .map((m) => ({
+        userId: m.userId,
+        displayName: m.displayName?.trim() || m.email?.trim() || m.userId.slice(0, 8),
+        openTasks: m.activeTaskCount,
+        overdueTasks: m.overdueTaskCount,
+      }));
+
+    return {
+      asOfDate,
+      counts: {
+        totalProjects: overview.totals.projectCount,
+        onTrackCount: overview.totals.onTrackCount,
+        atRiskCount: overview.totals.atRiskCount,
+        offTrackCount: overview.totals.offTrackCount,
+        unsetHealthCount: overview.totals.unsetHealthCount,
+        totalOverdueTasks: overview.totals.overdueTasks,
+        slippingMilestoneCount,
+      },
+      attentionProjects,
+      overloadedMembers,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      canWrite: overview.canWrite,
+      truncated: overview.truncated,
     };
   },
 });

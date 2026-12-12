@@ -11,7 +11,16 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
-import { projectsPortfolioOverview } from './portfolio.ts';
+import {
+  projectsPortfolioExecutiveBriefInputs,
+  projectsPortfolioOverview,
+  type ProjectPortfolioExecutiveBriefInputs,
+} from './portfolio.ts';
+export {
+  projectsPortfolioExecutiveBriefInputs,
+  projectsPortfolioOverview,
+  type ProjectPortfolioExecutiveBriefInputs,
+};
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
 import {
   tasksFromSourceConfirm,
@@ -638,6 +647,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectUnassignedTasks,
   projectTaskProjects,
   projectsToday,
+  projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
