@@ -226,9 +226,9 @@ export function ProjectIntakeFormsDialog({
                       className="w-full [&>select]:min-h-11"
                     >
                       <NativeSelectOption value="none">{t('expiryNone')}</NativeSelectOption>
-                      <NativeSelectOption value="7">{t('expiryDays', { days: 7 })}</NativeSelectOption>
-                      <NativeSelectOption value="30">{t('expiryDays', { days: 30 })}</NativeSelectOption>
-                      <NativeSelectOption value="90">{t('expiryDays', { days: 90 })}</NativeSelectOption>
+                      <NativeSelectOption value="7">{t('expiryDays', { days: '7' })}</NativeSelectOption>
+                      <NativeSelectOption value="30">{t('expiryDays', { days: '30' })}</NativeSelectOption>
+                      <NativeSelectOption value="90">{t('expiryDays', { days: '90' })}</NativeSelectOption>
                     </NativeSelect>
                   </div>
                 </div>

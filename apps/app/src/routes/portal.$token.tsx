@@ -18,7 +18,7 @@ import {
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -471,18 +471,17 @@ export function PublicPortalView({
                         <h2 className="text-sm font-semibold text-foreground">{t('esignAcceptanceHeading')}</h2>
                         <p className="break-words text-xs text-muted-foreground">{esignAcceptance.title}</p>
                       </div>
-                      <Button asChild size="sm" variant="default" className="min-h-11">
-                        <a
-                          href={esignAcceptance.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid="client-portal-esign-link"
-                        >
-                          {esignAcceptance.kind === 'verify'
-                            ? t('esignVerifyButton')
-                            : t('esignSignButton')}
-                        </a>
-                      </Button>
+                      <a
+                        href={esignAcceptance.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={buttonVariants({ size: 'sm', variant: 'default', className: 'min-h-11' })}
+                        data-testid="client-portal-esign-link"
+                      >
+                        {esignAcceptance.kind === 'verify'
+                          ? t('esignVerifyButton')
+                          : t('esignSignButton')}
+                      </a>
                     </CardContent>
                   </Card>
                 </section>
