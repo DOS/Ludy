@@ -720,7 +720,7 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       keyedHash: () => '0'.repeat(64),
       keyedHashKeyId: () => 'test-key',
       run: async <O>() => undefined as O,
-      tryRun: async <O>() => ({ ok: true as const, value: undefined as O }),
+      tryRun: async <O>() => ({ status: 'ok' as const, value: undefined as O }),
       numbering: {
         allocate: async () => {
           throw new Error('unexpected allocate');
