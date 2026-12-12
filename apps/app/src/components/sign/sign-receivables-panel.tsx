@@ -37,6 +37,11 @@ import { FormDialog } from '../form-dialog.tsx';
 import { Empty, ErrorText, TableSkeleton } from '../ui.tsx';
 import { SignOverdueFollowupPanel } from './sign-overdue-followup-panel.tsx';
 import { SignRenewalCalendar, type SignRenewalCalendarVy } from './sign-renewal-calendar.tsx';
+import {
+  loadPendingCalendarInstallments,
+  RENEWAL_CALENDAR_SOURCE_LIMIT,
+  resolveRenewalCalendarLoadState,
+} from '../../lib/sign-renewal-calendar.ts';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, queryClient } from '../../lib/api.ts';
 import { signApi } from '../../lib/sign-api.ts';
@@ -227,6 +232,13 @@ export function SignReceivablesPanelView({
   const calendarOwnSource = calendarInstallments !== undefined || calendarLoading || calendarError;
   const calendarIsTruncated =
     calendarTruncated ?? (!calendarOwnSource && data !== undefined && data.totalMatched > items.length);
+  // #8400: an installment failure degrades the calendar to renewals and deposits with a note, like a renewals
+  // failure does; only when neither source loaded is it a full error.
+  const calendarLoadState = resolveRenewalCalendarLoadState({
+    installmentsError: calendarOwnSource ? calendarError : isError,
+    renewalsError,
+    renewalsAvailable: renewals != null || radarDeposits != null,
+  });
   const summary = data?.summary;
   const contractSummary = data?.contractSummary;
   const resolvedYear = yearFilter ?? currentVnYear();
@@ -376,8 +388,9 @@ export function SignReceivablesPanelView({
         bankProfile={depositProfile}
         todayYmd={data?.todayYmd ?? currentVnTodayYmd()}
         isLoading={(calendarOwnSource ? calendarLoading : isLoading) || renewalsLoading}
-        isError={calendarOwnSource ? calendarError : isError}
+        isError={calendarLoadState.isError}
         renewalsError={renewalsError}
+        installmentsError={calendarLoadState.isError ? false : calendarLoadState.installmentsMissing}
         truncated={calendarIsTruncated}
         vy={renewalVy}
       />
@@ -792,18 +805,21 @@ export function SignReceivablesPanel({ slug, canWriteSign = true }: SignReceivab
 
   const items: readonly SignInstallmentPortfolioItem[] = portfolioQuery.data?.items ?? [];
 
-  // Slice 72 (#8326): the calendar reads the unfiltered list. Its key matches the table's default filters, so with no
-  // filter set both share one cached request.
+  // Slice 72 (#8326): the calendar reads the unfiltered list. #8400: it asks only for the buckets still to collect
+  // (overdue, due soon, pending), one page each, so paid and waived rows never use up the 100-row cap.
   const calendarQuery = useQuery({
-    queryKey: ['sign', 'receivables', slug ?? '', 'all', 'all', null, ''],
-    queryFn: () => signApi.listPortfolioInstallments({ bucket: 'all', limit: 100 }),
+    queryKey: ['sign', 'receivables', slug ?? '', 'calendar-pending'],
+    queryFn: () =>
+      loadPendingCalendarInstallments((bucket) =>
+        signApi.listPortfolioInstallments({ bucket, limit: RENEWAL_CALENDAR_SOURCE_LIMIT }),
+      ),
   });
 
   const calendarData = calendarQuery.data;
   const renewalItems = renewalsQuery.data?.items;
   const calendarTruncated =
-    (calendarData !== undefined && calendarData.totalMatched > calendarData.items.length) ||
-    (renewalItems !== undefined && renewalItems.length >= 100);
+    (calendarData !== undefined && calendarData.truncated) ||
+    (renewalItems !== undefined && renewalItems.length >= RENEWAL_CALENDAR_SOURCE_LIMIT);
 
   // The Vy summary spends AI budget, so it follows the same rule as the renewal radar (`canAskVy = canWriteSign`):
   // viewers read the calendar but get no Vy control. Results are kept per org it was asked for, so a summary (or a
