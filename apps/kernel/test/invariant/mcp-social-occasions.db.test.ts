@@ -3,7 +3,7 @@
 // `daysAhead` days (at most 90) as an id from a closed list, a day, the days to go, whether the wake is open and the name of the pack's label, from the pure date rules of `occasions.ts`.
 // - a company grant holding `ludy.social.draft` reads it; a `ludy.read`-only company grant, a member-bound grant, a person's own session and a grant of another org are refused (as `social.mcp.brand_context`);
 // - the answer has exactly the keys `today` and `occasions`, and each occasion exactly `id`, `date`, `daysAway`, `wakeOpen` and `labelName`: it reads no tenant row and holds no text a person wrote, so org A's
-//   brand voice, banned words and ideas never ride in it and two orgs get the same answer.
+//   brand voice, banned words and ideas never ride in it and two orgs get the same answer. The date rules and the wake window are product behavior, pinned in ordinary unit tests.
 // Part of the invariant suite; imports package code under test, never helpers from outside test/invariant/.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -119,7 +119,7 @@ suite('Social MCP occasion read for the campaign pack (#8177)', () => {
     await expect(runtime.query('social.mcp.occasions', {}, { actor: draftA, orgId: orgB })).rejects.toMatchObject({ status: 401, code: 'MCP_GRANT_INVALID' });
   });
 
-  it('answers the pack\'s occasions with exactly the pinned keys, in order, inside the window, from the date rules', async () => {
+  it('answers the pack\'s occasions with exactly the pinned keys and ids from the closed list', async () => {
     const draftA = mcpActor(users.ownerA, grants.draftA, ['ludy.read', 'ludy.social.draft'], 'company');
     const out = await runtime.query<Occasions>('social.mcp.occasions', {}, { actor: draftA, orgId: orgA });
     expect(Object.keys(out).sort()).toEqual(['occasions', 'today']);
@@ -127,17 +127,12 @@ suite('Social MCP occasion read for the campaign pack (#8177)', () => {
     for (const o of out.occasions) {
       expect(Object.keys(o).sort()).toEqual(['date', 'daysAway', 'id', 'labelName', 'wakeOpen']);
       expect(['tet', 'women_day', 'vietnam_women_day', 'black_friday']).toContain(o.id);
-      expect(o.daysAway).toBeGreaterThanOrEqual(0);
-      expect(o.daysAway).toBeLessThanOrEqual(90);
-      expect(o.labelName.endsWith(` ${o.date.slice(0, 4)}`)).toBe(true);
+      expect(o.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(Number.isInteger(o.daysAway)).toBe(true);
+      expect(typeof o.wakeOpen).toBe('boolean');
       expect(o.labelName.length).toBeLessThanOrEqual(50);
-      expect(o.wakeOpen).toBe(o.daysAway <= 21 && o.daysAway >= 14);
     }
-    expect(out.occasions.map((o) => o.date)).toEqual(out.occasions.map((o) => o.date).sort());
-    // A shorter window is a prefix of the longer one.
-    const short = await runtime.query<Occasions>('social.mcp.occasions', { daysAhead: 30 }, { actor: draftA, orgId: orgA });
-    expect(short.occasions.every((o) => o.daysAway <= 30)).toBe(true);
-    expect(out.occasions.slice(0, short.occasions.length)).toEqual(short.occasions);
+    // The date rules and the wake window are pinned by modules/social/test/occasions.test.ts and apps/kernel/test/mcp-wake-engage.test.ts, not here: this suite pins who may read and what the answer may hold.
   });
 
   it('holds no tenant text and answers two orgs the same, and refuses a window beyond 90 days or an unknown key', async () => {
