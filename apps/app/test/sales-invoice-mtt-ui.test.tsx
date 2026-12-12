@@ -387,7 +387,8 @@ describe('SalesInvoicesPage Wave 44 Slice 3 (MTT + non-coded UI)', () => {
       setInputValue(container.querySelector('#sales-invoice-p0')!, '25000');
       await flushAsync();
     });
-    await waitUntil(() => saveBtn?.disabled === false, 'save enabled after check');
+    // Save waits for the live check, which asks the server after the 300 ms debounce (#8172): allow for it.
+    await waitUntil(() => saveBtn?.disabled === false, 'save enabled after check', 400);
     await act(async () => {
       clickButton(saveBtn!);
       await flushAsync();
@@ -420,7 +421,7 @@ describe('SalesInvoicesPage Wave 44 Slice 3 (MTT + non-coded UI)', () => {
     });
 
     const saveBtn = container.querySelector('[data-testid="invoice-save"]');
-    await waitUntil(() => saveBtn?.disabled === false, 'save enabled with manual entry');
+    await waitUntil(() => saveBtn?.disabled === false, 'save enabled with manual entry', 400);
     await act(async () => {
       clickButton(saveBtn!);
       await flushAsync();
