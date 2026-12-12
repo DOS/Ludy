@@ -17,6 +17,33 @@ import type {
 export const MONTH_END_HUB_TABS = ['checklist', 'cross_audit', 'managerial_pnl', 'receipts'] as const;
 export type MonthEndHubTab = (typeof MONTH_END_HUB_TABS)[number];
 
+/** Extracts a valid Month-End Hub tab from a URL hash (e.g. `#receipts` or `receipts`). */
+export function resolveMonthEndHashTab(hashStr?: string): MonthEndHubTab | null {
+  const raw = hashStr !== undefined ? hashStr : typeof window !== 'undefined' ? window.location.hash : '';
+  const clean = raw.replace(/^#/, '').trim();
+  if (clean && (MONTH_END_HUB_TABS as readonly string[]).includes(clean)) {
+    return clean as MonthEndHubTab;
+  }
+  return null;
+}
+
+/**
+ * Resolves the initial Month-End Hub tab from URL hash (e.g. `#receipts`) or `?tab=...` query param.
+ * An explicit valid hash target takes precedence so deep links like `#receipts` always open their tab.
+ */
+export function resolveMonthEndHubTab(searchStr?: string, hashStr?: string): MonthEndHubTab {
+  const hashTab = resolveMonthEndHashTab(hashStr);
+  if (hashTab) return hashTab;
+  const search = searchStr !== undefined ? searchStr : typeof window !== 'undefined' ? window.location.search : '';
+  if (search) {
+    const candidate = new URLSearchParams(search).get('tab');
+    if (candidate && (MONTH_END_HUB_TABS as readonly string[]).includes(candidate)) {
+      return candidate as MonthEndHubTab;
+    }
+  }
+  return 'cross_audit';
+}
+
 export const MANAGERIAL_PNL_DIMENSIONS = ['channel', 'sku', 'customer'] as const;
 export type ManagerialPnlDimension = (typeof MANAGERIAL_PNL_DIMENSIONS)[number];
 

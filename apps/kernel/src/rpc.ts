@@ -368,7 +368,8 @@ import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
-import { explainOrOff } from './finance-explain-guard.ts';
+import { explainOrOff, withKillSwitchOff } from './finance-explain-guard.ts';
+import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
@@ -946,6 +947,7 @@ export function createRpcHandler(
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
+  const monthEndReportCache = new MonthEndReportCache();
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): the same reader and model, a budget of its own; told strictly non-PII worksheet facts.
@@ -6312,10 +6314,15 @@ export function createRpcHandler(
       explain: os.financeMonthClose.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          // With no model there is nothing to ask, so the checklist is not counted a second time for a note that cannot come.
-          if (!financeMonthCloseAi.reader) return { ai: 'off' as const, text: null, order: [] };
-          const checklist = await runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId });
-          return explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeMonthCloseAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null, order: [] },
+            read: () => runtime.query<MonthClose>('finance.month_close', ask, { actor, orgId }),
+            explain: (checklist) => explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi'),
+          });
         }),
       ),
     },
@@ -6334,24 +6341,37 @@ export function createRpcHandler(
     financeMonthEnd: {
       crossAudit: os.financeMonthEnd.crossAudit.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
-          runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', input, { actor, orgId }),
+          monthEndReportCache.getOrCompute(
+            { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: input.legalEntityId, month: input.month },
+            () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', input, { actor, orgId }),
+          ),
         ),
       ),
       managerialPnl: os.financeMonthEnd.managerialPnl.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
-          runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', input, { actor, orgId }),
+          monthEndReportCache.getOrCompute(
+            { kind: 'managerial_pnl', orgId, userId: actor.userId, legalEntityId: input.legalEntityId, month: input.month },
+            () => runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', input, { actor, orgId }),
+          ),
         ),
       ),
       summary: os.financeMonthEnd.summary.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, month, legalEntityId } = input;
-          const [audit, pnl, receipts] = await Promise.all([
-            runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId }, { actor, orgId }),
-            runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', { month, legalEntityId }, { actor, orgId }),
+          const [summaryAi, audit, pnl, receipts] = await Promise.all([
+            withKillSwitchOff(runtime, { actor, orgId }, financeMonthEndSummaryAi),
+            monthEndReportCache.getOrCompute(
+              { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId, month },
+              () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId }, { actor, orgId }),
+            ),
+            monthEndReportCache.getOrCompute(
+              { kind: 'managerial_pnl', orgId, userId: actor.userId, legalEntityId, month },
+              () => runtime.query<ManagerialPnlReport>('finance.managerial_pnl.period', { month, legalEntityId }, { actor, orgId }),
+            ),
             runtime.query<TaxFilingReceiptListResult>('finance.tax_filing_receipt.list', { period: month, legalEntityId }, { actor, orgId }),
           ]);
           return explainMonthEndSummary(
-            financeMonthEndSummaryAi,
+            summaryAi,
             orgId,
             actor.userId,
             audit,
@@ -6443,10 +6463,15 @@ export function createRpcHandler(
       explain: os.financeYearEnd.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          // With no model there is nothing to ask, so the checklist is not read a second time for a note that cannot come.
-          if (!financeYearEndAi.reader) return { ai: 'off' as const, text: null, order: [] };
-          const checklist = await runtime.query<YearEnd>('finance.year_end', ask, { actor, orgId });
-          return explainYearEnd(financeYearEndAi, orgId, actor.userId, checklist, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeYearEndAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null, order: [] },
+            read: () => runtime.query<YearEnd>('finance.year_end', ask, { actor, orgId }),
+            explain: (checklist) => explainYearEnd(financeYearEndAi, orgId, actor.userId, checklist, lang ?? 'vi'),
+          });
         }),
       ),
     },
@@ -6493,8 +6518,11 @@ export function createRpcHandler(
       explain: os.financeExpenseBudgets.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const budgets = await runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId });
-          return explainBudgetAlert(financeBudgetAlertAi, orgId, actor.userId, budgets, lang ?? 'vi');
+          const [budgetAi, budgets] = await Promise.all([
+            withKillSwitchOff(runtime, { actor, orgId }, financeBudgetAlertAi),
+            runtime.query<FinanceExpenseBudgets>('finance.expense_budgets.get', ask, { actor, orgId }),
+          ]);
+          return explainBudgetAlert(budgetAi, orgId, actor.userId, budgets, lang ?? 'vi');
         }),
       ),
       set: os.financeExpenseBudgets.set.handler(({ context, input }) =>
@@ -6718,9 +6746,15 @@ export function createRpcHandler(
       explain: os.financeCitEstimate.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          if (!financeCitEstimateAi.reader) return { ai: 'off' as const, text: null };
-          const estimate = await runtime.query<FinanceCitEstimate>('finance.cit.estimate', ask, { actor, orgId });
-          return explainCitEstimate(financeCitEstimateAi, orgId, actor.userId, estimate, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeCitEstimateAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<FinanceCitEstimate>('finance.cit.estimate', ask, { actor, orgId }),
+            explain: (estimate) => explainCitEstimate(financeCitEstimateAi, orgId, actor.userId, estimate, lang ?? 'vi'),
+          });
         }),
       ),
     },
@@ -6743,8 +6777,11 @@ export function createRpcHandler(
       // The facts are summed here from the list read in the caller's own transaction, so what the model is told comes from the books, never from the caller; the sentence is a read and asks for nothing.
       payableLine: os.supplierPayment.payableLine.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const list = await runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId });
-          return explainSupplierPayableLine(financeSupplierPayableLineAi, orgId, actor.userId, list, input.lang ?? 'vi');
+          const [payableAi, list] = await Promise.all([
+            withKillSwitchOff(runtime, { actor, orgId }, financeSupplierPayableLineAi),
+            runtime.query<SupplierPayableList>('finance.supplier_payment.payable', {}, { actor, orgId }),
+          ]);
+          return explainSupplierPayableLine(payableAi, orgId, actor.userId, list, input.lang ?? 'vi');
         }),
       ),
       list: os.supplierPayment.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.list', input, { actor, orgId }))),
@@ -6874,9 +6911,15 @@ export function createRpcHandler(
       qttExplain: os.household.qttExplain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          if (!financeHouseholdQttAi.reader) return { ai: 'off' as const, text: null };
-          const sheet = await runtime.query<HouseholdQtt>('finance.household.qtt', ask, { actor, orgId });
-          return explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, ask.legalEntityId, sheet, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeHouseholdQttAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<HouseholdQtt>('finance.household.qtt', ask, { actor, orgId }),
+            explain: (sheet) => explainHouseholdQtt(financeHouseholdQttAi, orgId, actor.userId, ask.legalEntityId, sheet, lang ?? 'vi'),
+          });
         }),
       ),
       s2a: os.household.s2a.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.household.s2a', input, { actor, orgId }))),
@@ -7730,17 +7773,26 @@ export function createRpcHandler(
       explain: os.vat.explain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, ...ask } = input;
-          const report = await runtime.query<VatLateSource>('finance.vat.period', ask, { actor, orgId });
-          return explainVatLate(financeVatLateAi, orgId, actor.userId, report, lang ?? 'vi');
+          const [vatLateAi, report] = await Promise.all([
+            withKillSwitchOff(runtime, { actor, orgId }, financeVatLateAi),
+            runtime.query<VatLateSource>('finance.vat.period', ask, { actor, orgId }),
+          ]);
+          return explainVatLate(vatLateAi, orgId, actor.userId, report, lang ?? 'vi');
         }),
       ),
-      // The note is asked of the model outside any transaction, from the closed facts derived from the working read in the member's own one (their legal entities only); no model answers `off` before any read.
+      // The note is asked of the model outside any transaction, from the closed facts derived from the working read in the member's own one (their legal entities only); no model or engaged kill switch answers `off` before any read.
       workingExplain: os.vat.workingExplain.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { lang, deduct, carryEdited, ...ask } = input;
-          if (!financeVatWorkingAi.reader) return { ai: 'off' as const, text: null };
-          const report = await runtime.query<VatWorkingSource>('finance.vat.period', ask, { actor, orgId });
-          return explainVatWorking(financeVatWorkingAi, orgId, actor.userId, ask.legalEntityId, report, { deduct, carryEdited }, lang ?? 'vi');
+          return explainOrOff({
+            runtime,
+            ctx: { actor, orgId },
+            hasReader: Boolean(financeVatWorkingAi.reader),
+            legalEntityId: ask.legalEntityId,
+            off: { ai: 'off' as const, text: null },
+            read: () => runtime.query<VatWorkingSource>('finance.vat.period', ask, { actor, orgId }),
+            explain: (report) => explainVatWorking(financeVatWorkingAi, orgId, actor.userId, ask.legalEntityId, report, { deduct, carryEdited }, lang ?? 'vi'),
+          });
         }),
       ),
       salesNumberGaps: os.vat.salesNumberGaps.handler(({ context, input }) =>
@@ -8152,7 +8204,8 @@ export function createRpcHandler(
       suggest: os.exportTemplates.suggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được mẫu xuất Excel');
-          return suggestExportTemplateDraft(financeExportTemplateSuggestAi, orgId, actor.userId, input);
+          const suggestAi = await withKillSwitchOff(runtime, { actor, orgId }, financeExportTemplateSuggestAi);
+          return suggestExportTemplateDraft(suggestAi, orgId, actor.userId, input);
         }),
       ),
     },
