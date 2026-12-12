@@ -4,6 +4,8 @@ import {
   TAX_FILING_RECEIPT_MAX_BYTES,
   computeSupersededReceiptMap,
   isAllowedReceiptContentType,
+  isAllowedReceiptFileSource,
+  isCompatibleReceiptContentType,
   isValidIsoDate,
   isValidSha256Hex,
   isValidTaxFilingPeriod,
@@ -45,6 +47,25 @@ describe('tax-filing-receipt domain rules', () => {
     expect(isAllowedReceiptContentType('text/xml')).toBe(true);
     expect(isAllowedReceiptContentType('text/html')).toBe(false);
     expect(isAllowedReceiptContentType('application/zip')).toBe(false);
+
+    expect(isAllowedReceiptFileSource('upload')).toBe(true);
+    expect(isAllowedReceiptFileSource('sign_sealed')).toBe(false);
+    expect(isAllowedReceiptFileSource('sign_document')).toBe(false);
+    expect(isAllowedReceiptFileSource('sign_certificate')).toBe(false);
+    expect(isAllowedReceiptFileSource('sign_attachment')).toBe(false);
+    expect(isAllowedReceiptFileSource('meeting_audio')).toBe(false);
+    expect(isAllowedReceiptFileSource('email')).toBe(false);
+    expect(isAllowedReceiptFileSource('social')).toBe(false);
+    expect(isAllowedReceiptFileSource('import')).toBe(false);
+    expect(isAllowedReceiptFileSource('agreement')).toBe(false);
+
+    expect(isCompatibleReceiptContentType('application/pdf', 'application/pdf')).toBe(true);
+    expect(isCompatibleReceiptContentType('application/xml', 'application/xml')).toBe(true);
+    expect(isCompatibleReceiptContentType('application/xml', 'text/xml')).toBe(true);
+    expect(isCompatibleReceiptContentType('text/xml', 'application/xml')).toBe(true);
+    expect(isCompatibleReceiptContentType('application/pdf', 'application/xml')).toBe(false);
+    expect(isCompatibleReceiptContentType('application/xml', 'application/pdf')).toBe(false);
+    expect(isCompatibleReceiptContentType('image/png', 'application/pdf')).toBe(false);
   });
 
   it('enforces PDF and XML magic bytes and 10 MB size cap', () => {

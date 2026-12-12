@@ -39,8 +39,7 @@ export async function financeHomeMoney(ctx: QueryContext, input: { asOf?: string
     throw error;
   }
   const asOf = input.asOf ?? (await databaseToday(ctx.trx));
-  const rows = await balances(ctx, entity, null, asOf, false)
-    .where((eb) => eb.or(HOME_MONEY_PREFIXES.map((prefix) => eb('l.account_code', 'like', `${prefix}%`))))
+  const rows = await balances(ctx, entity, null, asOf, false, HOME_MONEY_PREFIXES)
     .orderBy('account_code')
     .execute();
   const entries = asEntries(rows as BalanceRow[], asOf, entity);

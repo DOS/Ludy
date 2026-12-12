@@ -43,8 +43,7 @@ export interface McpOverview {
 // has no VAT card and the VAT screen counts invoices, not the ledger, so this is the ledger's own balance (the closing entries are kept: a settlement moves it). Not the return's net tax.
 async function outputVatUnsettled(ctx: QueryContext, entity: string, to: string, previousTo: string): Promise<OverviewFigure> {
   const at = (date: string, part: string) =>
-    balances(ctx, entity, null, date, false)
-      .where('l.account_code', 'like', '3331%')
+    balances(ctx, entity, null, date, false, ['3331'])
       .select(sql.lit(part).as('part'));
   const rows = await at(to, 'now').unionAll(at(previousTo, 'before')).execute();
   const net = (part: string) => rows.filter((r) => r.part === part).reduce((sum, r) => sum.plus(money(r.credit ?? '0')).minus(money(r.debit ?? '0')), money(0));

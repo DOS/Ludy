@@ -16,6 +16,7 @@ import { financeCommands, financeQueries, type FinancialStatements, type LedgerR
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from '../src/finance-ask-books.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -75,6 +76,7 @@ suite('ask the books in plain words (#5181)', () => {
       await c.query("INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id) VALUES ($1, $2, $3, 'ask books test', 'finance.journal_voucher', $4, $5)", [o.orgId, id, TODAY, randomUUID(), o.entity]);
       let n = 1;
       for (const l of lines) await c.query('INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)', [o.orgId, id, n++, l.account, l.debit ?? '0', l.credit ?? '0', l.party ?? null, o.entity]);
+      await syncPeriodBalanceDelta(c, o.orgId, id);
       await c.query('COMMIT');
     });
   }
@@ -266,6 +268,7 @@ suite('ask the books in plain words (#5181)', () => {
       );
       await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 1, '112', '4000000', '0', $3)", [o.orgId, jeId, id]);
       await c.query("INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id) VALUES ($1, $2, 2, '511', '0', '4000000', $3)", [o.orgId, jeId, id]);
+      await syncPeriodBalanceDelta(c, o.orgId, jeId);
       await c.query('COMMIT');
       return id;
     });
