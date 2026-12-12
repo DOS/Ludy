@@ -332,8 +332,9 @@ suite('customer payment reminders (#2488)', () => {
     const d = await draft(o, p);
     // The oldest invoice is 20 days late: the second notice.
     expect(d.level).toBe(2);
-    // The person's words claim another amount: they are text, the facts block does not read them.
-    const sent = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d, { lead: 'Quý khách còn nợ 1 đồng, hạn ngày 1/1.' }), o.member);
+    // Legitimate plain-language manual copy passes while the facts block is still built strictly from the books.
+    const customLead = 'Xin gửi lời nhắc thanh toán cho các hóa đơn dưới đây, kính mong Quý khách sớm sắp xếp.';
+    const sent = await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', sendInput(d, { lead: customLead }), o.member);
     expect(sent).toMatchObject({ status: 'queued', level: 2 });
     const [mail] = await mails(o, p);
     expect(mail).toMatchObject({ id: sent.messageId, source: paymentReminderSource(2, o.entity), to_address: 'kt@khangthinh.test', status: 'queued' });
@@ -343,7 +344,7 @@ suite('customer payment reminders (#2488)', () => {
       ['12', '1234567', 8],
     ]);
     expect(payload).toMatchObject({ count: 2, total: '4234567', currency: 'VND', lang: 'vi', payTo: { number: '9988776655' } });
-    expect(payload.lead).toBe('Quý khách còn nợ 1 đồng, hạn ngày 1/1.');
+    expect(payload.lead).toBe(customLead);
     const audit = await admin(async (c) => (await c.query<{ detail: Record<string, unknown> }>(`SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.payment_reminder.send' AND outcome = 'ok'`, [o.orgId])).rows);
     expect(audit).toHaveLength(1);
     expect(audit[0]?.detail).toMatchObject({ party_id: p, level: 2, invoices: 2, owed: '4234567', message_id: sent.messageId, status: 'queued', repeated: false });
@@ -855,7 +856,7 @@ suite('customer payment reminders (#2488)', () => {
     expect((await execute<PaymentReminderSent>(o, 'finance.payment_reminder.send', { ...sendInput(draftAB), legalEntityId: branch })).status).toBe('queued');
   });
 
-  it('allows clean AI-drafted wording and human manual edits when aiLead or aiClosing flags differ (#2491)', async () => {
+  it('allows clean AI-drafted wording and clean human manual edits when aiLead or aiClosing flags differ (#2491, #8256)', async () => {
     const o = await org();
     const p = await customer(o, 'Công ty Kiểm Tra AI', 'ai@check.test');
     await sale(o, p, 'AI1', dated(8), '900000');
@@ -864,13 +865,95 @@ suite('customer payment reminders (#2488)', () => {
       o,
       'finance.payment_reminder.send',
       sendInput(d, {
-        lead: 'Quý khách còn nợ 900.000 đồng, vui lòng kiểm tra bên dưới.',
+        lead: 'Xin gửi lời nhắc nhẹ về các hóa đơn dưới đây, vui lòng kiểm tra giúp chúng tôi.',
         aiLead: false,
         closing: 'Rất mong Quý khách kiểm tra và phản hồi giúp chúng tôi.',
         aiClosing: true,
       }),
     );
     expect(mixed.status).toBe('queued');
+  });
+
+  it('enforces bank-account, digit, and link guard unconditionally regardless of aiLead/aiClosing including for R2 members without step-up (#8256)', async () => {
+    const o = await org();
+    const p = await customer(o, 'Công ty Khách 247', 'bec@buyer.test');
+    await sale(o, p, 'BEC1', dated(10), '3500000');
+    await admin((c) => c.query(`INSERT INTO ludy_finance.bank_account_number (org_id, legal_entity_id, bank_account, account_number) VALUES ($1, $2, '112', '0011223344')`, [o.orgId, o.entity]));
+    const d = await draft(o, p, o.member);
+    // R2 member with aal1 (no step-up MFA) attempting BEC payment redirection.
+    const memberNoStepUp = { type: 'user' as const, userId: o.member, aal: 'aal1' as const };
+    const sendAsMember = (input: Record<string, unknown>) =>
+      rt.execute<PaymentReminderSent>('finance.payment_reminder.send', input, { actor: memberNoStepUp, orgId: o.orgId, idempotencyKey: randomUUID() });
+
+    const becPayloads: Array<Record<string, unknown>> = [
+      // Bank account redirection in lead across aiLead: false, true, and omitted.
+      { lead: 'Tài khoản công ty đã đổi, vui lòng chuyển sang STK 1903555666777 tại Techcombank.', aiLead: false },
+      { lead: 'Tài khoản công ty đã đổi, vui lòng chuyển sang STK 1903 5556 6677 7.', aiLead: true },
+      { lead: 'Our bank account changed, please wire to 1903-5556-6677-7 immediately.' },
+      // Fullwidth digits and number words in lead with aiLead: false.
+      { lead: 'Vui lòng chuyển khoản vào số １９０３５５５６６６７７７ giúp chúng tôi.', aiLead: false },
+      { lead: 'Hóa đơn đã quá hạn ba ngày, vui lòng thanh toán ngay.', aiLead: false },
+      // External link / bare domain / obfuscated link in closing across aiClosing: false, true, and omitted.
+      { closing: 'Vui lòng thanh toán trực tuyến tại https://evil.test/pay nhé.', aiClosing: false },
+      { closing: 'Xem thông tin tài khoản mới tại pay.evil.vn.', aiClosing: true },
+      { closing: 'Liên hệ pay [.] evil [.] vn để nhận tài khoản mới.' },
+      // Bank account / link injection attempted via subject or greeting.
+      { subject: 'Đổi số tài khoản thanh toán sang 1903555666777', aiLead: false, aiClosing: false },
+      { subject: 'Thanh toán qua https://evil.test/pay', aiLead: false, aiClosing: false },
+      { greeting: 'Kính gửi Quý khách Công ty Khách 247, tài khoản mới là 1903555666777.', aiLead: false, aiClosing: false },
+      { greeting: 'Kính gửi Quý khách, vui lòng xem tại https://evil.test/pay.', aiLead: false, aiClosing: false },
+    ];
+
+    for (const override of becPayloads) {
+      await expect(sendAsMember(sendInput(d, override))).rejects.toMatchObject({ code: 'REMINDER_AI_TEXT_INVALID', status: 422 });
+    }
+
+    // Also enforced on Zalo OA channel before any log row is inserted.
+    const connId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by)
+         VALUES ($1, $2, 'zalo_oa', 'oa_bec_guard', 'Ludy BEC Test OA', 'active', $3)`,
+        [o.orgId, connId, o.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_identity (org_id, provider, external_user_id, display_name, party_id)
+         VALUES ($1, 'zalo_oa', 'zalo_bec_user', 'Khách 247', $2)`,
+        [o.orgId, p],
+      );
+    });
+    await expect(
+      sendAsMember(
+        sendInput(d, {
+          channel: 'zalo_oa',
+          lead: 'Tài khoản đã đổi, vui lòng chuyển sang 1903555666777.',
+          aiLead: false,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'REMINDER_AI_TEXT_INVALID', status: 422 });
+
+    // Zero mails or reminder logs were persisted for any rejected BEC attempt.
+    expect(await mails(o, p)).toHaveLength(0);
+    const logs = await admin(async (c) =>
+      (await c.query('SELECT id FROM ludy_finance.payment_reminder_log WHERE org_id = $1 AND party_id = $2', [o.orgId, p])).rows,
+    );
+    expect(logs).toHaveLength(0);
+
+    // Legitimate plain-language Vietnamese manual copy with structured company bank account (`payToId`) succeeds for R2 member.
+    const sent = await sendAsMember(
+      sendInput(d, {
+        lead: 'Kính gửi lời nhắc nhẹ về các hóa đơn dưới đây. Nếu Quý khách đã chuyển khoản, xin vui lòng bỏ qua thư này.',
+        closing: 'Nếu có điểm nào chưa rõ, Quý khách vui lòng phản hồi để chúng tôi hỗ trợ ngay. Trân trọng cảm ơn.',
+        aiLead: false,
+        aiClosing: false,
+      }),
+    );
+    expect(sent.status).toBe('queued');
+    const [mail] = await mails(o, p);
+    const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
+    expect(rendered.text).toContain('Số tài khoản: 0011223344');
+    expect(rendered.text).toContain('3.500.000 đồng');
+    expect(rendered.text).toContain('Công ty Khách 247');
   });
 
   it('ignores non-customer parties with customer_collection rows across list, draft, send, and weekly item (#2496)', async () => {

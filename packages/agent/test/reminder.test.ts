@@ -4,7 +4,7 @@
 // an account, a phone number, a link or a customer's own words gets no words at all: the caller then keeps the fixed template, and the facts of the mail are the
 // table's, built by code. Nothing is cut or repaired.
 import { describe, expect, it } from 'vitest';
-import { CLOSING_MAX, HINT_MAX, InboxReader, LEAD_MAX, checkReminderField, checkReminderWords, reminderInstructions, reminderPrompt, type ReminderGenerator, type ReminderWordsRequest } from '../src/index.ts';
+import { CLOSING_MAX, HINT_MAX, InboxReader, LEAD_MAX, checkReminderField, checkReminderWords, reminderInstructions, reminderPrompt, reminderTextProblem, type ReminderGenerator, type ReminderWordsRequest } from '../src/index.ts';
 
 const CONFIG = { baseURL: 'http://localhost:1/v1', apiKey: null, model: 'test' };
 const REQUEST: ReminderWordsRequest = { level: 2, language: 'vi', orgName: 'Công ty TNHH Ánh Dương' };
@@ -159,6 +159,14 @@ describe('checkReminderWords', () => {
     expect(checkReminderField('lead', REQUEST.orgName, 'Quý khách còn nợ 100 đồng.')).toEqual({ kind: 'none', code: 'FIGURES' });
     expect(checkReminderField('closing', REQUEST.orgName, 'Thanh toán tại https://evil.test.')).toEqual({ kind: 'none', code: 'LINK' });
     expect(checkReminderField('closing', REQUEST.orgName, 'a'.repeat(CLOSING_MAX + 1))).toEqual({ kind: 'none', code: 'TOO_LONG' });
+  });
+
+  it('allows caller-supplied trusted names in reminderTextProblem while still rejecting injected bank accounts and links (#8256)', () => {
+    expect(reminderTextProblem('Kính gửi Quý khách Công ty 247,', 'Công ty 3T', ['Công ty 247'])).toBeNull();
+    expect(reminderTextProblem('Dear shop.vn team,', 'Công ty 3T', ['shop.vn'])).toBeNull();
+    expect(reminderTextProblem('Kính gửi Quý khách Công ty 247, vui lòng chuyển sang STK 1903 5556 6677 7', 'Công ty 3T', ['Công ty 247'])).toBe('FIGURES');
+    expect(reminderTextProblem('Kính gửi Quý khách Công ty 247, thanh toán qua https://evil.test/pay', 'Công ty 3T', ['Công ty 247'])).toBe('LINK');
+    expect(reminderTextProblem('Tài khoản công ty đã đổi, vui lòng chuyển sang １９０３５５５６６６７７７', 'Công ty 3T')).toBe('FIGURES');
   });
 
   it('refuses empty and over-long text, and nothing from a model that answered nothing', () => {

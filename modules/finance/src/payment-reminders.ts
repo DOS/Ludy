@@ -14,7 +14,7 @@
 // No due date is stored on a sale, so it is derived; a receipt is linked to an invoice only where its bank line's voucher names one (named-receipts.ts, #6770), and the rest is laid oldest first (domain/payment-reminder.ts).
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { checkReminderField } from '@ludy/agent';
+import { checkReminderField, reminderTextProblem } from '@ludy/agent';
 import {
   PAYMENT_REMINDER_CUSTOMERS_MAX,
   PAYMENT_REMINDER_SUBJECT_MAX,
@@ -730,12 +730,36 @@ export const paymentReminderSend = defineCommand({
     }
     const lang = reminderLang(stageInvoices);
     const org = await orgName(ctx, entity);
-    // Deterministic enforcement per AI-drafted field (#2491, #7985): no digits, number words, currencies, links, or stealth controls.
-    if (
-      (input.aiLead === true && checkReminderField('lead', org, input.lead, channel).kind === 'none') ||
-      (input.aiClosing === true && checkReminderField('closing', org, input.closing, channel).kind === 'none')
-    ) {
-      throw new DomainError('REMINDER_AI_TEXT_INVALID', 422, 'Nội dung do AI soạn không hợp lệ (chứa số liệu, đường dẫn hoặc quá giới hạn); hãy kiểm tra hoặc dùng lời mẫu');
+    const customerName = oneLine(customer.name);
+    const defaultWords = templateWords({ stage, level: trueNoticeLevel, lang, customer: customerName, org });
+    const subjectLine = oneLine(input.subject, PAYMENT_REMINDER_SUBJECT_MAX);
+    const greetingLine = oneLine(input.greeting, PAYMENT_REMINDER_TEXT_MAX);
+    const leadText = paragraph(input.lead);
+    const closingText = paragraph(input.closing);
+    // Deterministic anti-BEC guard (#2491, #7985, #8256): enforce no digits, bank account numbers, number words,
+    // currencies, links, or stealth controls unconditionally on every reminder text field regardless of `aiLead` / `aiClosing`.
+    // Untouched server-generated template subject/greeting pass as-is (handling long org names truncated in subject);
+    // any custom subject/greeting still passes the same deterministic guard. AI-flagged fields also keep their tighter length cap.
+    const subjectInvalid =
+      subjectLine === '' ||
+      (input.subject.trim() !== defaultWords.subject && reminderTextProblem(input.subject, org) !== null);
+    const greetingInvalid =
+      greetingLine === '' ||
+      (input.greeting.trim() !== defaultWords.greeting && reminderTextProblem(input.greeting, org, [customerName]) !== null);
+    const leadInvalid =
+      leadText === '' ||
+      reminderTextProblem(input.lead, org) !== null ||
+      (input.aiLead === true && checkReminderField('lead', org, input.lead, channel).kind === 'none');
+    const closingInvalid =
+      closingText === '' ||
+      reminderTextProblem(input.closing, org) !== null ||
+      (input.aiClosing === true && checkReminderField('closing', org, input.closing, channel).kind === 'none');
+    if (subjectInvalid || greetingInvalid || leadInvalid || closingInvalid) {
+      throw new DomainError(
+        'REMINDER_AI_TEXT_INVALID',
+        422,
+        'Nội dung thư nhắc không hợp lệ (không được chứa chữ số, số tài khoản, số tiền, đường dẫn hoặc quá giới hạn); hãy kiểm tra hoặc dùng lời mẫu',
+      );
     }
     const source = paymentReminderStageSource(stage, trueNoticeLevel, entity);
     const legacySource = `${PAYMENT_REMINDER_SOURCE}${level}`;
@@ -856,9 +880,9 @@ export const paymentReminderSend = defineCommand({
       stage,
       level: trueNoticeLevel,
       org,
-      greeting: oneLine(input.greeting, PAYMENT_REMINDER_TEXT_MAX),
-      lead: paragraph(input.lead),
-      closing: paragraph(input.closing),
+      greeting: greetingLine,
+      lead: leadText,
+      closing: closingText,
       invoices: shown.map((i) => {
         const invCurrency = i.currency.trim().toUpperCase();
         return {
@@ -892,7 +916,7 @@ export const paymentReminderSend = defineCommand({
       sourceId: customer.partyId,
       templateKey: PAYMENT_REMINDER_TEMPLATE,
       to: email,
-      subject: oneLine(input.subject, PAYMENT_REMINDER_SUBJECT_MAX),
+      subject: subjectLine,
       payload,
       status: 'queued',
     });
