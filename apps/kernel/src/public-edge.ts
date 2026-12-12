@@ -88,7 +88,7 @@ const AUTOMATED_PATTERNS = new RegExp(
     'playwright',
     'selenium',
     'phantomjs',
-    'jsdom',
+    '\\bjsdom\\b',
     '\\bcurl\\b',
     '\\bwget\\b',
     '\\bhttpie\\b',
