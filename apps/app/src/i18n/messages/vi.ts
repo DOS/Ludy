@@ -5621,6 +5621,7 @@ export const vi = {
       sendBtn: 'Gửi nhắc Zalo OA / Telegram',
       sendingBtn: 'Đang gửi nhắc...',
       dispatchSummary: 'Đã xếp hàng {queued} nhắc nhở, trùng lặp bỏ qua {deduplicated}, thiếu kênh {skipped}.',
+      dispatchDeferredNotice: 'Còn {deferred} mục quá giới hạn 100/lượt, nhấn gửi tiếp để xử lý.',
       filterAll: 'Tất cả ({count})',
       filterMilestone: {
         fixed_term_expired: 'Quá hạn HĐ ({count})',

@@ -518,7 +518,7 @@ describe('HR Stage 23 Contract Lifecycle Queue, SME Addendum Templates & Deep-Li
     expect(hiddenHtml).toBe('');
   });
 
-  it('dispatches reminders on 1-click send, renders Notice, filters milestones, and triggers onHandleEmployee', async () => {
+  it('dispatches reminders on 1-click send, renders Notice (including deferredCount when > 100), filters milestones, and triggers onHandleEmployee', async () => {
     sendRemindersMock.mockResolvedValueOnce({
       dryRun: false,
       dateVn: '2026-10-12',
@@ -526,6 +526,7 @@ describe('HR Stage 23 Contract Lifecycle Queue, SME Addendum Templates & Deep-Li
       queuedCount: 2,
       deduplicatedCount: 1,
       skippedNoChannelCount: 0,
+      deferredCount: 5,
       items: [],
     });
 
@@ -578,6 +579,7 @@ describe('HR Stage 23 Contract Lifecycle Queue, SME Addendum Templates & Deep-Li
     ).replaceAll('&amp;', '&');
     expect(afterHtml).toContain('data-testid="hr-contract-lifecycle-dispatch-notice"');
     expect(afterHtml).toContain('Đã xếp hàng 2 nhắc nhở, trùng lặp bỏ qua 1, thiếu kênh 0.');
+    expect(afterHtml).toContain('Còn 5 mục quá giới hạn 100/lượt, nhấn gửi tiếp để xử lý.');
 
     const filterBtn = findByTestId(capturedTree, 'hr-contract-lifecycle-filter-addendum_pending')!;
     (filterBtn.props.onClick as () => void)();
@@ -641,7 +643,15 @@ describe('HR Stage 23 Contract Lifecycle Queue, SME Addendum Templates & Deep-Li
     expect(afterViHtml).toContain(viMessages.hrEmployees.addendum.templateAffectsPay);
 
     setActiveLocale('en');
-    (selectEl.props.onChange as (e: { target: { value: string } }) => void)({
+    renderToStaticMarkup(
+      <QueryClientProvider client={cache.current}>
+        <I18nProvider>
+          <Probe />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    const selectElEn = findByTestId(capturedTree, 'hr-addendum-template-select')!;
+    (selectElEn.props.onChange as (e: { target: { value: string } }) => void)({
       target: { value: 'title_promotion' },
     });
     const afterEnHtml = renderToStaticMarkup(

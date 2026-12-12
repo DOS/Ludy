@@ -5620,6 +5620,7 @@ export const en = {
       sendBtn: 'Send Zalo OA / Telegram reminders',
       sendingBtn: 'Sending reminders...',
       dispatchSummary: 'Queued {queued} reminder(s), deduplicated {deduplicated}, skipped without channel {skipped}.',
+      dispatchDeferredNotice: '{deferred} item(s) deferred past 100/batch cap, click send again to continue.',
       filterAll: 'All ({count})',
       filterMilestone: {
         fixed_term_expired: 'Expired ({count})',

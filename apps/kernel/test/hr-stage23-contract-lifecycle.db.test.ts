@@ -774,6 +774,7 @@ suite('HR Stage 23 contract expiry & Art. 20 queue, SME addendum templates & PDP
     expect(firstSend.queuedCount).toBe(1);
     expect(firstSend.deduplicatedCount).toBe(0);
     expect(firstSend.skippedNoChannelCount).toBe(2);
+    expect(firstSend.deferredCount).toBe(0);
 
     // Dry run AFTER live send: detects the already-queued item as deduplicated
     const dryAfterFirst = await exec<HrContractLifecycleRemindersResult>('owner', 'hr.contract.reminders.send', {

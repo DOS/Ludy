@@ -662,6 +662,7 @@ export const contractRemindersSend = defineCommand({
       queuedCount,
       deduplicatedCount,
       skippedNoChannelCount: skippedItems.length,
+      deferredCount: deferredItems.length,
       items,
     };
   },

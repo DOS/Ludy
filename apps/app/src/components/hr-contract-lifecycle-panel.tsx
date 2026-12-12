@@ -206,6 +206,12 @@ export function HrContractLifecyclePanel({
               deduplicated: f.number(lastDispatch.deduplicatedCount),
               skipped: f.number(lastDispatch.skippedNoChannelCount),
             })}
+            {lastDispatch.deferredCount > 0 && (
+              <>
+                {' '}
+                {t('dispatchDeferredNotice', { deferred: f.number(lastDispatch.deferredCount) })}
+              </>
+            )}
           </Notice>
         </div>
       )}
