@@ -469,13 +469,16 @@ export function SignClosedRecoveryPanel({
   });
 
   // Recomputed each render: at most a few dozen shown rows, and the per-row results arrive one by one.
+  // useQueries matches each result to its own query key (not its position), so a result follows its row when "show
+  // more" shifts the list; the envelope id check below is a guard so a row never takes another contract's details.
   const details: Record<string, ClosedRecoveryDetail> = {};
   const detailStates: Record<string, ClosedRecoveryDetailState> = {};
   visibleRows.forEach((row, index) => {
     const query = detailQueries[index];
+    const data = query?.data?.envelope.id === row.envelopeId ? query.data : undefined;
     detailStates[row.envelopeId] =
-      query?.status === 'success' ? 'ready' : query?.status === 'error' || !detailSupported ? 'error' : 'loading';
-    if (query?.data) details[row.envelopeId] = closedRecoveryDetailFromEnvelope(query.data);
+      query?.status === 'error' || !detailSupported ? 'error' : data ? 'ready' : 'loading';
+    if (data) details[row.envelopeId] = closedRecoveryDetailFromEnvelope(data);
   });
 
   const queue = buildClosedRecoveryQueue({
