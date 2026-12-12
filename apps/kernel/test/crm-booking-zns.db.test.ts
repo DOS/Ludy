@@ -431,7 +431,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     await expect(app.execute('crm.booking.zns_stale_settle', {}, { actor: asUser(o.owner, true), orgId: o.orgId })).rejects.toMatchObject({ status: 403 });
 
     // The worker's own listing names the org, and the sweep settles the one stale row.
-    const listed = await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval \'30 minutes\', 500)');
+    const listed = await workerPool.query<{ org_id: string }>('SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval \'30 minutes\', NULL, 500)');
     expect(listed.rows.map((r) => r.org_id)).toContain(o.orgId);
     const swept = await sweepStaleZnsQueued({ runtime: worker, workerDb: createDb(workerPool) });
     expect(swept.settled).toBeGreaterThanOrEqual(1);
@@ -445,7 +445,7 @@ suite('Zalo ZNS booking reminders within a monthly cap (#6829)', () => {
     // A late delivery job finds the row settled and moves nothing.
     expect(await worker.execute('crm.booking.zns_send_settle', { sendId: stale, status: 'sent', providerMsgId: 'late' }, { actor: SYSTEM, orgId: o.orgId })).toEqual({ settled: false });
     // Nothing stale is left, so the org is no longer in the worker's list and a second sweep runs no command for it.
-    const again = await workerPool.query<{ org_id: string }>("SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval '30 minutes', 500)");
+    const again = await workerPool.query<{ org_id: string }>("SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(pg_catalog.now() - interval '30 minutes', NULL, 500)");
     expect(again.rows.map((r) => r.org_id)).not.toContain(o.orgId);
   });
 });

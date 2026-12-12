@@ -64,21 +64,30 @@ export async function sweepCrmShipmentPii(deps: { runtime: Runtime; workerDb: Db
 // The worker-only definer lists the orgs; the settling is the crm.booking.zns_stale_settle command in each org's system context, which sends nothing. Logs carry counts and org prefixes only.
 export const CRM_ZNS_STALE_CRON = '*/30 * * * *';
 const ZNS_STALE_ORGS = 200;
+const ZNS_STALE_MAX_BATCHES = 20;
 const ZNS_STALE_ACTOR = { type: 'system' as const, component: 'crm.booking.zns' };
 
+// Walks the orgs in id order by a cursor, so an org whose settling keeps failing (or whose CRM app is off) never holds the later ones back. An org with the app off is skipped: its sends are settled when it is switched on again.
 export async function sweepStaleZnsQueued(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<{ orgs: number; settled: number }> {
   const before = new Date(now.getTime() - ZNS_QUEUED_TIMEOUT_MINUTES * 60_000);
-  const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(${before}::timestamptz, ${ZNS_STALE_ORGS}::int)`.execute(deps.workerDb);
+  let after: string | null = null;
   let orgs = 0;
   let settled = 0;
-  for (const row of rows) {
-    try {
-      const done = await deps.runtime.execute<{ settled: number }>('crm.booking.zns_stale_settle', {}, { actor: ZNS_STALE_ACTOR, orgId: row.org_id });
-      settled += done.settled;
-      orgs += 1;
-    } catch (error) {
-      console.warn(`[crm-zns-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+  for (let batch = 0; batch < ZNS_STALE_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.zns_stale_queued_orgs(${before}::timestamptz, ${after}::uuid, ${ZNS_STALE_ORGS}::int) ORDER BY org_id`.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const done = await deps.runtime.execute<{ settled: number }>('crm.booking.zns_stale_settle', {}, { actor: ZNS_STALE_ACTOR, orgId: row.org_id });
+        settled += done.settled;
+        orgs += 1;
+      } catch (error) {
+        console.warn(`[crm-zns-stale] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+      }
     }
+    const last = rows.at(-1);
+    if (rows.length < ZNS_STALE_ORGS || !last) break;
+    after = last.org_id;
   }
   return { orgs, settled };
 }

@@ -704,7 +704,6 @@ const ZNS_STALE_BATCH = 500;
 // a person approves. The worker's own settle only moves a row that is still queued, so a delivery job that wakes up late finds the row settled and changes nothing. Writes an audit row only when it settled some.
 export const bookingZnsStaleSettle = defineCommand({
   name: 'crm.booking.zns_stale_settle',
-  runsWhenOff: 'settles Zalo ZNS sends that stayed queued so the monthly cap and the reminder state stay true while the app is off',
   input: z.strictObject({}),
   risk: 'R1',
   sideEffect: 'internal',
