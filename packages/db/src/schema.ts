@@ -1445,8 +1445,8 @@ export type ConversationAttachmentTable = Refine<
   G.KernelConversationAttachmentTable,
   { kind: (typeof CONVERSATION_KINDS)[number]; state: Generated<(typeof ATTACHMENT_STATES)[number]>; content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null }
 >;
-// Bookings of the public booking page (#1318): requested, then confirmed or refused by the worker.
-export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled'] as const;
+// Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
+export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
 export const BOOKING_REFUSALS = ['taken', 'unavailable'] as const;
 // The Google Meet of a booking (C7, #1375).
 export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as const;

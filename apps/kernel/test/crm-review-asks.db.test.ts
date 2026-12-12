@@ -234,12 +234,13 @@ suite('Google review ask after delivery or booking (#8180)', () => {
 
     const addBooking = async (
       partyId: string,
-      opts: { endedHoursAgo: number; status?: 'confirmed' | 'cancelled'; partyUnverified?: boolean },
+      opts: { endedHoursAgo: number; status?: 'confirmed' | 'cancelled' | 'no_show'; partyUnverified?: boolean },
     ) => {
       const bookingId = randomUUID();
       const calEventId = randomUUID();
       const status = opts.status ?? 'confirmed';
       const isCancelled = status === 'cancelled';
+      const isNoShow = status === 'no_show';
       const endsAt = new Date(Date.now() - opts.endedHoursAgo * 3_600_000);
       const startsAt = new Date(endsAt.getTime() - 30 * 60_000);
       const cancelledAt = isCancelled ? new Date(endsAt.getTime() - 3_600_000) : null;
@@ -251,8 +252,14 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       await rows(
         `INSERT INTO ludy_crm.booking (org_id, id, event_type_id, calendar_event_id, starts_at, ends_at, status, cancelled_at, time_zone, party_id, party_unverified)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'Asia/Ho_Chi_Minh', $9, $10)`,
-        [orgId, bookingId, eventTypeId, calEventId, startsAt, endsAt, status, cancelledAt, partyId, opts.partyUnverified ?? false],
+        [orgId, bookingId, eventTypeId, calEventId, startsAt, endsAt, isNoShow ? 'confirmed' : status, cancelledAt, partyId, opts.partyUnverified ?? false],
       );
+      if (isNoShow) {
+        await rows(
+          `UPDATE ludy_crm.booking SET status = 'no_show', no_show_at = $3, no_show_by = $4 WHERE org_id = $1 AND id = $2`,
+          [orgId, bookingId, new Date(endsAt.getTime() + 60_000), owner],
+        );
+      }
       return bookingId;
     };
 
@@ -422,6 +429,11 @@ suite('Google review ask after delivery or booking (#8180)', () => {
        VALUES ($1, ludy_kernel.mail_address_hash('optout@revask.test'), 'all', 'unsubscribe_all')`,
       [o.orgId],
     );
+
+    // No-show booking ended 30 hours ago (#8185 regression): MUST be excluded from attended-visit review asks!
+    const pNoShow = await o.createParty('Khách không đến', 'noshow@revask.test');
+    await o.addThread(pNoShow, { provider: 'email' });
+    await o.addBooking(pNoShow, { endedHoursAgo: 30, status: 'no_show' });
 
     // 1. Browser UI list + Home line (AI off) select ALL 4 non-gated customers + pExpiredAsk and NONE of the excluded ones!
     const uiList = await rt.query<ReviewAsksList>('crm.review_asks.list', {}, { actor: asUser(o.owner), orgId: o.orgId });

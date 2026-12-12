@@ -334,7 +334,9 @@ export function DealBookings({ deal, canEdit }: { deal: { id: string; title: str
               <span className="font-medium text-foreground">{whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale)}</span>
               <span>{b.eventType.title}</span>
               <span className="text-muted-foreground">{b.visitor.name ?? tb('erased')}</span>
-              <Badge variant={b.status === 'confirmed' ? 'success' : 'outline'}>{tb(`status.${b.status === 'confirmed' ? 'confirmed' : 'cancelled'}`)}</Badge>
+              <Badge variant={b.status === 'confirmed' ? 'success' : b.status === 'no_show' ? 'warning' : 'outline'}>
+                {tb(`status.${b.status === 'confirmed' ? 'confirmed' : b.status === 'no_show' ? 'no_show' : 'cancelled'}`)}
+              </Badge>
               {b.deal?.source === 'page' && (
                 <Badge variant="outline" data-testid="deal-booking-via-link">
                   {t('viaLink')}

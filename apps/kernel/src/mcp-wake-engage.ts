@@ -11,6 +11,7 @@
 //   engage.reply_window_closing     the platform's reply window closes within N hours (default 3)                     window: the day it closes
 //   engage.quote_unanswered         the follow-up of a sent quote, raised after N days (default 5), with the deal's amount and currency   window: the day the quote was sent
 //   engage.booking_tomorrow         a confirmed booking that starts tomorrow                                          window: the day of the booking
+//   engage.booking_no_show          an ended booking marked no-show in the last week                                  window: the day of the booking
 //   engage.email_campaign_sent      an Email campaign that finished sending in the last week (from email.mcp.campaigns)  window: the day it finished
 //   engage.email_marketing_paused   the org's marketing guard paused all campaigns (from email.mcp.campaigns)               window: the day it paused
 //   social.post_comment_new         a comment under a published post, in the last day                                 window: the day it arrived
@@ -104,6 +105,7 @@ export function crmItems(read: EngageWakeCrm, opts: { includeQuietCustomers?: bo
     if (dealAmount !== null) out.push(item('engage.quote_unanswered', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, since: s.sinceOn, deal_amount: dealAmount, currency: currencyWord(s.currency) }));
   }
   for (const b of read.bookingsTomorrow) out.push(item('engage.booking_tomorrow', b.bookingId, b.on, { booking_id: b.bookingId, on: b.on }));
+  for (const b of read.bookingsNoShow) out.push(item('engage.booking_no_show', b.bookingId, b.on, { booking_id: b.bookingId, event_type_id: b.eventTypeId, on: b.on }));
   if (opts.includeQuietCustomers !== false) {
     for (const q of read.quietCustomers) {
       // Keyed by (partyId, lastContactOn) so each quiet customer wakes Dy at most once per 60-day quiet window (#6831).
@@ -306,7 +308,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -350,11 +352,13 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           (pages) => ({
             quoteSteps: pages.flatMap((p) => p.quoteSteps),
             bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow),
+            bookingsNoShow: pages.flatMap((p) => p.bookingsNoShow),
             quietCustomers: pages.flatMap((p) => p.quietCustomers),
           }),
           (p) =>
             p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
             p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
+            p.bookingsNoShow.length >= ENGAGE_WAKE_ROWS_MAX ||
             (inboxOn && p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX),
         );
         if (crm) {

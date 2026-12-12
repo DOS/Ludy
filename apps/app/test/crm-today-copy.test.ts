@@ -11,6 +11,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'crm.nextStepsMore', params: { count: 4 } },
   { key: 'crm.dealClosesToday', params: {} },
   { key: 'crm.booking', params: { time: '14:30' } },
+  { key: 'crm.bookingEndedNoShowCheck', params: {} },
 ];
 
 // The keys come from the read at run time, so the translator is used with plain text keys.
@@ -41,5 +42,6 @@ describe('the CRM items of Home, in words', () => {
     expect(en('today.items.crm.nextStepsMore', { count: 1 })).toBe('1 more deal needs a follow-up');
     expect(en('today.items.crm.nextStepsMore', { count: 4 })).toBe('4 more deals need a follow-up');
     expect(vi('today.items.crm.booking', { time: '14:30' })).toBe('Lịch hẹn lúc 14:30');
+    expect(vi('today.items.crm.bookingEndedNoShowCheck')).toBe('Lịch hẹn vừa xong: khách có đến không?');
   });
 });

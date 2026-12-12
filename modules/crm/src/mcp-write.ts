@@ -5,6 +5,7 @@
 // a next step's status. Not here, because they leave Ludy or move money (R2 and R3, proposals in E4): sending a quote, accepting or declining one, a payment, an invoice.
 import { defineCommand, type CommandDef } from '@ludy/kernel-runtime';
 import { zMcpDealUpdate } from '@ludy/kernel-contract';
+import { bookingLinkDeal, bookingMarkNoShow } from './bookings.ts';
 import { dealCreate, dealMove, dealUpdateByGrant } from './deals.ts';
 import { nextStepDone, nextStepSnooze } from './next-steps.ts';
 import { quoteRevise, quoteSave } from './quotes.ts';
@@ -34,5 +35,7 @@ export const mcpQuoteSave = twin('crm.mcp.quote_save', quoteSave);
 export const mcpQuoteRevise = twin('crm.mcp.quote_revise', quoteRevise);
 export const mcpNextStepDone = twin('crm.mcp.next_step_done', nextStepDone);
 export const mcpNextStepSnooze = twin('crm.mcp.next_step_snooze', nextStepSnooze);
+export const mcpBookingMarkNoShow = twin('crm.mcp.booking_mark_no_show', bookingMarkNoShow);
+export const mcpBookingLinkDeal = twin('crm.mcp.booking_link_deal', bookingLinkDeal);
 
-export const mcpCrmWriteCommands = [mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze];
+export const mcpCrmWriteCommands = [mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal];

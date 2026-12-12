@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'acme' }),
+  useSearch: () => ({}),
   Link: ({ children, to, hash, ...rest }: { children?: ReactNode; to?: string; hash?: string }) => (
     <a href={`${to ?? ''}${hash ? `#${hash}` : ''}`} {...(rest as object)}>
       {children}
@@ -240,6 +241,8 @@ const makeBooking = (over: Partial<BookingItem> = {}): BookingItem => ({
   meeting: { state: 'none', url: null },
   deal: null,
   dealSuggestions: [],
+  noShowAt: null,
+  rebookInvitedAt: null,
   ...over,
 });
 

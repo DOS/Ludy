@@ -62,12 +62,22 @@ export const crmWakeFacts = defineQuery({
       ORDER BY b.starts_at, b.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
+    const noShowBookings = await sql<{ booking_id: string; event_type_id: string; on: string }>`
+      SELECT b.id AS booking_id, b.event_type_id, (b.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS on
+      FROM ludy_crm.booking b
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.status = 'no_show'
+        AND b.no_show_at >= ${raisedSince}::timestamptz
+      ORDER BY b.no_show_at DESC, b.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
     const quiet = await queryQuietCustomers(ctx, { limit: ENGAGE_WAKE_ROWS_MAX, offset: input.offset, now });
 
     // Held to the contract before it leaves: ids, days, channel enum and an amount; never names, titles or messages.
     return zEngageWakeCrm.parse({
       quoteSteps: steps.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, sinceOn: r.since_on, dealAmount: r.amount, currency: r.currency })),
       bookingsTomorrow: bookings.rows.map((r) => ({ bookingId: r.booking_id, on: r.on })),
+      bookingsNoShow: noShowBookings.rows.map((r) => ({ bookingId: r.booking_id, eventTypeId: r.event_type_id, on: r.on })),
       quietCustomers: quiet.map((q) => ({
         partyId: q.partyId,
         dealId: q.dealId,

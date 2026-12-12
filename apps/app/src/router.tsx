@@ -999,8 +999,10 @@ const tasksRoute = createRoute({
   },
   component: TasksPage,
 });
-// The bookings of the public booking page (#1320), with the crm module.
-const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', component: BookingsPage });
+const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past' } =>
+  search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {};
+// The bookings of the public booking page (#1320, #8185), with the crm module.
+const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', validateSearch: parseBookingsSearch, component: BookingsPage });
 const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string } =>
   typeof search.c === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.c)
     ? { c: search.c.toLowerCase() }

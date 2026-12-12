@@ -19,7 +19,7 @@ import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote,
 import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -262,6 +262,41 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       command: mcpNextStepSnooze,
       outputSchema: stepsSchema,
       project: steps,
+    }),
+    tool({
+      name: 'ludy_booking_mark_no_show',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Mark an ended booking no-show (or undo within 24 hours)',
+      description: `Marks ONE ended confirmed booking (bookingId from ludy_bookings_list) as no_show (noShow: true, default), or undoes it back to confirmed within 24 hours (noShow: false). Refuses bookings that have not ended yet, cancelled bookings, or undo after 24 hours. ${LIMIT}${NEVER}`,
+      command: mcpBookingMarkNoShow,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          bookingId: ID,
+          status: { enum: ['confirmed', 'no_show'] },
+          noShowAt: NS,
+        },
+        required: ['bookingId', 'status', 'noShowAt'],
+      },
+      project: (v) => pick(v, ['bookingId', 'status', 'noShowAt']),
+    }),
+    tool({
+      name: 'ludy_booking_link_deal',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Link a booking to a deal',
+      description: `Links ONE confirmed, cancelled or no-show booking (bookingId from ludy_bookings_list) to ONE sales deal (dealId from ludy_deals_list) with deal_link_source "manual". Never unlinks or alters the booking time or guest. ${LIMIT}${NEVER}`,
+      command: mcpBookingLinkDeal,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          bookingId: ID,
+          dealId: NS,
+        },
+        required: ['bookingId', 'dealId'],
+      },
+      project: (v) => pick(v, ['bookingId', 'dealId']),
     }),
     tool({
       name: 'ludy_order_shipment_quote',

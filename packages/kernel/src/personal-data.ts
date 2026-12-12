@@ -3874,6 +3874,16 @@ export const personalDataErase = defineCommand({
            AND ev.kind = 'booking' AND ev.title IS DISTINCT FROM pg_catalog.left(et.title, 200)
         RETURNING ev.id`.execute(ctx.trx);
       add('ludy_kernel.calendar_event.title', retitled.length);
+      // Clear optional free-text note inside queued/sent rebook invite mail payloads for erased bookings (#8185).
+      const { rows: clearedRebookMails } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.mail_message
+           SET payload = NULL
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND source = 'crm.booking.rebook_invite'
+           AND source_id = ANY(${bookings.map((b) => b.id)}::uuid[])
+           AND payload IS NOT NULL
+        RETURNING id`.execute(ctx.trx);
+      add('ludy_kernel.mail_message.payload', clearedRebookMails.length);
     }
     // Dy's words before a booking name the contact and its deals, and the contact is matched by email or phone of the booking, of its own record or of one of its contact points: the words go with
     // a forgotten contact too, by the booking's link to it (the booking keeps its state, now a brief with the facts alone).
@@ -3890,9 +3900,10 @@ export const personalDataErase = defineCommand({
         add('ludy_crm.booking.prep_points', Number(b.prep_points));
       }
     }
-    // Any engage proposals referencing an erased party (such as crm.booking.create_approved, whose payload may hold a
-    // free-text note): blank their payloads and reject pending ones via the definer sweep (#6604).
-    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0) {
+    // Any engage proposals referencing an erased party or erased booking (such as crm.booking.create_approved and
+    // crm.booking.rebook_invite_approved, whose payloads may hold a free-text note): blank their payloads and reject
+    // pending ones via the definer sweep (#6604, #8185).
+    if (partyIdList.length > 0 || forgottenCpPartyIds.length > 0 || bookings.length > 0) {
       const { rows: swept } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
       const erasedProposals = Number(swept[0]?.n ?? 0);
       if (erasedProposals > 0) add('ludy_kernel.proposal.payload', erasedProposals);

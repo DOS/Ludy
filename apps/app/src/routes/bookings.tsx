@@ -3,16 +3,18 @@
 // and admins may see the whole org's. A host (or an owner or admin) cancels a booking, or moves it to another free slot
 // of its type; the visitor is mailed with a new link. Times show in the viewer's own zone; each row names its hosts.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useParams } from '@tanstack/react-router';
-import { useState } from 'react';
+import { Link, useParams, useSearch } from '@tanstack/react-router';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { ENGAGE_WAKE_ROWS_MAX, type BookingItem, type ReviewAskCandidate, type ReviewLinkItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@ludy/ui/components/dialog';
+import { Label } from '@ludy/ui/components/label';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { BookingCreateDialog } from '../components/booking-create-dialog.tsx';
 import { BookingDeal } from '../components/booking-deal.tsx';
@@ -34,9 +36,13 @@ import { SlotPicker, whenOf } from './booking-page.tsx';
 type Period = 'upcoming' | 'past';
 type Scope = 'mine' | 'org';
 
-const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.crm.bookings.list.key() });
+const refresh = () => {
+  void queryClient.invalidateQueries({ queryKey: orpc.crm.bookings.list.key() });
+  void queryClient.invalidateQueries({ queryKey: orpc.today.key() });
+};
 // How often the list is read again while a booking's Google Meet is pending.
 const MEET_POLL_MS = 5_000;
+const NO_SHOW_UNDO_WINDOW_MS = 86_400_000;
 
 function Actions({ booking, slug, zone, when }: { booking: BookingItem; slug: string; zone: string; when: string }) {
   const t = useTranslations('bookings');
@@ -149,12 +155,27 @@ function BookingRow({
   const tn = useTranslations('notes');
   const tCommon = useTranslations('common');
   const [notesOpen, setNotesOpen] = useState(false);
+  const [rebookOpen, setRebookOpen] = useState(false);
+  const [rebookNote, setRebookNote] = useState('');
   const { userId } = useMe();
   const confirmContact = useMutation(orpc.crm.bookings.confirmContact.mutationOptions({ onSuccess: () => void refresh() }));
   const confirmZns = useMutation(orpc.crm.bookings.confirmZnsConsent.mutationOptions({ onSuccess: () => void refresh() }));
+  const markNoShow = useMutation(orpc.crm.bookings.markNoShow.mutationOptions({ onSuccess: () => void refresh() }));
+  const rebookInvite = useMutation(
+    orpc.crm.bookings.rebookInvite.mutationOptions({
+      onSuccess: () => {
+        setRebookOpen(false);
+        setRebookNote('');
+        void refresh();
+      },
+    }),
+  );
   const when = whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale);
   const name = `${b.eventType.title}, ${when}`;
   const rowLabel = b.visitor.name ? `${b.visitor.name}, ${name}` : name;
+  const ended = Date.parse(b.endsAt) <= now;
+  const canUndoNoShow = b.status === 'no_show' && b.noShowAt !== null && now - Date.parse(b.noShowAt) <= NO_SHOW_UNDO_WINDOW_MS;
+  const canRebookInvite = editor && (b.status === 'no_show' || b.status === 'cancelled') && b.rebookInvitedAt === null && b.eventType.active && b.visitor.email !== null;
   return (
     <>
       <TableRow data-testid="booking-row">
@@ -259,45 +280,137 @@ function BookingRow({
           )}
         </TableCell>
         <TableCell>
-          <Badge variant={b.status === 'confirmed' ? 'success' : 'outline'}>{t(`status.${b.status === 'confirmed' ? 'confirmed' : 'cancelled'}`)}</Badge>
-        </TableCell>
-        <TableCell>
-          <div className="flex flex-wrap items-start gap-1">
-            {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} when={when} />}
-            {editor && b.status === 'confirmed' && reviewAsk && reviewLinks.length > 0 && (
-              <ReviewAskButton
-                slug={slug}
-                conversationId={reviewAsk.conversationId}
-                reviewLinks={reviewLinks}
-                draftForUrl={(url) => t('reviewAskDraft', { url })}
-                label={t('reviewAsk')}
-                ariaLabel={t('reviewAskOf', { name: rowLabel })}
-                locationLabel={t('reviewAskLocation')}
-                handoffError={t('reviewAskHandoffError')}
-                testId="booking-review-ask"
-              />
-            )}
-            {/* "Ghi lại cuộc họp này" (L1, #2587): opens the new-meeting screen prefilled and linked to this booking's contact and calendar event. It creates nothing
-                by itself: the recorder still confirms the recording notice there. Offered to the host whose calendar holds the booking (a link only takes the caller's own event). */}
-            {meetingsInstalled() && b.status === 'confirmed' && b.hostUserId === userId && (
-              <Link
-                to="/o/$slug/meetings/record"
-                params={{ slug }}
-                search={{ title: [b.eventType.title, b.visitor.name].filter(Boolean).join(' - '), calendarEventId: b.calendarEventId, ...(b.partyId && !b.partyUnverified ? { partyId: b.partyId } : {}) }}
-                className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}
-                data-testid="booking-record-meeting"
-              >
-                {t('recordMeeting')}
-              </Link>
-            )}
-            {notesInstalled() && (
-              <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setNotesOpen(true)} aria-label={tn('panel.toggleOf', { name })}>
-                {tn('panel.title')}
-              </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge
+              variant={b.status === 'confirmed' ? 'success' : b.status === 'no_show' ? 'warning' : 'outline'}
+              data-testid={b.status === 'no_show' ? 'booking-status-no-show' : undefined}
+            >
+              {t(`status.${b.status === 'confirmed' ? 'confirmed' : b.status === 'no_show' ? 'no_show' : 'cancelled'}`)}
+            </Badge>
+            {b.rebookInvitedAt !== null && (
+              <Badge variant="outline" data-testid="booking-rebook-invited">
+                {t('rebookInvited')}
+              </Badge>
             )}
           </div>
         </TableCell>
+        <TableCell>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-start gap-1">
+              {b.status === 'confirmed' && Date.parse(b.startsAt) > now && <Actions booking={b} slug={slug} zone={zone} when={when} />}
+              {editor && b.status === 'confirmed' && ended && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  loading={markNoShow.isPending}
+                  onClick={() => markNoShow.mutate({ bookingId: b.id, noShow: true })}
+                  aria-label={t('markNoShowOf', { name: rowLabel })}
+                  data-testid="booking-mark-no-show"
+                >
+                  {t('markNoShow')}
+                </Button>
+              )}
+              {editor && canUndoNoShow && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  loading={markNoShow.isPending}
+                  onClick={() => markNoShow.mutate({ bookingId: b.id, noShow: false })}
+                  aria-label={t('undoNoShowOf', { name: rowLabel })}
+                  data-testid="booking-undo-no-show"
+                >
+                  {t('undoNoShow')}
+                </Button>
+              )}
+              {canRebookInvite && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  onClick={() => {
+                    rebookInvite.reset();
+                    setRebookNote('');
+                    setRebookOpen(true);
+                  }}
+                  aria-label={t('rebookInviteOf', { name: rowLabel })}
+                  data-testid="booking-rebook-invite"
+                >
+                  {t('rebookInvite')}
+                </Button>
+              )}
+              {editor && b.status === 'confirmed' && reviewAsk && reviewLinks.length > 0 && (
+                <ReviewAskButton
+                  slug={slug}
+                  conversationId={reviewAsk.conversationId}
+                  reviewLinks={reviewLinks}
+                  draftForUrl={(url) => t('reviewAskDraft', { url })}
+                  label={t('reviewAsk')}
+                  ariaLabel={t('reviewAskOf', { name: rowLabel })}
+                  locationLabel={t('reviewAskLocation')}
+                  handoffError={t('reviewAskHandoffError')}
+                  testId="booking-review-ask"
+                />
+              )}
+              {/* "Ghi lại cuộc họp này" (L1, #2587): opens the new-meeting screen prefilled and linked to this booking's contact and calendar event. It creates nothing
+                  by itself: the recorder still confirms the recording notice there. Offered to the host whose calendar holds the booking (a link only takes the caller's own event). */}
+              {meetingsInstalled() && b.status === 'confirmed' && b.hostUserId === userId && (
+                <Link
+                  to="/o/$slug/meetings/record"
+                  params={{ slug }}
+                  search={{ title: [b.eventType.title, b.visitor.name].filter(Boolean).join(' - '), calendarEventId: b.calendarEventId, ...(b.partyId && !b.partyUnverified ? { partyId: b.partyId } : {}) }}
+                  className={cn(buttonVariants({ size: 'sm', variant: 'outline' }), 'max-md:min-h-11')}
+                  data-testid="booking-record-meeting"
+                >
+                  {t('recordMeeting')}
+                </Link>
+              )}
+              {notesInstalled() && (
+                <Button size="sm" variant="ghost" className="max-md:min-h-11" onClick={() => setNotesOpen(true)} aria-label={tn('panel.toggleOf', { name })}>
+                  {tn('panel.title')}
+                </Button>
+              )}
+            </div>
+            {markNoShow.error && <ErrorText>{errorMessage(markNoShow.error)}</ErrorText>}
+          </div>
+        </TableCell>
       </TableRow>
+      <Dialog open={rebookOpen} onOpenChange={(open) => !open && setRebookOpen(false)}>
+        <DialogContent closeLabel={tCommon('close')} data-testid="booking-rebook-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('rebookInviteTitle')}</DialogTitle>
+            <DialogDescription>{t('rebookInviteDesc', { title: b.eventType.title })}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor={`rebook-note-${b.id}`}>{t('rebookInviteNote')}</Label>
+            <Textarea
+              id={`rebook-note-${b.id}`}
+              value={rebookNote}
+              onChange={(event) => setRebookNote(event.target.value)}
+              maxLength={500}
+              rows={3}
+              placeholder={t('rebookInviteNotePlaceholder')}
+              data-testid="booking-rebook-note"
+            />
+          </div>
+          {rebookInvite.error && <ErrorText>{errorMessage(rebookInvite.error)}</ErrorText>}
+          <DialogFooter>
+            <Button size="sm" variant="outline" className="max-md:min-h-11" onClick={() => setRebookOpen(false)}>
+              {tCommon('cancel')}
+            </Button>
+            <Button
+              size="sm"
+              className="max-md:min-h-11"
+              loading={rebookInvite.isPending}
+              onClick={() => rebookInvite.mutate({ bookingId: b.id, ...(rebookNote.trim() ? { note: rebookNote.trim() } : {}) })}
+              data-testid="booking-rebook-send"
+            >
+              {t('rebookInviteSend')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {notesInstalled() && (
         <Sheet open={notesOpen} onOpenChange={setNotesOpen}>
           <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="booking-notes-sheet">
@@ -325,11 +438,15 @@ function BookingRow({
 
 export function BookingsPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const search = useSearch({ strict: false }) as { period?: Period };
   const t = useTranslations('bookings');
   const tCommon = useTranslations('common');
   const { locale } = useLocaleSetting();
   const [zone] = useState(visitorTimeZone);
-  const [period, setPeriod] = useState<Period>('upcoming');
+  const [period, setPeriod] = useState<Period>(search.period === 'past' ? 'past' : 'upcoming');
+  useEffect(() => {
+    if (search.period === 'past' || search.period === 'upcoming') setPeriod(search.period);
+  }, [search.period]);
   const [scope, setScope] = useState<Scope>('mine');
   const [createOpen, setCreateOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
