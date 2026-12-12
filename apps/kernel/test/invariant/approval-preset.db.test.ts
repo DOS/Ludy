@@ -319,7 +319,9 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     const hasPartyFillContact = registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved');
     const hasShareInfo = registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved');
-    const expectedPolicyVersion = 29 + Number(hasPartyFillContact) + Number(hasShareInfo);
+    // The pack-level proposal twin of the occasion campaign pack (#8177, step 0) takes its policy the same way, so each pending twin adds one only once registered.
+    const hasOccasionPack = registeredPolicies.some((p) => p.command === 'social.occasion.pack_apply_approved');
+    const expectedPolicyVersion = 29 + Number(hasPartyFillContact) + Number(hasShareInfo) + Number(hasOccasionPack);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

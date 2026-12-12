@@ -133,6 +133,8 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
       // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window (R2: it runs only from an approved proposal, as the approver).
       'kernel.conversation.request_info_approved': 'ludy.engage.write',
+      // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
+      'social.occasion.pack_apply_approved': 'ludy.engage.write',
     };
     const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
