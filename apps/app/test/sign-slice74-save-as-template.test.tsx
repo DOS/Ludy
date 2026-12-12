@@ -442,6 +442,7 @@ describe('counterparty dossier print tab styling and open flow (#8381)', () => {
       expect(fakeAnchor.download).toBe('dossier.html');
       expect(fakeAnchor.rel).toBe('noopener');
       expect(fakeAnchor.click).toHaveBeenCalledTimes(1);
+      expect(fakeAnchor.remove).toHaveBeenCalledTimes(1);
       vitest.advanceTimersByTime(1000);
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:dossier-74');
     } finally {
