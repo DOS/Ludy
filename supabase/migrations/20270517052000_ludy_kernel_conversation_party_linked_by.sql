@@ -89,7 +89,7 @@ BEGIN
   END IF;
 END $$;
 
--- Row shape helper, restated whole from 20270515230000 with `party_linked_by` enforced on `ludy_kernel.conversation` (#8188).
+-- Row shape helper, restated whole from 20270517040000 with `party_linked_by` enforced on `ludy_kernel.conversation` (#8188).
 CREATE OR REPLACE FUNCTION ludy_kernel.mcp_write_row_ok(p_kind text, p_table text, p_op text, p_old jsonb, p_new jsonb, p_grantor uuid) RETURNS boolean
 LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -161,6 +161,27 @@ BEGIN
         AND p_new ->> 'created_by' = p_grantor::text AND p_new ->> 'published_version' IS NULL AND p_new ->> 'archived_at' IS NULL
       WHEN p_table = 'ludy_crm.quote_line' THEN
         p_op IN ('INSERT', 'DELETE')
+      WHEN p_table = 'ludy_crm.sales_order_shipment' THEN
+        p_op = 'INSERT'
+        AND p_new ->> 'carrier' = 'ghn'
+        AND p_new ->> 'status' = 'quoting'
+        AND p_new ->> 'quoted_fee_vnd' ~ '^0(?:\.0+)?$'
+        AND p_new ->> 'actual_fee_vnd' IS NULL
+        AND p_new ->> 'tracking_code' IS NULL
+        AND p_new ->> 'carrier_order_id' IS NULL
+        AND p_new ->> 'expected_delivery_at' IS NULL
+        AND p_new ->> 'error_code' IS NULL
+        AND p_new ->> 'proposal_id' IS NULL
+        AND p_new ->> 'quoted_at' IS NULL
+        AND p_new ->> 'settled_at' IS NULL
+        AND p_new ->> 'pii_redacted_at' IS NULL
+        AND p_new ->> 'status_at' IS NULL
+        AND p_new -> 'status_history' = '[]'::jsonb
+        AND p_new ->> 'cod_collected_vnd' IS NULL
+        AND p_new ->> 'last_polled_at' IS NULL
+        AND p_new ->> 'next_poll_after' IS NULL
+        AND p_new ->> 'poll_backoff_count' = '0'
+        AND p_new ->> 'created_by' = p_grantor::text
       ELSE false
     END;
   ELSIF p_kind = 'mcp_ads_draft' THEN
