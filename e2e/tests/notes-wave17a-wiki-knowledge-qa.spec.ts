@@ -123,9 +123,11 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
   });
 
   await test.step('Step 2: Create a private note, ask @Vy Knowledge Base Q&A, verify citation chip & jump to note', async () => {
+    const previousNoteId = new URL(page.url()).searchParams.get('note') ?? '';
     await page.getByRole('button', { name: 'Ghi chú mới', exact: true }).first().click();
     const titleInput = page.getByLabel('Tiêu đề', { exact: true });
-    await expect(titleInput).toBeVisible();
+    await expect(titleInput).toHaveValue('Ghi chú mới', { timeout: 10_000 });
+    await expect.poll(() => new URL(page.url()).searchParams.get('note')).not.toBe(previousNoteId);
     await titleInput.fill(privatePolicyTitle);
     const bodyInput = page.getByLabel('Nội dung', { exact: true });
     await bodyInput.fill('Thời hạn bảo hành thiết bị tiêu chuẩn là 12 tháng kể từ ngày bàn giao.');
@@ -133,6 +135,7 @@ test('Wave 17A full flow: collaborative Wiki, 2-level sub-pages, @Vy Knowledge Q
 
     privateNoteId = new URL(page.url()).searchParams.get('note') ?? '';
     expect(privateNoteId).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(privateNoteId).not.toBe(previousNoteId);
 
     // Open @Vy Knowledge Q&A modal from Notes header.
     await page.getByTestId('notes-ask-vy-btn').click();

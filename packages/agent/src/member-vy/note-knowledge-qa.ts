@@ -178,11 +178,12 @@ export function checkNoteKnowledgeQa(
     rawAnswer.replace(BARE_URL_RE, ' '),
     NOTE_KNOWLEDGE_QA_LIMITS.maxAnswerChars,
   );
+  const groundedTexts = sources.map((s) => `${s.title} ${s.excerpt}`);
   if (
     cleaned.length === 0 ||
     hasPromptTagLeak(cleaned) ||
     hasAutonomousActionDirective(cleaned) ||
-    hasObfuscatedContactOrLink(cleaned, [])
+    hasObfuscatedContactOrLink(cleaned, groundedTexts)
   ) {
     throw new NoteKnowledgeQaError('KNOWLEDGE_QA_UNPARSABLE');
   }

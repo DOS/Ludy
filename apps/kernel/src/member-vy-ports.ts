@@ -4347,13 +4347,16 @@ export async function runNotesKnowledgeQa(
     as,
   );
 
-  const fallback = (ai: 'off' | 'budget' | 'unavailable'): NoteKnowledgeQaResult => {
-    const det = deterministicKnowledgeQaAnswer(input.question, sources, language);
+  const fallback = (
+    ai: 'off' | 'budget' | 'unavailable',
+    currentSources: readonly NoteKnowledgeCitation[] = sources,
+  ): NoteKnowledgeQaResult => {
+    const det = deterministicKnowledgeQaAnswer(input.question, currentSources, language);
     return {
       ai,
       answer: det.answer,
       citations: det.citations,
-      matchedCount: sources.length,
+      matchedCount: currentSources.length,
       tainted: false,
     };
   };
@@ -4445,6 +4448,11 @@ export async function runNotesKnowledgeQa(
       throw error;
     }
 
+    // Fail closed if any source fed to the model was revoked, unshared, or trashed mid-run:
+    // never return model text synthesized from a no-longer-readable note.
+    const latestIds = new Set(latestSources.map((s) => s.noteId));
+    const anySourceRevoked = sources.some((s) => !latestIds.has(s.noteId));
+
     // Strict deterministic allowlist: map cited noteIds ONLY against caller-retrieved notes still readable now.
     const initialIds = new Set(sources.map((s) => s.noteId));
     const liveById = new Map(latestSources.filter((s) => initialIds.has(s.noteId)).map((s) => [s.noteId, s]));
@@ -4457,20 +4465,23 @@ export async function runNotesKnowledgeQa(
     // Store counts only in member_vy_result (ADR-0049: zero question text, zero note titles or excerpts).
     const countsJson = JSON.stringify({
       ...result.counts,
-      citationCount: validatedCitations.length,
+      citationCount: anySourceRevoked ? 0 : validatedCitations.length,
       droppedCitations:
         result.counts.droppedCitations + (result.parsed.citedNoteIds.length - validatedCitations.length),
     });
     const stoppedCode = await storeNotesVyReady(deps, as, 'notes-knowledge-qa', runId, countsJson, 1);
     if (stoppedCode !== null) {
-      return fallback('off');
+      return fallback('off', latestSources);
+    }
+    if (anySourceRevoked) {
+      return fallback('unavailable', latestSources);
     }
 
     return {
       ai: 'used',
       answer: result.parsed.answer,
       citations: validatedCitations,
-      matchedCount: sources.length,
+      matchedCount: latestSources.length,
       tainted: true,
     };
   } finally {

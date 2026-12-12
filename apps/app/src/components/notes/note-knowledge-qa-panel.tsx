@@ -61,6 +61,7 @@ export function NoteKnowledgeQaPanel({
   const [question, setQuestion] = useState(initialQuestion);
   const [result, setResult] = useState<NoteKnowledgeQaResult | null>(initialResult);
   const prevOpenRef = useRef(open);
+  const prevSlugRef = useRef(slug);
 
   const askMutation = useMutation({
     mutationFn: async (q: string) =>
@@ -71,8 +72,20 @@ export function NoteKnowledgeQaPanel({
     onSuccess: (data) => {
       setResult(data);
     },
+    onError: () => {
+      setResult(null);
+    },
   });
   const resetMutation = askMutation.reset;
+
+  useEffect(() => {
+    if (prevSlugRef.current !== slug) {
+      prevSlugRef.current = slug;
+      setQuestion('');
+      setResult(null);
+      resetMutation();
+    }
+  }, [slug, resetMutation]);
 
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
@@ -103,7 +116,7 @@ export function NoteKnowledgeQaPanel({
       <DialogContent
         closeLabel={tCommon('close')}
         initialFocus={inputRef}
-        className="max-h-[90dvh] max-w-2xl overflow-y-auto"
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"
         data-testid="note-knowledge-qa-dialog"
       >
         <DialogHeader>
@@ -114,7 +127,7 @@ export function NoteKnowledgeQaPanel({
           <DialogDescription>{t('description')}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <form
             className="flex flex-col gap-2 sm:flex-row"
             onSubmit={(event) => {

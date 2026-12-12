@@ -759,6 +759,7 @@ export const notesVyKnowledgeSearch = defineQuery({
     const userId = userOf(ctx.actor);
     const questionSlice = input.question.trim().slice(0, 200);
     const keywords = extractKnowledgeKeywords(questionSlice);
+    const rankQuery = keywords.length > 0 ? keywords.join(' ') : questionSlice;
     const candidateLimit = Math.min(40, Math.max(input.limit * 4, 24));
     const ilikeFallback = `%${escapeIlikePattern(questionSlice.slice(0, 64))}%`;
 
@@ -771,6 +772,9 @@ export const notesVyKnowledgeSearch = defineQuery({
       .where((eb) => eb.or([eb('author_user_id', '=', userId), eb('visibility', '=', 'org')]))
       .where((eb) => {
         const predicates = [sql<boolean>`note.search @@ ludy_kernel.search_query(${questionSlice})`];
+        if (rankQuery !== questionSlice) {
+          predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${rankQuery})`);
+        }
         for (const kw of keywords) {
           predicates.push(sql<boolean>`note.search @@ ludy_kernel.search_query(${kw})`);
         }
@@ -780,7 +784,7 @@ export const notesVyKnowledgeSearch = defineQuery({
         }
         return eb.or(predicates);
       })
-      .orderBy(sql`COALESCE(pg_catalog.ts_rank(note.search, ludy_kernel.search_query(${questionSlice})), 0)`, 'desc')
+      .orderBy(sql`COALESCE(pg_catalog.ts_rank(note.search, ludy_kernel.search_query(${rankQuery})), 0)`, 'desc')
       .orderBy('updated_at', 'desc')
       .orderBy('id', 'asc')
       .limit(candidateLimit)

@@ -186,8 +186,9 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
     expect(sharedHit?.excerpt.length).toBeGreaterThan(0);
     expect(sharedHit?.excerpt.length).toBeLessThanOrEqual(320);
 
-    // 2. Owner, admin, bob, and viewer NEVER see Alice's private secret note.
-    for (const other of [owner, admin, bob, viewer]) {
+    // 2. Owner, admin, and bob see sharedOrgId but NEVER Alice's private note; viewer sees neither
+    // (under note_read RESTRICTIVE RLS, visibility='org' requires role IN ('owner','admin','member')).
+    for (const other of [owner, admin, bob]) {
       const secretHits = await query<NoteKnowledgeCitation[]>(asUser(other.userId), 'notes.vy.knowledge_search', {
         question: SECRET_TOKEN,
         limit: 8,
@@ -201,6 +202,17 @@ suite('Wave 17A Slice 3 @Vy Knowledge Base Q&A PG17 integration (#8345)', () => 
       expect(sharedHits.map((h) => h.noteId)).toContain(sharedOrgId);
       expect(sharedHits.map((h) => h.noteId)).not.toContain(alicePrivateId);
     }
+
+    const viewerSecretHits = await query<NoteKnowledgeCitation[]>(asUser(viewer.userId), 'notes.vy.knowledge_search', {
+      question: SECRET_TOKEN,
+      limit: 8,
+    });
+    expect(viewerSecretHits).toEqual([]);
+    const viewerSharedHits = await query<NoteKnowledgeCitation[]>(asUser(viewer.userId), 'notes.vy.knowledge_search', {
+      question: 'hoan tien',
+      limit: 8,
+    });
+    expect(viewerSharedHits).toEqual([]);
 
     // 3. Agent actors are strictly refused (403 FORBIDDEN).
     const fakeAgent: Actor = { type: 'agent', agentId: randomUUID(), kind: 'org' };
