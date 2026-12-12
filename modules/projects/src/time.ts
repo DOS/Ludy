@@ -43,6 +43,7 @@ import {
   canWriteProject,
   computeStoppedTimeEntry,
   loadProject,
+  loadProjectBudgetSummary,
   memberProfilesMap,
   taskNotFound,
   userOf,
@@ -1152,7 +1153,7 @@ export const projectTimeSummary = defineQuery({
       timeZone: input.timeZone ?? DEFAULT_TIME_ZONE,
     });
 
-    const [{ rows: countRows }, { rows: groupRows }, { rows: entryRows }, activeRow] = await Promise.all([
+    const [{ rows: countRows }, { rows: groupRows }, { rows: entryRows }, activeRow, budgetSummary] = await Promise.all([
       sql<{ total_entries: number }>`
         SELECT pg_catalog.count(*)::int AS total_entries
           FROM ludy_projects.time_entry te
@@ -1208,6 +1209,7 @@ export const projectTimeSummary = defineQuery({
         LIMIT ${input.limit ?? PROJECT_TIME_ENTRIES_PAGE_LIMIT}
         OFFSET ${input.offset ?? 0}`.execute(ctx.trx),
       fetchActiveTimerRow(ctx.trx, ctx.orgId, callerUserId, false),
+      loadProjectBudgetSummary(ctx.trx, ctx.orgId, project),
     ]);
 
     let activeTimer: ProjectTimeActiveTimer | null = null;
@@ -1322,6 +1324,7 @@ export const projectTimeSummary = defineQuery({
       entries,
       totalEntries,
       hasMore: offset + entries.length < totalEntries,
+      budgetSummary,
     };
   },
 });
