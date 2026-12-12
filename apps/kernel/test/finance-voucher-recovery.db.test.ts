@@ -213,8 +213,8 @@ suite('reversed and voided voucher recovery hub (Wave 70c)', () => {
         [org1.orgId, sourceFileId, sha, `org/${org1.orgId}/${sha}`, `content:${sha}`, org1.owner],
       );
       const purchasePayload = {
-        seller: { name: 'Công ty TNHH Minh An', taxCode: '0312345678', address: null },
-        buyer: { name: 'Công ty Phục Hồi', taxCode: null, address: null },
+        seller: { name: 'Công ty TNHH Minh An', taxCode: '0312345678', address: null, email: null, phone: null },
+        buyer: { name: 'Công ty Phục Hồi', taxCode: null, address: null, email: null, phone: null },
         invoice: {
           template: '1',
           series: '1C26TAA',
@@ -236,14 +236,14 @@ suite('reversed and voided voucher recovery hub (Wave 70c)', () => {
             unitPrice: '1000000',
             amount: '1000000',
             vatRate: '10%',
-            vatAmount: '100000',
+            reason: 'Chi phí bảo trì hệ thống',
             account: '6422',
           },
         ],
         journal: [
-          { lineNo: 1, account: '6422', debit: '1000000', credit: '0', memo: 'Dịch vụ bảo trì máy chủ' },
-          { lineNo: 2, account: '1331', debit: '100000', credit: '0', memo: 'Thuế GTGT đầu vào' },
-          { lineNo: 3, account: '331', debit: '0', credit: '1100000', memo: 'Công nợ phải trả NCC' },
+          { lineNo: 1, accountCode: '6422', debit: '1000000', credit: '0', memo: 'Dịch vụ bảo trì máy chủ' },
+          { lineNo: 2, accountCode: '1331', debit: '100000', credit: '0', memo: 'Thuế GTGT đầu vào' },
+          { lineNo: 3, accountCode: '331', debit: '0', credit: '1100000', memo: 'Công nợ phải trả NCC' },
         ],
         checks: [],
         sourceFileId,
