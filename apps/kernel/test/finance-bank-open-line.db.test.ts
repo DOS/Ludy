@@ -69,13 +69,13 @@ suite('the open rule of a bank line in SQL and the bound of the batch matching (
       ),
     );
 
-  // A posted bank voucher settling the line (as its own line, or as the counter line of a pair, which the table only allows beside a different own line: a settled line of another account is made for it), with the entry
+  // A posted bank voucher settling the line (as its own line, or as the counter line of a pair, which the table only allows beside a different own line: a settled line of the 1122 account is made for it), with the entry
   // of the voucher; `reversedOn` adds the entry that reverses it.
   let pairSeq = 900;
   async function settle(lineId: string, how: 'own' | 'counter', reversedOn?: string): Promise<void> {
     const voucher = randomUUID();
     const entry = randomUUID();
-    const ownLine = how === 'own' ? lineId : await line('1123', '2026-10-15', pairSeq++);
+    const ownLine = how === 'own' ? lineId : await line('1122', '2026-10-15', pairSeq++);
     const counterLine = how === 'counter' ? lineId : null;
     await unguarded(async (c) => {
       await c.query(
