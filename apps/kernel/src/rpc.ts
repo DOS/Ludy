@@ -5706,6 +5706,9 @@ export function createRpcHandler(
       list: os.parties.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vendors.list', input, { actor, orgId })),
       ),
+      pick: os.parties.pick.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.parties.pick', input, { actor, orgId })),
+      ),
       setDefaultAccount: os.parties.setDefaultAccount.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.vendor.set_default_account', input, { actor, orgId })),
       ),

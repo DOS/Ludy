@@ -2,6 +2,16 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { contextTokenKeyBytes } from '@ludy/kernel-runtime';
 import { parseExternalAgentEnv, type ExternalAgentHttpConfig } from '@ludy/agent';
+import {
+  DEFAULT_OAUTH_HUB_APP_HEADER,
+  DEFAULT_OAUTH_HUB_APP_ID,
+  OAUTH_HUB_APP_ID_PATTERN,
+  OAUTH_HUB_PROVIDERS,
+  isOAuthHubProvider,
+  isValidOAuthHubAppHeader,
+  normalizeOAuthHubBaseUrl,
+  type OAuthHubProviderId,
+} from '@ludy/ad-platform';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
 import { SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
@@ -679,6 +689,49 @@ const schema = z.object({
   // CHANNEL_X_ADS_* (read-only) and CHANNEL_X_* (Social posting), with callback URI APP_URL/channels/oauth/xwrite_ads/callback.
   CHANNEL_X_ADS_WRITE_CLIENT_ID: optional,
   CHANNEL_X_ADS_WRITE_CLIENT_SECRET: optional,
+  // Optional external OAuth hub adapter for hosted Ads connections (ADR-0025, #8077): unset by default so self-hosted
+  // deployments keep direct OAuth with zero behavior change. When set, listed providers delegate OAuth and token
+  // lifecycle to the pinned hub origin while Ludy stores only sealed hub pointer references in its credential vault.
+  CHANNEL_OAUTH_HUB_URL: optional.transform((value, ctx): string | undefined => {
+    if (value === undefined) return undefined;
+    try {
+      return normalizeOAuthHubBaseUrl(value);
+    } catch (error) {
+      ctx.addIssue({ code: 'custom', message: error instanceof Error ? error.message : 'CHANNEL_OAUTH_HUB_URL must be a valid http(s) URL' });
+      return z.NEVER;
+    }
+  }),
+  CHANNEL_OAUTH_HUB_API_KEY: optional,
+  CHANNEL_OAUTH_HUB_PROVIDERS: optional.transform((value, ctx): readonly OAuthHubProviderId[] => {
+    if (value === undefined) return [];
+    const items = value
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    if (items.length === 0) return [];
+    const unknown = items.filter((entry) => !isOAuthHubProvider(entry));
+    if (unknown.length > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `CHANNEL_OAUTH_HUB_PROVIDERS contains unknown provider(s) ${unknown.join(', ')}; allowed: ${OAUTH_HUB_PROVIDERS.join(', ')}`,
+      });
+      return z.NEVER;
+    }
+    return [...new Set(items)] as OAuthHubProviderId[];
+  }),
+  CHANNEL_OAUTH_HUB_APP_ID: optional
+    .transform((value) => value ?? DEFAULT_OAUTH_HUB_APP_ID)
+    .pipe(z.string().regex(OAUTH_HUB_APP_ID_PATTERN, 'CHANNEL_OAUTH_HUB_APP_ID must match /^[a-z0-9][a-z0-9_-]{0,63}$/')),
+  CHANNEL_OAUTH_HUB_APP_HEADER: optional
+    .transform((value) => value ?? DEFAULT_OAUTH_HUB_APP_HEADER)
+    .pipe(
+      z
+        .string()
+        .refine(
+          isValidOAuthHubAppHeader,
+          'CHANNEL_OAUTH_HUB_APP_HEADER must be a valid non-reserved HTTP header name matching /^[A-Za-z0-9-]{1,64}$/',
+        ),
+    ),
   // The deployment's Zalo app, linked to the OAs it posts for (Social plan S6.4). Set both to offer Zalo OA. The app's
   // callback URL is APP_URL/channels/oauth/zalo_oa/callback.
   CHANNEL_ZALO_APP_ID: optional,
@@ -1512,7 +1565,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET,
     config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN,
   ];
-  if (googleAdsWriteVars.some(Boolean) && !googleAdsWriteVars.every(Boolean)) {
+  const googleWriteHubDeveloperTokenOnly =
+    config.CHANNEL_OAUTH_HUB_URL !== undefined &&
+    config.CHANNEL_OAUTH_HUB_PROVIDERS.includes('googlewrite_ads') &&
+    !config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID &&
+    !config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET &&
+    Boolean(config.CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN);
+  if (googleAdsWriteVars.some(Boolean) && !googleAdsWriteVars.every(Boolean) && !googleWriteHubDeveloperTokenOnly) {
     throw new Error('set CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, CHANNEL_GOOGLE_ADS_WRITE_CLIENT_SECRET, and CHANNEL_GOOGLE_ADS_WRITE_DEVELOPER_TOKEN together, or none');
   }
   if (config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID)) {
@@ -1577,6 +1636,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (Boolean(config.CHANNEL_PINTEREST_APP_ID) !== Boolean(config.CHANNEL_PINTEREST_APP_SECRET)) throw new Error('set both CHANNEL_PINTEREST_APP_ID and CHANNEL_PINTEREST_APP_SECRET, or neither');
   if (config.CHANNEL_PINTEREST_APP_ID && !/^\d{4,32}$/.test(config.CHANNEL_PINTEREST_APP_ID)) throw new Error('CHANNEL_PINTEREST_APP_ID is the numeric id of the Pinterest app');
   if (config.CHANNEL_X_CLIENT_ID && !/^[A-Za-z0-9_-]{16,64}$/.test(config.CHANNEL_X_CLIENT_ID)) throw new Error('CHANNEL_X_CLIENT_ID is the OAuth 2.0 client id of the X app');
+  if (config.CHANNEL_OAUTH_HUB_URL && !config.CHANNEL_OAUTH_HUB_API_KEY) {
+    throw new Error('CHANNEL_OAUTH_HUB_URL needs CHANNEL_OAUTH_HUB_API_KEY');
+  }
+  if (config.CHANNEL_OAUTH_HUB_PROVIDERS.length > 0 && !config.CHANNEL_OAUTH_HUB_URL) {
+    throw new Error('CHANNEL_OAUTH_HUB_PROVIDERS is set without CHANNEL_OAUTH_HUB_URL');
+  }
   if (config.TRANSCRIBE_BASE_URL !== undefined) {
     const url = new URL(config.TRANSCRIBE_BASE_URL);
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname) && config.TRANSCRIBE_ALLOW_INSECURE_HTTP !== '1') {
@@ -1714,6 +1779,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.externalAgentGateway && isLocalUrl(config.externalAgentGateway.gatewayUrl)) {
       throw new Error('AGENT_GATEWAY_URL is a localhost address on a public PUBLIC_URL; use the gateway\'s https address');
     }
+    if (config.CHANNEL_OAUTH_HUB_URL !== undefined) {
+      if (new URL(config.CHANNEL_OAUTH_HUB_URL).protocol !== 'https:' || isLocalUrl(config.CHANNEL_OAUTH_HUB_URL)) {
+        throw new Error('CHANNEL_OAUTH_HUB_URL must be an https non-localhost address on a public PUBLIC_URL');
+      }
+      if (
+        config.CHANNEL_OAUTH_HUB_API_KEY !== undefined &&
+        (SAMPLE_SECRETS.has(config.CHANNEL_OAUTH_HUB_API_KEY) || /change-?me/i.test(config.CHANNEL_OAUTH_HUB_API_KEY))
+      ) {
+        throw new Error('CHANNEL_OAUTH_HUB_API_KEY is a sample value; generate a random secret before exposing Ludy');
+      }
+    }
     const problem = config.LUDY_CONTEXT_TOKEN_KEY === undefined ? null : contextTokenKeyProblem(config.LUDY_CONTEXT_TOKEN_KEY);
     if (problem) throw new Error(problem);
     if (config.AUTH_JWT_SECRET && SAMPLE_SECRETS.has(config.AUTH_JWT_SECRET)) {
@@ -1826,7 +1902,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     // A provider sends the authorization code to APP_URL (else PUBLIC_URL)/channels/oauth/<provider>/callback (#375, and /channels/oauth/github_app/callback for GitHub App setup/OAuth #5158), a
     // page of the web app.
-    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
+    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
     if (oauthApps.some(Boolean) && !appUrl(config).startsWith('https://')) {
       throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, or GITHUB_APP_CLIENT_ID app is set');
     }

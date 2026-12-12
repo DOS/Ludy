@@ -5,12 +5,16 @@ import { RPCLink } from '@orpc/client/fetch';
 import type { ContractRouterClient } from '@orpc/contract';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { QueryClient, type QueryKey } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STAGED_STATEMENTS_LIMIT, STREAM_HINT_MANY_ID, type contract } from '@ludy/kernel-contract';
 import {
   ACCESS_RETRY_MS,
   RECONNECT_MIN_MS,
+  HINT_MAX_WAIT_MS,
+  HINT_QUIET_MS,
+  createHintBatcher,
   invalidateHint,
+  invalidateHints,
   parseCloseEvent,
   parseHintEvent,
   startStreamClient,
@@ -51,6 +55,8 @@ function seeded() {
     customers: orpc.parties.customers.infiniteKey({ input: () => ({}), initialPageParam: undefined }),
     ledger: orpc.ledger.period.queryKey({ input: { period: '2026-09' } }),
     ledgerAccount: orpc.ledger.account.queryKey({ input: { period: '2026-09', accountCode: '331' } }),
+    ledgerStatements: orpc.ledger.statements.queryKey({ input: { period: '2026-09' } }),
+    ledgerHtkkCheck: orpc.ledger.statementsHtkkCheck.queryKey({ input: { year: 2026 } }),
     overview: orpc.financeOverview.get.queryKey({ input: { range: 'last_30_days' } }),
     overviewExplain: orpc.financeOverview.explain.queryKey({ input: { range: 'last_30_days' } }),
     homeMoney: orpc.financeHomeMoney.get.queryKey({ input: {} }),
@@ -126,10 +132,10 @@ describe('invalidateHint', () => {
     }
   });
 
-  it('journal_entry: the journal, that entry, the documents, the ledger reports, the overview, the Home money tiles, the customers and the proposal that posted it', async () => {
+  it('journal_entry: the journal, that entry, the documents, the ledger reports and statements, the overview, the Home money tiles, the customers and the proposal that posted it', async () => {
     const { qc, stale } = seeded();
     await invalidateHint(qc, { type: 'journal_entry', id: ENTRY });
-    expect(stale()).toEqual(['customers', 'detail1', 'documents', 'entry', 'homeMoney', 'journal', 'ledger', 'ledgerAccount', 'monthClose', 'monthCloseExplain', 'overview', 'overviewExplain', 'yearEnd', 'yearEndExplain']);
+    expect(stale()).toEqual(['customers', 'detail1', 'documents', 'entry', 'homeMoney', 'journal', 'ledger', 'ledgerAccount', 'ledgerHtkkCheck', 'ledgerStatements', 'monthClose', 'monthCloseExplain', 'overview', 'overviewExplain', 'yearEnd', 'yearEndExplain']);
   });
 
   it('document: the documents, the vendors, the customers, the sales number gaps and the proposal that recorded it', async () => {
@@ -407,5 +413,70 @@ describe('startStreamClient', () => {
     await tick();
     expect(refused.timers[0]?.ms).toBe(ACCESS_RETRY_MS);
     refused.stop();
+  });
+});
+
+describe('invalidateHints', () => {
+  it('marks stale what any of the hints makes stale, in one pass', async () => {
+    const { qc, stale } = seeded();
+    await invalidateHints(qc, [{ type: 'journal_entry', id: ENTRY }, { type: 'notification', id: P1 }]);
+    expect(stale()).toEqual(expect.arrayContaining(['journal', 'ledger', 'ledgerStatements', 'ledgerHtkkCheck']));
+    const { qc: other, stale: otherStale } = seeded();
+    await invalidateHints(other, []);
+    expect(otherStale()).toEqual([]);
+  });
+});
+
+describe('createHintBatcher', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const hint = (id: string, type: 'journal_entry' | 'document' = 'journal_entry') => ({ type, id }) as const;
+
+  function setup() {
+    vi.useFakeTimers();
+    const flushed: Array<Array<{ type: string; id: string }>> = [];
+    const batch = createHintBatcher({ flush: (hints) => void flushed.push(hints) });
+    return { flushed, batch };
+  }
+
+  it('sends a burst of hints as one flush after the quiet window, each record once', () => {
+    const { flushed, batch } = setup();
+    for (let i = 0; i < 50; i++) batch.add(hint(i % 2 === 0 ? ENTRY : DOC));
+    expect(flushed).toEqual([]);
+    vi.advanceTimersByTime(HINT_QUIET_MS - 1);
+    expect(flushed).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0]).toEqual([hint(ENTRY), hint(DOC)]);
+    vi.advanceTimersByTime(10_000);
+    expect(flushed).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
+  it('keeps waiting while hints keep coming, and flushes at the longest wait so a steady stream still refreshes', () => {
+    const { flushed, batch } = setup();
+    for (let elapsed = 0; elapsed < HINT_MAX_WAIT_MS; elapsed += HINT_QUIET_MS / 2) {
+      batch.add(hint(ENTRY));
+      vi.advanceTimersByTime(HINT_QUIET_MS / 2);
+    }
+    expect(flushed.length).toBeGreaterThanOrEqual(1);
+    expect(flushed[0]).toEqual([hint(ENTRY)]);
+    vi.useRealTimers();
+  });
+
+  it('flushes what waits at once on request, never drops it, and then waits for nothing', () => {
+    const { flushed, batch } = setup();
+    batch.add(hint(ENTRY));
+    batch.add(hint(DOC, 'document'));
+    batch.flush();
+    expect(flushed).toEqual([[hint(ENTRY), hint(DOC, 'document')]]);
+    batch.flush();
+    vi.advanceTimersByTime(10_000);
+    expect(flushed).toHaveLength(1);
+    // A later hint starts a new window.
+    batch.add(hint(ENTRY));
+    vi.advanceTimersByTime(HINT_QUIET_MS);
+    expect(flushed).toHaveLength(2);
+    vi.useRealTimers();
   });
 });
