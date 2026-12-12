@@ -92,10 +92,10 @@ export function SignBrandedHeader({
 export function SignPublicHeaderActions({ note }: { note?: ReactNode }) {
   return (
     <div
-      className="flex min-w-0 items-center justify-between gap-3 sm:justify-end"
+      className="flex min-w-0 items-center justify-end gap-3"
       data-testid="sign-public-header-actions"
     >
-      {note ? <span className="min-w-0 text-xs leading-relaxed text-muted-foreground">{note}</span> : null}
+      {note ? <span className="mr-auto min-w-0 text-xs leading-relaxed text-muted-foreground">{note}</span> : null}
       <div className="shrink-0" data-testid="sign-public-locale-switcher">
         <LocaleSwitcher />
       </div>
