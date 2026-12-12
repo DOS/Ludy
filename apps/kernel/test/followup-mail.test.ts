@@ -92,4 +92,50 @@ describe('renderFollowupMail', () => {
     expect(() => renderFollowupMail({ ...note, stamp: [] }, { replyTo: null })).toThrow();
     expect(() => renderFollowupMail({ ...note, body: '', stamp: [] }, { replyTo: null })).toThrow();
   });
+
+  it('renders combined bilingual VI/EN follow-up mail with escaped HTML, both localized headings and footers, and zero links (#8238)', () => {
+    const out = renderFollowupMail(
+      {
+        ...MAIL,
+        secondary: {
+          lang: 'en',
+          facts: {
+            summary: 'Quote agreed.\n\nMeet customer <img src=x onerror=alert(1)>',
+            decisions: ['Keep "old" price'],
+            items: [{ title: 'Send quote', who: 'An', when: 'Friday' }],
+          },
+        },
+      },
+      { replyTo: 'inbox@reply.test', brand: 'Ludy' },
+    );
+    expect(out.text).toContain('Tóm tắt:\nChốt giá.');
+    expect(out.text).toContain('\n---\n');
+    expect(out.text).toContain('Summary:\nQuote agreed.');
+    expect(out.text).toContain('- Keep "old" price');
+    expect(out.text).toContain('- Send quote, Owner: An, Due: Friday');
+    expect(out.text).toContain('Thư này được gửi qua Ludy bởi người tổ chức cuộc họp.');
+    expect(out.text).toContain('This message was sent through Ludy by the person who recorded the meeting.');
+    expect(out.html).toContain('<hr style="border:none;border-top:1px solid #d4d4d8;margin:20px 0">');
+    expect(out.html).toContain('<div lang="en">');
+    expect(out.html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(out.html).not.toContain('<img');
+    expect(out.html).not.toContain('href=');
+    expect(out.replyTo).toBe('inbox@reply.test');
+
+    // EN primary + VI secondary also renders cleanly.
+    const reverse = renderFollowupMail(
+      {
+        ...MAIL,
+        lang: 'en',
+        secondary: {
+          lang: 'vi',
+          facts: { summary: 'Chốt giá.', decisions: [], items: [] },
+        },
+      },
+      { replyTo: null, brand: 'Ludy' },
+    );
+    expect(reverse.html).toContain('<html lang="en">');
+    expect(reverse.html).toContain('<div lang="vi">');
+    expect(reverse.text).toContain('Tóm tắt:\nChốt giá.');
+  });
 });

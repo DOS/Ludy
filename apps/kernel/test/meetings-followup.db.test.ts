@@ -734,4 +734,124 @@ suite('the follow-up email of a meeting (#2590)', () => {
     );
     expect(sent).toMatchObject({ meetingId: m, queued: 1, suppressed: 0 });
   });
+
+  it('drafts and sends combined bilingual VI/EN follow-up email from a published minutes version, blocks draft/personal_note, and catches stale changes (#8238)', async () => {
+    const m = await seedPublished(['attendee'], 'Chốt báo giá 1.250.000 cho khách A.');
+    // Without a published translation version, bilingual draft refuses with MINUTES_VERSION_NOT_FOUND.
+    expect(await refuses(query('recorder', 'meetings.followup.draft', { meetingId: m, bilingual: true }))).toBe('MINUTES_VERSION_NOT_FOUND');
+
+    const src = await query<TranslationSource>('recorder', 'meetings.translation.source', { meetingId: m, stage: 'published', to: 'en' });
+    const itemSeg = src.segments.find((s) => s.key.startsWith('item:'));
+    expect(itemSeg).toBeTruthy();
+    await exec('recorder', 'meetings.minutes_version.publish', {
+      meetingId: m,
+      language: 'en',
+      hash: src.hash,
+      segments: [
+        { key: 'summary', text: 'Quote of 1,250,000 agreed for customer A.' },
+        { key: 'decision:0', text: 'Keep old pricing' },
+        { key: itemSeg!.key, text: 'Send quote to customer' },
+      ],
+    });
+
+    // Bilingual on draft stage is refused.
+    expect(await refuses(query('recorder', 'meetings.followup.draft', { meetingId: m, stage: 'draft', bilingual: true }))).toBe('MINUTES_VERSION_STAGE');
+
+    const biDraft = await query<FollowupDraft>('recorder', 'meetings.followup.draft', { meetingId: m, bilingual: true });
+    expect(biDraft.bilingual).toBe(true);
+    expect(biDraft.lang).toBe('vi');
+    expect(biDraft.facts.summary).toBe('Chốt báo giá 1.250.000 cho khách A.');
+    expect(biDraft.secondary).toEqual({
+      lang: 'en',
+      facts: {
+        summary: 'Quote of 1,250,000 agreed for customer A.',
+        decisions: ['Keep old pricing'],
+        items: [{ title: 'Send quote to customer', who: 'Người dự', when: '2026-11-20' }],
+      },
+    });
+    expect(biDraft.words.subject).toContain('Meeting summary');
+
+    // Bilingual is rejected for personal_note style.
+    expect(
+      await refuses(
+        exec(
+          'recorder',
+          'meetings.followup.send',
+          {
+            meetingId: m,
+            stage: 'published',
+            style: 'personal_note',
+            bilingual: true,
+            factsKey: biDraft.factsKey,
+            subject: biDraft.words.subject,
+            body: 'Chào mọi người, cảm ơn đã tham gia cuộc họp.',
+            recipients: ['attendee@followup.test'],
+            confirmedOutsiders: [],
+            confirmRepeat: false,
+            fromVy: false,
+            reviewed: false,
+          },
+          randomUUID(),
+        ),
+      ),
+    ).toBe('FOLLOWUP_BILINGUAL_STYLE');
+
+    // Sending structured bilingual email queues one mail carrying both primary and secondary facts.
+    const sent = await exec<FollowupSent>(
+      'recorder',
+      'meetings.followup.send',
+      {
+        meetingId: m,
+        stage: 'published',
+        bilingual: true,
+        factsKey: biDraft.factsKey,
+        subject: biDraft.words.subject,
+        greeting: biDraft.words.greeting,
+        lead: biDraft.words.lead,
+        closing: biDraft.words.closing,
+        recipients: ['attendee@followup.test'],
+        confirmedOutsiders: [],
+        confirmRepeat: false,
+        fromVy: false,
+        reviewed: false,
+      },
+      randomUUID(),
+    );
+    expect(sent).toMatchObject({ meetingId: m, queued: 1, suppressed: 0 });
+    const queued = await mails(m);
+    expect(queued).toHaveLength(1);
+    const rendered = renderFollowupMail(queued[0]!.merge_data, { replyTo: null, brand: 'Ludy' });
+    expect(rendered.text).toContain('Chốt báo giá 1.250.000 cho khách A.');
+    expect(rendered.text).toContain('Quote of 1,250,000 agreed for customer A.');
+    expect(rendered.text).toContain('Send quote to customer');
+    expect(rendered.html).toContain('<div lang="en">');
+
+    // Unpublishing the EN version invalidates the bilingual factsKey.
+    await exec('recorder', 'meetings.minutes_version.unpublish', { meetingId: m, language: 'en' });
+    expect(
+      await refuses(
+        exec(
+          'recorder',
+          'meetings.followup.send',
+          {
+            meetingId: m,
+            stage: 'published',
+            bilingual: true,
+            factsKey: biDraft.factsKey,
+            subject: biDraft.words.subject,
+            greeting: biDraft.words.greeting,
+            lead: biDraft.words.lead,
+            closing: biDraft.words.closing,
+            recipients: ['attendee@followup.test'],
+            confirmedOutsiders: [],
+            confirmRepeat: true,
+            fromVy: false,
+            reviewed: false,
+          },
+          randomUUID(),
+        ),
+      ),
+    ).toBe('STALE_FOLLOWUP');
+    expect(await refuses(query('recorder', 'meetings.followup.draft', { meetingId: m, bilingual: true }))).toBe('MINUTES_VERSION_NOT_FOUND');
+  });
 });

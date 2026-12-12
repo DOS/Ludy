@@ -7,12 +7,14 @@ import {
   FOLLOWUP_NOTE_MAX,
   FOLLOWUP_SUBJECT_MAX,
   followupAddress,
+  followupBilingualFixedWords,
   followupClean,
   followupHasBareLink,
   followupHasPhoneOrLongDigits,
   followupNoteProblem,
   followupSubjectProblem,
   followupWordsProblem,
+  zFollowupDraftAsk,
   zFollowupSend,
   zFollowupMail,
   zFollowupMailRead,
@@ -234,5 +236,56 @@ describe('the send and mail shapes', () => {
     expect(zFollowupMailRead.safeParse({ ...structured, greeting: 5 }).success).toBe(false);
     expect(zFollowupMailRead.safeParse({ ...structured, lang: 'fr' }).success).toBe(false);
     expect(zFollowupMailRead.safeParse({}).success).toBe(false);
+  });
+
+  it('supports bilingual fixed words and optional secondary facts in send and mail schemas (#8238)', () => {
+    const words = followupBilingualFixedWords('15/11/2026');
+    expect(followupSubjectProblem(words.subject)).toBeNull();
+    expect(followupWordsProblem(words.greeting, FOLLOWUP_GREETING_MAX)).toBeNull();
+    expect(followupWordsProblem(words.lead, 600)).toBeNull();
+    expect(followupWordsProblem(words.closing, FOLLOWUP_CLOSING_MAX)).toBeNull();
+
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(zFollowupDraftAsk.safeParse({ meetingId: id, bilingual: true }).success).toBe(true);
+    expect(
+      zFollowupSend.safeParse({
+        meetingId: id,
+        bilingual: true,
+        factsKey: 'k',
+        subject: words.subject,
+        greeting: words.greeting,
+        lead: words.lead,
+        closing: words.closing,
+        recipients: ['a@b.test'],
+        confirmedOutsiders: [],
+        confirmRepeat: false,
+        fromVy: false,
+        reviewed: false,
+      }).success,
+    ).toBe(true);
+
+    const bilingualMail = {
+      lang: 'vi',
+      org: 'o',
+      batch: id,
+      greeting: words.greeting,
+      lead: words.lead,
+      closing: words.closing,
+      facts: { summary: 'Tóm tắt.', decisions: ['Giữ giá'], items: [{ title: 'Gửi báo giá', who: 'An', when: 'thứ sáu' }] },
+      secondary: {
+        lang: 'en',
+        facts: { summary: 'Summary.', decisions: ['Keep price'], items: [{ title: 'Send quote', who: 'An', when: 'Friday' }] },
+      },
+    };
+    expect(zFollowupMail.safeParse(bilingualMail).success).toBe(true);
+    const newerBilingual = {
+      ...bilingualMail,
+      secondary: { ...bilingualMail.secondary, extra: 1, facts: { ...bilingualMail.secondary.facts, tag: 'x' } },
+    };
+    expect(zFollowupMail.safeParse(newerBilingual).success).toBe(false);
+    const read = zFollowupMailRead.safeParse(newerBilingual);
+    expect(read.success).toBe(true);
+    expect(read.success && JSON.stringify(read.data)).toBe(JSON.stringify(bilingualMail));
+    expect(zFollowupMailRead.safeParse({ ...bilingualMail, secondary: { ...bilingualMail.secondary, lang: 'fr' } }).success).toBe(false);
   });
 });

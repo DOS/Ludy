@@ -124,7 +124,26 @@ export function MinutesVersionSwitch({ meetingId, original, children }: { meetin
   );
 }
 
-// The recorder: review, edit and publish the translation of the shared minutes, or take a published one down.
+// The text the review starts from for a language: Vy's checked translation if current, else an already-published version's segments, else blank for AI-off manual entry (#8238).
+function draftForLanguage(
+  original: TranslationOriginal,
+  lang: TranslationTarget,
+  ready: ReadonlyArray<{ to: TranslationTarget; segments: readonly TranslationSegment[] }>,
+  published: readonly MinutesVersion[],
+): Record<string, string> {
+  const ai = ready.find((x) => x.to === lang);
+  if (ai) return draftFrom(original, ai.segments);
+  const pub = published.find((v) => v.language === lang);
+  if (pub) {
+    const byKey = new Map(pub.segments.map((s) => [s.key, s.text]));
+    const out: Record<string, string> = {};
+    for (const { key } of segmentsOf(original)) out[key] = byKey.get(key) ?? '';
+    return out;
+  }
+  return {};
+}
+
+// The recorder: review, edit and publish the translation of the shared minutes (from Vy or typed manually when AI is off), or take a published one down (#4777, #8238).
 export function MinutesVersionPublisher({ meetingId, original }: { meetingId: string; original: TranslationOriginal }) {
   const t = useTranslations('meetings.results.minutesVersion');
   const tt = useTranslations('meetings.translationTargets');
@@ -138,17 +157,27 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
   const versions = useQuery({ ...orpc.meetings.minutesVersion.get.queryOptions({ input: { meetingId } }), staleTime: 0, refetchOnWindowFocus: false });
   // The translations of the shared stage the recorder has that are still of the text on screen.
   const ready = (mine.data?.translations ?? []).filter((x) => x.stage === 'published' && !x.stale);
-  const chosen = ready.find((x) => x.to === language) ?? ready[0] ?? null;
+  const published = versions.data?.versions ?? [];
+  const originalLang = versions.data?.from ?? 'vi';
+  const defaultOther: TranslationTarget = originalLang === 'vi' ? 'en' : 'vi';
+  const targets: TranslationTarget[] = [];
+  for (const lang of [...ready.map((x) => x.to), ...published.map((v) => v.language), defaultOther]) {
+    if (lang !== originalLang && !targets.includes(lang)) targets.push(lang);
+  }
+  const activeLang: TranslationTarget | null =
+    (language !== null && targets.includes(language) ? language : null) ?? ready[0]?.to ?? published[0]?.language ?? targets[0] ?? null;
+  const chosenReady = activeLang ? (ready.find((x) => x.to === activeLang) ?? null) : null;
+  const chosenPublished = activeLang ? (published.find((v) => v.language === activeLang) ?? null) : null;
   const source = useQuery({
-    ...orpc.meetings.translation.source.queryOptions({ input: { meetingId, stage: 'published', ...(chosen ? { to: chosen.to } : {}) } }),
-    enabled: open && chosen !== null,
+    ...orpc.meetings.translation.source.queryOptions({ input: { meetingId, stage: 'published', ...(activeLang ? { to: activeLang } : {}) } }),
+    enabled: open && activeLang !== null,
     staleTime: 0,
     refetchOnWindowFocus: false,
   });
   const publish = useMutation({
     mutationFn: () => {
-      if (!chosen || !source.data) throw new Error('not ready');
-      return orpc.meetings.minutesVersion.publish.call({ meetingId, language: chosen.to, hash: source.data.hash, segments: publishable(original, draft) });
+      if (!activeLang || !source.data) throw new Error('not ready');
+      return orpc.meetings.minutesVersion.publish.call({ meetingId, language: activeLang, hash: source.data.hash, segments: publishable(original, draft) });
     },
     onSuccess: () => {
       refreshVersions();
@@ -164,20 +193,19 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
     },
   });
   const names: Record<TranslationTarget, string> = { en: tt('names.en'), vi: tt('names.vi'), zh: tt('names.zh'), ja: tt('names.ja'), ko: tt('names.ko') };
-  const published = versions.data?.versions ?? [];
   const segments = segmentsOf(original);
-  const chosenIsPublished = chosen !== null && published.some((v) => v.language === chosen.to);
+  // Wait for the published-versions query before showing the card (keeps it hidden when empty or unloaded).
+  if (segments.length === 0 || !versions.data || activeLang === null) return null;
+  const chosenIsPublished = chosenPublished !== null;
   const start = () => {
-    if (!chosen) return;
     publish.reset();
-    setLanguage(chosen.to);
-    setDraft(draftFrom(original, chosen.segments));
+    setLanguage(activeLang);
+    setDraft(draftForLanguage(original, activeLang, ready, published));
     setOpen(true);
   };
   const nothingToPublish = publishable(original, draft).length === 0;
   const missingCount = missingParts(original, draft).length;
-  // Nothing to show to a recorder who has neither a translation to review nor a version to take down.
-  if (published.length === 0 && ready.length === 0) return null;
+  const openLabel = chosenReady ? (chosenIsPublished ? t('replace') : t('review')) : chosenIsPublished ? t('editPublished') : t('writeManual');
   return (
     <div ref={box} tabIndex={-1} className="space-y-2 rounded-lg border p-3 outline-none" data-testid="minutes-version-publisher">
       <div className="flex flex-wrap items-center gap-2">
@@ -185,35 +213,43 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
         {published.map((v) => (
           <span key={v.language} className="inline-flex items-center gap-1 text-xs" lang={langTag(v.language)}>
             {names[v.language]}
-            <Button size="sm" variant="outline" loading={unpublish.isPending && unpublish.variables === v.language} disabled={unpublish.isPending} aria-label={`${t('unpublish')}: ${names[v.language]}`} onClick={() => unpublish.mutate(v.language)}>
+            <Button size="sm" variant="outline" className="max-md:min-h-11" loading={unpublish.isPending && unpublish.variables === v.language} disabled={unpublish.isPending} aria-label={`${t('unpublish')}: ${names[v.language]}`} onClick={() => unpublish.mutate(v.language)}>
               {t('unpublish')}
             </Button>
           </span>
         ))}
       </div>
-      {chosen && !open && (
-        <Button size="sm" variant={chosenIsPublished ? 'outline' : 'default'} onClick={start}>
-          {chosenIsPublished ? t('replace') : t('review')}
+      {!open && (
+        <Button size="sm" variant={chosenIsPublished ? 'outline' : 'default'} className="max-md:min-h-11" data-testid="minutes-version-open" onClick={start}>
+          {openLabel}
         </Button>
       )}
-      {chosen && open && (
+      {open && (
         <div className="space-y-3">
-          <p className="text-xs text-muted-foreground">{t('reviewHint')}</p>
-          {ready.length > 1 && (
+          <p className="text-xs text-muted-foreground">{chosenReady ? t('reviewHint') : t('manualHint')}</p>
+          {targets.length > 1 && (
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('language')}>
-              {ready.map((x) => (
-                <Button key={x.to} size="sm" variant={chosen.to === x.to ? 'default' : 'outline'} aria-pressed={chosen.to === x.to} lang={langTag(x.to)} onClick={() => {
-                  setLanguage(x.to);
-                  setDraft(draftFrom(original, x.segments));
-                }}>
-                  {names[x.to]}
+              {targets.map((lang) => (
+                <Button
+                  key={lang}
+                  size="sm"
+                  className="max-md:min-h-11"
+                  variant={activeLang === lang ? 'default' : 'outline'}
+                  aria-pressed={activeLang === lang}
+                  lang={langTag(lang)}
+                  onClick={() => {
+                    setLanguage(lang);
+                    setDraft(draftForLanguage(original, lang, ready, published));
+                  }}
+                >
+                  {names[lang]}
                 </Button>
               ))}
             </div>
           )}
           <ol className="space-y-3">
             {segments.map(({ key, text }, i) => {
-              const translated = chosen.segments.find((s) => s.key === key);
+              const translated = chosenReady?.segments.find((s) => s.key === key);
               return (
                 <li key={key} className="space-y-1">
                   <p className="text-xs text-muted-foreground" id={`mv-orig-${key}`}>
@@ -223,7 +259,7 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
                   <Textarea
                     aria-label={t('segment', { n: String(i + 1) })}
                     aria-describedby={`mv-orig-${key}`}
-                    lang={langTag(chosen.to)}
+                    lang={langTag(activeLang)}
                     value={draft[key] ?? ''}
                     maxLength={12000}
                     rows={key === 'summary' ? 5 : 2}
@@ -235,11 +271,12 @@ export function MinutesVersionPublisher({ meetingId, original }: { meetingId: st
               );
             })}
           </ol>
+          {source.error && <ErrorText>{errorMessage(source.error)}</ErrorText>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" loading={publish.isPending} disabled={publish.isPending || nothingToPublish || missingCount > 0 || !source.data} onClick={() => publish.mutate()}>
+            <Button size="sm" className="max-md:min-h-11" loading={publish.isPending} disabled={publish.isPending || nothingToPublish || missingCount > 0 || !source.data} onClick={() => publish.mutate()}>
               {chosenIsPublished ? t('replace') : t('publish')}
             </Button>
-            <Button size="sm" variant="outline" disabled={publish.isPending} onClick={() => {
+            <Button size="sm" variant="outline" className="max-md:min-h-11" disabled={publish.isPending} onClick={() => {
               setOpen(false);
               focusBox();
             }}>
