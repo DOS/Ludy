@@ -5404,7 +5404,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
       const varianceDigestInput: HrPayrollVarianceDigestInput = {
         language: 'vi',
         source: {
-          run: { month: '2026-03', status: 'draft' },
+          currentRun: { month: '2026-03', status: 'draft' },
           baselineRun: { month: '2026-02', status: 'approved' },
           totals: {
             gross: { current: '68000000', baseline: '60000000', deltaAmount: '8000000', deltaPercent: '13.3' },
@@ -5479,7 +5479,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           rt.inbox.hrPayrollVarianceDigest({
             language: 'vi',
             source: {
-              run: { month: '2026-03', status: 'draft' },
+              currentRun: { month: '2026-03', status: 'draft' },
               baselineRun: { month: '2026-02', status: 'approved' },
               totals: {
                 gross: { current: '25000000', baseline: '18000000', deltaAmount: '7000000', deltaPercent: '38.9' },

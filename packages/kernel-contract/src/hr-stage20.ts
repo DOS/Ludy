@@ -194,7 +194,7 @@ export const zHrPayrollVarianceAiMover = z.object({
 export type HrPayrollVarianceAiMover = z.infer<typeof zHrPayrollVarianceAiMover>;
 
 export const zHrPayrollVarianceAiSource = z.object({
-  run: zHrPayrollVarianceAiRunMeta,
+  currentRun: zHrPayrollVarianceAiRunMeta,
   baselineRun: zHrPayrollVarianceAiRunMeta.nullable(),
   totals: zHrPayrollVarianceTotals,
   headcount: zHrPayrollVarianceHeadcount,
@@ -226,7 +226,7 @@ export type HrPayrollVarianceDigestAsk = z.input<typeof zHrPayrollVarianceDigest
 export const zHrPayrollVarianceDigestResult = z.object({
   ai: z.enum(HR_PAYROLL_VARIANCE_AI_STATES),
   tainted: z.literal(true),
-  run: zHrPayrollVarianceAiRunMeta,
+  currentRun: zHrPayrollVarianceAiRunMeta,
   baselineRun: zHrPayrollVarianceAiRunMeta.nullable(),
   summary: z.string(),
   highlights: z.array(z.string()),

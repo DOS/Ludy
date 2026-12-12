@@ -85,13 +85,13 @@ export async function summarizeHrPayrollVarianceWithLy(
     ...(input.baselineRunId !== undefined ? { baselineRunId: input.baselineRunId } : {}),
   });
 
-  // Strip run.id / baselineRun.id UUIDs before passing anything to @ludy/agent.
+  // Strip currentRun.id / baselineRun.id UUIDs before passing anything to @ludy/agent.
   const digestInput: HrPayrollVarianceDigestInput = {
     language: lang,
     source: {
-      run: {
-        month: source.run.month,
-        status: source.run.status,
+      currentRun: {
+        month: source.currentRun.month,
+        status: source.currentRun.status,
       },
       baselineRun: source.baselineRun
         ? {
@@ -119,7 +119,7 @@ export async function summarizeHrPayrollVarianceWithLy(
   ): Promise<HrPayrollVarianceDigestResult> => {
     try {
       await ports.recordAudit({
-        runId: source.run.id,
+        runId: source.currentRun.id,
         ...(source.baselineRun ? { baselineRunId: source.baselineRun.id } : {}),
         outcome: aiState,
         language: lang,
@@ -136,7 +136,7 @@ export async function summarizeHrPayrollVarianceWithLy(
     return {
       ai: aiState,
       tainted: true,
-      run: source.run,
+      currentRun: source.currentRun,
       baselineRun: source.baselineRun,
       summary: summary ?? deterministic.summary,
       highlights:

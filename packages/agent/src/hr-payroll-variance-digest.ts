@@ -85,7 +85,7 @@ export interface HrPayrollVarianceDigestMoverFact {
 }
 
 export interface HrPayrollVarianceDigestSourceFact {
-  run: {
+  currentRun: {
     month: string;
     status: string;
   };
@@ -392,7 +392,7 @@ export function buildDeterministicPayrollVarianceDigest(
   input: HrPayrollVarianceDigestInput,
 ): HrPayrollVarianceDigestDeterministicBrief {
   const { language: lang, source } = input;
-  const { run, baselineRun, totals, headcount, departments, movers } = source;
+  const { currentRun: run, baselineRun, totals, headcount, departments, movers } = source;
 
   if (baselineRun === null) {
     const summary =
@@ -514,7 +514,7 @@ function buildPayrollVarianceDigestPrompt(
   departments: readonly HrPayrollVarianceDigestDepartmentFact[],
   movers: readonly HrPayrollVarianceDigestMoverFact[],
 ): string {
-  const { run, baselineRun, totals, headcount } = source;
+  const { currentRun: run, baselineRun, totals, headcount } = source;
   const formatMetricLine = (label: string, m: HrPayrollVarianceDigestMetricFact): string =>
     `${label}: current=${formatGroupedMoney(m.current, language)}, baseline=${formatGroupedMoney(m.baseline, language)}, delta=${formatSignedGroupedMoney(m.deltaAmount, language)}${m.deltaPercent !== null ? ` (${formatPercentText(m.deltaPercent, language)})` : ''}`;
 
@@ -573,7 +573,7 @@ function assertNoPromptPii(
   movers: HrPayrollVarianceDigestMoverFact[];
 } {
   const { source } = input;
-  if (!MONTH_RE.test(source.run.month) || !RUN_STATUSES.has(source.run.status)) {
+  if (!MONTH_RE.test(source.currentRun.month) || !RUN_STATUSES.has(source.currentRun.status)) {
     throw new PayrollPromptLeakError();
   }
   if (source.baselineRun !== null) {
@@ -583,8 +583,8 @@ function assertNoPromptPii(
   }
 
   const rawTokens: string[] = [
-    source.run.month,
-    source.run.status,
+    source.currentRun.month,
+    source.currentRun.status,
     ...(source.baselineRun ? [source.baselineRun.month, source.baselineRun.status] : []),
   ];
 
@@ -863,7 +863,7 @@ export async function askPayrollVarianceDigest(
 
   const allowedMoverAliases = new Set(movers.map((m) => m.alias.toUpperCase()));
   const allowedDeptAliases = new Set(departments.map((d) => d.alias.toUpperCase()));
-  const { run, baselineRun, totals, headcount } = input.source;
+  const { currentRun: run, baselineRun, totals, headcount } = input.source;
 
   const allowedFacts: string[] = [
     prompt,

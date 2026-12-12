@@ -12,6 +12,106 @@ const cache = vi.hoisted(() => ({
   current: null as unknown as import('@tanstack/react-query').QueryClient,
   lastDigestCall: null as unknown,
 }));
+const hookDriver = vi.hoisted(() => ({
+  inTargetComponent: false,
+  states: [] as unknown[],
+  stateCursor: 0,
+  refs: [] as Array<{ current: unknown }>,
+  refCursor: 0,
+  mutations: [] as Array<{
+    isPending: boolean;
+    error: unknown;
+    variables: unknown;
+    inFlight: Promise<void> | null;
+  }>,
+  mutationCursor: 0,
+}));
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState: (<S,>(initialState?: S | (() => S)) => {
+      if (!hookDriver.inTargetComponent) return actual.useState(initialState as S);
+      const idx = hookDriver.stateCursor++;
+      if (idx >= hookDriver.states.length) {
+        hookDriver.states.push(
+          typeof initialState === 'function' ? (initialState as () => S)() : initialState,
+        );
+      }
+      const setState = (action: S | ((prev: S) => S)) => {
+        const prev = hookDriver.states[idx] as S;
+        hookDriver.states[idx] =
+          typeof action === 'function' ? (action as (p: S) => S)(prev) : action;
+      };
+      return [hookDriver.states[idx] as S, setState];
+    }) as typeof actual.useState,
+    useRef: (<T,>(initialValue: T) => {
+      if (!hookDriver.inTargetComponent) return actual.useRef(initialValue);
+      const idx = hookDriver.refCursor++;
+      if (idx >= hookDriver.refs.length) {
+        hookDriver.refs.push({ current: initialValue });
+      }
+      return hookDriver.refs[idx] as { current: T };
+    }) as typeof actual.useRef,
+    useEffect: ((effect: () => void | (() => void), deps?: readonly unknown[]) => {
+      if (!hookDriver.inTargetComponent) return actual.useEffect(effect, deps);
+      effect();
+    }) as typeof actual.useEffect,
+  };
+});
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useMutation: ((options: {
+      onMutate?: (variables: unknown) => Promise<unknown> | unknown;
+      mutationFn?: (variables: unknown) => Promise<unknown>;
+      onSuccess?: (data: unknown, variables: unknown) => Promise<unknown> | unknown;
+    }) => {
+      if (!hookDriver.inTargetComponent) {
+        return actual.useMutation(options as Parameters<typeof actual.useMutation>[0]);
+      }
+      const idx = hookDriver.mutationCursor++;
+      if (idx >= hookDriver.mutations.length) {
+        hookDriver.mutations.push({
+          isPending: false,
+          error: null,
+          variables: undefined,
+          inFlight: null,
+        });
+      }
+      const slot = hookDriver.mutations[idx]!;
+      return {
+        isPending: slot.isPending,
+        error: slot.error,
+        variables: slot.variables,
+        reset: () => {
+          slot.isPending = false;
+          slot.error = null;
+          slot.variables = undefined;
+        },
+        mutate: (variables?: unknown) => {
+          slot.isPending = true;
+          slot.error = null;
+          slot.variables = variables;
+          slot.inFlight = (async () => {
+            try {
+              await options.onMutate?.(variables);
+              const data = await options.mutationFn?.(variables);
+              await options.onSuccess?.(data, variables);
+              slot.isPending = false;
+            } catch (err) {
+              slot.error = err;
+              slot.isPending = false;
+            }
+          })();
+        },
+      };
+    }) as typeof actual.useMutation,
+  };
+});
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['hr'] }),
@@ -52,7 +152,7 @@ function sampleDigest(
   return {
     ai: 'off',
     tainted: true,
-    run: { id: RUN_ID, month: '2026-03', status: 'draft' },
+    currentRun: { id: RUN_ID, month: '2026-03', status: 'draft' },
     baselineRun: { id: BASELINE_ID, month: '2026-02', status: 'approved' },
     summary:
       'Đối chiếu kỳ 2026-03 với kỳ 2026-02: tổng thực nhận tăng 7.000.000 đồng (+13,5%), tổng thu nhập tăng 8.000.000 đồng (+13,3%).',
@@ -106,6 +206,13 @@ describe('HrPayrollVarianceAiPanel UI (#8138)', () => {
   beforeEach(() => {
     setActiveLocale('vi');
     cache.lastDigestCall = null;
+    hookDriver.inTargetComponent = false;
+    hookDriver.states = [];
+    hookDriver.stateCursor = 0;
+    hookDriver.refs = [];
+    hookDriver.refCursor = 0;
+    hookDriver.mutations = [];
+    hookDriver.mutationCursor = 0;
   });
 
   it('renders idle prompt with min-h-11 button and baseline-aware subtitle in vi and en', () => {
@@ -189,26 +296,40 @@ describe('HrPayrollVarianceAiPanel UI (#8138)', () => {
     expect(usedHtml).toContain('55 employee(s)');
   });
 
-  it('invokes varianceDigest mutation with runId, baselineRunId, and locale on click', () => {
-    let captured: ReactElement | null = null;
+  it('invokes varianceDigest mutation with runId, baselineRunId, and locale on click', async () => {
+    let capturedTree: ReactNode = null;
     function Probe() {
-      const tree = HrPayrollVarianceAiPanel({
-        runId: RUN_ID,
-        baselineRunId: BASELINE_ID,
-        hasBaseline: true,
-      }) as ReactElement;
-      captured = tree;
-      return tree;
+      hookDriver.inTargetComponent = true;
+      hookDriver.stateCursor = 0;
+      hookDriver.refCursor = 0;
+      hookDriver.mutationCursor = 0;
+      try {
+        capturedTree = HrPayrollVarianceAiPanel({
+          runId: RUN_ID,
+          baselineRunId: BASELINE_ID,
+          hasBaseline: true,
+        });
+        return capturedTree;
+      } finally {
+        hookDriver.inTargetComponent = false;
+      }
     }
+
     renderPanel(<Probe />);
-    const btn = findElement(captured, (el) => el.props['data-testid'] === 'hr-variance-ai-btn');
+    const btn = findElement(capturedTree, (el) => el.props['data-testid'] === 'hr-variance-ai-btn');
     expect(btn).not.toBeNull();
     (btn!.props.onClick as () => void)();
+    await hookDriver.mutations[0]?.inFlight;
+
     expect(cache.lastDigestCall).toEqual({
       runId: RUN_ID,
       baselineRunId: BASELINE_ID,
       lang: 'vi',
     });
+
+    const afterHtml = renderPanel(<Probe />);
+    expect(afterHtml).toContain('data-testid="hr-variance-ai-result"');
+    expect(afterHtml).toContain('Đối chiếu kỳ 2026-03 với kỳ 2026-02');
   });
 
   it('keeps vi/en i18n parity for all hrPayroll.variance.ai keys and status/fallback maps', () => {

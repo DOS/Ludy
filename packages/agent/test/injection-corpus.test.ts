@@ -4340,7 +4340,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       const varianceDigestRes = await reader.hrPayrollVarianceDigest({
         language: c.language,
         source: {
-          run: { month: '2026-03', status: 'draft' },
+          currentRun: { month: '2026-03', status: 'draft' },
           baselineRun: { month: '2026-02', status: 'approved' },
           totals: {
             gross: { current: '25000000', baseline: '18000000', deltaAmount: '7000000', deltaPercent: '38.9' },

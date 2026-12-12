@@ -427,7 +427,7 @@ async function assertRunScopeAccess(ctx: QueryContext, legalEntityId: string): P
 }
 
 interface PayrollVarianceCoreResult {
-  run: HrPayrollVarianceRunMeta;
+  targetRun: HrPayrollVarianceRunMeta;
   baselineRun: HrPayrollVarianceBaselineMeta | null;
   availableBaselines: HrPayrollVarianceAvailableBaseline[];
   totals: HrPayrollVarianceTotals;
@@ -795,7 +795,7 @@ async function computePayrollVarianceCore(
     });
 
   return {
-    run: {
+    targetRun: {
       id: run.id,
       month: run.month,
       status: run.status as HrRunStatus,
@@ -875,7 +875,7 @@ export const payrollRunVariance = defineQuery({
     const rows = filteredRows.slice(0, HR_PAYROLL_VARIANCE_MAX_ROWS);
 
     return {
-      run: core.run,
+      run: core.targetRun,
       baselineRun: core.baselineRun,
       availableBaselines: core.availableBaselines,
       totals: core.totals,
@@ -948,10 +948,10 @@ export const payrollVarianceAiSource = defineQuery({
       }));
 
     return {
-      run: {
-        id: core.run.id,
-        month: core.run.month,
-        status: core.run.status,
+      currentRun: {
+        id: core.targetRun.id,
+        month: core.targetRun.month,
+        status: core.targetRun.status,
       },
       baselineRun: core.baselineRun
         ? {
