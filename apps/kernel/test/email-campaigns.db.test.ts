@@ -1062,7 +1062,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
       await admin(
         `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at)
          SELECT $1::uuid, u.id, 'marketing', 'email.campaign', 'email.campaign', u.to_hash, u.header, 'sending', $5::timestamptz, $5::timestamptz
-           FROM pg_catalog.unnest($2::uuid[], $3::text[], $4::text[]) AS u(id, to_hash, header)`,
+           FROM UNNEST($2::uuid[], $3::text[], $4::text[]) AS u(id, to_hash, header)`,
         [orgId, ids, hashes, headers, sentAt],
       );
       await admin(
@@ -1083,7 +1083,7 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
         await admin(
           `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at)
            SELECT $1::uuid, u.msg_id, 'resend', u.ev_id, 'bounce_hard', $4::timestamptz
-             FROM pg_catalog.unnest($2::uuid[], $3::text[]) AS u(msg_id, ev_id)`,
+             FROM UNNEST($2::uuid[], $3::text[]) AS u(msg_id, ev_id)`,
           [orgId, bounceIds, eventIds, sentAt],
         );
       }
