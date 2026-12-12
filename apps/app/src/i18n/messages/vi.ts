@@ -58,6 +58,11 @@ export const vi = {
     },
     phoneActions: 'Thao tác nhanh',
   },
+  // A quantity or a unit price typed the reader's way (#8169): what the app understood, and why it will not guess.
+  decimalInput: {
+    understood: '= {value}',
+    unclear: 'Chưa rõ số: dùng dấu phẩy cho phần lẻ (1,5) và dấu chấm chỉ để ngăn nhóm 3 chữ số (1.500).',
+  },
   roles: {
     owner: 'Chủ sở hữu',
     admin: 'Quản trị',

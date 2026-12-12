@@ -60,6 +60,11 @@ export const en = {
     },
     phoneActions: 'Quick actions',
   },
+  // A quantity or a unit price typed the reader's way (#8169): what the app understood, and why it will not guess.
+  decimalInput: {
+    understood: '= {value}',
+    unclear: 'Number not clear: use a dot for the decimal part (1.5) and commas only to group 3 digits (1,500).',
+  },
   roles: {
     owner: 'Owner',
     admin: 'Admin',

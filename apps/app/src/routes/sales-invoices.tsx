@@ -20,13 +20,16 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DateInput } from '../components/date-input.tsx';
+import { DecimalInput } from '../components/decimal-input.tsx';
 import { EInvoiceSeriesBadge } from '../components/einvoice-series-badge.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { DataTable, Empty, ErrorText, fieldControl, FieldError, fieldHintId, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
-import { useFormat } from '../i18n/provider.tsx';
+import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
+import type { Locale } from '../i18n/locale.ts';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { defaultCashRegisterSeries, quickRetailPresetSeriesId, seriesKindOf } from '../lib/einvoice-connections.ts';
 import { reasonButtonOff, reasonFill } from '../lib/einvoice-reason.ts';
+import { decimalToSend } from '../lib/decimal-input.ts';
 import { applyPrevious } from '../lib/invoice-copy.ts';
 import { closesNoticeConfirm } from '../lib/notice-confirm.ts';
 import { appendSource, bookingDay, bookingSourceText, dealSourceText } from '../lib/invoice-crm-source.ts';
@@ -85,8 +88,9 @@ const fromDraft = (d: EInvoiceDraft): FormState => ({
   lines: d.lines.map((l) => ({ description: l.description, unit: l.unit ?? '', quantity: l.quantity, unitPrice: l.unitPrice, vatRate: l.vatRate, ai: null })),
 });
 const orNull = (value: string): string | null => (value.trim() === '' ? null : value.trim());
-// The form as the server takes it. A quantity or price that is not yet a number goes as typed, and the server's check says so on the field.
-const toInput = (s: FormState): EInvoiceDraftForm => ({
+// The form as the server takes it. A quantity or price is read the reader's way ("1.500.000", "1,5") into the plain decimal; one that is empty or unclear goes
+// as empty, so the server's check says so on the field and the app never picks a meaning (#8169).
+const toInput = (s: FormState, locale: Locale): EInvoiceDraftForm => ({
   date: s.date,
   saleDate: s.saleDate === '' ? null : s.saleDate,
   lateReason: orNull(s.lateReason),
@@ -109,7 +113,7 @@ const toInput = (s: FormState): EInvoiceDraftForm => ({
               ? { kind: s.buyer.identityKind, value: s.buyer.identity.trim(), nationality: s.buyer.identityKind === 'passport' ? (orNull(s.buyer.nationality)?.toUpperCase() ?? null) : null }
               : null,
         },
-  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: l.quantity.trim(), unitPrice: l.unitPrice.trim(), vatRate: l.vatRate })),
+  lines: s.lines.map((l) => ({ description: l.description, unit: orNull(l.unit), quantity: decimalToSend(l.quantity, locale), unitPrice: decimalToSend(l.unitPrice, locale, { signed: s.correction?.kind === 'adjustment' }), vatRate: l.vatRate })),
 });
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.einvoice.key() });
@@ -352,16 +356,17 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
   const t = useTranslations('salesInvoices');
   const tSeries = useTranslations('einvoiceSeries');
   const f = useFormat();
+  const { locale } = useLocaleSetting();
   const [form, setForm] = useState(initial);
   const [sourceInvoice, setSourceInvoice] = useState<{ draftId: string; buyerPartyId: string } | null>(null);
   const [aiText, setAiText] = useState('');
   // The buyer of the invoice copied last: a second copy replaces that buyer, never one a person typed or a proposal brought.
   const copiedBuyer = useRef<string | null>(null);
   const deferred = useDeferredValue(form);
-  const input = useMemo(() => ({ ...toInput(deferred), correction: deferred.correction ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis } : null }), [deferred]);
+  const input = useMemo(() => ({ ...toInput(deferred, locale), correction: deferred.correction ? { kind: deferred.correction.kind, originalDraftId: deferred.correction.originalDraftId, rateBasis: deferred.correction.rateBasis } : null }), [deferred, locale]);
   const check = useQuery({ ...orpc.einvoice.drafts.check.queryOptions({ input }), placeholderData: (previous) => previous });
   const save = useMutation({
-    mutationFn: () => client.einvoice.drafts.save({ ...toInput(form), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
+    mutationFn: () => client.einvoice.drafts.save({ ...toInput(form, locale), draftId: form.draftId, legalEntityId: legalEntityId ?? null }),
     onSuccess: async () => {
       await refresh();
       onClose();
@@ -534,31 +539,31 @@ function DraftForm({ initial, series, legalEntityId, originalNumber, handoffPref
             <div key={index}>
             <div className={`grid items-end gap-2 sm:grid-cols-[2fr_0.6fr_0.8fr_1fr_0.8fr_1fr_auto]${line.ai !== null ? ' rounded-md border border-dashed border-proposal/60 p-2' : ''}`} data-testid="invoice-line">
               <div className="space-y-1">
-                <Label htmlFor={`${id}-d${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-d${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('description')}
                 </Label>
                 <Input id={`${id}-d${index}`} value={line.description} maxLength={500} aria-invalid={bad(at('description'))} onChange={(e) => setLine(index, { description: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-u${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-u${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('unit')}
                 </Label>
                 <Input id={`${id}-u${index}`} value={line.unit} maxLength={50} onChange={(e) => setLine(index, { unit: e.target.value })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-q${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-q${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('quantity')}
                 </Label>
-                <Input id={`${id}-q${index}`} value={line.quantity} inputMode="decimal" aria-invalid={bad(at('quantity'))} onChange={(e) => setLine(index, { quantity: e.target.value })} />
+                <DecimalInput id={`${id}-q${index}`} value={line.quantity} aria-invalid={bad(at('quantity'))} onChange={(quantity) => setLine(index, { quantity })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-p${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-p${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('unitPrice')}
                 </Label>
-                <Input id={`${id}-p${index}`} value={line.unitPrice} inputMode={form.correction?.kind === 'adjustment' ? 'text' : 'decimal'} aria-invalid={bad(at('unitPrice'))} onChange={(e) => setLine(index, { unitPrice: e.target.value })} />
+                <DecimalInput id={`${id}-p${index}`} value={line.unitPrice} signed={form.correction?.kind === 'adjustment'} aria-invalid={bad(at('unitPrice'))} onChange={(unitPrice) => setLine(index, { unitPrice })} />
               </div>
               <div className="space-y-1">
-                <Label htmlFor={`${id}-v${index}`} className={index === 0 ? undefined : 'sr-only'}>
+                <Label htmlFor={`${id}-v${index}`} className={index === 0 ? undefined : 'sm:sr-only'}>
                   {t('vatRate')}
                 </Label>
                 <NativeSelect id={`${id}-v${index}`} value={line.vatRate} aria-invalid={bad(at('vatRate'))} onChange={(e) => setLine(index, { vatRate: e.target.value })}>
