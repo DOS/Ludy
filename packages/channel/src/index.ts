@@ -40,6 +40,7 @@ export * from './telegram-conversation.ts';
 export * from './mastodon.ts';
 export * from './youtube.ts';
 export * from './tiktok.ts';
+export * from './tiktok-shop-conversation.ts';
 export * from './x.ts';
 export * from './pinterest.ts';
 export * from './discord.ts';
@@ -223,8 +224,8 @@ export type ReconcileResult = { found: true; externalId: string; url: string | n
 // OA). refused: the provider turned the refresh down and the connection needs reconnecting; failed: try again later;
 // skipped: skipped locally inside a cooldown window without calling the provider.
 export interface Refresher {
-  // A channel provider, an ad platform provider (`*_ads`), or a marketplace connection's (`marketplace_<adapter>`).
-  readonly provider: ConnectorProviderId | `marketplace_${string}`;
+  // A channel provider, an ad platform provider (`*_ads`), TikTok Shop buyer chat (`tiktok_shop`), or a marketplace connection's (`marketplace_<adapter>`).
+  readonly provider: ConnectorProviderId | 'tiktok_shop' | `marketplace_${string}`;
   // How long before expiry to renew (6 hours when unset): long-lived tokens are renewed days ahead.
   readonly horizonSeconds?: number;
   refresh(secret: string): Promise<{ secret: string; expiresAt: Date | null } | { refused: string } | { failed: string } | { skipped: 'recent' }>;

@@ -52,6 +52,8 @@ const REACHABLE = [
   // grant and, with SIGNAL_PARTIAL_VIEW, a partial view or more than one legal entity. Pinned in test/invariant/mcp-cash-forecast-projection.db.test.ts and test/invariant/mcp-month-close-projection.db.test.ts.
   'finance.mcp.cash_forecast:ludy.read',
   'finance.mcp.month_close:ludy.read',
+  // Linked marketplace order read for Dy (#8186, graduated from FINANCE_READS in Step 1): read-only status and item lines of one order from `ludy_finance.channel_order` / `channel_order_line` (decimal strings, `tainted: true`, zero buyer PII or internal columns), for a company grant of an owner or admin only. Pinned in test/invariant/mcp-marketplace-order.db.test.ts.
+  'finance.mcp.marketplace_order:ludy.read',
   // The two Social reads (#3227, plan section 3.8: `ludy_social_posts_list` and `ludy_social_review_queue`). Their privacy review is the comment at the top of modules/social/src/mcp.ts; neither is
   // sensitive, and the checks below apply to them as to every query.
   'social.mcp.posts:ludy.read',
@@ -211,10 +213,8 @@ const SIGNALS = [
 // reminder draft. They may join the set one at a time, each when its line and the PO's security review have read what it returns (step 1 of the landing, like the signals above: this list lets a name in, it
 // does not require it). A name outside this list still fails, and so do the checks below on every query that carries `mcp`: never sensitive, streamed, role-less or open to member mode or an extension token.
 // Must never be returned by any of them (each tool PR pins it under test/invariant/): a customer's email or phone, the org's bank account numbers or holders (the reminder read leaves out `payTo`), the lines of an invoice, anything from a query that is `sensitive`.
-// `finance.mcp.marketplace_order` (#8186, step 0): read-only projection of one linked TikTok Shop / marketplace order's status and item lines from `ludy_finance.channel_order` / `channel_order_line` (never buyer name, phone, email, address, or credentials), for a company grant of an owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const FINANCE_READS: readonly string[] = [
-  'finance.mcp.marketplace_order:ludy.read',
-];
+// Graduated into REACHABLE in #8186 Step 1 (`finance.mcp.marketplace_order:ludy.read`, step 0 was #8315); the list stays, empty, as the other graduated lists do.
+const FINANCE_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #4441 (Slice 5c).
 const SIGN_READS: readonly string[] = [];
@@ -555,8 +555,8 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
       expect((await refusal(runtime.query('kernel.mcp.zalo_audience', {}, { actor: memberActor, orgId: orgA }))).status).toBe(403);
       expect((await refusal(runtime.query('kernel.mcp.zalo_audience', {}, { actor: browser(users.ownerA), orgId: orgA }))).status).toBe(403);
     }
-    // Step 0 (#8186): once finance.mcp.marketplace_order is registered, pin that a company grant of the owner reads the order while the same owner's member-bound grant and browser session are refused 403.
-    if (financeQueries.some((q) => q.name === 'finance.mcp.marketplace_order')) {
+    // #8186: pin that a company grant of the owner reads finance.mcp.marketplace_order while the same owner's member-bound grant and browser session are refused 403.
+    {
       const orderId = randomUUID();
       const orderNo = `TT-${randomUUID().slice(0, 12)}`;
       const memberGrant = randomUUID();

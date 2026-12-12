@@ -170,6 +170,40 @@ export async function runMarketplaceAuthorize(deps: MarketplacePollDeps, job: Ma
   if ('refused' in result) return record('refused');
   if ('failed' in result) return record('failed');
   const next = deps.broker.seal(result.granted.secret, binding);
+  // When a TikTok Shop authorization grants customer-service scopes (`seller.cs.read`), provision/refresh the paired
+  // `tiktok_shop` Hộp thư channel connection in the same transaction (#8186).
+  let chatSync:
+    | {
+        provider: 'tiktok_shop';
+        externalAccountId: string;
+        displayName: string;
+        scopes: string[];
+        expiresAt: string | null;
+        credential: { keyId: string; envelope: string };
+      }
+    | undefined;
+  if (target.adapter === 'tiktok_shop') {
+    try {
+      const grantedObj = JSON.parse(result.granted.secret) as { shopId?: unknown; scopes?: unknown };
+      const shopId = typeof grantedObj.shopId === 'string' && grantedObj.shopId.trim().length > 0 ? grantedObj.shopId.trim() : null;
+      const rawScopes = Array.isArray(grantedObj.scopes) ? grantedObj.scopes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0) : [];
+      const csScopes = rawScopes.filter((s) => s === 'seller.cs.read' || s === 'seller.cs.write');
+      if (shopId && csScopes.includes('seller.cs.read')) {
+        const chatBinding = { orgId: job.orgId, provider: 'tiktok_shop', externalAccountId: shopId };
+        const chatSealed = deps.broker.seal(result.granted.secret, chatBinding);
+        chatSync = {
+          provider: 'tiktok_shop',
+          externalAccountId: shopId,
+          displayName: 'TikTok Shop',
+          scopes: csScopes,
+          expiresAt: result.granted.accessExpiresAt.toISOString(),
+          credential: { keyId: chatSealed.keyId, envelope: chatSealed.envelope.toString('base64') },
+        };
+      }
+    } catch {
+      chatSync = undefined;
+    }
+  }
   const command = {
     id: job.connectionId,
     codeDigest: target.codeDigest,
@@ -180,6 +214,7 @@ export async function runMarketplaceAuthorize(deps: MarketplacePollDeps, job: Ma
     // Which seller authorized, and which one the connection's previous secret named: the command refuses a different seller (#4285). Short words only, read from the two secrets this step already holds.
     sellerRef: sellerRefOf(result.granted.sellerRef ?? null),
     priorSellerRef: sellerRefOf(sellerIdOfSecret(secret, target.adapter)),
+    ...(chatSync ? { chatSync } : {}),
   };
   // The platform has spent the code and given the pair: this command holds the only copy of the tokens, so a passing database error is tried again (the command is safe to repeat: it records only the pending
   // authorization of this code, once).

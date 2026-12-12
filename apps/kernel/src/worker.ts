@@ -967,6 +967,8 @@ export interface WorkerDeps {
     youtubeHistory?: boolean;
     // Poll Google Maps reviews of connected Google Business Profile locations (CHANNEL_GOOGLE_BUSINESS_HISTORY, #6827).
     googleBusinessHistory?: boolean;
+    // Poll TikTok Shop buyer chat threads for active `tiktok_shop` connections (CHANNEL_TIKTOK_SHOP_HISTORY, #8186).
+    tiktokShopHistory?: boolean;
     // The media hosts a customer's image may be fetched from, by provider (CHANNEL_ZALO_MEDIA_HOSTS): unset, the provider's own list.
     conversationMediaHosts?: readonly string[];
     // The deployment's own media hosts of a provider whose list is its own (CHANNEL_WHATSAPP_MEDIA_HOSTS, #3131); an empty list is the provider's built-in one.
@@ -5697,20 +5699,38 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       // reconnected one, then hourly) and the name of a customer who has none yet, for the providers whose adapters can read them. The
       // history read only runs where the deployment has turned it on, once its live check has settled the platform's shapes.
       if (conversationPublishers && conversationBroker) {
-        const withMethod = (method: 'history' | 'profile') =>
-          Object.entries(conversationPublishers)
-            .filter(([id, p]) => {
-              if (typeof p.conversations?.[method] !== 'function') return false;
-              if (method !== 'history') return true;
+        const withMethod = (method: 'history' | 'profile') => {
+          const matched = new Set<string>();
+          for (const [id, p] of Object.entries(conversationPublishers)) {
+            if (typeof p.conversations?.[method] !== 'function') continue;
+            if (method === 'history') {
               if (id === 'facebook_page' || id === 'instagram') {
-                return Boolean(deps.channels?.facebookHistory ?? deps.channels?.conversationHistory);
+                if (!(deps.channels?.facebookHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'threads') {
+                if (!(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'youtube') {
+                if (!(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (id === 'google_business') {
+                if (!(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (!deps.channels?.conversationHistory) {
+                continue;
               }
-              if (id === 'threads') return Boolean(deps.channels?.threadsHistory ?? deps.channels?.conversationHistory);
-              if (id === 'youtube') return Boolean(deps.channels?.youtubeHistory ?? deps.channels?.conversationHistory);
-              if (id === 'google_business') return Boolean(deps.channels?.googleBusinessHistory ?? deps.channels?.conversationHistory);
-              return Boolean(deps.channels?.conversationHistory);
-            })
-            .map(([id]) => id);
+            }
+            matched.add(id);
+          }
+          for (const [id, adapter] of Object.entries(deps.channels?.conversationAdapters ?? {})) {
+            if (typeof adapter?.[method] !== 'function') continue;
+            if (method === 'history') {
+              if (id === 'tiktok_shop') {
+                if (!(deps.channels?.tiktokShopHistory ?? deps.channels?.conversationHistory)) continue;
+              } else if (!deps.channels?.conversationHistory) {
+                continue;
+              }
+            }
+            matched.add(id);
+          }
+          return [...matched];
+        };
         const due = await dueConversationSync(deps.workerDb, { history: withMethod('history'), profile: withMethod('profile') });
         await requestConversationSync(deps.runtime, due);
         // The images customers sent that wait to be fetched (CV5c, #2357); images that will never be fetched are dropped in the same call.

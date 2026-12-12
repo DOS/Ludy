@@ -562,7 +562,7 @@ export const en = {
       },
       conversations: {
         unanswered: '{count, plural, one {# customer message is} other {# customer messages are}} waiting for a reply',
-        oneUnanswered: '{provider, select, facebook_page {A customer on Facebook is} instagram {A customer on Instagram is} zalo_oa {A customer on Zalo is} telegram {A customer on Telegram is} whatsapp {A customer on WhatsApp is} other {A customer is}} waiting for a reply',
+        oneUnanswered: '{provider, select, facebook_page {A customer on Facebook is} instagram {A customer on Instagram is} zalo_oa {A customer on Zalo is} telegram {A customer on Telegram is} whatsapp {A customer on WhatsApp is} tiktok_shop {A customer on TikTok Shop is} other {A customer is}} waiting for a reply',
       },
       projects: {
         taskOverdue: 'A project task for you is overdue',
@@ -13571,6 +13571,8 @@ export const en = {
     hideSuggested: '{sales} thinks this may be spam. You decide whether to hide it.',
     fromComment: 'Started from a post comment',
     openParentComment: 'View comment',
+    marketplaceOrderShort: 'Order #{orderNo}',
+    marketplaceOrderBadge: 'TikTok Shop order #{orderNo} (read-only)',
     privateReplyOpen: 'Reply privately',
     privateReplyView: 'View private message',
     privateReplySent: 'Replied privately',
@@ -13712,6 +13714,7 @@ export const en = {
     retention: {
       title: 'How long conversations are kept',
       hint: 'Resolved conversations older than this are deleted every night (open ones are kept). Only owners and admins can change it.',
+      tiktokShopRule: 'TikTok Shop buyer chats are always deleted after 90 days and removed automatically when the channel is disconnected.',
       m6: '6 months',
       m12: '12 months',
       m24: '24 months',

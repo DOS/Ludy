@@ -564,7 +564,7 @@ export const vi = {
       },
       conversations: {
         unanswered: '{count, plural, other {# tin nhắn của khách}} đang chờ bạn trả lời',
-        oneUnanswered: '{provider, select, facebook_page {Một khách trên Facebook} instagram {Một khách trên Instagram} zalo_oa {Một khách trên Zalo} telegram {Một khách trên Telegram} whatsapp {Một khách trên WhatsApp} other {Một khách}} đang chờ bạn trả lời',
+        oneUnanswered: '{provider, select, facebook_page {Một khách trên Facebook} instagram {Một khách trên Instagram} zalo_oa {Một khách trên Zalo} telegram {Một khách trên Telegram} whatsapp {Một khách trên WhatsApp} tiktok_shop {Một khách trên TikTok Shop} other {Một khách}} đang chờ bạn trả lời',
       },
       projects: {
         taskOverdue: 'Một việc dự án của bạn đã quá hạn',
@@ -13572,6 +13572,8 @@ export const vi = {
     hideSuggested: '{sales} thấy đây có thể là spam. Ẩn hay không là do bạn quyết.',
     fromComment: 'Mở từ bình luận trên bài viết',
     openParentComment: 'Xem bình luận gốc',
+    marketplaceOrderShort: 'Đơn #{orderNo}',
+    marketplaceOrderBadge: 'Đơn TikTok Shop #{orderNo} (chỉ xem)',
     privateReplyOpen: 'Trả lời riêng',
     privateReplyView: 'Xem tin nhắn riêng',
     privateReplySent: 'Đã trả lời riêng',
@@ -13713,6 +13715,7 @@ export const vi = {
     retention: {
       title: 'Thời gian lưu hội thoại',
       hint: 'Hội thoại đã xong quá hạn này sẽ bị xóa mỗi đêm (hội thoại đang mở được giữ lại). Chỉ chủ sở hữu và quản trị viên đổi được.',
+      tiktokShopRule: 'Tin nhắn người mua từ TikTok Shop luôn được xóa tự động sau 90 ngày và xóa ngay khi ngắt kết nối kênh.',
       m6: '6 tháng',
       m12: '12 tháng',
       m24: '24 tháng',

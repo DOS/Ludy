@@ -21,6 +21,7 @@ import {
   parseWhatsAppNotices,
   parseTelegramChatNotice,
   parseThreadsNotices,
+  parseTikTokShopConversationNotice,
   parseZaloNotice,
   type ConversationAdapter,
   type ConversationLeadResult,
@@ -62,6 +63,8 @@ export const NOTICE_PARSERS: Readonly<Record<string, NoticeParser>> = {
   telegram_chat: parseTelegramChatNotice,
   // Threads replies (#3133): X-Hub-Signature-256 was checked with the Threads app's secret by the route before the body was parked.
   threads: parseThreadsNotices,
+  // TikTok Shop buyer chat (#8186): masked buyer id, text-only messages, optional read-only order reference.
+  tiktok_shop: parseTikTokShopConversationNotice,
 };
 
 // The intake providers whose notice names a connection's hook rather than a platform account (the hook is an opaque capability, never an org):
@@ -1151,7 +1154,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
   if (answer.kind === 'failed') {
     // A provider that meters or adaptively schedules its polling (YouTube #3134, Google Business #6827) records its outcome and next poll,
     // and is never read again by the job's own retry: asking again at once would spend more of a quota or rate limit that is the failure.
-    if (work.provider === 'youtube' || work.provider === 'google_business') {
+    if (work.provider === 'youtube' || work.provider === 'google_business' || work.provider === 'tiktok_shop') {
       await deps.runtime.execute(
         'kernel.conversation.history_record',
         {
@@ -1187,7 +1190,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       }
     }
   } catch (error) {
-    if (work.provider !== 'youtube' && work.provider !== 'google_business') throw error;
+    if (work.provider !== 'youtube' && work.provider !== 'google_business' && work.provider !== 'tiktok_shop') throw error;
     // The platform was asked and its units are spent whatever happens after: they are counted, and the poll comes back by its own interval, never by the
     // job's retry (which would ask Google again, uncounted, while the store is failing).
     await deps.runtime.execute(
@@ -1215,7 +1218,7 @@ export async function runConversationSync(deps: SendDeps, job: ConversationSyncJ
       complete: answer.complete,
       gapFrom: answer.complete ? null : work.since,
       gapTo: answer.complete ? null : answer.oldest,
-      ...(work.provider === 'youtube' || work.provider === 'google_business'
+      ...(work.provider === 'youtube' || work.provider === 'google_business' || work.provider === 'tiktok_shop'
         ? { quota: { units: Math.min(answer.units ?? 0, 1000), outcome: 'ok' as const, newMessages: stored, blockedUntil: answer.quotaUntil ? answer.quotaUntil.toISOString() : null } }
         : {}),
       ...uncertainRecord,

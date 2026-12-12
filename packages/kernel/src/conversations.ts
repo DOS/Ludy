@@ -34,6 +34,9 @@ import {
   GOOGLE_BUSINESS_POLL_RETRY_MINUTES,
   GOOGLE_BUSINESS_REVIEW_SCOPE,
   GOOGLE_REVIEW_LINK_SQL_PATTERN,
+  TIKTOK_SHOP_CS_READ_SCOPE,
+  TIKTOK_SHOP_CS_WRITE_SCOPE,
+  TIKTOK_SHOP_RETENTION_DAYS,
   LEAD_CONTACT_DEFAULT_NAME,
   REVIEW_ASK_ACTIVITY_KIND,
   REVIEW_ASK_COOLDOWN_DAYS,
@@ -181,6 +184,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, conversationKey, defineCommand, defineQuery, newConversationBlobId, type CommandContext, type CommandDef, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, acquireChannelLocksForStoredRow, advisoryLockKey } from './advisory-lock.ts';
 import { parseBusinessAccounts } from './channels.ts';
+import { deleteOrphanIdentities, deleteThreads, EMAIL_REPLY_SOURCE, eraseConnectionConversations, eraseGoneProposals } from './conversation-erase.ts';
 import { evaluateAwayReplyGate, formatAwayReplySetting, type AwayReplySettingRow } from './conversations-away-reply.ts';
 import { createMailMessage, unsubscribedEmailPartyIds } from './mail.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -240,11 +244,12 @@ interface ConversationRow {
   lead_form_name: string | null;
   lead_ad_name: string | null;
   lead_form_id: string | null;
+  marketplace_order_no: string | null;
 }
 const CONVERSATION_COLUMNS = [
   'id', 'channel_connection_id', 'kind', 'external_thread_id', 'external_post_id', 'identity_id', 'party_id', 'party_linked_by', 'sender_unverified', 'status',
   'assignee_user_id', 'last_seq', 'last_inbound_at', 'last_message_at', 'reply_window_until', 'resolved_at', 'referral_ad_id', 'away_reply_last_day',
-  'lead_form_name', 'lead_ad_name', 'lead_form_id',
+  'lead_form_name', 'lead_ad_name', 'lead_form_id', 'marketplace_order_no',
 ] as const;
 
 // The thread, locked. A thread the caller may not read is not found (row-level security hides it).
@@ -2730,6 +2735,7 @@ async function ingestEvent(
     .limit(1)
     .executeTakeFirst();
   const referralAdId = event.direction === 'in' && event.kind === 'direct' ? (event.referralAdId ?? null) : null;
+  const marketplaceOrderNo = provider === 'tiktok_shop' && event.kind === 'direct' ? (event.marketplaceOrderNo ?? null) : null;
   await ctx.trx
     .insertInto('ludy_kernel.conversation')
     .values({
@@ -2745,6 +2751,7 @@ async function ingestEvent(
       subject: event.kind === 'email' ? (event.subject ?? null) : null,
       sender_unverified: unverifiedSender,
       referral_ad_id: referralAdId,
+      marketplace_order_no: marketplaceOrderNo,
       status: 'new',
       opened_at: ctx.now,
       created_at: ctx.now,
@@ -2782,6 +2789,17 @@ async function ingestEvent(
       .where('referral_ad_id', 'is', null)
       .execute();
     conversation.referral_ad_id = referralAdId;
+  }
+  // Link a TikTok Shop thread read-only to the order it concerns when the platform provides an order reference (#8186).
+  if (marketplaceOrderNo !== null && conversation.marketplace_order_no === null) {
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({ marketplace_order_no: marketplaceOrderNo, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .where('marketplace_order_no', 'is', null)
+      .execute();
+    conversation.marketplace_order_no = marketplaceOrderNo;
   }
 
   // The org's own message seen from the platform's inbox: a reply of ours still being sent takes the platform's id, else it
@@ -2957,6 +2975,7 @@ interface SummaryRow {
   lead_form_name: string | null;
   lead_ad_name: string | null;
   lead_form_id: string | null;
+  marketplace_order_no: string | null;
 }
 
 // The summary columns of a thread with its channel, customer, party, last message and the viewer's read mark. Row-level
@@ -2965,7 +2984,7 @@ const summarySelect = (orgId: string, viewer: string | null) => sql`
   SELECT c.id, c.kind, c.status, c.channel_connection_id, ch.provider, ch.display_name AS channel_name, c.external_post_id,
          c.identity_id, i.display_name AS identity_name, i.external_user_id, c.party_id, c.party_linked_by, p.name AS party_name,
          c.assignee_user_id, c.last_seq, c.last_message_at, c.last_inbound_at, c.reply_window_until, c.intent, c.subject, c.sender_unverified,
-         c.lead_form_name, c.lead_ad_name, c.lead_form_id,
+         c.lead_form_name, c.lead_ad_name, c.lead_form_id, c.marketplace_order_no,
          (SELECT m.body FROM ludy_kernel.conversation_message m
           WHERE m.org_id = c.org_id AND m.conversation_id = c.id ORDER BY m.seq DESC LIMIT 1) AS preview,
          r.last_read_seq AS read_seq,
@@ -3001,6 +3020,7 @@ function toSummary(row: SummaryRow): ConversationSummary {
     subject: row.subject,
     ...(row.kind === 'email' || row.sender_unverified === true ? { senderUnverified: row.sender_unverified === true } : {}),
     ...(row.kind === 'lead' ? { lead: { formName: row.lead_form_name, adName: row.lead_ad_name, formId: row.lead_form_id } } : {}),
+    ...(row.marketplace_order_no !== null ? { marketplaceOrderNo: row.marketplace_order_no } : {}),
   };
 }
 
@@ -3217,7 +3237,15 @@ export const conversationGet = defineQuery({
     const hideAllowed = Boolean(rules?.canHide) && (connection?.provider !== 'youtube' || connection.scopes.includes(YOUTUBE_COMMENT_SCOPE));
     let reason: ConversationDetail['reply']['reason'] = null;
     if (!connection || connection.status !== 'active') reason = 'channel_inactive';
-    else if (row.kind === 'lead' || !rules || !rules.kinds.includes(row.kind as ConversationKind) || connection.provider === BIO_INQUIRY_PROVIDER || (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)) reason = 'not_supported';
+    else if (
+      row.kind === 'lead' ||
+      !rules ||
+      !rules.kinds.includes(row.kind as ConversationKind) ||
+      connection.provider === BIO_INQUIRY_PROVIDER ||
+      (connection.provider === 'tiktok_shop' && !connection.scopes.includes(TIKTOK_SHOP_CS_WRITE_SCOPE)) ||
+      (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)
+    )
+      reason = 'not_supported';
     else if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, parent?.external_thread_id ?? '', row.reply_window_until, row.last_inbound_at, Date.now())) reason = 'window_closed';
     else reason = (await businessReplyBlock(ctx, row.channel_connection_id, connection.provider, parent?.external_thread_id ?? '', row.reply_window_until, Date.now())) ?? null;
     let gap: ConversationDetail['gap'] = null;
@@ -3539,6 +3567,9 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
       }
+      if (connection.provider === 'tiktok_shop' && !connection.scopes.includes(TIKTOK_SHOP_CS_WRITE_SCOPE)) {
+        throw new DomainError('TIKTOK_SHOP_WRITE_SCOPE_MISSING', 409, 'Kết nối TikTok Shop này chưa có quyền trả lời tin nhắn khách hàng; hãy cấp quyền lại');
+      }
       const replyMax =
         connection.provider === 'facebook_page' && conversation.kind === 'direct'
           ? CONVERSATION_FACEBOOK_DIRECT_MAX
@@ -3816,7 +3847,7 @@ export const conversationReplyPrivately = defineCommand({
 // it from the template, sends it once, and records the outcome, which settles the message (settleEmailReply in mail.ts). The mail's own
 // Message-ID becomes the message's external id, so the customer's next reply, which names it, finds this thread. In-Reply-To names the customer's
 // last mail and References the chain it carried, so the customer's client threads the answer.
-export const EMAIL_REPLY_SOURCE = 'kernel.conversation.reply';
+export { EMAIL_REPLY_SOURCE };
 export const EMAIL_REPLY_TEMPLATE = 'kernel.conversation_reply';
 async function queueEmailReply(ctx: CommandContext, conversation: ConversationRow, messageId: string, body: string): Promise<void> {
   const to = conversation.identity_id
@@ -5725,153 +5756,7 @@ export const conversationRetentionSet = defineCommand({
 });
 
 // Deletes threads and what hangs on them (messages, notes and read marks go with a thread by the foreign keys). Returns counts.
-async function deleteThreads(
-  ctx: CommandContext,
-  filter: ReturnType<typeof sql>,
-  prelockedYtIds?: ReadonlySet<string>,
-): Promise<{ threads: number; messages: number }> {
-  // Lock only the affected YouTube connections FIRST with FOR NO KEY UPDATE (before touching mail_message / conversation /
-  // conversation_message) so our lock order matches conversationHideRecord and ingestEvents (channel_connection -> conversation_message)
-  // while remaining compatible with ingestEvents' FOR KEY SHARE and serializing hide_uncertain_pages scrubbing.
-  let ytRows: Array<{ id: string }>;
-  if (prelockedYtIds) {
-    const affectedYt = await sql<{ id: string }>`
-      SELECT DISTINCT cc.id
-      FROM ludy_kernel.channel_connection cc
-      JOIN ludy_kernel.conversation c
-        ON c.org_id = cc.org_id AND c.channel_connection_id = cc.id
-      WHERE cc.org_id = ${ctx.orgId}::uuid
-        AND cc.provider = 'youtube'
-        AND ${filter}`.execute(ctx.trx);
-    for (const r of affectedYt.rows) {
-      if (!prelockedYtIds.has(r.id)) {
-        throw new DomainError('RETRY', 409, 'Thao tác đang trùng với cập nhật khác, hãy thử lại');
-      }
-    }
-    ytRows = affectedYt.rows;
-  } else {
-    const lockedYt = await sql<{ id: string }>`
-      SELECT cc.id
-      FROM ludy_kernel.channel_connection cc
-      WHERE cc.org_id = ${ctx.orgId}::uuid
-        AND cc.provider = 'youtube'
-        AND cc.id IN (
-          SELECT DISTINCT c.channel_connection_id
-          FROM ludy_kernel.conversation c
-          WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter}
-        )
-      ORDER BY cc.id
-      FOR NO KEY UPDATE`.execute(ctx.trx);
-    ytRows = lockedYt.rows;
-  }
-  // The mails the org sent in answer on an email thread (#2439) carry the customer's address, their subject and the answer's text: all three are dropped
-  // with the thread (the keyed hash stays, so a bounce still suppresses the address). A mail still queued then fails at send time with no address.
-  await sql`
-    UPDATE ludy_kernel.mail_message mm SET to_address = NULL, subject = NULL, payload = NULL
-    WHERE mm.org_id = ${ctx.orgId}::uuid AND mm.source = ${EMAIL_REPLY_SOURCE} AND (mm.to_address IS NOT NULL OR mm.subject IS NOT NULL OR mm.payload IS NOT NULL)
-      AND mm.source_id IN (SELECT m.id FROM ludy_kernel.conversation_message m JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
-                           WHERE m.org_id = ${ctx.orgId}::uuid AND c.kind = 'email' AND ${filter})`.execute(ctx.trx);
-  const { rows } = await sql<{ threads: string; messages: string }>`
-    WITH gone AS (DELETE FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND ${filter} RETURNING c.id)
-    SELECT (SELECT count(*) FROM gone)::text AS threads,
-           (SELECT count(*) FROM ludy_kernel.conversation_message m WHERE m.org_id = ${ctx.orgId}::uuid AND m.conversation_id IN (SELECT id FROM gone))::text AS messages`.execute(ctx.trx);
-  const threads = Number(rows[0]?.threads ?? 0);
-  const messages = Number(rows[0]?.messages ?? 0);
-  if (threads > 0 && ytRows.length > 0) {
-    const lockedIds = ytRows.map((r) => r.id);
-    await sql`
-      UPDATE ludy_kernel.channel_connection cc
-      SET hide_uncertain_pages = pg_catalog.jsonb_strip_nulls(
-        pg_catalog.jsonb_build_object(
-          'heldPageToken', cc.hide_uncertain_pages->'heldPageToken',
-          'preferTargets', cc.hide_uncertain_pages->'preferTargets',
-          'targets', CASE
-            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object' THEN (
-              SELECT NULLIF(pg_catalog.jsonb_object_agg(kv.key, pg_catalog.to_jsonb(kv.value)), '{}'::jsonb)
-              FROM pg_catalog.jsonb_each_text(cc.hide_uncertain_pages->'targets') kv
-              WHERE (
-                kv.key LIKE 'thread:%'
-                AND EXISTS (
-                  SELECT 1 FROM ludy_kernel.conversation c
-                  WHERE c.org_id = cc.org_id
-                    AND c.channel_connection_id = cc.id
-                    AND c.external_thread_id = pg_catalog.substr(kv.key, 8)
-                )
-              ) OR (
-                kv.key LIKE 'video:%'
-                AND EXISTS (
-                  SELECT 1 FROM ludy_kernel.conversation_message m
-                  JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
-                  WHERE m.org_id = cc.org_id
-                    AND m.channel_connection_id = cc.id
-                    AND m.hide_uncertain = true
-                    AND m.kind = 'comment_thread'
-                    AND m.direction = 'in'
-                    AND m.external_message_id = c.external_thread_id
-                    AND c.external_post_id = pg_catalog.substr(kv.key, 7)
-                )
-              )
-            )
-            ELSE NULL
-          END,
-          'deferredThreads', CASE
-            WHEN pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array' THEN (
-              SELECT pg_catalog.jsonb_agg(elem)
-              FROM pg_catalog.jsonb_array_elements(cc.hide_uncertain_pages->'deferredThreads') elem
-              WHERE EXISTS (
-                SELECT 1 FROM ludy_kernel.conversation c
-                WHERE c.org_id = cc.org_id
-                  AND c.channel_connection_id = cc.id
-                  AND c.external_thread_id = elem->>'id'
-              )
-            )
-            ELSE NULL
-          END
-        )
-      )
-      WHERE cc.org_id = ${ctx.orgId}::uuid
-        AND cc.id = ANY (${lockedIds}::uuid[])
-        AND (
-          pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'targets') = 'object'
-          OR pg_catalog.jsonb_typeof(cc.hide_uncertain_pages->'deferredThreads') = 'array'
-        )`.execute(ctx.trx);
-  }
-  // What an AI coworker proposed to send into these threads (E4 #3863: a reply, a private reply, hiding a comment) holds the thread's or the message's id and, for a reply, the text, in the proposal's payload. It goes
-  // with the thread, pending or decided (a decided proposal is frozen against the tenant, so the database's definer does it). The definer runs after the delete and takes no ids: it blanks the proposals whose
-  // thread or message no longer exists, so it cannot reach a live thread's, and a large purge builds no id lists (#4160).
-  await eraseGoneProposals(ctx);
-  return { threads, messages };
-}
-
-// Blanks, rejects (a pending one) and audits the Engage proposals that name a conversation or a message the org no longer has; run after the deletes. Answers how many.
-async function eraseGoneProposals(ctx: CommandContext): Promise<number> {
-  const { rows } = await sql<{ n: number }>`SELECT ludy_kernel.engage_proposal_erase_gone() AS n`.execute(ctx.trx);
-  return rows[0]?.n ?? 0;
-}
-
-// Identities left with no thread: nothing the org holds names them any more. Two statements: the first picks the candidates and locks their rows, skipping a row another transaction holds (an intake of another
-// channel that is reusing the customer's identity right now, whose new thread this statement's snapshot may not see yet: its upsert holds the row until it commits); the second deletes them with a fresh snapshot,
-// so a thread committed in between is seen. A locked row also makes a later upsert of the same customer wait for this transaction and then make a new row, so the customer's new thread is never left with no
-// identity (#3480). A skipped identity is swept by the next run.
-async function deleteOrphanIdentities(ctx: CommandContext): Promise<number> {
-  const candidates = await sql<{ id: string }>`
-    SELECT i.id FROM ludy_kernel.conversation_identity i
-    WHERE i.org_id = ${ctx.orgId}::uuid AND i.erased_at IS NULL AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = i.org_id AND c.identity_id = i.id)
-      -- A person who only replied in other customers' threads is still named by what they wrote there.
-      AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = i.org_id AND m.author_identity_id = i.id)
-    ORDER BY i.id
-    FOR UPDATE OF i SKIP LOCKED`.execute(ctx.trx);
-  if (candidates.rows.length === 0) return 0;
-  const { rows } = await sql<{ n: string }>`
-    WITH gone AS (
-      DELETE FROM ludy_kernel.conversation_identity i
-      WHERE i.org_id = ${ctx.orgId}::uuid AND i.id = ANY (${candidates.rows.map((r) => r.id)}::uuid[])
-        AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = i.org_id AND c.identity_id = i.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_kernel.conversation_message m WHERE m.org_id = i.org_id AND m.author_identity_id = i.id)
-      RETURNING i.id)
-    SELECT count(*)::text AS n FROM gone`.execute(ctx.trx);
-  return Number(rows[0]?.n ?? 0);
-}
+// Shared erasure helpers (`deleteThreads`, `eraseGoneProposals`, `deleteOrphanIdentities`, `eraseConnectionConversations`) live in `./conversation-erase.ts`.
 
 // Deletes all comment-thread messages authored by the target identities and marks any affected active drafts stale in one set-based statement.
 // Callers must lock affected conversation rows FOR UPDATE before calling so openDraft cannot race with the DELETE/UPDATE snapshot.
@@ -6421,14 +6306,15 @@ export const conversationPurgeExpired = defineCommand({
     // An erase tombstone older than 30 days is longer than any redelivery: its identity goes if no thread names it.
     await sql`UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = ${ctx.orgId}::uuid AND erased_at < ${ctx.now}::timestamptz - interval '30 days'`.execute(ctx.trx);
     const retention = await retentionOf(ctx);
-    if (retention.retentionMonths === null) {
-      const left = await deleteOrphanIdentities(ctx);
-      if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: null });
-      return { threads: 0, messages: 0, identities: left, more: false };
-    }
+    // TikTok Shop buyer chat threads (#8186) always obey the platform's 90-day buyer-data ceiling regardless of org retention_months (24 months or NULL) or thread status.
+    const tiktokCutoffSql = sql`${ctx.now}::timestamptz - pg_catalog.make_interval(days => ${TIKTOK_SHOP_RETENTION_DAYS}::int)`;
+    const tiktokEligibleSql = sql`(EXISTS (SELECT 1 FROM ludy_kernel.channel_connection cc WHERE cc.org_id = c.org_id AND cc.id = c.channel_connection_id AND cc.provider = 'tiktok_shop') AND COALESCE(c.last_message_at, c.opened_at) < ${tiktokCutoffSql})`;
+    const eligibleSql =
+      retention.retentionMonths === null
+        ? tiktokEligibleSql
+        : sql`((c.status = 'resolved' AND COALESCE(c.last_message_at, c.opened_at) < ${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)) OR ${tiktokEligibleSql})`;
     // Advance across bounded candidate slices via keyset pagination whenever a front batch is completely locked,
     // locking only YouTube connections in each slice in strictly ascending cc.id order (SKIP LOCKED) before conversation rows.
-    const cutoffSql = sql`${ctx.now}::timestamptz - pg_catalog.make_interval(months => ${retention.retentionMonths}::int)`;
     const candidateLimit = Math.min(Math.max(input.limit * 4, 50), 1000);
     let cursorTs: string | null = null;
     let cursorId: string | null = null;
@@ -6448,8 +6334,7 @@ export const conversationPurgeExpired = defineCommand({
           pg_catalog.to_char(COALESCE(c.last_message_at, c.opened_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_ts_iso
         FROM ludy_kernel.conversation c
         WHERE c.org_id = ${ctx.orgId}::uuid
-          AND c.status = 'resolved'
-          AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+          AND ${eligibleSql}
           ${cursorTs !== null && cursorId !== null
             ? sql`AND (
               COALESCE(c.last_message_at, c.opened_at) > ${cursorTs}::timestamptz
@@ -6485,8 +6370,7 @@ export const conversationPurgeExpired = defineCommand({
         SELECT c.id FROM ludy_kernel.conversation c
         WHERE c.org_id = ${ctx.orgId}::uuid
           AND c.id = ANY (${candidateIds}::uuid[])
-          AND c.status = 'resolved'
-          AND COALESCE(c.last_message_at, c.opened_at) < ${cutoffSql}
+          AND ${eligibleSql}
           AND (
             ${allLockedYtIds.length > 0 ? sql`c.channel_connection_id = ANY (${allLockedYtIds}::uuid[]) OR ` : sql``}NOT EXISTS (
               SELECT 1 FROM ludy_kernel.channel_connection cc
@@ -6500,44 +6384,47 @@ export const conversationPurgeExpired = defineCommand({
         FOR UPDATE SKIP LOCKED`.execute(ctx.trx);
       rows = lockedRes.rows;
     }
-    if (rows.length === 0) {
-      const left = await deleteOrphanIdentities(ctx);
-      if (left > 0) ctx.audit({ threads: 0, messages: 0, identities: left, retention_months: retention.retentionMonths });
-      return { threads: 0, messages: 0, identities: left, more: false };
+    const erased = rows.length > 0 ? await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`) : { threads: 0, messages: 0 };
+    // Active TikTok Shop threads (#8186) can still carry older individual messages past the 90-day buyer-data ceiling;
+    // purge those expired messages in bounded batches while keeping the recent portion of the thread intact.
+    const expiredTtMsgs = await sql<{ id: string }>`
+      SELECT m.id
+      FROM ludy_kernel.conversation_message m
+      JOIN ludy_kernel.channel_connection cc ON cc.org_id = m.org_id AND cc.id = m.channel_connection_id
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND cc.provider = 'tiktok_shop'
+        AND m.sent_at < ${tiktokCutoffSql}
+      ORDER BY m.sent_at, m.id
+      LIMIT ${input.limit}
+      FOR UPDATE OF m SKIP LOCKED`.execute(ctx.trx);
+    let purgedTtMessages = 0;
+    if (expiredTtMsgs.rows.length > 0) {
+      const msgIds = expiredTtMsgs.rows.map((r) => r.id);
+      const { rows: goneRows } = await sql<{ n: string }>`
+        WITH gone AS (
+          DELETE FROM ludy_kernel.conversation_message m
+          WHERE m.org_id = ${ctx.orgId}::uuid AND m.id = ANY (${msgIds}::uuid[])
+          RETURNING m.id
+        )
+        SELECT count(*)::text AS n FROM gone`.execute(ctx.trx);
+      purgedTtMessages = Number(goneRows[0]?.n ?? 0);
+      if (purgedTtMessages > 0) await eraseGoneProposals(ctx);
     }
-    const erased = await deleteThreads(ctx, sql`c.id = ANY (${rows.map((r) => r.id)}::uuid[])`);
+    const totalMessages = erased.messages + purgedTtMessages;
     const identities = await deleteOrphanIdentities(ctx);
-    ctx.audit({ threads: erased.threads, messages: erased.messages, identities, retention_months: retention.retentionMonths });
-    return { ...erased, identities, more: rows.length >= input.limit || !exhausted };
+    if (erased.threads > 0 || totalMessages > 0 || identities > 0) {
+      ctx.audit({ threads: erased.threads, messages: totalMessages, identities, retention_months: retention.retentionMonths });
+    }
+    return {
+      threads: erased.threads,
+      messages: totalMessages,
+      identities,
+      more: rows.length >= input.limit || !exhausted || expiredTtMsgs.rows.length >= input.limit,
+    };
   },
 });
 
-// The one path that erases a connection's conversations: every thread of the connection (with its messages, notes, read marks, drafts and
-// image rows, which go with their thread by foreign keys, and the answer mails' address, subject and body, which deleteThreads blanks), then
-// the identities left with no thread. Meta's data deletion callback (the worker, as the system) and a person's "delete too" choice (#3299)
-// both run it, so there is no second delete path. Idempotent: a second run finds nothing and returns zeros.
-async function eraseConnectionConversations(ctx: CommandContext, connectionId: string): Promise<{ threads: number; messages: number; identities: number }> {
-  // Lock YouTube connections BEFORE deleteThreads so channel_connection -> conversation lock order matches erase_channel,
-  // and skip updating hide_uncertain_* on non-YouTube (Meta/Zalo/etc.) connections so we never contend with erase_channel.
-  const conn = await ctx.trx
-    .selectFrom('ludy_kernel.channel_connection')
-    .select('provider')
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', connectionId)
-    .forNoKeyUpdate()
-    .executeTakeFirst();
-  const erased = await deleteThreads(ctx, sql`c.channel_connection_id = ${connectionId}::uuid`);
-  if (conn?.provider === 'youtube') {
-    await ctx.trx
-      .updateTable('ludy_kernel.channel_connection')
-      .set({ hide_uncertain_cursor: null, hide_uncertain_pages: '{}' })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', connectionId)
-      .execute();
-  }
-  const identities = await deleteOrphanIdentities(ctx);
-  return { ...erased, identities };
-}
+// `eraseConnectionConversations` is imported from `./conversation-erase.ts`.
 
 // Erases every conversation of one connection of the org in context and the identities left with no thread (the worker, as the
 // system, on Meta's data deletion callback: the person who granted the connection asked for their data to go). Idempotent.
@@ -6865,7 +6752,9 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
         // A Threads profile connected without the "also read and answer replies" opt-in (#3133) has no reply-reading permission.
         (row.provider === 'threads' && !row.scopes.includes('threads_read_replies')) ||
         // A Google Business Profile location without business.manage (#6827) cannot read reviews.
-        (row.provider === 'google_business' && !row.scopes.includes(GOOGLE_BUSINESS_REVIEW_SCOPE))
+        (row.provider === 'google_business' && !row.scopes.includes(GOOGLE_BUSINESS_REVIEW_SCOPE)) ||
+        // A TikTok Shop buyer chat connection without seller.cs.read (#8186) cannot poll buyer conversations.
+        (row.provider === 'tiktok_shop' && !row.scopes.includes(TIKTOK_SHOP_CS_READ_SCOPE))
       ) {
         await ctx.trx
           .updateTable('ludy_kernel.channel_connection')
@@ -6900,8 +6789,8 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
           return held(orgAllowed.until);
         }
       }
-      // Google Business Profile reviews (#6827): respect any active rate-limit backoff per location before calling Google.
-      if (row.provider === 'google_business') {
+      // Google Business Profile reviews (#6827) and TikTok Shop buyer chat (#8186): respect any active rate-limit backoff per connection before polling.
+      if (row.provider === 'google_business' || row.provider === 'tiktok_shop') {
         const gbp = await ctx.trx
           .selectFrom('ludy_kernel.channel_connection')
           .select(['quota_blocked_until'])
@@ -6921,9 +6810,9 @@ export function conversationHistoryBeginCommand(options: ConversationQuotaOption
       // Back to the last read, or to the connection's start, and never further than the window.
       const floor = new Date(ctx.now.getTime() - HISTORY_WINDOW_DAYS * 24 * HOUR_MS);
       const from = row.history_synced_at ?? row.connected_at;
-      // A YouTube or Google Business poll reads back a margin before the last one ended (#3134, #6827): a comment or review published while the poll ran,
+      // A YouTube, Google Business, or TikTok Shop poll reads back a margin before the last one ended (#3134, #6827, #8186): a message published while the poll ran,
       // or listed late, is dated before the next `since`, and would otherwise be dropped for good. Ingest is idempotent on message id.
-      const overlapMs = row.provider === 'youtube' ? YOUTUBE_POLL_OVERLAP_MS : row.provider === 'google_business' ? GOOGLE_BUSINESS_POLL_OVERLAP_MS : 0;
+      const overlapMs = row.provider === 'youtube' ? YOUTUBE_POLL_OVERLAP_MS : row.provider === 'google_business' || row.provider === 'tiktok_shop' ? GOOGLE_BUSINESS_POLL_OVERLAP_MS : 0;
       const start = overlapMs > 0 && from ? new Date(from.getTime() - overlapMs) : from;
       const observedAt = (await dbClockNowTs(ctx.trx)).iso;
       let uncertainComments: Array<{ messageId: string; threadId: string; postId: string | null }> = [];
@@ -7066,7 +6955,7 @@ async function googleBusinessRecord(
     .where('id', '=', connectionId)
     .forUpdate()
     .executeTakeFirst();
-  if (row?.provider !== 'google_business') return { counted: false };
+  if (row?.provider !== 'google_business' && row?.provider !== 'tiktok_shop') return { counted: false };
   const blockedUntil = quota.blockedUntil ? new Date(quota.blockedUntil) : row.quota_blocked_until && row.quota_blocked_until.getTime() > ctx.now.getTime() ? row.quota_blocked_until : null;
   const idle = quota.outcome === 'ok' ? (quota.newMessages > 0 ? 0 : Math.min(row.history_idle_polls + 1, GOOGLE_BUSINESS_POLL_DELAYS_MINUTES.length - 1)) : row.history_idle_polls;
   const waitMinutes = quota.outcome === 'ok' ? googleBusinessPollDelayMinutes(idle) : quota.outcome === 'retry' ? GOOGLE_BUSINESS_POLL_RETRY_MINUTES : 120;
