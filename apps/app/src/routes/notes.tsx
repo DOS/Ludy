@@ -50,6 +50,7 @@ import {
   NoteSelectionVyUndoBar,
 } from '../components/note-selection-vy.tsx';
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
+import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import {
@@ -1750,6 +1751,14 @@ export function NotesPage() {
   const notebooksList = notebooksQuery.data?.notebooks ?? [];
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const organizeTriggerRef = useRef<HTMLButtonElement>(null);
+  const [knowledgeQaOpen, setKnowledgeQaOpen] = useState(search.askVy === '1');
+  useEffect(() => {
+    if (search.askVy === '1') {
+      setKnowledgeQaOpen(true);
+      const { askVy: _ignored, ...rest } = search;
+      void navigate({ to: '/o/$slug/notes', params: { slug }, search: rest, replace: true });
+    }
+  }, [search, navigate, slug]);
   // The whole list gives the tag chips; with a tag chosen, the filtered list is the one shown.
   const all = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter } }), enabled: !search.q });
   const tagged = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, tag: tag ?? '' } }), enabled: !search.q && tag !== undefined });
@@ -2004,6 +2013,17 @@ export function NotesPage() {
                   buttonRef={organizeTriggerRef}
                 />
               )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setKnowledgeQaOpen(true)}
+                data-testid="notes-ask-vy-btn"
+                className="gap-1.5 max-md:min-h-11"
+              >
+                <ProjectIcon name="sparkles" className="size-3.5" />
+                <span>{t('knowledgeQa.triggerButton')}</span>
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -2269,6 +2289,19 @@ export function NotesPage() {
           </div>
         )}
       </div>
+      {role !== undefined && (
+        <NoteKnowledgeQaPanel
+          slug={slug}
+          open={knowledgeQaOpen}
+          onOpenChange={setKnowledgeQaOpen}
+          onSelectCitation={(citation) => {
+            go({
+              list: citation.visibility === 'org' ? 'shared' : 'mine',
+              note: citation.noteId,
+            });
+          }}
+        />
+      )}
       {writer && (
         <NoteImportDialog
           mode="enex"

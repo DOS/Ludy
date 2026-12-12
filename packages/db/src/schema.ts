@@ -1545,6 +1545,10 @@ export const TODO_STATUSES = ['open', 'done', 'handed_over', 'cancelled'] as con
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 export type NotesTodoTable = Refine<G.NotesTodoTable, { status: Generated<TodoStatus> }>;
 export type NotesTodoFeedTable = G.NotesTodoFeedTable;
+// Author-only saved smart filters on My Work (#8350, ADR-0037).
+export const TODO_FILTER_COLORS = ['slate', 'blue', 'emerald', 'amber', 'rose', 'violet'] as const;
+export type TodoFilterColor = (typeof TODO_FILTER_COLORS)[number];
+export type NotesTodoFilterTable = Refine<G.NotesTodoFilterTable, { color: TodoFilterColor | null }>;
 
 // The ads module (#2217, ADR-0040): the level of a row of daily figures (the account, or one of its campaigns), how a sync
 // of an ad account ended, and how it failed (the channel layer's typed errors).
@@ -3529,6 +3533,7 @@ type Refined = Tables<{
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
+  'ludy_notes.todo_filter': NotesTodoFilterTable;
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;

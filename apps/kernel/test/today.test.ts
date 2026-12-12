@@ -134,4 +134,82 @@ describe('kernel.today', () => {
     expect(query.name).toBe('kernel.today');
     expect([...(query.access as string[])].sort()).toEqual(['admin', 'member', 'owner', 'viewer']);
   });
+
+  it('skips disabled apps and cross-app signals before dispatching ctx.query (#8385)', async () => {
+    const asked: string[] = [];
+    const ctx = {
+      ...contextOf(
+        {
+          'finance.today': [item({ app: 'finance', id: 'f1' })],
+          'crm.today': [item({ app: 'crm', id: 'c1' })],
+          'projects.today': [item({ app: 'projects', id: 'p1' })],
+          'social.today': [item({ app: 'social', id: 's1' })],
+          'kernel.signals.deal_without_invoice': [item({ app: 'crm', id: 'sig-1' })],
+          'kernel.signals.receivable_with_open_deal': [item({ app: 'crm', id: 'sig-2' })],
+          'kernel.signals.supplier_bank_changed': [item({ app: 'finance', id: 'sig-3' })],
+          'kernel.signals.conversation_unanswered': [item({ app: 'conversations', id: 'sig-4' })],
+        },
+        [],
+        asked,
+      ),
+      role: 'owner' as const,
+      appEnabled: async (module: string) => module !== 'finance' && module !== 'social',
+    } as unknown as QueryContext;
+
+    const result = await todayQuery({ coworkers: async () => NAMES }).handler(ctx, {});
+    expect(asked).not.toContain('finance.today');
+    expect(asked).not.toContain('social.today');
+    // Cross-app signals requiring finance are skipped without calling ctx.query.
+    expect(asked).not.toContain('kernel.signals.deal_without_invoice');
+    expect(asked).not.toContain('kernel.signals.receivable_with_open_deal');
+    expect(asked).not.toContain('kernel.signals.supplier_bank_changed');
+    // Enabled modules and crm-only signals still run.
+    expect(asked).toContain('crm.today');
+    expect(asked).toContain('projects.today');
+    expect(asked).toContain('kernel.signals.conversation_unanswered');
+    expect(result.items.map((i) => i.id).sort()).toEqual(['c1', 'p1', 'sig-4']);
+  });
+
+  it('skips sub-reads whose role gate excludes the caller before dispatching ctx.query (#8385)', async () => {
+    const viewerAsked: string[] = [];
+    const viewerCtx = {
+      ...contextOf(
+        {
+          'finance.today': [item({ app: 'finance', id: 'f1' })],
+          'crm.today': [item({ app: 'crm', id: 'c1' })],
+        },
+        [],
+        viewerAsked,
+      ),
+      role: 'viewer' as const,
+    } as unknown as QueryContext;
+
+    const viewerResult = await todayQuery({ coworkers: async () => NAMES }).handler(viewerCtx, {});
+    expect(viewerAsked).toEqual([
+      'finance.today',
+      'crm.today',
+      'kernel.signals.deal_without_invoice',
+      'kernel.signals.receivable_with_open_deal',
+      'kernel.signals.supplier_bank_changed',
+      'kernel.signals.conversation_unanswered',
+    ]);
+    expect(viewerResult.items.map((i) => i.id).sort()).toEqual(['c1', 'f1']);
+
+    const memberAsked: string[] = [];
+    const memberCtx = {
+      ...contextOf(
+        {
+          'projects.today': [item({ app: 'projects', id: 'p1' })],
+        },
+        [],
+        memberAsked,
+      ),
+      role: 'member' as const,
+    } as unknown as QueryContext;
+
+    await todayQuery({ coworkers: async () => NAMES }).handler(memberCtx, {});
+    expect(memberAsked).not.toContain('ads.today');
+    expect(memberAsked).toContain('projects.today');
+    expect(memberAsked).toContain('social.today');
+  });
 });
