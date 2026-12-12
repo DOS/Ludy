@@ -12,7 +12,7 @@ import type { Runtime, UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { McpWriteBudget } from '../src/mcp-write-limit.ts';
 import { toolsFor, visibleTools } from '../src/mcp-endpoint.ts';
-import { MCP_OFFERED_SCOPES, MCP_SCOPE } from '../src/oauth-server.ts';
+import { MCP_COMPANY_SCOPES, MCP_MEMBER_READ_SCOPE, MCP_SCOPE } from '../src/oauth-server.ts';
 
 export interface CatalogEntry {
   name: string;
@@ -33,11 +33,11 @@ function actorOf(profile: GrantProfile): UserActor {
     profile === 'company_read'
       ? { kind: 'company' as const, scopes: [MCP_SCOPE] as string[] }
       : profile === 'company_all_scopes'
-        ? { kind: 'company' as const, scopes: [...MCP_OFFERED_SCOPES] as string[] }
+        ? { kind: 'company' as const, scopes: [...MCP_COMPANY_SCOPES] as string[] }
         : profile === 'member_bound'
           ? { kind: 'member' as const, scopes: [MCP_SCOPE] as string[] }
           : // A member grant that also holds the private scope (#7647): the tools of the member's own tasks, notes and meetings are offered to this one alone.
-            { kind: 'member' as const, scopes: [MCP_SCOPE, 'ludy.member.read'] as string[] };
+            { kind: 'member' as const, scopes: [MCP_SCOPE, MCP_MEMBER_READ_SCOPE] as string[] };
   return { type: 'user', userId: 'u-catalog', aal: 'aal1', mcp: { grantId: 'g-catalog', clientId: 'c-catalog', clientName: 'Catalog', ...mcp } } as UserActor;
 }
 
