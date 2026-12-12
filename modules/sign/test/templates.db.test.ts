@@ -1056,11 +1056,21 @@ suite('eSign Slice 2a reusable templates, roles & direct signing links on Postgr
       runtime.query('sign.template.get', { templateId: tpl.templateId }, { actor: asUser(ownerB), orgId: orgB }),
     ).rejects.toMatchObject({ code: 'SIGN_TEMPLATE_NOT_FOUND', status: 404 });
 
+    // Save-as-template only takes a sent, in progress or completed envelope (#8426): a draft is refused server-side.
+    await expect(
+      runtime.execute(
+        'sign.template.create',
+        { title: 'Tu ho so draft', sourceEnvelopeId: draftInst.envelopeId, copyRolesAndFields: true },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'SIGN_ENVELOPE_NOT_ACTIVE', status: 409 });
+    await runtime.execute('sign.envelope.send', { envelopeId: draftInst.envelopeId }, { actor: asUser(ownerA), orgId: orgA });
+
     // Also test cloning directly from an envelope (sourceEnvelopeId) inherits routingMode + org_purge of orgB.
     const clonedFromEnv = await runtime.execute<{ templateId: string; inspectStatus: string }>(
       'sign.template.create',
       {
-        title: 'Tu ho so draft',
+        title: 'Tu ho so da gui',
         sourceEnvelopeId: draftInst.envelopeId,
         copyRolesAndFields: true,
         status: 'active',
@@ -1068,14 +1078,34 @@ suite('eSign Slice 2a reusable templates, roles & direct signing links on Postgr
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(clonedFromEnv.inspectStatus).toBe('passed');
-    const clonedDetail = await runtime.query<{ template: { routingMode: string }; roles: unknown[]; fields: unknown[] }>(
-      'sign.template.get',
-      { templateId: clonedFromEnv.templateId },
-      { actor: asUser(ownerA), orgId: orgA },
-    );
+    const clonedDetail = await runtime.query<{
+      template: { routingMode: string; subject: string | null; message: string | null };
+      roles: unknown[];
+      fields: unknown[];
+    }>('sign.template.get', { templateId: clonedFromEnv.templateId }, { actor: asUser(ownerA), orgId: orgA });
     expect(clonedDetail.template.routingMode).toBe('sequential');
     expect(clonedDetail.roles).toHaveLength(3);
     expect(clonedDetail.fields).toHaveLength(1);
+
+    // The save-as-template dialog sends the reviewed subject and message: null clears what the envelope carried.
+    const clearedFromEnv = await runtime.execute<{ templateId: string }>(
+      'sign.template.create',
+      {
+        title: 'Tu ho so da gui, bo loi nhan',
+        sourceEnvelopeId: draftInst.envelopeId,
+        copyRolesAndFields: true,
+        subject: null,
+        message: null,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const clearedDetail = await runtime.query<{ template: { subject: string | null; message: string | null } }>(
+      'sign.template.get',
+      { templateId: clearedFromEnv.templateId },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(clearedDetail.template.subject).toBeNull();
+    expect(clearedDetail.template.message).toBeNull();
   });
 
   it('persists, inherits, and guards detected_tags_json across templates and envelopes (#3552)', async () => {
@@ -1192,11 +1222,34 @@ suite('eSign Slice 2a reusable templates, roles & direct signing links on Postgr
     ]);
 
     // Cloning a template back from that envelope preserves roleKey r2 (order 1) and r1 (order 2).
+    // Save-as-template needs a sent envelope (#8426); this draft has no fields to send, so mark it sent directly
+    // for the clone and put it back to draft afterwards (the checks below expect a draft).
+    const setEnvelopeStatusRaw = async (status: 'sent' | 'draft') => {
+      const client = await adminPool!.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL session_replication_role = replica');
+        await client.query(
+          `UPDATE ludy_sign.envelope
+              SET status = $3::text, sent_at = CASE WHEN $3::text = 'sent' THEN now() ELSE NULL END, updated_at = now()
+            WHERE org_id = $1 AND id = $2`,
+          [orgA, inst.envelopeId, status],
+        );
+        await client.query('COMMIT');
+      } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+      } finally {
+        client.release();
+      }
+    };
+    await setEnvelopeStatusRaw('sent');
     const roundTripTpl = await runtime.execute<{ templateId: string }>(
       'sign.template.create',
       { title: 'Mau clone giu roleKey', sourceEnvelopeId: inst.envelopeId, copyRolesAndFields: true },
       { actor: asUser(ownerA), orgId: orgA },
     );
+    await setEnvelopeStatusRaw('draft');
     const roundTripDetail = await runtime.query<{
       roles: Array<{ roleKey: string; routingOrder: number }>;
     }>('sign.template.get', { templateId: roundTripTpl.templateId }, { actor: asUser(ownerA), orgId: orgA });

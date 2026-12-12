@@ -3,7 +3,8 @@
 // The template keeps the envelope's documents, signer roles and field layout (server side copy through
 // createTemplate with sourceEnvelopeId). After saving, Vy's existing template field check can point out common fields
 // the template lacks; nothing is added until the person ticks the fields and confirms. Works fully with AI off: the
-// check then returns the rule-based field set.
+// check then returns the rule-based field set. #8426: the person reviews or clears the copied invite subject and
+// message, Vy's check gets a neutral title (no counterparty name), and saving opens the new template.
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocale, useTranslations } from 'use-intl';
@@ -31,6 +32,9 @@ import { ErrorText } from '../ui.tsx';
 
 export const SAVE_AS_TEMPLATE_TITLE_MAX = 300;
 export const SAVE_AS_TEMPLATE_DESCRIPTION_MAX = 2000;
+// The template create schema's limits for the invite subject and message.
+export const SAVE_AS_TEMPLATE_SUBJECT_MAX = 300;
+export const SAVE_AS_TEMPLATE_MESSAGE_MAX = 5000;
 
 const SAVE_AS_TEMPLATE_STATUSES: ReadonlySet<string> = new Set(['sent', 'in_progress', 'completed']);
 
@@ -48,7 +52,7 @@ export function isSaveAsTemplateEligible(input: {
   return !isConfidentialSignSourceKind(input.sourceKind ?? '');
 }
 
-export type SaveAsTemplateErrorKind = 'forbidden' | 'limit' | 'other';
+export type SaveAsTemplateErrorKind = 'forbidden' | 'limit' | 'notActive' | 'other';
 
 function errorCodeOf(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
@@ -68,6 +72,8 @@ export function classifySaveAsTemplateError(error: unknown): SaveAsTemplateError
       : null;
   if (code && /LIMIT/u.test(code)) return 'limit';
   if (status === 413) return 'limit';
+  // The server only copies a sent, in progress or completed envelope (#8426); a draft, voided or expired one is refused.
+  if (code === 'SIGN_ENVELOPE_NOT_ACTIVE') return 'notActive';
   if (status === 403 || code === 'SIGN_FORBIDDEN' || code === 'FORBIDDEN') return 'forbidden';
   return 'other';
 }
@@ -78,10 +84,39 @@ export function buildSaveAsTemplateTitle(formatted: string): string {
   return trimmed.length <= SAVE_AS_TEMPLATE_TITLE_MAX ? trimmed : trimmed.slice(0, SAVE_AS_TEMPLATE_TITLE_MAX).trimEnd();
 }
 
+/**
+ * The reviewed invite subject or message sent with createTemplate: trimmed and capped; an empty box sends null, so the
+ * template keeps none of the envelope's text (it can name the counterparty, #8426).
+ */
+export function reviewedTemplateText(value: string, max: number): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.length <= max ? trimmed : trimmed.slice(0, max).trimEnd();
+}
+
 export interface SaveAsTemplateFieldLike {
   fieldKey?: string | null | undefined;
   fieldType: string;
   label?: string | null | undefined;
+  templateRoleId?: string | null | undefined;
+}
+
+export interface SaveAsTemplateRoleLike {
+  id: string;
+  signerRole: string;
+  fixedUserId?: string | null | undefined;
+}
+
+/**
+ * The role suggested fields are added to: the outside party's role (a signer with no fixed member), else the first
+ * role that is not a CC copy. The field check uses the same role, so it lists what that role still lacks.
+ */
+export function pickSuggestionTargetRole<R extends SaveAsTemplateRoleLike>(roles: readonly R[]): R | null {
+  return (
+    roles.find((role) => role.signerRole !== 'cc' && !role.fixedUserId) ??
+    roles.find((role) => role.signerRole !== 'cc') ??
+    null
+  );
 }
 
 export interface SaveAsTemplateSuggestion {
@@ -111,21 +146,29 @@ function normalizeKey(value: string | null | undefined): string {
 
 /**
  * Suggested fields the template does not have yet: a suggestion is already covered when a field has the same key or
- * label, or, for a signature, initials, stamp or date suggestion, when a field of that type exists.
+ * label, or, for a signature, initials, stamp or date suggestion, when a field of that type exists for the role the
+ * suggestion would go to (`targetRoleId`, #8426): one party's signature never hides the other party's missing one.
+ * Without a target role, a field of that type on any role counts.
  */
 export function missingSuggestedTemplateFields<T extends SaveAsTemplateSuggestion>(
   existing: readonly SaveAsTemplateFieldLike[],
   suggestions: readonly T[],
+  targetRoleId?: string | null,
 ): T[] {
   const keys = new Set<string>();
   const labels = new Set<string>();
+  // Labels and types of the target role's fields (every field when there is no target role).
+  const roleLabels = new Set<string>();
   const types = new Set<string>();
   for (const field of existing) {
     const key = normalizeKey(field.fieldKey);
     if (key) keys.add(key);
     const label = normalizeKey(field.label);
     if (label) labels.add(label);
-    types.add(field.fieldType);
+    if (!targetRoleId || field.templateRoleId === targetRoleId) {
+      if (label) roleLabels.add(label);
+      types.add(field.fieldType);
+    }
   }
   const seen = new Set<string>();
   const out: T[] = [];
@@ -135,8 +178,10 @@ export function missingSuggestedTemplateFields<T extends SaveAsTemplateSuggestio
     seen.add(key);
     if (keys.has(key)) continue;
     const label = normalizeKey(suggestion.label);
-    if (label && labels.has(label)) continue;
-    if (SINGLE_PER_TEMPLATE_TYPES.has(suggestion.fieldType) && types.has(suggestion.fieldType)) continue;
+    const perRole = SINGLE_PER_TEMPLATE_TYPES.has(suggestion.fieldType);
+    // A signature, initials, stamp or date labelled like another role's field ("Chữ ký") is still missing here.
+    if (label && (perRole ? roleLabels : labels).has(label)) continue;
+    if (perRole && types.has(suggestion.fieldType)) continue;
     out.push(suggestion);
   }
   return out;
@@ -170,10 +215,14 @@ export interface SaveAsTemplateDialogProps {
   routingMode: 'sequential' | 'parallel';
   signerCount: number;
   fieldCount: number;
+  /** The envelope's invite subject and message, shown for review: the template copies them unless cleared. */
+  envelopeSubject?: string | null | undefined;
+  envelopeMessage?: string | null | undefined;
   /** Whether this member may ask Vy; the rule-based check still runs through the same call when AI is off. */
   canUseAi?: boolean | undefined;
   onSaved: (result: { templateId: string }) => void;
-  onOpenTemplates: () => void;
+  /** Opens the template just saved (a deep link to it on the templates page). */
+  onOpenTemplate: (templateId: string) => void;
 }
 
 type CheckState =
@@ -190,9 +239,11 @@ export function SaveAsTemplateDialog({
   routingMode,
   signerCount,
   fieldCount,
+  envelopeSubject,
+  envelopeMessage,
   canUseAi = true,
   onSaved,
-  onOpenTemplates,
+  onOpenTemplate,
 }: SaveAsTemplateDialogProps) {
   const t = useTranslations('sign.saveAsTemplate');
   const common = useTranslations('common');
@@ -206,6 +257,8 @@ export function SaveAsTemplateDialog({
 
   const [title, setTitle] = useState(() => buildSaveAsTemplateTitle(t('defaultTitle', { title: envelopeTitle })));
   const [description, setDescription] = useState('');
+  const [subject, setSubject] = useState(() => envelopeSubject ?? '');
+  const [message, setMessage] = useState(() => envelopeMessage ?? '');
   const [titleError, setTitleError] = useState(false);
   // Keep the raw error and turn it into text while rendering, so a language switch re-translates it.
   const [submitError, setSubmitError] = useState<unknown>(null);
@@ -224,6 +277,8 @@ export function SaveAsTemplateDialog({
     if (!opening) return;
     setTitle(buildSaveAsTemplateTitle(t('defaultTitle', { title: envelopeTitle })));
     setDescription('');
+    setSubject(envelopeSubject ?? '');
+    setMessage(envelopeMessage ?? '');
     setTitleError(false);
     setSubmitError(null);
     setSavedTemplateId(null);
@@ -231,7 +286,7 @@ export function SaveAsTemplateDialog({
     setSelectedKeys(new Set());
     setApplyError(null);
     setAppliedCount(null);
-  }, [open, envelopeTitle, t]);
+  }, [open, envelopeTitle, envelopeSubject, envelopeMessage, t]);
 
   const busy = submitting || applying || check.phase === 'loading';
 
@@ -240,6 +295,7 @@ export function SaveAsTemplateDialog({
     const kind = classifySaveAsTemplateError(submitError);
     if (kind === 'forbidden') return t('errorForbidden');
     if (kind === 'limit') return t('errorLimit');
+    if (kind === 'notActive') return t('errorNotActive');
     return errorMessage(submitError) || t('errorGeneric');
   }, [submitError, t]);
 
@@ -264,6 +320,9 @@ export function SaveAsTemplateDialog({
         routingMode,
         sourceEnvelopeId: envelopeId,
         copyRolesAndFields: true,
+        // Always sent, so the template keeps only what the person reviewed here (null clears the envelope's text).
+        subject: reviewedTemplateText(subject, SAVE_AS_TEMPLATE_SUBJECT_MAX),
+        message: reviewedTemplateText(message, SAVE_AS_TEMPLATE_MESSAGE_MAX),
       });
       setSavedTemplateId(res.templateId);
       onSaved({ templateId: res.templateId });
@@ -282,11 +341,14 @@ export function SaveAsTemplateDialog({
     setAppliedCount(null);
     try {
       const [suggested, detail] = await Promise.all([
-        signApi.suggestTemplateFields({ templateId: savedTemplateId, language }),
+        // omitTitle: the saved title often names the counterparty, so Vy gets a neutral title instead (#8426).
+        signApi.suggestTemplateFields({ templateId: savedTemplateId, language, omitTitle: true }),
         signApi.getTemplate(savedTemplateId),
       ]);
-      // AI output is tainted: it only fills a checklist; the person picks what to add.
-      const missing = missingSuggestedTemplateFields(detail.fields, suggested.fields);
+      // AI output is tainted: it only fills a checklist; the person picks what to add. Checked against the role the
+      // picks are added to, so a signature or date the outside party lacks still shows.
+      const targetRole = pickSuggestionTargetRole(detail.roles);
+      const missing = missingSuggestedTemplateFields(detail.fields, suggested.fields, targetRole?.id ?? null);
       setSelectedKeys(new Set());
       setCheck({ phase: 'ready', source: suggested.source, missing });
     } catch (err) {
@@ -304,10 +366,7 @@ export function SaveAsTemplateDialog({
       // setTemplateFields replaces the whole set, so read the saved fields first and send them back with the picks.
       const detail = await signApi.getTemplate(savedTemplateId);
       // Prefer the outside party's role (no fixed member); a template of members only falls back to its first signer.
-      const targetRole =
-        detail.roles.find((role) => role.signerRole !== 'cc' && !role.fixedUserId) ??
-        detail.roles.find((role) => role.signerRole !== 'cc') ??
-        null;
+      const targetRole = pickSuggestionTargetRole(detail.roles);
       const firstDocPageCount =
         detail.documents?.find((doc) => doc.docIndex === 1)?.pageCount ?? detail.template.pageCount;
       if (!targetRole) {
@@ -427,6 +486,54 @@ export function SaveAsTemplateDialog({
                 data-testid="sign-save-as-template-description"
               />
             </div>
+
+            <fieldset className="space-y-3 rounded-md border border-border p-3">
+              <legend className="px-1 text-sm font-medium text-foreground">{t('inviteLegend')}</legend>
+              <p id={`${idPrefix}-invite-hint`} className="text-sm text-muted-foreground">
+                {t('inviteHint')}
+              </p>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-subject`}>{t('subjectLabel')}</Label>
+                <Input
+                  id={`${idPrefix}-subject`}
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  maxLength={SAVE_AS_TEMPLATE_SUBJECT_MAX}
+                  disabled={submitting}
+                  aria-describedby={`${idPrefix}-invite-hint`}
+                  data-testid="sign-save-as-template-subject"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-message`}>{t('messageLabel')}</Label>
+                <Textarea
+                  id={`${idPrefix}-message`}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  maxLength={SAVE_AS_TEMPLATE_MESSAGE_MAX}
+                  rows={3}
+                  disabled={submitting}
+                  aria-describedby={`${idPrefix}-invite-hint`}
+                  data-testid="sign-save-as-template-message"
+                />
+              </div>
+              {subject || message ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={submitting}
+                  className="max-md:min-h-11"
+                  onClick={() => {
+                    setSubject('');
+                    setMessage('');
+                  }}
+                  data-testid="sign-save-as-template-clear-invite"
+                >
+                  {t('clearInviteButton')}
+                </Button>
+              ) : null}
+            </fieldset>
 
             {submitErrorText ? (
               <Alert variant="destructive" data-testid="sign-save-as-template-error">
@@ -584,11 +691,11 @@ export function SaveAsTemplateDialog({
                 className="max-md:min-h-11"
                 onClick={() => {
                   onOpenChange(false);
-                  onOpenTemplates();
+                  onOpenTemplate(savedTemplateId);
                 }}
-                data-testid="sign-save-as-template-open-templates"
+                data-testid="sign-save-as-template-open-template"
               >
-                {t('openTemplatesButton')}
+                {t('openTemplateButton')}
               </Button>
             </DialogFooter>
           </div>
