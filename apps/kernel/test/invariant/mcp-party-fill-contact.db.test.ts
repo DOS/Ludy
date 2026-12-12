@@ -250,7 +250,8 @@ suite('filling missing contact details via MCP (#6626)', () => {
     const actor = mcpActor(users.ownerA, g);
 
     const partyOne = await createParty(orgA, { name: 'Chị Lan' });
-    await q(`UPDATE ludy_kernel.conversation SET party_id = $3 WHERE org_id = $1 AND id = $2`, [orgA, convLinkedA, partyOne]);
+    // A person's link: since #8188 an MCP fill trusts only a thread whose customer link a person made (accepted both before and after #8221).
+    await q(`UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2`, [orgA, convLinkedA, partyOne]);
     const phoneInput = ' 090 123 4567 ';
     const r1 = await runtime.execute<{ partyId: string; version: number; filledFields: string[] }>(
       'kernel.mcp.party_fill_contact',
