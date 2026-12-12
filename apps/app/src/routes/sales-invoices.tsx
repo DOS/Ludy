@@ -1372,7 +1372,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
   // An invoice on its way (being sent, waiting for the tax authority, or issued with its original still to store and no error yet)
   // is looked at again with stepped backoff until it settles.
   const pollAttemptsRef = useRef(0);
-  const pollLastUpdatedAtRef = useRef(0);
+  const pollLastFetchCountRef = useRef(0);
   const drafts = useQuery({
     ...orpc.einvoice.drafts.list.queryOptions({ input: { legalEntityId: entity.legalEntityId } }),
     enabled: entity.ready,
@@ -1380,11 +1380,12 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
       const data = query.state.data;
       if (einvoiceDraftsPollInterval(data, 1) === false) {
         pollAttemptsRef.current = 0;
-        pollLastUpdatedAtRef.current = 0;
+        pollLastFetchCountRef.current = 0;
         return false;
       }
-      if (query.state.dataUpdatedAt !== pollLastUpdatedAtRef.current) {
-        pollLastUpdatedAtRef.current = query.state.dataUpdatedAt;
+      const fetchCount = query.state.dataUpdateCount + query.state.errorUpdateCount;
+      if (fetchCount !== pollLastFetchCountRef.current) {
+        pollLastFetchCountRef.current = fetchCount;
         pollAttemptsRef.current += 1;
       }
       return einvoiceDraftsPollInterval(data, pollAttemptsRef.current);
