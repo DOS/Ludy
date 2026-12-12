@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   ConversationNoticeError,
+  isZaloBroadcastStopText,
   parseFacebookNotices,
   parseInstagramNotices,
   TELEGRAM_HOOK_KEY_INFO,
@@ -23,6 +24,7 @@ import {
   parseThreadsNotices,
   parseTikTokShopConversationNotice,
   parseZaloNotice,
+  parseZaloUnfollowEvent,
   type ConversationAdapter,
   type ConversationLeadResult,
   type ConversationNotice,
@@ -310,6 +312,28 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
     }
     // A notice that tells the connection's own state (Telegram Business, #3191) or carries Meta Lead Ads refs (#8175) counts as well as one with events.
     const nonEmpty = parsedList.filter((p) => p.events.length > 0 || p.businessState || (p.leads && p.leads.length > 0));
+    // Zalo OA unfollow notices (#8182): record keyed-hash broadcast opt-out in worker system context so unfollowed users are excluded.
+    if (notice.provider === 'zalo_oa' && nonEmpty.length === 0) {
+      const unfollow = parseZaloUnfollowEvent(notice.body);
+      if (unfollow !== null) {
+        let unfollowFailed = false;
+        const targets = await connectionsFor(deps.workerDb, 'zalo_oa', unfollow.accountId);
+        for (const target of targets) {
+          try {
+            await deps.runtime.execute(
+              'kernel.zalo.broadcast_opt_out_record',
+              { channelConnectionId: target.connectionId, externalUserId: unfollow.userId, reason: 'unfollow' },
+              { actor: SYSTEM, orgId: target.orgId },
+            );
+          } catch (error) {
+            if (isPermanent(error)) log(`zalo unfollow opt-out refused (${(error as DomainError).code})`);
+            else unfollowFailed = true;
+          }
+        }
+        if (!unfollowFailed) await finishNotice(deps.workerDb, notice.seq);
+        continue;
+      }
+    }
     // A notice with no event (Zalo's follow or seen, or a Facebook Page status/like event): nothing to store.
     if (nonEmpty.length === 0) {
       await finishNotice(deps.workerDb, notice.seq);
@@ -446,6 +470,23 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
             { actor: SYSTEM, orgId: target.orgId },
           );
           out.stored += done.stored;
+          // Zalo OA explicit STOP / opt-out reply (#8182): record keyed-hash broadcast opt-out in worker system context.
+          if (notice.provider === 'zalo_oa') {
+            for (const ev of parsed.events) {
+              if (ev.direction === 'in' && ev.contact?.id && typeof ev.text === 'string' && isZaloBroadcastStopText(ev.text)) {
+                try {
+                  await deps.runtime.execute(
+                    'kernel.zalo.broadcast_opt_out_record',
+                    { channelConnectionId: target.connectionId, externalUserId: ev.contact.id, reason: 'stop_request' },
+                    { actor: SYSTEM, orgId: target.orgId },
+                  );
+                } catch (optOutError) {
+                  if (isPermanent(optOutError)) log(`zalo stop opt-out refused (${(optOutError as DomainError).code})`);
+                  else failed = true;
+                }
+              }
+            }
+          }
           for (const candidate of done.awayReplyCandidates ?? []) {
             try {
               await deps.runtime.execute('kernel.conversation.away_reply_enqueue', candidate, { actor: SYSTEM, orgId: target.orgId });
@@ -533,6 +574,42 @@ export async function sweepStaleHides(deps: { workerDb: Db; runtime: Runtime; no
     }
   }
   return settled;
+}
+
+// Stale Zalo OA broadcasts whose worker crashed after transitioning to 'sending' (>15 minutes, #8182):
+// reconciled to 'unknown' without ever auto-resending so a person can inspect them.
+let lastStaleBroadcastSweep = 0;
+export async function sweepStaleZaloBroadcasts(deps: { workerDb: Db; runtime: Runtime; now?: () => number }): Promise<number> {
+  const now = (deps.now ?? Date.now)();
+  if (now - lastStaleBroadcastSweep < STALE_SWEEP_MS) return 0;
+  lastStaleBroadcastSweep = now;
+  const { rows } = await sql<{ org_id: string; broadcast_id: string }>`SELECT org_id, broadcast_id FROM ludy_kernel.zalo_broadcast_stale_sends(25::int)`.execute(deps.workerDb);
+  let settled = 0;
+  for (const row of rows) {
+    const res = await deps.runtime.execute<{ settled: boolean }>(
+      'kernel.zalo.broadcast_send_stale',
+      { broadcastId: row.broadcast_id },
+      { actor: SYSTEM, orgId: row.org_id },
+    );
+    if (res.settled) settled++;
+  }
+  return settled;
+}
+
+// A Zalo OA broadcast queued where this worker has no channel publisher/broker configured (#8182):
+// settled cleanly to 'failed' so monthly budget and cooldown are released instead of staying queued forever.
+export async function failUnsendableZaloBroadcast(runtime: Runtime, orgId: string, broadcastId: string): Promise<void> {
+  await runtime.execute(
+    'kernel.zalo.broadcast_send_settle',
+    {
+      broadcastId,
+      status: 'failed',
+      sentCount: 0,
+      failedCount: 0,
+      errorCode: 'CHANNEL_NOT_CONFIGURED',
+    },
+    { actor: SYSTEM, orgId },
+  );
 }
 
 // A reply or a hide queued where this worker has no channel to send it through (no publisher or no credential broker): the call is

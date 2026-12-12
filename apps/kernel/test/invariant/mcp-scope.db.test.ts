@@ -184,6 +184,8 @@ const REACHABLE = [
   'kernel.mcp.my_tasks:ludy.member.read',
   'meetings.mcp.my_meetings:ludy.member.read',
   'notes.mcp.my_notes:ludy.member.read',
+  // Zalo OA follower broadcast counts-only audience read (#8182, graduated from KERNEL_READS_PENDING): company grants (owner/admin) only; pinned in mcp-zalo-broadcast.db.test.ts.
+  'kernel.mcp.zalo_audience:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -262,11 +264,8 @@ const CRM_READS: readonly string[] = [
 // Graduated into REACHABLE in #8175 PR 2 Step 1 (`kernel.wake.leads:ludy.read`, step 0 was #8246); the list stays, empty, as the other graduated lists do.
 const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
-// `kernel.mcp.review_links:ludy.read` (#8180): graduated into REACHABLE in Step 1 (step 0 was #8303); pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
-// #8182 (Zalo OA follower broadcast, step 0): `kernel.mcp.zalo_audience:ludy.read` returns counts-only follower audience estimates by recency (excluding unfollows and opt-outs) plus OA cap/cooldown status for company grants (owner/admin only); never returns names, user IDs, phones, or message bodies. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const KERNEL_READS_PENDING: readonly string[] = [
-  'kernel.mcp.zalo_audience:ludy.read',
-];
+// `kernel.mcp.review_links:ludy.read` (#8180) and `kernel.mcp.zalo_audience:ludy.read` (#8182) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
+const KERNEL_READS_PENDING: readonly string[] = [];
 
 // Graduated into REACHABLE in #7647 step 2 (step 0c was #8249); the list stays, empty, as the other graduated lists do.
 const MEMBER_PRIVATE_READS: readonly string[] = [];
@@ -275,7 +274,12 @@ const MEMBER_PRIVATE_READS: readonly string[] = [];
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
 // The second command is the narrow revision of an AI draft a person sent back (#6510, owner decision 2026-12-04, "Cho sửa, phạm vi hẹp"; docs/plan/social.md section 3.8), under the same scope, no new one: the database lets
 // the sealed `mcp_company_draft` context UPDATE the text of an AI draft the grantor's own grant made while every live channel of it is sent back, and nothing else (test/invariant/mcp-social-draft-revise.db.test.ts).
-const WRITES = ['social.mcp.draft_create:ludy.social.draft', 'social.mcp.draft_revise:ludy.social.draft'];
+const WRITES = [
+  'social.mcp.draft_create:ludy.social.draft',
+  'social.mcp.draft_revise:ludy.social.draft',
+  // #8182 (Zalo OA follower broadcast, graduated from SOCIAL_WRITES_PENDING): R1 internal direct write saving a tainted AI broadcast draft only in the sealed mcp_company_draft context; pinned in mcp-zalo-broadcast.db.test.ts.
+  'kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft',
+];
 // The R1 write twins of the Engage coworkers (epic #3857, E2, issue #3861, #6441, #6626, #6590, #6624; ADR-0051 decisions 10 and 11, owner decisions 2026-11-19 and 2026-12-05): each runs the same steps a person's click runs for the app's own
 // command (assign, resolve, reopen, note, link a contact, new contact, fill missing contact email/phone, new deal, move a deal, edit a deal it made, save or revise a draft quote, mark a next step done or snoozed, save an ads draft), under
 // `ludy.engage.write` (the ads draft under `ludy.ads.draft`), each in its own sealed write context (test/invariant/mcp-engage-write.db.test.ts and mcp-party-fill-contact.db.test.ts pin the database side). This list is exact: all eighteen
@@ -312,11 +316,8 @@ const ENGAGE_WRITES: readonly string[] = [
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
 // Graduated into ENGAGE_WRITES in #8195 Step 1 (`crm.mcp.order_shipment_quote`) and #8175 PR 2 Step 1 (`kernel.mcp.conversation_set_intent`); the list stays, empty, as the other graduated lists do.
 const ENGAGE_WRITES_PENDING: readonly string[] = [];
-// Step 0 two-step allowance (#8182): R1 internal direct write under `ludy.social.draft` so Uy can save a tainted AI Zalo OA broadcast draft (never sends or spends) in the sealed `mcp_company_draft` context.
-// Optional before Step 1 registers it; graduates into WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
-const SOCIAL_WRITES_PENDING: readonly string[] = [
-  'kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft',
-];
+// Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
+const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
 
@@ -381,7 +382,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.sales_order.cancel_approved': 'ludy.engage.write',
     // #8178: proposal-only twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
     'crm.order.zns_notify_approved': 'ludy.engage.write',
-    // Step 1 of 2 for #8182: the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown; it runs only from an approved proposal, as the approver.
+    // #8182 (graduated from PROPOSALS_PENDING): the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown; it runs only from an approved proposal, as the approver.
     'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
   };
   // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
