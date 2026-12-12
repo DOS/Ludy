@@ -221,9 +221,12 @@ async function quoteAcceptAbout(trx: Transaction<Database>, orgId: string, p: Re
   return out;
 }
 
-// Creating a GHN shipment from a confirmed sales order (#6823): shows the order number, buyer/customer name, carrier (GHN), and quoted fee in VND.
+// Creating a GHN shipment from a confirmed sales order (#6823, #8195): shows the order number, buyer/customer name,
+// carrier (GHN), and GHN's server-owned quoted fee with its quote timestamp read from ludy_crm.sales_order_shipment
+// (never from the AI's proposal payload).
 async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
   const orderId = idOf(p.orderId);
+  const shipmentId = idOf(p.shipmentId);
   const out: About = [];
   if (orderId) {
     const { rows } = await sql<{ number: string | null; buyer: string | null }>`
@@ -238,8 +241,16 @@ async function orderShipmentAbout(trx: Transaction<Database>, orgId: string, p: 
     }
   }
   push(out, 'carrier', 'GHN');
-  if (typeof p.quotedFeeVnd === 'string' && p.quotedFeeVnd.trim()) {
-    push(out, 'quotedFee', `${p.quotedFeeVnd.trim()} VND`);
+  if (orderId && shipmentId) {
+    const { rows } = await sql<{ quoted_fee_vnd: string; quoted_at: Date | string | null }>`
+      SELECT s.quoted_fee_vnd::text AS quoted_fee_vnd, s.quoted_at
+      FROM ludy_crm.sales_order_shipment s
+      WHERE s.org_id = ${orgId}::uuid AND s.id = ${shipmentId}::uuid AND s.order_id = ${orderId}::uuid
+      LIMIT 1`.execute(trx);
+    const s = rows[0];
+    if (s && s.quoted_at !== null) {
+      push(out, 'quotedFee', `${s.quoted_fee_vnd} VND (${new Date(s.quoted_at).toISOString()})`);
+    }
   }
   return out;
 }

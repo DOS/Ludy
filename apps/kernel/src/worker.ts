@@ -83,7 +83,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -2009,10 +2009,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         { actor, orgId },
       );
     });
-    // Contact import (#2251): once a day, the staged rows past their 7 days in orgs that never imported again.
+    // Contact import (#2251) and S6 shipment recipient PII redaction (#8195): once a day, clear expired staged imports and scrub failed/cancelled/abandoned quoted shipment PII.
     await boss.work(QUEUES.crmImportExpire, { batchSize: 1 }, async () => {
       const removed = await sweepCrmImports({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (removed > 0) console.log(`[crm-import-expire] removed ${removed} staged rows`);
+      const redacted = await sweepCrmShipmentPii({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (redacted > 0) console.log(`[crm-shipment-pii-redact] redacted ${redacted} shipment rows`);
     });
     await boss.schedule(QUEUES.crmImportExpire, CRM_IMPORT_EXPIRE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
     // Stale deals (#2381): once a day, a next step for the open deals nobody touched for N days or past their expected close.
@@ -5618,6 +5620,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepProjectTaskAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
       // Doomed sign blobs from erased unsigned meeting minutes envelopes (#6129): swept in every deployment.
       await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store });
+      if (crm) {
+        const { rows: pendingQuotes } = await sql<{ org_id: string; shipment_id: string }>`
+          SELECT org_id, shipment_id FROM ludy_crm.shipment_quote_pending_list(50)`.execute(deps.workerDb);
+        for (const row of pendingQuotes) {
+          await boss.send(
+            QUEUES.crmOrderShipmentQuote,
+            { orgId: row.org_id, shipmentId: row.shipment_id },
+            { singletonKey: jobKey(row.org_id, QUEUES.crmOrderShipmentQuote, row.shipment_id), singletonSeconds: 60, retryLimit: 1 },
+          );
+        }
+      }
       if (projects && (await hasGithubWebhookWork(deps.workerDb))) {
         await boss.send(
           QUEUES.projectsGithubWebhook,

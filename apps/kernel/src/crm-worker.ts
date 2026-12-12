@@ -9,7 +9,7 @@ import { AiBudgetExhaustedError, withAiScope, type AiMeter, type InboxReader, ty
 import type { Db } from '@ludy/db';
 import { IMPORT_STAGED_DAYS } from '@ludy/kernel-contract';
 import { DomainError, type Runtime } from '@ludy/kernel-runtime';
-import type { BookingPrepDue, BookingPrepSource } from '@ludy/mod-crm';
+import { SHIPMENT_QUOTE_RETENTION_HOURS, type BookingPrepDue, type BookingPrepSource } from '@ludy/mod-crm';
 
 // After the nightly retention purge (02:30) and the notes trash (02:45), on the same clock.
 export const CRM_IMPORT_EXPIRE_CRON = '0 3 * * *';
@@ -31,6 +31,24 @@ export async function sweepCrmImports(deps: { runtime: Runtime; workerDb: Db }, 
     }
   }
   return removed;
+}
+
+const SHIPMENT_PII_ACTOR = { type: 'system' as const, component: 'crm.shipment_pii' };
+
+// S6 PDPL keeping pass (#8195): redacts recipient_name/phone/address on failed, cancelled, or abandoned quoted shipments
+// across orgs (including orgs with CRM switched off). Returns total rows redacted.
+export async function sweepCrmShipmentPii(deps: { runtime: Runtime; workerDb: Db }, now = new Date()): Promise<number> {
+  const quoteBefore = new Date(now.getTime() - SHIPMENT_QUOTE_RETENTION_HOURS * 3_600_000);
+  const { rows } = await sql<{ org_id: string }>`SELECT org_id FROM ludy_crm.shipment_pii_redact_orgs(${quoteBefore}::timestamptz, ${SWEEP_ORGS}::int)`.execute(deps.workerDb);
+  let redacted = 0;
+  for (const row of rows) {
+    try {
+      redacted += (await deps.runtime.execute<{ redacted: number }>('crm.order.shipment_pii_redact', {}, { actor: SHIPMENT_PII_ACTOR, orgId: row.org_id })).redacted;
+    } catch (error) {
+      console.warn(`[crm-shipment-pii-redact] org ${row.org_id.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+    }
+  }
+  return redacted;
 }
 
 // The stale-deal rule (#2381, docs/plan/crm.md): once a day, after the import sweep, on the same clock (Vietnam's day is the rule's day).

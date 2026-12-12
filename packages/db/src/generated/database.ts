@@ -1193,9 +1193,9 @@ export interface CrmSalesOrderShipmentTable {
   cod_amount_vnd: Generated<string>;
   weight_grams: number;
   service_type_id: Generated<number>;
-  recipient_name: string;
-  recipient_phone: string;
-  recipient_address: string;
+  recipient_name: string | null;
+  recipient_phone: string | null;
+  recipient_address: string | null;
   to_district_id: number;
   to_ward_code: string;
   tracking_code: string | null;
@@ -1206,6 +1206,8 @@ export interface CrmSalesOrderShipmentTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  quoted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  pii_redacted_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_crm.sales_order */

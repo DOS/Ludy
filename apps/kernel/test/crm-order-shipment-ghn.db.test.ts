@@ -17,6 +17,8 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import type { GhnConfigView, McpOrderShipment, OrderShipmentView } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries, type OrderShipmentWorkerPayload } from '@ludy/mod-crm';
+import { sql } from 'kysely';
+import { sweepCrmShipmentPii } from '../src/crm-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -190,12 +192,49 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
       { actor: SYSTEM, orgId: a.orgId },
     );
 
+    // Reject caller-invented quotedFeeVnd (strict schema refuses it) and refuse field mismatch against GHN's quote (#8195 S3).
+    await expect(
+      app.execute(
+        'crm.order.shipment_create',
+        {
+          orderId: a.orderId,
+          shipmentId: quotedReq.shipmentId,
+          quotedFeeVnd: '15000.00',
+          weightGrams: 750,
+        },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    await expect(
+      app.execute(
+        'crm.order.shipment_create',
+        {
+          orderId: a.orderId,
+          shipmentId: quotedReq.shipmentId,
+          weightGrams: 30_000,
+        },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_MISMATCH', status: 409 });
+
+    await expect(
+      app.execute(
+        'crm.order.shipment_create',
+        {
+          orderId: a.orderId,
+          shipmentId: quotedReq.shipmentId,
+          recipientAddress: '999 Forged Address',
+        },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_MISMATCH', status: 409 });
+
     const created = await app.execute<{ shipmentId: string; status: 'queued'; quotedFeeVnd: string }>(
       'crm.order.shipment_create',
       {
         orderId: a.orderId,
         shipmentId: quotedReq.shipmentId,
-        quotedFeeVnd: '32500.00',
         codAmountVnd: '250000.00',
         weightGrams: 750,
         recipientName: 'Nguyen Van A',
@@ -208,6 +247,33 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
     );
     expect(created).toEqual({ shipmentId: quotedReq.shipmentId, status: 'queued', quotedFeeVnd: '32500.00' });
 
+    // S4: A second live shipment for the same order is refused by BOTH the command (SHIPMENT_ALREADY_LIVE) AND direct SQL (sales_order_shipment_one_live_uq).
+    const extraQuotedId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, quoted_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'quoted', 32500.00, 750, 'Nguyen Van A', '0901234567', '123 Le Loi, Q1', 1450, '20804', now(), $5)`,
+        [a.orgId, extraQuotedId, a.orderId, a.connectionId, a.owner],
+      ),
+    );
+    await expect(
+      app.execute(
+        'crm.order.shipment_create',
+        { orderId: a.orderId, shipmentId: extraQuotedId },
+        { actor: asUser(a.owner), orgId: a.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'SHIPMENT_ALREADY_LIVE', status: 409 });
+
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+           VALUES ($1, $2, $3, $4, 'ghn', 'queued', 32500.00, 750, 'Nguyen Van A', '0901234567', '123 Le Loi, Q1', 1450, '20804', $5)`,
+          [a.orgId, randomUUID(), a.orderId, a.connectionId, a.owner],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23505', constraint: 'sales_order_shipment_one_live_uq' });
+
     await worker.execute(
       'crm.order.shipment_settle',
       { shipmentId: created.shipmentId, status: 'created', trackingCode: 'GHN-TRACK-101', carrierOrderId: 'GHN-TRACK-101', actualFeeVnd: '32500.00' },
@@ -215,25 +281,30 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
     );
 
     const listA = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: a.orderId }, { actor: asUser(a.owner), orgId: a.orgId });
-    expect(listA[0]).toMatchObject({ status: 'created', trackingCode: 'GHN-TRACK-101', quotedFeeVnd: '32500.00', actualFeeVnd: '32500.00' });
+    expect(listA.find((s) => s.id === created.shipmentId)).toMatchObject({ status: 'created', trackingCode: 'GHN-TRACK-101', quotedFeeVnd: '32500.00', actualFeeVnd: '32500.00', recipientName: 'Nguyen Van A' });
 
     // Cross-org RLS: org B cannot see org A's shipments
     const listB = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: a.orderId }, { actor: asUser(b.owner), orgId: b.orgId });
     expect(listB).toEqual([]);
 
-    // MCP read returns trackingCode + decimal fees and NEVER exposes recipient PII or tokens
+    // MCP read returns trackingCode + decimal fees + quotedAt and NEVER exposes recipient PII or tokens
     const mcpRead = await app.query<{ shipments: McpOrderShipment[] }>('crm.mcp.order_shipments', { orderId: a.orderId }, { actor: asUser(a.owner), orgId: a.orgId });
-    expect(mcpRead.shipments).toHaveLength(1);
-    expect(mcpRead.shipments[0]).toMatchObject({ trackingCode: 'GHN-TRACK-101', quotedFeeVnd: '32500.00', actualFeeVnd: '32500.00' });
+    expect(mcpRead.shipments.find((s) => s.id === created.shipmentId)).toMatchObject({ trackingCode: 'GHN-TRACK-101', quotedFeeVnd: '32500.00', actualFeeVnd: '32500.00' });
+    expect(mcpRead.shipments.find((s) => s.id === created.shipmentId)?.quotedAt).toBeTruthy();
     expect(JSON.stringify(mcpRead)).not.toContain('0901234567');
     expect(JSON.stringify(mcpRead)).not.toContain('123 Le Loi');
 
-    // Kill switch: disabling GHN prevents worker from sending any queued shipment
-    const queued2 = await app.execute<{ shipmentId: string }>(
-      'crm.order.shipment_create',
+    // Kill switch on a fresh order: disabling GHN prevents worker from sending any queued shipment
+    const a2 = await setupOrgAndOrder('kill');
+    await app.execute(
+      'crm.shipping.ghn_config_set',
+      { channelConnectionId: a2.connectionId, shopId: '123456', enabled: true, fromDistrictId: 1442, fromWardCode: '20101' },
+      { actor: asUser(a2.owner, true), orgId: a2.orgId },
+    );
+    const q2 = await app.execute<{ shipmentId: string; status: 'quoting' }>(
+      'crm.order.shipment_quote_request',
       {
-        orderId: a.orderId,
-        quotedFeeVnd: '30000.00',
+        orderId: a2.orderId,
         weightGrams: 500,
         recipientName: 'Nguyen Van B',
         recipientPhone: '0909876543',
@@ -241,20 +312,31 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
         toDistrictId: 1450,
         toWardCode: '20804',
       },
-      { actor: asUser(a.owner), orgId: a.orgId },
+      { actor: asUser(a2.owner), orgId: a2.orgId },
     );
-    await app.execute('crm.shipping.ghn_config_disable', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: q2.shipmentId, status: 'quoted', quotedFeeVnd: '30000.00' },
+      { actor: SYSTEM, orgId: a2.orgId },
+    );
+    const queued2 = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_create',
+      { orderId: a2.orderId, shipmentId: q2.shipmentId },
+      { actor: asUser(a2.owner), orgId: a2.orgId },
+    );
+    await app.execute('crm.shipping.ghn_config_disable', {}, { actor: asUser(a2.owner), orgId: a2.orgId });
     const blocked = await worker.query<OrderShipmentWorkerPayload | null>(
       'crm.order.shipment_send_read',
       { shipmentId: queued2.shipmentId, expectedStatus: 'queued' },
-      { actor: SYSTEM, orgId: a.orgId },
+      { actor: SYSTEM, orgId: a2.orgId },
     );
     expect(blocked).toBeNull();
   });
 
-  it('runs Dy proposal twin crm.order.shipment_create_approved through human MFA approval and rejects rotated channel_connection_id in worker read', async () => {
+  it('runs Dy quote -> proposal -> DB-sourced approval card -> human MFA approval, rejects stale quotes, and rejects rotated channel_connection_id (#8195)', async () => {
     const a = await setupOrgAndOrder('prop');
     const db = createDb(appPool);
+    const workerDb = createDb(workerPool);
     const adminUser = await upsertIdentity(db, { issuer: 'test', subject: `admin-prop-${randomUUID()}`, email: `admin-prop@example.test`, name: 'Admin Prop' });
     await admin((c) => c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [a.orgId, adminUser]));
 
@@ -273,7 +355,7 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // Dy (MCP company grant with ludy.engage.write) proposes crm.order.shipment_create_approved.
+    // Dy (MCP company grant with ludy.engage.write) requests a server-side GHN fee quote via crm.mcp.order_shipment_quote (R1 internal, no proposal).
     const grantId = randomUUID();
     await admin((c) =>
       c.query(
@@ -289,34 +371,78 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
       mcp: { grantId, clientId: 'dy-client', clientName: 'Dy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
     };
 
+    const dyQuote = await app.execute<{ shipmentId: string; status: 'quoting' }>(
+      'crm.mcp.order_shipment_quote',
+      {
+        orderId: a.orderId,
+        codAmountVnd: '100000.00',
+        weightGrams: 600,
+        recipientName: 'Khach B',
+        recipientPhone: '0901234567',
+        recipientAddress: '10 Nguyen Hue, Q1',
+        toDistrictId: 1450,
+        toWardCode: '20804',
+      },
+      { actor: dyActor, orgId: a.orgId },
+    );
+    expect(dyQuote.status).toBe('quoting');
+
+    // Worker relay definer picks up the pending 'quoting' row.
+    const { rows: pendingQuotes } = await sql<{ org_id: string; shipment_id: string }>`
+      SELECT org_id, shipment_id FROM ludy_crm.shipment_quote_pending_list(50)`.execute(workerDb);
+    expect(pendingQuotes).toContainEqual({ org_id: a.orgId, shipment_id: dyQuote.shipmentId });
+
+    // Worker settles GHN's authoritative fee quote.
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: dyQuote.shipmentId, status: 'quoted', quotedFeeVnd: '41200.00' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    // Stale quote (> 30 min) is refused on create.
+    const staleId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, quoted_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'quoted', 32500.00, 600, 'Khach B', '0901234567', '10 Nguyen Hue, Q1', 1450, '20804', now() - interval '35 minutes', $5)`,
+        [a.orgId, staleId, a.orderId, a.connectionId, a.owner],
+      ),
+    );
+    await expect(
+      app.execute('crm.order.shipment_create', { orderId: a.orderId, shipmentId: staleId }, { actor: asUser(a.owner), orgId: a.orgId }),
+    ).rejects.toMatchObject({ code: 'SHIPMENT_QUOTE_EXPIRED', status: 409 });
+
+    // Dy proposes crm.order.shipment_create_approved referencing the fresh quoted shipmentId (no quotedFeeVnd allowed).
     const proposed = await app.execute<{ proposalId: string; status: string }>(
       'crm.order.shipment_create_approved',
       {
         payload: {
           orderId: a.orderId,
-          quotedFeeVnd: '32500.00',
-          codAmountVnd: '100000.00',
-          weightGrams: 600,
-          recipientName: 'Khach B',
-          recipientPhone: '0901234567',
-          recipientAddress: '10 Nguyen Hue, Q1',
-          toDistrictId: 1450,
-          toWardCode: '20804',
+          shipmentId: dyQuote.shipmentId,
         },
       },
       { actor: dyActor, orgId: a.orgId },
     );
     expect(proposed.status).toBe('pending');
 
-    // Admin approves with fresh MFA -> executes crm.order.shipment_create and queues shipment.
+    // Approval card reads GHN's fee + quote timestamp directly from ludy_crm.sales_order_shipment, never from AI payload.
+    const inboxDetail = await app.query<{ engage: { about: Array<{ label: string; value: string }> } | null }>(
+      'kernel.inbox.get',
+      { id: proposed.proposalId },
+      { actor: asUser(adminUser), orgId: a.orgId },
+    );
+    const feeLine = inboxDetail.engage?.about.find((item) => item.label === 'quotedFee')?.value ?? '';
+    expect(feeLine).toMatch(/^41200\.00 VND \(\d{4}-\d{2}-\d{2}T/);
+
+    // Admin approves with fresh MFA -> executes crm.order.shipment_create and queues shipment with GHN's 41200.00 fee.
     const approved = await app.execute<{ shipmentId: string; status: string; quotedFeeVnd: string }>(
       'kernel.proposal.approve',
       { id: proposed.proposalId, revision: 1 },
       { actor: asUser(adminUser, true), orgId: a.orgId },
     );
-    expect(approved).toMatchObject({ status: 'queued', quotedFeeVnd: '32500.00' });
+    expect(approved).toEqual({ shipmentId: dyQuote.shipmentId, status: 'queued', quotedFeeVnd: '41200.00' });
 
-    // Worker read returns full payload while cfg.channel_connection_id matches the shipment's connection.
+    // Worker read returns full payload copied from the quoted DB row.
     const workerPayload = await worker.query<OrderShipmentWorkerPayload | null>(
       'crm.order.shipment_send_read',
       { shipmentId: approved.shipmentId, expectedStatus: 'queued' },
@@ -327,6 +453,7 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
       orderNumber: 'DH-2026-0001',
       shopId: '123456',
       codAmountVnd: '100000.00',
+      weightGrams: 600,
     });
 
     // Rotating to a new GHN shop/channel_connection_id prevents old queued shipment from pairing old token with new shop_id.
@@ -354,5 +481,152 @@ suite('GHN shipping from a confirmed sales order (#6823)', () => {
       { actor: SYSTEM, orgId: a.orgId },
     );
     expect(mismatchBlocked).toBeNull();
+  });
+
+  it('redacts recipient PII on failed, cancelled, and abandoned quoted shipments while preserving created fulfillment records (S6, #8195)', async () => {
+    const a = await setupOrgAndOrder('s6');
+    const workerDb = createDb(workerPool);
+    await app.execute(
+      'crm.shipping.ghn_config_set',
+      { channelConnectionId: a.connectionId, shopId: '123456', enabled: true, fromDistrictId: 1442, fromWardCode: '20101' },
+      { actor: asUser(a.owner, true), orgId: a.orgId },
+    );
+
+    // 1. Quote settled as failed -> recipient PII is redacted immediately on settle.
+    const failedQuote = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: a.orderId,
+        weightGrams: 400,
+        recipientName: 'Failed Quote User',
+        recipientPhone: '0901111111',
+        recipientAddress: '1 Failed St',
+        toDistrictId: 1450,
+        toWardCode: '20804',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: failedQuote.shipmentId, status: 'failed', errorCode: 'GHN_BAD_WARD' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    // 2. Shipment settled as failed -> recipient PII is redacted immediately on settle, and order is free for a retry shipment.
+    const failShipQuote = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: a.orderId,
+        weightGrams: 400,
+        recipientName: 'Failed Ship User',
+        recipientPhone: '0902222222',
+        recipientAddress: '2 Failed St',
+        toDistrictId: 1450,
+        toWardCode: '20804',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: failShipQuote.shipmentId, status: 'quoted', quotedFeeVnd: '28000.00' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    await app.execute(
+      'crm.order.shipment_create',
+      { orderId: a.orderId, shipmentId: failShipQuote.shipmentId },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute(
+      'crm.order.shipment_settle',
+      { shipmentId: failShipQuote.shipmentId, status: 'failed', errorCode: 'GHN_REJECTED' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    // 3. Created fulfillment shipment (kept intact) + cancelled shipment (redacted by sweep) + abandoned quoted row > 24h (redacted by sweep) + fresh quoted row (kept).
+    const liveQuote = await app.execute<{ shipmentId: string }>(
+      'crm.order.shipment_quote_request',
+      {
+        orderId: a.orderId,
+        weightGrams: 500,
+        recipientName: 'Created Fulfillment User',
+        recipientPhone: '0903333333',
+        recipientAddress: '3 Fulfillment St',
+        toDistrictId: 1450,
+        toWardCode: '20804',
+      },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute(
+      'crm.order.shipment_quote_settle',
+      { shipmentId: liveQuote.shipmentId, status: 'quoted', quotedFeeVnd: '31000.00' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+    await app.execute(
+      'crm.order.shipment_create',
+      { orderId: a.orderId, shipmentId: liveQuote.shipmentId },
+      { actor: asUser(a.owner), orgId: a.orgId },
+    );
+    await worker.execute(
+      'crm.order.shipment_settle',
+      { shipmentId: liveQuote.shipmentId, status: 'created', trackingCode: 'GHN-KEEP-1', carrierOrderId: 'GHN-KEEP-1', actualFeeVnd: '31000.00' },
+      { actor: SYSTEM, orgId: a.orgId },
+    );
+
+    const cancelledId = randomUUID();
+    const abandonedQuoteId = randomUUID();
+    const freshQuoteId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'cancelled', 29000.00, 500, 'Cancelled User', '0904444444', '4 Cancel St', 1450, '20804', $5)`,
+        [a.orgId, cancelledId, a.orderId, a.connectionId, a.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, quoted_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'quoted', 29000.00, 500, 'Abandoned Quote User', '0905555555', '5 Old Quote St', 1450, '20804', now() - interval '30 hours', $5)`,
+        [a.orgId, abandonedQuoteId, a.orderId, a.connectionId, a.owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order_shipment (org_id, id, order_id, channel_connection_id, carrier, status, quoted_fee_vnd, weight_grams, recipient_name, recipient_phone, recipient_address, to_district_id, to_ward_code, quoted_at, created_by)
+         VALUES ($1, $2, $3, $4, 'ghn', 'quoted', 29000.00, 500, 'Fresh Quote User', '0906666666', '6 Fresh Quote St', 1450, '20804', now() - interval '5 minutes', $5)`,
+        [a.orgId, freshQuoteId, a.orderId, a.connectionId, a.owner],
+      );
+    });
+
+    const redactedCount = await sweepCrmShipmentPii({ runtime: worker, workerDb });
+    expect(redactedCount).toBe(2);
+
+    const rows = await app.query<OrderShipmentView[]>('crm.order.shipments', { orderId: a.orderId }, { actor: asUser(a.owner), orgId: a.orgId });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+
+    for (const id of [failedQuote.shipmentId, failShipQuote.shipmentId, cancelledId, abandonedQuoteId]) {
+      const r = byId.get(id);
+      expect(r?.recipientName, id).toBeNull();
+      expect(r?.recipientPhone, id).toBeNull();
+      expect(r?.recipientAddress, id).toBeNull();
+      expect(r?.piiRedactedAt, id).toBeTruthy();
+    }
+    expect(byId.get(liveQuote.shipmentId)).toMatchObject({
+      status: 'created',
+      recipientName: 'Created Fulfillment User',
+      recipientPhone: '0903333333',
+      recipientAddress: '3 Fulfillment St',
+      piiRedactedAt: null,
+    });
+    expect(byId.get(freshQuoteId)).toMatchObject({
+      status: 'quoted',
+      recipientName: 'Fresh Quote User',
+      piiRedactedAt: null,
+    });
+
+    // DB CHECK constraint refuses redacting recipient PII on a 'created' fulfillment shipment.
+    await expect(
+      admin((c) =>
+        c.query(
+          `UPDATE ludy_crm.sales_order_shipment SET recipient_name = NULL, recipient_phone = NULL, recipient_address = NULL, pii_redacted_at = now() WHERE org_id = $1 AND id = $2`,
+          [a.orgId, liveQuote.shipmentId],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514', constraint: 'sales_order_shipment_recipient_redaction_ck' });
   });
 });

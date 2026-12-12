@@ -16,13 +16,29 @@ import {
   zOrderShipmentQuoteRequest,
   type GhnConfigView,
   type McpOrderShipment,
+  type OrderShipmentQuoteRequestInput,
   type OrderShipmentView,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, hasFreshMfa } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, hasFreshMfa, type CommandContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { sql } from 'kysely';
 
 export const ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT = 'crm.order.shipment_quote_requested';
 export const ORDER_SHIPMENT_QUEUED_EVENT = 'crm.order.shipment_queued';
+export const SHIPMENT_QUOTE_MAX_AGE_MINUTES = 30;
+export const SHIPMENT_QUOTE_RETENTION_HOURS = 24;
+// Statuses that do NOT count as an active/live shipment (matches sales_order_shipment_one_live_uq and stays forward-compatible with #8176 tracking statuses).
+export const SHIPMENT_NON_LIVE_STATUSES = ['quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost'] as const;
+const LIVE_SHIPMENT_PREDICATE = sql<boolean>`status NOT IN ('quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost')`;
+
+function pgErrorCode(error: unknown): { code?: string; constraint?: string } {
+  if (typeof error !== 'object' || error === null) return {};
+  const record = error as { code?: unknown; constraint?: unknown };
+  return {
+    code: typeof record.code === 'string' ? record.code : undefined,
+    constraint: typeof record.constraint === 'string' ? record.constraint : undefined,
+  };
+}
 
 function formatMoney2(value: ReturnType<typeof money>): string {
   return value.toDecimalPlaces(2).toFixed(2);
@@ -212,7 +228,9 @@ export const orderShipmentsList = defineQuery({
         'expected_delivery_at',
         'error_code',
         'created_at',
+        'quoted_at',
         'settled_at',
+        'pii_redacted_at',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('order_id', '=', input.orderId.toLowerCase())
@@ -239,13 +257,15 @@ export const orderShipmentsList = defineQuery({
       expectedDeliveryAt: isoOrNull(r.expected_delivery_at),
       errorCode: r.error_code,
       createdAt: r.created_at.toISOString(),
+      quotedAt: isoOrNull(r.quoted_at),
       settledAt: isoOrNull(r.settled_at),
+      piiRedactedAt: isoOrNull(r.pii_redacted_at),
     }));
   },
 });
 
-// Read-only MCP query for Dy (#6823): returns shipment status, quoted/actual fee decimal strings, and tracking code
-// so Dy can draft the "shipped, tracking code" message. Never returns tokens or recipient PII.
+// Read-only MCP query for Dy (#6823, #8195): returns shipment status, quoted/actual fee decimal strings, quote timestamp, and tracking code
+// so Dy can read server-owned GHN fee quotes before proposing shipment creation and draft the "shipped, tracking code" message after approval. Never returns tokens or recipient PII.
 export const mcpOrderShipmentsList = defineQuery({
   name: 'crm.mcp.order_shipments',
   input: z.strictObject({ orderId: zId }),
@@ -267,6 +287,7 @@ export const mcpOrderShipmentsList = defineQuery({
         'expected_delivery_at',
         'error_code',
         'created_at',
+        'quoted_at',
         'settled_at',
       ])
       .where('org_id', '=', ctx.orgId)
@@ -288,11 +309,76 @@ export const mcpOrderShipmentsList = defineQuery({
         expectedDeliveryAt: isoOrNull(r.expected_delivery_at),
         errorCode: r.error_code,
         createdAt: r.created_at.toISOString(),
+        quotedAt: isoOrNull(r.quoted_at),
         settledAt: isoOrNull(r.settled_at),
       })),
     };
   },
 });
+
+async function insertShipmentQuoteRow(ctx: CommandContext, input: OrderShipmentQuoteRequestInput): Promise<{ shipmentId: string; orderId: string }> {
+  if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới yêu cầu tính phí vận chuyển được');
+  const orderId = input.orderId.toLowerCase();
+  const order = await ctx.trx
+    .selectFrom('ludy_crm.sales_order')
+    .select(['id', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', orderId)
+    .executeTakeFirst();
+  if (!order) throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
+  if (order.status !== 'confirmed') throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Chỉ tính phí vận chuyển cho đơn hàng đã xác nhận');
+  const cfg = await ctx.trx
+    .selectFrom('ludy_crm.shipping_carrier_config')
+    .select(['channel_connection_id', 'enabled', 'default_service_type_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('carrier', '=', 'ghn')
+    .executeTakeFirst();
+  if (!cfg || !cfg.enabled) throw new DomainError('SHIPPING_GHN_NOT_ENABLED', 409, 'Chưa bật kết nối GHN cho tổ chức này');
+  const live = await ctx.trx
+    .selectFrom('ludy_crm.sales_order_shipment')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('order_id', '=', orderId)
+    .where(LIVE_SHIPMENT_PREDICATE)
+    .executeTakeFirst();
+  if (live) {
+    throw new DomainError('SHIPMENT_ALREADY_LIVE', 409, 'Đơn hàng này đã có một vận đơn đang xử lý');
+  }
+  const codStr = formatMoney2(money(input.codAmountVnd ?? '0'));
+  const serviceTypeId = input.serviceTypeId ?? cfg.default_service_type_id;
+  const inserted = await ctx.trx
+    .insertInto('ludy_crm.sales_order_shipment')
+    .values({
+      org_id: ctx.orgId,
+      order_id: orderId,
+      channel_connection_id: cfg.channel_connection_id,
+      carrier: 'ghn',
+      status: 'quoting',
+      quoted_fee_vnd: '0.00',
+      actual_fee_vnd: null,
+      cod_amount_vnd: codStr,
+      weight_grams: input.weightGrams,
+      service_type_id: serviceTypeId,
+      recipient_name: input.recipientName,
+      recipient_phone: input.recipientPhone,
+      recipient_address: input.recipientAddress,
+      to_district_id: input.toDistrictId,
+      to_ward_code: input.toWardCode,
+      tracking_code: null,
+      carrier_order_id: null,
+      expected_delivery_at: null,
+      error_code: null,
+      proposal_id: null,
+      quoted_at: null,
+      pii_redacted_at: null,
+      created_by: ctx.actor.userId,
+      created_at: ctx.now,
+      settled_at: null,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  return { shipmentId: inserted.id, orderId };
+}
 
 // Requests a live GHN fee quote via the worker (never calls HTTP inside a command or DB transaction).
 export const orderShipmentQuoteRequest = defineCommand({
@@ -303,62 +389,36 @@ export const orderShipmentQuoteRequest = defineCommand({
   access: ['owner', 'admin'],
   target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
   handler: async (ctx, input): Promise<{ shipmentId: string; status: 'quoting' }> => {
-    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới yêu cầu tính phí vận chuyển được');
-    const orderId = input.orderId.toLowerCase();
-    const order = await ctx.trx
-      .selectFrom('ludy_crm.sales_order')
-      .select(['id', 'status'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', orderId)
-      .executeTakeFirst();
-    if (!order) throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
-    if (order.status !== 'confirmed') throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Chỉ tính phí vận chuyển cho đơn hàng đã xác nhận');
-    const cfg = await ctx.trx
-      .selectFrom('ludy_crm.shipping_carrier_config')
-      .select(['channel_connection_id', 'enabled', 'default_service_type_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('carrier', '=', 'ghn')
-      .executeTakeFirst();
-    if (!cfg || !cfg.enabled) throw new DomainError('SHIPPING_GHN_NOT_ENABLED', 409, 'Chưa bật kết nối GHN cho tổ chức này');
-    const codStr = formatMoney2(money(input.codAmountVnd ?? '0'));
-    const serviceTypeId = input.serviceTypeId ?? cfg.default_service_type_id;
-    const inserted = await ctx.trx
-      .insertInto('ludy_crm.sales_order_shipment')
-      .values({
-        org_id: ctx.orgId,
-        order_id: orderId,
-        channel_connection_id: cfg.channel_connection_id,
-        carrier: 'ghn',
-        status: 'quoting',
-        quoted_fee_vnd: '0.00',
-        actual_fee_vnd: null,
-        cod_amount_vnd: codStr,
-        weight_grams: input.weightGrams,
-        service_type_id: serviceTypeId,
-        recipient_name: input.recipientName,
-        recipient_phone: input.recipientPhone,
-        recipient_address: input.recipientAddress,
-        to_district_id: input.toDistrictId,
-        to_ward_code: input.toWardCode,
-        tracking_code: null,
-        carrier_order_id: null,
-        expected_delivery_at: null,
-        error_code: null,
-        proposal_id: null,
-        created_by: ctx.actor.userId,
-        created_at: ctx.now,
-        settled_at: null,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    await ctx.emit(ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT, { shipmentId: inserted.id, orderId });
-    ctx.audit({ order_id: orderId, shipment_id: inserted.id, carrier: 'ghn', phase: 'quote' });
-    return { shipmentId: inserted.id, status: 'quoting' };
+    const { shipmentId, orderId } = await insertShipmentQuoteRow(ctx, input);
+    await ctx.emit(ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT, { shipmentId, orderId });
+    ctx.audit({ order_id: orderId, shipment_id: shipmentId, carrier: 'ghn', phase: 'quote' });
+    return { shipmentId, status: 'quoting' };
   },
 });
 
-// Queues a GHN shipment creation from a confirmed sales order (AI off: direct owner/admin click; AI on: via approved proposal twin).
-// COD accounting posting is NOT done here (accountant, #61).
+// Proposal-free MCP write twin (#8195, S3): lets Dy insert a `status = 'quoting'` row inside the sealed `mcp_engage_write` context
+// (no outbox emit, no carrier create). The worker relay sweeps pending 'quoting' rows onto crm-order-shipment-quote, and Dy reads
+// the server-owned GHN fee via crm.mcp.order_shipments before proposing crm.order.shipment_create_approved.
+export const mcpOrderShipmentQuote = defineCommand({
+  name: 'crm.mcp.order_shipment_quote',
+  input: zOrderShipmentQuoteRequest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ['owner', 'admin'],
+  mcp: { scope: 'ludy.engage.write' },
+  target: (input) => ({ type: 'crm.sales_order', id: input.orderId }),
+  handler: async (ctx, input): Promise<{ shipmentId: string; status: 'quoting' }> => {
+    const { shipmentId, orderId } = await insertShipmentQuoteRow(ctx, input);
+    ctx.audit({ order_id: orderId, shipment_id: shipmentId, carrier: 'ghn', phase: 'quote_mcp' });
+    return { shipmentId, status: 'quoting' };
+  },
+});
+
+// Queues a GHN shipment creation from a confirmed sales order (#6823, #8195):
+// - Requires a fresh (<= 30 min) server-quoted shipment row of the same org and order; fee is strictly server-owned from GHN's quote.
+// - Refuses any optional input field that differs from the quoted row (SHIPMENT_QUOTE_MISMATCH) and never overwrites quoted fields.
+// - Enforces at most one live shipment per order (SHIPMENT_ALREADY_LIVE + sales_order_shipment_one_live_uq).
+// - COD accounting posting is NOT done here (accountant, #61).
 export const orderShipmentCreate = defineCommand({
   name: 'crm.order.shipment_create',
   input: zOrderShipmentCreate,
@@ -369,99 +429,115 @@ export const orderShipmentCreate = defineCommand({
   handler: async (ctx, input): Promise<{ shipmentId: string; status: 'queued'; quotedFeeVnd: string }> => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo vận đơn được');
     const orderId = input.orderId.toLowerCase();
+    const shipmentId = input.shipmentId.toLowerCase();
     const order = await ctx.trx
       .selectFrom('ludy_crm.sales_order')
       .select(['id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', orderId)
+      .forUpdate()
       .executeTakeFirst();
     if (!order) throw new DomainError('ORDER_NOT_FOUND', 404, 'Không tìm thấy đơn hàng này');
     if (order.status !== 'confirmed') throw new DomainError('ORDER_NOT_CONFIRMED', 409, 'Chỉ tạo vận đơn cho đơn hàng đã xác nhận');
     const cfg = await ctx.trx
       .selectFrom('ludy_crm.shipping_carrier_config')
-      .select(['channel_connection_id', 'enabled', 'default_service_type_id'])
+      .select(['channel_connection_id', 'enabled'])
       .where('org_id', '=', ctx.orgId)
       .where('carrier', '=', 'ghn')
       .executeTakeFirst();
     if (!cfg || !cfg.enabled) throw new DomainError('SHIPPING_GHN_NOT_ENABLED', 409, 'Chưa bật kết nối GHN cho tổ chức này');
 
-    const quotedFee = money(input.quotedFeeVnd);
-    if (quotedFee.lessThan(0)) throw new DomainError('VALIDATION', 422, 'Phí vận chuyển ước tính không hợp lệ');
-    const quotedFeeStr = formatMoney2(quotedFee);
-    const codStr = formatMoney2(money(input.codAmountVnd ?? '0'));
-    const serviceTypeId = input.serviceTypeId ?? cfg.default_service_type_id;
+    const live = await ctx.trx
+      .selectFrom('ludy_crm.sales_order_shipment')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('order_id', '=', orderId)
+      .where(LIVE_SHIPMENT_PREDICATE)
+      .executeTakeFirst();
+    if (live) {
+      throw new DomainError('SHIPMENT_ALREADY_LIVE', 409, 'Đơn hàng này đã có một vận đơn đang xử lý');
+    }
 
-    let shipmentId: string;
-    if (input.shipmentId) {
-      const existing = await ctx.trx
-        .selectFrom('ludy_crm.sales_order_shipment')
-        .select(['id', 'order_id', 'status'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.shipmentId.toLowerCase())
-        .forUpdate()
-        .executeTakeFirst();
-      if (!existing || existing.order_id !== orderId) {
-        throw new DomainError('SHIPMENT_NOT_FOUND', 404, 'Không tìm thấy báo phí vận đơn của đơn hàng này');
-      }
-      if (existing.status !== 'quoted') {
-        throw new DomainError('SHIPMENT_NOT_QUOTED', 409, 'Vận đơn này không ở trạng thái đã báo phí');
-      }
+    const existing = await ctx.trx
+      .selectFrom('ludy_crm.sales_order_shipment')
+      .select([
+        'id',
+        'order_id',
+        'channel_connection_id',
+        'status',
+        'quoted_fee_vnd',
+        'cod_amount_vnd',
+        'weight_grams',
+        'service_type_id',
+        'recipient_name',
+        'recipient_phone',
+        'recipient_address',
+        'to_district_id',
+        'to_ward_code',
+        'quoted_at',
+        'pii_redacted_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', shipmentId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing || existing.order_id !== orderId) {
+      throw new DomainError('SHIPMENT_NOT_FOUND', 404, 'Không tìm thấy báo phí vận đơn của đơn hàng này');
+    }
+    if (existing.status !== 'quoted') {
+      throw new DomainError('SHIPMENT_NOT_QUOTED', 409, 'Vận đơn này không ở trạng thái đã báo phí');
+    }
+    if (
+      existing.pii_redacted_at !== null ||
+      existing.quoted_at === null ||
+      existing.recipient_name === null ||
+      existing.recipient_phone === null ||
+      existing.recipient_address === null
+    ) {
+      throw new DomainError('SHIPMENT_QUOTE_EXPIRED', 409, 'Báo phí GHN đã hết hạn; hãy tính lại phí vận chuyển');
+    }
+    const quoteAgeMs = ctx.now.getTime() - new Date(existing.quoted_at).getTime();
+    if (quoteAgeMs > SHIPMENT_QUOTE_MAX_AGE_MINUTES * 60_000 || quoteAgeMs < -60_000) {
+      throw new DomainError('SHIPMENT_QUOTE_EXPIRED', 409, 'Báo phí GHN đã hết hạn quá 30 phút; hãy tính lại phí vận chuyển');
+    }
+    if (existing.channel_connection_id !== cfg.channel_connection_id) {
+      throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, 'Kết nối GHN đã thay đổi sau khi báo phí; hãy tính lại phí vận chuyển');
+    }
+    const mismatched =
+      (input.weightGrams !== undefined && input.weightGrams !== existing.weight_grams) ||
+      (input.serviceTypeId !== undefined && input.serviceTypeId !== existing.service_type_id) ||
+      (input.codAmountVnd !== undefined && !money(input.codAmountVnd).equals(money(existing.cod_amount_vnd))) ||
+      (input.recipientName !== undefined && input.recipientName !== existing.recipient_name) ||
+      (input.recipientPhone !== undefined && input.recipientPhone !== existing.recipient_phone) ||
+      (input.recipientAddress !== undefined && input.recipientAddress !== existing.recipient_address) ||
+      (input.toDistrictId !== undefined && input.toDistrictId !== existing.to_district_id) ||
+      (input.toWardCode !== undefined && input.toWardCode !== existing.to_ward_code);
+    if (mismatched) {
+      throw new DomainError('SHIPMENT_QUOTE_MISMATCH', 409, 'Thông tin vận đơn khác với báo phí GHN; hãy tính lại phí vận chuyển');
+    }
+
+    const quotedFeeStr = formatMoney2(money(existing.quoted_fee_vnd));
+    try {
       await ctx.trx
         .updateTable('ludy_crm.sales_order_shipment')
         .set({
-          channel_connection_id: cfg.channel_connection_id,
           status: 'queued',
-          quoted_fee_vnd: quotedFeeStr,
-          cod_amount_vnd: codStr,
-          weight_grams: input.weightGrams,
-          service_type_id: serviceTypeId,
-          recipient_name: input.recipientName,
-          recipient_phone: input.recipientPhone,
-          recipient_address: input.recipientAddress,
-          to_district_id: input.toDistrictId,
-          to_ward_code: input.toWardCode,
           error_code: null,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', existing.id)
         .execute();
-      shipmentId = existing.id;
-    } else {
-      const inserted = await ctx.trx
-        .insertInto('ludy_crm.sales_order_shipment')
-        .values({
-          org_id: ctx.orgId,
-          order_id: orderId,
-          channel_connection_id: cfg.channel_connection_id,
-          carrier: 'ghn',
-          status: 'queued',
-          quoted_fee_vnd: quotedFeeStr,
-          actual_fee_vnd: null,
-          cod_amount_vnd: codStr,
-          weight_grams: input.weightGrams,
-          service_type_id: serviceTypeId,
-          recipient_name: input.recipientName,
-          recipient_phone: input.recipientPhone,
-          recipient_address: input.recipientAddress,
-          to_district_id: input.toDistrictId,
-          to_ward_code: input.toWardCode,
-          tracking_code: null,
-          carrier_order_id: null,
-          expected_delivery_at: null,
-          error_code: null,
-          proposal_id: null,
-          created_by: ctx.actor.userId,
-          created_at: ctx.now,
-          settled_at: null,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      shipmentId = inserted.id;
+    } catch (error) {
+      const pgErr = pgErrorCode(error);
+      if (pgErr.code === '23505' && pgErr.constraint === 'sales_order_shipment_one_live_uq') {
+        throw new DomainError('SHIPMENT_ALREADY_LIVE', 409, 'Đơn hàng này đã có một vận đơn đang xử lý');
+      }
+      throw error;
     }
 
-    await ctx.emit(ORDER_SHIPMENT_QUEUED_EVENT, { shipmentId, orderId });
-    ctx.audit({ order_id: orderId, shipment_id: shipmentId, carrier: 'ghn', quoted_fee_vnd: quotedFeeStr });
-    return { shipmentId, status: 'queued', quotedFeeVnd: quotedFeeStr };
+    await ctx.emit(ORDER_SHIPMENT_QUEUED_EVENT, { shipmentId: existing.id, orderId });
+    ctx.audit({ order_id: orderId, shipment_id: existing.id, carrier: 'ghn', quoted_fee_vnd: quotedFeeStr });
+    return { shipmentId: existing.id, status: 'queued', quotedFeeVnd: quotedFeeStr };
   },
 });
 
@@ -534,7 +610,10 @@ export const orderShipmentSendRead = defineQuery({
       !row.cfg_enabled ||
       row.conn_status !== 'active' ||
       row.order_status !== 'confirmed' ||
-      row.channel_connection_id !== row.cfg_channel_connection_id
+      row.channel_connection_id !== row.cfg_channel_connection_id ||
+      row.recipient_name === null ||
+      row.recipient_phone === null ||
+      row.recipient_address === null
     ) {
       return null;
     }
@@ -593,6 +672,7 @@ export const orderShipmentQuoteSettle = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
+    const isFailed = input.status === 'failed';
     const updated = await ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
@@ -600,7 +680,9 @@ export const orderShipmentQuoteSettle = defineCommand({
         ...(input.quotedFeeVnd ? { quoted_fee_vnd: formatMoney2(money(input.quotedFeeVnd)) } : {}),
         expected_delivery_at: input.expectedDeliveryAt ? new Date(input.expectedDeliveryAt) : null,
         error_code: input.errorCode ?? null,
-        settled_at: input.status === 'failed' ? ctx.now : null,
+        quoted_at: isFailed ? null : ctx.now,
+        settled_at: isFailed ? ctx.now : null,
+        ...(isFailed ? { recipient_name: null, recipient_phone: null, recipient_address: null, pii_redacted_at: ctx.now } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.shipmentId.toLowerCase())
@@ -627,6 +709,7 @@ export const orderShipmentSettle = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   handler: async (ctx, input): Promise<{ settled: boolean }> => {
+    const isFailed = input.status === 'failed';
     const updated = await ctx.trx
       .updateTable('ludy_crm.sales_order_shipment')
       .set({
@@ -637,6 +720,7 @@ export const orderShipmentSettle = defineCommand({
         expected_delivery_at: input.expectedDeliveryAt ? new Date(input.expectedDeliveryAt) : null,
         error_code: input.errorCode ?? null,
         settled_at: ctx.now,
+        ...(isFailed ? { recipient_name: null, recipient_phone: null, recipient_address: null, pii_redacted_at: ctx.now } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.shipmentId.toLowerCase())
@@ -648,13 +732,53 @@ export const orderShipmentSettle = defineCommand({
   },
 });
 
+// S6 PDPL keeping duty (#8195): redacts recipient_name, recipient_phone, and recipient_address on failed, cancelled,
+// or abandoned quoted shipments while keeping created/shipped fulfillment records intact. Runs even when CRM is off.
+export const orderShipmentPiiRedact = defineCommand({
+  name: 'crm.order.shipment_pii_redact',
+  runsWhenOff: 'redacts recipient personal data on failed, cancelled, or abandoned quoted shipments while the app is off',
+  input: z.strictObject({
+    quoteRetentionHours: z.number().int().min(1).max(168).optional(),
+  }),
+  risk: 'R3',
+  sideEffect: 'irreversible',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ redacted: number }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới thực hiện được việc này');
+    const retentionHours = input.quoteRetentionHours ?? SHIPMENT_QUOTE_RETENTION_HOURS;
+    const quoteCutoff = new Date(ctx.now.getTime() - retentionHours * 3_600_000);
+    const rows = await ctx.trx
+      .updateTable('ludy_crm.sales_order_shipment')
+      .set({
+        recipient_name: null,
+        recipient_phone: null,
+        recipient_address: null,
+        pii_redacted_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('pii_redacted_at', 'is', null)
+      .where((eb) =>
+        eb.or([
+          eb('status', 'in', ['failed', 'cancelled']),
+          eb.and([eb('status', '=', 'quoted'), sql<boolean>`COALESCE(quoted_at, created_at) < ${quoteCutoff}`]),
+        ]),
+      )
+      .returning('id')
+      .execute();
+    ctx.audit({ redacted: rows.length });
+    return { redacted: rows.length };
+  },
+});
+
 export const shippingCommands = [
   shippingGhnConfigSet,
   shippingGhnConfigDisable,
   orderShipmentQuoteRequest,
+  mcpOrderShipmentQuote,
   orderShipmentQuoteSettle,
   orderShipmentCreate,
   orderShipmentSettle,
+  orderShipmentPiiRedact,
 ];
 
 export const shippingQueries = [

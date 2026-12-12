@@ -348,16 +348,15 @@ export type OrderShipmentQuoteRequestInput = z.infer<typeof zOrderShipmentQuoteR
 
 export const zOrderShipmentCreate = z.strictObject({
   orderId: zId,
-  shipmentId: zId.optional(),
-  quotedFeeVnd: zNonNegativeMoneyText,
+  shipmentId: zId,
   codAmountVnd: zNonNegativeMoneyText.optional(),
-  weightGrams: z.number().int().min(1).max(50_000),
+  weightGrams: z.number().int().min(1).max(50_000).optional(),
   serviceTypeId: z.number().int().positive().optional(),
-  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character'),
-  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character'),
-  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character'),
-  toDistrictId: z.number().int().positive(),
-  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character'),
+  recipientName: z.string().trim().min(1).max(120).refine(noNul, 'no NUL character').optional(),
+  recipientPhone: z.string().trim().min(6).max(32).refine(noNul, 'no NUL character').optional(),
+  recipientAddress: z.string().trim().min(1).max(300).refine(noNul, 'no NUL character').optional(),
+  toDistrictId: z.number().int().positive().optional(),
+  toWardCode: z.string().trim().min(1).max(32).refine(noNul, 'no NUL character').optional(),
 });
 export type OrderShipmentCreateInput = z.infer<typeof zOrderShipmentCreate>;
 
@@ -371,9 +370,9 @@ export const zOrderShipmentView = z.strictObject({
   codAmountVnd: z.string(),
   weightGrams: z.number().int(),
   serviceTypeId: z.number().int(),
-  recipientName: z.string(),
-  recipientPhone: z.string(),
-  recipientAddress: z.string(),
+  recipientName: z.string().nullable(),
+  recipientPhone: z.string().nullable(),
+  recipientAddress: z.string().nullable(),
   toDistrictId: z.number().int(),
   toWardCode: z.string(),
   trackingCode: z.string().nullable(),
@@ -381,7 +380,9 @@ export const zOrderShipmentView = z.strictObject({
   expectedDeliveryAt: z.string().nullable(),
   errorCode: z.string().nullable(),
   createdAt: z.string(),
+  quotedAt: z.string().nullable(),
   settledAt: z.string().nullable(),
+  piiRedactedAt: z.string().nullable(),
 });
 export type OrderShipmentView = z.infer<typeof zOrderShipmentView>;
 
@@ -398,6 +399,7 @@ export const zMcpOrderShipment = z.strictObject({
   expectedDeliveryAt: z.string().nullable(),
   errorCode: z.string().nullable(),
   createdAt: z.string(),
+  quotedAt: z.string().nullable(),
   settledAt: z.string().nullable(),
 });
 export type McpOrderShipment = z.infer<typeof zMcpOrderShipment>;

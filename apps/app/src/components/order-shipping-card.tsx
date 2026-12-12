@@ -12,9 +12,11 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { useLocaleSetting } from '../i18n/provider.tsx';
-import { formatMoney } from '../lib/format.ts';
+import { formatDateTime, formatMoney } from '../lib/format.ts';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
+
+const NON_LIVE_STATUSES = new Set(['quoting', 'quoted', 'delivered', 'returned', 'cancelled', 'failed', 'lost']);
 
 export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId: string; orderNumber: string; canEdit: boolean }) {
   const t = useTranslations('quotes.orders.shipping');
@@ -40,7 +42,6 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
   const [toWardCode, setToWardCode] = useState('');
   const [weightGrams, setWeightGrams] = useState('500');
   const [codAmountVnd, setCodAmountVnd] = useState('0');
-  const [quotedFeeVnd, setQuotedFeeVnd] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [confirmingOff, setConfirmingOff] = useState(false);
@@ -103,8 +104,9 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
 
   const cfg = configQuery.data;
   const shipments = shipmentsQuery.data ?? [];
-  const latestQuoted = shipments.find((s) => s.status === 'quoted');
-  const effectiveQuotedFee = quotedFeeVnd.trim() || latestQuoted?.quotedFeeVnd || '';
+  const latestQuoted = shipments.find((s) => s.status === 'quoted' && s.quotedAt !== null && s.piiRedactedAt === null);
+  const hasLiveShipment = shipments.some((s) => !NON_LIVE_STATUSES.has(s.status));
+  const hasFormInputs = Boolean(recipientName.trim() || recipientPhone.trim() || recipientAddress.trim() || toDistrictId.trim() || toWardCode.trim());
 
   const buildPayload = () => ({
     orderId,
@@ -233,27 +235,34 @@ export function OrderShippingPanel({ orderId, orderNumber, canEdit }: { orderId:
               <span>{t('codAmountVnd')}</span>
               <Input value={codAmountVnd} onChange={(e) => setCodAmountVnd(e.target.value)} inputMode="decimal" />
             </label>
-            <label className="space-y-1 text-xs sm:col-span-2">
-              <span>{t('quotedFeeVnd')}</span>
-              <Input value={effectiveQuotedFee} onChange={(e) => setQuotedFeeVnd(e.target.value)} inputMode="decimal" placeholder="0.00" />
-            </label>
           </div>
+          {latestQuoted ? (
+            <p className="text-xs text-foreground" data-testid="ghn-quoted-summary">
+              {t('quotedSummary', {
+                fee: formatMoney(latestQuoted.quotedFeeVnd, locale, 'VND'),
+                at: latestQuoted.quotedAt ? formatDateTime(latestQuoted.quotedAt, locale) : '',
+              })}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">{t('quoteRequired')}</p>
+          )}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" className="min-h-11" loading={quoteMut.isPending} onClick={() => quoteMut.mutate(buildPayload())}>
+            <Button size="sm" variant="outline" className="min-h-11" loading={quoteMut.isPending} disabled={hasLiveShipment} onClick={() => quoteMut.mutate(buildPayload())}>
               {t('quoteFee')}
             </Button>
             <Button
               size="sm"
               className="min-h-11"
               loading={createMut.isPending}
-              disabled={!effectiveQuotedFee}
-              onClick={() =>
-                createMut.mutate({
-                  ...buildPayload(),
-                  ...(latestQuoted ? { shipmentId: latestQuoted.id } : {}),
-                  quotedFeeVnd: effectiveQuotedFee,
-                })
-              }
+              disabled={!latestQuoted || hasLiveShipment}
+              onClick={() => {
+                if (!latestQuoted) return;
+                createMut.mutate(
+                  hasFormInputs
+                    ? { ...buildPayload(), shipmentId: latestQuoted.id }
+                    : { orderId, shipmentId: latestQuoted.id },
+                );
+              }}
             >
               {t('createShipment')}
             </Button>
