@@ -139,7 +139,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do signers via Zalo or counter QR need an account?',
-        a: 'No. Signers use Zalo (PIN) or zero-login customer status portal; VI/EN switch, compact reader (font size & accent-free search), pre-sign review & preview download.',
+        a: 'No. Zalo (PIN) or zero-login customer status portal; sign with VI/EN switch, compact reader (font size & accent-free search), pre-sign review & preview download.',
       },
       {
         q: 'Does everything keep working when AI is switched off?',
