@@ -292,7 +292,8 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     const grantId = await o.wakeUp();
     const readOnly = await o.wakeUp(['ludy.read']);
     const memberBound = await o.wakeUp(['ludy.read'], 'member');
-    const feeds = [engageWakeFeed(worker), ads];
+    // A day with no occasion of the campaign pack three weeks off (the pack's own wake is pinned in mcp-wake-engage.test.ts), so the count below does not change with the day the test runs.
+    const feeds = [engageWakeFeed(worker, () => new Date('2026-11-18T05:00:00Z')), ads];
     const first = await o.sweep(feeds);
     // unanswered (+ new), reply window, comment, quote, booking, two ad flags: one event each.
     const rows1 = await o.deliveries(grantId);

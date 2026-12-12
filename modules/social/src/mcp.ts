@@ -21,7 +21,7 @@
 // (one plain line, cut at MCP_NOTE_MAX, never who wrote it or a checklist). The scope is `ludy.read`, but the endpoint lists the tool only to a grant that also holds `ludy.social.draft`, the consent that covers revising.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES, plainLine, zId } from '@ludy/kernel-contract';
+import { SOCIAL_IMAGE_TYPES, SOCIAL_VIDEO_TYPES, plainLine, vietnamDayOf, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { channelScope, connectionInScope, mayUse, postInScope, type ChannelScope } from './channel-access.ts';
@@ -29,7 +29,7 @@ import { BANNED_WORDS_MAX } from './domain/banned-words.ts';
 import { PROVIDERS } from './domain/channels.ts';
 import { bestTimes } from './domain/insights.ts';
 import { normalizeMediaTag } from './domain/media-tags.ts';
-import { occasionsBetween } from './domain/occasions.ts';
+import { PACK_CATCHUP_DAYS, PACK_LEAD_DAYS, addDays, daysBetween, occasionsBetween, packLabelName, packOccasionsBetween } from './domain/occasions.ts';
 import { isValidTimeZone } from './domain/queue.ts';
 import { withSignature } from './domain/signature.ts';
 import { LIBRARY_MEDIA_TYPES } from './library.ts';
@@ -888,4 +888,35 @@ export const mcpBrandContext = defineQuery({
   },
 });
 
-export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals, mcpMediaLibrary, mcpBrandContext];
+// `ludy_social_occasions` (#8177): the occasions of the campaign pack (Tết, 8/3, 20/10, Black Friday) that fall in the next `daysAhead` days (default and most 90), by day, in Vietnam's calendar: the occasion's id from a closed list, its day
+// (from the lunar and solar rules of occasions.ts, never typed), the days to go, whether its wake (`social.occasion_ahead`, three weeks ahead) is open today and the name the pack's Social label gets (`Tết 2027`). It reads no tenant row and
+// returns no text a person wrote, so nothing in it is tainted. A company grant's alone, holding the draft scope (the same rule as `social.mcp.brand_context`).
+export const MCP_OCCASIONS_DAYS_MAX = 90;
+export const zMcpOccasionsInput = z.strictObject({
+  daysAhead: z.number().int().min(1).max(MCP_OCCASIONS_DAYS_MAX).default(MCP_OCCASIONS_DAYS_MAX).describe('How many days ahead to list the campaign pack\'s occasions (1 to 90, default 90), counted from today in Vietnam.'),
+});
+export interface McpPackOccasionRow {
+  id: string;
+  date: string;
+  daysAway: number;
+  wakeOpen: boolean;
+  labelName: string;
+}
+export const mcpOccasions = defineQuery({
+  name: 'social.mcp.occasions',
+  input: zMcpOccasionsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<{ occasions: McpPackOccasionRow[]; today: string }> => {
+    requireDraftGrant(ctx);
+    // A query has no `ctx.now` (a command does): the clock is read here, as the wake reads do.
+    const today = vietnamDayOf(new Date());
+    const occasions = packOccasionsBetween(today, addDays(today, input.daysAhead)).map((o) => {
+      const daysAway = daysBetween(today, o.date);
+      return { id: o.id, date: o.date, daysAway, wakeOpen: daysAway <= PACK_LEAD_DAYS && daysAway >= PACK_LEAD_DAYS - PACK_CATCHUP_DAYS, labelName: packLabelName(o.id, o.date) };
+    });
+    return { occasions, today };
+  },
+});
+
+export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals, mcpMediaLibrary, mcpBrandContext, mcpOccasions];

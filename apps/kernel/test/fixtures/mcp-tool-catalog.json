@@ -3019,6 +3019,23 @@
       "outputSchemaSha256": "2eada0c3ac491ba337c7af7ca3fc1cb1d647468f016c9db9ad1df41135bd3c82"
     },
     {
+      "name": "ludy_social_occasions",
+      "module": "social",
+      "writeScope": "ludy.social.draft",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "daysAhead"
+      ],
+      "required": [],
+      "inputSchemaSha256": "c1a5f8f11685a247edf96888983bb4a810db50baae837ac78f1d0a8db24b35b8",
+      "outputSchemaSha256": "eb9ea51f0438a61b70cf9058bac1d7472deb72347eecd9f41e97cbc0a7e9b251"
+    },
+    {
       "name": "ludy_social_posts_list",
       "module": "social",
       "writeScope": null,

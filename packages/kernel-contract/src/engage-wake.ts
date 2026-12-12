@@ -159,6 +159,11 @@ export const zEngageWakeChannels = z.strictObject({
 });
 export type EngageWakeChannels = z.infer<typeof zEngageWakeChannels>;
 
+// The occasions of the campaign pack (#8177): the wake `social.occasion_ahead` carries one of these words and the day of the occasion, nothing else. The rules that date them (the lunar calendar included) are in
+// modules/social/src/domain/occasions.ts, which takes this list as its own.
+export const SOCIAL_PACK_OCCASIONS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
+export type SocialPackOccasion = (typeof SOCIAL_PACK_OCCASIONS)[number];
+
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
 
@@ -182,6 +187,7 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },
+  { type: 'social.occasion_ahead', scope: 'ludy.social.draft' },
   { type: 'ads.pace_over', scope: 'ludy.ads.draft' },
   { type: 'ads.daily_cap_over', scope: 'ludy.ads.draft' },
   { type: 'ads.monthly_cap_over', scope: 'ludy.ads.draft' },

@@ -9,6 +9,7 @@ import { DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLIER_BAN
 import {
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   MINUTES_WAKE_TYPE,
+  SOCIAL_PACK_OCCASIONS,
   PROJECTS_AUTOMATION_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
   PROPOSAL_DECIDED_OUTCOMES,
@@ -112,6 +113,8 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
   'social.post_comment_new': { scope: SOCIAL, fields: { conversation_id: 'id', since: 'date' } },
   'social.post_failed': { scope: SOCIAL, fields: { post_id: 'id', variant_id: 'id', failed_on: 'date' } },
   'social.queue_low': { scope: SOCIAL, fields: { queue_id: 'id', alerted_on: 'date' } },
+  // The occasion campaign pack (#8177; migration 20270517040000): one of four occasion words and the day of the occasion, three weeks ahead. The coworker reads the rest through ludy_social_occasions.
+  'social.occasion_ahead': { scope: SOCIAL, fields: { occasion: SOCIAL_PACK_OCCASIONS, on: 'date' } },
   'ads.pace_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], month: 'date', projected: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.daily_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },
   'ads.monthly_cap_over': { scope: ADS, fields: { subject_id: 'id', scope: ['org', 'account'], day: 'date', spend: 'amount', cap: 'amount', currency: WAKE_CURRENCIES } },

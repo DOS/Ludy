@@ -28,7 +28,7 @@ import { zMcpEmailAudiencesInput, zMcpEmailCampaignResultsInput, zMcpEmailCampai
 import { zMcpAdsAttributionInput, zMcpAdsDraftsInput, zMcpAdsFlagsInput, zMcpAdsLaunchesInput, zMcpAdsPagesInput, zMcpAdsSpendInput, zMcpAdsTodayInput } from '@ludy/mod-ads';
 import { zMcpBookingSlotsInput, zMcpBookingsInput, zMcpDealInput, zMcpDealsInput, zMcpQuoteInput, zMcpQuotesInput, zMcpSalesOrderInput, zMcpSalesOrdersInput } from '@ludy/mod-crm';
 import { zMcpCashForecastInput, zMcpInvoicesInput, zMcpMonthCloseInput, zMcpOpenBalancesInput, zMcpOverviewInput, zMcpPaymentReminderInput } from '@ludy/mod-finance';
-import { zMcpBrandContextInput, zMcpChangeRequestsInput, zMcpChannelsInput, zMcpDraftCreate, zMcpDraftRevise, zMcpMediaLibraryInput, zMcpMetricsSummaryInput, zMcpMetricsTotalsInput, zMcpPostsInput, zMcpReviewQueueInput } from '@ludy/mod-social';
+import { zMcpBrandContextInput, zMcpChangeRequestsInput, zMcpChannelsInput, zMcpDraftCreate, zMcpDraftRevise, zMcpMediaLibraryInput, zMcpMetricsSummaryInput, zMcpMetricsTotalsInput, zMcpOccasionsInput, zMcpPostsInput, zMcpReviewQueueInput } from '@ludy/mod-social';
 import { zMcpRoadmapDemandSummaryInput, zMcpRoadmapIdeasInput, zMcpTriageSummaryInput } from '@ludy/mod-projects';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { engageProposalTools } from './mcp-proposal-tools.ts';
@@ -1526,6 +1526,41 @@ export function toolsFor(runtime: Runtime, actor: UserActor, orgId: string, draf
           1,
           rowCount(value.brandVoices) + rowCount(value.bannedWords) + rowCount(value.ideas) + rowCount(value.occasions) + rowCount(value.bestSlots),
         ),
+    },
+    {
+      name: 'ludy_social_occasions',
+      module: 'social',
+      title: 'Campaign pack occasions',
+      // Listed only to a company grant that also holds ludy.social.draft, like the brand context (#8177).
+      writeScope: MCP_DRAFT_SCOPE,
+      description:
+        'Lists the Vietnamese occasions of the campaign pack (tet, women_day = 8/3, vietnam_women_day = 20/10, black_friday) that fall in the next daysAhead days (1 to 90, default 90; today is Vietnam\'s day), nearest first: id, date (from the lunar and solar calendar rules, never typed), daysAway, wakeOpen (true while its social.occasion_ahead wake is open: three weeks ahead and a week after) and labelName, the name to give the pack\'s Social label (for example "Tết 2027"). Use it when woken by social.occasion_ahead to plan the pack (posts, an email campaign, an ad draft) for a person to review. Holds only ids, dates and a label name, no text a person wrote. Read only: changes nothing.',
+      inputSchema: schemaOf(zMcpOccasionsInput),
+      argsSchema: zMcpOccasionsInput,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          today: { type: 'string' },
+          occasions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { enum: ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] },
+                date: { type: 'string' },
+                daysAway: { type: 'integer' },
+                wakeOpen: { type: 'boolean' },
+                labelName: { type: 'string' },
+              },
+              required: ['id', 'date', 'daysAway', 'wakeOpen', 'labelName'],
+            },
+          },
+        },
+        required: ['today', 'occasions'],
+      },
+      annotations: READ_ONLY,
+      read: async (args) => await runtime.query<Record<string, unknown>>('social.mcp.occasions', args, { actor, orgId }),
+      rows: (value) => Math.max(1, rowCount(value.occasions)),
     },
     // The Engage reads (epic #3857 E1, #3860): the CRM records and the Hộp thư conversations are read by a company grant and by a member-bound grant within the member's role (the database filters what a
     // member-bound grant may read; a role the query's access list leaves out is refused); the results of Social and Ads and the guests' bookings are a company grant's alone, so a member-bound grant is not
