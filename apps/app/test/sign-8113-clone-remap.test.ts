@@ -50,7 +50,7 @@ function field(id: string, signerId: string): SignCloneFieldLike {
 
 describe('matchClonedSignerId fails closed (#8113)', () => {
   it('returns null when two cloned signers share the source identity tuple', () => {
-    const shared = { email: 'same@example.com', phone: '0900000002' };
+    const shared = { email: 'same@example.com' };
     const orig = [signer('orig-a', 1, 'Nguyen Van An', shared), signer('orig-b', 1, 'Nguyen Van An', shared)];
     const cloned = [
       { ...signer('clone-b', 1, 'Nguyen Van An', shared) },
