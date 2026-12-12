@@ -38,7 +38,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { projectsCommands, projectsQueries, type ProjectCommsAiDigestSource } from '@ludy/mod-projects';
-import { createDraftBudget } from '../src/ai-draft-limit.ts';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { newExtensionToken } from '../src/auth-extension.ts';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -555,7 +555,7 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
 
     // AI off -> deterministic fallback
     const offDraft = await prepareProjectCommsDecisionNoteDraft(
-      projectCommsAi(null, createDraftBudget()),
+      projectCommsAi(null, new DraftBudget()),
       o.orgId,
       o.member.id,
       source,
@@ -574,7 +574,7 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
             throw new AiBudgetExhaustedError('org', null);
           },
         },
-        createDraftBudget(),
+        new DraftBudget(),
       ),
       o.orgId,
       o.member.id,
@@ -611,7 +611,7 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
       t.thread.id,
       sched.message.id,
       pdfBytes('scheduled'),
-      `hop-dong-${piiEmail}.pdf`,
+      `hop-dong (${piiEmail}).pdf`,
       'application/pdf',
     );
     expect(upSchedAtt.status).toBe(201);
@@ -625,7 +625,7 @@ suite('projects wave 17D slice 2: bookmarks, isolated comms attachments, @Vy dec
       t.thread.id,
       t.message.id,
       pdfBytes('published'),
-      `hoso-${piiEmail}.pdf`,
+      `hoso (${piiEmail}).pdf`,
       'application/pdf',
     );
     expect(pubAtt.status).toBe(201);

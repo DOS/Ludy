@@ -101,12 +101,14 @@ test('Wave 17D Project Comms v2 E2E: FTS + Cmd+K, scheduled send, bookmarks, att
 
   // 3) Cmd+K global search finds the Comms message
   await page.keyboard.press('Control+k');
-  const paletteInput = page.getByPlaceholder(/tìm|search/i).first();
-  if (await paletteInput.isVisible().catch(() => false)) {
-    await paletteInput.fill('hoa don');
-    await expect(page.getByRole('dialog')).toContainText('Chốt hóa đơn quý 4', { timeout: 10_000 });
-    await page.keyboard.press('Escape');
-  }
+  const paletteDialog = page.getByRole('dialog', { name: 'Bảng lệnh' });
+  await expect(paletteDialog).toBeVisible();
+  const paletteInput = paletteDialog.getByRole('combobox', { name: 'Bảng lệnh' });
+  await expect(paletteInput).toBeVisible();
+  await paletteInput.fill('hoa don');
+  await expect(paletteDialog).toContainText('Chốt hóa đơn quý 4', { timeout: 10_000 });
+  await page.keyboard.press('Escape');
+  await expect(paletteDialog).toBeHidden();
 
   // 4) Scheduled async send (tomorrow 08:30 preset -> scheduled strip -> send now)
   await page.getByTestId('comms-reply-input').fill('Nhắc gửi bản đối chiếu sáng mai.');

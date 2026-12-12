@@ -34456,6 +34456,15 @@ export const vi = {
       },
       comms: {
         ai_digest_source: 'Đọc nội dung chủ đề thảo luận dự án để Vy tóm tắt và đề xuất công việc',
+        attachment: {
+          create: 'Tải lên tệp đính kèm trong tin nhắn thảo luận dự án',
+          delete: 'Xóa tệp đính kèm khỏi tin nhắn thảo luận dự án',
+          download_meta: 'Đọc thông tin tải xuống tệp đính kèm thảo luận dự án',
+          list: 'Xem danh sách tệp đính kèm trong chủ đề thảo luận dự án',
+        },
+        bookmark_add: 'Lưu tin nhắn thảo luận dự án vào danh sách cá nhân',
+        bookmark_remove: 'Bỏ lưu tin nhắn thảo luận dự án khỏi danh sách cá nhân',
+        bookmarks_list: 'Xem danh sách tin nhắn thảo luận dự án đã lưu của bạn',
         channel: {
           create: 'Tạo kênh thảo luận trong dự án',
           list: 'Xem danh sách kênh thảo luận của dự án',

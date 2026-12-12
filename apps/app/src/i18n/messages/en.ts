@@ -34452,6 +34452,15 @@ export const en = {
       },
       comms: {
         ai_digest_source: 'Read project discussion thread messages for Vy digest and task extraction',
+        attachment: {
+          create: 'Upload a file attachment to a project discussion message',
+          delete: 'Delete a file attachment from a project discussion message',
+          download_meta: 'Read download metadata for a project discussion attachment',
+          list: 'List file attachments in a project discussion thread',
+        },
+        bookmark_add: 'Bookmark a project discussion message for yourself',
+        bookmark_remove: 'Remove a project discussion message bookmark',
+        bookmarks_list: 'List your bookmarked project discussion messages',
         channel: {
           create: 'Create a project discussion channel',
           list: 'List project discussion channels',
