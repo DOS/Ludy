@@ -3017,7 +3017,7 @@ export const conversationList = defineQuery({
       // conversation_message_org_recent_idx. Row security filters each row inside the index scan, so the LIMIT counts readable rows: the days are an index condition that runs before it and
       // stop a member who reads little from walking the org's whole history. The channel, kind and posts the list is narrowed to narrow the messages too; the fold is above the LIMIT so it
       // is never pushed below it (#8202).
-      const messageWhere = [sql`sm.org_id = ${ctx.orgId}::uuid`, sql`sm.sent_at >= ${ctx.now}::timestamptz - make_interval(days => ${CONVERSATION_SEARCH_DAYS})`, sql`ludy_kernel.search_fold(${input.q}) <> ''`];
+      const messageWhere = [sql`sm.org_id = ${ctx.orgId}::uuid`, sql`sm.sent_at >= now() - make_interval(days => ${CONVERSATION_SEARCH_DAYS})`, sql`ludy_kernel.search_fold(${input.q}) <> ''`];
       if (input.kind) messageWhere.push(sql`sm.kind = ${input.kind}`);
       if (input.connectionId) messageWhere.push(sql`sm.channel_connection_id = ${input.connectionId}::uuid`);
       if (input.posts) {
