@@ -308,7 +308,7 @@ describe('what an account says about its figures', () => {
 
   it('knows the ad platforms connected through an OAuth dialog, reading and running ads apart, and names them', () => {
     // Both kinds are ad providers: the Social channels screen leaves every one of them out (it filters with isAdOAuthProvider).
-    expect(AD_OAUTH_PROVIDERS).toEqual(['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads']);
+    expect(AD_OAUTH_PROVIDERS).toEqual(['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads', 'xwrite_ads']);
     expect(isAdOAuthProvider('meta_ads')).toBe(true);
     expect(isAdOAuthProvider('google_ads')).toBe(true);
     expect(isAdOAuthProvider('linkedin_ads')).toBe(true);
@@ -316,14 +316,18 @@ describe('what an account says about its figures', () => {
     expect(isAdOAuthProvider('x_ads')).toBe(true);
     expect(isAdOAuthProvider('metawrite_ads')).toBe(true);
     expect(isAdOAuthProvider('googlewrite_ads')).toBe(true);
+    expect(isAdOAuthProvider('tiktokwrite_ads')).toBe(true);
+    expect(isAdOAuthProvider('xwrite_ads')).toBe(true);
     expect(isAdOAuthProvider('sandbox_ads')).toBe(false);
     expect(isAdOAuthProvider('facebook_page')).toBe(false);
-    expect(['facebook_page', 'meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads', 'instagram'].filter((p) => !isAdOAuthProvider(p))).toEqual(['facebook_page', 'instagram']);
-    // Connecting an account for reading offers Meta, Google, LinkedIn, TikTok and X's read providers; the ones that run ads are a separate offer.
+    expect(['facebook_page', 'meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads', 'metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads', 'xwrite_ads', 'instagram'].filter((p) => !isAdOAuthProvider(p))).toEqual(['facebook_page', 'instagram']);
+    // Connecting an account for reading offers Meta, Google, LinkedIn, TikTok and X's read providers; the ones that run ads are separate offers.
     expect(AD_READ_OAUTH_PROVIDERS).toEqual(['meta_ads', 'google_ads', 'linkedin_ads', 'tiktok_ads', 'x_ads']);
-    expect(AD_WRITE_OAUTH_PROVIDERS).toEqual(['metawrite_ads', 'googlewrite_ads']);
+    expect(AD_WRITE_OAUTH_PROVIDERS).toEqual(['metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads', 'xwrite_ads']);
     expect(isAdWriteOAuthProvider('metawrite_ads')).toBe(true);
     expect(isAdWriteOAuthProvider('googlewrite_ads')).toBe(true);
+    expect(isAdWriteOAuthProvider('tiktokwrite_ads')).toBe(true);
+    expect(isAdWriteOAuthProvider('xwrite_ads')).toBe(true);
     expect(isAdWriteOAuthProvider('meta_ads')).toBe(false);
     expect(isAdWriteOAuthProvider('google_ads')).toBe(false);
     expect(isAdWriteOAuthProvider('linkedin_ads')).toBe(false);
@@ -337,7 +341,9 @@ describe('what an account says about its figures', () => {
     expect(adProviderName('googlewrite_ads')).toBe('Google Ads');
     expect(adProviderName('linkedin_ads')).toBe('LinkedIn Ads');
     expect(adProviderName('tiktok_ads')).toBe('TikTok Ads');
+    expect(adProviderName('tiktokwrite_ads')).toBe('TikTok Ads');
     expect(adProviderName('x_ads')).toBe('X Ads');
+    expect(adProviderName('xwrite_ads')).toBe('X Ads');
     // An unknown platform is shown by its id.
     expect(adProviderName('unknown_ads')).toBe('unknown_ads');
   });
@@ -366,26 +372,29 @@ describe('what an account says about its figures', () => {
     expect(adWriteOAuthProviders(null)).toEqual([]);
   });
 
-  it('works out what an owner can connect to run ads from the deployment config: Meta and Google Ads through their dialogs, the sandbox offline', () => {
-    expect(adWriteOffer({ channels: { oauth: ['meta_ads', 'metawrite_ads', 'googlewrite_ads'] }, ads: { sandbox: true } })).toEqual({ meta: true, google: true, sandbox: true });
-    expect(adWriteOffer({ channels: { oauth: ['meta_ads'] }, ads: { sandbox: false } })).toEqual({ meta: false, google: false, sandbox: false });
-    expect(adWriteOffer({ ads: { sandbox: true } })).toEqual({ meta: false, google: false, sandbox: true });
+  it('works out what an owner can connect to run ads from the deployment config: Meta, Google Ads, TikTok Ads, and X Ads through their dialogs, the sandbox offline', () => {
+    expect(adWriteOffer({ channels: { oauth: ['meta_ads', 'metawrite_ads', 'googlewrite_ads', 'tiktokwrite_ads', 'xwrite_ads'] }, ads: { sandbox: true } })).toEqual({ meta: true, google: true, tiktok: true, x: true, sandbox: true });
+    expect(adWriteOffer({ channels: { oauth: ['meta_ads', 'tiktok_ads', 'x_ads'] }, ads: { sandbox: false } })).toEqual({ meta: false, google: false, tiktok: false, x: false, sandbox: false });
+    expect(adWriteOffer({ ads: { sandbox: true } })).toEqual({ meta: false, google: false, tiktok: false, x: false, sandbox: true });
     expect(adWriteOffer(null)).toEqual(NO_WRITE_OFFER);
-    expect(adWriteOffer(undefined)).toEqual({ meta: false, google: false, sandbox: false });
+    expect(adWriteOffer(undefined)).toEqual({ meta: false, google: false, tiktok: false, x: false, sandbox: false });
   });
 
   it('picks the way an account is connected to run ads from its own platform and what is offered', () => {
-    const all = { meta: true, google: true, sandbox: true };
+    const all = { meta: true, google: true, tiktok: true, x: true, sandbox: true };
     expect(writeConnectWay('meta_ads', all)).toBe('meta');
     expect(writeConnectWay('google_ads', all)).toBe('google');
+    expect(writeConnectWay('tiktok_ads', all)).toBe('tiktok');
+    expect(writeConnectWay('x_ads', all)).toBe('x');
     expect(writeConnectWay('sandbox_ads', all)).toBe('sandbox');
-    expect(writeConnectWay('meta_ads', { meta: false, google: true, sandbox: true })).toBeNull();
-    expect(writeConnectWay('google_ads', { meta: true, google: false, sandbox: true })).toBeNull();
-    expect(writeConnectWay('sandbox_ads', { meta: true, google: true, sandbox: false })).toBeNull();
+    expect(writeConnectWay('meta_ads', { meta: false, google: true, tiktok: true, x: true, sandbox: true })).toBeNull();
+    expect(writeConnectWay('google_ads', { meta: true, google: false, tiktok: true, x: true, sandbox: true })).toBeNull();
+    expect(writeConnectWay('tiktok_ads', { meta: true, google: true, tiktok: false, x: true, sandbox: true })).toBeNull();
+    expect(writeConnectWay('x_ads', { meta: true, google: true, tiktok: true, x: false, sandbox: true })).toBeNull();
+    expect(writeConnectWay('sandbox_ads', { meta: true, google: true, tiktok: true, x: true, sandbox: false })).toBeNull();
     expect(writeConnectWay('meta_ads', NO_WRITE_OFFER)).toBeNull();
     // A platform with no way yet is offered none.
     expect(writeConnectWay('linkedin_ads', all)).toBeNull();
-    expect(writeConnectWay('tiktok_ads', all)).toBeNull();
   });
 
   it('reads the code of an error, when it has one', () => {
@@ -622,8 +631,10 @@ describe('the platform documents beside the books (slice D1)', () => {
     expect(AD_PLATFORM_SELLER_NAMES.linkedin_ads).toEqual(['LinkedIn']);
     expect(AD_PLATFORM_SELLER_NAMES.x_ads).toEqual(['X Corp', 'Twitter']);
     expect(AD_PLATFORM_SELLER_NAMES.tiktok_ads).toEqual(['TikTok']);
+    expect(AD_PLATFORM_SELLER_NAMES.tiktokwrite_ads).toEqual(AD_PLATFORM_SELLER_NAMES.tiktok_ads);
     expect(AD_PLATFORM_SELLER_NAMES.metawrite_ads).toEqual(AD_PLATFORM_SELLER_NAMES.meta_ads);
     expect(AD_PLATFORM_SELLER_NAMES.googlewrite_ads).toEqual(AD_PLATFORM_SELLER_NAMES.google_ads);
+    expect(AD_PLATFORM_SELLER_NAMES.xwrite_ads).toEqual(AD_PLATFORM_SELLER_NAMES.x_ads);
   });
 
   it('sets Vietnamese marks, case and punctuation aside', () => {

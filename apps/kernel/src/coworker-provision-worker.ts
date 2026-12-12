@@ -6,7 +6,7 @@
 // agent per org), so a retry after a failure, or after the record was lost, never makes a second agent. The port is the no-op one when
 // AGENT_GATEWAY_URL is unset, and then startWorker() does not run this sweep at all. A failing org never stops the others, but an answer that
 // says the gateway itself cannot serve (rejected credentials, no payment, the app's cap or owner, rate limit, outage) ends the pass, so one
-// bad day does not turn into a request per org per tick. Logs carry org prefixes and codes only, never a name or an agent id.
+// bad day does not turn into a request per org per tick. Logs carry org prefixes and codes only, never a name, an agent id, or a grant id.
 import { sql } from 'kysely';
 import { ExternalAgentHttpError, ExternalAgentNotConfiguredError, ExternalAgentValidationError, type AgentProvisioningPort } from '@ludy/agent';
 import type { Db } from '@ludy/db';
@@ -19,6 +19,10 @@ export const COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS = 600;
 export const COWORKER_PROVISION_RECENT_DAYS = 7;
 // Orgs one pass handles at most (the gateway answers 30 calls a minute per app); the rest wait for the next tick.
 export const COWORKER_PROVISION_ORGS_PER_PASS = 20;
+// Hand-off queue entries one pass tries at most (#7291): the agents of orgs whose purge deleted the entitlement row; they share the gateway's call budget with the orgs above.
+export const COWORKER_AGENT_END_PER_PASS = 10;
+// A queue entry that has failed this many tries (about two hours of backoff) is logged once as stuck, so an operator sees it (docs/runbooks/org-offboarding.md).
+export const COWORKER_AGENT_END_STUCK_AFTER = 6;
 // The name the gateway gives the org's assistant.
 const DEFAULT_NAME = 'Vy';
 
@@ -56,6 +60,8 @@ export function createCoworkerProvisionBackoff(): CoworkerProvisionBackoff {
 export interface CoworkerProvisionPass {
   provisioned: number;
   removed: number;
+  // Agents of purged orgs ended from the hand-off queue.
+  ended: number;
   failed: number;
   stopped: boolean;
   // True when the pass did not run because the gateway is still in its backoff wait.
@@ -71,7 +77,7 @@ export async function sweepCoworkerProvisioning(deps: {
 }): Promise<CoworkerProvisionPass> {
   const now = deps.now ?? Date.now;
   const backoff = deps.backoff ?? createCoworkerProvisionBackoff();
-  const pass: CoworkerProvisionPass = { provisioned: 0, removed: 0, failed: 0, stopped: false };
+  const pass: CoworkerProvisionPass = { provisioned: 0, removed: 0, ended: 0, failed: 0, stopped: false };
   if (backoff.gateway.retryAt > now()) return { ...pass, waiting: true };
   // Asks for the orgs that wait out a backoff too, so a few persistent failures never fill the pass; the pass handles at most COWORKER_PROVISION_ORGS_PER_PASS of the rest.
   const ask = Math.min(COWORKER_PROVISION_ORGS_PER_PASS + backoff.orgs.size, 500);
@@ -86,7 +92,15 @@ export async function sweepCoworkerProvisioning(deps: {
       if (row.action === 'provision') {
         const made = await deps.port.provisionOrgDefault({ orgId: row.org_id, coworkerKey: 'gm', displayName: DEFAULT_NAME });
         recordStep = true;
-        await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: made.externalAgentId }, { actor: ACTOR, orgId: row.org_id });
+        await deps.runtime.execute(
+          'kernel.coworker.provision.record',
+          {
+            outcome: 'provisioned',
+            externalAgentId: made.externalAgentId,
+            ...(made.externalGrantId !== null ? { externalGrantId: made.externalGrantId } : {}),
+          },
+          { actor: ACTOR, orgId: row.org_id },
+        );
         pass.provisioned += 1;
       } else if (row.action === 'remove' && row.external_agent_id) {
         // The port ends the agent the gateway lists for the org, never the stored id; the record clears the row only while it is still disabled with that same id.
@@ -107,6 +121,34 @@ export async function sweepCoworkerProvisioning(deps: {
       }
       const failures = (backoff.orgs.get(row.org_id)?.failures ?? 0) + 1;
       backoff.orgs.set(row.org_id, { failures, retryAt: now() + backoffMs(failures) });
+    }
+  }
+  // The hand-off queue (#7291): the agent ids org_purge moved here before it deleted an org's entitlement row. The purge never called the gateway; this does, through the same port and with the
+  // same rule: an entry leaves the queue only when the port answers (it ends the org's live agent, or the gateway lists the stored one as gone), so a failed or unconfirmed try keeps it for the next one.
+  if (!gatewayFailed) {
+    const queue = await sql<{ org_id: string; id: string; external_agent_id: string }>`
+      SELECT org_id, id, external_agent_id FROM ludy_kernel.coworker_agent_end_due(${COWORKER_AGENT_END_PER_PASS}::int)`.execute(deps.workerDb);
+    for (const entry of queue.rows) {
+      try {
+        await deps.port.setEntitlement({ orgId: entry.org_id, coworkerKey: 'gm', status: 'disabled', externalAgentId: entry.external_agent_id });
+      } catch (error) {
+        pass.failed += 1;
+        console.warn(`[coworker-provision] org ${entry.org_id.slice(0, 8)} agent-end`, codeOf(error));
+        if (stopsThePass(error)) {
+          // About the gateway, not the entry: no failure is counted, but the entry moves back in line so one entry the gateway answers badly for never stops every pass.
+          await sql`SELECT ludy_kernel.coworker_agent_end_defer(${entry.org_id}::uuid, ${entry.id}::uuid)`.execute(deps.workerDb);
+          pass.stopped = true;
+          gatewayFailed = true;
+          break;
+        }
+        const { rows } = await sql<{ failures: number }>`SELECT ludy_kernel.coworker_agent_end_fail(${entry.org_id}::uuid, ${entry.id}::uuid) AS failures`.execute(deps.workerDb);
+        if (rows[0]?.failures === COWORKER_AGENT_END_STUCK_AFTER) {
+          console.error(`[coworker-provision] STUCK agent-end org ${entry.org_id.slice(0, 8)} failures ${COWORKER_AGENT_END_STUCK_AFTER} code`, codeOf(error));
+        }
+        continue;
+      }
+      await sql`SELECT ludy_kernel.coworker_agent_end_clear(${entry.org_id}::uuid, ${entry.id}::uuid)`.execute(deps.workerDb);
+      pass.ended += 1;
     }
   }
   if (gatewayFailed) {

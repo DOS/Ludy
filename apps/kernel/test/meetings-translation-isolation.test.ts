@@ -330,6 +330,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_hr_stage19_timesheet_signoff.sql',
       // #7990 (Wave 66c): org_purge restates the full table list adding ludy_finance.export_template.
       'ludy_kernel_org_purge_export_template.sql',
+      // #7291 (hand-off queue of gateway agents): org_purge restates the full table list, adding one statement that moves a held gateway agent id to ludy_kernel.coworker_agent_end before the rows go.
+      'ludy_kernel_coworker_agent_end.sql',
     ]);
   });
 });

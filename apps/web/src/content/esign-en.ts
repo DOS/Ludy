@@ -26,7 +26,7 @@ export const esignEn: EsignCopy = {
     steps: [
       { name: 'Pick template or file', body: 'Use 9 SME templates, 5 multi-file SME bundles, 1-click duplicate or PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Place fields, multi-party page initials, VAT pricing, docs & VND approval rules.', outcome: 'Approved to send', tone: 'accent' },
-      { name: 'Send via Zalo or QR', body: 'Zalo PIN, counter kiosk queue (5-min QR), fast multi-page PDF & missing-field jump.', outcome: 'Sent to signers', tone: 'ok' },
+      { name: 'Send via Zalo or QR', body: 'Zalo PIN, counter kiosk queue, draft autosave & 1-tap restore, missing-field jump.', outcome: 'Sent to signers', tone: 'ok' },
       { name: 'Seal & collect deposit', body: 'Post-seal QR Zalo receipt, 1-click handover ZIP, installment VietQR & Projects.', outcome: 'Sealed & archived', tone: 'ok' },
     ],
   },
@@ -139,7 +139,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do signers via Zalo or counter QR need an account?',
-        a: 'No. Signers use Zalo (PIN), counter kiosk queue or zero-login customer status portal with fast multi-page PDF & missing-field jump, zero accounts.',
+        a: 'No. Signers use Zalo (PIN) or zero-login customer status portal with compact reader (font size & accent-free search), pre-sign review & preview download.',
       },
       {
         q: 'Does everything keep working when AI is switched off?',
@@ -276,7 +276,7 @@ export const esignEn: EsignCopy = {
     ],
     rows: [
       { id: 'self-host-licensing', label: 'Self-host & custom branding', values: ['AGPL-3.0, zero seat fees, custom logo', 'Community self-host; branding paid', 'Closed SaaS, annual per-user fees', 'Closed SaaS + doc packs & CA'] },
-      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo PIN, counter kiosk queue, fast PDF & 2-step', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
+      { id: 'zalo-qr-handoff', label: 'Zalo OA, Viewed status & 2-step forms', values: ['Zalo PIN, kiosk queue, compact reader & draft save', 'Email and direct links only', 'Email/SMS first, no Zalo OA', 'Email, SMS and paid Zalo ZNS'] },
       { id: 'docx-multi-doc', label: 'Word, clause snippets & pricing table', values: ['9 SME templates, 5 bundles, CRM tax ID & VND rules', 'LibreOffice; no bulk send/VAT', 'Included on Business Pro/IAM', 'Word & batch sign; no VAT'] },
       { id: 'post-sign-vietqr', label: 'Dynamic VietQR deposits & accounting', values: ['Installment VietQR, combined invoice, .xlsx & CSV', 'No payment collection or VietQR', 'Card/ACH upper tiers, no VietQR', 'Handled separately in AMIS'] },
       { id: 'vn-signatures-kyc', label: 'Initials, red stamp & ID check', values: ['Multi-party initials, red stamp, countersign & ID', 'Manual initials, no KYC check', 'Stamps upper tiers, no CCCD', 'Initials, seal & eKYC'] },

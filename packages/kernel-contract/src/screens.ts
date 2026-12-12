@@ -70,6 +70,8 @@ const FINANCE_SCREENS = {
     { path: 'accounting/month-end', app: 'finance', find: 'monthEndHub' },
     // Unified SME Accounting Reports Hub (Wave 69c): searchable Vietnamese SME report catalog, pinned favorites, and Excel export.
     { path: 'accounting/reports', app: 'finance', find: 'financeReports' },
+    // MISA-style Risk Control Hub (Wave 70a): duplicate invoices, >= 20M missing MST, stale proposals, and 6-pair tax risk audit.
+    { path: 'accounting/risk-control', app: 'finance', find: 'riskControl' },
     // SME Costing & Profitability Hub (Wave 70b, Refs #8126): gross margin by SKU, customer, and channel with MoM delta.
     { path: 'accounting/costing', app: 'finance', find: 'financeCosting' },
     // The list of the documents: the second tab of Chứng từ, after the Inbox's "Chờ duyệt".

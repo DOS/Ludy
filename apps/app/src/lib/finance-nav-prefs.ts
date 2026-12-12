@@ -7,7 +7,7 @@ export type FinanceDocumentsSubItem = 'inbox' | 'documents' | 'vouchers';
 export type FinanceSalesSubItem = 'salesInvoices' | 'customers' | 'paymentReminders';
 export type FinanceTaxSubItem = 'vat' | 'portalInvoices' | 'household';
 export type FinanceStockSubItem = 'stock' | 'marketplace';
-export type FinanceBooksSubItem = 'journal' | 'ledger' | 'fixedAssets' | 'budgets' | 'monthEnd';
+export type FinanceBooksSubItem = 'journal' | 'ledger' | 'fixedAssets' | 'budgets' | 'monthEnd' | 'riskControl';
 
 export const FINANCE_SIDEBAR_EXPANDED_KEYS: Record<FinanceSidebarGroup, string> = {
   documents: 'ludy:finance:sidebar-documents-expanded',
@@ -122,6 +122,7 @@ export function activeFinanceBooksItem(pathname: string): FinanceBooksSubItem | 
   if (rel === 'fixed-assets' || rel.startsWith('fixed-assets/')) return 'fixedAssets';
   if (rel === 'budgets' || rel.startsWith('budgets/')) return 'budgets';
   if (rel === 'accounting/month-end' || rel.startsWith('accounting/month-end/')) return 'monthEnd';
+  if (rel === 'accounting/risk-control' || rel.startsWith('accounting/risk-control/')) return 'riskControl';
   return null;
 }
 

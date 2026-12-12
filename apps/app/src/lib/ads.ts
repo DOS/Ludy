@@ -125,26 +125,35 @@ export function adOAuthProviders(config: AdsConfig): string[] {
 export const adReadOAuthProviders = (config: AdsConfig): string[] => adOAuthProviders(config).filter((p) => AD_READ_OAUTH_PROVIDERS.includes(p));
 export const adWriteOAuthProviders = (config: AdsConfig): string[] => adOAuthProviders(config).filter((p) => AD_WRITE_OAUTH_PROVIDERS.includes(p));
 
-// What the deployment lets an owner connect to run ads: Meta's and Google Ads' dialogs where the server has the apps
-// for them, and the offline sandbox where the test ad platform is on.
+// What the deployment lets an owner connect to run ads: Meta's, Google Ads', TikTok Ads', and X Ads' dialogs where the
+// server has the apps for them, and the offline sandbox where the test ad platform is on.
 export interface AdWriteOffer {
   meta: boolean;
   google?: boolean;
+  tiktok?: boolean;
+  x?: boolean;
   sandbox: boolean;
 }
-export const NO_WRITE_OFFER: AdWriteOffer = { meta: false, google: false, sandbox: false };
-export const adWriteOffer = (config: AdsConfig): AdWriteOffer => ({
-  meta: adWriteOAuthProviders(config).includes('metawrite_ads'),
-  google: adWriteOAuthProviders(config).includes('googlewrite_ads'),
-  sandbox: Boolean(config?.ads?.sandbox),
-});
+export const NO_WRITE_OFFER: AdWriteOffer = { meta: false, google: false, tiktok: false, x: false, sandbox: false };
+export const adWriteOffer = (config: AdsConfig): AdWriteOffer => {
+  const providers = adWriteOAuthProviders(config);
+  return {
+    meta: providers.includes('metawrite_ads'),
+    google: providers.includes('googlewrite_ads'),
+    tiktok: providers.includes('tiktokwrite_ads'),
+    x: providers.includes('xwrite_ads'),
+    sandbox: Boolean(config?.ads?.sandbox),
+  };
+};
 
 // How an account's connection to run ads is made, if the deployment offers a way for its platform: through Meta's
-// dialog (`meta`), Google Ads' dialog (`google`), or offline (`sandbox`).
-export type WriteConnectWay = 'meta' | 'google' | 'sandbox';
+// dialog (`meta`), Google Ads' dialog (`google`), TikTok Ads' dialog (`tiktok`), X Ads' dialog (`x`), or offline (`sandbox`).
+export type WriteConnectWay = 'meta' | 'google' | 'tiktok' | 'x' | 'sandbox';
 export function writeConnectWay(provider: string, offer: AdWriteOffer): WriteConnectWay | null {
   if (provider === 'meta_ads') return offer.meta ? 'meta' : null;
   if (provider === 'google_ads') return offer.google ? 'google' : null;
+  if (provider === 'tiktok_ads') return offer.tiktok ? 'tiktok' : null;
+  if (provider === 'x_ads') return offer.x ? 'x' : null;
   if (provider === 'sandbox_ads') return offer.sandbox ? 'sandbox' : null;
   return null;
 }
@@ -159,6 +168,8 @@ const AD_PROVIDER_NAMES: Record<string, string> = {
   x_ads: 'X Ads',
   metawrite_ads: 'Meta',
   googlewrite_ads: 'Google Ads',
+  tiktokwrite_ads: 'TikTok Ads',
+  xwrite_ads: 'X Ads',
 };
 export const adProviderName = (provider: string): string => AD_PROVIDER_NAMES[provider] ?? provider;
 
@@ -263,7 +274,9 @@ export const AD_PLATFORM_SELLER_NAMES: Readonly<Record<string, readonly string[]
   googlewrite_ads: ['Google'],
   linkedin_ads: ['LinkedIn'],
   x_ads: ['X Corp', 'Twitter'],
+  xwrite_ads: ['X Corp', 'Twitter'],
   tiktok_ads: ['TikTok'],
+  tiktokwrite_ads: ['TikTok'],
   sandbox_ads: ['Sandbox Ads'],
 };
 
@@ -389,7 +402,7 @@ export const CONNECTION_WARN_MS = 14 * 86_400_000;
 // date and the platform is not Google, whose Testing-mode token has its own words. A paused or closed account says its own
 // state instead.
 export function connectionEndsSoon(account: Pick<AdAccountView, 'connectionStatus' | 'connectionExpiresAt' | 'provider'>, nowMs: number): boolean {
-  if (account.connectionStatus !== 'active' || account.provider === 'google_ads' || account.provider === 'x_ads' || account.connectionExpiresAt === null) return false;
+  if (account.connectionStatus !== 'active' || account.provider === 'google_ads' || account.provider === 'x_ads' || account.provider === 'xwrite_ads' || account.connectionExpiresAt === null) return false;
   const ends = Date.parse(account.connectionExpiresAt);
   return Number.isFinite(ends) && ends - nowMs <= CONNECTION_WARN_MS;
 }

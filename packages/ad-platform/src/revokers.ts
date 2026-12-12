@@ -9,6 +9,9 @@ import { GoogleAdWriter } from './google-write.ts';
 import { MetaAdWriter } from './meta-write.ts';
 import { pauserOf, type AdPauser } from './pausers.ts';
 import { sandboxAdWriter } from './sandbox-write.ts';
+import { TikTokAdWriter } from './tiktok-write.ts';
+import { X_WRITE_PROVIDER } from './x-write-connector.ts';
+import { XAdWriter } from './x-write.ts';
 import type { AdWriter, AdWriterRevocation } from './writer.ts';
 
 // The revoke worker's view: the revoke, and the pause that must come before it on a switch-off (W2-4a). A switch-off closes the write connection in its own
@@ -42,6 +45,16 @@ export interface AdRevokerOptions {
     developerToken: string;
     version?: string;
   };
+  tiktok?: {
+    writeAppId?: string;
+    writeAppSecret?: string;
+    version?: string;
+  };
+  x?: {
+    clientId: string;
+    clientSecret: string;
+    version?: string;
+  };
 }
 
 // The revokers of a deployment, by the provider id of the connection the token belonged to. A provider without one has no entry: a token of it that
@@ -54,5 +67,12 @@ export function adRevokers(options: AdRevokerOptions): Readonly<Record<string, A
   if (options.meta?.writeAppSecret) revokers.metawrite_ads = meta(options.meta.writeAppSecret);
   if (options.meta?.readAppSecret) revokers.meta_ads = meta(options.meta.readAppSecret);
   if (options.google) revokers[GOOGLE_WRITE_PROVIDER] = revokerOf(new GoogleAdWriter(options.google));
+  if (options.tiktok?.writeAppId && options.tiktok.writeAppSecret) {
+    const version = options.tiktok.version;
+    revokers.tiktokwrite_ads = revokerOf(
+      new TikTokAdWriter({ appId: options.tiktok.writeAppId, appSecret: options.tiktok.writeAppSecret, ...(version ? { version } : {}) }),
+    );
+  }
+  if (options.x) revokers[X_WRITE_PROVIDER] = revokerOf(new XAdWriter(options.x));
   return Object.freeze(revokers);
 }
