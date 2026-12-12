@@ -417,12 +417,12 @@ export function PaymentChecks({ data, canMark, legalEntityId }: { data: VatRepor
         <div className="mb-3 flex flex-wrap items-center gap-2">
           {/* One tap marks every ready row as paid by bank, one by one: it asks first, with the count and the period (#8169). */}
           <ConfirmDialog
-            render={<Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" data-testid="vat-mark-all-with-voucher" loading={markAll.isPending} />}
             disabled={mark.isPending || markAll.isPending}
             title={t('markAllConfirm.title', { count: String(readyToMark.length) })}
             description={t('markAllConfirm.description', { count: String(readyToMark.length), period: data.period.period })}
             confirm={t('markAllConfirm.yes')}
             cancel={t('markAllConfirm.keep')}
+            render={<Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" data-testid="vat-mark-all-with-voucher" loading={markAll.isPending} />}
             onConfirm={() => {
               mark.reset();
               markAll.mutate(
@@ -651,12 +651,12 @@ export function FiledReturn({
           </Button>
           {filed && (
             <ConfirmDialog
-              render={<Button loading={withdraw.isPending} size="sm" variant="ghost" />}
               title={t('withdrawConfirm.title', { period })}
               description={t('withdrawConfirm.description', { period })}
               confirm={t('withdrawConfirm.yes')}
               cancel={t('withdrawConfirm.keep')}
               destructive
+              render={<Button loading={withdraw.isPending} size="sm" variant="ghost" />}
               onConfirm={() => withdraw.mutate({ period, legalEntityId })}
             >
               {t('withdraw')}

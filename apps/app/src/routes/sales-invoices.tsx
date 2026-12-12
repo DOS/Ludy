@@ -1179,12 +1179,12 @@ export function DraftDeleteAction({ draft, pending, onDelete }: { draft: EInvoic
   const f = useFormat();
   return (
     <ConfirmDialog
-      render={<Button variant="ghost" size="sm" loading={pending} data-testid="invoice-delete" />}
       title={t('deleteConfirm.title', { total: f.money(draft.total, 'VND') })}
       description={t('deleteConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
       confirm={t('deleteConfirm.yes')}
       cancel={t('deleteConfirm.keep')}
       destructive
+      render={<Button variant="ghost" size="sm" loading={pending} data-testid="invoice-delete" />}
       onConfirm={onDelete}
     >
       {t('delete')}
@@ -1229,12 +1229,12 @@ export function IssueAction({ draft, canApprove }: { draft: EInvoiceDraftSummary
         <div className="inline-flex items-center gap-1.5">
           {/* An issued invoice cannot be edited or taken back, so the button asks first, naming the buyer and the total (#8169). */}
           <ConfirmDialog
-            render={<Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} data-testid="invoice-issue-button" title={t('issueHint')} />}
             disabled={busy}
             title={t('issueConfirm.title', { total: f.money(draft.total, 'VND') })}
             description={t('issueConfirm.description', { buyer: draft.buyerName ?? t('consumerName'), date: f.date(draft.date) })}
             confirm={t('issueConfirm.yes')}
             cancel={t('issueConfirm.keep')}
+            render={<Button size="sm" className="min-h-11 min-w-11 md:min-h-8" loading={busy} data-testid="invoice-issue-button" title={t('issueHint')} />}
             onConfirm={() => (proposalId !== null && canApprove ? approve.mutate(proposalId) : request.mutate())}
           >
             {t('issue')}

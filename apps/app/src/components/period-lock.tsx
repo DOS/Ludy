@@ -98,12 +98,12 @@ export function PeriodLockPanel() {
           )}
           {canLock && (
             <ConfirmDialog
-              render={<Button variant="outline" />}
               disabled={lock.isPending || !ended}
               title={t('lockConfirm.title', { month: monthLabel(next) })}
               description={t('lockConfirm.description', { month: monthLabel(next) })}
               confirm={t('lockConfirm.yes', { month: monthLabel(next) })}
               cancel={t('lockConfirm.keep')}
+              render={<Button variant="outline" />}
               onConfirm={() => {
                 if (lockTap.current || lock.isPending) return;
                 lockTap.current = true;
