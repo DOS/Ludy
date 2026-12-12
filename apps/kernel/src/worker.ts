@@ -339,12 +339,18 @@ interface BookingZnsRemindJob {
   noticeType?: string;
 }
 
-interface OrderZnsAutoJob {
-  orgId: string;
-  orderId: string;
-  noticeType: 'order_confirmed' | 'order_shipped' | 'order_delivered';
-  shipmentId?: string | null;
-}
+type OrderZnsAutoJob =
+  | {
+      kind?: 'order_notice';
+      orgId: string;
+      orderId: string;
+      noticeType: 'order_confirmed' | 'order_shipped' | 'order_delivered';
+      shipmentId?: string | null;
+    }
+  | {
+      kind: 'cap_check';
+      orgId: string;
+    };
 
 // The reminders before a booking (#1319): how long before it each goes out.
 const BOOKING_REMINDERS: ReadonlyArray<{ lead: BookingRemindJob['lead']; ms: number }> = [
@@ -1834,10 +1840,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const { orgId, ...input } = job.data;
       await deps.runtime.execute('crm.booking.remind', input, { actor: { type: 'system', component: 'crm.booking' }, orgId });
     });
-    // Zero-egress evaluator for automatic Zalo ZNS order notices (#8178): runs crm.order.zns_auto_queue (R2 external)
-    // outside R1 order/shipment commands so R1 commands never feed an egress queue directly.
+    // Zero-egress evaluator for automatic Zalo ZNS order notices and cap-reached owner notifications (#8178):
+    // runs crm.order.zns_auto_queue (R2 external) or crm.zns.cap_reached_notify (system) outside R1/user commands.
     await boss.work<OrderZnsAutoJob>(QUEUES.crmOrderZnsAuto, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
+      if (job.data.kind === 'cap_check') {
+        await deps.runtime.execute(
+          'crm.zns.cap_reached_notify',
+          {},
+          { actor: { type: 'system', component: 'crm.order.zns' }, orgId: job.data.orgId },
+        );
+        return;
+      }
       const { orgId, orderId, noticeType, shipmentId } = job.data;
       await deps.runtime.execute(
         'crm.order.zns_auto_queue',
@@ -5094,6 +5108,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   } satisfies OrderZnsAutoJob,
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.crmOrderZnsAuto, `${orderId}:${noticeType}`),
+                    retryLimit: 2,
+                  },
+                );
+              }
+              if (crm && row.type === 'crm.zns.cap_reached_check') {
+                const monthKey = String(row.payload.month_key ?? row.payload.monthKey ?? '');
+                if (!/^\d{4}-\d{2}$/.test(monthKey)) return null;
+                return boss.send(
+                  QUEUES.crmOrderZnsAuto,
+                  { kind: 'cap_check', orgId: row.org_id } satisfies OrderZnsAutoJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmOrderZnsAuto, `cap:${monthKey}`),
                     retryLimit: 2,
                   },
                 );

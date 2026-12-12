@@ -692,7 +692,7 @@ describe('CoworkerChatPanel & CoworkerChatDrawer mounted DOM behavior (#5683)', 
     expect(findAll(replyNode, (n) => n.tagName === 'img' || n.tagName === 'script' || n.tagName === 'a')).toEqual([]);
 
     const disclaimer = findByTestId(container, 'coworker-chat-disclaimer')!;
-    expect(textContentOf(disclaimer)).toContain('hàng đợi duyệt');
+    expect(textContentOf(disclaimer)).toContain('Chứng từ chờ duyệt');
     const inboxLink = findByTestId(container, 'coworker-chat-inbox-link')!;
     expect(inboxLink.attrs.get('href')).toBe('/o/acme/inbox');
     expect(inboxLink.className).toContain('max-md:min-h-11');

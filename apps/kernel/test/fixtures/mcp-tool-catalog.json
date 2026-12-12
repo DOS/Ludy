@@ -1593,6 +1593,27 @@
       "outputSchemaSha256": "4e47ffa1ccb43fdb2c0ef0d284f679e602c457c20fbe9b01575ba7a7b8683e5a"
     },
     {
+      "name": "ludy_conversation_set_intent",
+      "module": null,
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "conversationId",
+        "intent"
+      ],
+      "required": [
+        "conversationId",
+        "intent"
+      ],
+      "inputSchemaSha256": "04a029847a1f2fafa82d6e608b2420d55f7672a542fc5b7e821824ce41e0f1f2",
+      "outputSchemaSha256": "53055f59bd9d1820e100dfe5e9e61d4801f5c805d8dcdfc082624de71fcc6241"
+    },
+    {
       "name": "ludy_conversations_list",
       "module": null,
       "writeScope": null,

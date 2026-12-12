@@ -415,8 +415,11 @@ suite('Zalo ZNS order notices within the shared monthly cap (#8178)', () => {
       worker.execute('crm.order.zns_auto_queue', { orderId: order4.orderId, noticeType: 'order_shipped' }, { actor: SYSTEM, orgId: a.orgId }),
     ).resolves.toMatchObject({ outcome: 'skipped_cap' });
 
-    // Owner/admin helper crm.zns.cap_reached_notify runs on ludy_app and dedupes cleanly to the same 1 monthly notice.
-    await app.execute('crm.zns.cap_reached_notify', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    // Owner/admin helper crm.zns.cap_reached_report emits the zero-egress cap-check signal, and worker system command crm.zns.cap_reached_notify dedupes cleanly to the same 1 monthly notice.
+    const reported = await app.execute<{ reported: boolean; monthKey: string | null }>('crm.zns.cap_reached_report', {}, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(reported.reported).toBe(true);
+    expect(reported.monthKey).toMatch(/^\d{4}-\d{2}$/);
+    await worker.execute('crm.zns.cap_reached_notify', {}, { actor: SYSTEM, orgId: a.orgId });
     const capNotices = await admin((c) =>
       c.query(`SELECT user_id, kind, detail FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'crm.zns_cap_reached'`, [a.orgId]),
     );

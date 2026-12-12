@@ -4274,7 +4274,7 @@ export function createRpcHandler(
               return await runtime.execute('crm.order.zns_notify', input, { actor, orgId });
             } catch (error) {
               if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED') {
-                await runtime.execute('crm.zns.cap_reached_notify', {}, { actor, orgId }).catch(() => {});
+                await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
               }
               throw error;
             }
@@ -4373,7 +4373,7 @@ export function createRpcHandler(
               return await runtime.execute('crm.booking.zns_remind', input, { actor, orgId });
             } catch (error) {
               if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED') {
-                await runtime.execute('crm.zns.cap_reached_notify', {}, { actor, orgId }).catch(() => {});
+                await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
               }
               throw error;
             }
@@ -5710,7 +5710,7 @@ export function createRpcHandler(
             return await runtime.execute('kernel.proposal.approve', rest, { actor, orgId, idempotencyKey });
           } catch (error) {
             if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED' && runtime.installed('crm')) {
-              await runtime.execute('crm.zns.cap_reached_notify', {}, { actor, orgId }).catch(() => {});
+              await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
             }
             throw error;
           }

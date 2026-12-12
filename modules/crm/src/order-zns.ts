@@ -51,6 +51,7 @@ const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const GRANTORS: readonly MemberRole[] = ['owner', 'admin'];
 
 export const ORDER_ZNS_AUTO_TRIGGER_EVENT = 'crm.order.zns_auto_trigger';
+const ZNS_CAP_REACHED_CHECK_EVENT = 'crm.zns.cap_reached_check';
 
 const DEFAULT_PARAM_MAPS: Record<OrderZnsNoticeType, OrderZnsParamMap> = {
   order_confirmed: {
@@ -946,45 +947,72 @@ export const orderZnsAutoQueue = defineCommand({
   },
 });
 
-// Owner/admin helper to record the once-per-month owner notification when a manual or approved send is refused at the cap.
-// Re-reads real cap & spend from DB under the org cap lock (zero client-trusted figures) so it runs safely in an owner or admin user context.
+async function checkOrgZnsCapReached(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  now: Date,
+): Promise<{ monthKey: string; spentVnd: string; monthlyCapVnd: string } | null> {
+  const config = await ctx.trx
+    .selectFrom('ludy_crm.booking_zns_config')
+    .select(['monthly_cap_vnd', 'unit_cost_vnd', 'enabled'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  if (!config) return null;
+
+  const monthKey = znsMonthKey(now);
+  const usage = await monthSpentVnd(ctx, monthKey);
+  const cap = money(config.monthly_cap_vnd);
+  const spent = money(usage.spent);
+  const templates = await ctx.trx
+    .selectFrom('ludy_crm.order_zns_template')
+    .select('unit_cost_vnd')
+    .where('org_id', '=', ctx.orgId)
+    .where('enabled', '=', true)
+    .execute();
+
+  const candidateUnits = [
+    ...(config.enabled ? [money(config.unit_cost_vnd)] : []),
+    ...templates.map((t) => money(t.unit_cost_vnd)),
+  ];
+  const atCap =
+    spent.greaterThanOrEqualTo(cap) ||
+    candidateUnits.some((unit) => spent.plus(unit).greaterThan(cap));
+  if (!atCap) return null;
+  return { monthKey, spentVnd: usage.spent, monthlyCapVnd: formatMoney2(cap) };
+}
+
+// Owner/admin command invoked after a manual or approved ZNS send hits BOOKING_ZNS_CAP_REACHED:
+// verifies the cap is reached in DB and emits a zero-egress outbox signal so the worker runs crm.zns.cap_reached_notify in system context.
+export const znsCapReachedReport = defineCommand({
+  name: 'crm.zns.cap_reached_report',
+  input: z.strictObject({}),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: GRANTORS,
+  handler: async (ctx): Promise<{ reported: boolean; monthKey: string | null }> => {
+    await lockOrgZnsCap(ctx);
+    const reached = await checkOrgZnsCapReached(ctx, ctx.now);
+    if (!reached) return { reported: false, monthKey: null };
+    await ctx.emit(ZNS_CAP_REACHED_CHECK_EVENT, { monthKey: reached.monthKey });
+    ctx.audit({ monthKey: reached.monthKey, reported: true });
+    return { reported: true, monthKey: reached.monthKey };
+  },
+});
+
+// System helper executed by the zero-egress CRM ZNS worker to write the once-per-month owner notification when the cap is reached.
+// Re-reads real cap & spend from DB under the org cap lock (zero client-trusted figures) so notifyMembers runs in system context.
 export const znsCapReachedNotify = defineCommand({
   name: 'crm.zns.cap_reached_notify',
   input: z.strictObject({}),
   risk: 'R1',
   sideEffect: 'internal',
-  access: GRANTORS,
+  access: 'system',
   handler: async (ctx): Promise<{ notified: number }> => {
     await lockOrgZnsCap(ctx);
-    const config = await ctx.trx
-      .selectFrom('ludy_crm.booking_zns_config')
-      .select(['monthly_cap_vnd', 'unit_cost_vnd', 'enabled'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirst();
-    if (!config) return { notified: 0 };
+    const reached = await checkOrgZnsCapReached(ctx, ctx.now);
+    if (!reached) return { notified: 0 };
 
-    const monthKey = znsMonthKey(ctx.now);
-    const usage = await monthSpentVnd(ctx, monthKey);
-    const cap = money(config.monthly_cap_vnd);
-    const spent = money(usage.spent);
-    const templates = await ctx.trx
-      .selectFrom('ludy_crm.order_zns_template')
-      .select('unit_cost_vnd')
-      .where('org_id', '=', ctx.orgId)
-      .where('enabled', '=', true)
-      .execute();
-
-    const candidateUnits = [
-      ...(config.enabled ? [money(config.unit_cost_vnd)] : []),
-      ...templates.map((t) => money(t.unit_cost_vnd)),
-    ];
-    const atCap =
-      spent.greaterThanOrEqualTo(cap) ||
-      candidateUnits.some((unit) => spent.plus(unit).greaterThan(cap));
-    if (!atCap) return { notified: 0 };
-
-    const notified = await notifyZnsCapReached(ctx, monthKey, usage.spent, formatMoney2(cap));
-    ctx.audit({ monthKey, notified });
+    const notified = await notifyZnsCapReached(ctx, reached.monthKey, reached.spentVnd, reached.monthlyCapVnd);
+    ctx.audit({ monthKey: reached.monthKey, notified });
     return { notified };
   },
 });
@@ -1176,6 +1204,7 @@ export const orderZnsCommands = [
   partyRevokeZnsConsent,
   orderZnsNotify,
   orderZnsAutoQueue,
+  znsCapReachedReport,
   znsCapReachedNotify,
 ];
 
