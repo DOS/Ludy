@@ -61,6 +61,7 @@ describe('the revokers of a deployment', () => {
     expect(Object.keys(adRevokers({ sandbox: false, meta: { writeAppSecret: 'w'.repeat(32) } }))).toEqual(['metawrite_ads']);
     expect(Object.keys(adRevokers({ sandbox: false, meta: { readAppSecret: 'r'.repeat(32) } }))).toEqual(['meta_ads']);
     expect(Object.keys(adRevokers({ sandbox: true, meta: { writeAppSecret: 'w'.repeat(32), readAppSecret: 'r'.repeat(32) } })).sort()).toEqual(['meta_ads', 'metawrite_ads', 'sandboxwrite_ads']);
+    expect(Object.keys(adRevokers({ sandbox: false, tiktok: { writeAppId: '7123456789012345678', writeAppSecret: 'tt-secret' } }))).toEqual(['tiktokwrite_ads']);
     // Nothing for a deployment with neither app.
     expect(adRevokers({ sandbox: false, meta: {} })).toEqual({});
     expect(
@@ -75,6 +76,7 @@ describe('the revokers of a deployment', () => {
         }),
       ),
     ).toEqual(['googlewrite_ads']);
+    expect(Object.keys(adRevokers({ sandbox: false, x: { clientId: 'xads_write_client_012345', clientSecret: 'xads-write-secret' } }))).toEqual(['xwrite_ads']);
   });
 
   it('proves each Meta token with the secret of its own app', async () => {

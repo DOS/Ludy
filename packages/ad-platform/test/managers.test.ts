@@ -143,4 +143,12 @@ describe('the manage view', () => {
     expect(Object.isFrozen(managers)).toBe(true);
     expect(Object.isFrozen(managers.googlewrite_ads)).toBe(true);
   });
+
+  it('builds a frozen xwrite_ads manager view via adManagers when X write credentials are supplied (#8085)', () => {
+    const map = adManagers({ x: { clientId: 'xads_write_client_012345', clientSecret: 'xads-write-secret' } });
+    expect(Object.keys(map)).toEqual(['xwrite_ads']);
+    expect(Object.isFrozen(map)).toBe(true);
+    expect(Object.isFrozen(map.xwrite_ads)).toBe(true);
+    expect(Object.getOwnPropertyNames(map.xwrite_ads).sort()).toEqual(['changeStatus', 'read', 'setBudget', 'setEndTime']);
+  });
 });

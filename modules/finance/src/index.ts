@@ -14,6 +14,7 @@ import { intakeCommands, intakeQueries, type FinanceCommandList, type FinanceQue
 import { financeInvoiceAdjustmentMatchQuery } from './invoice-adjustment.ts';
 import { financeAiEfficiencySummaryQuery } from './ai-efficiency.ts';
 import { financeWorkbenchSummaryQuery } from './workbench.ts';
+import { financeRiskControlSummaryQuery } from './risk-control.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
 import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
@@ -616,6 +617,7 @@ export const financeQueries: FinanceQueryList = [
   financeInvoiceAdjustmentMatchQuery,
   financeAiEfficiencySummaryQuery,
   financeWorkbenchSummaryQuery,
+  financeRiskControlSummaryQuery,
   financeLyOpsKillSwitchQuery,
   financePeriodicChecklistQuery,
 ];
@@ -663,6 +665,7 @@ export * from './domain/export-template-suggest.ts';
 export * from './domain/invoice-adjustment-draft.ts';
 export * from './domain/ai-efficiency-metrics.ts';
 export * from './domain/workbench.ts';
+export * from './domain/risk-control.ts';
 export * from './domain/periodic-ops.ts';
 export * from './domain/fixed-assets-summary.ts';
 export * from './domain/form-01-tndn.ts';

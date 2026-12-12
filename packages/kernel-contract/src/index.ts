@@ -34,6 +34,7 @@ export * from './payment-reminder.ts';
 export * from './finance-month-close.ts';
 export * from './finance-month-end.ts';
 export * from './finance-periodic-ops.ts';
+export * from './finance-risk-control.ts';
 export * from './finance-year-end.ts';
 export * from './finance-fx-revaluation.ts';
 export * from './finance-fx-rates.ts';

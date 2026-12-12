@@ -14,6 +14,7 @@ import {
   releaseCanvasMemory,
 } from '../../lib/sign-pdf-lazy.ts';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
+import { PdfCompactReader } from './pdf-compact-reader.tsx';
 
 export interface PdfCanvasViewerProps {
   pdfBytes: Uint8Array | null;
@@ -93,6 +94,7 @@ export function PdfCanvasViewer({
   panelAriaLabelledBy,
 }: PdfCanvasViewerProps) {
   const t = useTranslations('sign.fields');
+  const tReader = useTranslations('sign.compactReader');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -103,6 +105,7 @@ export function PdfCanvasViewer({
   const renderedContinuousRef = useRef<Map<number, { doc: PdfDocumentHandle; scale: number }>>(new Map());
   const dimensionCacheRef = useRef<PageDimensionCache>(new PageDimensionCache());
   const suppressObserverUntilRef = useRef<number>(0);
+  const pendingContinuousScrollPageRef = useRef<number | null>(null);
   const onPageChangeRef = useRef(onPageChange);
   const onScaleChangeRef = useRef(onScaleChange);
   onPageChangeRef.current = onPageChange;
@@ -117,6 +120,7 @@ export function PdfCanvasViewer({
   const [renderedTarget, setRenderedTarget] = useState<RenderedPdfTarget | null>(null);
   const [viewMode, setViewMode] = useState<PdfViewMode>('single');
   const [fitWidth, setFitWidth] = useState(false);
+  const [readerMode, setReaderMode] = useState(false);
   const [dimensionsVersion, setDimensionsVersion] = useState(0);
 
   // Reset bitmap backing stores when switching documents without clearing mounted DOM refs.
@@ -287,6 +291,7 @@ export function PdfCanvasViewer({
 
   // Single-page render effect (default mode and all 1-page documents).
   useEffect(() => {
+    if (readerMode) return;
     if (effectiveViewMode !== 'single') return;
     if (!doc || !canvasRef.current) return;
     const controller = new AbortController();
@@ -318,10 +323,11 @@ export function PdfCanvasViewer({
     return () => {
       controller.abort();
     };
-  }, [doc, effectiveViewMode, safePage, scale]);
+  }, [doc, effectiveViewMode, readerMode, safePage, scale]);
 
   // Continuous multi-page lazy render effect: active page renders first, then adjacent window pages.
   useEffect(() => {
+    if (readerMode) return;
     if (effectiveViewMode !== 'continuous' || !doc) return;
     const controller = new AbortController();
     const activeCanvas = pageCanvasesRef.current.get(safePage);
@@ -388,7 +394,7 @@ export function PdfCanvasViewer({
     return () => {
       controller.abort();
     };
-  }, [doc, effectiveViewMode, lazyWindowPages, safePage, scale]);
+  }, [doc, effectiveViewMode, lazyWindowPages, readerMode, safePage, scale]);
 
   // Feature-detected ResizeObserver for Fit-to-Width mode.
   const applyFitToWidth = useCallback(() => {
@@ -407,7 +413,7 @@ export function PdfCanvasViewer({
   }, [safePage, scale]);
 
   useEffect(() => {
-    if (!fitWidth) return;
+    if (!fitWidth || readerMode) return;
     applyFitToWidth();
     const container = scrollContainerRef.current;
     if (!container || typeof ResizeObserver === 'undefined') return;
@@ -419,11 +425,11 @@ export function PdfCanvasViewer({
     return () => {
       observer.disconnect();
     };
-  }, [fitWidth, applyFitToWidth, dimensionsVersion]);
+  }, [fitWidth, readerMode, applyFitToWidth, dimensionsVersion]);
 
   // Feature-detected IntersectionObserver to sync active page while scrolling in continuous mode.
   useEffect(() => {
-    if (effectiveViewMode !== 'continuous' || typeof IntersectionObserver === 'undefined') return;
+    if (readerMode || effectiveViewMode !== 'continuous' || typeof IntersectionObserver === 'undefined') return;
 
     const ratios = new Map<number, number>();
     const observer = new IntersectionObserver(
@@ -457,7 +463,18 @@ export function PdfCanvasViewer({
     return () => {
       observer.disconnect();
     };
-  }, [effectiveViewMode, effectiveTotal]);
+  }, [effectiveViewMode, effectiveTotal, readerMode]);
+
+  // Flush deferred continuous-mode scroll after returning from Compact Reader once page surfaces remount.
+  useEffect(() => {
+    if (readerMode || effectiveViewMode !== 'continuous') return;
+    const target = pendingContinuousScrollPageRef.current;
+    if (target === null) return;
+    pendingContinuousScrollPageRef.current = null;
+    const clamped = Math.min(effectiveTotal, Math.max(1, target));
+    suppressObserverUntilRef.current = Date.now() + 300;
+    pageSurfacesRef.current.get(clamped)?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+  }, [readerMode, effectiveViewMode, effectiveTotal]);
 
   const displayRenderError =
     renderError === PDF_UNSUPPORTED_IMAGE_DECODER_ERROR ? t('unsupportedImageDecoder') : renderError;
@@ -623,6 +640,23 @@ export function PdfCanvasViewer({
 
           <Button
             type="button"
+            variant={readerMode ? 'secondary' : 'outline'}
+            size="sm"
+            className="min-h-9 max-md:min-h-11"
+            aria-pressed={readerMode}
+            data-testid="pdf-compact-reader-toggle"
+            onClick={() => {
+              if (readerMode && effectiveViewMode === 'continuous') {
+                pendingContinuousScrollPageRef.current = safePage;
+              }
+              setReaderMode((prev) => !prev);
+            }}
+          >
+            {readerMode ? tReader('exitToggle') : tReader('toggle')}
+          </Button>
+
+          <Button
+            type="button"
             variant={fitWidth ? 'secondary' : 'outline'}
             size="sm"
             className="min-h-9 max-md:min-h-11"
@@ -667,7 +701,23 @@ export function PdfCanvasViewer({
 
       {displayRenderError ? <ErrorText>{displayRenderError}</ErrorText> : null}
 
-      <div ref={scrollContainerRef} className="overflow-auto rounded-lg border bg-muted/40 p-3 sm:p-4">
+      {readerMode ? (
+        <PdfCompactReader
+          doc={doc}
+          pageNumber={safePage}
+          pageCount={effectiveTotal}
+          onPageChange={handleJumpToPage}
+          onReturnToCanvas={(targetPage) => {
+            const clamped = Math.min(effectiveTotal, Math.max(1, targetPage));
+            if (effectiveViewMode === 'continuous') {
+              pendingContinuousScrollPageRef.current = clamped;
+            }
+            setReaderMode(false);
+            handleJumpToPage(clamped);
+          }}
+        />
+      ) : (
+        <div ref={scrollContainerRef} className="overflow-auto rounded-lg border bg-muted/40 p-3 sm:p-4">
         {effectiveViewMode === 'single' ? (
           <div
             ref={surfaceRef}
@@ -724,6 +774,7 @@ export function PdfCanvasViewer({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

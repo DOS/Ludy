@@ -6,7 +6,7 @@
 // agent per org), so a retry after a failure, or after the record was lost, never makes a second agent. The port is the no-op one when
 // AGENT_GATEWAY_URL is unset, and then startWorker() does not run this sweep at all. A failing org never stops the others, but an answer that
 // says the gateway itself cannot serve (rejected credentials, no payment, the app's cap or owner, rate limit, outage) ends the pass, so one
-// bad day does not turn into a request per org per tick. Logs carry org prefixes and codes only, never a name or an agent id.
+// bad day does not turn into a request per org per tick. Logs carry org prefixes and codes only, never a name, an agent id, or a grant id.
 import { sql } from 'kysely';
 import { ExternalAgentHttpError, ExternalAgentNotConfiguredError, ExternalAgentValidationError, type AgentProvisioningPort } from '@ludy/agent';
 import type { Db } from '@ludy/db';
@@ -86,7 +86,15 @@ export async function sweepCoworkerProvisioning(deps: {
       if (row.action === 'provision') {
         const made = await deps.port.provisionOrgDefault({ orgId: row.org_id, coworkerKey: 'gm', displayName: DEFAULT_NAME });
         recordStep = true;
-        await deps.runtime.execute('kernel.coworker.provision.record', { outcome: 'provisioned', externalAgentId: made.externalAgentId }, { actor: ACTOR, orgId: row.org_id });
+        await deps.runtime.execute(
+          'kernel.coworker.provision.record',
+          {
+            outcome: 'provisioned',
+            externalAgentId: made.externalAgentId,
+            ...(made.externalGrantId !== null ? { externalGrantId: made.externalGrantId } : {}),
+          },
+          { actor: ACTOR, orgId: row.org_id },
+        );
         pass.provisioned += 1;
       } else if (row.action === 'remove' && row.external_agent_id) {
         // The port ends the agent the gateway lists for the org, never the stored id; the record clears the row only while it is still disabled with that same id.
