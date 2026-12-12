@@ -212,4 +212,31 @@ describe('the Engage reads in the tool list (#3860)', () => {
     expect(tool?.rows({ today: '2027-01-16', occasions: [] })).toBe(1);
     expect(tool?.rows({ today: '2027-01-16', occasions: [{}, {}] })).toBe(2);
   });
+
+  it('gates ludy_social_labels_list and ludy_social_queue_slots to company grants with ludy.social.draft, read only (#8177)', () => {
+    const draftGrant: UserActor = {
+      type: 'user',
+      userId: 'u1',
+      aal: 'aal1',
+      mcp: { grantId: 'g4', clientId: 'c', clientName: 'Test', scopes: ['ludy.read', 'ludy.social.draft'], kind: 'company' },
+    };
+    for (const name of ['ludy_social_labels_list', 'ludy_social_queue_slots']) {
+      expect(visibleTools(listed(company), company).map((t) => t.name)).not.toContain(name);
+      expect(visibleTools(listed(member), member).map((t) => t.name)).not.toContain(name);
+      expect(visibleTools(listed(draftGrant), draftGrant).map((t) => t.name)).toContain(name);
+      const tool = listed(draftGrant).find((t) => t.name === name);
+      expect(tool?.module).toBe('social');
+      expect(tool?.writeScope).toBe('ludy.social.draft');
+      expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+      expect(tool?.description).toMatch(/Read-only/);
+      expect(tool?.argsSchema.safeParse({ connectionId: '00000000-0000-4000-8000-000000000001', smuggled: 1 }).success).toBe(false);
+    }
+    const slots = listed(draftGrant).find((t) => t.name === 'ludy_social_queue_slots');
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(slots?.argsSchema.safeParse({ connectionId: id, days: 32 }).success).toBe(false);
+    expect(slots?.argsSchema.safeParse({ connectionId: id }).data).toMatchObject({ days: 14 });
+    expect(slots?.argsSchema.safeParse({}).success).toBe(false);
+    expect(slots?.rows({ slots: [] })).toBe(1);
+    expect(listed(draftGrant).find((t) => t.name === 'ludy_social_labels_list')?.rows({ labels: [{}, {}] })).toBe(2);
+  });
 });
