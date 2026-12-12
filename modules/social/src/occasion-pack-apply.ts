@@ -113,7 +113,7 @@ export const occasionPackApply = defineCommand({
     }
 
     // Notes near the occasion's day.
-    let notes = 0;
+    let marks = 0;
     const center = Date.parse(`${input.on}T00:00:00Z`);
     for (const n of input.notes) {
       const at = Date.parse(`${n.on}T00:00:00Z`);
@@ -122,7 +122,7 @@ export const occasionPackApply = defineCommand({
         continue;
       }
       const saved = await ctx.tryRun('social.calendar_note.save', { startsOn: n.on, endsOn: n.on, title: n.title }, { recover: refused });
-      if (saved.status === 'ok') notes++;
+      if (saved.status === 'ok') marks++;
       else skipped.push({ type: 'note', ref: n.on, reason: 'refused' });
     }
 
@@ -133,8 +133,8 @@ export const occasionPackApply = defineCommand({
       if (made.status === 'ok') ideas++;
       else skipped.push({ type: 'idea', ref: idea.title.slice(0, 40), reason: 'refused' });
     }
-    ctx.audit({ occasion: input.occasion, posts_labelled: labelled.length, calendar_marks: notes, ideas_added: ideas, left_out: skipped.length });
-    return { labelId, noteId, labelName: name, applied: { posts: labelled.length, notes, ideas }, skipped };
+    ctx.audit({ occasion: input.occasion, posts_labelled: labelled.length, calendar_marks: marks, ideas_added: ideas, left_out: skipped.length });
+    return { labelId, noteId, labelName: name, applied: { posts: labelled.length, notes: marks, ideas }, skipped };
   },
 });
 

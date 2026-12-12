@@ -63,6 +63,8 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectPortfolioOverviewInput,
+  zProjectPortfolioOverviewResult,
   zProjectMemberMutate,
   zProjectSetOwner,
   zProjectSetStatus,
@@ -161,6 +163,10 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  zProjectRetainerRolloverInput,
+  zProjectRetainerRolloverResult,
+  zProjectBudgetHealthBriefInput,
+  zProjectBudgetHealthBriefResult,
   zProjectTimeUpdateFields,
   validTimeLogRange,
   validTimeUpdateRange,
@@ -1005,6 +1011,7 @@ export const adsContract = {
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
 export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
+  portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),
@@ -1362,6 +1369,8 @@ export const projectsContract = {
   unmarkTimeBilled: oc
     .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
     .output(zProjectTimeUnmarkBilledResult),
+  retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
+  budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   triage: {
     create: oc
       .input(

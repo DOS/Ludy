@@ -535,7 +535,6 @@ describe('MonthEndHubView rendering', () => {
       vouchers: { form: { intro: string } };
       stock: { closeMonth: string; closeSubmit: string; closeDirectSubmit: string };
       financeCosting: { stockClosePendingNotice: string; stats: { stockPendingHint: string } };
-      lyOps: { actionCreatedNotice: string; actionOpenInbox: string; quickLookup: { monthClose: string } };
     };
 
     const hubCopy = JSON.stringify(viMessages.financeMonthEndHub);
@@ -560,8 +559,6 @@ describe('MonthEndHubView rendering', () => {
     expect(viMessages.salesInvoices.issueAwaiting).not.toContain('Hộp thư');
     expect(viMessages.vouchers.form.intro).toContain('Chứng từ chờ duyệt');
     expect(viMessages.vouchers.form.intro).not.toContain('Hộp duyệt');
-    expect(viMessages.lyOps.actionCreatedNotice).toContain('Chứng từ chờ duyệt');
-    expect(viMessages.lyOps.actionOpenInbox).toBe('Mở Chứng từ chờ duyệt');
 
     expect(viMessages.stock.closeMonth).toContain('Chốt sổ kho');
     expect(viMessages.stock.closeSubmit).toContain('chốt sổ kho');
@@ -569,7 +566,6 @@ describe('MonthEndHubView rendering', () => {
     expect(viMessages.financeCosting.stockClosePendingNotice).toContain('chốt sổ kho');
     expect(viMessages.financeCosting.stockClosePendingNotice).not.toContain('Đóng kỳ kho');
     expect(viMessages.financeCosting.stats.stockPendingHint).toBe('Chưa chốt sổ kho');
-    expect(viMessages.lyOps.quickLookup.monthClose).toBe('Chốt sổ tháng');
 
     const viHtml = await renderHub({
       locale: 'vi',

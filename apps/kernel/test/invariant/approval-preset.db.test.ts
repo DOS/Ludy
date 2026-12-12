@@ -314,13 +314,16 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown was given its approval policy (#8182).
     // +1 (#8311): the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`).
     // +1 (#8183): the proposal-only twin that sends a fixed Zalo OA share-info card inside the free reply window (`kernel.conversation.request_info_approved`).
-    // Two-step exact pin: #8182 is now graduated at 29; derive the exact bumped version from which pending twins (#8311, #8183) are registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes regardless of merge order.
+    // +1 (#8177): the pack-level proposal twin of the occasion campaign pack (`social.occasion.pack_apply_approved`).
+    // +1 (#8185): the proposal-only twin that sends one rebook invite email for a no-show or cancelled booking once a person approves it (`crm.booking.rebook_invite_approved`).
+    // Two-step exact pin: #8182 is now graduated at 29; derive the exact bumped version from which pending twins (#8311, #8183, #8177, #8185) are registered in approvalPolicies(), so neither an unbumped version nor a premature bump passes regardless of merge order.
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     const hasPartyFillContact = registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved');
     const hasShareInfo = registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved');
-    // 30: the pack-level proposal twin of the occasion campaign pack (#8177) was given its approval policy; the pending twins (#8311, request_info) add one more each only once registered.
-    const expectedPolicyVersion = 30 + Number(hasPartyFillContact) + Number(hasShareInfo);
+    const hasBookingRebookInvite = registeredPolicies.some((p) => p.command === 'crm.booking.rebook_invite_approved');
+    // 30: the pack-level proposal twin of the occasion campaign pack (#8177) was given its approval policy; the pending twins (#8311, request_info, #8185 rebook invite) add one more each only once registered.
+    const expectedPolicyVersion = 30 + Number(hasPartyFillContact) + Number(hasShareInfo) + Number(hasBookingRebookInvite);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

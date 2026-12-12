@@ -104,6 +104,8 @@ export function ProjectTimeBillingHandoffDialog({
         return;
       }
       void queryClient.invalidateQueries({ queryKey: orpc.projects.timeSummary.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.retainerRollover.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.projects.budgetHealthBrief.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.projects.board.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.projects.get.key() });
       void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
