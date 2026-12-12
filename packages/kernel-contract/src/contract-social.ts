@@ -2,7 +2,6 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
-  SOCIAL_PACK_OCCASIONS,
   SOCIAL_REVIEW_CHECKS_MAX,
   zSocialBulkAddChannel,
   zSocialBulkArchive,
@@ -111,6 +110,7 @@ import {
   zSocialSavedView,
   zSocialSavedViewSave,
 } from './schemas.ts';
+import { SOCIAL_PACK_OCCASIONS } from './engage-wake.ts';
 
 export const AI_DRAFT_IMAGES_MAX = 4;
 export const AI_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
