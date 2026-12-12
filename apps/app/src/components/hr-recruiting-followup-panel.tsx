@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Stage 22 (S22-1, #8389): Recruiting interview/scorecard/offer follow-up queue & 1-click PDPL reminders.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -63,10 +63,12 @@ export function HrRecruitingFollowUpPanel({
     ...orpc.hr.recruiting.followUpQueue.queryOptions({
       input: {
         ...(activeLegalEntityId ? { legalEntityId: activeLegalEntityId } : {}),
+        ...(milestoneFilter ? { milestone: milestoneFilter } : {}),
         horizonDays: FOLLOWUP_HORIZON_DAYS,
       },
     }),
     enabled: queueOverride === undefined && errorOverride === undefined,
+    placeholderData: keepPreviousData,
     ...ONCE,
   });
 
