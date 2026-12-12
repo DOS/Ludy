@@ -34504,6 +34504,8 @@ export const en = {
         media_library: 'Let an AI app read metadata of the Engage media library',
         brand_context: 'Let an AI app read the Engage brand voice, banned words, content ideas, occasions and best posting slots',
         occasions: 'Let an AI app read the upcoming big selling occasions (Tết, 8/3, 20/10, Black Friday) in Engage',
+        labels: 'Let an AI app read the Engage post labels',
+        queue_slots: 'Let an AI app see the open queue slots of an Engage channel',
       },
       media: {
         archive: 'Archive a library file',

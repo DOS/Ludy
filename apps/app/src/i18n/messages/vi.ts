@@ -34508,6 +34508,8 @@ export const vi = {
         media_library: 'Cho ứng dụng AI đọc thông tin tệp trong thư viện ảnh và video của Engage',
         brand_context: 'Cho ứng dụng AI đọc giọng điệu thương hiệu, từ cấm, ý tưởng, dịp đăng và khung giờ tốt của Engage',
         occasions: 'Cho ứng dụng AI đọc các dịp bán hàng lớn sắp tới (Tết, 8/3, 20/10, Black Friday) của Engage',
+        labels: 'Cho ứng dụng AI đọc danh sách nhãn bài đăng của Engage',
+        queue_slots: 'Cho ứng dụng AI xem các khung giờ còn trống trong hàng đợi của một kênh Engage',
       },
       media: {
         archive: 'Lưu trữ tệp trong thư viện',

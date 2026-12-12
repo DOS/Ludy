@@ -919,4 +919,73 @@ export const mcpOccasions = defineQuery({
   },
 });
 
-export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals, mcpMediaLibrary, mcpBrandContext, mcpOccasions];
+// `ludy_social_labels_list` (#8177): the org's Social labels, so Uy sees which pack label (`Tết 2027`) already exists and what else is labelled before it proposes anything. Per label its id, plain-line name, colour,
+// campaign period and how many posts carry it; never who created it or its UTM fields. The name is text a member typed, so the answer is marked tainted. A company grant's alone, holding the draft scope.
+export const MCP_LABELS_MAX = 100;
+export const zMcpLabelsInput = z.strictObject({});
+export interface McpLabelRow {
+  id: string;
+  name: string;
+  color: string | null;
+  startsOn: string | null;
+  endsOn: string | null;
+  postCount: number;
+}
+export const mcpLabels = defineQuery({
+  name: 'social.mcp.labels',
+  input: zMcpLabelsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx): Promise<{ labels: McpLabelRow[]; tainted: true }> => {
+    requireDraftGrant(ctx);
+    const rows = await ctx.query<{ id: string; name: string; color: string | null; startsOn: string | null; endsOn: string | null; postCount: number }[]>('social.label.list', {});
+    const labels = rows.slice(0, MCP_LABELS_MAX).map((r) => ({
+      id: r.id,
+      name: plainLine(r.name, 50),
+      color: r.color === null ? null : plainLine(r.color, 20),
+      startsOn: r.startsOn,
+      endsOn: r.endsOn,
+      postCount: r.postCount,
+    }));
+    return { labels, tainted: true };
+  },
+});
+
+// `ludy_social_queue_slots` (#8177): the open slots of one channel's queue in the next `days` days (1 to 31, default 14): the times a scheduled post of that channel could take, with the label each is kept for. It is
+// the same answer the calendar's gaps use (`social.queue.open_slots`, the channel limits of #1081 included) cut to a time and a plain-line label name, so Uy can pick a day for a pack post. A company grant's alone,
+// holding the draft scope; the label names are typed by members, so the answer is marked tainted.
+export const MCP_QUEUE_SLOT_DAYS_DEFAULT = 14;
+export const zMcpQueueSlotsInput = z.strictObject({
+  connectionId: zId.describe('The channel (connectionId from ludy_social_channels).'),
+  days: z.number().int().min(1).max(31).default(MCP_QUEUE_SLOT_DAYS_DEFAULT).describe('How many days ahead to look (1 to 31, default 14).'),
+});
+export interface McpQueueSlotRow {
+  at: string;
+  label: string | null;
+}
+export const mcpQueueSlots = defineQuery({
+  name: 'social.mcp.queue_slots',
+  input: zMcpQueueSlotsInput,
+  access: GRANTORS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<{ connectionId: string; timeZone: string | null; paused: boolean; slots: McpQueueSlotRow[]; capped: boolean; tainted: true }> => {
+    requireDraftGrant(ctx);
+    const from = new Date();
+    const to = new Date(from.getTime() + input.days * 86_400_000);
+    const open = await ctx.query<{ timeZone: string | null; paused: boolean; slots: { at: string; label: string | null }[]; capped: boolean }>('social.queue.open_slots', {
+      connectionId: input.connectionId,
+      from: from.toISOString(),
+      to: to.toISOString(),
+    });
+    return {
+      connectionId: input.connectionId,
+      timeZone: open.timeZone,
+      paused: open.paused,
+      slots: open.slots.map((e) => ({ at: e.at, label: e.label === null ? null : optionalLine(e.label, 50) })),
+      capped: open.capped,
+      tainted: true,
+    };
+  },
+});
+
+export const mcpSocialQueries = [mcpPosts, mcpReviewQueue, mcpChannels, mcpChangeRequests, mcpMetricsSummary, mcpMetricsTotals, mcpMediaLibrary, mcpBrandContext, mcpOccasions, mcpLabels, mcpQueueSlots];
