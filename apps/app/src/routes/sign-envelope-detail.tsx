@@ -76,6 +76,8 @@ import {
 import { SignCounterQrDialog } from '../components/sign/sign-counter-qr-dialog.tsx';
 import { SignQrModal } from '../components/sign/sign-qr-modal.tsx';
 import { BusinessHoursSendPanel } from '../components/sign/business-hours-send-panel.tsx';
+import { PreSendReadinessCard } from '../components/sign/pre-send-readiness-card.tsx';
+import type { PreSendJumpTarget } from '../lib/sign-presend-validator.ts';
 import { SignZaloHandoffPanel } from '../components/sign/sign-zalo-handoff-panel.tsx';
 import { VyClauseSheet, VyClauseTrigger } from '../components/sign/vy-clause-panel.tsx';
 import { VyInviteComposer } from '../components/sign/vy-invite-composer.tsx';
@@ -2819,6 +2821,55 @@ export function SignEnvelopeDetailPage() {
         sendPending={sendMutation.isPending}
         sendDisabledReason={readinessIssue ? t(`sendConfirm.readyHints.${readinessIssue}`) : null}
       />
+
+      {isDraft ? (
+        <PreSendReadinessCard
+          envelopeStatus={envelope.status}
+          inspectStatus={envelope.inspectStatus}
+          documents={documents}
+          routingMode={envelope.routingMode}
+          title={dirtyMetaFields.has('title') ? titleInput : envelope.title}
+          subject={dirtyMetaFields.has('subject') ? subjectInput : envelope.subject}
+          message={dirtyMetaFields.has('message') ? messageInput : envelope.message}
+          expiresAt={dirtyMetaFields.has('expiresAt') ? fromDatetimeLocalValue(expiresAtInput) : envelope.expiresAt}
+          sharedSummary={envelope.sharedSummary ?? null}
+          fieldsDirty={fieldsDirty}
+          metaDirty={metaDirty}
+          signers={signers}
+          fields={draftFields}
+          onJumpToTarget={(target: PreSendJumpTarget) => {
+            setDetailTab('documents');
+            if (target.signerId) {
+              pendingActiveSignerIdRef.current = null;
+              setActiveSignerId(target.signerId);
+            }
+            if (target.docKey) {
+              setActiveDocKey(target.docKey);
+            }
+            if (target.page !== undefined) {
+              const matchedDoc = target.docKey ? documents.find((d) => d.id === target.docKey) : documents[0];
+              const maxPages = Math.max(1, matchedDoc?.pageCount ?? envelope.pageCount ?? effectivePageCount);
+              setPageNumber(Math.min(maxPages, Math.max(1, target.page)));
+            }
+            if (typeof document !== 'undefined') {
+              const safeSignerId = target.signerId && /^[A-Za-z0-9_-]+$/.test(target.signerId) ? target.signerId : null;
+              const focusEl =
+                target.focusSection === 'meta'
+                  ? document.getElementById('env-title-input') ??
+                    document.querySelector<HTMLElement>('[data-testid="sign-detail-settings-section"]')
+                  : target.focusSection === 'signers'
+                    ? (safeSignerId
+                        ? document.querySelector<HTMLElement>(`[data-testid="signer-select-${safeSignerId}"]`)
+                        : null) ?? document.querySelector<HTMLElement>('[data-testid="signer-list"]')
+                    : null;
+              if (focusEl) {
+                focusEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                focusEl.focus();
+              }
+            }
+          }}
+        />
+      ) : null}
 
       {isDraft ? (
         <BusinessHoursSendPanel
