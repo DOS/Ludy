@@ -720,10 +720,6 @@ export function SignCeremonyPage() {
   const tDraft = useTranslations('sign.ceremonyDraft');
   const tQr = useTranslations('sign.qrHandoff');
   const tComments = useTranslations('sign.comments');
-  // The latest QR translator for the poll callback (#8406): a new `tQr` after a language switch must never restart the
-  // QR poll.
-  const tQrRef = useRef(tQr);
-  tQrRef.current = tQr;
 
   const [inPersonMode, setInPersonMode] = useState<boolean>(() => {
     const inPerson = hasInPersonQueryFlag();
@@ -824,7 +820,9 @@ export function SignCeremonyPage() {
   const [delegating, setDelegating] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrPollTimedOut, setQrPollTimedOut] = useState(false);
-  const [qrHandoffEndedTitle, setQrHandoffEndedTitle] = useState<string | null>(null);
+  // Set when the QR handoff ended on another device. The document title is kept as data and the fallback copy is
+  // translated at render, so the ended card follows a language switch and the QR poll needs no translator (#8406).
+  const [qrHandoffEnded, setQrHandoffEnded] = useState<{ title: string | null } | null>(null);
   const [preparingTimedOut, setPreparingTimedOut] = useState(false);
   const [preparingRetryCount, setPreparingRetryCount] = useState(0);
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -858,7 +856,7 @@ export function SignCeremonyPage() {
     setDraftAutosaveArmed(false);
     setQrOpen(false);
     setQrPollTimedOut(false);
-    setQrHandoffEndedTitle(null);
+    setQrHandoffEnded(null);
     setCommentsOpen(false);
     setCommentSubmitting(false);
     setCommentError(null);
@@ -1817,7 +1815,7 @@ export function SignCeremonyPage() {
         setPendingDraft(null);
         setDraftAutosaveArmed(false);
         setPdfBytes(null);
-        setQrHandoffEndedTitle(readyTitle ?? tQrRef.current('qrEndedTitle'));
+        setQrHandoffEnded({ title: readyTitle });
         setViewState(null);
       },
       onTimeout: () => {
@@ -1827,6 +1825,7 @@ export function SignCeremonyPage() {
     });
   }, [qrOpen, qrHandoffEligible, token, readyTitle]);
 
+  const qrHandoffEndedTitle = qrHandoffEnded ? (qrHandoffEnded.title ?? tQr('qrEndedTitle')) : null;
   const qrSigningUrl = qrHandoffEligible && token ? buildSigningUrl(token) : '';
   const activeBranding = viewState?.branding ?? null;
   const activeOrgName = viewState && 'orgName' in viewState ? viewState.orgName : null;
