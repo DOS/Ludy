@@ -870,30 +870,54 @@ suite('HR Stage 23 S23-2 contract addendum eSign bridge & payroll sync (#8479)',
       syncedEmploymentId: null,
     });
 
-    // Reopening the payroll run allows the skipped conflict addendum to sync cleanly on retry.
-    const unlockClient = await adminPool.connect();
-    try {
-      await unlockClient.query('BEGIN');
-      await unlockClient.query('SET LOCAL session_replication_role = replica');
-      await unlockClient.query(
-        `UPDATE ludy_hr.payroll_run SET status = 'draft' WHERE org_id = $1 AND id = $2`,
-        [o.orgId, runOpened.runId],
-      );
-      await unlockClient.query('COMMIT');
-    } finally {
-      unlockClient.release();
-    }
-    const retryAfterUnlock = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+    // Because skipped_conflict did not lock esign_status = 'completed', the addendum remains voidable;
+    // an addendum for the next unapproved month ('2026-09') syncs cleanly while '2026-08' stays approved.
+    await o.exec(o.owner, 'hr.addendum.void', {
+      addendumId: lockedAdd.addendumId,
+      reason: 'Hủy để lập phụ lục hiệu lực kỳ sau',
+    });
+    const afterVoidSync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
       employeeId: empId,
     });
-    expect(retryAfterUnlock).toMatchObject({
+    expect(afterVoidSync).toMatchObject({
+      checkedCount: 0,
+      skippedConflictCount: 0,
+      syncedCount: 0,
+    });
+
+    const nextMonthAdd = await o.exec<HrAddendumWriteResult>(o.owner, 'hr.addendum.create', {
+      employeeId: empId,
+      employmentId: baseEmploymentId,
+      addendumNumber: 'PL-NEXT-09',
+      effectiveOn: '2026-09-01',
+      changeSummary: 'Điều chỉnh lương áp dụng từ tháng 9/2026.',
+      previousPayRate: '20500000.50',
+      newPayRate: '22000000',
+      issueImmediately: true,
+    });
+    const { fileId: nextMonthFile, envelopeId: nextMonthEnv } = await ingestPdfAndCreateEnvelope(
+      o,
+      o.owner,
+      nextMonthAdd.addendumId,
+      'hr_contract',
+      nextMonthAdd.addendumId,
+    );
+    await o.exec(o.owner, 'hr.addendum.esign.link', {
+      addendumId: nextMonthAdd.addendumId,
+      signEnvelopeId: nextMonthEnv,
+    });
+    await setEnvelopeStatus(o.orgId, nextMonthEnv, 'completed', nextMonthFile);
+    const nextMonthSync = await o.exec<HrAddendumEsignSyncResult>(o.admin, 'hr.addendum.esign.sync', {
+      employeeId: empId,
+    });
+    expect(nextMonthSync).toMatchObject({
       checkedCount: 1,
       completedCount: 1,
       syncedCount: 1,
       skippedConflictCount: 0,
     });
-    expect(retryAfterUnlock.items[0]).toMatchObject({
-      addendumId: lockedAdd.addendumId,
+    expect(nextMonthSync.items[0]).toMatchObject({
+      addendumId: nextMonthAdd.addendumId,
       esignStatus: 'completed',
       outcome: 'synced',
     });
