@@ -397,12 +397,16 @@ import {
 import {
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
   validProjectTriageSourcePair,
+  zProjectIntakeReplyDraftInput,
+  zProjectIntakeReplyDraftResult,
   zProjectTriageAcceptInput,
   zProjectTriageAcceptResult,
   zProjectTriageAssistInput,
   zProjectTriageAssistResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
+  zProjectTriageIntakeAssistInput,
+  zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
   zProjectTriageListResult,
   zProjectTriageMergeInput,
@@ -1389,6 +1393,8 @@ export const projectsContract = {
     .output(zProjectTimeUnmarkBilledResult),
   retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
+  triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
+  intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),
   triage: {
     create: oc
       .input(
