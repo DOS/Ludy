@@ -314,12 +314,14 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 29: the proposal-only twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and per-OA cooldown was given its approval policy (#8182).
     // 30: the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`, #8311).
     // +1 (#8183): the proposal-only twin that sends a fixed Zalo OA share-info card inside the free reply window (`kernel.conversation.request_info_approved`).
-    // Two-step exact pin: #8182 and #8311 are now graduated at 30; derive the exact bumped version when pending #8183 is registered in approvalPolicies().
+    // Two-step exact pin: #8182 and #8311 are now graduated at 30; derive the exact bumped version from which pending twins (#8183, #8177) are registered in approvalPolicies().
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved')).toBe(true);
     const hasShareInfo = registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved');
-    const expectedPolicyVersion = 30 + Number(hasShareInfo);
+    // The pack-level proposal twin of the occasion campaign pack (#8177, step 0) takes its policy the same way, so each pending twin adds one only once registered.
+    const hasOccasionPack = registeredPolicies.some((p) => p.command === 'social.occasion.pack_apply_approved');
+    const expectedPolicyVersion = 30 + Number(hasShareInfo) + Number(hasOccasionPack);
     expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.

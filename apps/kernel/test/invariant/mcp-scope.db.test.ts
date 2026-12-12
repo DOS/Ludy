@@ -391,6 +391,8 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
     // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window; it runs only from an approved proposal, as the approver.
     'kernel.conversation.request_info_approved': 'ludy.engage.write',
+    // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
+    'social.occasion.pack_apply_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
