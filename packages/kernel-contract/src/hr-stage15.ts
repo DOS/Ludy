@@ -151,9 +151,13 @@ export function formatHrChatNotificationText(input: {
                           ? input.lang === 'vi'
                             ? 'Ludy HR: Nhac theo doi ung vien tuyen dung'
                             : 'Ludy HR: Recruiting candidate follow-up reminder'
-                          : input.lang === 'vi'
-                            ? 'Ludy HR: Ban co mot cap nhat moi can xem'
-                            : 'Ludy HR: You have a new HR update';
+                          : input.kind === 'contract_lifecycle_reminder'
+                            ? input.lang === 'vi'
+                              ? 'Ludy HR: Nhac xu ly han hop dong va phu luc lao dong'
+                              : 'Ludy HR: Contract expiry and addendum reminder'
+                            : input.lang === 'vi'
+                              ? 'Ludy HR: Ban co mot cap nhat moi can xem'
+                              : 'Ludy HR: You have a new HR update';
   const periodOrDate =
     typeof input.summaryMeta.period === 'string' && input.summaryMeta.period.trim().length > 0
       ? input.summaryMeta.period.trim()
