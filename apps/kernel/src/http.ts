@@ -7857,7 +7857,7 @@ export function createHttpApp(deps: HttpDeps) {
         return new Response(body(bytes), {
           headers: {
             'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'content-disposition': `attachment; filename="${brandSlug(config.BRAND_NAME)}-bao-cao-tai-chinh-${statements.period.period}-${orgSlug}.xlsx"`,
+            'content-disposition': attachmentDisposition(orgSlug, [brandSlug(config.BRAND_NAME), 'bao-cao-tai-chinh', statements.period.period, ORG_SLUG], 'xlsx'),
             'cache-control': 'private, no-store',
           },
         });
