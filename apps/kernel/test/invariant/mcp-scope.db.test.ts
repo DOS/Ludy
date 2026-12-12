@@ -285,8 +285,11 @@ const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.no
 // - `kernel.mcp.conversation_set_intent`: R1 internal twin under `ludy.engage.write` that updates a conversation's closed-enum `intent`, `intent_set_by`, `intent_set_at` (guarded in `mcp_write_row_ok`) so Dy can classify a lead's intent.
 // Optional before Step 1 registers it; graduates into ENGAGE_WRITES in Step 1. Any unlisted command or wrong scope/shape still fails.
 // (`crm.mcp.order_shipment_quote:ludy.engage.write` graduated into ENGAGE_WRITES in #8195 Step 1.)
+// - `kernel.mcp.proposal_withdraw` (#8200 part 2b, Engage security review of the stale-reply flow): R1 internal twin under `ludy.engage.write` that lets a grant withdraw a still pending proposal THIS grant made
+//   (`ludy_kernel.proposal` pending -> expired, nothing else; `mcp_write_row_ok` fixes the shape of the statement, a trigger checks the sealed grant against `requested_by_grant`), so Dy clears a stale reply and proposes a fresh one.
 const ENGAGE_WRITES_PENDING: readonly string[] = [
   'kernel.mcp.conversation_set_intent:ludy.engage.write',
+  'kernel.mcp.proposal_withdraw:ludy.engage.write',
 ];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];
 const queries = [...kernelQueries({ inboundDomain: 'in.test' }), ...financeQueries, ...meetingsQueries, ...socialQueries, ...adsQueries, ...crmQueries, ...hrQueries, ...notesQueries, ...signQueries, ...emailQueries];
