@@ -304,4 +304,31 @@ suite('stock items, aliases and moves (#2512)', () => {
     expect(await asRole(o.member, async (c) => (await c.query(aliasInsert, [o.orgId, id])).rowCount)).toBe(1);
     await expect(asRole(o.member, async (c) => { await c.query(aliasInsert, [o.orgId, id]); return c.query("UPDATE ludy_finance.stock_alias SET alias_key = 'z' WHERE org_id = $1", [o.orgId]); })).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('permission denied') });
   });
+
+  it('restricts manual finance.stock_move.record to owners/admins (R2) and supports search/pagination on stock_item.list (#8440)', async () => {
+    const o = await org();
+    const { id: a } = await save(o, { code: 'SKU-A', name: 'Cà phê Arabica' });
+    const { id: b } = await save(o, { code: 'SKU-B', name: 'Trà xanh' });
+    const { id: c } = await save(o, { code: 'SKU-C', name: 'Cà phê Robusta' });
+
+    // Only owners and admins may record manual stock moves; members and viewers are refused.
+    await expect(execute(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-01', quantity: '3' }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(execute(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-01', quantity: '3' }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(execute<{ id: string }>(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-01', quantity: '3' }, o.admin)).resolves.toMatchObject({ id: expect.any(String) });
+    await expect(execute<{ id: string }>(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-02', quantity: '-1' }, o.owner)).resolves.toMatchObject({ id: expect.any(String) });
+
+    // Grouped LEFT JOIN returns exact balances and move counts, including 0 for items without moves.
+    const all = await list(o);
+    expect(all.map((i) => [i.id, i.onHand, i.moves])).toEqual([
+      [a, '2', 2],
+      [b, '0', 0],
+      [c, '0', 0],
+    ]);
+
+    // Optional search and pagination are backwards-compatible and deterministic.
+    const coffee = await list(o, { search: 'cà phê' });
+    expect(coffee.map((i) => i.code)).toEqual(['SKU-A', 'SKU-C']);
+    const page2 = await list(o, { limit: 1, offset: 1 });
+    expect(page2.map((i) => i.code)).toEqual(['SKU-B']);
+  });
 });

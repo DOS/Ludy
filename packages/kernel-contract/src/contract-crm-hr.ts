@@ -114,6 +114,10 @@ import {
   zHrSmeJdTemplatesResult,
 } from './hr-stage22.ts';
 import {
+  zHrCandidateHirePreviewAsk,
+  zHrCandidateHirePreviewResult,
+} from './hr-stage22-handover.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -1690,6 +1694,7 @@ export const hrContract = {
       moveStage: oc.input(zHrCandidateMoveStage).output(zHrCandidateWritten),
       scheduleInterview: oc.input(zHrCandidateScheduleInterview).output(zHrCandidateInterviewScheduled),
       cancelInterview: oc.input(zHrCandidateRef).output(zHrCandidateInterviewCancelled),
+      hirePreview: oc.input(zHrCandidateHirePreviewAsk).output(zHrCandidateHirePreviewResult),
       hire: oc.input(zHrCandidateHire).output(zHrCandidateHireResult),
       erase: oc.input(zHrCandidateRef).output(zHrCandidateEraseResult),
       cvDownload: oc.input(zHrCandidateRef).output(zHrCandidateCvResult),

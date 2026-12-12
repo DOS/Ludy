@@ -35,13 +35,14 @@ import { lockBooks } from './books.ts';
 import { journalVoucherProblems, journalVoucherTitle } from './domain/journal-voucher.ts';
 import { stockMoveLockKey } from './domain/stock-close.ts';
 import { surplusAmount } from './domain/stock-surplus.ts';
-import { surplusSource, surplusStanding } from './stock-surplus.ts';
+import { surplusSource } from './stock-surplus.ts';
 import { countDescription, countDifferences, type CountItem, type CountLine, type CountResult } from './domain/stock-count.ts';
 import { monthFigures, nextMonth, previousMonth } from './domain/stock-cost.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
-import { writeStockMove } from './stock.ts';
+import { writeStockMovesBatch, type StockMoveWrite } from './stock.ts';
+import { readStockCostingMethod } from './stock-costing.ts';
 import { validateLotForItem } from './stock-lot.ts';
 import { closedMonths, costOf, movesUpTo } from './stock-report.ts';
 import { loadWarehouseForRead, resolveWarehouseId } from './stock-warehouse.ts';
@@ -190,6 +191,7 @@ async function bookFigures(
   const month = countDate.slice(0, 7);
   const closed = await closedMonths(ctx, previousMonth(month), legalEntityId);
   const last = closed.lastByEntity.get(legalEntityId);
+  const method = await readStockCostingMethod(ctx, legalEntityId, Number(month.slice(0, 4)));
   const moves = (await movesUpTo(ctx, month, { legalEntityId, ...(last === undefined ? {} : { from: `${nextMonth(last)}-01` }) })).filter((m) => m.move_date <= countDate);
   const byItem = new Map<string, typeof moves>();
   for (const move of moves) {
@@ -216,8 +218,14 @@ async function bookFigures(
     const snapshot = closed.snapshots.get(itemId);
     const own = byItem.get(itemId) ?? [];
     const opening = snapshot ? { quantity: snapshot.closing_quantity, value: snapshot.closing_value } : undefined;
+    const openingLayers = method === 'fifo' && last !== undefined ? closed.layers.get(itemId) : undefined;
     const entityQuantity = own.reduce((sum, m) => sum.plus(money(m.quantity)), money(snapshot ? snapshot.closing_quantity : '0'));
-    const average = monthFigures(own.map(costOf), month, opening ? { opening } : {})?.unitCost ?? null;
+    const average =
+      monthFigures(own.map(costOf), month, {
+        method,
+        ...(opening ? { opening } : {}),
+        ...(openingLayers ? { openingLayers } : {}),
+      })?.unitCost ?? null;
     const bookQuantity = whQtyByItem ? (whQtyByItem.get(itemId) ?? '0') : entityQuantity.toFixed();
     figures.set(itemId, { bookQuantity, averageCost: average });
   }
@@ -245,9 +253,15 @@ function fingerprint(result: CountResult, lines: readonly LineRow[]): string {
   return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 }
 
-async function buildCount(ctx: Ctx, head: CountHead, lines: readonly LineRow[], books?: Map<string, { bookQuantity: string; averageCost: string | null }>): Promise<Built> {
+async function buildCount(
+  ctx: Ctx,
+  head: CountHead,
+  lines: readonly LineRow[],
+  books?: Map<string, { bookQuantity: string; averageCost: string | null }>,
+  preloadedItems?: Map<string, ItemRow>,
+): Promise<Built> {
   const figures = books ?? (await bookFigures(ctx, head.legal_entity_id, head.count_date, head.warehouse_id));
-  const items = await loadItems(ctx, lines.map((l) => l.item_id));
+  const items = preloadedItems ?? (await loadItems(ctx, lines.map((l) => l.item_id)));
   const lotIds = [...new Set(lines.map((l) => l.lot_id).filter((id): id is string => id !== null))];
   let lotQtyById: Map<string, string> | null = null;
   if (lotIds.length > 0) {
@@ -497,12 +511,12 @@ export const confirmStockCount = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', head.id)
       .execute();
-    let adjusted = 0;
+    const adjustmentMoves: StockMoveWrite[] = [];
     for (let i = 0; i < built.worked.lines.length; i += 1) {
       const line = built.worked.lines[i]!;
       const rawLine = lines[i]!;
       if (money(line.difference).isZero()) continue;
-      await writeStockMove(ctx, {
+      adjustmentMoves.push({
         itemId: line.itemId,
         date: head.count_date,
         quantity: line.difference,
@@ -510,8 +524,9 @@ export const confirmStockCount = defineCommand({
         lotId: rawLine.lot_id,
         source: { type: 'count', countLineId: rawLine.id, amount: line.value },
       });
-      adjusted += 1;
     }
+    await writeStockMovesBatch(ctx, adjustmentMoves);
+    const adjusted = adjustmentMoves.length;
     ctx.audit({ count_id: head.id, lines: lines.length, adjusted, total: built.worked.total, legal_entity_id: legalEntityId });
     return { ...posted, countId: head.id };
   },
@@ -540,6 +555,44 @@ export const previewStockCount = defineQuery({
 
 const iso = (value: Date | string) => new Date(value).toISOString();
 
+async function surplusStandingBatch(
+  ctx: Ctx,
+  countIds: readonly string[],
+): Promise<Map<string, { voucherId: string | null; proposalId: string | null }>> {
+  const result = new Map<string, { voucherId: string | null; proposalId: string | null }>();
+  if (countIds.length === 0) return result;
+  const { rows: vouchers } = await sql<{ id: string; surplus_count_id: string }>`
+    SELECT v.id::text AS id, v.surplus_count_id::text AS surplus_count_id
+    FROM ludy_finance.journal_voucher v
+    WHERE v.org_id = ${ctx.orgId}::uuid
+      AND v.surplus_count_id = ANY (${[...countIds]}::uuid[])`.execute(ctx.trx);
+  const { rows: proposals } = await sql<{ id: string; surplus_count_id: string | null }>`
+    SELECT p.id::text AS id, p.payload->>'surplusCountId' AS surplus_count_id
+    FROM ludy_kernel.proposal p
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.kind = ${JOURNAL_VOUCHER_KIND}
+      AND p.status IN ('pending', 'approved')
+      AND p.payload->>'surplusCountId' = ANY (${[...countIds]}::text[])
+    ORDER BY p.created_at ASC, p.id ASC`.execute(ctx.trx);
+  const voucherByCount = new Map<string, string>();
+  for (const v of vouchers) {
+    if (!voucherByCount.has(v.surplus_count_id)) voucherByCount.set(v.surplus_count_id, v.id);
+  }
+  const proposalByCount = new Map<string, string>();
+  for (const p of proposals) {
+    if (p.surplus_count_id && !proposalByCount.has(p.surplus_count_id)) {
+      proposalByCount.set(p.surplus_count_id, p.id);
+    }
+  }
+  for (const id of countIds) {
+    result.set(id, {
+      voucherId: voucherByCount.get(id) ?? null,
+      proposalId: proposalByCount.get(id) ?? null,
+    });
+  }
+  return result;
+}
+
 // The counts, newest first. A draft is worked out from the books as they read now; a confirmed count shows what its adjustments made; a cancelled one shows what was counted.
 export const listStockCounts = defineQuery({
   name: 'finance.stock_count.list',
@@ -566,10 +619,8 @@ export const listStockCounts = defineQuery({
       for (const m of moves) adjustments.set(m.count_line_id, { quantity: m.quantity, amount: m.amount });
     }
     // The surplus of each confirmed count (what its adjustments brought in), and the voucher that resolved it or the proposal of one that waits (#3712 slice 2a).
-    const resolutions = new Map<string, { voucherId: string | null; proposalId: string | null }>();
-    for (const head of rows) {
-      if (head.status === 'confirmed') resolutions.set(head.id, await surplusStanding(ctx, head.id));
-    }
+    const confirmedCountIds = rows.filter((r) => r.status === 'confirmed').map((r) => r.id);
+    const resolutions = await surplusStandingBatch(ctx, confirmedCountIds);
     const books = new Map<string, Awaited<ReturnType<typeof bookFigures>>>();
     const out: StockCount[] = [];
     for (const head of rows) {
@@ -582,7 +633,7 @@ export const listStockCounts = defineQuery({
           figures = await bookFigures(ctx, head.legal_entity_id, head.count_date, head.warehouse_id);
           books.set(key, figures);
         }
-        shown = (await buildCount(ctx, head, lines, figures)).worked.lines;
+        shown = (await buildCount(ctx, head, lines, figures, items)).worked.lines;
       } else {
         shown = lines.map((line) => {
           const item = items.get(line.item_id);

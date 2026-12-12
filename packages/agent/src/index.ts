@@ -110,7 +110,6 @@ export * from './hr-timesheet-freeze-check.ts';
 export * from './hr-payroll-variance-digest.ts';
 export * from './meter.ts';
 export * from './pii-shield.ts';
-export * from './ly-ops.ts';
 export * from './ly-action-draft.ts';
 export * from './proofread.ts';
 export * from './scheduling.ts';
