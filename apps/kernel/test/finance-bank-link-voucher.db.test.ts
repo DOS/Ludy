@@ -325,8 +325,8 @@ suite('bank line to existing posted voucher linking (#8168)', () => {
     await expect(
       admin((c) =>
         c.query(
-          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, voucher_date, cash_account, description, amount, bank_line_id)
-           VALUES ($1, $2, 'bank_debit', '2026-10-15', '1121.VCB', 'Direct DB duplicate', 5000000, $3)`,
+          `INSERT INTO ludy_finance.cash_voucher (org_id, legal_entity_id, voucher_type, number, voucher_date, cash_account, description, amount, bank_line_id)
+           VALUES ($1, $2, 'bank_debit', 99999, '2026-10-15', '1121.VCB', 'Direct DB duplicate', 5000000, $3)`,
           [o.orgId, entityA, lineId],
         ),
       ),

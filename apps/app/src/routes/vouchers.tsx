@@ -456,7 +456,7 @@ export function VoucherFormPanel({
         <p className="text-sm text-foreground">{t('form.fromLine', { date: f.date(prefill.date), amount: f.money(fromLine.line.amount.replace(/^-/, '')) })}</p>
       )}
       {fromLine && fromLine.existingVouchers && fromLine.existingVouchers.length > 0 && (
-        <Alert variant="warning" data-testid="voucher-existing-bank-warning">
+        <Alert className="border-warning/30 bg-warning/10" data-testid="voucher-existing-bank-warning">
           <AlertTitle>{t('form.existingVoucherTitle')}</AlertTitle>
           <AlertDescription className="space-y-2">
             <p>{t('form.existingVoucherHint')}</p>

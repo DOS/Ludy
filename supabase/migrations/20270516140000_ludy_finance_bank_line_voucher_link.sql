@@ -84,7 +84,7 @@ BEGIN
      OR NEW.linked_at IS DISTINCT FROM OLD.linked_at THEN
     RAISE EXCEPTION 'bank line voucher link % immutable columns cannot be changed', OLD.id USING ERRCODE = '23514';
   END IF;
-  NEW.unlinked_by := pg_catalog.coalesce(NEW.unlinked_by, ludy_kernel.ctx_user_id());
+  NEW.unlinked_by := COALESCE(NEW.unlinked_by, ludy_kernel.ctx_user_id());
   RETURN NEW;
 END $$;
 
