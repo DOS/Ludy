@@ -97,7 +97,9 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     });
     expect(resolveUiBundleFile(uiRoot, `${CAPTURE_UI_SPECS.origin}/home-model.js`)).toBeNull();
     expect(resolveUiBundleFile(uiRoot, 'https://evil.example/home.html')).toBeNull();
-    expect(resolveUiBundleFile(uiRoot, `${CAPTURE_UI_SPECS.origin}/../home.html`)).toBeNull();
+    expect(resolveUiBundleFile(uiRoot, `${CAPTURE_UI_SPECS.origin}/../package.json`)).toBeNull();
+    expect(resolveUiBundleFile(uiRoot, `${CAPTURE_UI_SPECS.origin}/sub/home.html`)).toBeNull();
+    expect(resolveUiBundleFile(uiRoot, `${CAPTURE_UI_SPECS.origin}/%2e%2e/home.html`)).toBeNull();
   });
 
   it('preserves button DOM identity and keyboard focus across 1-second recording ticks and pauses aria-live', () => {
