@@ -295,7 +295,7 @@ export function assertAuthor(row: SummaryRow, userId: string): void {
 }
 
 // The author, or for a shared note an owner or admin of the org.
-function assertMayManage(ctx: CommandContext, row: SummaryRow, userId: string): void {
+function assertMayManage(ctx: CommandContext, row: Pick<SummaryRow, 'author_user_id' | 'visibility'>, userId: string): void {
   if (row.author_user_id === userId) return;
   if (row.visibility === 'org' && ctx.role !== null && MANAGERS.includes(ctx.role)) return;
   throw new DomainError('NOTE_AUTHOR_ONLY', 403, 'Chỉ người viết ghi chú, hoặc chủ sở hữu và quản trị viên với ghi chú dùng chung, mới làm được việc này');
@@ -968,7 +968,7 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
       const sourceMeta = isRestore
         ? await ctx.trx
             .selectFrom('ludy_notes.note')
-            .select(['author_user_id', 'source_meeting_id', 'source_kind', 'deleted_at'])
+            .select(['author_user_id', 'visibility', 'parent_note_id', 'source_meeting_id', 'source_kind', 'deleted_at'])
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', input.noteId)
             .executeTakeFirst()
@@ -977,6 +977,10 @@ function stateCommand(name: string, change: (now: Date) => { pinned?: boolean; a
         await lockNotesEraseShared(ctx);
         const summaryLockKey = `notes.summary_note:${ctx.orgId.toLowerCase()}:${sourceMeta.author_user_id.toLowerCase()}:${sourceMeta.source_meeting_id.toLowerCase()}`;
         await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${summaryLockKey}, 0))`.execute(ctx.trx);
+      }
+      if (isRestore && sourceMeta && sourceMeta.deleted_at !== null && sourceMeta.parent_note_id !== null) {
+        assertMayManage(ctx, sourceMeta, userId);
+        await lockNotesInOrder(ctx, [input.noteId, sourceMeta.parent_note_id]);
       }
       const before = await loadForChange(ctx, input.noteId, (row) => assertMayManage(ctx, row, userId));
       if (!allowInTrash) assertNotInTrash(before);

@@ -43,7 +43,7 @@ ALTER TABLE ludy_notes.note VALIDATE CONSTRAINT note_parent_not_self_ck;
 
 CREATE INDEX IF NOT EXISTS note_parent_idx
   ON ludy_notes.note (org_id, parent_note_id)
-  WHERE parent_note_id IS NOT NULL AND deleted_at IS NULL;
+  WHERE parent_note_id IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- 2. Sub-page 2-level depth, existence-oracle parity, and visibility integrity
