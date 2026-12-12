@@ -187,14 +187,15 @@ const PENDING_TABLES = new Set<string>([
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #8183 (Zalo OA share-info card, step 0): Decree 13 consent record and pending phone/name/address suggestion for a Zalo OA share-info submission (scoped through its conversation). Lands before its table.
+  'ludy_kernel.contact_share_consent',
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
-  // #8350 (Wave 17C Slice 2, step 0; ADR-0037): author-only saved smart filters on My Work. Lands before its migration.
-  'ludy_notes.todo_filter',
+  // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -328,6 +329,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
   ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
+  ['ludy_kernel.contact_share_consent', () => 'false'], // Reads through its conversation (#8183).
   ['ludy_kernel.conversation', () => 'false'], // The inbox is read per member.
   ['ludy_kernel.conversation_attachment', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_composing', () => 'false'], // Per member.
@@ -862,6 +864,10 @@ interface RowFactory {
   // The table is written by the system context alone (a RESTRICTIVE policy with a WITH CHECK on the actor): a member context's own-org
   // insert and update are refused (42501) instead of being the controls, and the system actor runs the controls. The reason is why.
   systemWritesOnly?: string;
+  // The table's INSERT policy admits the system context alone (a RESTRICTIVE policy on the actor, e.g. verified webhook intake),
+  // while members update or delete their own rows: a member context's own-org insert is refused (42501) instead of being the control,
+  // and the system actor runs the own-org insert control. The reason is why.
+  insertsBySystemOnly?: string;
   // The table's UPDATE policy admits the system context alone (a RESTRICTIVE policy on the actor, the day of the last mail), while members insert
   // and delete their own rows: a member context's own-org update finds no row to change, instead of being the control. The reason is why.
   updatesBySystemOnly?: string;
@@ -5628,6 +5634,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       row: { org_id: o.id, id: randomUUID(), party_id: o.party, kind: 'email', value_norm: `cp-${tag()}@rls.test`, source_trust: 'user' },
     }),
   },
+  // #8183 (Zalo OA share-info card, step 0): Decree 13 consent record and any pending phone/name/address suggestion for a Zalo OA share-info submission.
+  // Inserted by the system context alone (verified Zalo OA webhook intake, never user sessions); read, updated (pending phone resolution), and deleted (contact erasure) through its conversation (same scope as conversation_note). Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.contact_share_consent': {
+    update: { set: 'updated_at = updated_at' },
+    insertsBySystemOnly: 'only the system context (verified Zalo OA webhook intake) may insert a Decree 13 share-info consent record; user sessions may only resolve pending phone suggestions or erase on contact deletion (#8183)',
+    make: (o) => {
+      const connection = { ...channelConnectionRow(o), provider: 'zalo_oa' };
+      const identity = randomUUID();
+      const thread = randomUUID();
+      const zaloUserId = `zalo-u-${tag()}`;
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation_identity', values: { org_id: o.id, id: identity, provider: 'zalo_oa', account_scope: connection.external_account_id, external_user_id: zaloUserId, display_name: 'RLS Zalo user' } },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: zaloUserId, identity_id: identity, party_id: o.party } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          conversation_id: thread,
+          identity_id: identity,
+          channel_connection_id: connection.id,
+          party_id: o.party,
+          source: 'zalo_share_info',
+          event_key: `zalo_submit:${tag()}`,
+          purpose_text: 'Chia sẻ thông tin để shop giao hàng và chăm sóc',
+          shared_at: '2026-12-12T00:00:00Z',
+        },
+      };
+    },
+  },
   // Definer-only machinery: the sealed token of a connection, one row per connection. The envelope is opaque bytes
   // here; only the vault in the worker opens a real one.
   // The conversation core (#2303, plan docs/plan/conversations.md section 5): a thread of comments or messages on a channel.
@@ -10011,9 +10048,10 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expectDenied(own, AGENT_FORBIDDEN, `${actor.name} inserting into ${table} for its own org: refused by the member-mode guard`);
             continue;
           }
-          if (factory.systemWritesOnly && !actor.system) {
-            // Written by the system context alone: the member's own-org insert is refused by the row policy.
-            expect(await probe(actor, insertOwn), `${actor.name} inserting into ${table} for its own org: ${factory.systemWritesOnly}`).toMatchObject({ ok: false, code: '42501' });
+          if ((factory.systemWritesOnly || factory.insertsBySystemOnly) && !actor.system) {
+            // Written (or inserted) by the system context alone: the member's own-org insert is refused by the row policy.
+            const reason = factory.systemWritesOnly ?? factory.insertsBySystemOnly;
+            expect(await probe(actor, insertOwn), `${actor.name} inserting into ${table} for its own org: ${reason}`).toMatchObject({ ok: false, code: '42501' });
             continue;
           }
           let controlActor = actor;

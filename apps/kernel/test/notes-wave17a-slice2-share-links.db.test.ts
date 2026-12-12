@@ -39,6 +39,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
   const dbName = `ludy_test_notes_share_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appPool: pg.Pool;
+  let appDb: Db;
   let workerPool: pg.Pool;
   let app: Runtime;
   let unentitledApp: Runtime;
@@ -77,7 +78,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
       config,
       runtime: targetRuntime,
       store: {} as BlobStore,
-      authenticate: createAuthenticator(config),
+      authenticate: createAuthenticator(config, appDb),
       pool: appPool,
       aiEnabled: false,
       noteShareLimits: {
@@ -156,9 +157,10 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     workerUrl.password = 'test-worker-pw';
 
     appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    appDb = createDb(appPool);
     workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
-    app = register(createDb(appPool));
-    unentitledApp = register(createDb(appPool), async () => []);
+    app = register(appDb);
+    unentitledApp = register(appDb, async () => []);
     worker = register(createDb(workerPool));
   }, 120_000);
 
@@ -183,21 +185,21 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     // Private note strictly refused.
     expect(
       await catchDomain(() =>
-        app.execute('notes.share_link.create', { noteId: priv.id }, { actor: asUser(owner), orgId }),
+        app.execute('notes.share_link.create', { noteId: priv.noteId }, { actor: asUser(owner), orgId }),
       ),
     ).toMatchObject({ code: 'NOTE_SHARE_ORG_ONLY', status: 422 });
 
     // Non-author plain member cannot create a share link on another member's shared note.
     expect(
       await catchDomain(() =>
-        app.execute('notes.share_link.create', { noteId: shared.id }, { actor: asUser(member), orgId }),
+        app.execute('notes.share_link.create', { noteId: shared.noteId }, { actor: asUser(member), orgId }),
       ),
     ).toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     // Create share link on shared org note.
     const created = await app.execute<NoteShareLinkCreated>(
       'notes.share_link.create',
-      { noteId: shared.id, expiresInDays: 30 },
+      { noteId: shared.noteId, expiresInDays: 30 },
       { actor: asUser(owner), orgId },
     );
     expect(NOTE_SHARE_TOKEN_PATTERN.test(created.token)).toBe(true);
@@ -219,7 +221,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     // List never returns token or token_hash.
     const list = await app.query<NoteShareLinkItem[]>(
       'notes.share_link.list',
-      { noteId: shared.id },
+      { noteId: shared.noteId },
       { actor: asUser(owner), orgId },
     );
     expect(list).toHaveLength(1);
@@ -283,17 +285,17 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
 
     const linkA = await app.execute<NoteShareLinkCreated>(
       'notes.share_link.create',
-      { noteId: noteA.id },
+      { noteId: noteA.noteId },
       { actor: asUser(owner), orgId },
     );
     const linkB = await app.execute<NoteShareLinkCreated>(
       'notes.share_link.create',
-      { noteId: noteB.id },
+      { noteId: noteB.noteId },
       { actor: asUser(owner), orgId },
     );
     const linkC = await app.execute<NoteShareLinkCreated>(
       'notes.share_link.create',
-      { noteId: noteC.id, expiresInDays: 7 },
+      { noteId: noteC.noteId, expiresInDays: 7 },
       { actor: asUser(owner), orgId },
     );
 
@@ -308,7 +310,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     // Unshare noteA -> trigger auto-revokes linkA -> opaque 404.
     await app.execute(
       'notes.note.set_visibility',
-      { noteId: noteA.id, visibility: 'private' },
+      { noteId: noteA.noteId, visibility: 'private' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     expect((await viewToken(linkA.token)).status).toBe(404);
@@ -320,7 +322,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     // Trash noteB -> trigger auto-revokes linkB -> opaque 404.
     await app.execute(
       'notes.note.delete',
-      { noteId: noteB.id },
+      { noteId: noteB.noteId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     expect((await viewToken(linkB.token)).status).toBe(404);
@@ -350,7 +352,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
 
     const linkExp = await app.execute<NoteShareLinkCreated>(
       'notes.share_link.create',
-      { noteId: noteC.id, expiresInDays: 1 },
+      { noteId: noteC.noteId, expiresInDays: 1 },
       { actor: asUser(owner), orgId },
     );
     await admin((c) =>
@@ -367,7 +369,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
 
     const created = await app.execute<NoteShareLinkCreated>(
       'notes.share_link.create',
-      { noteId: note.id, requireOtp: true, allowedEmails: [allowedEmail], expiresInDays: 14 },
+      { noteId: note.noteId, requireOtp: true, allowedEmails: [allowedEmail], expiresInDays: 14 },
       { actor: asUser(owner), orgId },
     );
     expect(created.link.requireOtp).toBe(true);
@@ -540,7 +542,7 @@ suite('Wave 17A Slice 2 (#8344, #8337): Public Read-Only Note Share Links on PG1
     // 7. Nightly OTP sweep prunes expired/invalidated rows.
     const link2 = await app.execute<NoteShareLinkCreated>(
       'notes.share_link.create',
-      { noteId: note.id, requireOtp: true },
+      { noteId: note.noteId, requireOtp: true },
       { actor: asUser(owner), orgId },
     );
     await admin((c) =>

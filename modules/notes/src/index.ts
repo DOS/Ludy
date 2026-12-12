@@ -9,6 +9,7 @@ import { noteCommands, noteQueries } from './notes.ts';
 import { shareLinkCommands, shareLinkQueries } from './share-links.ts';
 import { systemCommands, systemQueries } from './system.ts';
 import { todoFeedCommands, todoFeedQueries } from './todo-feed.ts';
+import { todoFilterCommands, todoFilterQueries } from './todo-filters.ts';
 import { meetingHandoffQueries, myWorkQueries, todoCommands, todoListCommands, todoListQueries, todoQueries } from './todos.ts';
 import { vyCommands, vyQueries } from './vy.ts';
 
@@ -22,11 +23,12 @@ export * from './share-links.ts';
 export * from './share-links-mail.ts';
 export * from './system.ts';
 export * from './todo-feed.ts';
+export * from './todo-filters.ts';
 export * from './todos.ts';
 export * from './vy.ts';
 
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across notes commands.
-export const notesCommands: CommandDef<any, any>[] = [...noteCommands, ...shareLinkCommands, ...mcpNotesCommands, ...attachmentCommands, ...notebookCommands, ...todoCommands, ...todoListCommands, ...todoFeedCommands, ...vyCommands, ...systemCommands, ...importCommands];
+export const notesCommands: CommandDef<any, any>[] = [...noteCommands, ...shareLinkCommands, ...mcpNotesCommands, ...attachmentCommands, ...notebookCommands, ...todoCommands, ...todoListCommands, ...todoFilterCommands, ...todoFeedCommands, ...vyCommands, ...systemCommands, ...importCommands];
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across notes queries.
-export const notesQueries: QueryDef<any, any>[] = [...noteQueries, ...shareLinkQueries, ...mcpNotesQueries, ...attachmentQueries, ...notebookQueries, ...todoQueries, ...meetingHandoffQueries, ...todoListQueries, ...todoFeedQueries, ...myWorkQueries, ...exportQueries, ...vyQueries, ...systemQueries];
+export const notesQueries: QueryDef<any, any>[] = [...noteQueries, ...shareLinkQueries, ...mcpNotesQueries, ...attachmentQueries, ...notebookQueries, ...todoQueries, ...meetingHandoffQueries, ...todoListQueries, ...todoFilterQueries, ...todoFeedQueries, ...myWorkQueries, ...exportQueries, ...vyQueries, ...systemQueries];
 export { notesManifest } from './manifest.ts';

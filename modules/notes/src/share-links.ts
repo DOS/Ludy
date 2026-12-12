@@ -198,12 +198,14 @@ export const noteShareLinkCreate = defineCommand({
       ])
       .executeTakeFirstOrThrow();
 
+    const hasAllowlist = allowedEmails !== null;
+    const hasExpiry = expiresAt !== null;
     ctx.audit({
       shareLinkId: inserted.id,
       noteId: note.id,
       requireOtp: inserted.require_otp,
-      hasAllowlist: allowedEmails !== null,
-      hasExpiry: expiresAt !== null,
+      hasAllowlist,
+      hasExpiry,
     });
     await ctx.emit('notes.share_link.created', {
       shareLinkId: inserted.id,
