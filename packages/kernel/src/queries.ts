@@ -537,12 +537,35 @@ export const inboxGet = defineQuery({
       row.status === 'expired'
         ? ((await ctx.trx.selectFrom('ludy_kernel.proposal').select('id').where('org_id', '=', ctx.orgId).where('resubmitted_from', '=', row.id).executeTakeFirst())?.id ?? null)
         : null;
+    const recurringSuperseded =
+      row.status === 'expired' && row.command === 'finance.voucher.record' && resubmittedAs === null
+        ? Boolean(
+            (
+              await sql<{ proposal_id: string }>`
+                SELECT g2.proposal_id
+                FROM ludy_finance.recurring_expense_generation g1
+                INNER JOIN ludy_finance.recurring_expense_generation g2
+                  ON g2.org_id = g1.org_id
+                 AND g2.legal_entity_id = g1.legal_entity_id
+                 AND g2.template_id = g1.template_id
+                 AND g2.period_ym = g1.period_ym
+                INNER JOIN ludy_kernel.proposal pr
+                  ON pr.org_id = g2.org_id AND pr.id = g2.proposal_id
+                WHERE g1.org_id = ${ctx.orgId}::uuid
+                  AND g1.proposal_id = ${row.id}::uuid
+                  AND g1.template_id IS NOT NULL
+                  AND pr.status IN ('pending', 'approved', 'executed')
+                LIMIT 1`.execute(ctx.trx)
+            ).rows[0],
+          )
+        : false;
     const source = resubmitSource(row);
     const canResubmit =
       row.status === 'expired' &&
       editor &&
       ctx.actor.type === 'user' &&
       resubmittedAs === null &&
+      !recurringSuperseded &&
       source !== null &&
       mayResubmit(row, ctx.actor.userId) &&
       (source === 'request' || (newest?.id === row.id && !reading));
