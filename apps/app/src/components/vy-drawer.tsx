@@ -258,9 +258,27 @@ export function VyDrawer({
   const t = useTranslations('nav.vyDrawer');
   const tc = useTranslations('common');
   const isDesktop = useIsDesktopLg();
+  const [renderContent, setRenderContent] = useState(open);
+  const showContent = open || renderContent;
   const asideRef = useRef<HTMLElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const close = () => onOpenChange(false);
+
+  useEffect(() => {
+    if (!isDesktop) {
+      setRenderContent(open);
+      return;
+    }
+    if (open) {
+      setRenderContent(true);
+      return;
+    }
+    if (!renderContent) return;
+    const timer = globalThis.setTimeout(() => {
+      setRenderContent(false);
+    }, 250);
+    return () => globalThis.clearTimeout(timer);
+  }, [open, isDesktop, renderContent]);
 
   useEffect(() => {
     if (open && isDesktop && typeof document !== 'undefined') {
@@ -304,6 +322,11 @@ export function VyDrawer({
             closeDocked();
           }
         }}
+        onTransitionEnd={(event) => {
+          if (!open && event.target === asideRef.current && event.propertyName === 'width') {
+            setRenderContent(false);
+          }
+        }}
         className={cn(
           'sticky top-12 h-[calc(100dvh-3rem)] shrink-0 overflow-hidden bg-card transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none print:hidden',
           open
@@ -311,40 +334,42 @@ export function VyDrawer({
             : 'w-0 opacity-0 border-l-0 pointer-events-none',
         )}
       >
-        <div className="flex h-full w-[380px] flex-col bg-card xl:w-[420px]">
-          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-            <h2 className="sr-only">{t('title', { name: gmName })}</h2>
-            <CoworkerAttribution coworker="gm" name={gmName} showRole className="min-w-0" />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={closeDocked}
-              aria-label={tc('close')}
-              data-testid="vy-drawer-close"
-              className="min-h-11 min-w-11 shrink-0"
-            >
-              <NavIcon name="close" className="size-4" aria-hidden="true" />
-            </Button>
+        {showContent ? (
+          <div className="flex h-full w-[380px] flex-col bg-card xl:w-[420px]">
+            <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+              <h2 className="sr-only">{t('title', { name: gmName })}</h2>
+              <CoworkerAttribution coworker="gm" name={gmName} showRole className="min-w-0" />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={closeDocked}
+                aria-label={tc('close')}
+                data-testid="vy-drawer-close"
+                className="min-h-11 min-w-11 shrink-0"
+              >
+                <NavIcon name="close" className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+            <VyDrawerBody
+              orgId={orgId}
+              slug={slug}
+              open={open}
+              gmName={gmName}
+              canUseVy={canUseVy}
+              permissionsLoaded={permissionsLoaded}
+              canViewAiBudgets={canViewAiBudgets}
+              aiMeter={aiMeter}
+              todayItems={todayItems}
+              todayLoading={todayLoading}
+              todayError={todayError}
+              role={role}
+              modules={modules}
+              prompt={prompt}
+              canApproveFinance={canApproveFinance}
+            />
           </div>
-          <VyDrawerBody
-            orgId={orgId}
-            slug={slug}
-            open={open}
-            gmName={gmName}
-            canUseVy={canUseVy}
-            permissionsLoaded={permissionsLoaded}
-            canViewAiBudgets={canViewAiBudgets}
-            aiMeter={aiMeter}
-            todayItems={todayItems}
-            todayLoading={todayLoading}
-            todayError={todayError}
-            role={role}
-            modules={modules}
-            prompt={prompt}
-            canApproveFinance={canApproveFinance}
-          />
-        </div>
+        ) : null}
       </aside>
     );
   }

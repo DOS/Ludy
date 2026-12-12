@@ -158,8 +158,8 @@ export function CoworkerChatPanel({
       setActionError(null);
       setInterruptedNotice(false);
       setChatState((prev) =>
-        prev.running || prev.streamingText !== '' || prev.streamError !== null
-          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamError: null }
+        prev.running || prev.streamingText !== '' || prev.streamingMessageId !== null || prev.streamError !== null
+          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamingMessageId: null, streamError: null }
           : prev,
       );
     }

@@ -180,7 +180,8 @@ describe('VyDrawer desktop docked vs mobile sheet (#7940)', () => {
     expect(closedHtml).toContain('pointer-events-none');
     expect(closedHtml).toContain('aria-hidden="true"');
     expect(closedHtml).toContain('inert=""');
-    // Open-gated AiMeter stays unmounted while closed.
+    // Closed docked rail keeps its transition wrapper mounted without leaking inner attribution or AiMeter DOM.
+    expect(closedHtml).not.toContain('data-testid="coworker-attribution"');
     expect(closedHtml).not.toContain('data-testid="ai-meter"');
   });
 
