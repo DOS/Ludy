@@ -342,6 +342,7 @@ export const EXPORT_TABLES = {
   'social.media_archive': { from: 'ludy_social.media_archive', omit: [] },
   'social.media_attribution': { from: 'ludy_social.media_attribution', omit: [] },
   'social.media_tag': { from: 'ludy_social.media_tag', omit: [] },
+  'social.occasion_off': { from: 'ludy_social.occasion_off', omit: [] },
   'social.post_label': { from: 'ludy_social.post_label', omit: [] },
   'social.post_version': { from: 'ludy_social.post_version', omit: [] },
   'social.publish_hold': { from: 'ludy_social.publish_hold', omit: [] },

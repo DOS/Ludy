@@ -82,8 +82,10 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { dayIsPast, flightsByDay, flightsRange, flightsWanted } from '../lib/social-flights.ts';
 import { useLabels } from './social-labels.tsx';
 import { PlanExportPanel } from './social-plan-export.tsx';
-import { occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
+import { filterOffPackOccasions, occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
 import { OccasionPackButton, packOpenFor } from './social-occasion-pack.tsx';
+
+const NO_OFF_OCCASIONS: readonly string[] = [];
 
 const excerpt = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -943,13 +945,15 @@ export function SocialCalendar({
     if (connectionId) void navigate({ to: '/o/$slug/social/new', params: { slug }, search: bestSlotSearch(slot, connectionId) });
   };
   const [showOccasions, setShowOccasions] = useState(() => occasionsShown(slug));
-  const occasions = useMemo(() => (showOccasions ? occasionsBetween(dayId(days[0] as Date), dayId(days.at(-1) as Date)) : []), [days, showOccasions]);
+  const occasionOff = useQuery({ ...orpc.social.occasions.off.queryOptions({ input: {} }), enabled: showOccasions });
+  const offOccasions = occasionOff.data?.off ?? NO_OFF_OCCASIONS;
+  const occasions = useMemo(() => (showOccasions ? filterOffPackOccasions(occasionsBetween(dayId(days[0] as Date), dayId(days.at(-1) as Date)), offOccasions) : []), [days, showOccasions, offOccasions]);
   const occasionsByDay = useMemo(() => {
     const map = new Map<string, Occasion[]>();
     for (const o of occasions) map.set(o.date, [...(map.get(o.date) ?? []), o]);
     return map;
   }, [occasions]);
-  const upcoming = useMemo(() => (showOccasions ? occasionsBetween(dayId(new Date()), dayId(addDays(new Date(), 60))) : []), [showOccasions]);
+  const upcoming = useMemo(() => (showOccasions ? filterOffPackOccasions(occasionsBetween(dayId(new Date()), dayId(addDays(new Date(), 60))), offOccasions) : []), [showOccasions, offOccasions]);
   const startFor = (o: Occasion) => {
     const at = occasionStart(o.date);
     if (!at) return;

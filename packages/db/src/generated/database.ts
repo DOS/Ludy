@@ -494,6 +494,7 @@ export interface LudySocialSchema {
   'ludy_social.notification': SocialNotificationTable;
   'ludy_social.notification_mail_off': SocialNotificationMailOffTable;
   'ludy_social.notification_mute': SocialNotificationMuteTable;
+  'ludy_social.occasion_off': SocialOccasionOffTable;
   'ludy_social.post': SocialPostTable;
   'ludy_social.post_approval': SocialPostApprovalTable;
   'ludy_social.post_comment': SocialPostCommentTable;
@@ -8525,6 +8526,15 @@ export interface SocialNotificationTable {
   detail: ColumnType<unknown, string | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   read_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_social.occasion_off */
+export interface SocialOccasionOffTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  occasion: ColumnType<string, string, NotGranted>;
+  updated_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_social.post_approval */

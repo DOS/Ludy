@@ -38,6 +38,7 @@ export const socialManifest = defineModule({
       notification: columns(['org_id', 'id', 'user_id', 'kind', 'event_id', 'post_id', 'connection_id', 'actor_user_id', 'detail', 'created_at', 'read_at']),
       notification_mail_off: columns(['org_id', 'id', 'user_id', 'created_at']),
       notification_mute: columns(['org_id', 'user_id', 'kind', 'created_at']),
+      occasion_off: columns(['org_id', 'id', 'occasion', 'updated_by', 'created_at']),
       post: columns(['org_id', 'id', 'body', 'title', 'link_url', 'origin', 'actor_origin', 'tainted', 'author_user_id', 'time_zone', 'scheduled_at', 'revision', 'status', 'created_at', 'updated_at', 'evergreen_days', 'repost_of', 'assignee_user_id', 'due_at', 'recurrence', 'recurrence_count', 'recurrence_last_at', 'recurrence_next_at', 'recurrence_source_id', 'text_variations', 'text_variation_next', 'archived_at', 'archived_by', 'due_soon_reminded_at', 'overdue_reminded_at', 'search_text', 'ai_grant_id']),
       post_approval: columns(['org_id', 'id', 'post_id', 'variant_id', 'revision', 'content_hash', 'decision', 'comment', 'decided_by', 'actor_origin', 'snapshot', 'created_at', 'checklist']),
       post_comment: columns(['org_id', 'id', 'post_id', 'variant_id', 'author_user_id', 'body', 'created_at', 'edited_at', 'resolved_at', 'resolved_by', 'file_id', 'pin_x', 'pin_y', 'pin_seconds', 'suggest_field', 'suggest_start', 'suggest_end', 'suggest_quote', 'suggest_text', 'suggest_hash', 'suggest_state']),
