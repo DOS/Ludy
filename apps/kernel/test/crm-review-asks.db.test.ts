@@ -447,14 +447,40 @@ suite('Google review ask after delivery or booking (#8180)', () => {
       title: { key: 'crm.reviewAsksDue', params: { count: 5 } },
     });
 
-    // Sending a review ask over Messenger >24h (HUMAN_AGENT window) is refused at send time.
-    await expect(
-      rt.execute(
-        'kernel.conversation.reply',
-        { conversationId: cFbHumanAgent, body: `Mời bạn đánh giá trên Google tại đây: ${REVIEW_URL}`, lastSeenSeq: 1 },
-        { actor: asUser(o.owner), orgId: o.orgId },
-      ),
-    ).rejects.toMatchObject({ status: 409, code: 'REPLY_WINDOW_CLOSED' });
+    // Sending a review ask over Messenger >24h (HUMAN_AGENT window) is refused at send time, including query-suffix/reordered variants,
+    // while a non-matching prefix (`?placeid=<id>EXTRA`) is treated as a normal message and does NOT trigger review-ask guards.
+    for (const variantUrl of [
+      REVIEW_URL,
+      `${REVIEW_URL}&hl=vi`,
+      `${REVIEW_URL}#review`,
+      `https://search.google.com/local/writereview?hl=vi&placeid=${PLACE_ID}`,
+      `http://Search.Google.Com/Local/WriteReview?hl=vi&PLACEID=${PLACE_ID}`,
+    ]) {
+      await expect(
+        rt.execute(
+          'kernel.conversation.reply',
+          { conversationId: cFbHumanAgent, body: `Mời bạn đánh giá trên Google tại đây: ${variantUrl}`, lastSeenSeq: 1 },
+          { actor: asUser(o.owner), orgId: o.orgId },
+        ),
+      ).rejects.toMatchObject({ status: 409, code: 'REPLY_WINDOW_CLOSED' });
+    }
+    const nonMatchSent = await rt.execute<{ messageId: string }>(
+      'kernel.conversation.reply',
+      { conversationId: cFbHumanAgent, body: `Không khớp mã: ${REVIEW_URL}EXTRA`, lastSeenSeq: 1 },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const nonMatchBegin = await worker.execute<{ action: string; callKey?: string }>('kernel.conversation.reply_begin', { messageId: nonMatchSent.messageId }, { actor: SYSTEM, orgId: o.orgId });
+    expect(nonMatchBegin.action).toBe('call');
+    await worker.execute(
+      'kernel.conversation.reply_record',
+      { messageId: nonMatchSent.messageId, callKey: nonMatchBegin.callKey!, result: { kind: 'accepted', externalId: 'fb-mid-8180-nonmatch' } },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    const nonMatchActs = await rows<{ id: string }>(
+      `SELECT id FROM ludy_kernel.activity WHERE org_id = $1 AND record_type = 'kernel.party' AND record_id = $2 AND kind = $3`,
+      [o.orgId, pFbHumanAgent, REVIEW_ASK_ACTIVITY_KIND],
+    );
+    expect(nonMatchActs).toEqual([]);
 
     // 2. Wake sweep fires `engage.review_ask_due` for ALL 5 eligible customers and filters out `pOptOut` fail-closed!
     const { grantId, actor: dy } = await o.makeGrant();
@@ -528,7 +554,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     //    and once delivery succeeds (`reply_record` accepted), `engage.review_ask_sent` lands on party timeline and 180d cooldown holds!
     const proposed = await rt.execute<{ proposalId: string }>(
       'kernel.conversation.reply_approved',
-      { payload: { conversationId: cAngry, body: `Cảm ơn bạn đã đặt hàng. Mời bạn đánh giá trên Google tại đây: ${REVIEW_URL}`, lastSeenSeq: 1 } },
+      { payload: { conversationId: cAngry, body: `Cảm ơn bạn đã đặt hàng. Mời bạn đánh giá trên Google tại đây: ${REVIEW_URL}&hl=vi`, lastSeenSeq: 1 } },
       { actor: dy, orgId: o.orgId },
     );
     const detail = await rt.query<{ revision: number }>('kernel.inbox.get', { id: proposed.proposalId }, { actor: asUser(o.owner), orgId: o.orgId });
@@ -540,7 +566,7 @@ suite('Google review ask after delivery or booking (#8180)', () => {
     await expect(
       rt.execute(
         'kernel.conversation.reply',
-        { conversationId: cAngry, body: `Nhắc lại đánh giá Google: ${REVIEW_URL}`, lastSeenSeq: 2 },
+        { conversationId: cAngry, body: `Nhắc lại đánh giá Google: ${REVIEW_URL}#review`, lastSeenSeq: 2 },
         { actor: asUser(o.owner), orgId: o.orgId },
       ),
     ).rejects.toMatchObject({ status: 409, code: 'REVIEW_ASK_ALREADY_SENT' });

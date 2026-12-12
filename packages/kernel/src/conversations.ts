@@ -33,11 +33,12 @@ import {
   GOOGLE_BUSINESS_POLL_OVERLAP_MS,
   GOOGLE_BUSINESS_POLL_RETRY_MINUTES,
   GOOGLE_BUSINESS_REVIEW_SCOPE,
-  GOOGLE_REVIEW_LINK_PREFIX,
+  GOOGLE_REVIEW_LINK_MARKER,
   LEAD_CONTACT_DEFAULT_NAME,
   REVIEW_ASK_ACTIVITY_KIND,
   REVIEW_ASK_COOLDOWN_DAYS,
   containsGoogleReviewLink,
+  hasGoogleReviewLinkMarker,
   extractLeadContact,
   formatLeadBody,
   googleBusinessPollDelayMinutes,
@@ -3319,7 +3320,7 @@ async function assertReviewAskAllowedBeforeSend(
   body: string | null,
   excludeMessageId?: string,
 ): Promise<void> {
-  if (!body || !body.includes(GOOGLE_REVIEW_LINK_PREFIX)) return;
+  if (!body || !hasGoogleReviewLinkMarker(body)) return;
   const allowedPlaceIds = await activeGooglePlaceIds(ctx);
   if (!containsGoogleReviewLink(body, allowedPlaceIds)) return;
 
@@ -3471,7 +3472,7 @@ async function assertReviewAskAllowedBeforeSend(
      AND m.conversation_id = c.id
      AND m.direction = 'out'
      AND m.send_state IN ('queued', 'sending', 'unknown')
-     AND m.body LIKE ${`%${GOOGLE_REVIEW_LINK_PREFIX}%`}
+     AND m.body ILIKE ${`%${GOOGLE_REVIEW_LINK_MARKER}%`}
      AND (${excludeMessageId ?? null}::uuid IS NULL OR m.id <> ${excludeMessageId ?? null}::uuid)
     WHERE p.org_id = ${ctx.orgId}::uuid
       AND p.erased_at IS NULL
@@ -4260,7 +4261,10 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
     const businessBlock = thread ? await businessReplyBlock(ctx, message.channel_connection_id, connection.provider, thread.external_thread_id, thread.reply_window_until, ctx.now.getTime()) : null;
     if (businessBlock) throw businessBlockError(businessBlock);
     if (connection.provider === 'youtube') await refuseWhileYoutubeQuotaSpent(ctx, ctx.now, 'reply', orgBudget);
-    if (thread) await assertReviewAskAllowedBeforeSend(ctx, thread, connection, message.body, message.id);
+    // Lock conversation BEFORE assertReviewAskAllowedBeforeSend (which acquires the canonical-party advisory lock)
+    // to match conversationReply's lock order and prevent AB/BA deadlocks on email retries (#8180).
+    const lockedConversation = message.kind === 'email' ? await lockConversation(ctx, message.conversation_id) : null;
+    if (thread) await assertReviewAskAllowedBeforeSend(ctx, lockedConversation ?? thread, connection, message.body, message.id);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       // A new attempt has no platform id yet: the earlier attempt's id would let its late status mark this one (and a failed attempt keeps none a status could use).
@@ -4269,7 +4273,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       .where('id', '=', message.id)
       .execute();
     // An email goes out again as a new mail of the pipeline; any other channel as a new call of the worker.
-    if (message.kind === 'email') await queueEmailReply(ctx, await lockConversation(ctx, message.conversation_id), message.id, message.body);
+    if (lockedConversation) await queueEmailReply(ctx, lockedConversation, message.id, message.body);
     else await ctx.emit(REPLY_QUEUED, { conversationId: message.conversation_id, messageId: message.id, connectionId: message.channel_connection_id });
     ctx.audit({ message_id: message.id, action: 'retry', attempt: message.send_attempt + 1 });
     return { messageId: message.id, state: 'queued' };

@@ -22,7 +22,7 @@ import { activeGoogleReviewLinks, notUnsubscribedEmailSql } from '@ludy/kernel';
 import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_ROWS_MAX,
-  GOOGLE_REVIEW_LINK_PREFIX,
+  GOOGLE_REVIEW_LINK_MARKER,
   REVIEW_ASK_ACTIVITY_KIND,
   REVIEW_ASK_BOOKING_DELAY_DAYS,
   REVIEW_ASK_COOLDOWN_DAYS,
@@ -389,7 +389,7 @@ export async function queryDueReviewAsks(
          AND m.conversation_id = pc.conversation_id
          AND m.direction = 'out'
          AND m.send_state IN ('queued', 'sending', 'unknown')
-         AND m.body LIKE ${`%${GOOGLE_REVIEW_LINK_PREFIX}%`}
+         AND m.body ILIKE ${`%${GOOGLE_REVIEW_LINK_MARKER}%`}
         WHERE pc.party_id = cd.party_id
       )
       ${suppressionSql}

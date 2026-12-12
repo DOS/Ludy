@@ -52,29 +52,41 @@ export type ReviewAskChannel = (typeof REVIEW_ASK_CHANNELS)[number];
 export const REVIEW_ASK_ACTIVITY_KIND = 'engage.review_ask_sent';
 export const GOOGLE_PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
 export const GOOGLE_REVIEW_LINK_PREFIX = 'https://search.google.com/local/writereview?placeid=';
+export const GOOGLE_REVIEW_LINK_MARKER = 'search.google.com/local/writereview';
+const GOOGLE_REVIEW_URL_RE = /https?:\/\/search\.google\.com(?::(?:80|443))?\/local\/writereview\?[^\s<>"'`)\]}]+/gi;
 
 export function googleReviewLinkOf(placeId: string): string {
   if (!GOOGLE_PLACE_ID_RE.test(placeId)) throw new Error('invalid Google Place ID');
   return `${GOOGLE_REVIEW_LINK_PREFIX}${placeId}`;
 }
 
-// True when `body` contains a complete Google review write link matching one of the org's active Place IDs (#8180).
-// Checks boundary after the Place ID so a prefix of another Place ID never matches accidentally.
+export function hasGoogleReviewLinkMarker(body: string): boolean {
+  return body.toLowerCase().includes(GOOGLE_REVIEW_LINK_MARKER);
+}
+
+// True when `body` contains a Google review write URL whose `placeid` query parameter exactly matches one of the org's
+// active Place IDs (#8180). Case-insensitive on scheme, host, path, and parameter name; handles arbitrary parameter order
+// (`?hl=vi&placeid=...`), trailing query/fragment suffixes (`&hl=vi`, `#review`), and trailing prose punctuation while
+// keeping Place ID matching exact and case-sensitive so prefix matches (`?placeid=<id>EXTRA`) never match.
 export function containsGoogleReviewLink(body: string, allowedPlaceIds: ReadonlySet<string>): boolean {
-  if (allowedPlaceIds.size === 0 || !body.includes(GOOGLE_REVIEW_LINK_PREFIX)) return false;
-  let pos = 0;
-  while (pos < body.length) {
-    const idx = body.indexOf(GOOGLE_REVIEW_LINK_PREFIX, pos);
-    if (idx === -1) return false;
-    const start = idx + GOOGLE_REVIEW_LINK_PREFIX.length;
-    let end = start;
-    while (end < body.length && /[A-Za-z0-9_-]/.test(body[end] as string)) end += 1;
-    const candidate = body.slice(start, end);
-    if (GOOGLE_PLACE_ID_RE.test(candidate) && allowedPlaceIds.has(candidate)) {
-      const next = body[end];
-      if (next === undefined || /[\s.,!?;:)\]}"'>]/.test(next)) return true;
+  if (allowedPlaceIds.size === 0 || !hasGoogleReviewLinkMarker(body)) return false;
+  GOOGLE_REVIEW_URL_RE.lastIndex = 0;
+  for (const match of body.matchAll(GOOGLE_REVIEW_URL_RE)) {
+    const raw = match[0].replace(/[.,!?;:)\]}"'>]+$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      continue;
     }
-    pos = start;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+    if (parsed.hostname.toLowerCase() !== 'search.google.com' || parsed.port !== '') continue;
+    if (parsed.pathname.toLowerCase() !== '/local/writereview') continue;
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (key.toLowerCase() === 'placeid' && GOOGLE_PLACE_ID_RE.test(value) && allowedPlaceIds.has(value)) {
+        return true;
+      }
+    }
   }
   return false;
 }

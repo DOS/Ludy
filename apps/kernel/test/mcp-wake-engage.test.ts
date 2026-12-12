@@ -3,7 +3,7 @@
 // not fit (an amount of more than 18 digits) is left out instead of being sent wrong. The database side (each rule fires once, who is woken) is in mcp-wake-engage.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import type { AdsFlag } from '@ludy/kernel-contract';
+import { containsGoogleReviewLink, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
 import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
 
@@ -235,6 +235,21 @@ describe('Engage wake feed helpers', () => {
       expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
     }
     expect(crmReviewAskItems({ items: [] })).toEqual([]);
+  });
+
+  it('matches Google review links across query suffixes, fragments, param order, and case without prefix false positives (#8180)', () => {
+    const placeId = 'ChIJN1t_tDeuEmsRUsoyG83fr8180';
+    const allowed = new Set([placeId]);
+    expect(containsGoogleReviewLink(`Mời bạn đánh giá: https://search.google.com/local/writereview?placeid=${placeId}`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?placeid=${placeId}&hl=vi`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?placeid=${placeId}#review`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`Link: https://search.google.com/local/writereview?hl=vi&placeid=${placeId}`, allowed)).toBe(true);
+    expect(containsGoogleReviewLink(`(http://Search.Google.Com/Local/WriteReview?hl=vi&PLACEID=${placeId}&utm_source=ludy#top).`, allowed)).toBe(true);
+    // Reject prefix match, wrong Place ID case, wrong host, or unlisted Place ID.
+    expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId}EXTRA`, allowed)).toBe(false);
+    expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId.toLowerCase()}`, allowed)).toBe(false);
+    expect(containsGoogleReviewLink(`https://evil.example/local/writereview?placeid=${placeId}`, allowed)).toBe(false);
+    expect(containsGoogleReviewLink('https://search.google.com/local/writereview?placeid=ChIJOtherLocation123456', allowed)).toBe(false);
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

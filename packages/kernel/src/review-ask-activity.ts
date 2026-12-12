@@ -5,10 +5,10 @@
 //   reaches `send_state = 'sent'` (never while queued or when delivery/suppression fails), idempotently.
 import { sql } from 'kysely';
 import {
-  GOOGLE_REVIEW_LINK_PREFIX,
   REVIEW_ASK_ACTIVITY_KIND,
   REVIEW_ASK_COOLDOWN_DAYS,
   containsGoogleReviewLink,
+  hasGoogleReviewLinkMarker,
 } from '@ludy/kernel-contract';
 import type { CommandContext } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
@@ -73,7 +73,7 @@ export async function recordReviewAskSentIfNeeded(ctx: CommandContext, messageId
     .where('id', '=', messageId)
     .executeTakeFirst();
   if (!message || message.direction !== 'out' || message.send_state !== 'sent') return;
-  if (!message.body || !message.body.includes(GOOGLE_REVIEW_LINK_PREFIX)) return;
+  if (!message.body || !hasGoogleReviewLinkMarker(message.body)) return;
 
   const allowedPlaceIds = await activeGooglePlaceIds(ctx);
   if (!containsGoogleReviewLink(message.body, allowedPlaceIds)) return;
