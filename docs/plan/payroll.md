@@ -327,3 +327,28 @@ Each step is one issue, one worktree, and one PR targeting `dev`, starting with 
 | `S19-1` | [#8005](https://github.com/DOS/Ludy/issues/8005) | Migration, period publish/lock/reopen lifecycle, soft rollup warning & PDPL Chat/Zalo OA notify | `S19-0` (#8004) |
 | `S19-2` | [#8006](https://github.com/DOS/Ludy/issues/8006) | Employee self-service confirm/dispute commands & `/hr/attendance` + `/hr/my` UI | `S19-0` (#8004), `S19-1` (#8005) |
 | `S19-3` | [#8007](https://github.com/DOS/Ludy/issues/8007) | Ly AI `hr.timesheet_freeze_check` coworker & Stage 19 Playwright E2E + 375px WCAG 2.2 AA | `S19-1` (#8005), `S19-2` (#8006) |
+
+## 16. Stage 20: Payroll Variance Workbench, AI Ly Variance Digest & Built-in VN Bank Payout Presets
+
+### Owner decisions (2026-12-11)
+
+- **Scope (OPC & SME Fit):** Close two monthly payroll preparation and payout gaps identified against Vietnamese and global SME HR suites (`MISA AMIS`, `Base.vn`, `1Office`, `Gusto`) inside existing `/hr/payroll` and `/hr/payroll/bank-templates` screens without adding new top-level navigation entries or new database tables:
+  - **Fit:** Every SME owner, HR lead, or accountant checks month-over-month payroll movements before approving payout and exports a bulk bank-transfer workbook for payroll settlement every month.
+  - **Smallest slice:**
+    - On `/hr/payroll`, selecting or opening any payroll run compares it automatically against the prior month run of the same legal entity (zero setup) using `decimal.js` delta totals, headcount changes (joiners, leavers, unchanged), department roll-ups, and rule-based variance reason tags.
+    - For bank payout exports (`VCB`, `TCB`, `BIDV`, `MB`), 1-click built-in presets remove manual 6-column setup on `/hr/payroll/bank-templates` and `/hr/payroll`, paired with a count-only pre-download readiness summary (`hr.payroll.bank_file.summary`) and an explicit toggle between single-bank (`same_bank`, default) and interbank all-employee batch export (`all_employees`).
+  - **AI part:** All variance totals, line folding, reason flags, bank readiness counts, and XLSX cell formatting run 100% deterministically (0 AI calls). Ly coworker `hr.payroll_variance_digest` (`S20-2`) summarizes key MoM movers using strictly pseudonymized `E1..En` and `D1..Dn` aliases (zero employee names, codes, CCCD, bank accounts, or free-text notes sent to the model; metered under `hr`; complete VI/EN deterministic fallback when AI is off or out of budget; humans always review and click Approve / download bank files themselves).
+- **Schema & Security:**
+  - Zero new migrations required: Stage 20 reuses existing `payroll_run`, `payroll_line`, `payroll_bank_template`, sealed employee bank records, and `audit_event`.
+  - Cross-org and cross-legal-entity baseline runs in `hr.payroll.run.variance` return `404` (`not found`).
+  - `hr.payroll.bank_file.get` and `GET /api/payroll-bank-file/:file` preserve MFA step-up (`STEP_UP_REQUIRED`), `sensitive: true` audit-before-read, `hr.payroll.bank_file.export` audit-before-bytes, frozen net-pay total reconciliation, refusal on missing employee bank accounts or bank codes, and Text-only formula-inert XLSX cell formatting.
+
+### Stage 20 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S20-1` | [#8137](https://github.com/DOS/Ludy/issues/8137) | Month-over-month payroll variance API (`hr.payroll.run.variance`) & `/hr/payroll` Variance Workbench UI | none |
+| `S20-2` | [#8138](https://github.com/DOS/Ludy/issues/8138) | Ly AI `hr.payroll_variance_digest` coworker (`E1..En`) & Stage 20 Playwright E2E + 375px WCAG 2.2 AA | `S20-1` (#8137) |
+| `S20-3` | [#8139](https://github.com/DOS/Ludy/issues/8139) | Built-in VN bank presets (`VCB`/`TCB`/`BIDV`/`MB`), count-only `hr.payroll.bank_file.summary`, interbank `all_employees` export & `/hr/payroll` + `/hr/payroll/bank-templates` UX | none |
