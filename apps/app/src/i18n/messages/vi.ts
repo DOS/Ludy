@@ -31101,10 +31101,15 @@ export const vi = {
       },
       today: 'Xem việc CRM cần bạn trong hôm nay',
       wake: {
+        due_back: 'Xem danh sách khách đến hẹn quay lại theo loại lịch hẹn để gọi đồng nghiệp AI vào việc',
         facts: 'Xem các việc theo dõi báo giá và lịch hẹn ngày mai để gọi đồng nghiệp AI vào việc',
         review_asks: 'Xem các đơn hàng đã giao và lịch hẹn đã hoàn tất đến hạn mời đánh giá Google',
         shipments: 'Xem trạng thái vận đơn GHN và đơn chưa tạo vận đơn sau 24 giờ để gọi đồng nghiệp AI vào việc',
         signals: 'Xem các báo giá khách đã mở và các thương vụ nguội để gọi đồng nghiệp AI vào việc',
+      },
+      due_back: {
+        list: 'Xem danh sách khách đến hẹn quay lại theo loại lịch hẹn',
+        snooze: 'Hoãn nhắc khách đến hẹn quay lại',
       },
       review_asks: {
         list: 'Xem danh sách đơn hàng và lịch hẹn đến hạn mời đánh giá Google',

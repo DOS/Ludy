@@ -609,14 +609,19 @@ export const mcpBookings = defineQuery({
           sql<boolean>`EXISTS (
             SELECT 1
             FROM ludy_kernel.party target_p
+            JOIN ludy_kernel.party kp
+              ON kp.org_id = target_p.org_id
+             AND kp.id = COALESCE(target_p.duplicate_of, target_p.id)
+             AND kp.duplicate_of IS NULL
+             AND kp.erased_at IS NULL
             JOIN ludy_kernel.party booking_p
               ON booking_p.org_id = target_p.org_id
              AND booking_p.id = b.party_id
              AND booking_p.erased_at IS NULL
+             AND COALESCE(booking_p.duplicate_of, booking_p.id) = kp.id
             WHERE target_p.org_id = ${ctx.orgId}::uuid
               AND target_p.id = ${input.partyId}::uuid
               AND target_p.erased_at IS NULL
-              AND COALESCE(booking_p.duplicate_of, booking_p.id) = COALESCE(target_p.duplicate_of, target_p.id)
           )`,
         );
     }
