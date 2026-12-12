@@ -2861,6 +2861,29 @@ suite('bank statement import (#326)', () => {
       expect(await status(fileId)).toMatchObject({ status: 'staged' });
     });
 
+    it('denies cross-entity statement_lines and statement_reject for an entity-scoped member (#8357)', async () => {
+      const otherEntity = await rpc('legalEntities/create', await tokenFor(owner, { mfa: true }), { name: 'Chi nhánh khác sao kê', kind: 'company', taxCode: '0108357001', parentId: null });
+      expect(otherEntity.status, JSON.stringify(otherEntity.body)).toBe(200);
+      const otherEntityId = String(otherEntity.body.id);
+
+      const scopedMember: Account = { subject: randomUUID(), email: `scoped-stmt-${randomUUID()}@bank.test`, session: randomUUID(), userId: '' };
+      const me = await rpc('me/get', await tokenFor(scopedMember), undefined, null);
+      expect(me.status).toBe(200);
+      scopedMember.userId = String(me.body?.userId);
+      const invite = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: scopedMember.email, role: 'member', legalEntityIds: [otherEntityId] });
+      expect(invite.status, JSON.stringify(invite.body)).toBe(200);
+      expect((await rpc('invites/accept', await tokenFor(scopedMember), { token: String(invite.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
+
+      const fileId = await stagedFile(rowsOf('SCOPE'));
+      expect(await rpc('bank/statementLines', await tokenFor(scopedMember), { fileId })).toMatchObject({ status: 403, body: { code: 'LEGAL_ENTITY_NOT_ALLOWED' } });
+      expect(await reject(fileId, scopedMember)).toMatchObject({ status: 403, body: { code: 'LEGAL_ENTITY_NOT_ALLOWED' } });
+      expect(await status(fileId)).toMatchObject({ status: 'staged' });
+
+      expect((await rpc('bank/statementLines', await tokenFor(member), { fileId })).status).toBe(200);
+      expect((await reject(fileId, member)).status).toBe(200);
+      expect(await status(fileId)).toMatchObject({ status: 'rejected' });
+    });
+
     afterAll(async () => {
       if (!orgId || !connectionId) return;
       const mappedIds = (

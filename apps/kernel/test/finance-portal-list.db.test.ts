@@ -1357,4 +1357,28 @@ suite('tax portal purchase list (#465)', () => {
     expect(byNumber.get('7003')).toMatchObject({ outcome: 'amount_mismatch', differences: ['currency'] });
     expect(byNumber.get('7004')).toMatchObject({ outcome: 'amount_mismatch', differences: ['total'] });
   });
+
+  it('rejects soft-deleted files and files uploaded for another legal entity on portal_list.import (#8357)', async () => {
+    const token = await tokenFor(owner);
+    const otherEntityRes = await rpc('legalEntities/create', token, { name: 'Chi nhánh cổng thuế 8357', kind: 'company', taxCode: '0108357002', parentId: null });
+    expect(otherEntityRes.status, JSON.stringify(otherEntityRes.body)).toBe(200);
+    const otherEntityId = String(otherEntityRes.body.id);
+
+    const deletedUpload = await upload(token, 'deleted-portal-8357.xlsx', portalListXlsx([spec('83571', '05/05/2026')]));
+    expect(deletedUpload.status).toBe(200);
+    const deletedFileId = String(deletedUpload.body.files[0].fileId);
+    await admin((c) => c.query('UPDATE ludy_kernel.file SET original_deleted_at = pg_catalog.now() WHERE org_id = $1 AND id = $2', [org.orgId, deletedFileId]));
+    const deletedImport = await rpc('portalList/import', token, { period: '2026-05', fileId: deletedFileId });
+    expect(deletedImport).toMatchObject({ status: 409, body: { code: 'FILE_ORIGINAL_DELETED' } });
+
+    const scopedUpload = await upload(token, 'other-entity-portal-8357.xlsx', portalListXlsx([spec('83572', '05/05/2026')]));
+    expect(scopedUpload.status).toBe(200);
+    const scopedFileId = String(scopedUpload.body.files[0].fileId);
+    await admin((c) => c.query('UPDATE ludy_kernel.file SET upload_entity_id = $1 WHERE org_id = $2 AND id = $3', [otherEntityId, org.orgId, scopedFileId]));
+    const wrongEntityImport = await rpc('portalList/import', token, { period: '2026-05', fileId: scopedFileId });
+    expect(wrongEntityImport).toMatchObject({ status: 403, body: { code: 'FORBIDDEN' } });
+
+    const sameEntityImport = await rpc('portalList/import', token, { period: '2026-05', fileId: scopedFileId, legalEntityId: otherEntityId });
+    expect(sameEntityImport.status, JSON.stringify(sameEntityImport.body)).toBe(200);
+  });
 });
