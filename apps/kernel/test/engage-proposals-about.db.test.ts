@@ -185,7 +185,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
       const event = { kind: 'comment_thread' as const, threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in' as const, contact: { id: `u-${threadId}`, name: 'Trần Thị Khách' }, text: 'Đồng ý nhé, chốt giúp mình', at: at.toISOString() };
       await h.system('conversations', 'kernel.conversation.ingest', { connectionId, events: [event] });
       const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
-      if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
+      if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
       return (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, conversation])).rows[0]?.id as string;
     };
     const verdict = async (messageId: string) => {
@@ -217,7 +217,7 @@ suite('what the card of an AI coworker\'s ask is about (#3863)', () => {
     const bioInquiryId = randomUUID();
     await h.system('conversations', 'kernel.conversation.bio_inquiry_ingest', { inquiryId: bioInquiryId, pageId: randomUUID(), slug: 'cua-hang-khach', name: 'Trần Thị Khách', phone: '0900 123 456', message: 'Đồng ý nhé, chốt giúp mình', consentVersion: 'v1', consentedAt: new Date(Date.now() + 5_000).toISOString() });
     const bioConversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [h.orgId, `bio:${bioInquiryId}`])).rows[0]?.id as string;
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [h.orgId, bioConversation, partyId]);
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, bioConversation, partyId]);
     const bioMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, bioConversation])).rows[0]?.id as string;
     expect(await verdict(bioMessage)).toBe('not_customer');
 

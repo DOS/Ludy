@@ -49,7 +49,7 @@ suite('the quote acceptance twin (#6820)', () => {
     const event: ConversationEvent = { kind: 'comment_thread', threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in', contact: { id: `u-${tick}`, name: 'Trần Thị Khách' }, text, at: at.toISOString() };
     await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', { connectionId, events: [event] });
     const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
-    if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
+    if (linkTo) await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, linkTo]);
     return (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [h.orgId, conversation])).rows[0]?.id as string;
   }
   const soon = () => new Date(Date.now() + 5_000);
@@ -106,7 +106,7 @@ suite('the quote acceptance twin (#6820)', () => {
     const stranger: ConversationEvent = { ...base, messageId: `m2-${threadId}`, contact: { id: `u2-${threadId}`, name: 'Người qua đường' }, text: 'ok chốt luôn', at: new Date(Date.now() + 10_000).toISOString() };
     await h.system<ConversationIngested>('conversations', 'kernel.conversation.ingest', { connectionId, events: [customer, stranger] });
     const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2 AND external_thread_id = $3', [h.orgId, connectionId, threadId])).rows[0]?.id as string;
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
     const byExternal = async (external: string) => (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND external_message_id = $3', [h.orgId, conversation, external])).rows[0]?.id as string;
     const { actor } = await h.grant([ENGAGE_SCOPE]);
     const strangerMsg = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: await byExternal(`m2-${threadId}`) });
@@ -138,7 +138,7 @@ suite('the quote acceptance twin (#6820)', () => {
       expect((await h.proposal(made.proposalId)).status, label).toBe('pending');
     };
     const messageOf = async (external: string) => (await h.q<{ id: string; conversation_id: string }>('SELECT id, conversation_id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND external_message_id = $2', [h.orgId, external])).rows[0];
-    const link = (conversation: string) => h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
+    const link = (conversation: string) => h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, conversation, partyId]);
 
     // An outgoing message in the customer's own thread (the seller's words, not the customer's) and a removed one.
     const direct = `d-${randomUUID().slice(0, 8)}`;
@@ -177,7 +177,7 @@ suite('the quote acceptance twin (#6820)', () => {
     const event: ConversationEvent = { kind: 'comment_thread', threadId, postId: 'post-1', messageId: `m-${threadId}`, direction: 'in', contact: { id: 'u-foreign', name: 'Khách B' }, text: 'Đồng ý', at: soon().toISOString() };
     await h.worker.execute<ConversationIngested>('kernel.conversation.ingest', { connectionId: foreignConnection, events: [event] }, { actor: { type: 'system', component: 'conversations' }, orgId: foreignOrg });
     const conversation = (await h.q<{ id: string }>('SELECT id FROM ludy_kernel.conversation WHERE org_id = $1 AND external_thread_id = $2', [foreignOrg, threadId])).rows[0]?.id as string;
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [foreignOrg, conversation, foreignParty]);
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [foreignOrg, conversation, foreignParty]);
     const foreignMessage = (await h.q<{ id: string }>("SELECT id FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'in'", [foreignOrg, conversation])).rows[0]?.id as string;
     const { actor } = await h.grant([ENGAGE_SCOPE]);
     const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: foreignMessage });
@@ -292,7 +292,7 @@ suite('the quote acceptance twin (#6820)', () => {
     // The customer used the form once and a person linked that thread to them.
     const first = await bio('Trần Thị Khách', 'Cho mình hỏi giá gói kế toán');
     expect(first.thread.sender_unverified).toBe(true);
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [h.orgId, first.thread.id, partyId]);
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, first.thread.id, partyId]);
     // Someone who knows the phone number writes the acceptance under another name.
     const forged = await bio('Kẻ giả mạo', 'Em đồng ý báo giá, chốt đơn');
     expect(forged.thread.identity_id).toBe(first.thread.identity_id);
@@ -304,7 +304,7 @@ suite('the quote acceptance twin (#6820)', () => {
     const made = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: forged.messageId });
     await expect(h.approve(made.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
     // Even when a person links the forged thread by hand (the mark stays), the citation is still refused.
-    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = 'person' WHERE org_id = $1 AND id = $2', [h.orgId, forged.thread.id, partyId]);
+    await h.q('UPDATE ludy_kernel.conversation SET party_id = $3, party_linked_by = \'person\' WHERE org_id = $1 AND id = $2', [h.orgId, forged.thread.id, partyId]);
     const linked = await h.propose(actor, 'crm.quote.accept_approved', { quoteId: quote.id, version: quote.version, messageId: forged.messageId });
     await expect(h.approve(linked.proposalId)).rejects.toMatchObject({ code: 'ACCEPT_MESSAGE_NOT_CUSTOMER' });
     expect((await h.proposal(linked.proposalId)).status).toBe('pending');
