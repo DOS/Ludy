@@ -130,6 +130,7 @@ export const bookingPrepDue = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('status', '=', 'confirmed')
       .where('party_id', 'is not', null)
+      .where('party_unverified', '=', false)
       .where('starts_at', '>', new Date(now + BOOKING_PREP_MIN_MINUTES * 60_000))
       .where('starts_at', '<=', new Date(now + BOOKING_PREP_LEAD_HOURS * 3_600_000))
       .where(sql<boolean>`prep_starts_at IS DISTINCT FROM starts_at`)
@@ -167,18 +168,18 @@ export const bookingPrepSource = defineQuery({
     const booking = await ctx.trx
       .selectFrom('ludy_crm.booking as b')
       .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
-      .select(['b.id', 'b.starts_at', 'b.status', 'b.party_id', 'b.time_zone', 'b.visitor_name', 'e.title', sql<boolean>`b.prep_starts_at IS NOT DISTINCT FROM b.starts_at`.as('prepared')])
+      .select(['b.id', 'b.starts_at', 'b.status', 'b.party_id', 'b.party_unverified', 'b.time_zone', 'b.visitor_name', 'e.title', sql<boolean>`b.prep_starts_at IS NOT DISTINCT FROM b.starts_at`.as('prepared')])
       .where('b.org_id', '=', ctx.orgId)
       .where('b.id', '=', input.bookingId)
       .executeTakeFirst();
-    if (!booking || booking.status !== 'confirmed' || booking.party_id === null) return null;
+    if (!booking || booking.status !== 'confirmed' || booking.party_id === null || booking.party_unverified) return null;
     const startsAt = new Date(booking.starts_at).getTime();
     if (startsAt !== Date.parse(input.startsAt) || startsAt <= Date.now() || booking.prepared) return null;
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select('name').where('org_id', '=', ctx.orgId).where('id', '=', booking.party_id).executeTakeFirst();
     const facts = await dealFacts(ctx, booking.party_id);
     // Existence only, never a count or a word: another confirmed booking of the contact, or a conversation with them (the worker's context reads no message here).
     const seen = await sql<{ known: boolean }>`
-      SELECT (EXISTS (SELECT 1 FROM ludy_crm.booking o WHERE o.org_id = ${ctx.orgId}::uuid AND o.party_id = ${booking.party_id}::uuid AND o.id <> ${booking.id}::uuid AND o.status = 'confirmed')
+      SELECT (EXISTS (SELECT 1 FROM ludy_crm.booking o WHERE o.org_id = ${ctx.orgId}::uuid AND o.party_id = ${booking.party_id}::uuid AND o.party_unverified = false AND o.id <> ${booking.id}::uuid AND o.status = 'confirmed')
            OR EXISTS (SELECT 1 FROM ludy_kernel.conversation c WHERE c.org_id = ${ctx.orgId}::uuid AND c.party_id = ${booking.party_id}::uuid)) AS known`.execute(ctx.trx);
     const known = facts.count > 0 || seen.rows[0]?.known === true;
     const deal = facts.items[0];
@@ -223,8 +224,8 @@ export const bookingPrepStore = defineCommand({
   handler: async (ctx, input): Promise<{ stored: boolean }> => {
     const setting = await ctx.trx.selectFrom('ludy_crm.deal_setting').select('booking_prep_on').where('org_id', '=', ctx.orgId).executeTakeFirst();
     if (setting?.booking_prep_on !== true) return { stored: false };
-    const booking = await ctx.trx.selectFrom('ludy_crm.booking').select(['id', 'status', 'starts_at', 'party_id', sql<boolean>`prep_starts_at IS NOT DISTINCT FROM starts_at`.as('prepared')]).where('org_id', '=', ctx.orgId).where('id', '=', input.bookingId).forUpdate().executeTakeFirst();
-    if (!booking || booking.status !== 'confirmed' || booking.party_id === null || booking.party_id !== input.partyId) return { stored: false };
+    const booking = await ctx.trx.selectFrom('ludy_crm.booking').select(['id', 'status', 'starts_at', 'party_id', 'party_unverified', sql<boolean>`prep_starts_at IS NOT DISTINCT FROM starts_at`.as('prepared')]).where('org_id', '=', ctx.orgId).where('id', '=', input.bookingId).forUpdate().executeTakeFirst();
+    if (!booking || booking.status !== 'confirmed' || booking.party_id === null || booking.party_unverified || booking.party_id !== input.partyId) return { stored: false };
     const startsAt = new Date(booking.starts_at).getTime();
     if (startsAt !== Date.parse(input.startsAt) || startsAt <= ctx.now.getTime()) return { stored: false };
     if (booking.prepared) return { stored: false };
@@ -296,7 +297,7 @@ export const bookingPrepGet = defineQuery({
       summary: null,
       points: [],
     });
-    if (booking.partyId === null) return none('off', null);
+    if (booking.partyId === null || booking.partyUnverified) return none('off', null);
     const party = await ctx.trx.selectFrom('ludy_kernel.party').select(['id', 'name']).where('org_id', '=', ctx.orgId).where('id', '=', booking.partyId).executeTakeFirst();
     if (!party) return none('off', null);
     const contact = { id: party.id, name: party.name };
