@@ -625,7 +625,8 @@ export async function loadHtkkYearStatements(
   }
 
   const startQuery = balances(ctx, legalEntityId, null, plan.startOfYear, false);
-  const lastYearQuery = balances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, true);
+  // B02 only reads revenue, income and expense accounts (classes 5..8), so restrict the prior-year scan to those prefixes.
+  const lastYearQuery = balances(ctx, legalEntityId, plan.lastYear.from, plan.lastYear.to, true, ['5', '6', '7', '8']);
   const kept = sql<string | null>`COALESCE(dp.duplicate_of, l.party_id)`;
   const isClosing = sql<boolean>`EXISTS (
     SELECT 1 FROM ludy_finance.journal_line AS c

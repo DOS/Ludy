@@ -802,8 +802,8 @@ async function readSkuBreakdown(
     item_name: string | null;
     net_revenue: string;
     cogs: string;
-    is_overflow: boolean;
-    overflow_count: string;
+    is_total: boolean;
+    total_count: string;
   }>`
     WITH doc_rev AS (
       SELECT
@@ -861,14 +861,13 @@ async function readSkuBreakdown(
       UNION SELECT item_id FROM mkt_rev
       UNION SELECT item_id FROM cogs_by_item
     ),
-    ranked AS (
+    active_items AS (
       SELECT
         ai.item_id,
         si.code AS sku_code,
         si.name AS item_name,
         (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) AS net_revenue,
-        COALESCE(cb.cogs, 0) AS cogs,
-        pg_catalog.row_number() OVER (ORDER BY (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) DESC, si.code ASC, ai.item_id ASC) AS rn
+        COALESCE(cb.cogs, 0) AS cogs
       FROM all_items ai
       JOIN ludy_finance.stock_item si
         ON si.org_id = ${ctx.orgId}::uuid AND si.id = ai.item_id
@@ -876,6 +875,12 @@ async function readSkuBreakdown(
       LEFT JOIN mkt_rev mr ON mr.item_id = ai.item_id
       LEFT JOIN cogs_by_item cb ON cb.item_id = ai.item_id
       WHERE (COALESCE(dr.rev, 0) + COALESCE(mr.rev, 0)) <> 0 OR COALESCE(cb.cogs, 0) <> 0
+    ),
+    top_items AS (
+      SELECT item_id, sku_code, item_name, net_revenue, cogs
+      FROM active_items
+      ORDER BY net_revenue DESC, sku_code ASC, item_id ASC
+      LIMIT ${BREAKDOWN_SQL_CAP}
     )
     SELECT
       item_id,
@@ -883,10 +888,9 @@ async function readSkuBreakdown(
       item_name,
       net_revenue::text AS net_revenue,
       cogs::text AS cogs,
-      false AS is_overflow,
-      '0'::text AS overflow_count
-    FROM ranked
-    WHERE rn <= ${BREAKDOWN_SQL_CAP}
+      false AS is_total,
+      '0'::text AS total_count
+    FROM top_items
     UNION ALL
     SELECT
       NULL::uuid AS item_id,
@@ -894,17 +898,21 @@ async function readSkuBreakdown(
       NULL::text AS item_name,
       COALESCE(pg_catalog.sum(net_revenue), 0)::text AS net_revenue,
       COALESCE(pg_catalog.sum(cogs), 0)::text AS cogs,
-      true AS is_overflow,
-      pg_catalog.count(*)::text AS overflow_count
-    FROM ranked
-    WHERE rn > ${BREAKDOWN_SQL_CAP}
-    HAVING pg_catalog.count(*) > 0`.execute(ctx.trx);
+      true AS is_total,
+      pg_catalog.count(*)::text AS total_count
+    FROM active_items`.execute(ctx.trx);
 
   const items: ManagerialPnlSkuInput[] = [];
-  let overflow: ManagerialPnlOverflowInput | null = null;
+  let totalCount = 0;
+  let totalRev = money(0);
+  let totalCogs = money(0);
+  let topRev = money(0);
+  let topCogs = money(0);
   for (const r of rows) {
-    if (r.is_overflow) {
-      overflow = { count: Number(r.overflow_count), netRevenue: r.net_revenue, cogs: r.cogs };
+    if (r.is_total) {
+      totalCount = Number(r.total_count);
+      totalRev = money(r.net_revenue);
+      totalCogs = money(r.cogs);
     } else if (r.item_id !== null && r.sku_code !== null && r.item_name !== null) {
       items.push({
         itemId: r.item_id,
@@ -913,8 +921,15 @@ async function readSkuBreakdown(
         netRevenue: r.net_revenue,
         cogs: r.cogs,
       });
+      topRev = topRev.plus(money(r.net_revenue));
+      topCogs = topCogs.plus(money(r.cogs));
     }
   }
+  const overflowCount = Math.max(0, totalCount - items.length);
+  const overflow: ManagerialPnlOverflowInput | null =
+    overflowCount > 0
+      ? { count: overflowCount, netRevenue: canonical(totalRev.minus(topRev)), cogs: canonical(totalCogs.minus(topCogs)) }
+      : null;
   return { items, overflow };
 }
 
@@ -930,8 +945,8 @@ async function readCustomerBreakdown(
     customer_name: string | null;
     net_revenue: string;
     cogs: string;
-    is_overflow: boolean;
-    overflow_count: string;
+    is_total: boolean;
+    total_count: string;
   }>`
     WITH live_entries AS (
       SELECT
@@ -1023,45 +1038,53 @@ async function readCustomerBreakdown(
         )
       GROUP BY COALESCE(dp.duplicate_of, pd.party_id)
     ),
-    ranked AS (
+    active_customers AS (
       SELECT
         rp.party_id,
         p.name AS customer_name,
         rp.net_revenue,
-        COALESCE(cp.cogs, 0) AS cogs,
-        pg_catalog.row_number() OVER (ORDER BY rp.net_revenue DESC, rp.party_id ASC) AS rn
+        COALESCE(cp.cogs, 0) AS cogs
       FROM rev_by_party rp
       JOIN ludy_kernel.party p
         ON p.org_id = ${ctx.orgId}::uuid AND p.id = rp.party_id
       LEFT JOIN cogs_by_party cp ON cp.party_id = rp.party_id
       WHERE rp.net_revenue <> 0 OR COALESCE(cp.cogs, 0) <> 0
+    ),
+    top_customers AS (
+      SELECT party_id, customer_name, net_revenue, cogs
+      FROM active_customers
+      ORDER BY net_revenue DESC, party_id ASC
+      LIMIT ${BREAKDOWN_SQL_CAP}
     )
     SELECT
       party_id,
       customer_name,
       net_revenue::text AS net_revenue,
       cogs::text AS cogs,
-      false AS is_overflow,
-      '0'::text AS overflow_count
-    FROM ranked
-    WHERE rn <= ${BREAKDOWN_SQL_CAP}
+      false AS is_total,
+      '0'::text AS total_count
+    FROM top_customers
     UNION ALL
     SELECT
       NULL::uuid AS party_id,
       NULL::text AS customer_name,
       COALESCE(pg_catalog.sum(net_revenue), 0)::text AS net_revenue,
       COALESCE(pg_catalog.sum(cogs), 0)::text AS cogs,
-      true AS is_overflow,
-      pg_catalog.count(*)::text AS overflow_count
-    FROM ranked
-    WHERE rn > ${BREAKDOWN_SQL_CAP}
-    HAVING pg_catalog.count(*) > 0`.execute(ctx.trx);
+      true AS is_total,
+      pg_catalog.count(*)::text AS total_count
+    FROM active_customers`.execute(ctx.trx);
 
   const items: ManagerialPnlCustomerInput[] = [];
-  let overflow: ManagerialPnlOverflowInput | null = null;
+  let totalCount = 0;
+  let totalRev = money(0);
+  let totalCogs = money(0);
+  let topRev = money(0);
+  let topCogs = money(0);
   for (const r of rows) {
-    if (r.is_overflow) {
-      overflow = { count: Number(r.overflow_count), netRevenue: r.net_revenue, cogs: r.cogs };
+    if (r.is_total) {
+      totalCount = Number(r.total_count);
+      totalRev = money(r.net_revenue);
+      totalCogs = money(r.cogs);
     } else if (r.party_id !== null && r.customer_name !== null) {
       items.push({
         partyId: r.party_id,
@@ -1070,8 +1093,15 @@ async function readCustomerBreakdown(
         netRevenue: r.net_revenue,
         cogs: r.cogs,
       });
+      topRev = topRev.plus(money(r.net_revenue));
+      topCogs = topCogs.plus(money(r.cogs));
     }
   }
+  const overflowCount = Math.max(0, totalCount - items.length);
+  const overflow: ManagerialPnlOverflowInput | null =
+    overflowCount > 0
+      ? { count: overflowCount, netRevenue: canonical(totalRev.minus(topRev)), cogs: canonical(totalCogs.minus(topCogs)) }
+      : null;
   return { items, overflow };
 }
 
