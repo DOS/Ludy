@@ -145,7 +145,7 @@ export const QUEUES = {
   conversationsReply: 'kernel-conversation-reply',
   // Created by the conversation drafts migration (20261119200000): Vy's draft of a reply to a customer's message, ids only in its data (#2310).
   conversationsDraft: 'kernel-conversation-draft',
-  // Created by the Zalo OA follower broadcast migration (20270517130000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
+  // Created by the Zalo OA follower broadcast migration (20270517220000): sends one approved Zalo OA follower broadcast via channels.publishers.zalo_oa (#8182).
   zaloBroadcastSend: 'kernel-zalo-broadcast-send',
   // Created by the campaign request migration (20261121180000): the AI coworker's draft of an ad campaign, ids only in its data (#2295, W1b).
   adsCampaignDraft: 'ads-campaign-draft',
