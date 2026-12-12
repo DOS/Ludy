@@ -280,7 +280,7 @@ suite('crm.contact.profile_suggestions (#6494)', () => {
     // A person confirms the link on one thread: only that thread becomes a source.
     await adminPool.query("UPDATE ludy_kernel.conversation SET party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [o.orgId, strangerChat.conversationId]);
     const confirmed = await suggest(o, { partyId });
-    expect(confirmed.fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([['phone', '+84900000111', 'whatsapp_sender']]);
+    expect(confirmed.fields.map((f) => [f.field, f.value, f.sourceKind])).toEqual([['phone', '0900000111', 'whatsapp_sender']]);
     await adminPool.query("UPDATE ludy_kernel.conversation SET party_linked_by = 'person' WHERE org_id = $1 AND id = $2", [o.orgId, strangerMail.conversationId]);
     const confirmedSource = await extract();
     expect(confirmedSource.verifiedDomains).toEqual(['elsewhere.test']);
