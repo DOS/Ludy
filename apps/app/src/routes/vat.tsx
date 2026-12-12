@@ -166,7 +166,7 @@ export function InvoiceTable({ invoices, partyLabel, pageSize = VAT_INVOICE_PAGE
       </DataTable>
       {totalPages > 1 && (
         <nav
-          aria-label={tPage('pageNav', { current: f.number(currentPage), total: f.number(totalPages) })}
+          aria-label={`${partyLabel} · ${tPage('pageNav', { current: f.number(currentPage), total: f.number(totalPages) })}`}
           data-testid="vat-invoice-pagination"
           className="mt-3 flex items-center justify-between gap-2">
           <Button

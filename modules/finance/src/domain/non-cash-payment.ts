@@ -105,11 +105,13 @@ export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rule
     let dayTotal = money(0);
     let hasNonBank = false;
     for (const inv of group) {
-      dayTotal = dayTotal.plus(money(inv.total));
-      if (paymentMethodKind(inv.paymentMethod) !== 'bank') hasNonBank = true;
+      const amount = money(inv.total);
+      dayTotal = dayTotal.plus(amount);
+      if (amount.greaterThan(0) && paymentMethodKind(inv.paymentMethod) !== 'bank') hasNonBank = true;
     }
     if (!hasNonBank || !dayTotal.greaterThanOrEqualTo(money(threshold.amount))) continue;
     for (const inv of group) {
+      if (!money(inv.total).greaterThan(0)) continue;
       if (paymentMethodKind(inv.paymentMethod) === 'bank') continue;
       if (!flagged.has(inv.id)) flagged.set(inv.id, 'same_day_total');
     }

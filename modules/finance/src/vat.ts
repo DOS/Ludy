@@ -1345,7 +1345,7 @@ export async function loadVatWorkingTotals(
             sd.sale_date IS NOT NULL
             AND d.invoice_date > ${period.to}::date
             AND (SELECT at FROM closed_at) IS NOT NULL
-            AND d.created_at > (SELECT at FROM closed_at)
+            AND pg_catalog.date_trunc('milliseconds', d.created_at) > pg_catalog.date_trunc('milliseconds', (SELECT at FROM closed_at))
           )
       ) AS output_vat
   `.execute(ctx.trx);

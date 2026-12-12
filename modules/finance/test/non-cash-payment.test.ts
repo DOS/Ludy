@@ -155,4 +155,12 @@ describe('findPaymentChecks: same-day multi-invoice aggregation (#6646)', () => 
     ]);
     expect(flagged.size).toBe(0);
   });
+
+  it('does not flag negative adjustment invoices in a same-day group while still netting them into the day total (#8358)', () => {
+    const flagged = findPaymentChecks([
+      { id: 'inv-bank', issueDate: '2026-05-10', total: '7000000', paymentMethod: 'CK', sellerTaxCode: null, partyId: 'party-adj' },
+      { id: 'inv-credit', issueDate: '2026-05-10', total: '-1000000', paymentMethod: null, sellerTaxCode: null, partyId: 'party-adj' },
+    ]);
+    expect(flagged.size).toBe(0);
+  });
 });
