@@ -11,6 +11,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { GoogleAdsPlatform } from './google.ts';
 import { LinkedInAdsPlatform } from './linkedin-ads.ts';
 import { MetaAdsPlatform } from './meta.ts';
+import { withOAuthHubPlatform, type OAuthHubAdapterOption } from './oauth-hub-adapters.ts';
 import { TikTokAdsPlatform } from './tiktok.ts';
 import { XAdsPlatform } from './x-ads.ts';
 
@@ -44,6 +45,9 @@ export * from './state-readers.ts';
 export * from './sandbox-state.ts';
 export * from './launch-writers.ts';
 export * from './writer.ts';
+export * from './oauth-hub.ts';
+export * from './oauth-hub-connector.ts';
+export * from './oauth-hub-adapters.ts';
 
 // The provider ids a channel connection of an ad account names. `sandbox_ads` is the offline sandbox, `meta_ads` is Meta
 // (plan slice A2); `google_ads`, `linkedin_ads`, `tiktok_ads` and `x_ads` join alongside it.
@@ -149,6 +153,7 @@ export function adPlatforms(options: {
   linkedin?: { clientId: string; clientSecret: string; version?: string };
   tiktok?: boolean | { appId?: string; appSecret?: string; version?: string };
   x?: { clientId: string; clientSecret: string };
+  oauthHub?: OAuthHubAdapterOption;
 }): Readonly<Record<string, AdPlatform>> {
   const out: Record<string, AdPlatform> = {};
   if (options.sandbox) out.sandbox_ads = sandboxAdPlatform(options.now);
@@ -160,6 +165,31 @@ export function adPlatforms(options: {
     out.tiktok_ads = new TikTokAdsPlatform({ ...(version ? { version } : {}), ...(options.now ? { now: options.now } : {}) });
   }
   if (options.x) out.x_ads = new XAdsPlatform({ ...options.x, ...(options.now ? { now: options.now } : {}) });
+  if (options.oauthHub) {
+    const hub = options.oauthHub;
+    const hubSet = new Set<string>(hub.providers);
+    const nowOpt = options.now ? { now: options.now } : {};
+    if (hubSet.has('meta_ads')) {
+      const hubMeta = new MetaAdsPlatform({ appSecret: '', ...(hub.graphVersion ? { graphVersion: hub.graphVersion } : {}), ...nowOpt });
+      out.meta_ads = withOAuthHubPlatform(out.meta_ads ?? hubMeta, hub.client, 'meta_ads', hubMeta);
+    }
+    if (hubSet.has('google_ads')) {
+      const hubGoogle = new GoogleAdsPlatform({ hubBacked: true, ...nowOpt });
+      out.google_ads = withOAuthHubPlatform(out.google_ads ?? hubGoogle, hub.client, 'google_ads', hubGoogle);
+    }
+    if (hubSet.has('linkedin_ads')) {
+      const hubLinkedIn = new LinkedInAdsPlatform({ hubBacked: true, ...nowOpt });
+      out.linkedin_ads = withOAuthHubPlatform(out.linkedin_ads ?? hubLinkedIn, hub.client, 'linkedin_ads', hubLinkedIn);
+    }
+    if (hubSet.has('tiktok_ads')) {
+      const hubTikTok = out.tiktok_ads ?? new TikTokAdsPlatform(nowOpt);
+      out.tiktok_ads = withOAuthHubPlatform(hubTikTok, hub.client, 'tiktok_ads', hubTikTok);
+    }
+    if (hubSet.has('x_ads')) {
+      const hubX = new XAdsPlatform({ hubBacked: true, ...nowOpt });
+      out.x_ads = withOAuthHubPlatform(out.x_ads ?? hubX, hub.client, 'x_ads', hubX);
+    }
+  }
   return out;
 }
 

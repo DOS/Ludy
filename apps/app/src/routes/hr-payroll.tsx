@@ -39,7 +39,7 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Stepper } from '@ludy/ui/components/stepper';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
-import { BankSelect } from '../components/bank-select.tsx';
+import { HrBankExportPanel } from '../components/hr-bank-export-panel.tsx';
 import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.tsx';
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
@@ -57,7 +57,7 @@ import { TimekeepingImportPanel } from '../components/hr-timekeeping-panel.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, Notice, PageCanvas, PageHeader, TableSkeleton, TOTAL_RULE } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { apiFetch, client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { expenseReimbursementOf, splitBonusAndRetroPay } from '../lib/hr-payslip.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { cashAccountChoices } from '../lib/vouchers.ts';
@@ -817,88 +817,6 @@ export function Settlement({ runId }: { runId: string }) {
             s.posting.status !== 'reversed' && <p className="mt-2 text-sm text-muted-foreground">{t('settlePayAfterPosting')}</p>
           )}
         </>
-      )}
-    </Card>
-  );
-}
-
-// The bank bulk-salary file of an approved month (#2532): one file for one bank, chosen from the bank list (#2897); the file holds the people whose record names that bank. A sensitive read (names and account numbers): the server asks for a second factor used in the last 5
-// minutes and the action that was refused runs again once it is verified. Ludy never makes a transfer; the accountant uploads the file to the bank. A saved template of the run's legal entity (#2893, the
-// screen "Mẫu file lương") may be chosen: the file then follows its columns, headers and remark; without one the generic layout is used.
-function BankFile({ runId, month, legalEntityId }: { runId: string; month: string; legalEntityId: string }) {
-  const t = useTranslations('hrPayroll');
-  const [bank, setBank] = useState('');
-  const [templateId, setTemplateId] = useState('');
-  const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
-  const templates = useQuery(orpc.hr.payroll.bankTemplates.list.queryOptions({ input: { legalEntityId } }));
-  const download = useMutation({
-    onMutate: () => setDownloadedFile(null),
-    mutationFn: async () => {
-      const response = await apiFetch(`/api/payroll-bank-file/${runId}.xlsx?bank=${encodeURIComponent(bank)}${templateId === '' ? '' : `&template=${encodeURIComponent(templateId)}`}`);
-      const filename = t('bankFileName', { month, bank: bank.toLowerCase() });
-      const url = URL.createObjectURL(await response.blob());
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
-      return filename;
-    },
-    onSuccess: (filename) => setDownloadedFile(filename),
-  });
-  const stepUp = isStepUpRequired(download.error);
-  return (
-    <Card id="hr-payroll-bank-file" tabIndex={-1} padding="md" className="mt-6 block outline-none print:hidden" aria-label={t('bankFileTitle')} data-testid="hr-bank-file">
-      <h3 className="mb-1 text-sm font-semibold">{t('bankFileTitle')}</h3>
-      <p className="mb-3 text-sm text-muted-foreground" data-testid="hr-bank-file-hint">
-        {t('bankFileHint')}
-      </p>
-      {templates.error && (
-        <div className="mb-3">
-          <LoadError error={templates.error} refetch={templates.refetch} isFetching={templates.isFetching} />
-        </div>
-      )}
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="space-y-1">
-          <Label htmlFor="hr-bank-name">{t('bankFileBank')}</Label>
-          <BankSelect
-            id="hr-bank-name"
-            value={bank}
-            onChange={(nextBank) => {
-              setBank(nextBank);
-              setDownloadedFile(null);
-            }}
-          />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="hr-bank-template">{t('bankFileTemplate')}</Label>
-          <NativeSelect
-            id="hr-bank-template"
-            value={templateId}
-            onChange={(e) => {
-              setTemplateId(e.target.value);
-              setDownloadedFile(null);
-            }}
-            data-testid="hr-bank-template-select"
-          >
-            <NativeSelectOption value="">{t('bankFileTemplateGeneric')}</NativeSelectOption>
-            {(templates.data ?? []).map((template) => (
-              <NativeSelectOption key={template.id} value={template.id}>
-                {template.name}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-        </div>
-        <Button variant="outline" loading={download.isPending} disabled={bank === ''} onClick={() => download.mutate()} data-testid="hr-bank-file-download">
-          {t('bankFileDownload')}
-        </Button>
-      </div>
-      {stepUp && <StepUpPrompt action={t('bankFileStepUp')} onVerified={() => download.mutate()} onCancel={() => download.reset()} />}
-      {download.error && !stepUp && <ErrorText>{errorMessage(download.error)}</ErrorText>}
-      {downloadedFile && (
-        <div className="mt-3" data-testid="hr-bank-file-notice">
-          <Notice>{t('bankFileDownloaded', { filename: downloadedFile })}</Notice>
-        </div>
       )}
     </Card>
   );
@@ -1673,7 +1591,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       )}
       {!draft && <p className="mt-4 text-sm text-muted-foreground">{t('frozenNote')}</p>}
       {s.run.status === 'approved' && <Settlement runId={runId} />}
-      {s.run.status === 'approved' && <BankFile runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
+      {s.run.status === 'approved' && <HrBankExportPanel runId={runId} month={s.run.month} legalEntityId={s.run.legalEntityId} />}
       {s.run.status === 'approved' && <HrPayrollVietQrPanel runId={runId} month={s.run.month} />}
       {!draft && <HrPayslipPublishPanel runId={runId} runStatus={s.run.status} canManage={true} />}
       {!draft && <HrPayslipEmailPanel runId={runId} />}

@@ -6,7 +6,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { HR_BANK_CONTENT_MAX, HR_BANK_HEADER_MAX, HR_BANK_NAME_MAX, type HrBankTemplate } from '@ludy/kernel-contract';
+import {
+  HR_BANK_CONTENT_MAX,
+  HR_BANK_HEADER_MAX,
+  HR_BANK_NAME_MAX,
+  HR_VN_BANK_PRESET_CODES,
+  type HrBankTemplate,
+  type HrVnBankPresetCode,
+} from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
@@ -14,13 +21,23 @@ import { Label } from '@ludy/ui/components/label';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, ErrorText, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { blankTemplateForm, formOfTemplate, moveColumn, templateInput, templateProblems, type TemplateForm } from '../lib/bank-template.ts';
+import { blankTemplateForm, formOfTemplate, moveColumn, presetTemplateForm, templateInput, templateProblems, type TemplateForm } from '../lib/bank-template.ts';
 
 const refresh = () => queryClient.invalidateQueries({ queryKey: orpc.hr.payroll.bankTemplates.key() });
 
-function TemplateEditor({ template, onClose }: { template: HrBankTemplate | null; onClose: () => void }) {
+function TemplateEditor({
+  template,
+  initialPreset,
+  onClose,
+}: {
+  template: HrBankTemplate | null;
+  initialPreset?: HrVnBankPresetCode | undefined;
+  onClose: () => void;
+}) {
   const t = useTranslations('hrBankTemplates');
-  const [form, setForm] = useState<TemplateForm>(() => (template ? formOfTemplate(template) : blankTemplateForm()));
+  const [form, setForm] = useState<TemplateForm>(() =>
+    template ? formOfTemplate(template) : initialPreset ? presetTemplateForm(initialPreset) : blankTemplateForm(),
+  );
   const problems = templateProblems(form);
   const save = useMutation({
     mutationFn: () => {
@@ -36,6 +53,25 @@ function TemplateEditor({ template, onClose }: { template: HrBankTemplate | null
   return (
     <Card className="mb-6 block p-4" aria-label={t('formTitle')} data-testid="hr-bank-template-form">
       <h2 className="text-base font-medium text-foreground">{template ? t('editTitle') : t('newTitle')}</h2>
+      <div className="mt-3 space-y-2 rounded-lg border bg-muted/40 p-3">
+        <p className="text-xs font-medium text-foreground">{t('presetsTitle')}</p>
+        <p className="text-xs text-muted-foreground">{t('presetsHint')}</p>
+        <div className="flex flex-wrap gap-2" data-testid="hr-bank-template-form-presets">
+          {HR_VN_BANK_PRESET_CODES.map((code) => (
+            <Button
+              key={code}
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11"
+              onClick={() => setForm(presetTemplateForm(code))}
+              data-testid={`hr-bank-template-preset-${code}`}
+            >
+              {t('presetButton', { code })}
+            </Button>
+          ))}
+        </div>
+      </div>
       <div className="mt-3 space-y-1">
         <Label htmlFor="hr-bank-name">{t('name')}</Label>
         <Input id="hr-bank-name" value={form.name} maxLength={HR_BANK_NAME_MAX} aria-invalid={problems.has('name')} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} data-testid="hr-bank-name" />
@@ -85,7 +121,7 @@ export function HrBankTemplatesContent() {
   const t = useTranslations('hrBankTemplates');
   const list = useQuery(orpc.hr.payroll.bankTemplates.list.queryOptions({ input: {} }));
   // A template being edited, or a new one: the editor is keyed so each opens fresh.
-  const [editing, setEditing] = useState<{ template: HrBankTemplate | null } | null>(null);
+  const [editing, setEditing] = useState<{ template: HrBankTemplate | null; preset?: HrVnBankPresetCode | undefined } | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const remove = useMutation({
     mutationFn: (templateId: string) => client.hr.payroll.bankTemplates.delete({ templateId }),
@@ -110,7 +146,36 @@ export function HrBankTemplatesContent() {
           </Button>
         }
       />
-      {editing && <TemplateEditor key={editing.template?.id ?? 'new'} template={editing.template} onClose={() => setEditing(null)} />}
+      {editing === null && (
+        <Card className="mb-6 block p-4" data-testid="hr-bank-presets-bar">
+          <div className="space-y-1">
+            <h2 className="text-sm font-medium text-foreground">{t('presetsTitle')}</h2>
+            <p className="text-xs text-muted-foreground">{t('presetsHint')}</p>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {HR_VN_BANK_PRESET_CODES.map((code) => (
+              <Button
+                key={code}
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => setEditing({ template: null, preset: code })}
+                data-testid={`hr-bank-preset-new-${code}`}
+              >
+                {t('presetButton', { code })}
+              </Button>
+            ))}
+          </div>
+        </Card>
+      )}
+      {editing && (
+        <TemplateEditor
+          key={editing.template?.id ?? (editing.preset ? `new-${editing.preset}` : 'new')}
+          template={editing.template}
+          initialPreset={editing.preset}
+          onClose={() => setEditing(null)}
+        />
+      )}
       {list.isPending ? (
         <TableSkeleton columns={4} />
       ) : list.error ? (

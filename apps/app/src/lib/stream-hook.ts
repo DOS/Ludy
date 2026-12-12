@@ -2,7 +2,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { fetchStreamTicket, queryClient } from './api.ts';
 import { getConfig } from './auth.ts';
-import { invalidateHint, startStreamClient, type EventSourceLike } from './stream.ts';
+import { createHintBatcher, invalidateHints, startStreamClient, type EventSourceLike } from './stream.ts';
 
 let live = false;
 const listeners = new Set<() => void>();
@@ -36,17 +36,26 @@ export function pollEvery(streamLive: boolean, fallback: number, whileLive: numb
 export function useInvalidationStream(slug: string): void {
   useEffect(() => {
     if (!getConfig().stream || typeof EventSource === 'undefined') return;
+    // A burst of hints refreshes once (#8172); anything that waits is flushed before a full refresh and when the stream stops, so no hint is dropped.
+    const batch = createHintBatcher({ flush: (hints) => void invalidateHints(queryClient, hints) });
     const stop = startStreamClient({
       ticket: () => fetchStreamTicket(slug),
       open: (url) => new EventSource(url) as unknown as EventSourceLike,
-      hint: (hint) => void invalidateHint(queryClient, hint),
-      resync: () => void queryClient.invalidateQueries(),
+      hint: batch.add,
+      resync: () => {
+        batch.flush();
+        void queryClient.invalidateQueries();
+      },
       // A normal call then signs out, leaves the org or asks for MFA (the query cache's error handler).
-      accessChanged: () => void queryClient.invalidateQueries(),
+      accessChanged: () => {
+        batch.flush();
+        void queryClient.invalidateQueries();
+      },
       live: setLive,
     });
     return () => {
       stop();
+      batch.flush();
       setLive(false);
     };
   }, [slug]);

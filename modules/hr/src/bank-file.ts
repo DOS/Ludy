@@ -20,7 +20,21 @@
 //
 // `hr.payroll.bank_file.export` is the audit row of a downloaded file: the run and a count, never a name, an account number or an amount. The route writes it before it answers, so no row, no download.
 import type { MemberRole } from '@ludy/db';
-import { HR_BANK_FILE_COLUMNS, HR_BANK_FILE_HEADERS, HR_BANK_FILE_MAX_PEOPLE, zHrBankFileExport, zHrBankFileQuery, zHrBankLayout, type HrBankFile, type HrBankFileColumn, type HrBankFileExport } from '@ludy/kernel-contract';
+import {
+  HR_BANK_FILE_COLUMNS,
+  HR_BANK_FILE_HEADERS,
+  HR_BANK_FILE_MAX_PEOPLE,
+  getVnBankPresetLayout,
+  zHrBankFileExport,
+  zHrBankFileQuery,
+  zHrBankFileSummaryQuery,
+  zHrBankLayout,
+  type HrBankFile,
+  type HrBankFileColumn,
+  type HrBankFileExport,
+  type HrBankFileSummary,
+  type HrBankLayout,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa } from '@ludy/kernel-runtime';
 import { Decimal, bankByCode, money } from '@ludy/l10n-vn';
 import { ACCOUNT_PLACE, subjectOf } from './employees.ts';
@@ -33,6 +47,95 @@ const APPROVED = ['approved'] as const;
 // "03/2026", as a bank's remark line writes the month.
 const monthText = (month: string): string => `${month.slice(5, 7)}/${month.slice(0, 4)}`;
 const clean = cleanPayrollText;
+
+function resolveBankLayout(layout: HrBankLayout, month: string): { columns: HrBankFileColumn[]; headers: string[]; content: string } {
+  return {
+    columns: layout.columns.map((c) => (c.key === 'sequence' ? 'seq' : c.key)),
+    // A header that is nothing but control characters shows the generic header of its column instead.
+    headers: layout.columns.map((c) => clean(c.header) || HR_BANK_FILE_HEADERS[c.key === 'sequence' ? 'seq' : c.key]),
+    content: clean(layout.content.replaceAll('{month}', monthText(month))),
+  };
+}
+
+export const bankFileSummary = defineQuery({
+  name: 'hr.payroll.bank_file.summary',
+  input: zHrBankFileSummaryQuery,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) => ({ type: 'hr.payroll_run', id: input.runId }),
+  auditDetail: () => ({ kind: 'bank_file_summary' }),
+  handler: async (ctx, input): Promise<HrBankFileSummary> => {
+    const run = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'legal_entity_id', 'month', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) throw new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương này');
+    if (!(APPROVED as readonly string[]).includes(run.status)) {
+      throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ bảng lương đã được duyệt mới xuất được file chuyển lương');
+    }
+    const lines = await ctx.trx
+      .selectFrom('ludy_hr.payroll_line')
+      .select(['employee_id', 'net', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', run.id)
+      .execute();
+    const totalOf = new Map<string, InstanceType<typeof Decimal>>();
+    for (const line of lines) {
+      if (line.status !== 'calculated' || line.net === null) continue;
+      totalOf.set(line.employee_id, (totalOf.get(line.employee_id) ?? new Decimal(0)).plus(money(line.net)));
+    }
+    const ids = [...totalOf.entries()].filter(([, n]) => n.greaterThan(0)).map(([id]) => id);
+    if (ids.length === 0) {
+      return {
+        runId: run.id,
+        month: run.month,
+        totalPayablePeople: 0,
+        missingAccountCount: 0,
+        missingBankCount: 0,
+        byBank: [],
+      };
+    }
+    const employees = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'erased_at', 'bank_account_sealed', 'bank_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', ids)
+      .execute();
+    if (employees.length !== new Set(ids).size) {
+      throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 409, 'Một dòng lương nêu một nhân viên không còn trong danh sách');
+    }
+    const byId = new Map(employees.map((e) => [e.id, e]));
+    let missingAccountCount = 0;
+    let missingBankCount = 0;
+    const bankCounts = new Map<string, { bankCode: string; bankShortName: string; count: number }>();
+    for (const id of ids) {
+      const emp = byId.get(id);
+      if (!emp || emp.erased_at !== null || emp.bank_account_sealed === null) {
+        missingAccountCount += 1;
+      }
+      const code = emp && emp.erased_at === null ? emp.bank_code : null;
+      const bank = code !== null ? bankByCode(code) : undefined;
+      if (!bank) {
+        missingBankCount += 1;
+      } else {
+        const current = bankCounts.get(bank.code);
+        if (current) current.count += 1;
+        else bankCounts.set(bank.code, { bankCode: bank.code, bankShortName: bank.shortName, count: 1 });
+      }
+    }
+    const byBank = [...bankCounts.values()].sort((a, b) => b.count - a.count || a.bankCode.localeCompare(b.bankCode));
+    return {
+      runId: run.id,
+      month: run.month,
+      totalPayablePeople: ids.length,
+      missingAccountCount,
+      missingBankCount,
+      byBank,
+    };
+  },
+});
 
 export const bankFileGet = defineQuery({
   name: 'hr.payroll.bank_file.get',
@@ -51,18 +154,15 @@ export const bankFileGet = defineQuery({
     const run = await ctx.trx.selectFrom('ludy_hr.payroll_run').select(['id', 'legal_entity_id', 'month', 'status', 'approval']).where('org_id', '=', ctx.orgId).where('id', '=', input.runId).executeTakeFirst();
     if (!run) throw new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương này');
     if (!(APPROVED as readonly string[]).includes(run.status)) throw new DomainError('HR_RUN_NOT_APPROVED', 409, 'Chỉ bảng lương đã được duyệt mới xuất được file chuyển lương');
-    // The saved template, if one is chosen: of this run's legal entity, found by the caller's own row policies (another org's or another entity's is not found), and a valid layout.
-    let template: { columns: HrBankFileColumn[]; headers: string[]; content: string } | null = null;
+    // Saved template or built-in VN bank preset: resolved to columns, headers, and cleaned `{month}` content.
+    let resolvedLayout: { columns: HrBankFileColumn[]; headers: string[]; content: string } | null = null;
     if (input.templateId !== undefined) {
       const row = await ctx.trx.selectFrom('ludy_hr.payroll_bank_template').select(['legal_entity_id', 'layout']).where('org_id', '=', ctx.orgId).where('id', '=', input.templateId).executeTakeFirst();
       const layout = row && row.legal_entity_id === run.legal_entity_id ? zHrBankLayout.safeParse(row.layout) : null;
       if (!layout?.success) throw new DomainError('HR_BANK_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu file này');
-      template = {
-        columns: layout.data.columns.map((c) => (c.key === 'sequence' ? 'seq' : c.key)),
-        // A header that is nothing but control characters shows the generic header of its column instead.
-        headers: layout.data.columns.map((c) => clean(c.header) || HR_BANK_FILE_HEADERS[c.key === 'sequence' ? 'seq' : c.key]),
-        content: clean(layout.data.content.replaceAll('{month}', monthText(run.month))),
-      };
+      resolvedLayout = resolveBankLayout(layout.data, run.month);
+    } else if (input.preset !== undefined) {
+      resolvedLayout = resolveBankLayout(getVnBankPresetLayout(input.preset), run.month);
     }
     const lines = await ctx.trx
       .selectFrom('ludy_hr.payroll_line')
@@ -94,27 +194,54 @@ export const bankFileGet = defineQuery({
     if (noBank > 0) throw new DomainError('HR_BANK_CODE_MISSING', 422, `${noBank} người trong bảng lương chưa có ngân hàng; hãy chọn ngân hàng cho họ rồi xuất lại`, { missing: noBank });
     // Nothing is lost across the files: every bank's amounts together are the net pay frozen with the run's approval, to the dong, or there is no file at all.
     verifyApprovedNetTotal(runTotal, run.approval);
-    // The people of this bank: the file. The others are in the files of their banks.
-    const mine = paid.filter((l) => byId.get(l.employee_id)?.bank_code === bank.code);
-    if (mine.length === 0) throw new DomainError('HR_BANK_FILE_NO_PEOPLE', 422, 'Không có ai trong bảng lương này nhận lương qua ngân hàng này');
-    if (mine.length > HR_BANK_FILE_MAX_PEOPLE) throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_BANK_FILE_MAX_PEOPLE} người của ngân hàng này trong bảng lương; không xuất được một lần`);
-    // Only this file's account numbers are opened, in one batch, after the audit row.
-    const items = mine.map((l) => ({ sealed: (byId.get(l.employee_id) as { bank_account_sealed: string }).bank_account_sealed, place: ACCOUNT_PLACE, ref: subjectOf(l.employee_id) }));
+    const scope = input.scope;
+    const targetLines = scope === 'all_employees' ? paid : paid.filter((l) => byId.get(l.employee_id)?.bank_code === bank.code);
+    if (targetLines.length === 0) throw new DomainError('HR_BANK_FILE_NO_PEOPLE', 422, 'Không có ai trong bảng lương này nhận lương qua ngân hàng này');
+    if (targetLines.length > HR_BANK_FILE_MAX_PEOPLE) throw new DomainError('EXPORT_TOO_LARGE', 422, `Có hơn ${HR_BANK_FILE_MAX_PEOPLE} người trong phạm vi xuất của bảng lương; không xuất được một lần`);
+    // Only the exported scope's account numbers are opened, in one batch, after the audit row.
+    const items = targetLines.map((l) => {
+      const emp = byId.get(l.employee_id);
+      if (!emp || emp.erased_at !== null || emp.bank_account_sealed === null) {
+        throw new DomainError('HR_BANK_ACCOUNT_MISSING', 422, '1 người trong bảng lương chưa có số tài khoản ngân hàng; hãy bổ sung rồi xuất lại', { missing: 1 });
+      }
+      return { sealed: emp.bank_account_sealed, place: ACCOUNT_PLACE, ref: subjectOf(l.employee_id) };
+    });
     const opened = await ctx.openMany(items);
     // A key shredded since the check (an erasure in between) reads as erased: the same refusal.
     // (an account that is nothing but spaces or control characters is no account)
     const gone = opened.filter((v) => typeof v !== 'string' || clean(v.replace(/\s+/g, '')) === '').length;
     if (gone > 0) throw new DomainError('HR_BANK_ACCOUNT_MISSING', 422, `${gone} người trong bảng lương chưa có số tài khoản ngân hàng; hãy bổ sung rồi xuất lại`, { missing: gone });
-    const content = template !== null && template.content !== '' ? template.content : `Luong thang ${monthText(run.month)}`;
-    const rows = mine
-      .map((l, i) => ({ name: clean((byId.get(l.employee_id) as { display_name: string }).display_name), account: clean(String(opened[i]).replace(/\s+/g, '')), amount: money(l.net as string).toFixed() }))
+    const content = resolvedLayout !== null && resolvedLayout.content !== '' ? resolvedLayout.content : `Luong thang ${monthText(run.month)}`;
+    const rows = targetLines
+      .map((l, i) => {
+        const emp = byId.get(l.employee_id);
+        const empBank = emp?.bank_code ? bankByCode(emp.bank_code) : undefined;
+        return {
+          name: clean(emp?.display_name ?? ''),
+          account: clean(String(opened[i] ?? '').replace(/\s+/g, '')),
+          bank: empBank?.shortName ?? emp?.bank_code ?? '',
+          amount: money(l.net ?? '0').toFixed(),
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name, 'vi') || a.account.localeCompare(b.account))
-      // The bank cell is the list's short name, never text a person typed.
-      .map((r, i) => ({ seq: String(i + 1), name: r.name, account: r.account, bank: bank.shortName, amount: r.amount, content }));
+      // Each row's bank cell is the employee's own short name from VN_BANKS, never free text.
+      .map((r, i) => ({ seq: String(i + 1), name: r.name, account: r.account, bank: r.bank, amount: r.amount, content }));
     const total = rows.reduce((acc, r) => acc.plus(r.amount), new Decimal(0));
-    const columns = template?.columns ?? input.columns ?? [...HR_BANK_FILE_COLUMNS];
-    const headers = template?.headers ?? columns.map((c) => HR_BANK_FILE_HEADERS[c]);
-    return { runId: run.id, month: run.month, bankCode: bank.code, columns, headers, rows, total: total.toFixed(), otherPeople: paid.length - mine.length };
+    if (scope === 'all_employees') verifyApprovedNetTotal(total, run.approval);
+    const columns = resolvedLayout?.columns ?? input.columns ?? [...HR_BANK_FILE_COLUMNS];
+    const headers = resolvedLayout?.headers ?? columns.map((c) => HR_BANK_FILE_HEADERS[c]);
+    return {
+      runId: run.id,
+      month: run.month,
+      bankCode: bank.code,
+      scope,
+      preset: input.preset ?? null,
+      columns,
+      headers,
+      rows,
+      total: total.toFixed(),
+      otherPeople: scope === 'all_employees' ? 0 : paid.length - targetLines.length,
+    };
   },
 });
 
@@ -131,4 +258,4 @@ export const bankFileExport = defineCommand({
 });
 
 export const hrBankFileCommands = [bankFileExport];
-export const hrBankFileQueries = [bankFileGet];
+export const hrBankFileQueries = [bankFileGet, bankFileSummary];

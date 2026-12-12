@@ -1473,6 +1473,8 @@ export const zVatInvoice = z.object({
   total: zMoney,
   rates: z.array(zRateAmounts),
   warnings: z.array(zVatWarning),
+  // Why this invoice has VAT in the 'other' rate bucket (#8166): a KHAC rate or one Ludy cannot read. Absent when it has none.
+  otherRate: z.enum(['khac', 'unreadable']).optional(),
   correction: zVatCorrection.nullable().default(null),
 });
 const zVatSide = z.object({

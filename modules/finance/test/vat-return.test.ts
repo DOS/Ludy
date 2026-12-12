@@ -10,6 +10,7 @@ import {
   documentVatByRate,
   form01Indicators,
   normalizeVatRate,
+  otherRateCause,
   previousVatPeriods,
   reducedRateApplies,
   sideTotals,
@@ -333,5 +334,19 @@ describe('previousVatPeriods (#1400)', () => {
     // A quarter looks for the quarter before first.
     expect(previousVatPeriods(vatPeriod('2026-Q3'))).toEqual(['2026-Q2', '2026-06']);
     expect(previousVatPeriods(vatPeriod('2026-Q1'))).toEqual(['2025-Q4', '2025-12']);
+  });
+});
+
+describe('otherRateCause (#8166)', () => {
+  it('says khac for a KHAC rate, unreadable for another unplaceable one, null when every rate is placed', () => {
+    expect(otherRateCause({ lines: [line('1000000', 'KHAC:3.5%')] })).toBe('khac');
+    expect(otherRateCause({ lines: [line('1000000', '10%'), line('1000', 'khac')] })).toBe('khac');
+    expect(otherRateCause({ lines: [line('1000000', null)] })).toBe('unreadable');
+    expect(otherRateCause({ lines: [line('1000000', '7%')] })).toBe('unreadable');
+    expect(otherRateCause({ lines: [line('1000000', '10%')] })).toBeNull();
+  });
+
+  it('reads the invoice own VAT table too', () => {
+    expect(otherRateCause({ lines: [], invoiceRates: [{ rate: 'KHAC:5.26%', taxable: '1000', vat: '52' }] })).toBe('khac');
   });
 });

@@ -14,6 +14,17 @@ export const HR_BANK_NAME_MAX = 80;
 export const HR_BANK_HEADER_MAX = 60;
 export const HR_BANK_CONTENT_MAX = 140;
 
+/** Built-in Vietnamese bank bulk-salary presets (S20-3, #8139). */
+export const HR_VN_BANK_PRESET_CODES = ['VCB', 'TCB', 'BIDV', 'MB'] as const;
+export type HrVnBankPresetCode = (typeof HR_VN_BANK_PRESET_CODES)[number];
+export type HrVnBankPresetBankCode = 'VCB' | 'TCB' | 'BIDV' | 'MBB';
+
+export interface HrVnBankPreset {
+  bankCode: HrVnBankPresetBankCode;
+  defaultName: string;
+  layout: HrBankLayout;
+}
+
 // No NUL character: the database refuses it in text and in jsonb, which would otherwise surface as a server error.
 const noNul = (value: string): boolean => !value.includes('\u0000');
 const zName = z.string().trim().min(1).max(HR_BANK_NAME_MAX).refine(noNul, 'no NUL character');
@@ -32,6 +43,78 @@ export const zHrBankLayout = z
   })
   .refine((layout) => new Set(layout.columns.map((c) => c.key)).size === HR_BANK_COLUMNS.length, { message: 'each column once', path: ['columns'] });
 export type HrBankLayout = z.infer<typeof zHrBankLayout>;
+
+/** Canonical Vietnamese bulk-salary portal layouts for Vietcombank (VCB), Techcombank (TCB), BIDV, and MBBank (MB -> VN_BANKS code MBB). */
+export const HR_VN_BANK_PRESETS: Record<HrVnBankPresetCode, HrVnBankPreset> = {
+  VCB: {
+    bankCode: 'VCB',
+    defaultName: 'Vietcombank (VCB)',
+    layout: {
+      columns: [
+        { key: 'sequence', header: 'STT' },
+        { key: 'name', header: 'Ten nguoi huong' },
+        { key: 'account', header: 'So tai khoan' },
+        { key: 'bank', header: 'Ngan hang thu huong' },
+        { key: 'amount', header: 'So tien' },
+        { key: 'content', header: 'Noi dung thanh toan' },
+      ],
+      content: 'Chi luong thang {month}',
+    },
+  },
+  TCB: {
+    bankCode: 'TCB',
+    defaultName: 'Techcombank (TCB)',
+    layout: {
+      columns: [
+        { key: 'sequence', header: 'STT' },
+        { key: 'account', header: 'So tai khoan thu huong' },
+        { key: 'name', header: 'Ten nguoi thu huong' },
+        { key: 'bank', header: 'Ngan hang nhan' },
+        { key: 'amount', header: 'So tien (VND)' },
+        { key: 'content', header: 'Dien giai' },
+      ],
+      content: 'Thanh toan luong thang {month}',
+    },
+  },
+  BIDV: {
+    bankCode: 'BIDV',
+    defaultName: 'BIDV',
+    layout: {
+      columns: [
+        { key: 'sequence', header: 'STT' },
+        { key: 'account', header: 'Tai khoan thu huong' },
+        { key: 'name', header: 'Ten don vi/Ca nhan thu huong' },
+        { key: 'amount', header: 'So tien chi' },
+        { key: 'bank', header: 'Ten ngan hang thu huong' },
+        { key: 'content', header: 'Noi dung chi luong' },
+      ],
+      content: 'Chi tra luong thang {month}',
+    },
+  },
+  MB: {
+    bankCode: 'MBB',
+    defaultName: 'MB Bank (MB)',
+    layout: {
+      columns: [
+        { key: 'sequence', header: 'STT' },
+        { key: 'name', header: 'Ho ten nguoi thu huong' },
+        { key: 'amount', header: 'So tien giao dich' },
+        { key: 'account', header: 'So tai khoan nhan' },
+        { key: 'bank', header: 'Ngan hang thu huong (CITAD/NAPAS)' },
+        { key: 'content', header: 'Noi dung chuyen khoan' },
+      ],
+      content: 'MB chi luong thang {month}',
+    },
+  },
+};
+
+export function getVnBankPresetLayout(code: HrVnBankPresetCode): HrBankLayout {
+  const preset = HR_VN_BANK_PRESETS[code];
+  return {
+    columns: preset.layout.columns.map((c) => ({ key: c.key, header: c.header })),
+    content: preset.layout.content,
+  };
+}
 
 export const zHrBankTemplate = z.strictObject({ id: zId, legalEntityId: zId, name: z.string(), layout: zHrBankLayout, updatedAt: z.string() });
 export type HrBankTemplate = z.infer<typeof zHrBankTemplate>;

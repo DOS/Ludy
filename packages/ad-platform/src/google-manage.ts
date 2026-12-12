@@ -16,7 +16,7 @@ import {
   googleMicrosToAmount,
   googleWriteError,
   parseGoogleWriteSecret,
-  type GoogleWriteAppConfig,
+  type GoogleWriteClientConfig,
 } from './google-write-connector.ts';
 import type { AdWriter, AdWriterAccount } from './writer.ts';
 
@@ -57,26 +57,28 @@ function validTargetId(object: ManageTarget): boolean {
   return NUMERIC_ID.test(object.id);
 }
 
-export interface GoogleAdManagerOptions extends GoogleWriteAppConfig {
+export type GoogleAdManagerOptions = GoogleWriteClientConfig & {
   writer: Pick<AdWriter, 'setStatus'>;
   activator: AdActivator;
   version?: string;
   fetch?: Fetch;
   now?: () => Date;
-}
+};
 
 export class GoogleAdManager implements AdManager {
   private readonly client: GoogleWriteReadClient;
   private readonly fetch: Fetch;
   private readonly developerToken: string;
+  private readonly hubBacked: boolean;
   private readonly version: string;
   private readonly now: () => Date;
   private readonly writer: Pick<AdWriter, 'setStatus'>;
   private readonly activator: AdActivator;
 
   constructor(options: GoogleAdManagerOptions) {
+    this.hubBacked = 'hubBacked' in options && options.hubBacked === true;
     this.version = options.version ?? GOOGLE_WRITE_API_VERSION;
-    this.developerToken = options.developerToken;
+    this.developerToken = options.developerToken ?? '';
     this.fetch = googleHostsOnly(options.fetch);
     this.client = new GoogleWriteReadClient(options, options.fetch, this.version);
     this.now = options.now ?? (() => new Date());
@@ -84,12 +86,13 @@ export class GoogleAdManager implements AdManager {
     this.activator = options.activator;
   }
 
-  private async mutate(accessToken: string, customerId: string, resource: string, operations: unknown[]): Promise<void> {
+  private async mutate(accessToken: string, customerId: string, resource: string, operations: unknown[], developerToken?: string): Promise<void> {
+    const devToken = developerToken ?? this.developerToken;
     const response = await this.fetch(`https://googleads.googleapis.com/${this.version}/customers/${customerId}/${resource}:mutate`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${accessToken}`,
-        'developer-token': this.developerToken,
+        ...(devToken !== '' ? { 'developer-token': devToken } : {}),
         accept: 'application/json',
         'content-type': 'application/json',
       },
@@ -107,18 +110,21 @@ export class GoogleAdManager implements AdManager {
   }
 
   async setBudget(secret: string, object: ManageTarget, account: AdWriterAccount, dailyBudget: string): Promise<void> {
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     if (object.level !== 'ad_set') throw new AdPlatformError('bad_request', 'LEVEL_NOT_MANAGEABLE');
     if (!NUMERIC_ID.test(object.id)) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     const amountMicros = googleAmountToMicros(dailyBudget, account.currency);
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const rows = await this.client.search(
         accessToken,
         customerId,
         `SELECT ad_group.id, campaign.campaign_budget FROM ad_group WHERE ad_group.id = ${object.id}`,
+        undefined,
+        parsed.developerToken,
       );
       const budgetResourceName = objectOf(rows[0]?.campaign).campaignBudget;
       if (typeof budgetResourceName !== 'string' || !budgetResourceName.startsWith(`customers/${customerId}/campaignBudgets/`)) {
@@ -126,14 +132,15 @@ export class GoogleAdManager implements AdManager {
       }
       await this.mutate(accessToken, customerId, 'campaignBudgets', [
         { update: { resourceName: budgetResourceName, amountMicros }, updateMask: 'amountMicros' },
-      ]);
+      ], parsed.developerToken);
     } catch (error) {
       throw googleWriteError(error, this.now);
     }
   }
 
   async setEndTime(secret: string, object: ManageTarget, endTime: string): Promise<void> {
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     if (object.level !== 'ad_set') throw new AdPlatformError('bad_request', 'LEVEL_NOT_MANAGEABLE');
     if (!NUMERIC_ID.test(object.id)) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
     const match = ISO_DATETIME.exec(endTime);
@@ -141,11 +148,13 @@ export class GoogleAdManager implements AdManager {
     const endDate = shiftCalendarDay(match[1] as string, -1);
     const endDateTime = `${endDate} 23:59:59`;
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const rows = await this.client.search(
         accessToken,
         customerId,
         `SELECT ad_group.id, campaign.resource_name FROM ad_group WHERE ad_group.id = ${object.id}`,
+        undefined,
+        parsed.developerToken,
       );
       const campaignResourceName = objectOf(rows[0]?.campaign).resourceName;
       if (typeof campaignResourceName !== 'string' || !campaignResourceName.startsWith(`customers/${customerId}/campaigns/`)) {
@@ -153,25 +162,28 @@ export class GoogleAdManager implements AdManager {
       }
       await this.mutate(accessToken, customerId, 'campaigns', [
         { update: { resourceName: campaignResourceName, endDateTime }, updateMask: 'endDateTime' },
-      ]);
+      ], parsed.developerToken);
     } catch (error) {
       throw googleWriteError(error, this.now);
     }
   }
 
   async read(secret: string, object: ManageTarget, account: AdWriterAccount): Promise<ManagedRead> {
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     if (!validTargetId(object)) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
     if (!GOOGLE_CUSTOMER_ID.test(account.externalAccountId)) throw new AdPlatformError('bad_request', 'BAD_ACCOUNT');
     if (customerId !== account.externalAccountId) throw new AdPlatformError('permission', 'ACCOUNT_MISMATCH');
     const { status } = await this.activator.readStatus(secret, object);
     if (object.level !== 'ad_set') return { status, dailyBudget: null, endTime: null };
     try {
-      const accessToken = await this.client.accessToken(refreshToken);
+      const accessToken = await this.client.resolveAccessToken(parsed);
       const rows = await this.client.search(
         accessToken,
         customerId,
         `SELECT ad_group.id, campaign.end_date_time, campaign_budget.amount_micros, customer.time_zone FROM ad_group WHERE ad_group.id = ${object.id}`,
+        undefined,
+        parsed.developerToken,
       );
       if (rows.length === 0) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
       const row = rows[0];

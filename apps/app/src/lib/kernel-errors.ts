@@ -2013,6 +2013,8 @@ export const KERNEL_ERROR_CODES = [
   'TAX_CODE_REQUIRED',
   'PERIOD_KIND_MISMATCH',
   'TAXPAYER_NAME_REQUIRED',
+  // The 01/GTGT XML is refused while output VAT sits in the other rate bucket (#8166); the VAT screen lists the invoices.
+  'OTHER_RATE_VAT',
   'SLUG_MISMATCH',
   // AI agents: the chart, templates, agents, budgets and tasks (ADR-0029, issue #258).
   'MODULE_DISABLED',

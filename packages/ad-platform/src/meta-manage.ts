@@ -17,8 +17,8 @@ const CALL_TIMEOUT_MS = 20_000;
 const OBJECT_ID = /^\d{1,32}$/;
 
 export interface MetaAdManagerOptions {
-  // The secret of the write app that issued the token.
-  appSecret: string;
+  // The secret of the write app that issued the token (optional for external OAuth hub-backed usage).
+  appSecret?: string;
   // The writer that pauses and archives, and the activator that switches on and reads a status: built by the caller (launch-writers.ts), never here.
   writer: Pick<AdWriter, 'setStatus'>;
   activator: AdActivator;
@@ -47,7 +47,7 @@ export class MetaAdManager implements AdManager {
   private readonly activator: AdActivator;
 
   constructor(options: MetaAdManagerOptions) {
-    this.graph = new Graph(options.appSecret, options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphHostOnly(options.fetch));
+    this.graph = new Graph(options.appSecret ?? '', options.graphVersion ?? META_DEFAULT_GRAPH_VERSION, graphHostOnly(options.fetch));
     this.now = options.now ?? (() => new Date());
     this.writer = options.writer;
     this.activator = options.activator;

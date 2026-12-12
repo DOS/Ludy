@@ -10,7 +10,7 @@ import {
   GoogleWriteReadClient,
   googleWriteError,
   parseGoogleWriteSecret,
-  type GoogleWriteAppConfig,
+  type GoogleWriteClientConfig,
 } from './google-write-connector.ts';
 
 const NUMERIC_ID = /^\d{1,20}$/;
@@ -56,24 +56,27 @@ function effectiveStatus(primaryStatus: unknown, baseStatus: unknown, approvalSt
   return UPPER_STATUS.test(candidate) ? candidate : null;
 }
 
-export interface GoogleAdStateReaderOptions extends GoogleWriteAppConfig {
+export type GoogleAdStateReaderOptions = GoogleWriteClientConfig & {
   version?: string;
   fetch?: Fetch;
   now?: () => Date;
-}
+};
 
 export class GoogleAdStateReader implements AdObjectStateSource {
   private readonly client: GoogleWriteReadClient;
+  private readonly hubBacked: boolean;
   private readonly now: () => Date;
 
   constructor(options: GoogleAdStateReaderOptions) {
+    this.hubBacked = 'hubBacked' in options && options.hubBacked === true;
     this.client = new GoogleWriteReadClient(options, options.fetch, options.version ?? GOOGLE_WRITE_API_VERSION);
     this.now = options.now ?? (() => new Date());
   }
 
   async readState(secret: string, object: StateTarget, signal?: AbortSignal): Promise<{ status: string; reason: string | null } | null> {
     if (signal?.aborted) throw new AdPlatformError('transient', 'TIMEOUT');
-    const { refreshToken, customerId } = parseGoogleWriteSecret(secret);
+    const parsed = parseGoogleWriteSecret(secret, this.hubBacked);
+    const { customerId } = parsed;
     let query: string;
     if (object.level === 'campaign') {
       if (!NUMERIC_ID.test(object.id)) throw new AdPlatformError('bad_request', 'BAD_OBJECT');
@@ -89,8 +92,8 @@ export class GoogleAdStateReader implements AdObjectStateSource {
       throw new AdPlatformError('bad_request', 'LEVEL_NOT_READABLE');
     }
     try {
-      const accessToken = await this.client.accessToken(refreshToken, signal);
-      const rows = await this.client.search(accessToken, customerId, query, signal);
+      const accessToken = await this.client.resolveAccessToken(parsed, signal);
+      const rows = await this.client.search(accessToken, customerId, query, signal, parsed.developerToken);
       if (rows.length === 0) return null;
       const row = rows[0];
       if (object.level === 'campaign') {

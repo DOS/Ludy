@@ -221,7 +221,8 @@ const ADS_READS: readonly string[] = [];
 const PROPOSAL_READS: readonly string[] = [];
 
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
-const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read'];
+// #8176 (GHN shipment tracking, step 0): `crm.wake.shipments:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.shipment_update` and `engage.order_unshipped` (ids, status enum, instants/days only; never customer names, addresses, or notes). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+const CRM_READS: readonly string[] = ['crm.mcp.order_shipments:ludy.read', 'crm.wake.shipments:ludy.read'];
 
 // The commands an MCP grant may run under the Social draft scope (#3227, step 3, owner decision 2026-11-14: one new write scope and one command, "create a draft post for a person to review"). Exactly these,
 // with exactly this scope: another command that carries `mcp`, or one of these with another scope, fails, and so does its absence.
@@ -317,8 +318,12 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // #6823: the twin that creates a GHN shipment from a confirmed sales order with the quoted fee shown on the approval card; it runs only from an approved proposal, as the approver.
     'crm.order.shipment_create_approved': 'ludy.engage.write',
   };
-  // Step 0 two-step allowance for an upcoming Engage twin before it is registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {};
+  // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
+  const PROPOSALS_PENDING: Record<string, string> = {
+    // #8176 (GHN shipment tracking, step 0): proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel an order, run as the approver once approved.
+    'crm.sales_order.deliver_approved': 'ludy.engage.write',
+    'crm.sales_order.cancel_approved': 'ludy.engage.write',
+  };
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
