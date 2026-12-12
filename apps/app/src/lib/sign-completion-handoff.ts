@@ -713,18 +713,28 @@ export function completionCertificateFilename(data: CompletionCertificateData): 
 export function openPrintableCompletionCertificate(html: string, fallbackFilename: string): boolean {
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  const win = window.open('', '_blank');
-  if (win) {
-    try {
-      win.opener = null;
-    } catch {
-      // Ignore if opener is read-only in a restricted browser context.
+  let win: Window | null = null;
+  try {
+    win = window.open('', '_blank');
+    if (win) {
+      try {
+        win.opener = null;
+      } catch {
+        // Ignore if opener is read-only in a restricted browser context.
+      }
+      win.location.replace(url);
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 60_000);
+      return true;
     }
-    win.location.replace(url);
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-    }, 60_000);
-    return true;
+  } catch {
+    // A sandbox or extension made window.open or the navigation throw: close any half-open tab and download instead.
+    try {
+      win?.close();
+    } catch {
+      // Ignore: the tab may already be gone.
+    }
   }
   const anchor = document.createElement('a');
   anchor.href = url;

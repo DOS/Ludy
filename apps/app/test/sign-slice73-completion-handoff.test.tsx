@@ -541,6 +541,13 @@ describe('sign completion handoff pure helpers (#8327)', () => {
       expect(fakeAnchor.remove).toHaveBeenCalledTimes(1);
       vitest.advanceTimersByTime(1000);
       expect(revokeSpy).toHaveBeenCalledWith('blob:mock-cert');
+
+      openSpy.mockImplementationOnce(() => {
+        throw new Error('blocked by sandbox');
+      });
+      fakeAnchor.click.mockClear();
+      expect(openPrintableCompletionCertificate('<p>x</p>', 'cert.html')).toBe(false);
+      expect(fakeAnchor.click).toHaveBeenCalledTimes(1);
     } finally {
       vitest.useRealTimers();
       Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
