@@ -406,6 +406,34 @@ describe('the Email campaign send card (#6441)', () => {
     expect(enCancel).toContain('Cancel a confirmed sales order');
     expect(enCancel).toContain('Cancellation reason');
   });
+
+  it('renders server-owned order, notice type, consent state, and VND cost for crm.order_zns_notify (#8178)', () => {
+    const znsAsk: EngageProposalView = {
+      command: 'crm.order.zns_notify_approved',
+      about: [
+        { label: 'order', value: 'DH-2026-0009' },
+        { label: 'party', value: 'Khach ZNS' },
+        { label: 'noticeType', value: 'order_shipped' },
+        { label: 'znsConsent', value: 'proven:...567' },
+        { label: 'znsCost', value: '350.00 VND' },
+      ],
+      fields: [
+        { key: 'orderId', value: 'o-9', long: false },
+        { key: 'noticeType', value: 'order_shipped', long: false },
+      ],
+    };
+    const viZns = render('vi', 'pending', znsAsk, 'crm.order_zns_notify');
+    expect(viZns).toContain('Gửi một thông báo đơn hàng qua Zalo ZNS theo mẫu đã duyệt');
+    expect(viZns).toContain('DH-2026-0009');
+    expect(viZns).toContain('Đã gửi hàng');
+    expect(viZns).toContain('Đã có xác minh đồng ý trên hệ thống (...567)');
+    expect(viZns).toContain('350.00 VND');
+    const enZns = render('en', 'pending', znsAsk, 'crm.order_zns_notify');
+    expect(enZns).toContain('Send a one-off Zalo ZNS order notice from the approved template');
+    expect(enZns).toContain('Order shipped');
+    expect(enZns).toContain('Proven consent on file (...567)');
+    expect(enZns).toContain('350.00 VND');
+  });
 });
 
 describe('the plain card a member or a viewer sees instead (L4 of #4160)', () => {

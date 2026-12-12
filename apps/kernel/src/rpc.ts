@@ -4264,6 +4264,26 @@ export function createRpcHandler(
         shipments: os.crm.salesOrders.shipments.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.shipments', input, { actor, orgId }))),
         requestShipmentQuote: os.crm.salesOrders.requestShipmentQuote.handler(crmCommand('crm.order.shipment_quote_request')),
         createShipment: os.crm.salesOrders.createShipment.handler(crmCommand('crm.order.shipment_create')),
+        // Zalo ZNS order notices within the shared monthly VND cap (#8178, extends #6829).
+        znsTemplates: os.crm.salesOrders.znsTemplates.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.zns_templates', {}, { actor, orgId }))),
+        setZnsCap: os.crm.salesOrders.setZnsCap.handler(crmCommand('crm.zns.cap_set')),
+        setZnsTemplate: os.crm.salesOrders.setZnsTemplate.handler(crmCommand('crm.order.zns_template_set')),
+        disableZnsTemplate: os.crm.salesOrders.disableZnsTemplate.handler(crmCommand('crm.order.zns_template_disable')),
+        znsPanel: os.crm.salesOrders.znsPanel.handler(({ context, input }) => inCrm(context, (orgId, actor) => runtime.query('crm.order.zns_panel', input, { actor, orgId }))),
+        sendZnsNotice: os.crm.salesOrders.sendZnsNotice.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            try {
+              return await runtime.execute('crm.order.zns_notify', input, { actor, orgId });
+            } catch (error) {
+              if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED') {
+                await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+          }),
+        ),
+        confirmPartyZnsConsent: os.crm.salesOrders.confirmPartyZnsConsent.handler(crmCommand('crm.party.confirm_zns_consent')),
+        revokePartyZnsConsent: os.crm.salesOrders.revokePartyZnsConsent.handler(crmCommand('crm.party.revoke_zns_consent')),
       },
       eventTypes: {
         list: os.crm.eventTypes.list.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.event_type.list', {}, { actor, orgId }))),
@@ -4349,7 +4369,18 @@ export function createRpcHandler(
         znsConfig: os.crm.bookings.znsConfig.handler(({ context }) => inCrm(context, (orgId, actor) => runtime.query('crm.booking.zns_config', {}, { actor, orgId }))),
         setZnsConfig: os.crm.bookings.setZnsConfig.handler(crmCommand('crm.booking.zns_config_set')),
         disableZnsConfig: os.crm.bookings.disableZnsConfig.handler(crmCommand('crm.booking.zns_config_disable')),
-        znsRemind: os.crm.bookings.znsRemind.handler(crmCommand('crm.booking.zns_remind')),
+        znsRemind: os.crm.bookings.znsRemind.handler(({ context, input }) =>
+          inCrm(context, async (orgId, actor) => {
+            try {
+              return await runtime.execute('crm.booking.zns_remind', input, { actor, orgId });
+            } catch (error) {
+              if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED') {
+                await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
+              }
+              throw error;
+            }
+          }),
+        ),
         confirmContact: os.crm.bookings.confirmContact.handler(crmCommand('crm.booking.confirm_contact')),
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
@@ -5675,9 +5706,16 @@ export function createRpcHandler(
       originals: os.inbox.originals.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.inbox.originals', {}, { actor, orgId }))),
       dismissOriginal: os.inbox.dismissOriginal.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.inbox.original_dismiss', input, { actor, orgId }))),
       approve: os.inbox.approve.handler(({ context, input }) =>
-        inOrg(context, (orgId, actor) => {
+        inOrg(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute('kernel.proposal.approve', rest, { actor, orgId, idempotencyKey });
+          try {
+            return await runtime.execute('kernel.proposal.approve', rest, { actor, orgId, idempotencyKey });
+          } catch (error) {
+            if (error instanceof DomainError && error.code === 'BOOKING_ZNS_CAP_REACHED' && runtime.installed('crm')) {
+              await runtime.execute('crm.zns.cap_reached_report', {}, { actor, orgId }).catch(() => {});
+            }
+            throw error;
+          }
         }),
       ),
       approveMany: os.inbox.approveMany.handler(({ context, input }) =>

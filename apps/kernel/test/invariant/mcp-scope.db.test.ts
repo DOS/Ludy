@@ -128,6 +128,8 @@ const REACHABLE = [
   // The free times of the booking event types (#6490), for a company grant's owner or admin only: per active type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three
   // free slots, the slots the public booking page offers; never a host or co-host id, a location value, a description, a booking, a guest or a busy event. Pinned in engage-mcp-crm.db.test.ts.
   'crm.mcp.booking_slots:ludy.read',
+  // Shared Zalo ZNS cap/usage/enabled order notice types for a company grant's owner or admin only (#8178; graduated from CRM_READS in Step 1). Pinned in test/invariant/mcp-zns-status.db.test.ts.
+  'crm.mcp.zns_status:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -236,11 +238,10 @@ const PROPOSAL_READS: readonly string[] = [];
 
 // #6823 (GHN shipment from a sales order, step 0): read-only projection of an order's shipments (carrier, status, quoted/actual fee as decimal strings, tracking code, timestamps; never tokens or recipient PII) so Dy can draft the "shipped, tracking code" message after approval. Optional here before Step 1 registers it; graduates into REACHABLE in a follow-up.
 // `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
-// `crm.mcp.zns_status:ludy.read` (#8178, step 0): read-only status of the org's shared Zalo ZNS monthly VND cap (decimal strings), usage this month, and enabled order notice types for a company grant's owner or admin only; never returns customer PII, phone numbers, or channel tokens. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180, step 0): ids-only company-grant wake read for `engage.review_ask_due` (partyId, conversationId, source, sourceId, and Vietnam calendar day only; never customer names, review links, messages, ratings, or sentiment), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
-  'crm.mcp.zns_status:ludy.read',
   'crm.wake.review_asks:ludy.read',
 ];
 
@@ -365,14 +366,13 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     // #8176: proposal-only twins that record sales order delivery (delivery only, no stock move or COD posting) or cancel an order, run as the approver once approved.
     'crm.sales_order.deliver_approved': 'ludy.engage.write',
     'crm.sales_order.cancel_approved': 'ludy.engage.write',
-  };
-  // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
-  const PROPOSALS_PENDING: Record<string, string> = {
-    // Step 1 of 2 for #8178: the twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
+    // #8178: proposal-only twin that sends a one-off Zalo ZNS order notice (order_confirmed, order_shipped, order_delivered) from the org's approved template within the shared monthly VND cap; it runs only from an approved proposal, as the approver.
     'crm.order.zns_notify_approved': 'ludy.engage.write',
     // Step 1 of 2 for #8182: the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown; it runs only from an approved proposal, as the approver.
     'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
   };
+  // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by PROPOSALS.
+  const PROPOSALS_PENDING: Record<string, string> = {};
   const allowedProposals: Record<string, string> = { ...PROPOSALS, ...PROPOSALS_PENDING };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');

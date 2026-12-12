@@ -1425,9 +1425,11 @@ export const BOOKING_MANAGE_ACTIONS = ['cancel', 'move'] as const;
 export const BOOKING_MANAGE_OUTCOMES = ['cancelled', 'moved', 'taken', 'unavailable'] as const;
 // How a booking got its deal link (#3116): via the public booking page (?deal=) or manually by a member.
 export const BOOKING_DEAL_LINK_SOURCES = ['page', 'manual'] as const;
-// Zalo ZNS booking reminders (#6829, #8197): PDPL consent source on booking, and send lead/status on the monthly cap ledger.
+// Zalo ZNS booking reminders and order notices (#6829, #8197, #8178): PDPL consent sources, notice types, and send lead/status on the shared monthly cap ledger.
 export const BOOKING_ZNS_CONSENT_SOURCES = ['page', 'page_unverified', 'zalo_share_info', 'manual'] as const;
-export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off'] as const;
+export const PARTY_ZNS_CONSENT_SOURCES = ['manual', 'zalo_share_info'] as const;
+export const ORDER_ZNS_NOTICE_TYPES = ['order_confirmed', 'order_shipped', 'order_delivered'] as const;
+export const BOOKING_ZNS_SEND_LEADS = ['24h', '1h', 'one_off', 'auto'] as const;
 export const BOOKING_ZNS_SEND_STATUSES = ['queued', 'sent', 'failed', 'unknown'] as const;
 export type CrmBookingTable = Refine<
   G.CrmBookingTable,
@@ -1444,8 +1446,21 @@ export type CrmBookingTable = Refine<
 export type CrmBookingZnsSendTable = Refine<
   G.CrmBookingZnsSendTable,
   {
+    notice_type: (typeof ORDER_ZNS_NOTICE_TYPES)[number] | null;
     lead: (typeof BOOKING_ZNS_SEND_LEADS)[number];
     status: Generated<(typeof BOOKING_ZNS_SEND_STATUSES)[number]>;
+  }
+>;
+export type CrmOrderZnsTemplateTable = Refine<
+  G.CrmOrderZnsTemplateTable,
+  {
+    notice_type: (typeof ORDER_ZNS_NOTICE_TYPES)[number];
+  }
+>;
+export type CrmPartyZnsConsentTable = Refine<
+  G.CrmPartyZnsConsentTable,
+  {
+    consent_source: (typeof PARTY_ZNS_CONSENT_SOURCES)[number];
   }
 >;
 export const SHIPPING_CARRIERS = ['ghn'] as const;
@@ -3387,7 +3402,9 @@ type Refined = Tables<{
   'ludy_crm.event_type': CrmEventTypeTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
+  'ludy_crm.order_zns_template': CrmOrderZnsTemplateTable;
   'ludy_crm.party_attention_seen': CrmPartyAttentionSeenTable;
+  'ludy_crm.party_zns_consent': CrmPartyZnsConsentTable;
   'ludy_crm.pipeline_stage': CrmPipelineStageTable;
   'ludy_crm.quote': CrmQuoteTable;
   'ludy_crm.quote_line': CrmQuoteLineTable;

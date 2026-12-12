@@ -97,11 +97,13 @@ export interface ZaloZnsTemplateData {
   booking_location?: string;
 }
 
+type ZaloZnsTemplateParams = ZaloZnsTemplateData | Readonly<Record<string, string>>;
+
 export interface ZaloZnsSendInput {
   secret: string;
   phone: string;
   templateId: string;
-  templateData: ZaloZnsTemplateData;
+  templateData: ZaloZnsTemplateParams;
   trackingId: string;
 }
 
@@ -1023,20 +1025,36 @@ export class ZaloOaPublisher implements Publisher {
     }
   }
 
-  // Sends one fixed Zalo-approved ZNS booking reminder template (#6829). Never accepts free-form AI text:
-  // only structured booking fields bound to the approved template_id, through the host-allowlisted ZaloClient.
+  // Sends one fixed Zalo-approved ZNS template (#6829 booking reminders, #8178 order notices). Never accepts free-form
+  // AI text: only structured server-owned fields bound to the approved template_id, through the host-allowlisted ZaloClient.
   async sendZnsTemplate(input: ZaloZnsSendInput): Promise<ZaloZnsSendResult> {
     const s = zaloSecretOf(input.secret);
     if (!s) return { kind: 'failed', code: 'NO_ACCESS_TOKEN' };
     if (!ZNS_PHONE_RE.test(input.phone)) return { kind: 'failed', code: 'ZALO_ZNS_PHONE_INVALID' };
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.templateId)) return { kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' };
-    const templateData: Record<string, string> = {
-      customer_name: input.templateData.customer_name.slice(0, 100),
-      booking_title: input.templateData.booking_title.slice(0, 120),
-      booking_time: input.templateData.booking_time.slice(0, 64),
-      business_name: input.templateData.business_name.slice(0, 100),
-      ...(input.templateData.booking_location ? { booking_location: input.templateData.booking_location.slice(0, 200) } : {}),
-    };
+    const templateData: Record<string, string> = {};
+    const raw = input.templateData as Readonly<Record<string, string | undefined>>;
+    if (
+      typeof raw.customer_name === 'string' &&
+      typeof raw.booking_title === 'string' &&
+      typeof raw.booking_time === 'string' &&
+      typeof raw.business_name === 'string'
+    ) {
+      templateData.customer_name = raw.customer_name.slice(0, 100);
+      templateData.booking_title = raw.booking_title.slice(0, 120);
+      templateData.booking_time = raw.booking_time.slice(0, 64);
+      templateData.business_name = raw.business_name.slice(0, 100);
+      if (raw.booking_location) templateData.booking_location = raw.booking_location.slice(0, 200);
+    } else {
+      let count = 0;
+      for (const [key, val] of Object.entries(raw)) {
+        if (typeof val !== 'string' || !/^[A-Za-z0-9_]{1,40}$/.test(key)) continue;
+        if (count >= 12) break;
+        templateData[key] = val.slice(0, 200);
+        count += 1;
+      }
+      if (count === 0) return { kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' };
+    }
     try {
       const answer = await this.client.api<ZnsSendAnswer>('POST', 'message/template', s.accessToken, {
         base: API_ZNS,

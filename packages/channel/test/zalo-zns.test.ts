@@ -73,4 +73,25 @@ describe('ZaloOaPublisher.sendZnsTemplate (#6829)', () => {
     expect(await run(200, { error: -216, message: 'Token expired' })).toMatchObject({ kind: 'failed', code: 'ZALO_TOKEN_REFUSED' });
     expect(await run(502, { message: 'Bad gateway' })).toMatchObject({ kind: 'unknown', code: 'HTTP_502' });
   });
+
+  it('sends order notice template_data maps without booking fields and refuses empty maps (#8178)', async () => {
+    let seenBody: Record<string, unknown> = {};
+    const pub = new ZaloOaPublisher(CONFIG, async (_url, init) => {
+      seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ error: 0, message: 'Success', data: { msg_id: 'zns_order_msg_1' } }), { status: 200 });
+    });
+    const res = await pub.sendZnsTemplate({
+      ...BASE_INPUT,
+      templateId: 'tmpl_order_shipped_01',
+      templateData: { order_code: 'DH-2026-0003', tracking: 'GHN-ZNS-003', carrier: 'GHN' },
+    });
+    expect(res).toEqual({ kind: 'sent', msgId: 'zns_order_msg_1' });
+    expect(seenBody).toEqual({
+      phone: '84901234567',
+      template_id: 'tmpl_order_shipped_01',
+      template_data: { order_code: 'DH-2026-0003', tracking: 'GHN-ZNS-003', carrier: 'GHN' },
+      tracking_id: '00000000-0000-4000-8000-000000000001',
+    });
+    expect(await pub.sendZnsTemplate({ ...BASE_INPUT, templateData: {} })).toEqual({ kind: 'failed', code: 'ZALO_ZNS_TEMPLATE_INVALID' });
+  });
 });

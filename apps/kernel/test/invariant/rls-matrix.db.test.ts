@@ -150,9 +150,7 @@ const MACHINERY = new Set([
 // main. One table per line, sorted, with a trailing comma, so PRs adding different tables touch different lines.
 const PENDING_TABLES = new Set<string>([
   // #6735 Step 0 -> Step 1 (Ads slice D): ludy_ads.ad_invoice graduated to active RLS checks.
-  // #8178 (Zalo ZNS order notices, step 0): per-notice-type owner-approved fixed template config (default off) and proven customer ZNS consent ledger (phone_hash + member confirmation / Zalo OA share-info). Land before their tables.
-  'ludy_crm.order_zns_template',
-  'ludy_crm.party_zns_consent',
+  // #8178 Step 0 -> Step 1 (Zalo ZNS order notices): ludy_crm.order_zns_template and ludy_crm.party_zns_consent graduated to active RLS checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',

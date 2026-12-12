@@ -336,7 +336,21 @@ interface BookingRemindJob {
 interface BookingZnsRemindJob {
   orgId: string;
   sendId: string;
+  noticeType?: string;
 }
+
+type OrderZnsAutoJob =
+  | {
+      kind?: 'order_notice';
+      orgId: string;
+      orderId: string;
+      noticeType: 'order_confirmed' | 'order_shipped' | 'order_delivered';
+      shipmentId?: string | null;
+    }
+  | {
+      kind: 'cap_check';
+      orgId: string;
+    };
 
 // The reminders before a booking (#1319): how long before it each goes out.
 const BOOKING_REMINDERS: ReadonlyArray<{ lead: BookingRemindJob['lead']; ms: number }> = [
@@ -1826,28 +1840,84 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const { orgId, ...input } = job.data;
       await deps.runtime.execute('crm.booking.remind', input, { actor: { type: 'system', component: 'crm.booking' }, orgId });
     });
-    // Zalo ZNS booking reminders (#6829): sends one fixed Zalo-approved template using the org's sealed Zalo OA token.
+    // Zero-egress evaluator for automatic Zalo ZNS order notices and cap-reached owner notifications (#8178):
+    // runs crm.order.zns_auto_queue (R2 external) or crm.zns.cap_reached_notify (system) outside R1/user commands.
+    await boss.work<OrderZnsAutoJob>(QUEUES.crmOrderZnsAuto, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      if (job.data.kind === 'cap_check') {
+        await deps.runtime.execute(
+          'crm.zns.cap_reached_notify',
+          {},
+          { actor: { type: 'system', component: 'crm.order.zns' }, orgId: job.data.orgId },
+        );
+        return;
+      }
+      const { orgId, orderId, noticeType, shipmentId } = job.data;
+      await deps.runtime.execute(
+        'crm.order.zns_auto_queue',
+        { orderId, noticeType, ...(shipmentId ? { shipmentId } : {}) },
+        { actor: { type: 'system', component: 'crm.order.zns' }, orgId },
+      );
+    });
+    // Zalo ZNS booking reminders and order notices (#6829, #8178): sends one fixed Zalo-approved template using the org's sealed Zalo OA token.
     // Never retried blindly (retryLimit: 0): unclear provider responses settle as 'unknown' and still count toward the monthly cap.
     await boss.work<BookingZnsRemindJob>(QUEUES.crmBookingZnsRemind, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
-      const { orgId, sendId } = job.data;
-      const actor = { type: 'system' as const, component: 'crm.booking.zns' };
-      const payload = await deps.runtime.query<{
-        sendId: string;
-        channelConnectionId: string;
-        templateId: string;
-        phone: string;
-        customerName: string;
-        bookingTitle: string;
-        startsAt: string;
-        timeZone: string;
-        businessName: string;
-        location: string | null;
-      } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
-      if (!payload) {
-        // Release any queued monthly cap reservation cleanly when ZNS was disabled, booking cancelled/passed, or consent/phone removed before send.
-        await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
-        return;
+      const { orgId, sendId, noticeType } = job.data;
+      const actor = { type: 'system' as const, component: noticeType ? 'crm.order.zns' : 'crm.booking.zns' };
+      let channelConnectionId: string;
+      let templateId: string;
+      let phone: string;
+      let templateData: Record<string, string>;
+      if (noticeType) {
+        const orderPayload = await deps.runtime.query<{
+          sendId: string;
+          channelConnectionId: string;
+          templateId: string;
+          phone: string;
+          templateData: Record<string, string>;
+        } | null>('crm.order.zns_send_read', { sendId }, { actor, orgId });
+        if (!orderPayload) {
+          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+          return;
+        }
+        channelConnectionId = orderPayload.channelConnectionId;
+        templateId = orderPayload.templateId;
+        phone = orderPayload.phone;
+        templateData = orderPayload.templateData;
+      } else {
+        const payload = await deps.runtime.query<{
+          sendId: string;
+          channelConnectionId: string;
+          templateId: string;
+          phone: string;
+          customerName: string;
+          bookingTitle: string;
+          startsAt: string;
+          timeZone: string;
+          businessName: string;
+          location: string | null;
+        } | null>('crm.booking.zns_send_read', { sendId }, { actor, orgId });
+        if (!payload) {
+          // Release any queued monthly cap reservation cleanly when ZNS was disabled, booking cancelled/passed, or consent/phone removed before send.
+          await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: 'SKIPPED_BEFORE_SEND' }, { actor, orgId });
+          return;
+        }
+        const formattedTime = new Intl.DateTimeFormat('vi-VN', {
+          timeZone: payload.timeZone || 'Asia/Ho_Chi_Minh',
+          dateStyle: 'short',
+          timeStyle: 'short',
+        }).format(new Date(payload.startsAt));
+        channelConnectionId = payload.channelConnectionId;
+        templateId = payload.templateId;
+        phone = payload.phone;
+        templateData = {
+          customer_name: payload.customerName,
+          booking_title: payload.bookingTitle,
+          booking_time: formattedTime,
+          business_name: payload.businessName,
+          ...(payload.location ? { booking_location: payload.location } : {}),
+        };
       }
       const broker = deps.channels?.broker;
       const publisher = deps.channels?.publishers?.zalo_oa;
@@ -1857,29 +1927,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
       let secret: string;
       try {
-        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: payload.channelConnectionId }, { actor, orgId });
+        const sealed = await deps.runtime.query<SealedChannelCredential>('kernel.channel.credential', { connectionId: channelConnectionId }, { actor, orgId });
         secret = broker.open({ keyId: sealed.keyId, envelope: Buffer.from(sealed.envelope, 'base64') }, { orgId, provider: sealed.provider, externalAccountId: sealed.externalAccountId });
       } catch (error) {
         const code = error instanceof DomainError ? error.code : 'ZALO_CREDENTIAL_ERROR';
         await deps.runtime.execute('crm.booking.zns_send_settle', { sendId, status: 'failed', errorCode: code.slice(0, 64) }, { actor, orgId });
         return;
       }
-      const formattedTime = new Intl.DateTimeFormat('vi-VN', {
-        timeZone: payload.timeZone || 'Asia/Ho_Chi_Minh',
-        dateStyle: 'short',
-        timeStyle: 'short',
-      }).format(new Date(payload.startsAt));
       const result = await publisher.sendZnsTemplate({
         secret,
-        phone: payload.phone,
-        templateId: payload.templateId,
-        templateData: {
-          customer_name: payload.customerName,
-          booking_title: payload.bookingTitle,
-          booking_time: formattedTime,
-          business_name: payload.businessName,
-          ...(payload.location ? { booking_location: payload.location } : {}),
-        },
+        phone,
+        templateId,
+        templateData,
         trackingId: sendId,
       });
       await deps.runtime.execute(
@@ -5034,13 +5093,49 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   ),
                 );
               }
+              if (crm && row.type === 'crm.order.zns_auto_trigger') {
+                const orderId = String(row.payload.order_id ?? row.payload.orderId ?? '');
+                const noticeType = String(row.payload.notice_type ?? row.payload.noticeType ?? '');
+                const shipmentId = row.payload.shipment_id ?? row.payload.shipmentId;
+                if (!orderId || (noticeType !== 'order_confirmed' && noticeType !== 'order_shipped' && noticeType !== 'order_delivered')) return null;
+                return boss.send(
+                  QUEUES.crmOrderZnsAuto,
+                  {
+                    orgId: row.org_id,
+                    orderId,
+                    noticeType,
+                    ...(typeof shipmentId === 'string' && shipmentId ? { shipmentId } : {}),
+                  } satisfies OrderZnsAutoJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmOrderZnsAuto, `${orderId}:${noticeType}`),
+                    retryLimit: 2,
+                  },
+                );
+              }
+              if (crm && row.type === 'crm.zns.cap_reached_check') {
+                const monthKey = String(row.payload.month_key ?? row.payload.monthKey ?? '');
+                if (!/^\d{4}-\d{2}$/.test(monthKey)) return null;
+                return boss.send(
+                  QUEUES.crmOrderZnsAuto,
+                  { kind: 'cap_check', orgId: row.org_id } satisfies OrderZnsAutoJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmOrderZnsAuto, `cap:${monthKey}`),
+                    retryLimit: 2,
+                  },
+                );
+              }
               if (crm && row.type === 'crm.booking.zns_remind_queued') {
                 const sendId = String(row.payload.send_id ?? row.payload.sendId ?? '');
                 if (!sendId) return null;
-                return boss.send(QUEUES.crmBookingZnsRemind, { orgId: row.org_id, sendId } satisfies BookingZnsRemindJob, {
-                  singletonKey: jobKey(row.org_id, QUEUES.crmBookingZnsRemind, sendId),
-                  retryLimit: 0,
-                });
+                const noticeType = row.payload.notice_type ?? row.payload.noticeType;
+                return boss.send(
+                  QUEUES.crmBookingZnsRemind,
+                  { orgId: row.org_id, sendId, ...(typeof noticeType === 'string' && noticeType ? { noticeType } : {}) } satisfies BookingZnsRemindJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.crmBookingZnsRemind, sendId),
+                    retryLimit: 0,
+                  },
+                );
               }
               if (crm && row.type === 'crm.order.shipment_quote_requested') {
                 const shipmentId = String(row.payload.shipment_id ?? row.payload.shipmentId ?? '');
