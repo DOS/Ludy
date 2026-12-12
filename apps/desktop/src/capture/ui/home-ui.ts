@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ludy Desktop Home window DOM controller (ludy-desktop://ui/home.html, #8280).
-import type { HomeAction, HomeViewState } from './home-model.ts';
+// Ludy Desktop Home window DOM controller (ludy-desktop://ui/home.html, #8280/#8420).
+import type { HomeAction, HomeMacPermissions, HomeUpcomingEvent, HomeViewState } from './home-model.ts';
+
+type MacSettingsTarget = 'microphone' | 'audio-capture';
 
 interface HomeBridge {
   homeInit(): Promise<HomeViewState | null>;
   homeAction(id: string): Promise<boolean>;
+  homeRefreshAgenda(): Promise<unknown>;
+  homeRecordEvent(eventId: string): Promise<boolean>;
+  homeRefreshPermissions(): Promise<unknown>;
+  homeRequestMacMic(): Promise<boolean>;
+  homeOpenMacSettings(target: MacSettingsTarget): Promise<boolean>;
   onHomeState(cb: (state: HomeViewState) => void): () => void;
 }
 
@@ -14,6 +21,33 @@ export interface HomeDomElements {
   readonly statusList: HTMLElement;
   readonly primaryBox: HTMLElement;
   readonly secondaryBox: HTMLElement;
+  readonly upcomingSection?: HTMLElement | null;
+  readonly upcomingList?: HTMLElement | null;
+  readonly upcomingEmpty?: HTMLElement | null;
+  readonly macPermsSection?: HTMLElement | null;
+  readonly macPermsList?: HTMLElement | null;
+}
+
+export interface HomeCallbacks {
+  onAction: (id: string) => void;
+  onRecordEvent?: (eventId: string) => void;
+  onRequestMacMic?: () => void;
+  onOpenMacSettings?: (target: MacSettingsTarget) => void;
+}
+
+function formatClock(iso: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatEventMeta(event: HomeUpcomingEvent): string {
+  const start = formatClock(event.startsAt);
+  const end = formatClock(event.endsAt);
+  const timeRange = start && end ? `${start} - ${end}` : start || end;
+  if (timeRange && event.joinHost) return `${timeRange} • ${event.joinHost}`;
+  return timeRange || event.joinHost || '';
 }
 
 function renderButtons(
@@ -52,14 +86,241 @@ function renderButtons(
   return nextKey;
 }
 
+function renderUpcoming(
+  elements: HomeDomElements,
+  state: HomeViewState,
+  onRecordEvent: ((eventId: string) => void) | undefined,
+  prevKey: string | null,
+  doc: Pick<Document, 'createElement' | 'activeElement'>,
+): string {
+  const section = elements.upcomingSection;
+  const list = elements.upcomingList;
+  if (!section || !list) return prevKey ?? '';
+
+  const nextKey = JSON.stringify({
+    agendaEnabled: state.agendaEnabled,
+    canRecord: state.canRecord,
+    upcomingEvents: state.upcomingEvents,
+  });
+  if (nextKey === prevKey) return prevKey;
+
+  const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
+  const focusedEventId = active && list.contains(active) ? (active.dataset?.eventId ?? null) : null;
+
+  section.classList.toggle('hidden', !state.agendaEnabled);
+  list.textContent = '';
+  if (!state.agendaEnabled) {
+    elements.upcomingEmpty?.classList.toggle('hidden', true);
+    return nextKey;
+  }
+
+  const isEmpty = state.upcomingEvents.length === 0;
+  elements.upcomingEmpty?.classList.toggle('hidden', !isEmpty);
+  let refocusTarget: HTMLButtonElement | null = null;
+
+  for (const ev of state.upcomingEvents) {
+    const li = doc.createElement('li');
+    li.className = 'home-upcoming-item';
+
+    const meta = doc.createElement('div');
+    meta.className = 'home-upcoming-meta';
+
+    const title = doc.createElement('span');
+    title.className = 'home-upcoming-title';
+    title.textContent = ev.title;
+    meta.appendChild(title);
+
+    const detailText = formatEventMeta(ev);
+    if (detailText) {
+      const detail = doc.createElement('span');
+      detail.className = 'hint home-upcoming-detail';
+      detail.textContent = detailText;
+      meta.appendChild(detail);
+    }
+
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'primary home-upcoming-btn';
+    btn.textContent = 'Ghi cuộc họp này';
+    btn.disabled = !state.canRecord;
+    btn.dataset.eventId = ev.id;
+    btn.setAttribute?.('aria-label', `Ghi cuộc họp ${ev.title}`);
+    btn.addEventListener('click', () => {
+      onRecordEvent?.(ev.id);
+    });
+
+    li.appendChild(meta);
+    li.appendChild(btn);
+    list.appendChild(li);
+
+    if (focusedEventId !== null && ev.id === focusedEventId && state.canRecord) {
+      refocusTarget = btn;
+    }
+  }
+
+  refocusTarget?.focus();
+  return nextKey;
+}
+
+interface PermRowSpec {
+  label: string;
+  badge: string;
+  tone: 'ok' | 'warn';
+  hint?: string;
+  action?: {
+    id: string;
+    label: string;
+    onClick: () => void;
+  };
+}
+
+function macPermissionRows(
+  perms: HomeMacPermissions,
+  callbacks: HomeCallbacks,
+): PermRowSpec[] {
+  const micRow: PermRowSpec = (() => {
+    if (perms.microphone === 'granted') {
+      return { label: 'Micro', badge: 'Đã cấp quyền', tone: 'ok' };
+    }
+    if (perms.microphone === 'not-determined') {
+      return {
+        label: 'Micro',
+        badge: 'Chưa cấp quyền',
+        tone: 'warn',
+        action: {
+          id: 'request-mic',
+          label: 'Cấp quyền Micro',
+          onClick: () => callbacks.onRequestMacMic?.(),
+        },
+      };
+    }
+    return {
+      label: 'Micro',
+      badge: 'Cần bật quyền',
+      tone: 'warn',
+      hint: 'Bật Ludy Desktop trong Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Micrô.',
+      action: {
+        id: 'open-mic-settings',
+        label: 'Mở Cài đặt Micro',
+        onClick: () => callbacks.onOpenMacSettings?.('microphone'),
+      },
+    };
+  })();
+
+  const audioRow: PermRowSpec = (() => {
+    if (!perms.coreAudioSupported) {
+      return {
+        label: 'Âm thanh hệ thống',
+        badge: 'Cần macOS 14.2+',
+        tone: 'warn',
+        hint: 'Phiên bản macOS này chưa hỗ trợ ghi âm thanh ứng dụng họp (chỉ ghi được Micro).',
+      };
+    }
+    if (!perms.helperInstalled) {
+      return {
+        label: 'Âm thanh hệ thống',
+        badge: 'Thiếu thành phần',
+        tone: 'warn',
+        hint: 'Chưa tìm thấy thành phần thu âm hệ thống Core Audio trong bản cài đặt.',
+      };
+    }
+    return {
+      label: 'Âm thanh hệ thống',
+      badge: 'Sẵn sàng (macOS 14.2+)',
+      tone: 'ok',
+      hint: 'Nếu không nghe âm thanh cuộc họp, hãy bật Ludy Desktop trong mục Chỉ ghi âm thanh hệ thống.',
+      action: {
+        id: 'open-audio-settings',
+        label: 'Mở quyền Âm thanh hệ thống',
+        onClick: () => callbacks.onOpenMacSettings?.('audio-capture'),
+      },
+    };
+  })();
+
+  return [micRow, audioRow];
+}
+
+function renderMacPermissions(
+  elements: HomeDomElements,
+  perms: HomeMacPermissions | null,
+  callbacks: HomeCallbacks,
+  prevKey: string | null,
+  doc: Pick<Document, 'createElement' | 'activeElement'>,
+): string {
+  const section = elements.macPermsSection;
+  const list = elements.macPermsList;
+  if (!section || !list) return prevKey ?? '';
+
+  const nextKey = JSON.stringify(perms);
+  if (nextKey === prevKey) return prevKey;
+
+  const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
+  const focusedPermAction = active && list.contains(active) ? (active.dataset?.permAction ?? null) : null;
+
+  section.classList.toggle('hidden', perms === null);
+  list.textContent = '';
+  if (!perms) return nextKey;
+
+  let refocusTarget: HTMLButtonElement | null = null;
+  for (const row of macPermissionRows(perms, callbacks)) {
+    const li = doc.createElement('li');
+    li.className = 'home-perm-item';
+
+    const header = doc.createElement('div');
+    header.className = 'home-perm-row';
+
+    const name = doc.createElement('span');
+    name.className = 'home-perm-name';
+    name.textContent = row.label;
+
+    const badge = doc.createElement('span');
+    badge.className = 'home-perm-badge';
+    badge.dataset.tone = row.tone;
+    badge.textContent = row.badge;
+
+    header.appendChild(name);
+    header.appendChild(badge);
+    li.appendChild(header);
+
+    if (row.hint) {
+      const hint = doc.createElement('p');
+      hint.className = 'hint home-perm-hint';
+      hint.textContent = row.hint;
+      li.appendChild(hint);
+    }
+
+    if (row.action) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'home-perm-btn';
+      btn.textContent = row.action.label;
+      btn.dataset.permAction = row.action.id;
+      const runAction = row.action.onClick;
+      btn.addEventListener('click', () => runAction());
+      li.appendChild(btn);
+      if (focusedPermAction !== null && row.action.id === focusedPermAction) {
+        refocusTarget = btn;
+      }
+    }
+
+    list.appendChild(li);
+  }
+
+  refocusTarget?.focus();
+  return nextKey;
+}
+
 export function createHomeApplier(
   elements: HomeDomElements,
-  onAction: (id: string) => void,
+  handlers: ((id: string) => void) | HomeCallbacks,
   doc: Pick<Document, 'createElement' | 'activeElement'> = document,
 ): (state: HomeViewState | null) => void {
+  const callbacks: HomeCallbacks = typeof handlers === 'function' ? { onAction: handlers } : handlers;
   let prevStatusKey: string | null = null;
   let prevPrimaryKey: string | null = null;
   let prevSecondaryKey: string | null = null;
+  let prevUpcomingKey: string | null = null;
+  let prevMacPermsKey: string | null = null;
 
   return (state: HomeViewState | null): void => {
     if (!state) return;
@@ -78,8 +339,10 @@ export function createHomeApplier(
         elements.statusList.appendChild(li);
       }
     }
-    prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, onAction, prevPrimaryKey, doc);
-    prevSecondaryKey = renderButtons(elements.secondaryBox, state.secondaryActions, onAction, prevSecondaryKey, doc);
+    prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
+    prevUpcomingKey = renderUpcoming(elements, state, callbacks.onRecordEvent, prevUpcomingKey, doc);
+    prevMacPermsKey = renderMacPermissions(elements, state.macPermissions, callbacks, prevMacPermsKey, doc);
+    prevSecondaryKey = renderButtons(elements.secondaryBox, state.secondaryActions, callbacks.onAction, prevSecondaryKey, doc);
   };
 }
 
@@ -93,15 +356,51 @@ export function bootHomeUi(): void {
   const statusList = document.getElementById('home-status-list');
   const primaryBox = document.getElementById('home-primary-actions');
   const secondaryBox = document.getElementById('home-secondary-actions');
+  const upcomingSection = document.getElementById('home-upcoming');
+  const upcomingList = document.getElementById('home-upcoming-list');
+  const upcomingEmpty = document.getElementById('home-upcoming-empty');
+  const upcomingRefresh = document.getElementById('home-upcoming-refresh');
+  const macPermsSection = document.getElementById('home-mac-perms');
+  const macPermsList = document.getElementById('home-mac-perms-list');
+  const permsRefresh = document.getElementById('home-perms-refresh');
   if (!statusList || !primaryBox || !secondaryBox) return;
 
   const applyState = createHomeApplier(
-    { dot, statusSection, statusList, primaryBox, secondaryBox },
-    (id: string) => {
-      void bridge.homeAction(id);
+    {
+      dot,
+      statusSection,
+      statusList,
+      primaryBox,
+      secondaryBox,
+      upcomingSection,
+      upcomingList,
+      upcomingEmpty,
+      macPermsSection,
+      macPermsList,
+    },
+    {
+      onAction: (id) => {
+        void bridge.homeAction(id);
+      },
+      onRecordEvent: (eventId) => {
+        void bridge.homeRecordEvent(eventId);
+      },
+      onRequestMacMic: () => {
+        void bridge.homeRequestMacMic();
+      },
+      onOpenMacSettings: (target) => {
+        void bridge.homeOpenMacSettings(target);
+      },
     },
     document,
   );
+
+  upcomingRefresh?.addEventListener('click', () => {
+    void bridge.homeRefreshAgenda();
+  });
+  permsRefresh?.addEventListener('click', () => {
+    void bridge.homeRefreshPermissions();
+  });
 
   bridge.onHomeState((state) => applyState(state));
   void bridge.homeInit().then((state) => {

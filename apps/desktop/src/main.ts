@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import { existsSync, statSync } from 'node:fs';
 import { chmod, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { hostname } from 'node:os';
+import { hostname, release } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -27,6 +27,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
   Tray,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -36,7 +37,13 @@ import { noticeToCopy, type RecordingNoticeLanguage } from './capture/consent.ts
 import { createCaptureController, pillWindowBounds, type CaptureDraft, type ConsentWindowViewState, type PillViewState } from './capture/controller.ts';
 import { createDesktopCaptureModule, CAPTURE_UI_SPECS, type ElectronWorkerBridge } from './capture/desktop-capture.ts';
 import { createDiskRecordingStore } from './capture/live-sender.ts';
-import { MAC_AUDIO_CAPTURE_SETTINGS_URL } from './capture/macos.ts';
+import {
+  isMacOsCoreAudioSupported,
+  MAC_AUDIO_CAPTURE_SETTINGS_URL,
+  macPrivacySettingsUrl,
+  normalizeMacMicAccessStatus,
+  resolveMacHelperPath,
+} from './capture/macos.ts';
 import { createRecordingSweeper, sameAccount } from './capture/recording-sweep.ts';
 import { installCaptureSessionHandlers, requestMacMicrophoneAccess } from './capture/session-handlers.ts';
 import {
@@ -46,7 +53,12 @@ import {
   resolveUiBundleFile,
   UI_CSP,
 } from './capture/ui-bundle.ts';
-import { buildHomeViewState } from './capture/ui/home-model.ts';
+import {
+  buildHomeViewState,
+  MAX_HOME_UPCOMING_EVENTS,
+  type HomeMacPermissions,
+  type HomeUpcomingEvent,
+} from './capture/ui/home-model.ts';
 import type { QuickAddViewState } from './capture/ui/quick-add-ui.ts';
 import type { SettingsViewState } from './capture/ui/settings-ui.ts';
 import { listMeetingWindows, resolveHelperExePath } from './capture/windows.ts';
@@ -307,12 +319,13 @@ async function main(): Promise<void> {
   let lastPillView: PillViewState | null = null;
   let allowPillClose = false;
 
-  const ensureConsentWindow = (): Promise<void> => {
+  const ensureConsentWindow = (options?: { preselectedEventId?: string | null }): Promise<void> => {
     if (openingConsent) return openingConsent;
     const run = (async () => {
-      const view = await controller.openConsent();
+      const view = await controller.openConsent(options);
       lastConsentView = view;
       if (consentWindow && !consentWindow.isDestroyed()) {
+        if (consentWindow.isMinimized()) consentWindow.restore();
         consentWindow.show();
         consentWindow.focus();
         consentWindow.webContents.send('desktop-capture:consent-state', view);
@@ -807,6 +820,82 @@ async function main(): Promise<void> {
   };
 
   let lastSpec = describeTray(desktop.model());
+  let homeUpcomingEvents: HomeUpcomingEvent[] = [];
+  let homeAgendaSessionKey: string | null = null;
+  let refreshingHomeAgenda: Promise<HomeUpcomingEvent[]> | null = null;
+  let cachedMacPermissions: HomeMacPermissions | null = null;
+
+  const homeSessionKeyOf = (): string | null => {
+    const sess = desktop.currentSession();
+    return sess && sess.agendaEnabled
+      ? `${sess.ludyUrl}|${sess.apiUrl ?? sess.ludyUrl}|${sess.orgId ?? ''}|${sess.userId ?? ''}`
+      : null;
+  };
+
+  const readHomeMacPermissions = (): HomeMacPermissions | null => {
+    if (!isDarwin) return null;
+    let rawMic = 'unknown';
+    try {
+      rawMic = systemPreferences.getMediaAccessStatus('microphone');
+    } catch {
+      rawMic = 'unknown';
+    }
+    return {
+      microphone: normalizeMacMicAccessStatus(rawMic),
+      coreAudioSupported: isMacOsCoreAudioSupported(release()),
+      helperInstalled: resolveMacHelperPath({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }) !== null,
+    };
+  };
+
+  const refreshHomeMacPermissions = (): HomeMacPermissions | null => {
+    cachedMacPermissions = readHomeMacPermissions();
+    return cachedMacPermissions;
+  };
+
+  const buildCurrentHomeViewState = (spec = lastSpec) => {
+    const agendaEnabled = homeSessionKeyOf() !== null;
+    const macPermissions = isDarwin ? (cachedMacPermissions ?? refreshHomeMacPermissions()) : null;
+    return buildHomeViewState(spec, {
+      agendaEnabled,
+      upcomingEvents: agendaEnabled ? homeUpcomingEvents : [],
+      macPermissions,
+    });
+  };
+
+  const pushHomeState = (): void => {
+    if (homeWindow && !homeWindow.isDestroyed()) {
+      homeWindow.webContents.send('desktop:home-state', buildCurrentHomeViewState());
+    }
+  };
+
+  const refreshHomeAgenda = async (): Promise<HomeUpcomingEvent[]> => {
+    const key = homeSessionKeyOf();
+    if (!key) {
+      homeUpcomingEvents = [];
+      homeAgendaSessionKey = null;
+      pushHomeState();
+      return [];
+    }
+    if (refreshingHomeAgenda) return refreshingHomeAgenda;
+    const run = (async (): Promise<HomeUpcomingEvent[]> => {
+      const res = await controller.refreshAgenda();
+      if (homeSessionKeyOf() !== key) {
+        homeUpcomingEvents = [];
+        homeAgendaSessionKey = null;
+        pushHomeState();
+        return [];
+      }
+      homeUpcomingEvents = res.events.slice(0, MAX_HOME_UPCOMING_EVENTS);
+      homeAgendaSessionKey = key;
+      pushHomeState();
+      return homeUpcomingEvents;
+    })();
+    const tracked = run.finally(() => {
+      if (refreshingHomeAgenda === tracked) refreshingHomeAgenda = null;
+    });
+    refreshingHomeAgenda = tracked;
+    return tracked;
+  };
 
   const ensureHomeWindow = (): Promise<void> => {
     if (openingHome) return openingHome;
@@ -815,14 +904,16 @@ async function main(): Promise<void> {
         if (homeWindow.isMinimized()) homeWindow.restore();
         homeWindow.show();
         homeWindow.focus();
-        homeWindow.webContents.send('desktop:home-state', buildHomeViewState(lastSpec));
+        if (isDarwin) refreshHomeMacPermissions();
+        pushHomeState();
+        if (homeSessionKeyOf() !== null) void refreshHomeAgenda();
         return;
       }
       const win = new BrowserWindow({
-        width: 400,
-        height: 520,
+        width: 420,
+        height: 600,
         minWidth: 360,
-        minHeight: 420,
+        minHeight: 460,
         resizable: true,
         maximizable: false,
         autoHideMenuBar: true,
@@ -830,6 +921,12 @@ async function main(): Promise<void> {
         webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
       homeWindow = win;
+      win.on('focus', () => {
+        if (isDarwin) {
+          refreshHomeMacPermissions();
+          pushHomeState();
+        }
+      });
       win.on('closed', () => {
         if (homeWindow === win) homeWindow = null;
       });
@@ -837,6 +934,9 @@ async function main(): Promise<void> {
         await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`);
       } catch (error: unknown) {
         log(`home window load failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (homeWindow === win && !win.isDestroyed() && homeSessionKeyOf() !== null) {
+        void refreshHomeAgenda();
       }
     })();
     const tracked = run.finally(() => {
@@ -999,17 +1099,65 @@ async function main(): Promise<void> {
       return { label: item.label, enabled: item.enabled, click: actions[item.id] };
     });
     tray.setContextMenu(Menu.buildFromTemplate(template));
-    if (homeWindow && !homeWindow.isDestroyed()) {
-      homeWindow.webContents.send('desktop:home-state', buildHomeViewState(spec));
+    const currentAgendaKey = homeSessionKeyOf();
+    if (currentAgendaKey === null) {
+      homeUpcomingEvents = [];
+      homeAgendaSessionKey = null;
+    } else if (currentAgendaKey !== homeAgendaSessionKey) {
+      homeUpcomingEvents = [];
+      homeAgendaSessionKey = currentAgendaKey;
+      if (homeWindow && !homeWindow.isDestroyed()) {
+        void refreshHomeAgenda();
+      }
     }
+    pushHomeState();
   };
-  ipcMain.handle('desktop:home-init', (ev) => (isHomeSender(ev) ? buildHomeViewState(lastSpec) : null));
+  ipcMain.handle('desktop:home-init', (ev) => {
+    if (!isHomeSender(ev)) return null;
+    if (isDarwin) refreshHomeMacPermissions();
+    return buildCurrentHomeViewState();
+  });
   ipcMain.handle('desktop:home-action', (ev, id: unknown) => {
     if (!isHomeSender(ev) || typeof id !== 'string' || !Object.hasOwn(actions, id)) return false;
     const actionId = id as Extract<TrayItem, { kind: 'action' }>['id'];
     const enabled = lastSpec.items.some((item) => item.kind === 'action' && item.id === actionId && item.enabled);
     if (!enabled) return false;
     actions[actionId]();
+    return true;
+  });
+  ipcMain.handle('desktop:home-refresh-agenda', async (ev) => {
+    if (!isHomeSender(ev)) return [];
+    return await refreshHomeAgenda();
+  });
+  ipcMain.handle('desktop:home-record-event', (ev, eventId: unknown) => {
+    if (!isHomeSender(ev) || typeof eventId !== 'string' || eventId.length === 0) return false;
+    if (homeSessionKeyOf() === null || !homeUpcomingEvents.some((item) => item.id === eventId)) return false;
+    const canRecord = lastSpec.items.some((item) => item.kind === 'action' && item.id === 'record' && item.enabled);
+    if (!canRecord) return false;
+    void ensureConsentWindow({ preselectedEventId: eventId });
+    return true;
+  });
+  ipcMain.handle('desktop:home-refresh-permissions', (ev) => {
+    if (!isHomeSender(ev)) return null;
+    if (isDarwin) refreshHomeMacPermissions();
+    const state = buildCurrentHomeViewState();
+    pushHomeState();
+    return state.macPermissions;
+  });
+  ipcMain.handle('desktop:home-request-mac-mic', async (ev) => {
+    if (!isHomeSender(ev) || !isDarwin) return false;
+    const granted = await requestMacMicrophoneAccess().catch(() => false);
+    refreshHomeMacPermissions();
+    pushHomeState();
+    return granted;
+  });
+  ipcMain.handle('desktop:home-open-mac-settings', (ev, target: unknown) => {
+    if (!isHomeSender(ev) || !isDarwin) return false;
+    const url = macPrivacySettingsUrl(target);
+    if (!url) return false;
+    void shell
+      .openExternal(url)
+      .catch((error: unknown) => log(`open macOS privacy settings failed: ${error instanceof Error ? error.message : String(error)}`));
     return true;
   });
   // The Windows smoke channel (#4566): off unless LUDY_DESKTOP_SMOKE_DIR is set AND the Ludy address is a loopback one (src/smoke.ts).
