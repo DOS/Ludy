@@ -2011,6 +2011,8 @@ export const KERNEL_ERROR_CODES = [
   'AUDIT_EXPORT_TOO_LARGE',
   'AUDIT_RANGE',
   'PERIOD_TOO_LARGE',
+  // The journal's next page names an entry that is not one of this entity's (#8172); the screen reads the pages it follows from the list, so a person meets it only after a reload.
+  'JOURNAL_CURSOR_NOT_FOUND',
   'TAX_CODE_REQUIRED',
   'PERIOD_KIND_MISMATCH',
   'TAXPAYER_NAME_REQUIRED',

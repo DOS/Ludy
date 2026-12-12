@@ -16,6 +16,8 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        // The journal reads a page at a time (#8172): the same key, so a test seeds the read by its name.
+        if (prop === 'infiniteOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')), initialPageParam: undefined, getNextPageParam: () => undefined });
         if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve(undefined) });
         if (prop === 'key') return () => path;
         return node([...path, prop]);
