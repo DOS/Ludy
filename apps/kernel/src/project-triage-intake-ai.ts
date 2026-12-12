@@ -134,6 +134,7 @@ export async function prepareProjectTriageIntakeAssist(
 
   try {
     const out = await ai.reader.projectTriageIntakeAssist(agentInput);
+    if (out.aiState === 'budget' || out.aiState === 'off') ticket.refund?.();
     return buildAssistResult(source, {
       aiState: out.aiState,
       usedAi: out.usedAi,
@@ -204,6 +205,7 @@ export async function prepareProjectIntakeReplyDraft(
 
   try {
     const out = await ai.reader.projectIntakeReplyDraft(agentInput);
+    if (out.aiState === 'budget' || out.aiState === 'off') ticket.refund?.();
     return buildReplyResult(source, language, {
       aiState: out.aiState,
       usedAi: out.usedAi,

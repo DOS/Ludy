@@ -315,7 +315,7 @@ suite('Wave 17F Slice 3a: @Vy Intake Triage Assist & Polite Vietnamese Reply Dra
       projectTriageIntakeAi(
         {
           projectIntakeReplyDraft: async () => {
-            throw new AiBudgetExhaustedError('projects', null);
+            throw new AiBudgetExhaustedError('module', null);
           },
         },
         new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 60 }),

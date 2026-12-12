@@ -302,7 +302,7 @@ describe('project-triage-intake @Vy agent module (Wave 17F Slice 3a, Refs #8342)
 
     const budgetAssist = await runProjectTriageAssist(assistInput, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects', null);
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budgetAssist.aiState).toBe('budget');
