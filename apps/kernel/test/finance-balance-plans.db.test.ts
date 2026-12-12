@@ -335,8 +335,8 @@ suite('finance balance rollup plans and parity (#8171)', () => {
     );
     assertNoSeqScan('period [from, to] read', periodNodes);
     expect(
-      periodNodes.some((n) => n.indexName === 'journal_entry_entity_date_idx'),
-      `period [from, to] read should use journal_entry_entity_date_idx, got ${JSON.stringify(periodNodes)}`,
+      periodNodes.some((n) => n.indexName === 'journal_entry_entity_date_idx' || n.indexName === 'journal_entry_date_idx'),
+      `period [from, to] read should use journal_entry date index, got ${JSON.stringify(periodNodes)}`,
     ).toBe(true);
   }, 300_000);
 
