@@ -34,7 +34,10 @@ describe('Wave 68a Tier 1 deterministic VND amount parser (decimal.js)', () => {
     expect(parseVndAmountToken('1,5k')).toBe('1500');
     expect(parseVndAmountToken('0.500k')).toBe('500');
     expect(parseVndAmountToken('1.2 tỷ')).toBe('1200000000');
+    expect(parseVndAmountToken('0,0005 tỷ')).toBe('500000');
+    expect(parseVndAmountToken('1.2345 triệu')).toBe('1234500');
     expect(parseVndAmountToken('1ty25')).toBe('1250000000');
+    expect(parseVndAmountToken('1ti25')).toBe('1250000000');
     expect(parseVndAmountToken('1.200,5 triệu')).toBe('1200500000');
     expect(parseVndAmountToken('1.200.000')).toBe('1200000');
     expect(parseVndAmountToken('5.000.000')).toBe('5000000');
@@ -145,12 +148,41 @@ describe('Wave 68a Tier 1 deterministic Ly action draft parser', () => {
 
     const groupedPlain = parseLyActionDraftDeterministic('phiếu chi 1.200.000 tiền nước', TODAY);
     expect(groupedPlain?.prefill.amount).toBe('1200000');
+
+    // Compact shorthand followed by sentence punctuation must keep full fractional part.
+    const compactComma = parseLyActionDraftDeterministic('phiếu chi 2 triệu 5, tiền thuê', TODAY);
+    expect(compactComma?.prefill.amount).toBe('2500000');
+    expect(compactComma?.prefill.memo).toBe('tiền thuê');
+
+    const compactPeriod = parseLyActionDraftDeterministic('chi 2tr5.', TODAY);
+    expect(compactPeriod?.prefill.amount).toBe('2500000');
+
+    const fourDecimalBillion = parseLyActionDraftDeterministic('phiếu chi 0,0005 tỷ tiền cọc', TODAY);
+    expect(fourDecimalBillion?.prefill.amount).toBe('500000');
   });
 
   it('never silently produces a wrong amount for ambiguous, negative, or malformed prompt tokens', () => {
     const ambiguousMillion = parseLyActionDraftDeterministic('phiếu chi 1.200 triệu tiền thuê', TODAY);
     expect(ambiguousMillion?.intent).toBe('prefill_cash_voucher');
     expect(ambiguousMillion?.prefill.amount).toBeUndefined();
+    expect(ambiguousMillion?.confidence).toBe('medium');
+
+    // Short verb form with ambiguous primary amount still returns a deterministic draft with empty amount (no AI guessing).
+    const shortAmbiguous = parseLyActionDraftDeterministic('chi 1.200 triệu tiền thuê', TODAY);
+    expect(shortAmbiguous?.intent).toBe('prefill_cash_voucher');
+    expect(shortAmbiguous?.prefill.voucherType).toBe('cash_payment');
+    expect(shortAmbiguous?.prefill.amount).toBeUndefined();
+    expect(shortAmbiguous?.confidence).toBe('medium');
+
+    // Ambiguous primary amount followed by a secondary deposit must NOT substitute the secondary amount.
+    const ambiguousWithSecondary = parseLyActionDraftDeterministic('phiếu chi 1.200 triệu, đã cọc 500k', TODAY);
+    expect(ambiguousWithSecondary?.intent).toBe('prefill_cash_voucher');
+    expect(ambiguousWithSecondary?.prefill.amount).toBeUndefined();
+
+    // Negative explicit currency followed by a grouped number must NOT fall through to the grouped number.
+    const negativeCurrencyWithGrouped = parseLyActionDraftDeterministic('phiếu chi -500.000đ hóa đơn 1.200', TODAY);
+    expect(negativeCurrencyWithGrouped?.intent).toBe('prefill_cash_voucher');
+    expect(negativeCurrencyWithGrouped?.prefill.amount).toBeUndefined();
 
     const malformedK = parseLyActionDraftDeterministic('phiếu chi 1.2.3k tiền ăn', TODAY);
     expect(malformedK?.intent).toBe('prefill_cash_voucher');

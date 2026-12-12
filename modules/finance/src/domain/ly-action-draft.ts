@@ -86,6 +86,7 @@ function stripDiacritics(text: string): string {
 
 function cleanText(text: string, maxLen: number): string {
   return text
+    .normalize('NFC')
     .replace(/\p{Cc}|[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu, ' ')
     .replace(/[\u2014\u2013]/g, '-')
     .replace(/\s+/g, ' ')
@@ -178,7 +179,16 @@ function parseScaledCoefficient(rawNum: string, scale: ScaledUnitKind): DecimalV
     return null;
   }
 
-  // 4+ digits after a single separator is malformed or sub-dong for VND shorthand.
+  // 4-6 digits after a single separator cannot be a thousands group; allow it only for
+  // million/billion scales where the scaled value is an exact whole VND (e.g. "0,0005 tỷ" -> "500000").
+  if (frac.length >= 4 && frac.length <= 6 && scale !== 'thousand') {
+    const candidate = money(`${whole}.${frac}`);
+    const multiplier = scale === 'billion' ? BILLION : MILLION;
+    if (candidate.times(multiplier).isInteger()) {
+      return candidate;
+    }
+  }
+
   return null;
 }
 
@@ -240,13 +250,13 @@ export function parseVndAmountToken(raw: string): string | null {
   return null;
 }
 
-interface ExtractedAmount {
-  readonly amount: string;
-  readonly matchedText: string;
-}
+type ExtractedAmountResult =
+  | { readonly kind: 'parsed'; readonly amount: string; readonly matchedText: string }
+  | { readonly kind: 'ambiguous_or_invalid'; readonly matchedText: string }
+  | { readonly kind: 'none' };
 
 const SCALED_UNIT_PATTERN =
-  '(?:t[yỷỉ]|bn|billion|tri[eệ]u|tr|million|ngh[iì]n|ng[aà]n|thousand|[km])';
+  '(?:t[yỷỉi]|bn|billion|tri[eệ]u|tr|million|ngh[iì]n|ng[aà]n|thousand|[km])';
 const CURRENCY_SUFFIX_PATTERN = '(?:đ[oồ]ng|dong|vn[dđ]|đ|₫)';
 
 // Captures each complete numeric expression (sign, separators, unit, currency suffix) atomically so
@@ -254,14 +264,14 @@ const CURRENCY_SUFFIX_PATTERN = '(?:đ[oồ]ng|dong|vn[dđ]|đ|₫)';
 // matched as a smaller substring or silently downgraded to a wrong 1000x amount.
 const AMOUNT_CANDIDATE_RE = new RegExp(
   `(?<![\\p{L}\\p{N}.,-])(?:` +
-    `(?<compact>-?\\d+\\s*(?:tr(?:i[eệ]u)?|t[yỷỉ])\\s*\\d+)(?![\\p{L}\\p{N}.,/])` +
+    `(?<compact>-?\\d+\\s*(?:tr(?:i[eệ]u)?|t[yỷỉi])\\s*\\d+)(?![\\p{L}\\p{N}/])(?![.,]\\d)(?![.,]{2})` +
     `|` +
     `(?<num>-?\\d+(?:[.,]\\d+)*)(?:\\s*(?<unit>${SCALED_UNIT_PATTERN}))?(?:\\s*(?<currency>${CURRENCY_SUFFIX_PATTERN}))?(?![\\p{L}\\p{N}])(?![.,]\\d)(?![.,]{2})` +
     `)`,
   'giu',
 );
 
-function extractAmountFromPrompt(prompt: string): ExtractedAmount | null {
+function extractAmountFromPrompt(prompt: string): ExtractedAmountResult {
   const scaledCandidates: string[] = [];
   const currencyCandidates: string[] = [];
   const groupedCandidates: string[] = [];
@@ -284,33 +294,33 @@ function extractAmountFromPrompt(prompt: string): ExtractedAmount | null {
     }
   }
 
+  // Evaluate only the primary scaled candidate: if it is ambiguous or malformed (e.g.
+  // "1.200 triệu, đã cọc 500k"), fail cleanly instead of substituting a secondary amount.
   if (scaledCandidates.length > 0) {
-    for (const candidate of scaledCandidates) {
-      const parsed = parseVndAmountToken(candidate);
-      if (parsed) {
-        return { amount: parsed, matchedText: candidate };
-      }
-    }
-    // A scaled amount token was present but malformed or ambiguous (e.g. "1.200 triệu", "-500k", "1.2.3k"):
-    // fail cleanly rather than falling back to a lower-priority substring or unscaled number.
-    return null;
+    const primary = scaledCandidates[0]!;
+    const parsed = parseVndAmountToken(primary);
+    return parsed
+      ? { kind: 'parsed', amount: parsed, matchedText: primary }
+      : { kind: 'ambiguous_or_invalid', matchedText: primary };
   }
 
-  for (const candidate of currencyCandidates) {
-    const parsed = parseVndAmountToken(candidate);
-    if (parsed) {
-      return { amount: parsed, matchedText: candidate };
-    }
+  // Same fail-closed guard for explicit currency-suffixed candidates (e.g. "-500.000đ hóa đơn 1.200").
+  if (currencyCandidates.length > 0) {
+    const primary = currencyCandidates[0]!;
+    const parsed = parseVndAmountToken(primary);
+    return parsed
+      ? { kind: 'parsed', amount: parsed, matchedText: primary }
+      : { kind: 'ambiguous_or_invalid', matchedText: primary };
   }
 
   for (const candidate of groupedCandidates) {
     const parsed = parseVndAmountToken(candidate);
     if (parsed) {
-      return { amount: parsed, matchedText: candidate };
+      return { kind: 'parsed', amount: parsed, matchedText: candidate };
     }
   }
 
-  return null;
+  return { kind: 'none' };
 }
 
 function parseMonthOrQuarter(
@@ -523,16 +533,18 @@ export function parseLyActionDraftDeterministic(
   const isBankCredit = /\b(?:bao\s+co|bank\s+credit)\b/.test(folded);
   const isExplicitCashReceipt = /\b(?:phieu\s+thu|thu\s+tien\s+mat|cash\s+receipt|receipt\s+voucher)\b/.test(folded);
   const isExplicitCashPayment = /\b(?:phieu\s+chi|chi\s+tien\s+mat|cash\s+payment|payment\s+voucher|expense\s+voucher)\b/.test(folded);
-  const extractedAmount = extractAmountFromPrompt(prompt);
-  const isVerbCashPayment = !isExplicitCashReceipt && !isBankCredit && /^(?:chi|tra)\s+\d/.test(folded);
-  const isVerbCashReceipt = !isExplicitCashPayment && !isBankDebit && /^thu\s+\d/.test(folded);
+  const amountResult = extractAmountFromPrompt(prompt);
+  const extractedAmount = amountResult.kind === 'parsed' ? amountResult : null;
+  const hasExplicitAmountCandidate = amountResult.kind !== 'none';
+  const isVerbCashPayment = !isExplicitCashReceipt && !isBankCredit && /^(?:chi|tra)\s+-?\d/.test(folded);
+  const isVerbCashReceipt = !isExplicitCashPayment && !isBankDebit && /^thu\s+-?\d/.test(folded);
 
   if (
     isBankDebit ||
     isBankCredit ||
     isExplicitCashReceipt ||
     isExplicitCashPayment ||
-    (extractedAmount !== null && (isVerbCashPayment || isVerbCashReceipt))
+    (hasExplicitAmountCandidate && (isVerbCashPayment || isVerbCashReceipt))
   ) {
     const voucherType: LyActionVoucherType = isBankDebit
       ? 'bank_debit'
@@ -555,7 +567,12 @@ export function parseLyActionDraftDeterministic(
       prefill,
       summaryVi: summaries.summaryVi,
       summaryEn: summaries.summaryEn,
-      confidence: extractedAmount || isExplicitCashPayment || isExplicitCashReceipt || isBankDebit || isBankCredit ? 'high' : 'medium',
+      confidence:
+        extractedAmount ||
+        (amountResult.kind !== 'ambiguous_or_invalid' &&
+          (isExplicitCashPayment || isExplicitCashReceipt || isBankDebit || isBankCredit))
+          ? 'high'
+          : 'medium',
       source: 'deterministic',
     };
   }
