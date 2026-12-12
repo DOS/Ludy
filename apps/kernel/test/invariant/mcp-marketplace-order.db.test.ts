@@ -268,9 +268,9 @@ suite('who reaches finance.mcp.marketplace_order, and what it gives back (#8186)
     const a = await setupOrg('Ambig');
     const secondEntityId = randomUUID();
     await queryAdmin(
-      `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, tax_code, is_default)
-       VALUES ($1, $2, 'Chi nhanh 2', NULL, false)`,
-      [a.orgId, secondEntityId],
+      `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, tax_code, is_default, created_by)
+       VALUES ($1, $2, 'Chi nhanh 2', NULL, false, $3)`,
+      [a.orgId, secondEntityId, a.owner],
     );
     const sharedOrderNo = '577AMBIG0000001';
     const order1 = randomUUID();
