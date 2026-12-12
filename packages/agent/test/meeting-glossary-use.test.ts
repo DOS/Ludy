@@ -286,11 +286,11 @@ describe('notes enhance (#8321)', () => {
       }),
     );
     const out = await enhanceNotes(
-      { segments: asrSegments, language: 'vi', notes: 'Ghi chú 1 về fastwork\nGhi chú bỏ sót về crove', glossary: ['FastWork', 'Crove'] },
+      { segments: asrSegments, language: 'vi', notes: 'Ghi chú 1 về phần mềm mới\nGhi chú bỏ sót về crove', glossary: ['FastWork', 'Crove'] },
       ports,
     );
     const lines = out.parsed.enhanced.sections[0]?.lines ?? [];
-    expect(lines[0]).toEqual({ own: true, text: 'Ghi chú 1 về fastwork', seconds: null });
+    expect(lines[0]).toEqual({ own: true, text: 'Ghi chú 1 về phần mềm mới', seconds: null });
     expect(lines[1]).toEqual({ own: false, text: 'Đội kinh doanh tích hợp FastWork trong tuần này.', seconds: 5 });
     // Line with foreign figure '999' was dropped; NFC-expanded line was capped at ENHANCE_LIMITS.addedChars (300); missing note 2 appended verbatim.
     expect(out.parsed.dropped).toBe(1);
