@@ -12,7 +12,7 @@ export const crmManifest = defineModule({
       booking_feed: columns(['org_id', 'id', 'user_id', 'token_sha256', 'created_at', 'revoked_at']),
       booking_zns_config: columns(['org_id', 'id', 'enabled', 'channel_connection_id', 'template_id', 'template_name', 'template_preview', 'unit_cost_vnd', 'monthly_cap_vnd', 'approved_by', 'approved_at', 'updated_by', 'updated_at']),
       booking_zns_send: columns(['org_id', 'id', 'booking_id', 'channel_connection_id', 'template_id', 'month_key', 'lead', 'cost_vnd', 'status', 'provider_msg_id', 'error_code', 'proposal_id', 'requested_by', 'created_at', 'settled_at', 'phone_hash']),
-      deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id'], { title: 'pii', lost_reason: 'pii' }),
+      deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
       deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on']),

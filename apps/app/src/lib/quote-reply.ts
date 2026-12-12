@@ -4,7 +4,7 @@
 // named here, so a new kind of conversation has to be decided (the unit test lists them all).
 import type { ConversationKind } from '@ludy/kernel-contract';
 
-const ONE_TO_ONE: Readonly<Record<ConversationKind, boolean>> = { direct: true, email: true, comment_thread: false };
+const ONE_TO_ONE: Readonly<Record<ConversationKind, boolean>> = { direct: true, email: true, comment_thread: false, lead: false };
 
 export const canInsertQuoteLink = (kind: ConversationKind): boolean => ONE_TO_ONE[kind];
 

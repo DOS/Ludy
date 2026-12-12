@@ -36,7 +36,7 @@ const NAME_MAX = 300;
 
 export const zMcpConversationsInput = z.strictObject({
   status: z.enum(CONVERSATION_STATUSES).optional().describe('Only threads in this state: new (waiting for a reply), pending or resolved. Leave out for all.'),
-  kind: z.enum(CONVERSATION_KINDS).optional().describe('Only this kind: comment_thread (comments under a post), direct (a private message) or email.'),
+  kind: z.enum(CONVERSATION_KINDS).optional().describe('Only this kind: comment_thread (comments under a post), direct (a private message), email, or lead (read-only lead form).'),
   connectionId: zId.optional().describe('Only threads of this channel connection (an id from a thread you listed).'),
   assignee: z.literal('none').optional().describe('"none": only threads nobody is assigned to.'),
   intent: z.enum([...CONVERSATION_INTENTS, 'none']).optional().describe('Only threads a person labelled with this intent, or "none" for the unlabelled ones.'),

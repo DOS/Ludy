@@ -43,6 +43,7 @@ import { HrBankExportPanel } from '../components/hr-bank-export-panel.tsx';
 import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.tsx';
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
+import { HrPayrollVariancePanel } from '../components/hr-payroll-variance-panel.tsx';
 import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
 import { ThirteenthMonthPanel } from '../components/hr-thirteenth-month-panel.tsx';
 import { HrPayrollAdjustmentsPanel } from '../components/hr-stage6b-cards.tsx';
@@ -1336,6 +1337,7 @@ export function Sheet({ runId, approvedRuns, onBack }: { runId: string; approved
       {s.blocking.length > 0 && <BlockingRules rules={s.blocking} />}
       {draft && s.lines.length > 0 && <MonthCoworker runId={runId} />}
       <PayrollDiffPanel runId={runId} headingLevel="h3" />
+      <HrPayrollVariancePanel runId={runId} />
       <HrPayrollAdjustmentsPanel
         legalEntityId={s.run.legalEntityId}
         month={s.run.month}
