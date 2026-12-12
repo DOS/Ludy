@@ -61,9 +61,9 @@ suite('who reaches crm.wake.shipments, and what it gives back (#8176)', () => {
       [orgId, connId, `GHN ${CANARY_NAME}`, owner],
     );
     await rows(
-      `INSERT INTO ludy_kernel.credential (org_id, id, owner_type, owner_id, key_id, envelope)
-       VALUES ($1, $2, 'channel_connection', $3, $4, $5)`,
-      [orgId, randomUUID(), connId, sealed.keyId, sealed.envelope],
+      `INSERT INTO ludy_kernel.credential (org_id, connection_id, key_id, envelope)
+       VALUES ($1, $2, $3, $4)`,
+      [orgId, connId, sealed.keyId, sealed.envelope],
     );
     await rows(
       `INSERT INTO ludy_crm.shipping_carrier_config (org_id, carrier, channel_connection_id, shop_id, enabled, updated_by)
