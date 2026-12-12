@@ -3,6 +3,8 @@
 // - Grouping by reason (declined, expired, voided), each list kept to its own status, deduplicated, confidential left out
 // - The 30 and 90 day windows and newest-first order, with the closing date per status
 // - Per-currency Decimal totals (0.10 + 0.20 = 0.30, VND and USD never summed), missing values counted apart
+// - The offered value read from the envelope detail (pricing table total, else the deposit) and the decline date
+// - Vy drafts with any signing link sentence dropped, and the new version title sent to Vy
 // - Copy-only VI/EN re-engage texts per reason (no em or en dashes), Vy text plus the deterministic reason paragraph
 // - SignClosedRecoveryView SSR (groups, totals, clone only when allowed, no Vy for viewers, empty, alerts, show more)
 import type { ReactNode } from 'react';
@@ -18,13 +20,16 @@ import {
   buildClosedRecoveryMessage,
   buildClosedRecoveryQueue,
   closedAtOf,
+  closedRecoveryDetailFromEnvelope,
   closedRecoveryReasonNote,
   closedRecoveryTone,
   closedRecoveryTotals,
   closedRecoveryTruncated,
+  closedRecoveryVyDocTitle,
   composeVyRecoveryMessage,
   isWithinRecoveryWindow,
   pickRecoveryContact,
+  stripLinkSentences,
   type ClosedRecoveryEnvelope,
   type ClosedRecoveryRow,
 } from '../src/lib/sign-closed-recovery.ts';
@@ -67,7 +72,6 @@ vitest.mock('../src/lib/sign-api.ts', () => ({
   signApi: {
     listEnvelopes: vitest.fn(() => new Promise(() => undefined)),
     getEnvelope: vitest.fn(),
-    getObligation: vitest.fn(),
   },
 }));
 
@@ -120,8 +124,8 @@ function makeRow(overrides: Partial<ClosedRecoveryRow> & Pick<ClosedRecoveryRow,
     sourceKind: 'upload',
     closedAt: daysAgo(2),
     closedYmd: '2026-12-08',
+    displayYmd: '2026-12-08',
     contactName: 'Chị Mai',
-    counterpartyName: 'Công ty Hoa Sen',
     declineReason: null,
     amount: null,
     currency: 'VND',
@@ -226,17 +230,19 @@ describe('closed recovery queue: grouping, window and order', () => {
       windowDays: 30,
       details: {
         [uid(31)]: {
+          declinedAt: '2026-12-01T18:30:00Z',
           declinerName: 'Chị Hoa Nguyễn',
           declineReason: `  Giá cao hơn dự kiến ${'x'.repeat(400)}`,
-          counterpartyName: 'Công ty Bình Minh',
-          contractValue: '15000000.00',
+          offeredValue: '15000000.00',
           currency: 'vnd',
         },
       },
     });
     const row = queue.groups[0]?.rows[0];
     expect(row?.contactName).toBe('Chị Hoa Nguyễn');
-    expect(row?.counterpartyName).toBe('Công ty Bình Minh');
+    // The decline date shown comes from the detail (Vietnam time), the order still from the list date.
+    expect(row?.displayYmd).toBe('2026-12-02');
+    expect(row?.closedYmd).toBe('2026-12-07');
     expect(row?.amount).toBe('15000000');
     expect(row?.currency).toBe('VND');
     expect(row?.declineReason?.startsWith('Giá cao hơn dự kiến')).toBe(true);
@@ -248,9 +254,70 @@ describe('closed recovery queue: grouping, window and order', () => {
       expired: [makeEnvelope(41, { status: 'expired', expiredAt: daysAgo(3) })],
       nowMs: NOW_MS,
       windowDays: 30,
-      details: { [uid(41)]: { declineReason: 'should not show' } },
+      details: { [uid(41)]: { declineReason: 'should not show', declinedAt: daysAgo(20) } },
     });
     expect(queue.groups[1]?.rows[0]?.declineReason).toBeNull();
+    expect(queue.groups[1]?.rows[0]?.displayYmd).toBe(queue.groups[1]?.rows[0]?.closedYmd);
+  });
+
+  it('reads the decliner, reason, date and offered value from the envelope detail', () => {
+    const computed = JSON.stringify({
+      packageId: 'pro',
+      packageName: 'Gói Pro',
+      subtotal: '20000000',
+      vatRate: '10',
+      vatAmount: '2000000',
+      grandTotal: '22000000',
+      summaryText: 'Gói Pro',
+    });
+    const config = {
+      currency: 'VND' as const,
+      vatRate: '10',
+      packages: [
+        { id: 'basic', name: 'Cơ bản', unitPrice: '10000000' },
+        { id: 'plus', name: 'Plus', unitPrice: '30000000', defaultSelected: true },
+      ],
+      addons: [],
+    };
+    const detail = closedRecoveryDetailFromEnvelope({
+      envelope: { declinedAt: '2026-12-01T18:30:00Z' },
+      signers: [
+        { name: 'Anh Minh', status: 'signed', declineReason: null },
+        { name: 'Chị Hoa', status: 'declined', declineReason: 'Giá cao' },
+      ],
+      fields: [
+        { fieldType: 'text', valueText: '99999999999' },
+        { fieldType: 'pricing_table', valueText: computed, options: config },
+        // No choice made: the default package (30.000.000 + 10% VAT) is the larger total.
+        { fieldType: 'pricing_table', valueText: null, options: config },
+      ],
+      deposit: { amount: '5000000', currency: 'VND' },
+    });
+    expect(detail).toEqual({
+      declinedAt: '2026-12-01T18:30:00Z',
+      declinerName: 'Chị Hoa',
+      declineReason: 'Giá cao',
+      offeredValue: '33000000',
+      currency: 'VND',
+    });
+  });
+
+  it('falls back to the deposit amount, and to no value when the contract carries none', () => {
+    const deposit = closedRecoveryDetailFromEnvelope({
+      envelope: { declinedAt: null },
+      signers: [{ name: 'Anh Tuấn', status: 'pending' }],
+      fields: [{ fieldType: 'pricing_table', valueText: '{"broken":true}', options: { packages: 'x' } }],
+      deposit: { amount: '4500000.50', currency: 'VND' },
+    });
+    expect(deposit.offeredValue).toBe('4500000.5');
+    expect(deposit.declinerName).toBeNull();
+    const none = closedRecoveryDetailFromEnvelope({
+      envelope: { declinedAt: null },
+      signers: [],
+      deposit: { amount: null, currency: 'VND' },
+    });
+    expect(none.offeredValue).toBeNull();
+    expect(closedRecoveryDetailFromEnvelope({ envelope: { declinedAt: null }, signers: [], deposit: null }).offeredValue).toBeNull();
   });
 
   it('reports a cut-off list', () => {
@@ -282,7 +349,7 @@ describe('closed recovery totals', () => {
       voided: [makeEnvelope(56, { status: 'voided', voidedAt: daysAgo(1) })],
       nowMs: NOW_MS,
       windowDays: 30,
-      details: { [uid(56)]: { contractValue: 'abc', currency: 'USD' } },
+      details: { [uid(56)]: { offeredValue: 'abc', currency: 'USD' } },
     });
     expect(queue.groups[2]?.rows[0]?.amount).toBeNull();
   });
@@ -329,6 +396,25 @@ describe('closed recovery re-engage texts', () => {
     expect(closedRecoveryTone('declined')).toBe('formal');
     expect(closedRecoveryTone('voided')).toBe('formal');
   });
+
+  it('drops the sentences of a Vy draft that point at a signing link or button', () => {
+    expect(
+      stripLinkSentences(
+        'Chào chị Mai,\nBên em gửi chị hợp đồng mới. Vui lòng mở liên kết ký kết an toàn bên dưới để hoàn tất. Em cảm ơn chị!',
+      ),
+    ).toBe('Chào chị Mai,\nBên em gửi chị hợp đồng mới. Em cảm ơn chị!');
+    expect(stripLinkSentences('Hi Mai,\nPlease click the button below to sign.\nThanks!')).toBe('Hi Mai,\n\nThanks!');
+    const row = makeRow({ reason: 'voided' });
+    expect(composeVyRecoveryMessage('Use the link below to sign.', row, 'en')).toBe(buildClosedRecoveryMessage(row, 'en'));
+  });
+
+  it('sends Vy the contract as a new version, within the title limit', () => {
+    expect(closedRecoveryVyDocTitle(makeRow({ reason: 'expired' }), 'vi')).toBe('Hợp đồng thiết kế logo (bản mới)');
+    expect(closedRecoveryVyDocTitle(makeRow({ reason: 'expired', title: '' }), 'en')).toBe('Contract (new version)');
+    const long = closedRecoveryVyDocTitle(makeRow({ reason: 'expired', title: 'x'.repeat(400) }), 'vi');
+    expect(long.length).toBe(300);
+    expect(long.endsWith(' (bản mới)')).toBe(true);
+  });
 });
 
 describe('SignClosedRecoveryView SSR rendering and i18n parity', () => {
@@ -356,9 +442,13 @@ describe('SignClosedRecoveryView SSR rendering and i18n parity', () => {
     expect(html).toContain('data-testid="sign-closed-recovery-group-declined"');
     expect(html).toContain('data-testid="sign-closed-recovery-group-expired"');
     expect(html).not.toContain('data-testid="sign-closed-recovery-group-voided"');
-    expect(html).toContain('Giá trị các dòng đang hiện: 12.500.000 VND');
+    expect(html).toContain('Tổng giá trị chào của các dòng đang hiện: 12.500.000 VND');
+    expect(html).toContain('Giá trị chào: 12.500.000 VND');
+    expect(html).toContain('Chưa có giá trị chào');
+    expect(html).toContain('Chị Mai');
+    expect(html).toContain('Từ chối ngày');
     expect(html).toContain('Lý do của người ký: Giá cao');
-    expect(html).toContain('4 dòng chưa có giá trị hợp đồng nên không tính vào tổng.');
+    expect(html).toContain('4 dòng chưa có giá trị chào nên không tính vào tổng.');
     expect(html).toContain(`data-testid="sign-closed-recovery-clone-${uid(61)}"`);
     expect(html).toContain('data-testid="sign-closed-recovery-more-expired"');
     expect(html).toContain('Xem thêm (2)');
@@ -372,7 +462,10 @@ describe('SignClosedRecoveryView SSR rendering and i18n parity', () => {
   it('shows no clone button for viewers and renders English', () => {
     const html = renderWith(<SignClosedRecoveryView queue={queue} onWindowChange={() => undefined} />, 'en');
     expect(html).not.toContain('sign-closed-recovery-clone-');
-    expect(html).toContain('Value of the shown rows: 12,500,000 VND');
+    expect(html).toContain('Offered value of the shown rows: 12,500,000 VND');
+    expect(html).toContain('Offered value: 12,500,000 VND');
+    expect(html).toContain('4 rows have no offered value and are left out of the total.');
+    expect(html).toContain('8 contracts closed in the last 30 days, newest first.');
     expect(html).toContain('Declined');
   });
 

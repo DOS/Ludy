@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // eSign Slice 77 (#8472): pure closed-contract recovery queue for the Closed tab. Lists declined, expired and voided
-// contracts from the last 30 or 90 days, grouped by reason and newest first, with the counterparty and the confirmed
-// contract value. Money stays a decimal string, totalled per currency with Decimal and never summed across currencies;
+// contracts from the last 30 or 90 days, grouped by reason and newest first, with the counterparty and the offered
+// value. Money stays a decimal string, totalled per currency with Decimal and never summed across currencies;
 // a missing value is left out of totals, never counted as zero. The re-engage texts are copy-only: a person edits,
 // pastes and sends them on Zalo; nothing is sent here. AI drafts are tainted and only ever shown for editing.
+import {
+  evaluateSignPricingTable,
+  parseSignPricingTableComputed,
+  zSignPricingTableConfig,
+} from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import type { RenewalCurrencyTotal } from './sign-renewal-calendar.ts';
 import { sumTeamDigestByCurrency, vnYmdFromIso } from './sign-team-digest.ts';
@@ -27,6 +32,8 @@ export const CLOSED_RECOVERY_REASON_MAX = 300;
 
 const MS_PER_DAY = 86_400_000;
 
+type DecimalValue = InstanceType<typeof Decimal>;
+
 /** The list fields this queue needs (a subset of the envelope list summary). */
 export interface ClosedRecoveryEnvelope {
   id: string;
@@ -41,19 +48,25 @@ export interface ClosedRecoveryEnvelope {
     | undefined;
 }
 
-/** What the bounded per-row reads add for a shown row (envelope detail for declined rows, the obligation). */
+/** What the bounded per-row envelope detail read adds for a shown row. */
 export interface ClosedRecoveryDetail {
-  /** Envelope `declinedAt` from the detail read. */
+  /** Envelope `declinedAt` from the detail read (shown as the decline date once loaded). */
   declinedAt?: string | null | undefined;
   /** Name of the signer who declined. */
   declinerName?: string | null | undefined;
   /** The decline reason the signer typed (their own words, shown and quoted back to them). */
   declineReason?: string | null | undefined;
-  /** Counterparty from a confirmed obligation record only (never an AI proposal). */
-  counterpartyName?: string | null | undefined;
-  /** Confirmed contract value as a decimal string, or null. */
-  contractValue?: string | null | undefined;
+  /** The offered value (pricing table total, else the deposit) as a decimal string, or null. */
+  offeredValue?: string | null | undefined;
   currency?: string | null | undefined;
+}
+
+/** The envelope detail fields the recovery queue reads (a subset of the detail read). */
+export interface ClosedRecoveryDetailSource {
+  envelope: { declinedAt?: string | null | undefined };
+  signers: readonly { name: string; status: string; declineReason?: string | null | undefined }[];
+  fields?: readonly { fieldType: string; valueText: string | null; options?: unknown }[] | undefined;
+  deposit?: { amount: string | null; currency: string } | null | undefined;
 }
 
 export interface ClosedRecoveryRow {
@@ -63,14 +76,14 @@ export interface ClosedRecoveryRow {
   sourceKind: string;
   /** ISO timestamp the contract closed (see `closedAtOf`). */
   closedAt: string;
-  /** `YYYY-MM-DD` in Vietnam time. */
+  /** `YYYY-MM-DD` in Vietnam time of `closedAt` (window and order). */
   closedYmd: string;
-  /** Person to greet in the message (decliner, else the first signer still to sign), or empty. */
+  /** `YYYY-MM-DD` shown on the row: the signer's decline date once the detail loaded, else `closedYmd`. */
+  displayYmd: string;
+  /** Person to greet and the counterparty shown (decliner, else the first signer still to sign), or empty. */
   contactName: string;
-  /** Counterparty shown on the row: the confirmed obligation name, else the contact name, or empty. */
-  counterpartyName: string;
   declineReason: string | null;
-  /** Canonical decimal string, or null when no confirmed value is known. */
+  /** Offered value as a canonical decimal string, or null when the contract carries none. */
   amount: string | null;
   currency: string;
 }
@@ -171,18 +184,20 @@ function rowOf(
   const contactName = cleanText(detail?.declinerName) || pickRecoveryContact(envelope);
   const currency = normalizeCurrency(detail?.currency);
   const reasonText = cleanText(detail?.declineReason);
+  const closedYmd = vnYmdFromIso(closedAt) ?? closedAt.slice(0, 10);
+  const declinedYmd = envelope.status === 'declined' ? vnYmdFromIso(validIso(detail?.declinedAt)) : null;
   return {
     envelopeId: envelope.id,
     title: cleanText(envelope.title),
     reason: envelope.status,
     sourceKind: envelope.sourceKind,
     closedAt,
-    closedYmd: vnYmdFromIso(closedAt) ?? closedAt.slice(0, 10),
+    closedYmd,
+    displayYmd: declinedYmd ?? closedYmd,
     contactName,
-    counterpartyName: cleanText(detail?.counterpartyName) || contactName,
     declineReason:
       envelope.status === 'declined' && reasonText ? reasonText.slice(0, CLOSED_RECOVERY_REASON_MAX) : null,
-    amount: canonicalAmount(detail?.contractValue, currency),
+    amount: canonicalAmount(detail?.offeredValue, currency),
     currency,
   };
 }
@@ -219,6 +234,56 @@ export function buildClosedRecoveryQueue(input: BuildClosedRecoveryQueueInput): 
     }),
   }));
   return { windowDays: input.windowDays, groups, rowCount: groups.reduce((sum, g) => sum + g.rows.length, 0) };
+}
+
+function positiveDecimal(raw: string | null | undefined): DecimalValue | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const dec = new Decimal(trimmed);
+    return dec.isFinite() && dec.greaterThan(0) ? dec : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A pricing table's total: the signer's computed choice, else the default package of its configuration. */
+function pricingTableTotal(field: { valueText: string | null; options?: unknown }): DecimalValue | null {
+  const computed = parseSignPricingTableComputed(field.valueText);
+  if (computed) return positiveDecimal(computed.grandTotal);
+  const config = zSignPricingTableConfig.safeParse(field.options);
+  if (!config.success) return null;
+  const pkg = config.data.packages.find((p) => p.defaultSelected) ?? config.data.packages[0];
+  if (!pkg) return null;
+  const evaluated = evaluateSignPricingTable(config.data, { packageId: pkg.id, addons: {} }, Decimal);
+  return evaluated.ok ? positiveDecimal(evaluated.result.grandTotal) : null;
+}
+
+/**
+ * Reads what a row needs from the envelope detail: who declined, their reason and date, and the offered value. A
+ * closed contract never has an obligation record (that needs a completed one), so the value follows the pipeline
+ * pulse precedent: the largest pricing table total, else the fixed deposit amount, in VND.
+ */
+export function closedRecoveryDetailFromEnvelope(source: ClosedRecoveryDetailSource): ClosedRecoveryDetail {
+  const decliner = source.signers.find((signer) => signer.status === 'declined');
+  let offered: DecimalValue | null = null;
+  for (const field of source.fields ?? []) {
+    if (field.fieldType !== 'pricing_table') continue;
+    const total = pricingTableTotal(field);
+    if (total && (!offered || total.greaterThan(offered))) offered = total;
+  }
+  let currency = 'VND';
+  if (!offered && source.deposit) {
+    offered = positiveDecimal(source.deposit.amount);
+    currency = normalizeCurrency(source.deposit.currency);
+  }
+  return {
+    declinedAt: source.envelope.declinedAt ?? null,
+    declinerName: decliner?.name ?? null,
+    declineReason: decliner?.declineReason ?? null,
+    offeredValue: offered ? offered.toFixed() : null,
+    currency,
+  };
 }
 
 /** Per-currency totals of the given rows with Decimal (VND first); rows without a value are counted apart. */
@@ -285,6 +350,33 @@ export function buildClosedRecoveryMessage(row: ClosedRecoveryRow, locale: Close
   return `${greeting}\n${closedRecoveryReasonNote(row, locale)}\n${signOff}`;
 }
 
+// The invite draft is written for an email that carries a signing button; a copied Zalo message has none, so any
+// sentence pointing at a link or button is dropped (removal only, the person still reviews the rest).
+const LINK_SENTENCE_RE = /liên kết|đường link|đường dẫn|\blink\b|\bnút\b|\bbutton\b|\bURL\b/iu;
+
+/** Drops the sentences of a Vy draft that point at a signing link or button. */
+export function stripLinkSentences(text: string): string {
+  return text
+    .split('\n')
+    .map((line) =>
+      line
+        .split(/(?<=[.!?])\s+/u)
+        .filter((sentence) => !LINK_SENTENCE_RE.test(sentence))
+        .join(' ')
+        .trimEnd(),
+    )
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** The document title sent to Vy: the contract as a new version, so the invitation reads as a fresh offer. */
+export function closedRecoveryVyDocTitle(row: ClosedRecoveryRow, locale: ClosedRecoveryLocale): string {
+  const suffix = locale === 'en' ? ' (new version)' : ' (bản mới)';
+  const base = row.title || (locale === 'en' ? 'Contract' : 'Hợp đồng');
+  return `${base.slice(0, 300 - suffix.length)}${suffix}`;
+}
+
 /**
  * Vy's polite invitation (the existing metered invite draft) with the deterministic reason paragraph after it, so the
  * note always fits the reason. The signer's decline reason is never sent to the model; it is added here.
@@ -294,7 +386,7 @@ export function composeVyRecoveryMessage(
   row: ClosedRecoveryRow,
   locale: ClosedRecoveryLocale,
 ): string {
-  const draft = vyMessage.trim();
+  const draft = stripLinkSentences(vyMessage);
   const note = closedRecoveryReasonNote(row, locale);
   return draft ? `${draft}\n\n${note}` : buildClosedRecoveryMessage(row, locale);
 }

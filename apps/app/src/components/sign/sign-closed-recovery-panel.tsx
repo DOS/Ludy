@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // eSign Slice 77 (#8472): closed-contract recovery queue on the Closed tab. Lists declined, expired and voided
-// contracts from the last 30 or 90 days, grouped by reason and newest first, with the counterparty and the confirmed
-// contract value (per-currency totals of the shown rows). Each row offers the existing 1-tap duplicate flow and a
-// re-engage message the person edits and copies for Zalo. Copy only: a person sends it. With AI on, Vy drafts the
-// polite invitation through the existing metered invite draft; with AI off the deterministic template per reason works.
-// Reads stay bounded: three list pages, plus one obligation read per shown row and one detail read per shown declined
-// row (for the signer's reason), never a read per row of the whole list.
+// contracts from the last 30 or 90 days, grouped by reason and newest first, with the counterparty and the offered
+// value (pricing table total, else the deposit; per-currency totals of the shown rows). Each row offers the existing
+// 1-tap duplicate flow and a re-engage message the person edits and copies for Zalo. Copy only: a person sends it.
+// With AI on, Vy drafts the polite invitation through the existing metered invite draft; with AI off the
+// deterministic template per reason works.
+// Reads stay bounded: three list pages, plus one envelope detail read per shown row (the signer's reason and date, the
+// offered value), never a read per row of the whole list.
 import { useMutation, useQueries } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -27,9 +28,11 @@ import {
   CLOSED_RECOVERY_WINDOWS,
   buildClosedRecoveryMessage,
   buildClosedRecoveryQueue,
+  closedRecoveryDetailFromEnvelope,
   closedRecoveryTone,
   closedRecoveryTotals,
   closedRecoveryTruncated,
+  closedRecoveryVyDocTitle,
   composeVyRecoveryMessage,
   type ClosedRecoveryDetail,
   type ClosedRecoveryLocale,
@@ -69,7 +72,7 @@ export interface SignClosedRecoveryViewProps {
   /** Rows shown per group (defaults to one page). */
   shown?: Partial<Record<ClosedRecoveryReason, number>> | undefined;
   onShowMore?: ((reason: ClosedRecoveryReason) => void) | undefined;
-  /** State of the decline-reason read per declined row. */
+  /** State of the envelope detail read per shown row (decline reason, offered value). */
   detailStates?: Readonly<Record<string, ClosedRecoveryDetailState | undefined>> | undefined;
   /** Left out (viewers), the rows show no duplicate button. */
   onDuplicate?: ((envelopeId: string) => void) | undefined;
@@ -131,10 +134,10 @@ function RecoveryRowItem({
           : t('vyFallbackNote');
   const dateLabel =
     row.reason === 'declined'
-      ? t('declinedOn', { date: formatYmdDisplay(row.closedYmd) })
+      ? t('declinedOn', { date: formatYmdDisplay(row.displayYmd) })
       : row.reason === 'expired'
-        ? t('expiredOn', { date: formatYmdDisplay(row.closedYmd) })
-        : t('voidedOn', { date: formatYmdDisplay(row.closedYmd) });
+        ? t('expiredOn', { date: formatYmdDisplay(row.displayYmd) })
+        : t('voidedOn', { date: formatYmdDisplay(row.displayYmd) });
   const titleText = row.title || t('untitled');
 
   return (
@@ -143,12 +146,14 @@ function RecoveryRowItem({
         <div className="min-w-0 space-y-1 text-xs">
           <p className="break-words text-sm font-medium text-foreground">{titleText}</p>
           <p className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-            <span>{row.counterpartyName || t('counterpartyUnknown')}</span>
+            <span>{row.contactName || t('counterpartyUnknown')}</span>
             <span aria-hidden="true">·</span>
             <span>{dateLabel}</span>
             <span aria-hidden="true">·</span>
             <span className="font-medium text-foreground" data-testid={`sign-closed-recovery-amount-${row.envelopeId}`}>
-              {row.amount === null ? t('noAmount') : formatOverdueMoney(row.amount, row.currency, locale)}
+              {row.amount === null
+                ? t('noAmount')
+                : t('amountLabel', { amount: formatOverdueMoney(row.amount, row.currency, locale) })}
             </span>
           </p>
           {row.reason === 'declined' ? (
@@ -450,13 +455,11 @@ export function SignClosedRecoveryPanel({
     () => baseQueue.groups.flatMap((group) => group.rows.slice(0, shown[group.reason])),
     [baseQueue, shown],
   );
-  const declinedVisible = visibleRows.filter((row) => row.reason === 'declined');
 
   const detailSupported = typeof signApi.getEnvelope === 'function';
-  const obligationSupported = typeof signApi.getObligation === 'function';
-  // Bounded reads: the signer's decline reason only for shown declined rows.
+  // Bounded reads: one envelope detail per shown row (decline reason and date, offered value), never per list row.
   const detailQueries = useQueries({
-    queries: declinedVisible.map((row) => ({
+    queries: visibleRows.map((row) => ({
       queryKey: ['sign', 'closed-recovery', orgKey, 'detail', row.envelopeId],
       queryFn: () => signApi.getEnvelope(row.envelopeId),
       enabled: expanded && detailSupported,
@@ -464,44 +467,15 @@ export function SignClosedRecoveryPanel({
       staleTime: 5 * 60_000,
     })),
   });
-  // Bounded reads: the confirmed contract value and counterparty only for shown rows.
-  const obligationQueries = useQueries({
-    queries: visibleRows.map((row) => ({
-      queryKey: ['sign', 'closed-recovery', orgKey, 'obligation', row.envelopeId],
-      queryFn: () => signApi.getObligation(row.envelopeId),
-      enabled: expanded && obligationSupported,
-      retry: false,
-      staleTime: 5 * 60_000,
-    })),
-  });
 
-  // Recomputed each render: at most a few hundred rows, and the per-row results arrive one by one.
+  // Recomputed each render: at most a few dozen shown rows, and the per-row results arrive one by one.
   const details: Record<string, ClosedRecoveryDetail> = {};
-  visibleRows.forEach((row, index) => {
-    const record = obligationQueries[index]?.data?.obligation;
-    // Only a confirmed record counts: a proposed one is an AI suggestion nobody has checked.
-    if (record && record.status === 'confirmed') {
-      details[row.envelopeId] = {
-        counterpartyName: record.counterpartyName,
-        contractValue: record.contractValue,
-        currency: record.currency,
-      };
-    }
-  });
   const detailStates: Record<string, ClosedRecoveryDetailState> = {};
-  declinedVisible.forEach((row, index) => {
+  visibleRows.forEach((row, index) => {
     const query = detailQueries[index];
     detailStates[row.envelopeId] =
       query?.status === 'success' ? 'ready' : query?.status === 'error' || !detailSupported ? 'error' : 'loading';
-    const detail = query?.data;
-    if (!detail) return;
-    const decliner = detail.signers.find((signer) => signer.status === 'declined');
-    details[row.envelopeId] = {
-      ...details[row.envelopeId],
-      declinedAt: detail.envelope.declinedAt,
-      declinerName: decliner?.name ?? null,
-      declineReason: decliner?.declineReason ?? null,
-    };
+    if (query?.data) details[row.envelopeId] = closedRecoveryDetailFromEnvelope(query.data);
   });
 
   const queue = buildClosedRecoveryQueue({
@@ -552,7 +526,7 @@ export function SignClosedRecoveryPanel({
           results: vyResultsForOrg,
           onRequest: (row) => {
             if (vyMutation.isPending) return;
-            const docTitle = row.title.slice(0, 300) || (locale === 'en' ? 'Contract' : 'Hợp đồng');
+            const docTitle = closedRecoveryVyDocTitle(row, locale);
             const resultKey = `${keyPrefix}${row.envelopeId}`;
             setVyKey(resultKey);
             vyMutation.mutate(
@@ -600,7 +574,7 @@ export function SignClosedRecoveryPanel({
           variant="ghost"
           className="min-h-11 shrink-0 text-xs"
           aria-expanded={expanded}
-          aria-controls={bodyId}
+          aria-controls={expanded ? bodyId : undefined}
           data-testid="sign-closed-recovery-toggle"
           onClick={() => setExpanded((value) => !value)}
         >
