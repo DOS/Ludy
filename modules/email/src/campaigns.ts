@@ -2478,10 +2478,9 @@ export const emailCampaignMailSettled = defineCommand({
     // recipient recount and campaign row lock unless no unlocked pending/queued rows remain (#8203).
     // FOR KEY SHARE SKIP LOCKED ensures concurrent final settles all enter finalizeCampaignIfDone
     // and serialize on its campaign lock so the last committer marks the campaign sent with exact counts.
-    const wasCountedQueued = prevStatus !== 'pending' && prevStatus !== 'skipped';
-    const isCountedQueued = nextStatus !== 'pending' && nextStatus !== 'skipped';
-    const queuedDelta = (isCountedQueued ? 1 : 0) - (wasCountedQueued ? 1 : 0);
-    const skippedDelta = (nextStatus === 'skipped' ? 1 : 0) - (prevStatus === 'skipped' ? 1 : 0);
+    // `nextStatus` is always a settled status (never 'pending' or 'skipped'), so it always counts toward `queued_count`.
+    const queuedDelta = prevStatus === 'pending' || prevStatus === 'skipped' ? 1 : 0;
+    const skippedDelta = prevStatus === 'skipped' ? -1 : 0;
 
     const { rows: remainingProbe } = await sql<{ id: string }>`
       SELECT id

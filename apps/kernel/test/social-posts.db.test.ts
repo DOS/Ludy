@@ -788,21 +788,61 @@ suite('social posts on PostgreSQL (S3)', () => {
     }
     expect(pagedIds).toEqual(unpaged.map((p) => p.id));
 
-    // EXPLAIN verification: both live and archived post list queries order directly via index with no Sort node.
+    // EXPLAIN verification: live, archived, and ms-fallback post list queries order directly via index with no Sort node.
     const ctxStub = { trx: db as unknown as Parameters<typeof postListPageQuery>[0]['trx'], orgId: o.orgId, actor: asUser(o.viewer) };
-    const cursor = { updatedAtIso: '2026-12-12T10:00:00.123900Z', postId: p1 };
-    const liveCompiled = postListPageQuery(ctxStub, null, { limit: 50 }, cursor).compile();
-    const archivedCompiled = postListPageQuery(ctxStub, null, { archived: true, limit: 50 }, cursor).compile();
+    const exactCursor = { kind: 'exact' as const, updatedAtIso: '2026-12-12T10:00:00.123900Z', postId: p1 };
+    const msCursor = {
+      kind: 'ms' as const,
+      beforeMs: new Date('2026-12-12T10:00:00.123Z'),
+      nextMs: new Date('2026-12-12T10:00:00.124Z'),
+      postId: p1,
+    };
+    const liveCompiled = postListPageQuery(ctxStub, null, { limit: 50 }, exactCursor).compile();
+    const archivedCompiled = postListPageQuery(ctxStub, null, { archived: true, limit: 50 }, exactCursor).compile();
+    const msFallbackCompiled = postListPageQuery(ctxStub, null, { limit: 50 }, msCursor).compile();
 
-    const [livePlan, archivedPlan] = await admin(async (c) => {
+    const [livePlan, archivedPlan, msFallbackPlan] = await admin(async (c) => {
       await c.query('SET enable_seqscan = off');
       const live = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${liveCompiled.sql}`, [...liveCompiled.parameters]);
       const archived = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${archivedCompiled.sql}`, [...archivedCompiled.parameters]);
-      return [live.rows.map((r) => r['QUERY PLAN']).join('\n'), archived.rows.map((r) => r['QUERY PLAN']).join('\n')] as const;
+      const msFallback = await c.query<{ 'QUERY PLAN': string }>(`EXPLAIN ${msFallbackCompiled.sql}`, [...msFallbackCompiled.parameters]);
+      return [
+        live.rows.map((r) => r['QUERY PLAN']).join('\n'),
+        archived.rows.map((r) => r['QUERY PLAN']).join('\n'),
+        msFallback.rows.map((r) => r['QUERY PLAN']).join('\n'),
+      ] as const;
     });
     expect(livePlan).toMatch(/post_live_idx|post_org_updated_idx/);
     expect(livePlan).not.toContain('Sort');
     expect(archivedPlan).toContain('post_org_updated_idx');
     expect(archivedPlan).not.toContain('Sort');
+    expect(msFallbackPlan).toMatch(/post_live_idx|post_org_updated_idx/);
+    expect(msFallbackPlan).not.toContain('Sort');
+
+    // Boundary-post update between pages: when 3 posts share the exact same microsecond (e.g. bulk import)
+    // and the cursor post's updated_at moves forward before page 2, the ms-window fallback must not skip
+    // remaining same-millisecond siblings or duplicate posts with id > before.postId.
+    const sameA = await makePost('Same-us A');
+    const sameB = await makePost('Same-us B');
+    const sameC = await makePost('Same-us C');
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_social.post SET updated_at = '2026-12-12T10:00:01.123456Z'::timestamptz WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [o.orgId, [sameA, sameB, sameC]],
+      );
+    });
+    const orderedSame = [sameA, sameB, sameC].sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+    const page1 = await rt.query<PostView[]>('social.post.list', { limit: 1 }, { actor: asUser(o.viewer), orgId: o.orgId });
+    expect(page1.map((p) => p.id)).toEqual([orderedSame[0]]);
+    // Move the boundary post out of its original millisecond so the PK cursor lookup misses.
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_social.post SET updated_at = '2026-12-12T10:05:00.000000Z'::timestamptz WHERE org_id = $1 AND id = $2`, [o.orgId, orderedSame[0]]);
+    });
+    const page2 = await rt.query<PostView[]>(
+      'social.post.list',
+      { limit: 2, before: { updatedAt: page1[0]!.updatedAt, postId: page1[0]!.id } },
+      { actor: asUser(o.viewer), orgId: o.orgId },
+    );
+    expect(page2.map((p) => p.id)).toEqual([orderedSame[1], orderedSame[2]]);
   });
 });

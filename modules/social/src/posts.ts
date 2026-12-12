@@ -2040,17 +2040,27 @@ export const postPreReview = defineQuery({
   },
 });
 
+export type PostListCursor =
+  | { kind: 'exact'; updatedAtIso: string; postId: string }
+  | { kind: 'ms'; beforeMs: Date; nextMs: Date; postId: string };
+
 // Builds the index-ordered post list page query directly on (p.updated_at DESC, p.id DESC)
 // (exported for EXPLAIN plan verification in DB tests, #8203).
 export function postListPageQuery(
   ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor'>,
   scope: ChannelScope,
   input: PostFilter & { limit?: number | undefined },
-  cursor?: { updatedAtIso: string; postId: string },
+  cursor?: PostListCursor,
 ) {
   let q = postFilterQuery(ctx, scope, input);
   if (cursor) {
-    q = q.where(sql<boolean>`(p.updated_at, p.id) < (${cursor.updatedAtIso}::timestamptz, ${cursor.postId}::uuid)`);
+    if (cursor.kind === 'exact') {
+      q = q.where(sql<boolean>`(p.updated_at, p.id) < (${cursor.updatedAtIso}::timestamptz, ${cursor.postId}::uuid)`);
+    } else {
+      q = q.where(
+        sql<boolean>`p.updated_at < ${cursor.nextMs}::timestamptz AND (p.updated_at < ${cursor.beforeMs}::timestamptz OR p.id < ${cursor.postId}::uuid)`,
+      );
+    }
   }
   return q.orderBy('p.updated_at', 'desc').orderBy('p.id', 'desc').limit(input.limit ?? 50);
 }
@@ -2092,14 +2102,14 @@ export const postList = defineQuery({
     // Whose posts (#1300): only a member of the org, so an id from elsewhere is said, not answered with an empty list.
     if ((await membersOutside(ctx, input)).length > 0) throw new DomainError('MEMBER_NOT_FOUND', 404, 'Không tìm thấy thành viên này trong tổ chức');
     const before = input.before;
-    let cursor: { updatedAtIso: string; postId: string } | undefined;
+    let cursor: PostListCursor | undefined;
     if (before) {
       const beforeMs = new Date(Date.parse(before.updatedAt));
       const nextMs = new Date(beforeMs.getTime() + 1);
       // PostView.updatedAt is serialized to millisecond precision (JS Date), while PostgreSQL stores microseconds.
-      // Resolve the cursor post's exact updated_at by PK when it still falls inside that millisecond so a page
-      // boundary inside one millisecond neither repeats nor skips a post, while ordering directly on
-      // (p.updated_at DESC, p.id DESC) to use post_live_idx / post_org_updated_idx without sorting (#8203).
+      // Resolve the cursor post's exact updated_at by PK when it still falls inside that millisecond; if it moved
+      // between pages, fall back to a millisecond-window predicate that never skips same-millisecond siblings and
+      // still orders directly via post_live_idx / post_org_updated_idx without sorting (#8203).
       const { rows: cursorRows } = await sql<{ at_iso: string }>`
         SELECT pg_catalog.to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at_iso
           FROM ludy_social.post p
@@ -2108,7 +2118,9 @@ export const postList = defineQuery({
            AND p.updated_at >= ${beforeMs}::timestamptz
            AND p.updated_at < ${nextMs}::timestamptz
            AND ${postInScope(scope)}`.execute(ctx.trx);
-      cursor = { updatedAtIso: cursorRows[0]?.at_iso ?? before.updatedAt, postId: before.postId };
+      cursor = cursorRows[0]?.at_iso
+        ? { kind: 'exact', updatedAtIso: cursorRows[0].at_iso, postId: before.postId }
+        : { kind: 'ms', beforeMs, nextMs, postId: before.postId };
     }
     const rows = await postListPageQuery(ctx, scope, input, cursor).execute();
     return viewPosts(
