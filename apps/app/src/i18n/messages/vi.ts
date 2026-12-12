@@ -13362,6 +13362,7 @@ export const vi = {
       },
       back: 'Về danh sách hội thoại',
       emptyNewHint: 'Bình luận và tin nhắn mới của khách ở các kênh đã kết nối sẽ hiện ở đây.',
+      searchPartialHint: 'Chỉ tìm trong {days} ngày gần nhất, {perThread} tin mới nhất mỗi hội thoại; tin cũ hơn chưa được tìm.',
       noChannels: 'Chưa kết nối kênh nào',
       noChannelsHint: 'Kết nối kênh mạng xã hội hoặc chuyển tiếp email về địa chỉ Hộp thư.',
       noConversationsYet: 'Chưa có hội thoại nào',
