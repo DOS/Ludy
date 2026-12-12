@@ -141,24 +141,25 @@ export const minutesDocxDownload = defineQuery({
     const originalDecisions = rawDecisions.filter((d): d is string => typeof d === 'string' && d.trim() !== '');
     const originalActions = items.map((i) => ({ title: i.title, owner: i.who_parsed ? nameOf(i.who_parsed) : null, due: dueText(i.when_parsed) }));
 
-    const singleTranslated = !bilingual && versionSegments !== null;
-    const sections = buildSections(singleTranslated ? (versionSegments.get('summary') ?? '') : (result?.summary ?? ''), targetLang);
-    const conclusions = singleTranslated ? translatedDecisions(versionSegments) : originalDecisions;
-    const actions = singleTranslated
+    const singleMap = !bilingual ? versionSegments : null;
+    const sections = buildSections(singleMap ? (singleMap.get('summary') ?? '') : (result?.summary ?? ''), targetLang);
+    const conclusions = singleMap ? translatedDecisions(singleMap) : originalDecisions;
+    const actions = singleMap
       ? items.flatMap((i) => {
-          const translatedTitle = versionSegments.get(`item:${i.id}`);
+          const translatedTitle = singleMap.get(`item:${i.id}`);
           return translatedTitle !== undefined && translatedTitle.trim() !== ''
             ? [{ title: translatedTitle, owner: i.who_parsed ? nameOf(i.who_parsed) : null, due: dueText(i.when_parsed) }]
             : [];
         })
       : originalActions;
+    const biMap = bilingual ? versionSegments : null;
     const secondary =
-      bilingual && versionSegments !== null
+      biMap !== null
         ? {
             language: otherLang,
-            sections: buildSections(versionSegments.get('summary') ?? '', otherLang),
-            conclusions: translatedDecisions(versionSegments),
-            actionTitles: items.map((i) => versionSegments.get(`item:${i.id}`)?.trim() ?? ''),
+            sections: buildSections(biMap.get('summary') ?? '', otherLang),
+            conclusions: translatedDecisions(biMap),
+            actionTitles: items.map((i) => biMap.get(`item:${i.id}`)?.trim() ?? ''),
           }
         : undefined;
     const company = await ctx.trx.selectFrom('ludy_kernel.tenant').select('name').where('org_id', '=', ctx.orgId).executeTakeFirst();
