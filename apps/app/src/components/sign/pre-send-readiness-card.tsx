@@ -178,6 +178,7 @@ export function PreSendReadinessCard({
   }
 
   const expanded = manualExpanded ?? report.blockerCount > 0;
+  const showChecklist = report.items.length > 0 && expanded;
   const hasPhoneInput = phoneInput.trim().length > 0;
   const hasMstInput = mstInput.trim().length > 0;
   const phoneInputId = `${idPrefix}-phone`;
@@ -228,7 +229,7 @@ export function PreSendReadinessCard({
               size="sm"
               className="h-8 px-2.5 text-xs max-md:min-h-11"
               aria-expanded={quickCheckOpen}
-              aria-controls={quickCheckPanelId}
+              aria-controls={quickCheckOpen ? quickCheckPanelId : undefined}
               onClick={() => setQuickCheckOpen((prev) => !prev)}
               data-testid="sign-presend-quick-check-toggle"
             >
@@ -240,58 +241,65 @@ export function PreSendReadinessCard({
                 variant="ghost"
                 size="sm"
                 className="h-8 gap-1 px-2 text-xs max-md:min-h-11"
-                aria-expanded={expanded}
-                aria-controls={checklistId}
-                onClick={() => setManualExpanded(!expanded)}
+                aria-expanded={showChecklist}
+                aria-controls={showChecklist ? checklistId : undefined}
+                onClick={() => setManualExpanded(!showChecklist)}
                 data-testid="sign-presend-toggle-btn"
               >
-                <span>{expanded ? t('collapseList') : t('expandList', { count: String(report.items.length) })}</span>
-                <NavIcon name={expanded ? 'expand' : 'chevronRight'} className="size-3.5" />
+                <span>{showChecklist ? t('collapseList') : t('expandList', { count: String(report.items.length) })}</span>
+                <NavIcon name={showChecklist ? 'expand' : 'chevronRight'} className="size-3.5" />
               </Button>
             ) : null}
           </div>
         </div>
 
-        {!expanded && summaryLine ? (
+        {!showChecklist && summaryLine ? (
           <p className="pt-1 text-xs text-muted-foreground" data-testid="sign-presend-summary-line">
             {summaryLine}
           </p>
         ) : null}
       </CardHeader>
 
-      {expanded || quickCheckOpen ? (
+      {showChecklist || quickCheckOpen ? (
         <CardContent className="space-y-3 pt-0 pb-3">
-          {expanded && report.items.length > 0 ? (
+          {showChecklist ? (
             <ul id={checklistId} className="space-y-1.5" data-testid="sign-presend-checklist">
-              {report.items.map((item) => (
-                <li
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/25 px-2.5 py-2 text-xs"
-                  data-testid={`sign-presend-item-${item.code}`}
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-2">
-                    <Badge
-                      variant={item.severity === 'blocker' ? 'destructive' : 'warning'}
-                      className="mt-0.5 shrink-0"
-                    >
-                      {item.severity === 'blocker' ? t('severity.blocker') : t('severity.warning')}
-                    </Badge>
-                    <span className="min-w-0 text-foreground">{renderCheckMessage(t, item)}</span>
-                  </div>
-                  {item.jumpTarget && onJumpToTarget ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 shrink-0 px-2.5 text-xs max-md:min-h-11"
-                      onClick={() => onJumpToTarget(item.jumpTarget!)}
-                      data-testid={`sign-presend-jump-${item.code}`}
-                    >
-                      {t('jumpButton')}
-                    </Button>
-                  ) : null}
-                </li>
-              ))}
+              {report.items.map((item) => {
+                const jumpTarget = item.jumpTarget;
+                const itemTextId = `${idPrefix}-item-${item.id}`;
+                return (
+                  <li
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/25 px-2.5 py-2 text-xs"
+                    data-testid={`sign-presend-item-${item.code}`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <Badge
+                        variant={item.severity === 'blocker' ? 'destructive' : 'warning'}
+                        className="mt-0.5 shrink-0"
+                      >
+                        {item.severity === 'blocker' ? t('severity.blocker') : t('severity.warning')}
+                      </Badge>
+                      <span id={itemTextId} className="min-w-0 text-foreground">
+                        {renderCheckMessage(t, item)}
+                      </span>
+                    </div>
+                    {jumpTarget && onJumpToTarget ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 shrink-0 px-2.5 text-xs max-md:min-h-11 max-md:min-w-11"
+                        aria-describedby={itemTextId}
+                        onClick={() => onJumpToTarget(jumpTarget)}
+                        data-testid={`sign-presend-jump-${item.code}`}
+                      >
+                        {t('jumpButton')}
+                      </Button>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
 
@@ -308,7 +316,7 @@ export function PreSendReadinessCard({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-7 px-2 text-xs max-md:min-h-11"
+                    className="h-7 px-2 text-xs max-md:min-h-11 max-md:min-w-11"
                     onClick={() => {
                       setPhoneInput('');
                       setMstInput('');
@@ -337,19 +345,25 @@ export function PreSendReadinessCard({
                     onChange={(event) => setPhoneInput(event.target.value)}
                     data-testid="sign-presend-quick-phone-input"
                   />
-                  {hasPhoneInput ? (
-                    <p
-                      id={phoneFeedbackId}
-                      role="status"
-                      aria-live="polite"
-                      className={phoneResult.valid ? 'text-xs text-success' : 'text-xs text-destructive'}
-                      data-testid="sign-presend-quick-phone-result"
-                    >
-                      {phoneResult.valid && phoneResult.normalized
+                  <p
+                    id={phoneFeedbackId}
+                    role="status"
+                    aria-live="polite"
+                    className={
+                      hasPhoneInput
+                        ? phoneResult.valid
+                          ? 'text-xs text-success'
+                          : 'text-xs text-destructive'
+                        : 'sr-only'
+                    }
+                    data-testid="sign-presend-quick-phone-result"
+                  >
+                    {hasPhoneInput
+                      ? phoneResult.valid && phoneResult.normalized
                         ? t('quickCheckPhoneValid', { normalized: phoneResult.normalized })
-                        : t('quickCheckPhoneInvalid')}
-                    </p>
-                  ) : null}
+                        : t('quickCheckPhoneInvalid')
+                      : ''}
+                  </p>
                 </div>
 
                 <div className="space-y-1">
@@ -367,24 +381,30 @@ export function PreSendReadinessCard({
                     onChange={(event) => setMstInput(event.target.value)}
                     data-testid="sign-presend-quick-mst-input"
                   />
-                  {hasMstInput ? (
-                    <p
-                      id={mstFeedbackId}
-                      role="status"
-                      aria-live="polite"
-                      className={mstResult.valid ? 'text-xs text-success' : 'text-xs text-destructive'}
-                      data-testid="sign-presend-quick-mst-result"
-                    >
-                      {mstResult.valid && mstResult.normalized && mstResult.kind
+                  <p
+                    id={mstFeedbackId}
+                    role="status"
+                    aria-live="polite"
+                    className={
+                      hasMstInput
+                        ? mstResult.valid
+                          ? 'text-xs text-success'
+                          : 'text-xs text-destructive'
+                        : 'sr-only'
+                    }
+                    data-testid="sign-presend-quick-mst-result"
+                  >
+                    {hasMstInput
+                      ? mstResult.valid && mstResult.normalized && mstResult.kind
                         ? t('quickCheckMstValid', {
                             kind: renderMstKindLabel(t, mstResult.kind),
                             normalized: mstResult.normalized,
                           })
                         : mstResult.reason === 'invalid_checksum'
                           ? t('quickCheckMstInvalidChecksum')
-                          : t('quickCheckMstInvalidFormat')}
-                    </p>
-                  ) : null}
+                          : t('quickCheckMstInvalidFormat')
+                      : ''}
+                  </p>
                 </div>
               </div>
             </div>

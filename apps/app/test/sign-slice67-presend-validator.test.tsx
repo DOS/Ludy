@@ -207,6 +207,14 @@ describe('eSign Slice 67: Vietnam mobile phone and MST validators', () => {
     expect(
       extractLabeledTaxCodeCandidates('Contract HD-20260101 dated 2026-12-12 call 0901234567 total 5000000000'),
     ).toEqual([]);
+
+    // Does not bleed into trailing numbered clauses or years, and flags malformed alphanumeric/short MSTs.
+    expect(extractLabeledTaxCodeCandidates('MST: 0100109106. 2. Thời hạn thanh toán')).toEqual(['0100109106']);
+    expect(extractLabeledTaxCodeCandidates('MST: 0100109106 2026')).toEqual(['0100109106']);
+    expect(extractLabeledTaxCodeCandidates('MST: 0100109106abc')).toEqual(['0100109106abc']);
+    expect(extractLabeledTaxCodeCandidates('MST: 123456')).toEqual(['123456']);
+    expect(validateVietnamTaxCodeInput('0100109106abc').valid).toBe(false);
+    expect(validateVietnamTaxCodeInput('123456').valid).toBe(false);
   });
 
   it('finds unresolved mustache, TBD/TODO, and underscore placeholders without false positives', () => {

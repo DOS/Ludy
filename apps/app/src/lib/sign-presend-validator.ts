@@ -132,9 +132,10 @@ const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 // Explicit MST/tax-code label detector: requires an explicit prefix so dates, phone numbers,
 // and contract serial numbers never produce false positives.
-// Disjoint alternation inside the candidate token avoids backtracking.
+// Disjoint alternation inside the candidate token avoids backtracking and stops cleanly
+// at sentence periods, spaces, or trailing alphanumeric boundaries.
 const LABELED_MST_RE =
-  /(?:^|[^\p{L}\p{N}_])(?:MST|M[ãa]\s+s[ốo]\s+thu[ếe]|Tax\s*(?:ID|Code|No\.?))(?:\s*[:#=-]\s*|\s+)([0-9](?:[0-9.-]| (?=\d)){6,15}[0-9])/giu;
+  /(?:^|[^\p{L}\p{N}_])(?:MST|M[ãa]\s+s[ốo]\s+thu[ếe]|Tax\s*(?:ID|Code|No\.?))(?:\s*[:#=-]\s*|\s+)([0-9][0-9A-Za-z]*(?:-[0-9A-Za-z]+)*)(?=$|[^\p{L}\p{N}])/giu;
 
 const MUSTACHE_PLACEHOLDER_RE = /\{\{[^{}\r\n]{1,80}\}\}/g;
 const BRACKET_PLACEHOLDER_RE = /\[\s*(?:TBD|TODO)\s*\]/gi;
@@ -191,7 +192,7 @@ export function extractLabeledTaxCodeCandidates(text: string): string[] {
   let match = LABELED_MST_RE.exec(text);
   while (match !== null) {
     const candidate = (match[1] ?? '').trim();
-    if (candidate && !seen.has(candidate)) {
+    if (candidate.length >= 6 && candidate.length <= 18 && !seen.has(candidate)) {
       seen.add(candidate);
       results.push(candidate);
     }
@@ -654,9 +655,9 @@ export function evaluatePreSendReadiness(input: PreSendReadinessInput): PreSendR
     let hasGap = sortedUniqueOrders[0] !== undefined && sortedUniqueOrders[0] !== 1;
     let gappedOrder: number | undefined = hasGap ? sortedUniqueOrders[0] : undefined;
     for (let i = 1; i < sortedUniqueOrders.length; i += 1) {
-      const prev = sortedUniqueOrders[i - 1]!;
-      const curr = sortedUniqueOrders[i]!;
-      if (curr - prev > 1) {
+      const prev = sortedUniqueOrders[i - 1];
+      const curr = sortedUniqueOrders[i];
+      if (prev !== undefined && curr !== undefined && curr - prev > 1) {
         hasGap = true;
         if (gappedOrder === undefined) gappedOrder = curr;
       }

@@ -2853,18 +2853,25 @@ export function SignEnvelopeDetailPage() {
             }
             if (typeof document !== 'undefined') {
               const safeSignerId = target.signerId && /^[A-Za-z0-9_-]+$/.test(target.signerId) ? target.signerId : null;
-              const focusEl =
-                target.focusSection === 'meta'
-                  ? document.getElementById('env-title-input') ??
-                    document.querySelector<HTMLElement>('[data-testid="sign-detail-settings-section"]')
-                  : target.focusSection === 'signers'
-                    ? (safeSignerId
-                        ? document.querySelector<HTMLElement>(`[data-testid="signer-select-${safeSignerId}"]`)
-                        : null) ?? document.querySelector<HTMLElement>('[data-testid="signer-list"]')
-                    : null;
-              if (focusEl) {
-                focusEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                focusEl.focus();
+              const focusAction = () => {
+                const focusEl =
+                  target.focusSection === 'meta'
+                    ? document.getElementById('env-title-input') ??
+                      document.querySelector<HTMLElement>('[data-testid="sign-detail-settings-section"]')
+                    : target.focusSection === 'signers'
+                      ? (safeSignerId
+                          ? document.querySelector<HTMLElement>(`[data-testid="signer-select-${safeSignerId}"]`)
+                          : null) ?? document.querySelector<HTMLElement>('[data-testid="signer-list"]')
+                      : null;
+                if (focusEl) {
+                  focusEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  focusEl.focus();
+                }
+              };
+              if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+                window.requestAnimationFrame(focusAction);
+              } else {
+                focusAction();
               }
             }
           }}
