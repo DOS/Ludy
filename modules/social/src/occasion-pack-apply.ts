@@ -32,7 +32,6 @@ export const zPackApply = z.strictObject({
   notes: z.array(z.strictObject({ on: zDay, title: zLine(120) })).max(PACK_APPLY_NOTES_MAX).default([]),
   ideas: z.array(z.strictObject({ title: zLine(200), note: zLine(500).optional() })).max(PACK_APPLY_IDEAS_MAX).default([]),
 }).refine((v) => packOccasionsBetween(v.on, v.on).some((o) => o.id === v.occasion && o.date === v.on), { message: 'the day is not the occasion\'s day', path: ['on'] });
-type PackApply = z.infer<typeof zPackApply>;
 
 export interface PackSkip {
   type: 'post' | 'note' | 'idea';
