@@ -3,7 +3,8 @@
 // Kept free of React and API clients so unit tests run cleanly in Node.
 import { eachLimited } from './intake.ts';
 
-export const FINANCE_INTAKE_UPLOAD_CONCURRENCY = 5;
+// Matches the server's default per-user /api/files upload concurrency cap (4) while staying in the 4-6 worker range.
+export const FINANCE_INTAKE_UPLOAD_CONCURRENCY = 4;
 
 export interface IntakeUploadProgress {
   completed: number;
@@ -28,7 +29,11 @@ export async function uploadIntakeFilesWithConcurrency<TFile>(options: {
     return { uploaded: 0, failed: [] };
   }
 
-  const limit = Math.max(1, Math.min(options.concurrency ?? FINANCE_INTAKE_UPLOAD_CONCURRENCY, total));
+  const rawConcurrency = options.concurrency ?? FINANCE_INTAKE_UPLOAD_CONCURRENCY;
+  const safeConcurrency = Number.isFinite(rawConcurrency)
+    ? Math.floor(rawConcurrency)
+    : FINANCE_INTAKE_UPLOAD_CONCURRENCY;
+  const limit = Math.max(1, Math.min(safeConcurrency, total));
   const indexed = files.map((file, index) => ({ file, index }));
   const errors: (string | null)[] = Array.from({ length: total }, () => null);
   let uploaded = 0;

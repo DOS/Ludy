@@ -99,6 +99,8 @@ describe('Issue #8359 Document Intake mobile safety & i18n invariants', () => {
     expect(INTAKE_ROUTE_SOURCE).toMatch(/<ConfirmDialog[\s\S]*?destructive[\s\S]*?deleteRuleConfirmTitle[\s\S]*?deleteRuleBtn/);
     expect(INTAKE_ROUTE_SOURCE).toContain('uploadIntakeFilesWithConcurrency');
     expect(INTAKE_ROUTE_SOURCE).toContain('FINANCE_INTAKE_UPLOAD_CONCURRENCY');
+    expect(INTAKE_ROUTE_SOURCE).toContain('itemIds: input.itemIds');
+    expect(INTAKE_ROUTE_SOURCE).toContain('role="status"');
   });
 
   it('keeps vi/en placeholder parity for intake confirmation and upload progress copy', () => {

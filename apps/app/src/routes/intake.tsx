@@ -32,6 +32,8 @@ import { toast } from '../lib/toast.ts';
 const UNIVERSAL_ACCEPT =
   '.xml,.pdf,.zip,.xlsx,.csv,.png,.jpg,.jpeg,.webp,application/xml,text/xml,application/pdf,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,image/png,image/jpeg,image/webp';
 
+const MAX_APPROVE_BATCH_ITEMS = 100;
+
 const TARGET_KINDS: readonly IntakeRuleTargetKindContract[] = [
   'purchase_invoice',
   'sale_invoice',
@@ -73,6 +75,7 @@ export function IntakePage() {
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<IntakeUploadProgress | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [approveSnapshotIds, setApproveSnapshotIds] = useState<string[] | null>(null);
 
   // Slide-over XML preview drawer state
   const [previewItem, setPreviewItem] = useState<IntakeItemContract | null>(null);
@@ -192,8 +195,10 @@ export function IntakePage() {
   });
 
   const approveBatchMutation = useMutation({
-    mutationFn: async (batchId: string) => client.financeIntake.approveBatch({ batchId }),
+    mutationFn: async (input: { batchId: string; itemIds: string[] }) =>
+      client.financeIntake.approveBatch({ batchId: input.batchId, itemIds: input.itemIds }),
     onSuccess: async (res) => {
+      setApproveSnapshotIds(null);
       toast(t('approveSuccess', { count: String(res.approvedIds.length) }), 'success');
       await refreshIntake();
     },
@@ -231,6 +236,11 @@ export function IntakePage() {
 
   const items = batchDetailQuery.data?.items ?? [];
   const cleanHighCount = batchDetailQuery.data?.cleanHighCount ?? 0;
+  const cleanHighIds = items
+    .filter((item) => item.cleanHighConfidence)
+    .slice(0, MAX_APPROVE_BATCH_ITEMS)
+    .map((item) => item.id);
+  const confirmApproveCount = approveSnapshotIds?.length ?? Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS);
 
   return (
     <div className="space-y-6">
@@ -302,7 +312,7 @@ export function IntakePage() {
               }}
             />
             {uploadProgress ? (
-              <div className="flex items-center gap-2 text-sm text-foreground">
+              <div className="flex items-center gap-2 text-sm text-foreground" aria-hidden="true">
                 <Spinner />{' '}
                 <span>
                   {t('uploadingFiles', {
@@ -318,6 +328,14 @@ export function IntakePage() {
               </div>
             )}
           </div>
+          {uploadProgress ? (
+            <div role="status" aria-live="polite" className="sr-only">
+              {t('uploadingFiles', {
+                completed: String(uploadProgress.completed),
+                total: String(uploadProgress.total),
+              })}
+            </div>
+          ) : null}
           {uploadError ? (
             <div className="mt-3">
               <ErrorText>{uploadError}</ErrorText>
@@ -336,26 +354,30 @@ export function IntakePage() {
               <p className="text-xs text-subtle-foreground">{t('cleanGroupHint')}</p>
             </div>
             <ConfirmDialog
-              disabled={approveBatchMutation.isPending}
-              title={t('approveConfirmTitle', { count: String(cleanHighCount) })}
-              description={t('approveConfirmDesc', { count: String(cleanHighCount) })}
-              confirm={t('approveConfirmBtn', { count: String(cleanHighCount) })}
+              disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
+              onOpenChange={(nextOpen) => {
+                setApproveSnapshotIds(nextOpen ? cleanHighIds : null);
+              }}
+              title={t('approveConfirmTitle', { count: String(confirmApproveCount) })}
+              description={t('approveConfirmDesc', { count: String(confirmApproveCount) })}
+              confirm={t('approveConfirmBtn', { count: String(confirmApproveCount) })}
               render={
                 <Button
                   type="button"
                   className="min-h-11"
                   loading={approveBatchMutation.isPending}
-                  disabled={approveBatchMutation.isPending}
+                  disabled={approveBatchMutation.isPending || cleanHighIds.length === 0}
                   data-testid="approve-clean-batch-btn"
                 />
               }
               onConfirm={() => {
-                if (!approveBatchMutation.isPending) {
-                  approveBatchMutation.mutate(selectedBatchId);
+                const ids = approveSnapshotIds ?? cleanHighIds;
+                if (!approveBatchMutation.isPending && ids.length > 0) {
+                  approveBatchMutation.mutate({ batchId: selectedBatchId, itemIds: ids });
                 }
               }}
             >
-              {t('approveCleanGroup', { count: String(cleanHighCount) })}
+              {t('approveCleanGroup', { count: String(Math.min(cleanHighCount, MAX_APPROVE_BATCH_ITEMS)) })}
             </ConfirmDialog>
           </CardContent>
         </Card>

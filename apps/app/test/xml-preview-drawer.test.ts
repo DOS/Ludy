@@ -3,7 +3,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { detectPreviewAdjustmentKind, parseEInvoiceXmlPreview } from '../src/lib/einvoice-xml-preview.ts';
+import {
+  detectPreviewAdjustmentKind,
+  isXmlInvoiceFile,
+  parseEInvoiceXmlPreview,
+} from '../src/lib/einvoice-xml-preview.ts';
 import {
   XML_PREVIEW_MAX_BYTES,
   capXmlForDisplay,
@@ -280,6 +284,23 @@ describe('Issue #8359 XML Preview Drawer localized file-type badges', () => {
     expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'application/octet-stream', filename: 'scan.pdf' })).toBe('pdf');
     expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: 'application/octet-stream', filename: 'unknown.bin' })).toBe('other');
     expect(resolvePreviewFileTypeBadgeKey({ isXml: false, contentType: '', filename: '' })).toBe('other');
+  });
+
+  it('classifies OOXML Excel workbooks as excel instead of ND123 XML via isXmlInvoiceFile', () => {
+    const xlsxMeta = {
+      filename: 'sao-ke.xlsx',
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
+    const isXml = isXmlInvoiceFile(xlsxMeta);
+    expect(isXml).toBe(false);
+    expect(resolvePreviewFileTypeBadgeKey({ isXml, ...xlsxMeta })).toBe('excel');
+
+    const xmlMeta = {
+      filename: 'hoa-don.xml',
+      contentType: 'application/xml; charset=utf-8',
+    };
+    expect(isXmlInvoiceFile(xmlMeta)).toBe(true);
+    expect(resolvePreviewFileTypeBadgeKey({ isXml: isXmlInvoiceFile(xmlMeta), ...xmlMeta })).toBe('nd123Xml');
   });
 
   it('does not render raw contentType or hardcoded ND123 XML in XmlPreviewDrawer badges', () => {
