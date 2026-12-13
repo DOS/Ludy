@@ -91,7 +91,7 @@ describe('findNextFreeTimeboxSlots', () => {
         endTime: '10:30',
         startMin: 10 * 60,
         endMin: 10 * 60 + 30,
-        todo: { id: 'todo-self-id' } as MyWorkCalendarItem['todo'],
+        todo: { id: 'todo-self-id' } as NonNullable<MyWorkCalendarItem['todo']>,
       }),
       makeCalendarItem({
         id: 'todo:other',
@@ -102,7 +102,7 @@ describe('findNextFreeTimeboxSlots', () => {
         endTime: '11:00',
         startMin: 10 * 60 + 30,
         endMin: 11 * 60,
-        todo: { id: 'todo-other-id' } as MyWorkCalendarItem['todo'],
+        todo: { id: 'todo-other-id' } as NonNullable<MyWorkCalendarItem['todo']>,
       }),
     ];
 
@@ -238,7 +238,7 @@ describe('describeSlotConflicts', () => {
         endTime: '10:30',
         startMin: 9 * 60 + 30,
         endMin: 10 * 60 + 30,
-        todo: { id: 'todo-a' } as MyWorkCalendarItem['todo'],
+        todo: { id: 'todo-a' } as NonNullable<MyWorkCalendarItem['todo']>,
       }),
     ];
 
