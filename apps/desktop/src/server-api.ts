@@ -201,6 +201,32 @@ export function parseCaptureHeld(details: unknown): CaptureHeld | null {
     : null;
 }
 
+const CONNECT_META_TIMEOUT_MS = 2_000;
+
+/**
+ * Probes the configured Ludy App origin for `/assets/connect-meta.json` to confirm the unified `/connect`
+ * and `/connect/done` routes are deployed before switching away from legacy `/-/extension/connect`.
+ * Sends no credentials and accepts only the exact literal paths `'/connect'` and `'/connect/done'`.
+ */
+export async function probeUnifiedConnect(fetchImpl: FetchLike, ludyUrl: string): Promise<boolean> {
+  try {
+    const response = await fetchImpl(`${ludyUrl}/assets/connect-meta.json`, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(CONNECT_META_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return false;
+    }
+    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    return body?.connectPath === '/connect' && body?.donePath === '/connect/done';
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchPublicConfig(fetchImpl: FetchLike, ludyUrl: string): Promise<PublicDesktopConfig> {
   try {
     const response = await fetchImpl(`${ludyUrl}/api/config`, {

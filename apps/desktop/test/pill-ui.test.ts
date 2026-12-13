@@ -50,8 +50,8 @@ describe('pill-ui DOM and styles', () => {
     const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
     expect(css).toMatch(/\.pill-shell\s*\{[^}]*-webkit-app-region:\s*drag;/s);
     expect(css).toMatch(/\.pill-shell button\s*\{[^}]*-webkit-app-region:\s*no-drag;/s);
-    expect(css).toContain('--focus-ring: #0f52ba;');
-    expect(css).toContain('--focus-ring: #60a5fa;');
+    expect(css).toContain('--focus-ring: oklch(0.55 0.2 290);');
+    expect(css).toContain('--focus-ring: oklch(0.75 0.13 293);');
     expect(css).toMatch(/:focus-visible\s*\{[^}]*var\(--focus-ring\)/s);
     expect(css).toMatch(/\.suggest-box\s*\{[^}]*var\(--focus-ring\)/s);
     expect(css).toContain("[role='alert']:empty");

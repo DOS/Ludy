@@ -21678,6 +21678,17 @@ export const en = {
     approve: 'Allow',
     deny: 'Do not allow',
     defaultDevice: 'Browser',
+    clientBadge: {
+      desktop: 'Desktop app',
+      extension: 'Browser extension',
+    },
+    scopeDetailsTitle: 'Access and security details',
+    scopeShort: {
+      meetings: 'Record meetings and upload recordings to Ludy',
+      agenda: 'Suggest up to 5 upcoming meetings in the next 30 minutes',
+      notes: 'Save quick notes, web clips, and new personal to-dos',
+      notifications: 'Show your own desktop notifications',
+    },
     limits: 'The extension can only do the above, in this organization, with your permissions; it cannot read your notes, personal to-dos, meeting content or any other data.',
     revokeHint: 'The access lasts 90 days. You can disconnect it any time in Settings, under extension devices.',
     scope: {
@@ -21724,7 +21735,28 @@ export const en = {
     hint: 'A connected AI app wrote this, under the name of the person who connected it. Check it before you rely on it; this mark does not say whether anyone has approved it.',
     hintEdited: 'A connected AI app wrote or changed the text of this item, under the name of the person who connected it. Check it before you rely on it; this mark does not say whether anyone has approved it.',
   },
+  connectDone: {
+    clientBadge: {
+      desktop: 'Desktop app',
+      extension: 'Browser extension',
+    },
+    desktop: {
+      okTitle: 'Ludy Desktop connected',
+      okDescription: 'Your desktop app is now securely connected to your organization.',
+      deniedTitle: 'Ludy Desktop connection cancelled',
+      deniedDescription: 'The desktop app was not granted access.',
+    },
+    extension: {
+      okTitle: 'Ludy extension connected',
+      okDescription: 'Your browser extension is ready to work with your organization.',
+      deniedTitle: 'Ludy extension connection cancelled',
+      deniedDescription: 'The browser extension was not granted access.',
+    },
+    closeTabHint: 'You can close this browser tab and return to the app.',
+    openApp: 'Open Ludy Web',
+  },
   oauthConsent: {
+    clientBadge: 'AI app / OAuth',
     title: 'Connect an AI app to Ludy',
     loading: 'Loading the connection request…',
     lost: 'This connection request is not valid or has expired. Go back to the app you are connecting and start again.',
