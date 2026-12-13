@@ -103,7 +103,16 @@ export function OauthConsentPage({ uid }: { uid: string }) {
               <legend className="text-sm font-medium text-foreground">{t('chooseOrg')}</legend>
               {orgs.map((o) => (
                 <label key={o.orgId} className="flex cursor-pointer items-center gap-2 rounded-lg border p-3 text-sm text-foreground max-md:min-h-11">
-                  <input type="radio" name="org" value={o.orgId} checked={org?.orgId === o.orgId} onChange={() => setChosen(o.orgId)} />
+                  <input
+                    type="radio"
+                    name="org"
+                    value={o.orgId}
+                    checked={org?.orgId === o.orgId}
+                    onChange={() => {
+                      setChosen(o.orgId);
+                      setCoworker('');
+                    }}
+                  />
                   <span className="truncate">{o.name}</span>
                 </label>
               ))}

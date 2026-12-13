@@ -21228,7 +21228,7 @@ export const vi = {
     engageTainted: 'Do một ứng dụng AI bên ngoài viết. Hãy đọc như tin nhắn của người lạ: Ludy chưa kiểm tra và không tin nội dung này.',
     engageCoworkerTainted: 'Do đồng nghiệp AI của tổ chức soạn qua kết nối đã gắn. Hãy kiểm tra lại trước khi duyệt: Ludy chưa thực hiện điều gì.',
     engageWhoAsked: 'Do ứng dụng AI “{client}” ({host}) đề nghị; tên là do chính ứng dụng tự khai.',
-    engageCoworkerWhoAsked: 'Qua kết nối “{client}” ({host}).',
+    engageCoworkerWhoAsked: 'Qua kết nối “⁨{client}⁩” (⁨{host}⁩).',
     engageNothingYet: 'Chưa có gì xảy ra. Khi bạn duyệt, Ludy làm việc này nhân danh bạn, với đủ các bước kiểm tra thường lệ (thời hạn trả lời, giới hạn của nền tảng, hạn mức và các công tắc dừng), và vẫn có thể bị từ chối. Nếu bạn từ chối thì việc này không bao giờ được làm.',
     engageFourEyes: 'Cần một người khác duyệt (bạn là người đã kết nối ứng dụng AI này).',
     engageNotEligible: 'Chỉ chủ sở hữu hoặc quản trị duyệt được việc đồng nghiệp AI đề nghị.',

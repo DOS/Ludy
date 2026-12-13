@@ -6,9 +6,17 @@ import { JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { VOUCHER_KIND } from '../lib/vouchers.ts';
 export { CoworkerAttribution, ProposalSurface, type ProposalCoworkerKey } from './proposal-surface.tsx';
 import type { ProposalCoworkerKey } from './proposal-surface.tsx';
+
+// Rendered only when requestedByMcp.coworker is set, so callers/tests without QueryClientProvider keep working when unlinked.
+function McpCoworkerProposedBadge({ coworker }: { coworker: ProposalCoworkerKey }) {
+  const t = useTranslations('inbox');
+  const coworkerNames = useCoworkerNames();
+  return <Badge variant="proposal" data-testid="proposal-badge-mcp-coworker">{t('mcpCoworkerProposed', { name: coworkerNames[coworker] })}</Badge>;
+}
 
 // What the badges read of a list item (kernel.inbox.list).
 export interface ProposalBadgesItem {
@@ -49,7 +57,11 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
       {item.failedChecks > 0 && <Badge variant="destructive">{t('failedChecks', { count: item.failedChecks })}</Badge>}
       {item.warnChecks > 0 && <Badge variant="warning">{t('warnChecks', { count: item.warnChecks })}</Badge>}
       {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
-      {item.requestedByMcp && <Badge variant="proposal">{t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}</Badge>}
+      {item.requestedByMcp && (
+        item.requestedByMcp.coworker
+          ? <McpCoworkerProposedBadge coworker={item.requestedByMcp.coworker} />
+          : <Badge variant="proposal">{t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}</Badge>
+      )}
       {showMatched(item, REVERSAL_KIND, VOUCHER_KIND, JOURNAL_VOUCHER_KIND) && <Badge variant="success">{t('matched')}</Badge>}
     </div>
   );

@@ -530,15 +530,14 @@ export function mountMcp(app: Hono<any>, deps: McpDeps): void {
       // An owner or admin of an org may consent for the company or for themself; a member or viewer only for themself and only where the org has turned member grants on.
       const memberGrants = await memberGrantsByOrg(user);
       const orgs = (await runtime.forUser(actorOf(user), (db) => myOrgs(db, user.userId))).filter((o) => o.role === 'owner' || o.role === 'admin' || memberGrants.get(o.orgId) === true);
-      const orgItems = await Promise.all(
-        orgs.map(async (o) => {
-          const isPrivileged = o.role === 'owner' || o.role === 'admin';
-          const coworkers = isPrivileged
-            ? await runtime.query<TodayCoworkers>('kernel.mcp.coworker_names', {}, { actor: actorOf(user), orgId: o.orgId }).catch(() => defaultCoworkers())
-            : undefined;
-          return { orgId: o.orgId, slug: o.slug, name: o.name, role: o.role, memberGrants: memberGrants.get(o.orgId) === true, ...(coworkers ? { coworkers } : {}) };
-        }),
-      );
+      const orgItems: Array<{ orgId: string; slug: string; name: string; role: string; memberGrants: boolean; coworkers?: TodayCoworkers }> = [];
+      for (const o of orgs) {
+        const isPrivileged = o.role === 'owner' || o.role === 'admin';
+        const coworkers = isPrivileged
+          ? await runtime.query<TodayCoworkers>('kernel.mcp.coworker_names', {}, { actor: actorOf(user), orgId: o.orgId }).catch(() => defaultCoworkers())
+          : undefined;
+        orgItems.push({ orgId: o.orgId, slug: o.slug, name: o.name, role: o.role, memberGrants: memberGrants.get(o.orgId) === true, ...(coworkers ? { coworkers } : {}) });
+      }
       return c.json({
         client: {
           // What the client declared about itself: shown as self-declared. The redirect host is the one fact the person can check.

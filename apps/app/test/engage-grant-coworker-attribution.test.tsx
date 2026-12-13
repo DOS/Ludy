@@ -11,7 +11,8 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EngageProposalView } from '@ludy/kernel-contract';
+import type { EngageProposalView, McpGrantView } from '@ludy/kernel-contract';
+import type { EngageProposalClient } from '../src/components/engage-proposal-card.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
@@ -46,6 +47,7 @@ vi.mock('../src/lib/api.ts', async () => {
 vi.mock('@tanstack/react-router', () => ({ Link: ({ children }: { children: unknown }) => children }));
 
 const { EngageProposalCard, EngageProposalHiddenCard } = await import('../src/components/engage-proposal-card.tsx');
+const { ProposalBadges } = await import('../src/components/proposal-badges.tsx');
 const { OauthConsentPage } = await import('../src/routes/oauth-consent.tsx');
 const { OrgMcpGrants } = await import('../src/components/org-mcp-grants.tsx');
 
@@ -80,7 +82,7 @@ function seedCoworkerRename(renames: { sales?: string; marketing?: string }) {
 
 function renderCard(
   locale: 'vi' | 'en',
-  client: { client: string; host: string; coworker?: 'gm' | 'finance' | 'sales' | 'marketing' | null } | null,
+  client: EngageProposalClient | null,
   status = 'pending',
 ): string {
   setActiveLocale(locale);
@@ -133,10 +135,11 @@ describe('EngageProposalCard grant-to-coworker attribution (#8293)', () => {
   });
 
   it('keeps the external-app warning whenever coworker is null or absent, even if the app named itself Dy', () => {
-    for (const client of [
+    const unlinkedClients: readonly EngageProposalClient[] = [
       { client: 'Dy', host: 'spoof.example.com', coworker: null },
       { client: 'Dy', host: 'spoof.example.com' },
-    ]) {
+    ];
+    for (const client of unlinkedClients) {
       const viHtml = renderCard('vi', client);
       expect(viHtml).toContain(viMessages.inboxDetail.engageBadge);
       expect(viHtml).toContain(viMessages.inboxDetail.engageTainted);
@@ -165,6 +168,46 @@ describe('EngageProposalCard grant-to-coworker attribution (#8293)', () => {
     expect(html).not.toContain('data-testid="coworker-attribution"');
     expect(html).not.toContain('Nguyễn Thị Khách');
     expect(html).not.toContain('Gửi câu trả lời');
+  });
+
+  it('shows the org coworker name in ProposalBadges when linked, and keeps the external-app badge when unlinked', () => {
+    seedCoworkerRename({ sales: 'Minh Bán Hàng' });
+    const baseItem = {
+      kind: 'kernel.conversation_reply',
+      direction: null,
+      duplicateOf: null,
+      signatureStatus: null,
+      failedChecks: 0,
+      warnChecks: 0,
+      requestedByAgent: null,
+      extracted: false,
+      voided: false,
+    };
+    setActiveLocale('vi');
+    const linkedHtml = renderToStaticMarkup(
+      <QueryClientProvider client={harness.queryClient}>
+        <I18nProvider>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProposalBadges item={{ ...baseItem, requestedByMcp: { client: 'DOS Claw', host: 'work.dos.ai', coworker: 'sales' } }} />
+          </IntlProvider>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(linkedHtml).toContain('data-testid="proposal-badge-mcp-coworker"');
+    expect(linkedHtml).toContain('Minh Bán Hàng');
+    expect(linkedHtml).not.toContain('tự khai');
+
+    const unlinkedHtml = renderToStaticMarkup(
+      <QueryClientProvider client={harness.queryClient}>
+        <I18nProvider>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <ProposalBadges item={{ ...baseItem, requestedByMcp: { client: 'Dy', host: 'spoof.example.com' } }} />
+          </IntlProvider>
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(unlinkedHtml).not.toContain('data-testid="proposal-badge-mcp-coworker"');
+    expect(unlinkedHtml).toContain('tự khai');
   });
 });
 
@@ -214,7 +257,7 @@ describe('OauthConsentPage and OrgMcpGrants coworker binding (#8293)', () => {
 
   it('shows the coworker selector and renamed badge in OrgMcpGrants only on company grants for owners/admins', () => {
     seedCoworkerRename({ sales: 'Minh Bán Hàng' });
-    const companyGrant = {
+    const companyGrant: McpGrantView = {
       id: 'g-company',
       userId: 'u-1',
       clientId: 'c-1',
@@ -229,10 +272,10 @@ describe('OauthConsentPage and OrgMcpGrants coworker binding (#8293)', () => {
       mine: true,
       coworker: 'sales',
     };
-    const memberGrant = { ...companyGrant, id: 'g-member', kind: 'member', scopes: ['ludy.read'], coworker: null };
+    const memberGrant: McpGrantView = { ...companyGrant, id: 'g-member', kind: 'member', scopes: ['ludy.read'], coworker: null };
     const members = [{ userId: 'u-1', displayName: 'Chủ shop', email: 'owner@example.test' }];
 
-    const renderGrants = (role: string, grants: Array<typeof companyGrant>) => {
+    const renderGrants = (role: string, grants: McpGrantView[]) => {
       harness.queryClient.setQueryData(['mcp', 'grant', 'list'], grants);
       harness.queryClient.setQueryData(['mcp', 'memberGrants', 'get'], { enabled: true });
       harness.queryClient.setQueryData(['mcp', 'wake', 'get'], []);
