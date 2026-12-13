@@ -122,6 +122,7 @@ import {
   resolveDefaultEnvelopeExpiry,
   signReminderCommands,
 } from './reminders.ts';
+import { signScheduledSendCommands } from './scheduled-send.ts';
 import { signTemplateCommands } from './templates.ts';
 import { envelopeCadenceRemindSweep, envelopePreExpiryRemindSweep } from './today-and-reminders.ts';
 import { enqueueSignWebhookEvent, signWebhookCommands } from './webhooks.ts';
@@ -1821,7 +1822,15 @@ export const envelopeSend = defineCommand({
   noIdempotency: true,
   target,
   writes: [
-    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', ['status', 'sent_at', 'version', 'updated_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'envelope', [
+      'status',
+      'sent_at',
+      'version',
+      'updated_at',
+      'scheduled_send_at',
+      'scheduled_by',
+      'scheduled_content_hash',
+    ]),
     tableWrite(signManifest.tables, 'ludy_sign', 'signer', ['status', 'updated_at']),
     SIGNING_TOKEN_WRITE,
     SIGNING_OTP_INVALIDATE_WRITE,
@@ -1837,6 +1846,16 @@ export const envelopeSend = defineCommand({
     assertDraft(row.status);
     // The minutes this envelope was made for must still be the published ones (#4532).
     await assertMeetingMinutesCurrent(ctx, row);
+    // Sending now replaces a pending scheduled send (Slice 81, #8503): the sweep must never send it again.
+    // If the send below is refused the transaction rolls back and the schedule stays as it was.
+    if (row.scheduled_send_at !== null) {
+      await ctx.trx
+        .updateTable('ludy_sign.envelope')
+        .set({ scheduled_send_at: null, scheduled_by: null, scheduled_content_hash: null })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .execute();
+    }
 
     const signers = await ctx.trx
       .selectFrom('ludy_sign.signer')
@@ -3537,5 +3556,6 @@ export const signCommands = [
   ...signFolderCommands,
   ...signClauseSnippetCommands,
   ...signReminderCommands,
+  ...signScheduledSendCommands,
   ...signNotificationCommands,
 ];

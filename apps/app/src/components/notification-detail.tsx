@@ -17,6 +17,7 @@ import {
   einvoiceConnectionReason,
   emailDomainFailingReason,
   isEInvoiceConnectionNotice,
+  signScheduledSendFailedReason,
   memberNameOf,
   misaConnectionProduct,
   misaConnectionReason,
@@ -244,6 +245,10 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.sign_approval_approved', { round: n.detail.round ?? '1' });
       case 'sign.approval_changes_requested':
         return t('text.sign_approval_changes_requested', { round: n.detail.round ?? '1' });
+      case 'sign.scheduled_send_failed':
+        return t(`text.sign_scheduled_send_failed_${signScheduledSendFailedReason(n.detail.code)}`, {
+          time: n.detail.scheduledFor ? f.dateTime(n.detail.scheduledFor) : '',
+        });
       case 'kernel.personal_data_notice':
         return [
           Number(n.detail.notes ?? 0) + Number(n.detail.todos ?? 0) > 0
@@ -343,6 +348,8 @@ export function useNotificationTitle() {
         return titles('sign_approval_approved');
       case 'sign.approval_changes_requested':
         return titles('sign_approval_changes_requested');
+      case 'sign.scheduled_send_failed':
+        return titles('sign_scheduled_send_failed');
       default:
         return t('text.other');
     }

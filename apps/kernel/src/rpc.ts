@@ -10788,6 +10788,10 @@ export function createRpcHandler(
         reminder_schedule_set: os.sign.envelope.reminder_schedule_set.handler(
           signCommand('sign.envelope.reminder_schedule_set'),
         ),
+        schedule_send: os.sign.envelope.schedule_send.handler(signCommand('sign.envelope.schedule_send')),
+        cancel_scheduled_send: os.sign.envelope.cancel_scheduled_send.handler(
+          signCommand('sign.envelope.cancel_scheduled_send'),
+        ),
         extendExpiry: os.sign.envelope.extendExpiry.handler(signCommand('sign.envelope.extend_expiry')),
         void: os.sign.envelope.void.handler(signCommand('sign.envelope.void')),
         acknowledge_decline: os.sign.envelope.acknowledge_decline.handler(signCommand('sign.envelope.acknowledge_decline')),
