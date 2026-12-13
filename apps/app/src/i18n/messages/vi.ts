@@ -42252,7 +42252,7 @@ export const vi = {
         },
         cit_deductibility_provisional: {
           name: '7. Chi phí được trừ thuế TNDN và thuế tạm nộp 80%',
-          help: 'Kiểm tra khống chế lãi vay 30% EBITDA (NĐ 132/2020), TK 811, vốn điều lệ chưa góp đủ, chi phúc lợi (TT 96/2015) và nghĩa vụ tạm nộp 80% thuế TNDN.',
+          help: 'Kiểm tra trần lãi vay 30% EBITDA (NĐ 132), TK 811, vốn điều lệ chưa góp đủ, phúc lợi (TT 96) và tạm nộp 80% thuế TNDN.',
           linkLabel: 'Mở Kế toán',
         },
       },

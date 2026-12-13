@@ -42248,7 +42248,7 @@ export const en = {
         },
         cit_deductibility_provisional: {
           name: '7. CIT Deductibility & 80% Provisional CIT',
-          help: 'Checks Decree 132 30% EBITDA net interest cap, Circular 96 TK 811 penalties, unpaid charter capital interest, staff welfare cap, and 80% provisional CIT.',
+          help: 'Checks Decree 132 30% EBITDA cap, Circular 96 TK 811, unpaid charter capital, welfare cap, and 80% provisional CIT.',
           linkLabel: 'Open Accounting',
         },
       },
