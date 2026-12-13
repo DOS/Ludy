@@ -55,8 +55,8 @@ vi.mock('../src/components/entity-switcher.tsx', () => ({
 
 const { FctPage } = await import('../src/routes/fct.tsx');
 const { catalog } = await import('../src/i18n/runtime.ts');
-const { default: viMessages } = await import('../src/i18n/messages/vi.ts');
-const { default: enMessages } = await import('../src/i18n/messages/en.ts');
+const viMessages = catalog('vi');
+const enMessages = catalog('en');
 
 const ENTITY_ID = '0190a000-0000-7000-8000-000000000001';
 const DOC_ID = '0190a000-0000-7000-8000-000000000101';
