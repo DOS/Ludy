@@ -37466,7 +37466,7 @@ export const en = {
       aiOffHint: 'AI is off or out of monthly budget. The local rule-based field checklist still runs in full.',
       vyFailed: 'Could not load field suggestions right now.',
       vyNoneMissing: 'This variant already covers the standard common fields for the signer role.',
-      vyMissingLegend: 'Select fields to add to this variant ({count}):',
+      vyMissingLegend: '{count, plural, one {Select # field to add to this variant:} other {Select # fields to add to this variant:}}',
       pageLabel: 'Page {page}',
       applyButton: '{count, plural, one {Add # selected field} other {Add # selected fields}}',
       applyingButton: 'Adding fields...',
