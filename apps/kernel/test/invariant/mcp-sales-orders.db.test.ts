@@ -66,18 +66,19 @@ const ZNS_SEND_LEADS = new Set(['auto', 'one_off']);
 const ZNS_SEND_STATUSES = new Set(['queued', 'sent', 'failed', 'unknown']);
 const ZNS_ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
 function expectPendingZnsSends(full: McpSalesOrderFull): void {
+  if (!Object.hasOwn(full, 'znsSends')) return;
   const raw = (full as unknown as Record<string, unknown>).znsSends;
-  if (raw === undefined) return;
   expect(Array.isArray(raw)).toBe(true);
   const list = raw as Array<Record<string, unknown>>;
   expect(list.length).toBeLessThanOrEqual(20);
   for (const item of list) {
     expect(item).not.toBeNull();
     expect(typeof item).toBe('object');
+    expect(Array.isArray(item)).toBe(false);
     expect(Object.keys(item).sort()).toEqual(ZNS_SEND_KEYS);
-    expect(ZNS_SEND_NOTICE_TYPES.has(String(item.noticeType))).toBe(true);
-    expect(ZNS_SEND_LEADS.has(String(item.lead))).toBe(true);
-    expect(ZNS_SEND_STATUSES.has(String(item.status))).toBe(true);
+    expect(typeof item.noticeType === 'string' && ZNS_SEND_NOTICE_TYPES.has(item.noticeType)).toBe(true);
+    expect(typeof item.lead === 'string' && ZNS_SEND_LEADS.has(item.lead)).toBe(true);
+    expect(typeof item.status === 'string' && ZNS_SEND_STATUSES.has(item.status)).toBe(true);
     expect(typeof item.createdAt === 'string' && ZNS_ISO_INSTANT.test(item.createdAt)).toBe(true);
     expect(item.settledAt === null || (typeof item.settledAt === 'string' && ZNS_ISO_INSTANT.test(item.settledAt))).toBe(true);
   }

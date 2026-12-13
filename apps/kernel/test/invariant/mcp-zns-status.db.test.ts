@@ -44,10 +44,10 @@ const EXPECTED_KEYS = [
 // Step 0 (#8366): `unknownCount` (non-negative integer count of ZNS sends settled as `unknown` this month, which still count toward `spentVnd`) joins `crm.mcp.zns_status` in Step 1. Optional here before Step 1 adds it; when present, its non-negative integer shape is enforced immediately. Step 1 graduates it into EXPECTED_KEYS.
 const EXPECTED_KEYS_PENDING = ['unknownCount'];
 function expectPendingUnknownCount(res: McpZnsStatus): void {
+  if (!Object.hasOwn(res, 'unknownCount')) return;
   const raw = (res as unknown as Record<string, unknown>).unknownCount;
-  if (raw === undefined) return;
   expect(typeof raw).toBe('number');
-  expect(Number.isInteger(raw) && raw >= 0).toBe(true);
+  expect(Number.isInteger(raw) && (raw as number) >= 0).toBe(true);
 }
 
 suite('who reaches crm.mcp.zns_status, and what it gives back (#8178)', () => {
