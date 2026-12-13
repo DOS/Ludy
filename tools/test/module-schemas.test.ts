@@ -80,8 +80,8 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     why: "the Zoom RTMS doorbell's two calls into the meeting bot session (#7112, ADR-0052): ludy_meetings.bot_rtms_ring binds a verified stream notice to the one waiting bot session Ludy asked Zoom to stream, and ludy_meetings.bot_rtms_end ends the session of a stopped stream; both are definers for the API login with no org in the context, called from the signed webhook only when the deployment's Zoom RTMS switch is on, and the ring checks org_app_on in SQL itself (the org, meeting and recorder come from the matched row, never from the notice)",
   },
   'packages/kernel/src/agents.ts': {
-    modules: ['projects'],
-    why: 'kernel.projects_roadmap.otp_cleanup and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057) and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not projects is switched on',
+    modules: ['notes', 'projects'],
+    why: 'kernel.notes_share.otp_cleanup, kernel.projects_roadmap.otp_cleanup, and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through ludy_notes.cleanup_note_share_otp_org (#8344, ADR-0062), crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057), and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not notes or projects is switched on',
   },
   'packages/kernel/src/calendar-connections.ts': {
     modules: ['notes'],
@@ -94,6 +94,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'packages/kernel/src/zns-consent.ts': {
     modules: ['crm'],
     why: 'shared proven-consent resolver (#8178, #8197) used by kernel.mcp.parties, engage-view.ts, and CRM order ZNS commands reads ludy_crm.party_zns_consent under caller RLS; migrations always create the table and zero rows fail closed (unproven) when CRM is off',
+  },
+  'packages/kernel/src/referral-counts.ts': {
+    modules: ['crm'],
+    why: 'shared batched referral counter (#8184) used by kernel.mcp.parties, kernel.mcp.party_timeline, and CRM contacts reads ludy_crm.deal and ludy_crm.pipeline_stage under caller RLS; migrations always create the tables and zero rows yield { customers: 0, won: 0 } when CRM is off',
   },
   'packages/kernel/src/mail.ts': {
     modules: ['email'],
@@ -193,6 +197,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/email-unsubscribe.ts': { modules: ['email'], why: 'public email one-click unsubscribe (RFC 8058) and topic preference routes (ludy_email.unsubscribe_view and unsubscribe_apply definers, #543), registered only when email is installed (http.ts)' },
   'apps/kernel/src/inbound.ts': { modules: ['email'], why: 'worker-side mailto:unsubscribe+<token>@INBOUND_DOMAIN handler calls worker-only ludy_email.unsubscribe_token_resolve_mail only when runtime.installed(\'email\') is true (#543)' },
   'apps/kernel/src/mail-queue.ts': { modules: ['email'], why: 'worker outbound mail queue (#544): opens per-org DKIM keys through worker-only ludy_email.dkim_key_get when sending email campaigns via SMTP with an org sender domain' },
+  'apps/kernel/src/notes-share-link.ts': { modules: ['notes'], why: 'the orgless public read-only shared org note link view and optional email OTP request/verify routes (ludy_notes.note_share_link_view, note_share_link_open, note_share_otp_request, note_share_otp_verify definers, #8344, ADR-0062), registered only when notes is installed (http.ts)' },
   'apps/kernel/src/notes-todo-feed.ts': { modules: ['notes'], why: 'public personal to-do ICS calendar feed resolver (ludy_notes.todo_feed_events definer, #6752), mounted on GET /cal/:file only when notes is installed (http.ts)' },
   'apps/kernel/src/notes-worker.ts': { modules: ['notes'], why: 'the notes jobs, worked and scheduled only when notes is installed (worker.ts)' },
   'apps/kernel/src/projects-attachments-worker.ts': {
@@ -203,7 +208,12 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['meetings', 'projects'],
     why: 'projects automation overdue sweep calling ludy_projects.automation_overdue_due (#6621, ADR-0066), and the meeting action item overdue sweep calling the worker-only ludy_meetings.automation_overdue_orgs and automation_overdue_action_items with ludy_projects.automation_meeting_rules (ids only, #7090), worked and scheduled only when projects is installed, the meeting sweep only when meetings is too (worker.ts)',
   },
-  'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, and tainted feedback submission routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit definers, #5893, #5894, ADR-0062), registered only when projects is installed (http.ts)' },
+  'apps/kernel/src/projects-comms-worker.ts': {
+    modules: ['projects'],
+    why: 'the minute sweep of scheduled project comms messages calling worker-only ludy_projects.comms_scheduled_due_orgs (#8340), worked and scheduled only when projects is installed (worker.ts)',
+  },
+  'apps/kernel/src/projects-intake-link.ts': { modules: ['projects'], why: 'the orgless shareable project intake form view and tainted triage submission routes (ludy_projects.project_intake_form_view, project_intake_form_submit definers, #8342), registered only when projects is installed (http.ts)' },
+  'apps/kernel/src/projects-portal.ts': { modules: ['projects'], why: 'the orgless client portal view, OTP request/verify, tainted feedback submission, and curated deliverable download routes (ludy_projects.portal_link_view, portal_link_open, portal_otp_request, portal_otp_verify, portal_feedback_submit, portal_deliverable_download definers, #5893, #5894, #8342, ADR-0062), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-portal-worker.ts': { modules: ['projects'], why: 'the nightly client portal OTP retention sweep (ludy_projects.cleanup_portal_otp_due_orgs, #5894, ADR-0062), worked and scheduled only when projects is installed (worker.ts)' },
   'apps/kernel/src/projects-public-roadmap.ts': { modules: ['projects'], why: 'the orgless public roadmap board view, OTP request/verify, idea submission, vote toggle, and unsubscribe routes (crove_projects.public_roadmap_* definers, #4399), registered only when projects is installed (http.ts)' },
   'apps/kernel/src/projects-github-webhook.ts': { modules: ['projects'], why: 'public GitHub webhook intake routes calling ludy_projects.github_webhook_* definers (#5158), registered only when projects is installed (http.ts)' },
@@ -216,7 +226,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/period-balance.ts': { modules: ['finance'], why: 'the period balance reconciliation, worked and scheduled only when finance is installed (worker.ts)' },
   'apps/kernel/src/public-page-gate.ts': {
     modules: ['crm', 'email', 'meetings', 'notes', 'projects', 'social'],
-    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, and click routes (mounted only when email is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal routes behind POST /api/projects/portal/view (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
+    why: 'orgless public-page entitlement gate (#3393, #4903, #5893, #542, #543, #545, #6752, #8344, ADR-0053): calls ludy_social.public_page_org only from social public routes (mounted only when social is installed), ludy_crm.public_page_org only from crm public routes (mounted only when crm is installed), ludy_email.public_page_org only from email signup, unsubscribe, and click routes (mounted only when email is installed), ludy_notes.public_page_org only from personal to-do ICS feed behind GET /cal/:file and public note share link routes behind POST /api/notes/share/* (mounted only when notes is installed), ludy_projects.public_page_org only from projects portal routes behind POST /api/projects/portal/view (mounted only when projects is installed), and ludy_meetings.public_page_org only from apps/kernel/src/minutes-link.ts behind POST /api/minutes/view (mounted only when meetings is installed)',
   },
   'apps/kernel/src/quote-link.ts': { modules: ['crm'], why: 'the public quote page route (the definer crove_crm.quote_link_view), registered only when crm is installed (http.ts)' },
   'apps/kernel/src/report-link.ts': { modules: ['social'], why: 'public report link routes, registered only when social is installed (http.ts)' },

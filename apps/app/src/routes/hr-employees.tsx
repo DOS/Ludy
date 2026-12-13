@@ -62,6 +62,7 @@ import { HrContractNd337Notice, HrContractSignHandoff } from '../components/hr-c
 import { HrContractRenewalDrawer } from '../components/hr-contract-renewal-drawer.tsx';
 import { LeaveBalancePanel } from '../components/hr-leave-panel.tsx';
 import { HrProbationPanel } from '../components/hr-probation-panel.tsx';
+import { HrContractLifecyclePanel } from '../components/hr-contract-lifecycle-panel.tsx';
 import { HrProbationQueuePanel } from '../components/hr-probation-queue-panel.tsx';
 import { HrOkrPanel } from '../components/hr-okr-panel.tsx';
 import { HrOffboardingPanel, HrOneOnOnePanel, HrPulseAdminPanel } from '../components/hr-stage8d-panels.tsx';
@@ -1864,6 +1865,7 @@ export function Detail({
   onOpenRenewal,
   initialProbationOpen = false,
   initialOffboardingOpen = false,
+  initialContractsOpen = false,
 }: {
   employeeId: string;
   owner: boolean;
@@ -1877,6 +1879,7 @@ export function Detail({
   onOpenRenewal?: (employeeId: string, mode?: HrContractRenewalMode) => void;
   initialProbationOpen?: boolean;
   initialOffboardingOpen?: boolean;
+  initialContractsOpen?: boolean;
 }) {
   const t = useTranslations('hrEmployees');
   const f = useFormat();
@@ -1933,7 +1936,10 @@ export function Detail({
   useEffect(() => {
     if (initialProbationOpen) setProbationOpen(true);
   }, [initialProbationOpen]);
-  const [addendumOpen, setAddendumOpen] = useState(false);
+  const [addendumOpen, setAddendumOpen] = useState(initialContractsOpen);
+  useEffect(() => {
+    if (initialContractsOpen) setAddendumOpen(true);
+  }, [initialContractsOpen]);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [certificatesOpen, setCertificatesOpen] = useState(false);
@@ -2910,8 +2916,15 @@ function readInitialFocus(): HrEmployeesFocus {
   return focus === 'probation' || focus === 'expiring' ? focus : '';
 }
 
-function readInitialEmployeeTarget(): { employeeId: string | null; openProbation: boolean; openOffboarding: boolean } {
-  if (typeof window === 'undefined') return { employeeId: null, openProbation: false, openOffboarding: false };
+function readInitialEmployeeTarget(): {
+  employeeId: string | null;
+  openProbation: boolean;
+  openOffboarding: boolean;
+  openContracts: boolean;
+} {
+  if (typeof window === 'undefined') {
+    return { employeeId: null, openProbation: false, openOffboarding: false, openContracts: false };
+  }
   const params = new URLSearchParams(window.location.search);
   const employeeId = params.get('employeeId');
   const tab = params.get('tab');
@@ -2919,6 +2932,7 @@ function readInitialEmployeeTarget(): { employeeId: string | null; openProbation
     employeeId: employeeId && /^[0-9a-f-]{36}$/i.test(employeeId) ? employeeId : null,
     openProbation: tab === 'probation',
     openOffboarding: tab === 'offboarding',
+    openContracts: tab === 'contracts',
   };
 }
 
@@ -3005,6 +3019,10 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
   const [offboardingOpenEmployeeId, setOffboardingOpenEmployeeId] = useState<string | null>(() => {
     const init = readInitialEmployeeTarget();
     return init.openOffboarding ? init.employeeId : null;
+  });
+  const [contractsOpenEmployeeId, setContractsOpenEmployeeId] = useState<string | null>(() => {
+    const init = readInitialEmployeeTarget();
+    return init.openContracts ? init.employeeId : null;
   });
   const allRows: readonly HrEmployeeSummary[] = list.data ?? [];
   const rows = allRows.filter((row) => matchesFocusFilter(row, focusFilter));
@@ -3133,6 +3151,15 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               }}
             />
           )}
+          {manager && (
+            <HrContractLifecyclePanel
+              entities={entities}
+              onHandleEmployee={(empId) => {
+                setOpen(empId);
+                setContractsOpenEmployeeId(empId);
+              }}
+            />
+          )}
           {adding && <AddForm departments={activeDepartments} entities={entities} onClose={() => setAdding(false)} />}
           {open && (
             <Detail
@@ -3148,10 +3175,12 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
               onOpenRenewal={openRenewal}
               initialProbationOpen={probationOpenEmployeeId === open}
               initialOffboardingOpen={offboardingOpenEmployeeId === open}
+              initialContractsOpen={contractsOpenEmployeeId === open}
               onClose={() => {
                 setOpen(null);
                 setProbationOpenEmployeeId(null);
                 setOffboardingOpenEmployeeId(null);
+                setContractsOpenEmployeeId(null);
               }}
             />
           )}

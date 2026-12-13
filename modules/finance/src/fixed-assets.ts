@@ -1,6 +1,6 @@
 // The register of fixed assets and prepaid costs, and their monthly depreciation and allocation (issue #919).
 // - finance.fixed_asset.create (R1, audited): an entry, by hand or from an approved purchase line.
-// - finance.fixed_asset.end (R1, audited): stops a schedule early (disposed of, written off); the month named still counts. A fixed asset ended as disposed or written off also gets a disposal voucher proposal
+// - finance.fixed_asset.end (R2, owners and admins, audited): stops a schedule early (disposed of, written off); the month named still counts. A fixed asset ended as disposed or written off also gets a disposal voucher proposal
 //   (#6711): Dr 214x what was posted, Dr 811 what is left, Cr 211x or 213x at cost, through kernel.proposal.request; a person approves it, nothing posts here.
 // - finance.fixed_assets.list: the register with what was posted and what is left.
 // - finance.fixed_assets.opening_check (fixed-asset-opening-check.ts): the brought-forward depreciation against account 214 of the opening entry (#6792).
@@ -28,9 +28,7 @@ import {
   UNREGISTERED_ASSET_LINES_MAX,
   type DepreciationProposal,
   type FixedAsset,
-  type FixedAssetDisposal,
   type FixedAssetDisposalState,
-  type JournalVoucherRequest,
   type UnregisteredAssets,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -39,10 +37,20 @@ import { money } from '@ludy/l10n-vn';
 import { stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
-import { addMonths, firstScheduledMonth, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
+import { addMonths, lastMonth, monthAmount, monthsBetween, remainingValue } from './domain/depreciation.ts';
 import { journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { canonical } from './domain/money.ts';
 import { liveDepreciationLine } from './depreciation-live.ts';
+import {
+  assetDepreciationState,
+  assetRows,
+  checkEndMonthBounds,
+  disposalVoucherRequest,
+  pendingDeferredDisposal,
+  scheduled,
+  withFixedAssetEndGrant,
+  type AssetRow,
+} from './fixed-asset-disposal.ts';
 import { postJournalVoucher } from './journal-voucher.ts';
 import { fixedAssetOpeningCheckQuery } from './fixed-asset-opening-check.ts';
 import { openingEntryDate } from './opening-balance.ts';
@@ -52,9 +60,7 @@ import { chartChangeRefused } from './purchase-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
-
-// The loss on the disposal of a fixed asset (the book value left): 811, other expenses, in the charts of both regimes.
-const DISPOSAL_LOSS_ACCOUNT = '811';
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
 const monthOf = (date: string) => date.slice(0, 7);
 const firstDay = (month: string) => `${month}-01`;
@@ -63,66 +69,6 @@ function lastDay(month: string): string {
   return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
 }
 const monthLabel = (month: string) => `${month.slice(5, 7)}/${month.slice(0, 4)}`;
-
-interface AssetRow {
-  id: string;
-  kind: 'fixed_asset' | 'prepaid_cost';
-  name: string;
-  cost: string;
-  asset_account: string;
-  accumulated_account: string | null;
-  expense_account: string;
-  start_month: string;
-  months: number;
-  ended_month: string | null;
-  end_reason: string | null;
-  source_document_id: string | null;
-  source_line_no: number | null;
-  legal_entity_id: string;
-  // The books its accounts were checked under when it was registered.
-  regime: string;
-  chart_version: string;
-  // What the opening entry carried for it (#6763): the accumulated depreciation and the months of use it covers, 0 and 0 for an asset bought after the books began.
-  brought_forward_amount: string;
-  brought_forward_months: number;
-}
-
-// The register of one legal entity (#1280), or every entity the caller sees when none is named (a lookup by id).
-function assetRows(ctx: QueryContext, legalEntityId?: string) {
-  const rows = ctx.trx
-    .selectFrom('ludy_finance.fixed_asset')
-    .select([
-      'id',
-      'kind',
-      'name',
-      'cost',
-      'asset_account',
-      'accumulated_account',
-      'expense_account',
-      sql<string>`pg_catalog.to_char(start_month, 'YYYY-MM-DD')`.as('start_month'),
-      'months',
-      sql<string | null>`pg_catalog.to_char(ended_month, 'YYYY-MM-DD')`.as('ended_month'),
-      'end_reason',
-      'source_document_id',
-      'source_line_no',
-      'legal_entity_id',
-      'regime',
-      'chart_version',
-      'brought_forward_amount',
-      'brought_forward_months',
-    ])
-    .where('org_id', '=', ctx.orgId);
-  return legalEntityId === undefined ? rows : rows.where('legal_entity_id', '=', legalEntityId);
-}
-
-const scheduled = (a: AssetRow) => ({
-  cost: a.cost,
-  startMonth: a.start_month,
-  months: a.months,
-  endedMonth: a.ended_month,
-  broughtForwardAmount: a.brought_forward_amount,
-  broughtForwardMonths: a.brought_forward_months,
-});
 
 // What the opening entry carries for an asset registered with it (#6763), checked against the books. The months of use must run exactly to the books' start: a month that is neither brought forward nor postable
 // (an entry dated on or before the opening entry is refused) would hold the month-close and year-end depreciation items open for ever, and a month counted twice would be depreciated twice. The first month Ludy
@@ -249,50 +195,6 @@ export const createFixedAsset = defineCommand({
   },
 });
 
-// The disposal voucher of a fixed asset (#6711), as the request of finance.journal_voucher.record: Dr 214x what was posted, Dr 811 what is left in the books (no line when it is 0), Cr the asset's account at cost,
-// dated the last day of the month the asset still counts. Prepaid costs have no such entry. The depreciation of every month the schedule still counts must be posted first: the voucher expenses only what is
-// left, so a month posted after it would be expensed twice. Amounts come from the register and the posted lines, never from the client.
-async function disposalVoucherRequest(ctx: QueryContext, asset: AssetRow, ended: string, disposal: FixedAssetDisposal, postedTotal: string, postedMonths: number): Promise<JournalVoucherRequest> {
-  if (asset.kind !== 'fixed_asset' || asset.accumulated_account === null) {
-    throw new DomainError('ASSET_NOT_DISPOSABLE', 422, 'Chỉ tài sản cố định mới có bút toán thanh lý; chi phí trả trước chỉ dừng phân bổ');
-  }
-  // The months the schedule counts, less those the opening entry already carries (#6763): Ludy posts only the rest.
-  const due = Math.min(monthsBetween(asset.start_month, ended) + 1, asset.months);
-  const dueHere = Math.max(0, due - asset.brought_forward_months);
-  if (postedMonths < dueHere) {
-    throw new DomainError(
-      'ASSET_DEPRECIATION_OPEN',
-      409,
-      `Hãy ghi khấu hao đến hết tháng ${monthLabel(monthOf(addMonths(asset.start_month, due - 1)))} trước khi ghi thanh lý, hoặc chọn tháng dừng sớm hơn`,
-      { postedMonths, dueMonths: dueHere },
-    );
-  }
-  // As the monthly depreciation does: an account the two circulars use for different things (211, ...) is not posted under the other chart than the one the asset was registered under; the accountant decides what it becomes.
-  const date = lastDay(monthOf(ended));
-  const books = await booksOn(ctx, asset.legal_entity_id, date);
-  const accounts = [asset.asset_account, asset.accumulated_account];
-  if (chartChangeRefused({ from: { regime: asset.regime, version: asset.chart_version }, to: books, accounts })) {
-    throw new DomainError(
-      'ASSET_BOOKS_CHANGED',
-      409,
-      `Chế độ kế toán của sổ đã đổi từ khi đăng ký tài sản; tài khoản ${accounts.join(', ')} được hiểu khác nhau giữa hai thông tư nên chưa lập được chứng từ thanh lý. Hãy nhờ kế toán xác nhận tài khoản của tài sản này theo chế độ mới`,
-      { assetId: asset.id },
-    );
-  }
-  // Never more than the cost: a total above the cost would leave the voucher unbalanced. `postedTotal` is what the books carry (a reversed month is left out, #6715), so what it lacks falls to 811 with the rest.
-  // What 214 holds for the asset: the amount the opening entry carried plus what Ludy posted.
-  const carried = money(postedTotal).plus(money(asset.brought_forward_amount));
-  const accumulated = carried.greaterThan(money(asset.cost)) ? canonical(money(asset.cost)) : canonical(carried);
-  const remaining = remainingValue(asset.cost, [accumulated]);
-  const label = disposal === 'disposed' ? 'Thanh lý' : 'Xóa sổ';
-  const memo = `${label} ${asset.name}`.slice(0, 300);
-  const lines: JournalVoucherRequest['lines'] = [];
-  if (money(accumulated).greaterThan(0)) lines.push({ account: asset.accumulated_account, debit: accumulated, credit: '0', memo });
-  if (money(remaining).greaterThan(0)) lines.push({ account: DISPOSAL_LOSS_ACCOUNT, debit: remaining, credit: '0', memo });
-  lines.push({ account: asset.asset_account, debit: '0', credit: canonical(money(asset.cost)), memo });
-  return { date, description: memo, lines, legalEntityId: asset.legal_entity_id };
-}
-
 // The live link of an asset's end: its latest row of fixed_asset_end_proposal (#6715), or null when it has none, which is an end made before the table (nothing says whether a voucher was asked for it).
 async function endLink(ctx: QueryContext, assetId: string): Promise<{ proposalId: string | null } | null> {
   const row = await ctx.trx
@@ -327,9 +229,9 @@ async function refuseSecondEnd(ctx: QueryContext, asset: AssetRow, input: z.infe
 export const endFixedAsset = defineCommand({
   name: 'finance.fixed_asset.end',
   input: zFixedAssetEnd,
-  risk: 'R1',
+  risk: 'R2',
   sideEffect: 'internal',
-  access: REQUESTERS,
+  access: MANAGERS,
   target: (input) => ({ type: 'finance.fixed_asset', id: input.assetId }),
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới dừng được tài sản');
@@ -337,43 +239,47 @@ export const endFixedAsset = defineCommand({
     if (!asset) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tài sản');
     // An ended asset can be ended again only to get its disposal voucher proposed again (#6715): the end itself stays as it was, set once.
     const resume = asset.ended_month !== null;
-    if (asset.ended_month) await refuseSecondEnd(ctx, asset, input);
+    if (asset.ended_month) {
+      await refuseSecondEnd(ctx, asset, input);
+    } else {
+      // Refuse duplicate pending/approved deferred disposal proposals for an open asset (#8506).
+      const pending = await pendingDeferredDisposal(ctx, asset.id, asset.legal_entity_id);
+      if (pending) {
+        throw new DomainError('ASSET_DISPOSAL_PROPOSED', 409, 'Tài sản này đã có chứng từ thanh lý đang chờ duyệt hoặc đã ghi sổ', {
+          proposalId: pending.id,
+          status: pending.status,
+        });
+      }
+    }
     const ended = asset.ended_month ?? firstDay(input.month);
-    if (monthsBetween(asset.start_month, ended) < -1) {
-      throw new DomainError('ASSET_END_BEFORE_START', 422, `Tháng dừng phải từ tháng trước tháng bắt đầu ${monthLabel(monthOf(asset.start_month))}`);
-    }
-    // An asset carried in with the opening balances cannot be stopped inside the months the opening entry already carries (#6763): its disposal voucher is dated the last day of the month it still counts, which
-    // must be after the opening date.
-    if (asset.brought_forward_months > 0 && ended < firstScheduledMonth(scheduled(asset))) {
-      throw new DomainError(
-        'ASSET_END_BEFORE_BOOKS',
-        422,
-        `Tài sản mang sang từ số dư đầu kỳ chỉ dừng được từ tháng ${monthLabel(monthOf(firstScheduledMonth(scheduled(asset))))}, tháng đầu tiên sau ngày bắt đầu sổ`,
+    const { distinctMonths, lastLiveMonth, liveTotal } = await assetDepreciationState(ctx, asset.id, ended);
+    checkEndMonthBounds(asset, ended, lastLiveMonth);
+    // Disposed of or written off: the voucher is built from what the books hold now, before any write, so a refusal leaves the asset as it was.
+    const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, liveTotal, distinctMonths) : null;
+    // Deferred disposal end (#8506): for an open asset with input.disposal, do not set write-once ended_month up front.
+    // Submit the R3 disposal voucher proposal carrying an internal fixedAssetEnd tag so approval atomically sets ended_month,
+    // posts the 811/214/211 voucher, and records fixed_asset_end_proposal, while rejection leaves the asset open and depreciating.
+    if (!resume && disposal && input.disposal) {
+      const proposal = await withFixedAssetEndGrant(
+        ctx,
+        {
+          orgId: ctx.orgId,
+          userId: ctx.actor.userId,
+          legalEntityId: asset.legal_entity_id,
+          tag: {
+            assetId: asset.id,
+            month: monthOf(ended),
+            reason: input.reason,
+            disposal: input.disposal,
+            requestedBy: ctx.actor.userId,
+          },
+        },
+        () => ctx.run<{ proposalId: string }>('kernel.proposal.request', { command: JOURNAL_VOUCHER_COMMAND, input: disposal }),
       );
+      ctx.audit({ asset_id: asset.id, ended_month: monthOf(ended), disposal: input.disposal, proposal_id: proposal.proposalId, deferred: true });
+      await ctx.activity('finance.fixed_asset', asset.id, 'fixed_asset.disposal_proposed', `Đề xuất thanh lý tài sản: ${asset.name}`);
+      return { assetId: asset.id, proposalId: proposal.proposalId };
     }
-    // A month already posted still counts: the schedule cannot end before it. The amounts and the last month read only the lines whose entry still stands (#6715): a month whose entry was reversed is not in the books,
-    // so it is not in the disposal voucher's 214 either, and its depreciation goes into the loss line. Its line still holds the month (the table keeps one per asset and month and cannot post it again), so the
-    // months count reads every line up to the stop month: such an asset can be disposed of, instead of being stuck behind a month nobody can post.
-    const lineMonths = await ctx.trx
-      .selectFrom('ludy_finance.depreciation_line')
-      .select((eb) => eb.fn.countAll<string>().as('months'))
-      .where('org_id', '=', ctx.orgId)
-      .where('asset_id', '=', asset.id)
-      .where('month', '<=', ended)
-      .executeTakeFirst();
-    const posted = await ctx.trx
-      .selectFrom('ludy_finance.depreciation_line')
-      .select(sql<string | null>`pg_catalog.to_char(pg_catalog.max(month), 'YYYY-MM-DD')`.as('last'))
-      .select((eb) => eb.fn.sum<string | null>('amount').as('total'))
-      .where('org_id', '=', ctx.orgId)
-      .where('asset_id', '=', asset.id)
-      .where(liveDepreciationLine('depreciation_line'))
-      .executeTakeFirst();
-    if (posted?.last && posted.last > ended) {
-      throw new DomainError('ASSET_END_BEFORE_POSTED', 409, `Tài sản đã khấu hao đến tháng ${monthLabel(monthOf(posted.last))}; hãy chọn tháng dừng từ tháng đó`);
-    }
-    // Disposed of or written off: the voucher is built from what the books hold now, before the asset is stopped, so a refusal leaves the asset as it was.
-    const disposal = input.disposal ? await disposalVoucherRequest(ctx, asset, ended, input.disposal, posted?.total ?? '0', Number(lineMonths?.months ?? 0)) : null;
     if (!resume) {
       await ctx.trx
         .updateTable('ludy_finance.fixed_asset')
@@ -396,8 +302,13 @@ export const endFixedAsset = defineCommand({
   },
 });
 
-function disposalState(asset: AssetRow, link: { proposal_id: string | null; proposal_status: string | null } | undefined): FixedAssetDisposalState {
-  if (asset.kind !== 'fixed_asset' || asset.ended_month === null) return 'none';
+function disposalState(
+  asset: AssetRow,
+  link: { proposal_id: string | null; proposal_status: string | null } | undefined,
+  pendingDeferred: boolean,
+): FixedAssetDisposalState {
+  if (asset.kind !== 'fixed_asset') return 'none';
+  if (asset.ended_month === null) return pendingDeferred ? 'waiting' : 'none';
   if (!link) return 'not_tracked';
   if (link.proposal_status === 'pending' || link.proposal_status === 'approved') return 'waiting';
   if (link.proposal_status === 'executed') return 'done';
@@ -441,6 +352,22 @@ export const fixedAssetsQuery = defineQuery({
             .orderBy('e.id', 'desc')
             .execute();
     const linkByAsset = new Map(endLinks.map((l) => [l.asset_id, l]));
+    // Pending/approved deferred disposal proposals for open fixed assets (#8506) in one bounded batch query.
+    const openFixedIds = assets.filter((a) => a.kind === 'fixed_asset' && a.ended_month === null).map((a) => a.id);
+    const pendingDeferred =
+      openFixedIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_kernel.proposal')
+            .select(sql<string>`payload->'fixedAssetEnd'->>'assetId'`.as('asset_id'))
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', legalEntityId)
+            .where('kind', '=', JOURNAL_VOUCHER_KIND)
+            .where('command', '=', JOURNAL_VOUCHER_COMMAND)
+            .where('status', 'in', ['pending', 'approved'])
+            .where(sql<boolean>`payload->'fixedAssetEnd'->>'assetId' = ANY(${openFixedIds}::text[])`)
+            .execute();
+    const pendingDeferredIds = new Set(pendingDeferred.map((r) => r.asset_id));
     return assets.map((a) => {
       const p = byAsset.get(a.id);
       const total = p ? canonical(money(p.posted)) : '0';
@@ -462,7 +389,7 @@ export const fixedAssetsQuery = defineQuery({
         postedMonths: p ? Number(p.months) : 0,
         remaining: remainingValue(a.cost, [a.brought_forward_amount, total]),
         lastPostedMonth: p?.last ? monthOf(p.last) : null,
-        disposal: disposalState(a, linkByAsset.get(a.id)),
+        disposal: disposalState(a, linkByAsset.get(a.id), pendingDeferredIds.has(a.id)),
       };
     });
   },
@@ -742,7 +669,8 @@ export const exportFixedAssets = defineCommand({
   sideEffect: 'none',
   access: ALL,
   handler: async (ctx, input) => {
-    ctx.audit({ assets: input.assets, ...(input.legalEntityId ? { legal_entity_id: input.legalEntityId } : {}) });
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    ctx.audit({ assets: input.assets, legal_entity_id: legalEntityId });
     return { ok: true as const };
   },
 });

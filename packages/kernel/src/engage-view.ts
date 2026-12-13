@@ -3,11 +3,12 @@
 // sends exactly what was stored, so the card shows exactly that: a control character, a bidirectional embedding, override or isolate or a zero-width mark is NOT dropped (the customer would then read something
 // other than what the approver read) but written out as a visible marker, <U+202E>. Each value is cut to a bounded length.
 import { sql, type Transaction } from 'kysely';
-import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
+import { ORDER_ZNS_NOTICE_TYPES, ZALO_BROADCAST_MAX_RECIPIENTS, isEngageProposalKind, markHiddenText, resolveBookingTypeCreateInput, type BookingTypeCreateProposal, type EngageProposalView, type OrderZnsNoticeType } from '@ludy/kernel-contract';
 import type { Database } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
 import { canonicalPhoneKey, conversationShowsContact } from './parties.ts';
 import { resolvePartyZnsConsents } from './zns-consent.ts';
+import { zaloShareInfoSettingOf } from './zalo-share-info.ts';
 
 const MAX_FIELDS = 40;
 const VALUE_MAX = 8000;
@@ -57,14 +58,19 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
       return conversationAbout(trx, orgId, p, command);
     case 'kernel.conversation.follow_up_approved':
       return followUpAbout(trx, orgId, p);
+    case 'kernel.conversation.request_info_approved':
+      return requestInfoAbout(trx, orgId, p);
     case 'kernel.party.fill_contact_approved':
       return partyFillContactAbout(trx, orgId, p);
     case 'kernel.zalo.broadcast_send_approved':
       return zaloBroadcastAbout(trx, orgId, p);
+    case 'crm.event_type.create_approved':
+      return bookingTypeCreateAbout(trx, orgId, p);
     case 'crm.booking.create_approved':
       return bookingCreateAbout(trx, orgId, p);
     case 'crm.booking.move_approved':
     case 'crm.booking.cancel_approved':
+    case 'crm.booking.rebook_invite_approved':
     case 'crm.booking.zns_remind_approved':
       return bookingAbout(trx, orgId, p, command);
     case 'crm.quote.send_approved':
@@ -81,8 +87,12 @@ export async function engageAboutOf(trx: Transaction<Database>, orgId: string, c
     case 'social.post.submit_approved':
     case 'social.variant.schedule_approved':
       return postAbout(trx, orgId, p);
+    case 'social.occasion.pack_apply_approved':
+      return packApplyAbout(trx, orgId, p);
     case 'email.campaign.schedule_approved':
       return campaignAbout(trx, orgId, p);
+    case 'email.contact.invite_approved':
+      return emailContactInviteAbout(trx, orgId, p);
     case 'ads.launch.stop_approved':
     case 'ads.object.pause_approved':
     case 'ads.object.archive_approved':
@@ -198,6 +208,40 @@ async function partyFillContactAbout(trx: Transaction<Database>, orgId: string, 
     const evidence = await conversationShowsContact(trx, orgId, conversationId, { email: wantedEmail, phone: wantedPhone });
     push(out, 'fillEvidence', !evidence.found ? 'thread_missing' : evidence.emailMatched && evidence.phoneMatched ? 'matched' : 'missing');
   }
+  return out;
+}
+
+// Sending the fixed Zalo OA share-info card (#8183): shows the thread context plus the org's owner-configured
+// fixed card title and subtitle read directly from ludy_kernel.conversation_setting (never AI text).
+async function requestInfoAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out = await conversationAbout(trx, orgId, p, 'kernel.conversation.request_info_approved');
+  const setting = await zaloShareInfoSettingOf({ trx, orgId });
+  push(out, 'shareInfoTitle', setting.title, 120);
+  push(out, 'shareInfoSubtitle', setting.subtitle, 320);
+  return out;
+}
+
+// Creating a default or custom booking event type (#8207): resolves the title and public booking path from the org's
+// tenant row and existing slugs so an approver always reads the exact name and link even when Dy passed `{}`.
+async function bookingTypeCreateAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const tenant = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['name', 'slug'])
+    .where('org_id', '=', orgId)
+    .limit(1)
+    .executeTakeFirst();
+  if (!tenant) return [];
+  const existing = await trx.selectFrom('ludy_crm.event_type').select(['slug']).where('org_id', '=', orgId).limit(500).execute();
+  const resolved = resolveBookingTypeCreateInput({
+    orgName: tenant.name,
+    orgSlug: tenant.slug,
+    hostUserId: '00000000-0000-4000-8000-000000000000',
+    existingSlugs: existing.map((r) => r.slug),
+    proposal: p as Partial<BookingTypeCreateProposal>,
+  });
+  const out: About = [];
+  push(out, 'eventType', resolved.title, 120);
+  push(out, 'bookingLink', `/-/b/${tenant.slug}/${resolved.slug}`, 200);
   return out;
 }
 
@@ -487,6 +531,40 @@ async function postAbout(trx: Transaction<Database>, orgId: string, p: Record<st
   return out;
 }
 
+// An occasion campaign pack (#8177): what the one approval would do, in words. The posts that would get the pack label are read from the records now (their title or the start of their text, and whether they are still
+// open), so an approver reads what they are about to label and not ids; the calendar notes and ideas are shown as the AI wrote them (marked, bounded). Each list starts with its count. Counts and lines are bounded
+// as the payload is (20 posts, 10 notes, 10 ideas); an id the database does not know is left out of the list but still counted, because the approval will report it as skipped.
+const PACK_LINES_MAX = 20;
+async function packApplyAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const out: About = [];
+  const ids = Array.isArray(p.postIds) ? p.postIds.slice(0, PACK_LINES_MAX).map(idOf).filter((v): v is string => v !== null) : [];
+  if (ids.length > 0) {
+    const { rows } = await sql<{ shown: string | null; status: string; archived: boolean }>`
+      SELECT COALESCE(NULLIF(pg_catalog.btrim(p.title), ''), NULLIF(pg_catalog.left(p.body, 80), ''), '-') AS shown, p.status AS status, p.archived_at IS NOT NULL AS archived
+      FROM ludy_social.post p
+      WHERE p.org_id = ${orgId}::uuid AND p.id = ANY(${ids}::uuid[])
+      ORDER BY p.created_at, p.id
+      LIMIT ${PACK_LINES_MAX}`.execute(trx);
+    // The state in words an approver reads (the approver's screens are Vietnamese first); a state outside the map shows as it is.
+    const STATE_VI: Record<string, string> = { draft: 'nháp', scheduled: 'đã lên lịch', publishing: 'đang đăng', published: 'đã đăng', partially_published: 'đã đăng một phần', failed: 'lỗi', cancelled: 'đã hủy' };
+    const lines = rows.map((r) => `• ${textOf(r.shown ?? '-').slice(0, 100)} [${r.archived ? 'đã lưu trữ' : (STATE_VI[r.status] ?? r.status)}]`);
+    push(out, 'packPosts', [String(ids.length), ...lines].join('\n'), 2400);
+  }
+  const notes = Array.isArray(p.notes) ? p.notes.slice(0, PACK_LINES_MAX) : [];
+  const noteLines = notes.flatMap((n) => {
+    const note = n as { on?: unknown; title?: unknown } | null;
+    return note && typeof note.on === 'string' && typeof note.title === 'string' ? [`• ${textOf(note.on).slice(0, 10)}: ${textOf(note.title).slice(0, 120)}`] : [];
+  });
+  if (noteLines.length > 0) push(out, 'packNotes', [String(noteLines.length), ...noteLines].join('\n'), 2400);
+  const ideas = Array.isArray(p.ideas) ? p.ideas.slice(0, PACK_LINES_MAX) : [];
+  const ideaLines = ideas.flatMap((i) => {
+    const idea = i as { title?: unknown; note?: unknown } | null;
+    return idea && typeof idea.title === 'string' ? [`• ${textOf(idea.title).slice(0, 200)}${typeof idea.note === 'string' ? ` (${textOf(idea.note).slice(0, 500)})` : ''}`] : [];
+  });
+  if (ideaLines.length > 0) push(out, 'packIdeas', [String(ideaLines.length), ...ideaLines].join('\n'), 4800);
+  return out;
+}
+
 // The campaign the ask would send: its name and subject, where it stands, the audience and the topic it goes to and whether an AI drafted it. Names and the state are read now, as the approval will find them
 // (the campaign's id is the payload's `id`); how many people will get it is known only when it is sent, so it is not guessed here.
 async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
@@ -510,6 +588,41 @@ async function campaignAbout(trx: Transaction<Database>, orgId: string, p: Recor
   push(out, 'campaignAudience', row.audience);
   push(out, 'campaignTopic', row.topic);
   if (row.ai === true) push(out, 'campaignAi', 'yes');
+  return out;
+}
+
+// The contact and marketing topic for a chat double opt-in invitation (#8187), plus the cited customer message if given.
+async function emailContactInviteAbout(trx: Transaction<Database>, orgId: string, p: Record<string, unknown>): Promise<About> {
+  const partyId = idOf(p.partyId);
+  const topicId = idOf(p.topicId);
+  const messageId = idOf(p.messageId);
+  const out: About = [];
+  if (partyId) {
+    const { rows } = await sql<{ name: string | null; email: string | null; email_trust: string | null }>`
+      SELECT name, email, email_trust FROM ludy_kernel.party WHERE org_id = ${orgId}::uuid AND id = ${partyId}::uuid AND erased_at IS NULL LIMIT 1`.execute(trx);
+    push(out, 'party', rows[0]?.name ?? null);
+    push(out, 'partyEmail', rows[0]?.email ?? null);
+    if (rows[0]?.email_trust === 'unverified') push(out, 'contactEmailTrust', 'unverified');
+  }
+  if (topicId) {
+    const { rows } = await sql<{ name: string | null }>`
+      SELECT name FROM ludy_email.topic WHERE org_id = ${orgId}::uuid AND id = ${topicId}::uuid LIMIT 1`.execute(trx);
+    push(out, 'campaignTopic', rows[0]?.name ?? null);
+  }
+  if (partyId && messageId) {
+    const { rows } = await sql<{ body: string | null }>`
+      SELECT m.body
+        FROM ludy_kernel.conversation_message m
+        JOIN ludy_kernel.conversation c ON c.org_id = m.org_id AND c.id = m.conversation_id
+       WHERE m.org_id = ${orgId}::uuid
+         AND m.id = ${messageId}::uuid
+         AND m.direction = 'in'
+         AND m.author_kind = 'contact'
+         AND m.platform_removed_at IS NULL
+         AND c.party_id = ${partyId}::uuid
+       LIMIT 1`.execute(trx);
+    push(out, 'customerMessage', rows[0]?.body ?? null, 300);
+  }
   return out;
 }
 

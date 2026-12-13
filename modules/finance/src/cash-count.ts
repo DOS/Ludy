@@ -11,11 +11,11 @@ import { zCashCountWorksheetInput, type CashCountWorksheet } from '@ludy/kernel-
 import type { MemberRole } from '@ludy/db';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { booksOn } from './books.ts';
-import { dailyCashNets } from './cash-balance.ts';
 import { isDongCashAccount } from './domain/cash-count.ts';
 import { canonical } from './domain/money.ts';
 import { householdProfileView } from './household.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { balances } from './statements.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -36,9 +36,14 @@ export const cashCountWorksheet = defineQuery({
       if (!hasCashBook) return { date, legalEntityId, books: 'household', bookAvailable: false, accounts: [] };
     }
     const { regime } = await booksOn(ctx, legalEntityId, date);
-    const daily = await dailyCashNets(ctx, legalEntityId, { upTo: date });
+    const rows = await balances(ctx, legalEntityId, null, date, false, ['111']).execute();
     const totals = new Map<string, ReturnType<typeof money>>();
-    for (const row of daily) totals.set(row.account, (totals.get(row.account) ?? money(0)).plus(money(row.net)));
+    for (const row of rows) {
+      totals.set(
+        row.account_code,
+        (totals.get(row.account_code) ?? money(0)).plus(money(row.debit ?? '0')).minus(money(row.credit ?? '0')),
+      );
+    }
     const accounts: CashCountWorksheet['accounts'] = [...totals.keys()]
       .sort()
       .map((account) => ({ account, bookBalance: canonical(totals.get(account) as ReturnType<typeof money>), supported: isDongCashAccount(account) }));

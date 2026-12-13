@@ -3,10 +3,28 @@
 // reads the same types.
 import { z } from 'zod';
 import { DEFAULT_TIME_ZONE, isTimeZone, zTimeZone, zonedDate, zonedInstant, zoneOffsetMs } from './calendar.ts';
+import { zSalesWeekStart } from './crm-sales-week.ts';
 import { zId } from './schemas.ts';
 
 export const NOTE_VISIBILITIES = ['private', 'org'] as const;
 export type NoteVisibility = (typeof NOTE_VISIBILITIES)[number];
+export const NOTE_DOC_KINDS = ['note', 'sop'] as const;
+export type NoteDocKind = (typeof NOTE_DOC_KINDS)[number];
+export const NOTE_SOP_STATUSES = ['draft', 'active', 'archived'] as const;
+export type NoteSopStatus = (typeof NOTE_SOP_STATUSES)[number];
+export const NOTE_SOP_STATUS_FILTERS = ['draft', 'active', 'archived', 'review_due'] as const;
+export type NoteSopStatusFilter = (typeof NOTE_SOP_STATUS_FILTERS)[number];
+export const NOTE_SOP_REVIEW_CYCLE_DAYS = [90, 180, 365] as const;
+
+/** Whether an active SOP has passed its scheduled review date (`reviewDueOn < todayIso`). */
+export function isSopReviewOverdue(
+  docKind: NoteDocKind | null | undefined,
+  sopStatus: NoteSopStatus | null | undefined,
+  reviewDueOn: string | null | undefined,
+  todayIso: string,
+): boolean {
+  return docKind === 'sop' && sopStatus === 'active' && typeof reviewDueOn === 'string' && reviewDueOn.length > 0 && reviewDueOn < todayIso;
+}
 // The records a note links to (notes.md §3.4): the kernel's parties, files and tasks, and targets owned by finance,
 // crm, projects (#1672, #2595) and meetings (#1679), which another module owns and may be off.
 export const NOTE_LINK_TARGETS = ['kernel.party', 'kernel.file', 'kernel.task', 'finance.purchase_document', 'finance.journal_entry', 'crm.booking', 'projects.project', 'meetings.meeting'] as const;
@@ -120,10 +138,13 @@ export function formatClippedNoteBody(body: string, sourceUrl: string | null): s
 export const zNoteLinkTarget = z.strictObject({ targetType: z.enum(NOTE_LINK_TARGETS), targetId: zId });
 export type NoteLinkTargetInput = z.infer<typeof zNoteLinkTarget>;
 
-// Narrow create-only MCP AI draft note contract (#6826; scope `ludy.notes.draft_write`):
-// Uy creates one unpublished, AI-marked (`tainted: true`) draft note per `(org_id, reportMonth)`.
-export const NOTE_MCP_COWORKERS = ['uy'] as const;
+// Narrow create-only MCP AI draft note contract (#6826, #8181; scope `ludy.notes.draft_write`):
+// - `marketing_month` (default): Uy creates one unpublished, AI-marked (`tainted: true`) draft note per `(org_id, reportMonth)`.
+// - `sales_week`: Dy creates one unpublished, AI-marked (`tainted: true`) weekly sales draft note per `(org_id, weekStart)` after deterministic figure verification against `ludy_sales_week_summary`.
+export const NOTE_MCP_COWORKERS = ['uy', 'dy'] as const;
 export type NoteMcpCoworker = (typeof NOTE_MCP_COWORKERS)[number];
+export const NOTE_MCP_DRAFT_KINDS = ['marketing_month', 'sales_week'] as const;
+export type NoteMcpDraftKind = (typeof NOTE_MCP_DRAFT_KINDS)[number];
 export const zReportMonth = z
   .string()
   .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'reportMonth must be YYYY-MM')
@@ -133,20 +154,62 @@ export function mcpMonthlyReportDedupeKey(reportMonth: string, coworker: NoteMcp
   return `${coworker}:monthly_marketing_report:${reportMonth}`;
 }
 
-export const zMcpNoteDraftCreate = z.strictObject({
-  reportMonth: zReportMonth,
-  title: zTitle.describe('Title of the monthly marketing report draft note (1 to 200 characters).'),
-  body: zBody.describe('Markdown body of the monthly marketing report draft note. Every numeric figure is checked deterministically against the org month-summary read; unmatched figures are flagged visibly on the draft for human review.'),
-  tags: zTags.default(['marketing', 'bao-cao-thang', 'ai-draft']).describe('Optional lowercase tags (at most 20).'),
-  coworker: z.enum(NOTE_MCP_COWORKERS).default('uy').describe('AI coworker attribution (fixed to uy).'),
-});
+export function mcpSalesWeekNoteDedupeKey(weekStart: string, coworker: NoteMcpCoworker = 'dy'): string {
+  return `${coworker}:sales_week:${weekStart}`;
+}
+
+export const zMcpNoteDraftCreate = z
+  .strictObject({
+    kind: z
+      .enum(NOTE_MCP_DRAFT_KINDS)
+      .default('marketing_month')
+      .describe("Kind of AI draft note: 'marketing_month' (Uy's monthly marketing report, requires reportMonth) or 'sales_week' (Dy's weekly sales note, requires weekStart). Defaults to 'marketing_month'."),
+    reportMonth: zReportMonth.optional(),
+    weekStart: zSalesWeekStart
+      .optional()
+      .describe('Monday (YYYY-MM-DD, Vietnam calendar Asia/Ho_Chi_Minh) of the sales week when kind is sales_week.'),
+    title: zTitle.describe('Title of the draft note (1 to 200 characters).'),
+    body: zBody.describe(
+      'Markdown body of the draft note. For marketing_month, unmatched figures are flagged visibly on the draft for human review. For sales_week, every number is checked against ludy_sales_week_summary and any mismatch is refused naming the field.',
+    ),
+    tags: zTags.optional().describe('Optional lowercase tags (at most 20).'),
+    coworker: z
+      .enum(NOTE_MCP_COWORKERS)
+      .optional()
+      .describe("AI coworker attribution: 'uy' for marketing_month (default), 'dy' for sales_week (default)."),
+  })
+  .superRefine((v, ctx) => {
+    if (v.kind === 'sales_week') {
+      if (v.weekStart === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['weekStart'], message: 'weekStart is required when kind is sales_week' });
+      }
+      if (v.reportMonth !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['reportMonth'], message: 'reportMonth is not allowed when kind is sales_week' });
+      }
+      if (v.coworker !== undefined && v.coworker !== 'dy') {
+        ctx.addIssue({ code: 'custom', path: ['coworker'], message: "coworker must be 'dy' when kind is sales_week" });
+      }
+      return;
+    }
+    if (v.reportMonth === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['reportMonth'], message: 'reportMonth is required when kind is marketing_month' });
+    }
+    if (v.weekStart !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['weekStart'], message: 'weekStart is not allowed when kind is marketing_month' });
+    }
+    if (v.coworker !== undefined && v.coworker !== 'uy') {
+      ctx.addIssue({ code: 'custom', path: ['coworker'], message: "coworker must be 'uy' when kind is marketing_month" });
+    }
+  });
 export type McpNoteDraftCreateInput = z.input<typeof zMcpNoteDraftCreate>;
 
 export const zMcpNoteDraftCreated = z.object({
   noteId: z.string().nullable(),
   revision: z.number().int().nullable(),
   created: z.boolean(),
-  reportMonth: zReportMonth,
+  kind: z.enum(NOTE_MCP_DRAFT_KINDS),
+  reportMonth: zReportMonth.optional(),
+  weekStart: zSalesWeekStart.optional(),
   dedupeKey: z.string(),
 });
 export type McpNoteDraftCreated = z.infer<typeof zMcpNoteDraftCreated>;
@@ -227,20 +290,65 @@ export const zNoteBacklinksInput = z.strictObject({
 });
 export type NoteBacklinksInput = z.input<typeof zNoteBacklinksInput>;
 
-// A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
-// optionally filed in a notebook and linked to one record at once.
-export const zNoteCreate = z.strictObject({
-  title: zTitle,
-  body: zBody.default(''),
-  tags: zTags.default([]),
-  visibility: z.enum(NOTE_VISIBILITIES).default('private'),
-  editableByOrg: z.boolean().optional(),
-  parentNoteId: zId.nullable().optional(),
-  notebookId: zId.nullable().optional(),
-  tainted: z.boolean().optional(),
-  link: zNoteLinkTarget.optional(),
+export const zNoteOutgoingLinksInput = z.strictObject({
+  noteId: zId,
+  limit: z.number().int().min(1).max(100).default(50),
 });
+export type NoteOutgoingLinksInput = z.input<typeof zNoteOutgoingLinksInput>;
+
+const zSopReviewDate = z.iso.date();
+
+// A new note: private unless the caller shares it (a panel on a record shares by default, notes.md decision N-7),
+// optionally filed in a notebook, marked as an SOP, and linked to one record at once.
+export const zNoteCreate = z
+  .strictObject({
+    title: zTitle,
+    body: zBody.default(''),
+    tags: zTags.default([]),
+    visibility: z.enum(NOTE_VISIBILITIES).default('private'),
+    editableByOrg: z.boolean().optional(),
+    parentNoteId: zId.nullable().optional(),
+    notebookId: zId.nullable().optional(),
+    docKind: z.enum(NOTE_DOC_KINDS).optional(),
+    sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+    reviewDueOn: zSopReviewDate.nullable().optional(),
+    tainted: z.boolean().optional(),
+    link: zNoteLinkTarget.optional(),
+  })
+  .superRefine((v, ctx) => {
+    const kind = v.docKind ?? 'note';
+    if (kind === 'note') {
+      if (v.sopStatus !== undefined && v.sopStatus !== null) {
+        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus is only allowed when docKind is sop' });
+      }
+      if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
+        ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn is only allowed when docKind is sop' });
+      }
+    }
+  });
 export type NoteCreateInput = z.input<typeof zNoteCreate>;
+
+export const zNoteSetSopStatus = z
+  .strictObject({
+    noteId: zId,
+    expectedRevision: z.number().int().positive(),
+    docKind: z.enum(NOTE_DOC_KINDS),
+    sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+    reviewDueOn: zSopReviewDate.nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.docKind === 'note') {
+      if (v.sopStatus !== undefined && v.sopStatus !== null) {
+        ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus must be null when docKind is note' });
+      }
+      if (v.reviewDueOn !== undefined && v.reviewDueOn !== null) {
+        ctx.addIssue({ code: 'custom', path: ['reviewDueOn'], message: 'reviewDueOn must be null when docKind is note' });
+      }
+    } else if (v.sopStatus === null) {
+      ctx.addIssue({ code: 'custom', path: ['sopStatus'], message: 'sopStatus cannot be null when docKind is sop' });
+    }
+  });
+export type NoteSetSopStatusInput = z.input<typeof zNoteSetSopStatus>;
 // Extension Quick Capture / Web Clipper (#3560): always stored private and tainted on the server.
 export const zNoteClip = z.strictObject({
   title: zTitle,
@@ -401,6 +509,8 @@ export const zNoteList = z.strictObject({
   stackName: zNotebookStack.optional(),
   tag: z.string().trim().toLowerCase().min(1).max(NOTE_TAG_MAX).optional(),
   target: zNoteLinkTarget.optional(),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUS_FILTERS).optional(),
   limit: z.number().int().min(1).max(200).default(100),
 });
 export type NoteListInput = z.input<typeof zNoteList>;
@@ -424,6 +534,13 @@ export const zNoteSummary = z.object({
   parentNoteId: z.string().nullable().optional(),
   lastEditedBy: z.string().nullable().optional(),
   lastEditedByName: z.string().nullable().optional(),
+  docKind: z.enum(NOTE_DOC_KINDS).optional(),
+  sopStatus: z.enum(NOTE_SOP_STATUSES).nullable().optional(),
+  reviewDueOn: z.string().nullable().optional(),
+  verifiedBy: z.string().nullable().optional(),
+  verifiedByName: z.string().nullable().optional(),
+  verifiedAt: z.string().nullable().optional(),
+  reviewOverdue: z.boolean().optional(),
   title: z.string(),
   tags: z.array(z.string()),
   pinned: z.boolean(),
@@ -541,6 +658,39 @@ export const zNoteTemplate = z.object({
   updatedAt: z.string(),
 });
 export type NoteTemplate = z.infer<typeof zNoteTemplate>;
+
+// Built-in read-only Vietnamese & English SME SOP starter templates (#8533, Wave 18A Slice 2).
+export const BUILTIN_NOTE_SOP_TEMPLATE_KEYS = [
+  'sop-standard',
+  'handover-checklist',
+  'decision-record',
+  'team-policy',
+] as const;
+export type BuiltinNoteSopTemplateKey = (typeof BUILTIN_NOTE_SOP_TEMPLATE_KEYS)[number];
+export const zBuiltinNoteSopTemplateKey = z.enum(BUILTIN_NOTE_SOP_TEMPLATE_KEYS);
+
+export const zNoteStarterTemplate = z.object({
+  key: zBuiltinNoteSopTemplateKey,
+  name: z.string(),
+  description: z.string(),
+  title: z.string(),
+  body: z.string(),
+  tags: z.array(z.string()),
+  defaultVisibility: z.enum(NOTE_VISIBILITIES),
+  editableByOrg: z.boolean(),
+  readOnly: z.literal(true),
+});
+export type NoteStarterTemplate = z.infer<typeof zNoteStarterTemplate>;
+
+export const zNoteStarterTemplatesInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+});
+export type NoteStarterTemplatesInput = z.input<typeof zNoteStarterTemplatesInput>;
+
+export const zNoteStarterTemplatesResult = z.object({
+  templates: z.array(zNoteStarterTemplate),
+});
+export type NoteStarterTemplatesResult = z.infer<typeof zNoteStarterTemplatesResult>;
 
 export const zNoteVersion = z.object({
   id: z.string(),
@@ -666,6 +816,88 @@ export const zTodoListsResponse = z.object({
   inboxCount: z.number().int(),
 });
 export type TodoListsResponse = z.infer<typeof zTodoListsResponse>;
+
+// Author-only saved smart filters on My Work (#8350, Refs #8339; ADR-0037).
+export const TODO_FILTER_COLORS = ['slate', 'blue', 'emerald', 'amber', 'rose', 'violet'] as const;
+export type TodoFilterColor = (typeof TODO_FILTER_COLORS)[number];
+export const TODO_FILTER_PRIORITIES = ['p1', 'p2', 'p3', 'p4'] as const;
+export type TodoFilterPriority = (typeof TODO_FILTER_PRIORITIES)[number];
+export const TODO_FILTER_DUE_BUCKETS = ['overdue', 'today', 'next7', 'no_date', 'all'] as const;
+export type TodoFilterDueBucket = (typeof TODO_FILTER_DUE_BUCKETS)[number];
+export const TODO_FILTER_SCOPES = ['all', 'personal', 'team'] as const;
+export type TodoFilterScope = (typeof TODO_FILTER_SCOPES)[number];
+export const TODO_FILTER_NAME_MAX = 80;
+export const TODO_FILTER_ICON_MAX = 32;
+const TODO_FILTER_ICON_RE = /^[a-z][a-z-]{0,31}$/;
+export const TODO_FILTER_QUERY_MAX = 200;
+export const TODO_FILTER_TAGS_MAX = 20;
+export const TODO_FILTERS_MAX = 50;
+
+const zTodoFilterTag = z
+  .string()
+  .trim()
+  .min(1)
+  .max(NOTE_TAG_MAX)
+  .transform((t) => t.toLowerCase());
+
+export const zTodoFilterCriteria = z.strictObject({
+  priorities: z.array(z.enum(TODO_FILTER_PRIORITIES)).max(4).optional(),
+  tags: z.array(zTodoFilterTag).max(TODO_FILTER_TAGS_MAX).optional(),
+  listId: z.union([zId, z.literal('inbox')]).nullable().optional(),
+  projectId: z.union([zId, z.literal('none')]).nullable().optional(),
+  dueBucket: z.enum(TODO_FILTER_DUE_BUCKETS).optional(),
+  query: z.string().trim().max(TODO_FILTER_QUERY_MAX).optional(),
+  scope: z.enum(TODO_FILTER_SCOPES).optional(),
+});
+export type TodoFilterCriteria = z.infer<typeof zTodoFilterCriteria>;
+export type TodoFilterCriteriaInput = z.input<typeof zTodoFilterCriteria>;
+
+export const zTodoFilterCreate = z.strictObject({
+  name: z.string().trim().min(1).max(TODO_FILTER_NAME_MAX),
+  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).regex(TODO_FILTER_ICON_RE).nullable().default(null),
+  color: z.enum(TODO_FILTER_COLORS).nullable().default(null),
+  pinned: z.boolean().default(false),
+  sortOrder: z.number().int().min(0).max(10_000).optional(),
+  criteria: zTodoFilterCriteria.default({}),
+});
+export type TodoFilterCreateInput = z.input<typeof zTodoFilterCreate>;
+
+export const zTodoFilterUpdate = z.strictObject({
+  filterId: zId,
+  revision: z.number().int().positive(),
+  name: z.string().trim().min(1).max(TODO_FILTER_NAME_MAX),
+  icon: z.string().trim().min(1).max(TODO_FILTER_ICON_MAX).regex(TODO_FILTER_ICON_RE).nullable(),
+  color: z.enum(TODO_FILTER_COLORS).nullable(),
+  pinned: z.boolean(),
+  sortOrder: z.number().int().min(0).max(10_000).optional(),
+  criteria: zTodoFilterCriteria,
+});
+export type TodoFilterUpdateInput = z.input<typeof zTodoFilterUpdate>;
+
+export const zTodoFilterRef = z.strictObject({ filterId: zId });
+export const zTodoFilterWritten = z.object({ filterId: z.string(), revision: z.number().int() });
+export type TodoFilterWritten = z.infer<typeof zTodoFilterWritten>;
+export const zTodoFilterDeleted = z.object({ filterId: z.string(), deleted: z.literal(true) });
+export type TodoFilterDeleted = z.infer<typeof zTodoFilterDeleted>;
+
+export const zTodoFilterView = z.object({
+  id: z.string(),
+  name: z.string(),
+  icon: z.string().nullable(),
+  color: z.enum(TODO_FILTER_COLORS).nullable(),
+  pinned: z.boolean(),
+  sortOrder: z.number().int(),
+  criteria: zTodoFilterCriteria,
+  revision: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TodoFilterSummary = z.infer<typeof zTodoFilterView>;
+
+export const zTodoFiltersResponse = z.object({
+  filters: z.array(zTodoFilterView),
+});
+export type TodoFiltersResponse = z.infer<typeof zTodoFiltersResponse>;
 
 const zTodoTagFilter = z
   .string()
@@ -1640,6 +1872,83 @@ export const zNoteSelectionTransformResult = z.object({
   tainted: z.boolean(),
 });
 export type NoteSelectionTransformResult = z.infer<typeof zNoteSelectionTransformResult>;
+
+// Member-scoped @Vy Knowledge Base Q&A (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049 stage A):
+// caller RLS-filtered search across caller's private notes + shared org notes with clickable citations
+// and deterministic keyword-snippet fallback when AI is off, over budget, or unavailable.
+export const NOTE_KNOWLEDGE_QA_QUESTION_MIN = 2;
+export const NOTE_KNOWLEDGE_QA_QUESTION_MAX = 400;
+export const NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT = 8;
+export const NOTE_KNOWLEDGE_QA_LIMIT_MAX = 12;
+export const NOTE_KNOWLEDGE_QA_EXCERPT_MAX = 320;
+export const NOTE_KNOWLEDGE_QA_AI_STATES = ['used', 'off', 'budget', 'unavailable', 'no_matches'] as const;
+export type NoteKnowledgeQaAiState = (typeof NOTE_KNOWLEDGE_QA_AI_STATES)[number];
+
+export const zNoteKnowledgeSearchInput = z.strictObject({
+  question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
+  limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).default(NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT),
+});
+export type NoteKnowledgeSearchInput = z.input<typeof zNoteKnowledgeSearchInput>;
+
+export const zNoteKnowledgeCitation = z.object({
+  noteId: zId,
+  title: z.string(),
+  visibility: z.enum(NOTE_VISIBILITIES),
+  editableByOrg: z.boolean(),
+  revision: z.number().int().positive(),
+  updatedAt: z.string(),
+  excerpt: z.string().max(NOTE_KNOWLEDGE_QA_EXCERPT_MAX),
+});
+export type NoteKnowledgeCitation = z.infer<typeof zNoteKnowledgeCitation>;
+
+export const zNoteKnowledgeQaInput = z.strictObject({
+  question: z.string().trim().min(NOTE_KNOWLEDGE_QA_QUESTION_MIN).max(NOTE_KNOWLEDGE_QA_QUESTION_MAX),
+  limit: z.number().int().min(1).max(NOTE_KNOWLEDGE_QA_LIMIT_MAX).optional(),
+  language: zNoteAiLanguage.default('vi'),
+});
+export type NoteKnowledgeQaInput = z.input<typeof zNoteKnowledgeQaInput>;
+
+export const zNoteKnowledgeQaResult = z.object({
+  ai: z.enum(NOTE_KNOWLEDGE_QA_AI_STATES),
+  answer: z.string(),
+  citations: z.array(zNoteKnowledgeCitation),
+  matchedCount: z.number().int().min(0),
+  tainted: z.boolean(),
+});
+export type NoteKnowledgeQaResult = z.infer<typeof zNoteKnowledgeQaResult>;
+
+// Member-scoped @Vy SOP Standardizer & Verified Internal Link Suggester (Wave 18A Slice 3, #8534, Epic #8531, ADR-0037, ADR-0049):
+// read-only proposal converting a readable rough note into structured Vietnamese/English SOP Markdown sections plus up to 5
+// caller-readable internal [[Note Title]] link suggestions (with deterministic AI-off/budget fallback and post-generation TOCTOU recheck).
+export const NOTE_SOP_REVIEW_DAYS = [90, 180, 365] as const;
+export type NoteSopReviewDays = (typeof NOTE_SOP_REVIEW_DAYS)[number];
+export const NOTE_SOP_AI_STATES = ['used', 'off', 'budget', 'unavailable'] as const;
+export type NoteSopAiState = (typeof NOTE_SOP_AI_STATES)[number];
+export const NOTE_SOP_SUGGESTED_LINKS_MAX = 5;
+export const NOTE_SOP_LINK_REASON_MAX = 200;
+
+export const zNoteStandardizeSopInput = z.strictObject({
+  noteId: zId,
+  language: zNoteAiLanguage.default('vi'),
+});
+export type NoteStandardizeSopInput = z.input<typeof zNoteStandardizeSopInput>;
+
+export const zNoteSopSuggestedLink = z.object({
+  noteId: zId,
+  title: z.string(),
+  reason: z.string().max(NOTE_SOP_LINK_REASON_MAX),
+});
+export type NoteSopSuggestedLink = z.infer<typeof zNoteSopSuggestedLink>;
+
+export const zNoteStandardizeSopResult = z.object({
+  ai: z.enum(NOTE_SOP_AI_STATES),
+  draftTitle: z.string().min(1).max(NOTE_TITLE_MAX),
+  draftBody: z.string().max(NOTE_BODY_MAX),
+  suggestedReviewDays: z.union([z.literal(90), z.literal(180), z.literal(365)]),
+  suggestedLinks: z.array(zNoteSopSuggestedLink).max(NOTE_SOP_SUGGESTED_LINKS_MAX),
+  tainted: z.literal(true),
+});
+export type NoteStandardizeSopResult = z.infer<typeof zNoteStandardizeSopResult>;
 
 // End-of-Day Shutdown Ritual & Vy Daily Review (Wave 17C Slice 3, #8351, Epic #8339, ADR-0037, ADR-0049):
 // strictly caller-scoped summary of completed personal to-dos + assigned team tasks, deterministic rollover

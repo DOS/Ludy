@@ -12,19 +12,24 @@ import {
   ENGAGE_WAKE_SHIPMENT_STATUSES,
   vietnamToday,
   zEngageWakeCrm,
+  zEngageWakeCrmDueBack,
   zEngageWakeCrmInput,
+  zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeOffsetInput,
   type EngageWakeCrm,
+  type EngageWakeCrmDueBack,
+  type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
-import { queryQuietCustomers } from './quiet-customers.ts';
+import { queryDueBackCustomers } from './due-back.ts';
+import { queryQuietCustomers, QUIET_CUSTOMERS_MAX } from './quiet-customers.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -62,12 +67,33 @@ export const crmWakeFacts = defineQuery({
       ORDER BY b.starts_at, b.id
       LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
 
-    const quiet = await queryQuietCustomers(ctx, { limit: ENGAGE_WAKE_ROWS_MAX, offset: input.offset, now });
+    const noShowBookings = await sql<{ booking_id: string; event_type_id: string; on: string }>`
+      SELECT b.id AS booking_id, b.event_type_id, (b.starts_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS on
+      FROM ludy_crm.booking b
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.status = 'no_show'
+        AND b.no_show_at >= ${raisedSince}::timestamptz
+      ORDER BY b.no_show_at DESC, b.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+
+    // Compute the full bounded quiet-customer candidate list at most once per wake pass (on page 0, and never
+    // when the caller disabled it, e.g. Social app off, #8203). Mail suppression is hidden by `mcp_sealed_closed`
+    // inside `mcp_company` and post-filtered by the sweep via SYSTEM-only `kernel.mail.suppressed_parties`.
+    const quiet =
+      input.offset === 0 && input.includeQuietCustomers !== false
+        ? await queryQuietCustomers(ctx, {
+            limit: QUIET_CUSTOMERS_MAX,
+            offset: 0,
+            now,
+            includeMailSuppression: ctx.actor.mcp === undefined,
+          })
+        : [];
 
     // Held to the contract before it leaves: ids, days, channel enum and an amount; never names, titles or messages.
     return zEngageWakeCrm.parse({
       quoteSteps: steps.rows.map((r) => ({ stepId: r.step_id, dealId: r.deal_id, sinceOn: r.since_on, dealAmount: r.amount, currency: r.currency })),
       bookingsTomorrow: bookings.rows.map((r) => ({ bookingId: r.booking_id, on: r.on })),
+      bookingsNoShow: noShowBookings.rows.map((r) => ({ bookingId: r.booking_id, eventTypeId: r.event_type_id, on: r.on })),
       quietCustomers: quiet.map((q) => ({
         partyId: q.partyId,
         dealId: q.dealId,
@@ -226,4 +252,72 @@ const crmWakeReviewAsks = defineQuery({
   },
 });
 
-export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks];
+// Customer due-back wake facts (#8179, ADR-0051 decision 13): ids and Vietnam calendar dueOn day only.
+// Never returns customer names, contact details, booking notes, or event type titles. Company grants of owner/admin alone.
+// Mail suppression is post-filtered outside `mcp_company` via `kernel.mail.suppressed_parties` in `mcp-wake-engage.ts` (fail-closed).
+const crmWakeDueBack = defineQuery({
+  name: 'crm.wake.due_back',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmDueBack> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const items = await queryDueBackCustomers(ctx, {
+      limit: ENGAGE_WAKE_ROWS_MAX,
+      offset: input.offset,
+      includeMailSuppression: false,
+      includeConversation: false,
+    });
+    return zEngageWakeCrmDueBack.parse({
+      items: items.map((r) => ({
+        partyId: r.partyId,
+        eventTypeId: r.eventTypeId,
+        lastBookingId: r.lastBookingId,
+        dueOn: r.dueOn,
+      })),
+    });
+  },
+});
+
+// Deal referral won wake facts (#8184, ADR-0051 decision 13): ids and Vietnam wonOn calendar day only.
+// Never returns customer names, referrer names, deal titles, amounts, or messages. Company grants of owner/admin alone.
+// Uses `referral_won_at` (stamped once on first win) so moving a deal back and forth never raises `engage.referral_won` twice.
+const crmWakeReferrals = defineQuery({
+  name: 'crm.wake.referrals',
+  input: zEngageWakeOffsetInput,
+  access: MANAGERS,
+  mcp: { scope: 'ludy.read' },
+  handler: async (ctx, input): Promise<EngageWakeCrmReferrals> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    }
+    const now = new Date();
+    const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
+    const { rows } = await sql<{ deal_id: string; referrer_party_id: string; won_on: string }>`
+      SELECT d.id AS deal_id,
+             d.referred_by_party_id AS referrer_party_id,
+             (d.referral_won_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS won_on
+      FROM ludy_crm.deal d
+      JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+      JOIN ludy_kernel.party rp ON rp.org_id = d.org_id AND rp.id = d.referred_by_party_id
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.referred_by_party_id IS NOT NULL
+        AND d.referral_won_at IS NOT NULL
+        AND d.referral_won_at >= ${since}::timestamptz
+        AND s.kind = 'won'
+        AND rp.erased_at IS NULL
+      ORDER BY d.referral_won_at DESC, d.id
+      LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}`.execute(ctx.trx);
+    return zEngageWakeCrmReferrals.parse({
+      items: rows.map((r) => ({
+        dealId: r.deal_id,
+        referrerPartyId: r.referrer_party_id,
+        wonOn: r.won_on,
+      })),
+    });
+  },
+});
+
+export const crmWakeQueries = [crmWakeFacts, crmWakeSignals, crmWakeShipments, crmWakeReviewAsks, crmWakeDueBack, crmWakeReferrals];

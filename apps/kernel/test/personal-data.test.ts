@@ -111,6 +111,12 @@ describe('personal-data registry: notes (#1874)', () => {
     expect(pending.filter((key) => !classified.includes(key))).toEqual([]);
     expect(pending.filter((key) => key in PERSONAL_DATA_COLUMNS)).toEqual([]);
   });
+
+  it('registers ludy_notes.todo_filter name and criteria as private free_text erased after notice (#8350)', () => {
+    expect(entries['ludy_notes.todo_filter.name']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
+    expect(entries['ludy_notes.todo_filter.icon']).toMatchObject({ kind: 'other', handling: 'not_personal' });
+    expect(entries['ludy_notes.todo_filter.criteria']).toMatchObject({ kind: 'free_text', handling: 'erase', privateRows: 'always' });
+  });
 });
 
 // Meetings (ADR-0047 point 7, #2578): ludy_meetings is scanned, and every column its manifest classifies as personal data
@@ -224,7 +230,7 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(63);
+    expect(personal.length).toBe(67);
     expect(personal).toEqual(
       expect.arrayContaining([
         'ludy_projects.portal_feedback.author_name',
@@ -240,6 +246,8 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project.name',
         'ludy_projects.project.description',
         'ludy_projects.project.template_tasks',
+        'ludy_projects.project_intake_form.title',
+        'ludy_projects.project_intake_form.description',
         'ludy_projects.project_automation_rule.name',
         'ludy_projects.project_automation_rule.description',
         'ludy_projects.project_automation_proposal.title',
@@ -251,6 +259,8 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_comms_channel.description',
         'ludy_projects.project_comms_thread.title',
         'ludy_projects.project_comms_message.body',
+        'ludy_projects.project_comms_message.search',
+        'ludy_projects.project_comms_attachment.filename',
         'ludy_projects.project_custom_field.name',
         'ludy_projects.project_custom_field.options',
         'ludy_projects.project_cycle.name',
@@ -300,6 +310,8 @@ describe('personal-data registry: projects (#2591)', () => {
         expect(entries[key]).toMatchObject({ kind: 'email', handling: 'erase', machinery: true });
       } else if (key === 'ludy_projects.portal_link.allowed_emails') {
         expect(entries[key]).toMatchObject({ kind: 'email_list', handling: 'erase' });
+      } else if (key === 'ludy_projects.project_comms_message.search') {
+        expect(entries[key]).toMatchObject({ kind: 'other', handling: 'erase' });
       } else {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
       }

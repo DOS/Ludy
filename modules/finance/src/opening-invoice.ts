@@ -30,6 +30,7 @@ import {
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { canonical } from './domain/money.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -74,7 +75,9 @@ async function listOpeningInvoices(ctx: QueryContext, input: OpeningInvoiceList)
     .where('l.org_id', '=', ctx.orgId)
     .where('l.entry_id', '=', opening.id)
     // One parenthesized term: kysely joins the where clauses with AND, so an OR outside the parentheses would escape the org and entry filters.
-    .where(sql<boolean>`((l.account_code LIKE '131%' AND l.debit > 0) OR (l.account_code LIKE '331%' AND l.credit > 0))`)
+    .where(
+      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), '131')} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), '331')} AND l.credit > 0))`,
+    )
     .orderBy('l.account_code')
     .orderBy('p.name')
     .orderBy('l.line_no')
@@ -247,7 +250,7 @@ export const openingInvoiceReplace = defineCommand({
   },
 });
 
-async function computeCarryOver(ctx: QueryContext, entity: string): Promise<OpeningInvoiceCarryOverPreviewResult> {
+async function computeCarryOver(ctx: QueryContext, entity: string, options: { lockLines?: boolean } = {}): Promise<OpeningInvoiceCarryOverPreviewResult> {
   const opening = await openingEntryInForce(ctx, entity);
   if (!opening) throw noOpeningEntry();
 
@@ -312,7 +315,9 @@ async function computeCarryOver(ctx: QueryContext, entity: string): Promise<Open
     .where('l.org_id', '=', ctx.orgId)
     .where('l.entry_id', '=', opening.id)
     .where('l.party_id', 'is not', null)
-    .where(sql<boolean>`((l.account_code LIKE '131%' AND l.debit > 0) OR (l.account_code LIKE '331%' AND l.credit > 0))`)
+    .where(
+      sql<boolean>`((${prefixConditionSql(sql.ref('l.account_code'), '131')} AND l.debit > 0) OR (${prefixConditionSql(sql.ref('l.account_code'), '331')} AND l.credit > 0))`,
+    )
     .limit(LINES_MAX)
     .execute();
 
@@ -326,6 +331,23 @@ async function computeCarryOver(ctx: QueryContext, entity: string): Promise<Open
       side,
       cap: new Decimal(side === 'receivable' ? l.debit : l.credit),
     });
+  }
+
+  if (options.lockLines && targetLines.length > 0) {
+    // Acquire per-line advisory locks in ascending lineNo order (matching openingInvoiceReplace) before reading
+    // alreadyPopulated or inserting, so concurrent carry_over and replace serialize cleanly without races.
+    const lineNos = [...new Set(targetLines.map((l) => l.line_no))].sort((a, b) => a - b);
+    await sql`
+      WITH ordered AS MATERIALIZED (
+        SELECT line_no
+        FROM pg_catalog.unnest(${lineNos}::int[]) WITH ORDINALITY AS u(line_no, ord)
+        ORDER BY u.ord
+      )
+      SELECT pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(${`finance.opening_invoice:${ctx.orgId}:${opening.id}:`} || line_no::text, 0)
+      )
+      FROM ordered
+    `.execute(ctx.trx);
   }
 
   const existingTargetLines = await ctx.trx
@@ -473,7 +495,7 @@ export const openingInvoiceCarryOver = defineCommand({
 
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.opening_invoice.carry_over:${ctx.orgId}:${entity}`}, 0))`.execute(ctx.trx);
 
-    const plan = await computeCarryOver(ctx, entity);
+    const plan = await computeCarryOver(ctx, entity, { lockLines: true });
     if (plan.fitting.length > 0) {
       const sorted = [...plan.fitting].sort((a, b) => a.targetLineNo - b.targetLineNo || a.invoiceNumber.localeCompare(b.invoiceNumber));
       await ctx.trx

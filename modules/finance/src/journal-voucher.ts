@@ -29,7 +29,7 @@ import { journalIsBalanced } from '@ludy/l10n-vn';
 import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
-import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, refuseSecondCitEntry } from './cit-proposal.ts';
+import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, lockCitYearClosing, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
 import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
@@ -50,6 +50,7 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { refuseSecondFeeAccrual } from './marketplace-fee-accrual-guard.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { checkSurplusVoucher, surplusVoucherRequest } from './stock-surplus.ts';
+import { consumeFixedAssetEndGrant, lockFixedAssetDepreciation, prepareFixedAssetDisposalApproval, recordFixedAssetDisposalLink } from './fixed-asset-disposal.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
@@ -90,13 +91,21 @@ export const prepareJournalVoucher = defineCommand({
   name: 'finance.journal_voucher.prepare',
   // A voucher as entered, or the resolution of the surplus of a count (#3712 slice 2a): that one names a count and an account, and the lines come from the books (stock-surplus.ts); or the year-end CIT entry (#6710 slice 2):
   // that one names a year, and the lines and the amount come from the books (cit-proposal.ts); or a prior-year CIT true-up (#6774); or carrying last year's retained earnings from 4212 to 4211 (#6765): that one names the closed year (carry-result.ts); or the period-end offset of the input VAT against the output VAT (#6766): that one names the filed period (vat-offset.ts).
-  input: z.union([zJournalVoucherRequest, zSurplusResolutionRequest, zCitProposalRequest, zCitTrueUpRequest, zCarryResultProposalRequest, zVatOffsetProposalRequest]),
+  input: z.union([
+    zJournalVoucherRequest.extend({ fixedAssetEnd: z.never().optional() }),
+    zSurplusResolutionRequest,
+    zCitProposalRequest,
+    zCitTrueUpRequest,
+    zCarryResultProposalRequest,
+    zVatOffsetProposalRequest,
+  ]),
   risk: 'R1',
   sideEffect: 'internal',
   access: REQUESTERS,
   handler: async (ctx, raw) => {
     let input: JournalVoucherRequest;
     let surplusCountId: string | null = null;
+    let plainRequest = false;
     if ('surplus' in raw) {
       const asked = await surplusVoucherRequest(ctx, raw);
       input = asked.request;
@@ -113,6 +122,7 @@ export const prepareJournalVoucher = defineCommand({
       // The offset's tag is the proposal's own (#6838): a voucher typed by hand with it is refused now, not only at approval, so it cannot wait in the Inbox and block the real request.
       if (raw.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
       input = raw;
+      plainRequest = true;
     }
     const lines = input.lines.map((l) => ({ ...l, partyId: l.partyId ?? null }));
     const parties = await checkJournalVoucherLines(ctx, lines, false, { legalEntityId: input.legalEntityId, date: input.date });
@@ -139,6 +149,7 @@ export const prepareJournalVoucher = defineCommand({
         entryDate: input.date,
       });
     }
+    const fixedAssetEnd = plainRequest && ctx.actor.type === 'user' ? await consumeFixedAssetEndGrant(ctx, ctx.orgId, ctx.actor.userId, legalEntityId) : null;
     const built: JournalVoucherProposal = {
       date: input.date,
       description: input.description.trim(),
@@ -155,6 +166,7 @@ export const prepareJournalVoucher = defineCommand({
       total: journalVoucherTotal(lines),
       legalEntityId,
       ...(surplusCountId === null ? {} : { surplusCountId }),
+      ...(fixedAssetEnd === null ? {} : { fixedAssetEnd }),
     };
     // The payload is stored as the proposal and parsed again with this schema when it is approved. One the schema
     // refuses (a party whose stored name is longer than a voucher holds, say) could never be approved, so it is
@@ -261,6 +273,10 @@ export const recordJournalVoucher = defineCommand({
     const lines = payload.lines.map((l) => ({ account: l.account, partyId: l.party?.id ?? null, debit: l.debit, credit: l.credit }));
     // Global lock order for carry-result approvals (#6765): tax_profile -> period_lock -> carry_result, matching set_books_regime / revert_books_regime and recordYearClosing to prevent AB-BA deadlocks.
     await lockCarryResultTaxProfile(ctx, payload.description);
+    // Global lock order for CIT / prior-year CIT approvals (#8547): tax_profile -> year_closing -> period_lock -> cit_entry, matching recordYearClosing to prevent AB-BA deadlocks.
+    await lockCitYearClosing(ctx, payload);
+    // Serialize deferred fixed-asset disposal approvals with monthly depreciation approvals (#8506) before lockBooks.
+    await lockFixedAssetDepreciation(ctx, payload);
     // Books switched since the voucher was prepared: refused as such before its accounts are read in the new chart (#5320).
     await refuseChangedBooksFirst(ctx, payload, payload.lines.map((l) => l.account));
     // The stored payload is checked as if new: a sub-account deactivated or a party gone since it was asked for is
@@ -287,6 +303,11 @@ export const recordJournalVoucher = defineCommand({
     }
     // The resolution of a count's surplus (stock-surplus.ts): the amount is worked out again from the count and a proposal that is not exactly that voucher is refused.
     await checkSurplusVoucher(ctx, payload, ctx.proposalId);
-    return postJournalVoucher(ctx, payload, null, null, null, null, null, null, null, null, payload.surplusCountId ?? null);
+    // Deferred fixed-asset disposal (#8506): lock asset FOR UPDATE, re-validate open months and 214/811 amounts,
+    // set ended_month/end_reason/ended_by, post the voucher, and insert fixed_asset_end_proposal atomically.
+    const finalizedAsset = payload.fixedAssetEnd ? await prepareFixedAssetDisposalApproval(ctx, payload) : null;
+    const result = await postJournalVoucher(ctx, payload, null, null, null, null, null, null, null, null, payload.surplusCountId ?? null);
+    if (finalizedAsset) await recordFixedAssetDisposalLink(ctx, finalizedAsset);
+    return result;
   },
 });

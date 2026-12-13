@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Project templates (#2607, #4908): 5 built-in starter templates plus custom org templates.
+// Project templates (#2607, #4908, #8533): 8 built-in SME playbook packs plus custom org templates.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -25,6 +25,7 @@ import {
   type ProjectTemplateArchiveResult,
   type ProjectTemplateCreateResult,
   type ProjectTemplateListResult,
+  type ProjectTemplateMilestoneSpec,
   type ProjectTemplateSummary,
   type ProjectTemplateTaskItem,
   type ProjectVisibility,
@@ -32,6 +33,7 @@ import {
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { insertProjectColumns, resolveTaskColumnId, type DefaultColumnSpec } from './columns.ts';
 import { projectsManifest } from './manifest.ts';
+import { STARTER_TEMPLATES, type StarterPlaybookSopNote } from './playbook-catalog.ts';
 import { addLocalDays, daysBetweenLocalDates } from './recurring.ts';
 import {
   READERS,
@@ -49,327 +51,36 @@ import {
 const TABLES = projectsManifest.tables;
 const PROJECT = TABLES.ludy_projects.project;
 
-interface StarterLocalizedTemplate {
-  key: BuiltinProjectTemplateKey;
-  defaultColumns?: ReadonlyArray<DefaultColumnSpec>;
-  vi: { name: string; description: string; tasks: ProjectTemplateTaskItem[] };
-  en: { name: string; description: string; tasks: ProjectTemplateTaskItem[] };
-}
+export type { StarterPlaybookSopNote } from './playbook-catalog.ts';
 
-const STARTER_TEMPLATES: readonly StarterLocalizedTemplate[] = [
-  {
-    key: 'software-project',
-    defaultColumns: [
-      { taskStatus: 'todo', color: 'neutral', vi: 'Cần làm (Backlog)', en: 'Backlog' },
-      { taskStatus: 'in_progress', color: 'primary', vi: 'Đang phát triển', en: 'In progress' },
-      { taskStatus: 'waiting', color: 'warning', vi: 'Đang chờ / Bị chặn', en: 'Blocked / Waiting' },
-      { taskStatus: 'in_review', color: 'proposal', vi: 'Kiểm thử / Review', en: 'QA / In review' },
-      { taskStatus: 'done', color: 'success', vi: 'Đã xong', en: 'Done' },
-    ],
-    vi: {
-      name: 'Dự án phần mềm',
-      description: 'Quy trình phát triển phần mềm theo sprint: chốt phạm vi, thiết kế, lập trình, kiểm thử QA và phát hành.',
-      tasks: [
-        {
-          title: 'Chốt phạm vi sprint và ưu tiên backlog',
-          description: 'Rà soát mục tiêu, chia nhỏ đầu việc và thống nhất tiêu chí hoàn thành trước khi bắt đầu.',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Viết tài liệu thiết kế kỹ thuật và giao diện',
-          description: 'Chốt luồng xử lý, cấu trúc dữ liệu, API và bản nháp màn hình liên quan.',
-          dueOffsetDays: 3,
-        },
-        {
-          title: 'Phát triển tính năng và viết kiểm thử đơn vị',
-          description: 'Triển khai mã nguồn theo phạm vi đã chốt kèm bài kiểm thử tự động.',
-          dueOffsetDays: 7,
-        },
-        {
-          title: 'Rà soát mã nguồn và kiểm thử QA trên môi trường thử',
-          description: 'Chạy kiểm thử tích hợp, kiểm tra lỗi biên và xác nhận lại toàn bộ tiêu chí.',
-          dueOffsetDays: 9,
-        },
-        {
-          title: 'Kiểm tra danh sách phát hành và triển khai',
-          description: 'Rà soát thay đổi cấu hình, sao lưu cần thiết, phát hành và theo dõi sau khi lên.',
-          dueOffsetDays: 10,
-        },
-      ],
-    },
-    en: {
-      name: 'Software project',
-      description: 'Sprint-ready software delivery template from backlog scoping and design spec to QA and release.',
-      tasks: [
-        {
-          title: 'Scope sprint backlog and acceptance criteria',
-          description: 'Review priorities, break down work items, and align on definition of done before kickoff.',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Draft technical design and UI specification',
-          description: 'Document data flow, API contracts, edge cases, and screen states.',
-          dueOffsetDays: 3,
-        },
-        {
-          title: 'Implement core changes and unit tests',
-          description: 'Build the scoped feature increment with automated test coverage.',
-          dueOffsetDays: 7,
-        },
-        {
-          title: 'Run code review and QA verification',
-          description: 'Verify integration tests, staging checks, and regression criteria.',
-          dueOffsetDays: 9,
-        },
-        {
-          title: 'Complete release checklist and ship',
-          description: 'Verify rollout checks, deploy to production, and monitor post-release health.',
-          dueOffsetDays: 10,
-        },
-      ],
-    },
-  },
-  {
-    key: 'marketing-project',
-    vi: {
-      name: 'Dự án Marketing',
-      description: 'Quy trình triển khai chiến dịch marketing từ bản tóm tắt, sáng tạo nội dung đến đo lường và tổng kết.',
-      tasks: [
-        {
-          title: 'Lập bản tóm tắt chiến dịch và chân dung khách hàng',
-          description: 'Xác định mục tiêu, thông điệp cốt lõi, tệp khách hàng mục tiêu và ngân sách dự kiến.',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Sản xuất nội dung, hình ảnh và tài liệu truyền thông',
-          description: 'Hoàn thiện bài viết, thiết kế hình ảnh, video và trang đích cho từng kênh.',
-          dueOffsetDays: 4,
-        },
-        {
-          title: 'Kiểm tra kênh phân phối và phát hành chiến dịch',
-          description: 'Thiết lập lịch đăng bài, đường dẫn theo dõi và chạy chiến dịch trên các kênh đã chọn.',
-          dueOffsetDays: 6,
-        },
-        {
-          title: 'Theo dõi chỉ số và tối ưu hiệu suất hàng ngày',
-          description: 'Giám sát lượt tiếp cận, chi phí chuyển đổi và điều chỉnh nội dung hoặc ngân sách kịp thời.',
-          dueOffsetDays: 10,
-        },
-        {
-          title: 'Tổng kết kết quả chiến dịch và rút kinh nghiệm',
-          description: 'Đối chiếu KPI thực tế với mục tiêu, tổng hợp bài học và lưu lại tài sản dùng lại.',
-          dueOffsetDays: 14,
-        },
-      ],
-    },
-    en: {
-      name: 'Marketing project',
-      description: 'End-to-end marketing execution template from campaign brief and assets to launch tracking and review.',
-      tasks: [
-        {
-          title: 'Finalize campaign brief and target audience',
-          description: 'Define campaign goals, core positioning, audience segments, and planned budget.',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Produce creative assets and campaign copy',
-          description: 'Prepare ad copy, visuals, landing page updates, and review approvals.',
-          dueOffsetDays: 4,
-        },
-        {
-          title: 'Launch across distribution channels',
-          description: 'Verify tracking links, schedule posts, and publish campaigns on target channels.',
-          dueOffsetDays: 6,
-        },
-        {
-          title: 'Monitor channel metrics and optimize performance',
-          description: 'Track reach, conversion rates, and spend pacing to tune underperforming creatives.',
-          dueOffsetDays: 10,
-        },
-        {
-          title: 'Run post-campaign performance review',
-          description: 'Compare final KPIs against goals, document learnings, and archive reusable assets.',
-          dueOffsetDays: 14,
-        },
-      ],
-    },
-  },
-  {
-    key: 'monthly-close',
-    vi: {
-      name: 'Khóa sổ cuối tháng',
-      description: 'Quy trình khóa sổ, đối chiếu ngân hàng và rà soát tờ khai thuế hàng tháng.',
-      tasks: [
-        {
-          title: 'Đối chiếu sổ phụ ngân hàng và tiền mặt',
-          description: 'Kiểm tra số dư cuối kỳ trên sao kê ngân hàng khớp với sổ tiền mặt và tiền gửi.',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Rà soát hóa đơn đầu vào và công nợ phải trả',
-          dueOffsetDays: 3,
-        },
-        {
-          title: 'Chốt doanh thu và xuất đủ hóa đơn bán hàng',
-          dueOffsetDays: 4,
-        },
-        {
-          title: 'Lập bảng lương và kiểm tra bảo hiểm xã hội',
-          dueOffsetDays: 5,
-        },
-        {
-          title: 'Kiểm tra tờ khai thuế GTGT/TNCN và khóa kỳ kế toán',
-          dueOffsetDays: 7,
-        },
-      ],
-    },
-    en: {
-      name: 'Monthly book close',
-      description: 'Monthly closing, bank reconciliation, and tax filing checklist for SMEs.',
-      tasks: [
-        {
-          title: 'Reconcile bank statements and petty cash',
-          description: 'Verify closing balances on bank statements against cash and bank ledgers.',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Review supplier invoices and accounts payable',
-          dueOffsetDays: 3,
-        },
-        {
-          title: 'Confirm monthly revenue and sales invoices',
-          dueOffsetDays: 4,
-        },
-        {
-          title: 'Prepare payroll and social insurance schedule',
-          dueOffsetDays: 5,
-        },
-        {
-          title: 'Review VAT/PIT filings and lock accounting period',
-          dueOffsetDays: 7,
-        },
-      ],
-    },
-  },
-  {
-    key: 'client-onboarding',
-    vi: {
-      name: 'Tiếp nhận khách hàng mới',
-      description: 'Các bước từ hợp đồng đã ký đến bàn giao và lịch báo cáo tuần đầu tiên.',
-      tasks: [
-        {
-          title: 'Kiểm tra hợp đồng đã ký và thông tin xuất hóa đơn',
-          dueOffsetDays: 0,
-        },
-        {
-          title: 'Thu thập tài liệu, quyền truy cập và đầu mối liên hệ',
-          dueOffsetDays: 2,
-        },
-        {
-          title: 'Họp khởi động và chốt mốc bàn giao',
-          dueOffsetDays: 4,
-        },
-        {
-          title: 'Thiết lập không gian làm việc và lịch theo dõi định kỳ',
-          dueOffsetDays: 5,
-        },
-        {
-          title: 'Gửi tóm tắt tuần đầu tiên cho khách hàng',
-          dueOffsetDays: 7,
-        },
-      ],
-    },
-    en: {
-      name: 'Client onboarding',
-      description: 'End-to-end checklist from signed contract to kickoff for a new client.',
-      tasks: [
-        {
-          title: 'Verify signed contract and billing tax details',
-          dueOffsetDays: 0,
-        },
-        {
-          title: 'Collect source documents, access, and primary contacts',
-          dueOffsetDays: 2,
-        },
-        {
-          title: 'Hold kickoff call and confirm delivery milestones',
-          dueOffsetDays: 4,
-        },
-        {
-          title: 'Set up workspace folder and recurring check-in schedule',
-          dueOffsetDays: 5,
-        },
-        {
-          title: 'Send first-week status recap to client',
-          dueOffsetDays: 7,
-        },
-      ],
-    },
-  },
-  {
-    key: 'campaign-launch',
-    vi: {
-      name: 'Triển khai chiến dịch',
-      description: 'Chuẩn bị thông điệp, nội dung, ngân sách, lịch phát hành và tổng kết kết quả.',
-      tasks: [
-        {
-          title: 'Chốt thông điệp chính và tệp khách hàng mục tiêu',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Chuẩn bị bài viết, hình ảnh và ưu đãi kèm theo',
-          dueOffsetDays: 3,
-        },
-        {
-          title: 'Rà soát chi phí dự kiến và kênh phân phối',
-          dueOffsetDays: 5,
-        },
-        {
-          title: 'Lên lịch phát hành và kiểm tra đường dẫn đích',
-          dueOffsetDays: 6,
-        },
-        {
-          title: 'Tổng kết kết quả sau 7 ngày chạy chiến dịch',
-          dueOffsetDays: 14,
-        },
-      ],
-    },
-    en: {
-      name: 'Campaign launch',
-      description: 'Prepare creative, channel schedule, budget checks, and wrap-up for a campaign.',
-      tasks: [
-        {
-          title: 'Finalize core message and target audience',
-          dueOffsetDays: 1,
-        },
-        {
-          title: 'Draft copy, creatives, and promotional offer',
-          dueOffsetDays: 3,
-        },
-        {
-          title: 'Review planned spend and distribution channels',
-          dueOffsetDays: 5,
-        },
-        {
-          title: 'Schedule launch posts and verify landing links',
-          dueOffsetDays: 6,
-        },
-        {
-          title: 'Summarize 7-day post-launch performance',
-          dueOffsetDays: 14,
-        },
-      ],
-    },
-  },
-];
+export function starterPlaybookSopNotes(
+  builtinKey: BuiltinProjectTemplateKey,
+  language: 'vi' | 'en' = 'vi',
+): StarterPlaybookSopNote[] {
+  const entry = STARTER_TEMPLATES.find((t) => t.key === builtinKey);
+  if (!entry) return [];
+  const localized = language === 'en' ? entry.en : entry.vi;
+  return localized.starterSopNotes.map((note) => ({
+    ...note,
+    tags: [...note.tags],
+  }));
+}
 
 export function starterProjectTemplates(language: 'vi' | 'en' = 'vi'): ProjectTemplateSummary[] {
   return STARTER_TEMPLATES.map((entry) => {
     const localized = language === 'en' ? entry.en : entry.vi;
+    const defaultMilestones = localized.defaultMilestones.map((m) => ({ ...m }));
+    const starterSopPreviews = localized.starterSopNotes.map((s) => ({
+      key: s.key,
+      title: s.title,
+      summary: s.summary,
+      tags: [...s.tags],
+    }));
     return {
       id: entry.key,
       source: 'builtin',
       builtinKey: entry.key,
+      category: entry.category,
       name: localized.name,
       description: localized.description,
       status: 'active',
@@ -384,6 +95,10 @@ export function starterProjectTemplates(language: 'vi' | 'en' = 'vi'): ProjectTe
             })),
           }
         : {}),
+      defaultMilestones,
+      milestoneCount: defaultMilestones.length,
+      starterSopCount: starterSopPreviews.length,
+      starterSopPreviews,
       canManage: false,
       createdAt: null,
       updatedAt: null,
@@ -652,6 +367,9 @@ export const projectTemplateArchive = defineCommand({
         'budget_currency',
         'budget_hours',
         'client_party_id',
+        'start_on',
+        'target_on',
+        'health_status',
         'created_by',
         'created_at',
         'updated_at',
@@ -703,6 +421,7 @@ export const projectCreateFromTemplate = defineCommand({
     let templateDescription: string | null;
     let templateItems: ProjectTemplateTaskItem[];
     let starterColumnSpecs: ReadonlyArray<DefaultColumnSpec> | undefined;
+    let starterMilestones: ReadonlyArray<ProjectTemplateMilestoneSpec> = [];
 
     if (input.builtinKey !== undefined) {
       const entry = STARTER_TEMPLATES.find((t) => t.key === input.builtinKey);
@@ -714,6 +433,7 @@ export const projectCreateFromTemplate = defineCommand({
       templateDescription = starter.description;
       templateItems = starter.tasks;
       starterColumnSpecs = entry.defaultColumns;
+      starterMilestones = starter.defaultMilestones ?? [];
     } else {
       const row = await ctx.trx
         .selectFrom('ludy_projects.project')
@@ -804,6 +524,29 @@ export const projectCreateFromTemplate = defineCommand({
         : [];
     const defaultTodoColumnId = resolveTaskColumnId(createdColumns, null, 'todo');
 
+    let createdMilestonesCount = 0;
+    if (starterMilestones.length > 0) {
+      const milestoneKeys = spreadKeys(starterMilestones.length);
+      await ctx.trx
+        .insertInto('ludy_projects.project_milestone')
+        .values(
+          starterMilestones.map((ms, i) => ({
+            org_id: ctx.orgId,
+            project_id: created.id,
+            name: ms.name.trim(),
+            description: null,
+            target_on: addLocalDays(startDate, ms.dueOffsetDays),
+            status: 'open',
+            sort_key: milestoneKeys[i]!,
+            created_by: userId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })),
+        )
+        .execute();
+      createdMilestonesCount = starterMilestones.length;
+    }
+
     if (taskIds.length > 0) {
       const keys = spreadKeys(taskIds.length);
       await ctx.trx
@@ -831,9 +574,10 @@ export const projectCreateFromTemplate = defineCommand({
       visibility,
       taskCount: taskIds.length,
       ...(createdColumns.length > 0 ? { columnCount: createdColumns.length } : {}),
+      ...(createdMilestonesCount > 0 ? { milestoneCount: createdMilestonesCount } : {}),
     });
     await ctx.emit('projects.project.created', { projectId: created.id, ownerUserId });
     await ctx.activity('projects.project', created.id, 'projects.project.created', 'Tạo dự án từ mẫu');
-    return { projectId: created.id, taskIds };
+    return { projectId: created.id, taskIds, createdMilestonesCount };
   },
 });

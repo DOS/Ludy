@@ -25,7 +25,7 @@ export function DateInput({
   max,
   'aria-invalid': invalid,
   ...props
-}: Passed & { kind?: DateKind; value: string; onChange: (value: string) => void; className?: string; inputClassName?: string }) {
+}: Passed & { kind?: DateKind; value: string; onChange: (value: string) => void; className?: string; inputClassName?: string; 'data-testid'?: string | undefined }) {
   const t = useTranslations('common');
   const [text, setText] = useState(() => formatDateValue(value, kind));
   const picker = useRef<HTMLInputElement>(null);

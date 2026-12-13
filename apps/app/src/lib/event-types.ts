@@ -1,6 +1,6 @@
 // Helpers for the event types card in Settings (issue #1314). The server enforces every rule; these only turn the form
 // into the saved shape and keep it from offering what cannot succeed.
-import { EVENT_TYPE_CO_HOSTS_MAX, slugOf, type EventType, type EventTypeAssignment, type EventTypeInput, type EventTypeLocationKind } from '@ludy/kernel-contract';
+import { EVENT_TYPE_CO_HOSTS_MAX, EVENT_TYPE_DUE_BACK_DAYS_MAX, slugOf, type EventType, type EventTypeAssignment, type EventTypeInput, type EventTypeLocationKind } from '@ludy/kernel-contract';
 
 export interface EventTypeMember {
   userId: string;
@@ -22,6 +22,7 @@ export interface EventTypeDraft {
   minNoticeHours: string;
   horizonDays: string;
   dailyLimit: string;
+  dueBackDays: string;
   locationKind: EventTypeLocationKind;
   locationValue: string;
   hostUserId: string;
@@ -43,6 +44,7 @@ export function draftOf(type: EventType | null, hostUserId: string): EventTypeDr
       minNoticeHours: '4',
       horizonDays: '60',
       dailyLimit: '',
+      dueBackDays: '',
       locationKind: 'video',
       locationValue: '',
       hostUserId,
@@ -61,6 +63,7 @@ export function draftOf(type: EventType | null, hostUserId: string): EventTypeDr
     minNoticeHours: String(type.minNoticeMin / 60),
     horizonDays: String(type.horizonDays),
     dailyLimit: type.dailyLimit === null ? '' : String(type.dailyLimit),
+    dueBackDays: type.dueBackDays === null ? '' : String(type.dueBackDays),
     locationKind: type.locationKind,
     locationValue: type.locationValue ?? '',
     hostUserId: type.hostUserId,
@@ -94,7 +97,7 @@ const noticeHoursOf = (text: string): number | null => {
 };
 
 /** The fields the form checks, in the order inputOf reports them. */
-export const EVENT_TYPE_CHECKED_FIELDS = ['durationMin', 'bufferBeforeMin', 'bufferAfterMin', 'horizonDays', 'minNoticeHours', 'dailyLimit', 'coHostUserIds'] as const;
+export const EVENT_TYPE_CHECKED_FIELDS = ['durationMin', 'bufferBeforeMin', 'bufferAfterMin', 'horizonDays', 'minNoticeHours', 'dailyLimit', 'dueBackDays', 'coHostUserIds'] as const;
 export type EventTypeCheckedField = (typeof EVENT_TYPE_CHECKED_FIELDS)[number];
 
 /** Whether this field of the draft stops the save: a number that is not one, or a team without co-hosts. */
@@ -104,6 +107,11 @@ export function eventTypeFieldInvalid(draft: EventTypeDraft, field: EventTypeChe
       return noticeHoursOf(draft.minNoticeHours) === null;
     case 'dailyLimit':
       return draft.dailyLimit.trim() !== '' && whole(draft.dailyLimit) === null;
+    case 'dueBackDays': {
+      if (draft.dueBackDays.trim() === '') return false;
+      const n = whole(draft.dueBackDays);
+      return n === null || n < 1 || n > EVENT_TYPE_DUE_BACK_DAYS_MAX;
+    }
     case 'coHostUserIds':
       return draft.assignment !== 'single' && draft.coHostUserIds.length === 0;
     default:
@@ -123,6 +131,7 @@ export function inputOf(draft: EventTypeDraft): { input: EventTypeInput } | { in
   };
   const noticeHours = noticeHoursOf(draft.minNoticeHours) as number;
   const dailyLimit = draft.dailyLimit.trim() === '' ? null : whole(draft.dailyLimit);
+  const dueBackDays = draft.dueBackDays.trim() === '' ? null : whole(draft.dueBackDays);
   const team = draft.assignment !== 'single';
   return {
     input: {
@@ -135,6 +144,7 @@ export function inputOf(draft: EventTypeDraft): { input: EventTypeInput } | { in
       minNoticeMin: Math.round(noticeHours * 60),
       horizonDays: numbers.horizonDays as number,
       dailyLimit,
+      dueBackDays,
       locationKind: draft.locationKind,
       locationValue: draft.locationValue.trim() || null,
       hostUserId: draft.hostUserId,

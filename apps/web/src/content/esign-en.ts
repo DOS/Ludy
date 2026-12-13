@@ -24,7 +24,7 @@ export const esignEn: EsignCopy = {
     title: 'Four steps to a sealed contract',
     lead: 'Works with AI off; Vietnam business-hours send advisor & .ics calendar queue speed signing.',
     steps: [
-      { name: 'Pick template or file', body: 'Use 9 SME templates, 5 multi-file SME bundles, 1-click duplicate or PDF/Word.', outcome: 'Packet ready', tone: 'neutral' },
+      { name: 'Pick template or file', body: '9 SME templates, 5 multi-file SME bundles, 1-click duplicate, CRM tax ID autofill.', outcome: 'Packet ready', tone: 'neutral' },
       { name: 'Place fields & approve', body: 'Add multi-party page initials & pre-send readiness (VN phone, 10/13-digit tax ID).', outcome: 'Approved to send', tone: 'accent' },
       { name: 'Send via Zalo or QR', body: 'Zalo PIN, counter kiosk queue, draft autosave & 1-tap restore, missing-field jump.', outcome: 'Sent to signers', tone: 'ok' },
       { name: 'Seal & collect deposit', body: 'VietQR deposit, Q1-Q4 accounting scorecard, handover CSV & printable A4 minutes.', outcome: 'Sealed & archived', tone: 'ok' },
@@ -36,11 +36,11 @@ export const esignEn: EsignCopy = {
     items: [
       {
         id: 'templates-and-drafting',
-        title: '9 SME templates, bundles & clause snippets',
+        title: '9 SME templates; save a sent contract as one',
         lead: 'Industry packet presets, 1-tap multi-doc bundle, 1-click acceptance & liquidation drafts.',
         points: [
-          'Reusable clause snippets, CRM tax ID autofill & clone for new counterparty',
-          'Native Word (.docx) to A4 PDF, bulk send, saved signer directory & redline diff',
+          'Contract number register: next number, duplicate & gap check, accountant CSV',
+          'Signer directory, clone for new counterparty & tidy unused/duplicate templates',
         ],
       },
       {
@@ -57,8 +57,8 @@ export const esignEn: EsignCopy = {
         title: 'Guided signing, QR standees & portal',
         lead: 'Zalo-first signer PIN, custom Zalo/Email reminder templates & signer progress auto-pause.',
         points: [
-          '2-step PDF forms, supporting document checklist & auto-rotating 5-min counter QR',
-          'Guided signing, Viewed status, 1-tap Zalo reminder & post-seal QR Zalo receipt',
+          '2-step PDF forms, document checklist, Viewed status & post-seal QR Zalo receipt',
+          'Expiring signing links: batch extend +3/+7 days & 1-tap Zalo reminder',
         ],
       },
       {
@@ -73,10 +73,10 @@ export const esignEn: EsignCopy = {
       {
         id: 'obligations-playbook-and-vy',
         title: 'Renewal calendar, 1-tap Zalo/SMS & playbook',
-        lead: `Conversion pulse, stuck >48h filter, Deposit Radar, obligation task reminders & 3-line ${N.gm}.`,
+        lead: 'Conversion pulse, stuck >48h filter, weekly staff digest for Zalo & 1-click renewal addendum.',
         points: [
-          'Side-by-side old-vs-new diff (value, dates/gaps, deposit/bank, installments)',
-          '6 rules (value/VAT, 8%), 1-click renewal addendum & filter progress by staff',
+          'Old-vs-new diff (value, dates, deposit, installments) & filter progress by staff',
+          'Recovery queue: declined, expired or voided in 30/90 days, value per currency',
         ],
       },
       {
@@ -112,7 +112,7 @@ export const esignEn: EsignCopy = {
     does: [
       'Briefs approval gaps, dossiers, renewals & deposits; checks stamps & missing docs',
       'Checks 6 rules; drafts invites, 3-line briefs, group reminders & handoff notes',
-      'Suggests 2-step PDF fields, drafts Projects tasks & invoice payment memos',
+      'Suggests fields; drafts Projects tasks, payment memos, link nudges & win-back texts',
     ],
     doesNotTitle: `${N.gm} does not`,
     doesNot: [
@@ -125,7 +125,7 @@ export const esignEn: EsignCopy = {
     title: 'Who Ludy eSign is for',
     lead: 'Simple for solo founders, connected across teams or ready to self-host.',
     items: [
-      { title: 'Solo founders & small businesses', body: '9 SME templates, offline printable A5/A4/2-up/4-up QR standees, pre-send check & VietQR.' },
+      { title: 'Solo founders & small businesses', body: '9 SME templates, offline printable A5/A4/2-up/4-up QR standees, obligation task reminders & VietQR.' },
       { title: 'Sales, project, finance & HR teams', body: 'Combined multi-installment invoice, completion & speed analytics by staff/template (UTF-8 CSV).' },
       { title: 'Technical teams who self-host', body: 'AGPL-3.0 open source on Docker Compose with signed webhooks, MCP and REST API.' },
     ],
@@ -139,7 +139,7 @@ export const esignEn: EsignCopy = {
       },
       {
         q: 'Do signers via Zalo or counter QR need an account?',
-        a: 'No. Signers use Zalo (PIN) or zero-login customer status portal with compact reader (font size & accent-free search), pre-sign review & preview download.',
+        a: 'No. Zalo (PIN) or zero-login customer status portal; sign with VI/EN switch, compact reader (font size & accent-free search), pre-sign review & preview download.',
       },
       {
         q: 'Does everything keep working when AI is switched off?',
@@ -246,7 +246,7 @@ export const esignEn: EsignCopy = {
     },
     obligationsAndPlaybook: {
       title: 'Renewal calendar, compare & playbook',
-      sub: 'Renewals & recurring fees by month/quarter · 6-rule playbook',
+      sub: 'Renewals & recurring fees by month/quarter · value/VAT playbook',
       milestones: ['Old-vs-new diff', 'VietQR & >48h', '1-click addendum'],
       diffOld: 'Penalty 12%',
       diffNew: 'Penalty ≤ 8%',

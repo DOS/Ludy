@@ -39,6 +39,17 @@ export const QUIET_CUSTOMER_DAYS = 60;
 export const QUIET_CUSTOMER_CHANNELS = ['email', 'telegram'] as const;
 export type QuietCustomerChannel = (typeof QUIET_CUSTOMER_CHANNELS)[number];
 
+// Customer due-back reminder per booking type (#8179; plan docs/plan/crm.md section 12):
+// Deterministic rule: >= 2 attended bookings of the same type, no upcoming booking, overdue past previous gap by 7+ days
+// (or optional event_type.due_back_days overriding personal gap, even after 1 booking), with a 60-day due-window lookback.
+export const DUE_BACK_OVERDUE_BUFFER_DAYS = 7;
+export const DUE_BACK_LOOKBACK_DAYS = 60;
+export const DUE_BACK_SNOOZE_DAYS = [7, 14, 30] as const;
+export type DueBackSnoozeDays = (typeof DUE_BACK_SNOOZE_DAYS)[number];
+
+// Deal referral tracking (#8184; plan docs/plan/crm.md section 13): timeline activity kind written once on the referrer's party timeline when a referred deal first wins.
+export const REFERRAL_WON_ACTIVITY_KIND = 'deal.referral_won';
+
 // Google review ask rule (#8180; extends #6827): deterministic, strictly non-gated (zero sentiment/rating inputs).
 // A customer becomes due 3 days after all goods lines of a sales order are delivered, or 1 day after an attended booking ends,
 // with a 180-day cooldown recorded on the party timeline (`engage.review_ask_sent`).
@@ -124,8 +135,11 @@ export const zEngageWakeCrm = z.strictObject({
   quoteSteps: z.array(z.strictObject({ stepId: zId, dealId: zId, sinceOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), dealAmount: z.string().regex(/^-?(0|[1-9]\d{0,17})(\.\d{1,4})?$/), currency: z.string().regex(/^[A-Z]{3}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Confirmed bookings that start tomorrow (Vietnam's calendar).
   bookingsTomorrow: z.array(z.strictObject({ bookingId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
+  // Bookings marked no-show in the last 7 days (#8185): ids + Vietnam booking date only (zero customer PII).
+  bookingsNoShow: z.array(z.strictObject({ bookingId: zId, eventTypeId: zId, on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) })).max(ENGAGE_WAKE_ROWS_MAX),
   // Past customers (won deal) with no contact for 60+ days, an active email or Telegram thread, and no opt-out (#6831):
   // one row per canonical customer; ids, channel enum and day of last contact only (never names, titles or messages).
+  // Returned in a single bounded pass on page 0 (at most ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX rows, #8203).
   quietCustomers: z
     .array(
       z.strictObject({
@@ -136,10 +150,13 @@ export const zEngageWakeCrm = z.strictObject({
         lastContactOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       }),
     )
-    .max(ENGAGE_WAKE_ROWS_MAX),
+    .max(ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX),
 });
 export type EngageWakeCrm = z.infer<typeof zEngageWakeCrm>;
-export const zEngageWakeCrmInput = z.strictObject({ offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0) });
+export const zEngageWakeCrmInput = z.strictObject({
+  offset: z.number().int().min(0).max(ENGAGE_WAKE_PAGES_MAX * ENGAGE_WAKE_ROWS_MAX).default(0),
+  includeQuietCustomers: z.boolean().optional(),
+});
 
 // What the Email read answers for the wake rules (the existing `email.mcp.campaigns`, called for the sent campaigns): only the fields the rules need, never a name, a subject or a recipient, which the strict
 // shape of the event could not carry anyway. A campaign counts as finished when its status is `sent`, at `sentAt`; the org's marketing guard is paused since `guard.pausedAt`.
@@ -148,6 +165,20 @@ export const zEngageWakeEmail = z.object({
   guard: z.object({ paused: z.boolean(), pausedAt: zInstant.nullable() }),
 });
 export type EngageWakeEmail = z.infer<typeof zEngageWakeEmail>;
+
+// email.wake.facts (#8187): ids-and-week-Monday-only wake read for active topics that gained confirmed
+// subscribers in the last 7 days while having no active published welcome template. Zero PII; company grants alone.
+export const zEngageWakeEmailFacts = z.strictObject({
+  welcomeMissing: z
+    .array(
+      z.strictObject({
+        topicId: zId,
+        on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      }),
+    )
+    .max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeEmailFacts = z.infer<typeof zEngageWakeEmailFacts>;
 
 // Wave 2 (#6818, epic #3857): three more small reads for the wake sweep, each the ids-only twin of a rule a person already sees on Home or in an inbox. A read gives at most ENGAGE_WAKE_ROWS_MAX rows of each list from
 // `offset`, and never a name, a title, a number, a link or a word a person typed; each answer goes through its strict schema before it leaves. They answer a company grant alone: a person's own session and a member-bound
@@ -222,6 +253,31 @@ export const zEngageWakeCrmReviewAsks = z.strictObject({
 });
 export type EngageWakeCrmReviewAsks = z.infer<typeof zEngageWakeCrmReviewAsks>;
 
+// crm.wake.due_back (#8179): ids-only wake read for `engage.customer_due_back`.
+// Never returns customer names, contact details, booking notes, or event type titles. Company grants alone.
+const zEngageWakeCrmDueBackItem = z.strictObject({
+  partyId: zId,
+  eventTypeId: zId,
+  lastBookingId: zId,
+  dueOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmDueBack = z.strictObject({
+  items: z.array(zEngageWakeCrmDueBackItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmDueBack = z.infer<typeof zEngageWakeCrmDueBack>;
+
+// crm.wake.referrals (#8184): ids and Vietnam wonOn calendar day only for `engage.referral_won`.
+// Never returns customer names, referrer names, deal titles, amounts, or messages. Company grants alone.
+const zEngageWakeCrmReferralItem = z.strictObject({
+  dealId: zId,
+  referrerPartyId: zId,
+  wonOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+export const zEngageWakeCrmReferrals = z.strictObject({
+  items: z.array(zEngageWakeCrmReferralItem).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeCrmReferrals = z.infer<typeof zEngageWakeCrmReferrals>;
+
 // Org's active Google Business Profile location review links (#8180): connectionId, plainLine displayName, and verified reviewUrl only.
 // plainLine caps at 120 Unicode code points (up to 240 UTF-16 code units with astral emoji), so Zod allows 240 UTF-16 units.
 const zReviewLinkItem = z.strictObject({
@@ -268,6 +324,13 @@ export type EngageWakeChannels = z.infer<typeof zEngageWakeChannels>;
 // modules/social/src/domain/occasions.ts, which takes this list as its own.
 export const SOCIAL_PACK_OCCASIONS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
 export type SocialPackOccasion = (typeof SOCIAL_PACK_OCCASIONS)[number];
+export const zSocialPackOccasion = z.enum(SOCIAL_PACK_OCCASIONS);
+
+// social.wake.occasions (#8318): ids-only list of campaign pack occasions the org switched off (default ON), for a company grant of an owner or admin only.
+export const zEngageWakeOccasions = z.strictObject({
+  off: z.array(zSocialPackOccasion).max(SOCIAL_PACK_OCCASIONS.length),
+});
+export type EngageWakeOccasions = z.infer<typeof zEngageWakeOccasions>;
 
 // kernel.wake.leads (#8175 PR 2): newly arrived open Meta Lead Ads threads (`kind = 'lead'`) in the last 24 hours,
 // returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone.
@@ -275,6 +338,13 @@ export const zEngageWakeLeads = z.strictObject({
   leads: z.array(z.strictObject({ id: zId, since: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
 });
 export type EngageWakeLeads = z.infer<typeof zEngageWakeLeads>;
+
+// kernel.wake.contact_shares (#8183): ids-only wake read for Zalo OA share-info submissions in the last 7 days
+// (shareId, conversationId, partyId, sharedAt only; never phone, name, address, or purpose text). Company grants alone.
+export const zEngageWakeContactShares = z.strictObject({
+  shares: z.array(z.strictObject({ shareId: zId, conversationId: zId, partyId: zId, sharedAt: zInstant })).max(ENGAGE_WAKE_ROWS_MAX),
+});
+export type EngageWakeContactShares = z.infer<typeof zEngageWakeContactShares>;
 
 // The day in Vietnam's calendar (UTC+7, no daylight saving) an instant falls on.
 export const vietnamDayOf = (instant: string | Date): string => new Date((typeof instant === 'string' ? Date.parse(instant) : instant.getTime()) + 7 * 3_600_000).toISOString().slice(0, 10);
@@ -287,8 +357,10 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.reply_window_closing', scope: 'ludy.engage.write' },
   { type: 'engage.quote_unanswered', scope: 'ludy.engage.write' },
   { type: 'engage.booking_tomorrow', scope: 'ludy.engage.write' },
+  { type: 'engage.booking_no_show', scope: 'ludy.engage.write' },
   { type: 'engage.email_campaign_sent', scope: 'ludy.engage.write' },
   { type: 'engage.email_marketing_paused', scope: 'ludy.engage.write' },
+  { type: 'engage.email_welcome_missing', scope: 'ludy.engage.write' },
   { type: 'engage.review_new', scope: 'ludy.engage.write' },
   { type: 'engage.customer_quiet', scope: 'ludy.engage.write' },
   { type: 'engage.quote_viewed', scope: 'ludy.engage.write' },
@@ -298,6 +370,10 @@ export const ENGAGE_WAKE_RULES = [
   { type: 'engage.order_unshipped', scope: 'ludy.engage.write' },
   { type: 'engage.lead_new', scope: 'ludy.engage.write' },
   { type: 'engage.review_ask_due', scope: 'ludy.engage.write' },
+  { type: 'engage.contact_shared', scope: 'ludy.engage.write' },
+  { type: 'engage.customer_due_back', scope: 'ludy.engage.write' },
+  { type: 'engage.referral_won', scope: 'ludy.engage.write' },
+  { type: 'engage.sales_week_ready', scope: 'ludy.engage.write' },
   { type: 'social.post_comment_new', scope: 'ludy.social.draft' },
   { type: 'social.post_failed', scope: 'ludy.social.draft' },
   { type: 'social.queue_low', scope: 'ludy.social.draft' },

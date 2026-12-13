@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared browser attachment helpers (clipboard extraction, blob download, and project task attachment transfers).
-import { PROJECT_TASK_ATTACHMENT_MAX_BYTES, type ProjectTaskAttachment } from '@ludy/kernel-contract';
+import {
+  PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
+  PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  type ProjectCommsAttachmentItem,
+  type ProjectTaskAttachment,
+} from '@ludy/kernel-contract';
 import { ClientError, retryWhileBusy } from './errors.ts';
 import { apiFetch } from './http-fetch.ts';
 
@@ -106,6 +111,40 @@ export async function fetchProjectTaskAttachmentBlob(
 ): Promise<Blob> {
   const response = await apiFetch(
     `/api/projects/attachments/${encodeURIComponent(attachmentId)}`,
+    orgSlug === undefined ? {} : { orgSlug },
+  );
+  return response.blob();
+}
+
+export async function uploadProjectCommsAttachment(
+  projectId: string,
+  threadId: string,
+  messageId: string,
+  file: File,
+  orgSlug?: string | null,
+): Promise<ProjectCommsAttachmentItem> {
+  return postAttachmentFile<ProjectCommsAttachmentItem>(
+    `/api/projects/${encodeURIComponent(projectId)}/comms/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}/attachments`,
+    file,
+    PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
+    orgSlug,
+    () =>
+      new ClientError('projects.softwareMeta.attachments.emptyFile', (t) =>
+        t('projects.softwareMeta.attachments.emptyFile'),
+      ),
+    () =>
+      new ClientError('projects.softwareMeta.attachments.fileTooLarge', (t) =>
+        t('projects.softwareMeta.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
+      ),
+  );
+}
+
+export async function fetchProjectCommsAttachmentBlob(
+  attachmentId: string,
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const response = await apiFetch(
+    `/api/projects/comms/attachments/${encodeURIComponent(attachmentId)}`,
     orgSlug === undefined ? {} : { orgSlug },
   );
   return response.blob();

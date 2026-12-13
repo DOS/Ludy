@@ -397,3 +397,68 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S22-1` | [#8389](https://github.com/DOS/Ludy/issues/8389) | VN SME JD templates catalog, interview follow-up queue & PDPL chat reminders | none |
 | `S22-2` | [#8390](https://github.com/DOS/Ludy/issues/8390) | 1-click Offer & Pre-boarding handover (`hire_preview` + SubjectVault-safe `candidate.hire`) | none |
 | `S22-3` | [#8391](https://github.com/DOS/Ludy/issues/8391) | Stage 22 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S22-1` (#8389), `S22-2` (#8390) |
+
+## 19. Stage 23: Contract Lifecycle Queue, Salary Addendum & eSign Sync
+
+- **Owner decision (2026-12-12, `ask_question` popup `A1`):** Automate monthly Vietnam SME contract administration end to end: expiring fixed-term renewal tracking under Labor Code 2019 Art. 20, standardized bilingual salary/title addendum creation, Ludy Ký kết (`eSign`) tracking, and automatic sync into payroll employment terms once signed.
+- **Fit & smallest slice:**
+  - **One-person setup-free defaults (`S23-1`):** Built-in deterministic **VN SME Contract Addendum Template Catalog** (`HR_SME_ADDENDUM_TEMPLATES`: 4 common bilingual VI/EN templates covering periodic salary raise, title/role promotion, allowance adjustment, and contract addendum extension) with 1-click fill in Addendum creation; **Contract Lifecycle & Art. 20 Queue** (`hr.contract.lifecycle_queue`) surfacing active employees with `fixed_term_expiring` (within `horizonDays`, default 30 days, flagging urgent `<= 15` days and Labor Code 2019 Art. 20(2) conversion requirement when `consecutiveFixedTermCount >= 2`), `fixed_term_expired`, and `addendum_pending`; plus PDPL-safe link-only Zalo OA / Telegram / Slack contract reminders (`hr.contract.reminders.send`, `R2/external`) to in-scope `owner | admin` managers or org admin fallback (`/o/<slug>/hr/employees?employeeId=<uuid>&tab=contracts`) carrying zero employee salary or personal data.
+  - **1-click Addendum eSign Bridge & Auto-Employment Sync (`S23-2`):** Additive migration extending `ludy_hr.contract_addendum` (`sign_envelope_id`, `signed_pdf_file_id`, `esign_status`, `synced_employment_id`, `synced_at`) while preserving `ludy_hr.contract_addendum_write_guard()` immutability and PDPL erasure; `hr.addendum.esign.link` (validating `sourceKind = 'hr_contract'` via `sign.envelope.get`) and `hr.addendum.esign.sync` polling pending envelopes and, when `completed`, idempotently appending the updated `ludy_hr.payroll_employment` row (applying `new_pay_rate` via `decimal.js` arithmetic + updating `payroll_employee.job_title` when `new_title` is set, respecting `assertDraftOrNoPayrollRun` and `assertStage6bNotSelfApprover`).
+  - **AI part:** Template catalog, Art. 20 expiration queue, PDPL chat dispatch, eSign linking, and `payroll_employment` sync execute 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** remains available through existing metered `hr.addendum_check` / `hr.addendum.check.read` for clause sanity review before human approval and issuance.
+- **Schema & Security:**
+  - `S23-1` requires zero DB migrations; `S23-2` adds nullable columns and a partial index `(org_id, esign_status)` on `ludy_hr.contract_addendum` (already RLS-guarded by `ludy_kernel.apply_tenant_rls`) with trigger function `SET search_path = pg_catalog, pg_temp`.
+  - Enforces `MANAGERS` (`owner | admin`), `legalEntityScopeSql`, `assertLegalEntityAllowed`, `erased_at IS NULL`, `HR_CHAT_SUMMARY_META_KEYS` zero-PII guard, and `assertStage6bNotSelfApprover`.
+
+### Stage 23 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S23-1` | [#8478](https://github.com/DOS/Ludy/issues/8478) | Contract expiry & Art. 20 queue, SME addendum templates & PDPL Zalo OA reminders | none |
+| `S23-2` | [#8479](https://github.com/DOS/Ludy/issues/8479) | 1-click salary addendum eSign link/sync & auto-update of payroll employment | none |
+| `S23-3` | [#8480](https://github.com/DOS/Ludy/issues/8480) | Stage 23 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S23-1` (#8478), `S23-2` (#8479) |
+
+## 20. Stage 24: Payroll-to-GL Reconciliation (334/338/3335) & 1-Click Monthly Filing Pack
+
+- **Owner decision (2026-12-13, `ask_question` popup `A1`):** Close the monthly SME month-end reconciliation loop between Ludy Nhân sự and Ludy Kế toán: tie out payroll obligations (`334` net pay, `338x` BHXH/BHYT/BHTN/KPCĐ, `3335` PIT withheld, `141` advance offsets) against posted Finance general-ledger balances and `05/KK-TNCN` declarations, and bundle a 1-click self-filing Excel pack (`GL Tie-Out` + `D02-LT` + `05/KK-TNCN`).
+- **Fit & smallest slice:**
+  - **One-person setup-free defaults (`S24-1`):** Read-only reconciliation query (`hr.payroll.gl_reconcile.read`) over frozen approved/paid/closed `ludy_hr.payroll_run` rows using `@ludy/l10n-vn` `buildPosting` & `PAYROLL_POSTING_MAPS` + cross-module RPC queries `finance.payroll_posting.regime` and `finance.ledger.period` (strictly zero cross-module SQL from `modules/hr`), plus `ludy_kernel.proposal` pending accrual/payment status and `05/KK-TNCN <-> 3335` PIT tie-out. Works cleanly out-of-the-box even while `#2535` posting map status is `commentary` (`mapStatus: 'commentary' | 'confirmed'`), never failing 409 on read. Surfaced in `HrPayrollGlReconcilePanel` inside `/hr/declarations` and linked from `/hr/payroll`.
+  - **1-click Monthly Filing Pack Export (`S24-2`):** Audited multi-sheet Excel generator (`hr.payroll.filing_pack.export`) bundling Sheet 1 (`GL Tie-Out 334/338/3335` + `DECLARATION_NOTICE` / `DECLARATION_NOT_SENT`), Sheet 2 (`D02-LT` monthly BHXH rows), and Sheet 3 (`05-KK-TNCN` quarterly PIT summary) into one `.xlsx` download, writing the zero-PII audit row BEFORE returning bytes (`no row, no download`) and keeping protected `http.ts` untouched.
+  - **AI part:** Core GL account math (`decimal.js`), obligation deltas, readiness checks, and multi-sheet `.xlsx` generation run 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** (`hr.payroll.gl_reconcile.explain`) reads strictly anonymized account-level aggregate rows (`334`/`338x`/`3335` totals, deltas, pending proposal counts; zero employee names, CCCD, tax codes, or per-person salaries) through the metered `packages/agent` runner to explain reconciliation gaps in plain Vietnamese inline on `/hr/declarations` (no separate coworker chat drawer per owner decision 2026-12-12); humans approve all ledger vouchers and filings.
+- **Schema & Security:**
+  - Zero database migrations and zero modifications to `modules/finance` or protected files (`http.ts` untouched).
+  - Enforces `MANAGERS` (`owner | admin`), `legalEntityScopeSql`, `assertLegalEntityAllowed`, `HR_DECLARATION_MAX_PEOPLE`, PDPL erasure redaction, and zero-PII audit metadata (`no name, tax code, CCCD, or individual wage`).
+
+### Stage 24 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S24-1` | [#8527](https://github.com/DOS/Ludy/issues/8527) | Payroll-to-GL reconciliation (`334/338/3335`), PIT tie-out & inline Ly variance note | none |
+| `S24-2` | [#8528](https://github.com/DOS/Ludy/issues/8528) | 1-click monthly filing pack export (`GL Tie-Out` + `D02-LT` + `05/KK-TNCN` `.xlsx`) | none |
+| `S24-3` | [#8529](https://github.com/DOS/Ludy/issues/8529) | Stage 24 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S24-1` (#8527), `S24-2` (#8528) |
+
+## 21. Stage 25: Annual PIT Finalization Reconciliation (`3335`), 1-Click `05/QTT-TNCN` Pack & Batch `03/TNCN`
+
+- **Owner decision (2026-12-13, `ask_question` popup `A1`):** Complete the annual SME PIT finalization loop on top of Stage 13-3 (`pit_finalization_item`) and Stage 24: tie out full-year withheld employee + 10% contractor PIT (`05-1/BK-QTT-TNCN` + `05-2/BK-QTT-TNCN`) month-by-month (`01..12`) and year-total against Finance GL account `3335`, batch-mark `03/TNCN` issuance cleanly for non-authorized/leaver staff, and export a 1-click `.xlsx` Annual PIT Finalization Pack.
+- **Fit & smallest slice:**
+  - **Annual PIT-to-GL `3335` Reconciliation (`S25-1`):** Read-only query `hr.payroll.pit_annual.reconcile` aggregating approved/paid/closed `ludy_hr.payroll_run` employee PIT and `ludy_hr.payroll_contractor_payout` 10% PIT across months `01..12` of `taxYear` vs Finance GL account `3335` via `finance.ledger.period` (strictly zero cross-module SQL), plus `pit_finalization_item` readiness counts (`eligible`, `08/UQ` `authorized`, `pending`, missing `certificate03Issued`). Graceful when `finance` is off.
+  - **1-Click Annual `05/QTT-TNCN` Pack & Batch `03/TNCN` (`S25-2`):**
+    - `hr.payroll.pit_annual.export` (`risk: 'R2'`, `sideEffect: 'external'`, `MANAGERS`, `permission: 'hr.payroll.run'`) reusing `buildAnnual` (`05-1-BK-QTT-TNCN`) + `loadQtt052Document` (`05-2-BK-QTT-TNCN`) + annual `3335` tie-out cover sheet + `08-UQ & 03-TNCN` checklist summary sheet into one formula-injection-safe `.xlsx` download (PDPL `HR_ERASED_NAME`, sealed CCCD/MST kept sealed unless using MFA-gated single exports, `DECLARATION_NOT_SENT` notice, zero-PII `ctx.audit` written before returning bytes).
+    - `hr.payroll.pit_finalization.batch_issue_03` (`risk: 'R1'`, `MANAGERS`, `permission: 'hr.payroll.run'`) atomically setting `certificate_03_issued = true` (deterministic sequential `03/TNCN` ref prefix, skipping already-issued, `authorized`, or erased rows) inside one transaction with zero-PII `ctx.audit`.
+  - **AI part:** Core 12-month + full-year PIT math (`decimal.js`), GL `3335` variance, batch `03/TNCN` marking, and multi-sheet `.xlsx` generation run 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** (`hr.payroll.pit_annual.explain`) receives strictly anonymized year/month aggregate totals and checklist counts (zero names, tax codes, CCCD, or certificate refs) through the metered `packages/agent` runner to explain year-end `3335` discrepancies and finalization blockers inline on `/hr/declarations`; humans approve all vouchers, certificates, and filings.
+- **Schema & Security:**
+  - Zero database migrations and zero modifications to `modules/finance` or protected files (`http.ts` untouched).
+  - Enforces `MANAGERS` (`owner | admin`), `legalEntityScopeSql`, `assertLegalEntityAllowed`, `HR_DECLARATION_MAX_PEOPLE`, PDPL erasure redaction, and zero-PII audit metadata (`no name, tax code, CCCD, certificate ref, or individual wage`).
+
+### Stage 25 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S25-1` | [#8575](https://github.com/DOS/Ludy/issues/8575) | Annual PIT-to-GL `3335` reconciliation, checklist readiness & inline Ly settlement note | none |
+| `S25-2` | [#8576](https://github.com/DOS/Ludy/issues/8576) | 1-click annual `05/QTT-TNCN` `.xlsx` pack (`3335` + `05-1` + `05-2` + `08-UQ/03-TNCN`) & batch `03/TNCN` issuance | none |
+| `S25-3` | [#8577](https://github.com/DOS/Ludy/issues/8577) | Stage 25 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S25-1` (#8575), `S25-2` (#8576) |

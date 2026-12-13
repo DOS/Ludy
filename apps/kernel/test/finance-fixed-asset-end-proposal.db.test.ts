@@ -25,7 +25,7 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
-  type Org = { orgId: string; owner: string; member: string };
+  type Org = { orgId: string; owner: string; admin: string; member: string };
   let o: Org;
   let b: Org;
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -54,7 +54,7 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     const create = (input: FixedAssetCreate) => run<{ assetId: string }>('finance.fixed_asset.create', input);
     const list = () => rt.query<FixedAsset[]>('finance.fixed_assets.list', {}, { actor: asUser(org.member), orgId: org.orgId });
     const end = (assetId: string, month: string, disposal?: 'disposed' | 'written_off') =>
-      run<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) });
+      run<{ assetId: string; proposalId: string | null }>('finance.fixed_asset.end', { assetId, month, reason: 'Hỏng không sửa được', ...(disposal ? { disposal } : {}) }, org.admin);
     // Reverses the entry of the latest line of `assetId` for `month`.
     const reverseMonth = async (assetId: string, month: string) => {
       const row = await admin(async (c) =>
@@ -108,9 +108,9 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     const makeOrg = async (label: string): Promise<Org> => {
       const owner = await person(`${label}-owner`);
       const { orgId } = await createOrg(rt, asUser(owner), `Org ${label} ${randomUUID().slice(0, 6)}`);
-      const org = { orgId, owner, member: await person(`${label}-member`) };
-      // A second approver, so the owner may approve what the member asked for (P10, four-eyes).
+      // A second approver, so the owner may approve what the admin asked for (P10, four-eyes).
       const second = await person(`${label}-admin`);
+      const org = { orgId, owner, admin: second, member: await person(`${label}-member`) };
       for (const [user, role] of [
         [org.member, 'member'],
         [second, 'admin'],
@@ -140,19 +140,21 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
   it('proposes the disposal voucher again after a rejected proposal, once, for the month the end holds', async () => {
     const A = kit(o);
     const vice = (await A.create(machine({ name: 'Êtô', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    // End as non-disposal first so ended_month is set and tracked (#6715 re-propose path on an already-ended asset).
+    await A.end(vice, '2026-09');
     const first = await A.end(vice, '2026-09', 'disposed');
-    expect(await A.links(vice)).toEqual([first.proposalId]);
+    expect(await A.links(vice)).toEqual([null, first.proposalId]);
     // One proposal waits: a plain second end, another month and a second disposal are all refused, and nothing new is recorded.
     await expect(A.end(vice, '2026-09')).rejects.toMatchObject({ code: 'ASSET_ENDED' });
     await expect(A.end(vice, '2026-09', 'written_off')).rejects.toMatchObject({ code: 'ASSET_DISPOSAL_PROPOSED', status: 409 });
     await expect(A.end(vice, '2026-08', 'disposed')).rejects.toMatchObject({ code: 'ASSET_END_MONTH_SET', status: 422 });
-    expect(await A.links(vice)).toEqual([first.proposalId]);
+    expect(await A.links(vice)).toEqual([null, first.proposalId]);
     await A.reject(first.proposalId as string);
     const second = await A.end(vice, '2026-09', 'written_off');
     expect(second.proposalId).toEqual(expect.any(String));
     expect(second.proposalId).not.toBe(first.proposalId);
     // The ended row is as it was; the link is a new row and the latest wins.
-    expect(await A.links(vice)).toEqual([first.proposalId, second.proposalId]);
+    expect(await A.links(vice)).toEqual([null, first.proposalId, second.proposalId]);
     expect((await A.list()).find((a) => a.id === vice)?.ended).toMatchObject({ month: '2026-09' });
     // Approved and posted: no third one.
     await A.approve(second.proposalId as string);
@@ -198,7 +200,8 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     const A = kit(o);
     const B = kit(b);
     const bench = (await B.create(machine({ name: 'Bàn B', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
-    await B.end(bench, '2026-09', 'disposed');
+    const benchEnd = await B.end(bench, '2026-09', 'disposed');
+    await B.approve(benchEnd.proposalId as string);
     // Org A neither sees org B's link nor can it end or propose for org B's asset.
     expect(await A.links(bench)).toEqual([]);
     await expect(A.end(bench, '2026-09', 'disposed')).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -242,19 +245,20 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     await A.end(otherEnd, '2026-09');
     expect(await stateOf(A, otherEnd)).toBe('can_propose');
 
-    // 5. Pending -> waiting; rejected -> can_propose; re-proposed -> waiting; executed -> done
+    // 5. Deferred disposal lifecycle on an open asset (#8506): pending -> waiting; rejected -> none (still open); re-proposed -> waiting; executed -> done
     const lifecycle = (await A.create(machine({ name: 'Máy tiện vòng đời', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
     const p1 = await A.end(lifecycle, '2026-09', 'disposed');
     expect(await stateOf(A, lifecycle)).toBe('waiting');
     await A.reject(p1.proposalId as string);
-    expect(await stateOf(A, lifecycle)).toBe('can_propose');
+    expect(await stateOf(A, lifecycle)).toBe('none');
     const p2 = await A.end(lifecycle, '2026-09', 'written_off');
     expect(await stateOf(A, lifecycle)).toBe('waiting');
     await A.approve(p2.proposalId as string);
     expect(await stateOf(A, lifecycle)).toBe('done');
 
-    // 6. Approved (not yet executed) -> waiting; failed -> can_propose
+    // 6. Approved (not yet executed) -> waiting; failed -> can_propose (on an already-ended asset)
     const approvedFailed = (await A.create(machine({ name: 'Máy hàn chờ chạy', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    await A.end(approvedFailed, '2026-09');
     const pApproved = await A.end(approvedFailed, '2026-09', 'disposed');
     await admin((c) =>
       c.query(`UPDATE ludy_kernel.proposal SET status = 'approved', decided_by = $3, decided_at = now(), executed_command_id = gen_random_uuid() WHERE org_id = $1 AND id = $2`, [
@@ -267,8 +271,9 @@ suite('disposal proposals of an ended fixed asset (#6715)', () => {
     await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'failed' WHERE org_id = $1 AND id = $2`, [o.orgId, pApproved.proposalId]));
     expect(await stateOf(A, approvedFailed)).toBe('can_propose');
 
-    // 7. Expired -> can_propose
+    // 7. Expired -> can_propose (on an already-ended asset)
     const expiredAsset = (await A.create(machine({ name: 'Máy in hết hạn', cost: '6000000', months: 12, startMonth: '2026-10' }))).assetId;
+    await A.end(expiredAsset, '2026-09');
     const pExpired = await A.end(expiredAsset, '2026-09', 'disposed');
     await admin((c) => c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [o.orgId, pExpired.proposalId]));
     expect(await stateOf(A, expiredAsset)).toBe('can_propose');

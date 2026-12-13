@@ -93,17 +93,17 @@ function WorkloadTaskPill({
     <button
       type="button"
       onClick={() => onSelect(task)}
-      aria-label={t('workload.rebalanceButtonLabel', { title })}
       data-testid={`workload-task-pill-${task.id}`}
       className={cn(
         'flex min-h-11 w-full flex-col items-start justify-center gap-1 rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
         task.isOverdue
-          ? 'border-destructive/40 bg-destructive/5'
+          ? 'border-destructive/50'
           : task.isBlocked
-            ? 'border-warning/40 bg-warning/5'
+            ? 'border-warning/50'
             : 'border-border',
       )}
     >
+      <span className="sr-only">{t('workload.rebalanceButtonPrefix')} </span>
       <div className="flex w-full items-start justify-between gap-1.5">
         <span className="line-clamp-2 font-medium text-foreground">
           {title}
@@ -542,8 +542,8 @@ function WorkloadCellSummary({
   return (
     <div
       className={cn(
-        'space-y-2 rounded-lg border p-2.5',
-        cell.overloaded ? 'border-destructive/40 bg-destructive/5' : 'border-border/70 bg-card',
+        'space-y-2 rounded-lg border bg-card p-2.5',
+        cell.overloaded ? 'border-destructive/50' : 'border-border/70',
       )}
       data-testid={`workload-cell-${member.userId}-${cell.weekStart}`}
     >
@@ -622,13 +622,23 @@ function WorkloadAssistSection({
   onClose: () => void;
 }) {
   const t = useTranslations('projects');
-  const hasProposals = assistState.ai === 'used' && assistState.proposals.length > 0;
+  const hasProposals = assistState.proposals.length > 0;
+  const isDeterministic =
+    hasProposals && (assistState.ai !== 'used' || assistState.proposals.every((p) => p.source === 'deterministic'));
+  const deterministicBannerKey: 'off' | 'paused' | 'budget' | 'refused' | 'failed' | 'empty' =
+    assistState.ai === 'off' ||
+    assistState.ai === 'paused' ||
+    assistState.ai === 'budget' ||
+    assistState.ai === 'refused' ||
+    assistState.ai === 'failed'
+      ? assistState.ai
+      : 'empty';
   const unavailableKey = assistState.ai === 'used' ? 'empty' : assistState.ai;
 
   return (
     <ProposalSurface
       as="section"
-      proposed={hasProposals}
+      proposed={hasProposals && !isDeterministic}
       aria-label={t('workload.assistTitle')}
       className="space-y-3"
       data-testid="workload-assist-panel"
@@ -638,11 +648,23 @@ function WorkloadAssistSection({
           coworker="gm"
           title={t('workload.assistTitle')}
           titleAs="h3"
-          badgeLabel={hasProposals ? t('workload.assistProposalBadge') : undefined}
-          badgeVariant="proposal"
+          badgeLabel={
+            hasProposals
+              ? isDeterministic
+                ? t('workload.assistDeterministicBadge')
+                : t('workload.assistProposalBadge')
+              : undefined
+          }
+          badgeVariant={isDeterministic ? 'secondary' : 'proposal'}
           badgeTestId="workload-assist-badge"
-          source={hasProposals ? t('workload.assistSubtitle') : null}
-          tag={hasProposals ? 'ai' : null}
+          source={
+            hasProposals
+              ? isDeterministic
+                ? t('workload.assistDeterministicSubtitle')
+                : t('workload.assistSubtitle')
+              : null
+          }
+          tag={hasProposals ? (isDeterministic ? 'rule' : 'ai') : null}
         />
         <Button
           type="button"
@@ -659,6 +681,14 @@ function WorkloadAssistSection({
 
       {applyError ? <ErrorText>{errorMessage(applyError)}</ErrorText> : null}
 
+      {isDeterministic ? (
+        <Alert data-testid="workload-assist-deterministic-banner">
+          <AlertDescription data-testid={`workload-assist-deterministic-${deterministicBannerKey}`}>
+            {t(`workload.assistDeterministicBanner.${deterministicBannerKey}` as never)}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {!hasProposals ? (
         <Alert>
           <AlertDescription data-testid={`workload-assist-unavailable-${unavailableKey}`}>
@@ -674,13 +704,28 @@ function WorkloadAssistSection({
             return (
               <li
                 key={proposal.proposalId}
-                className="flex flex-col gap-3 rounded-lg border border-dashed border-proposal/60 bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
+                className={cn(
+                  'flex flex-col gap-3 rounded-lg border bg-background p-3 sm:flex-row sm:items-center sm:justify-between',
+                  isDeterministic ? 'border-border' : 'border-dashed border-proposal/60',
+                )}
                 data-testid={`workload-assist-proposal-${proposal.taskId}`}
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="proposal">{t('workload.assistProposalBadge')}</Badge>
+                    <Badge variant={isDeterministic ? 'secondary' : 'proposal'}>
+                      {isDeterministic ? t('workload.assistDeterministicBadge') : t('workload.assistProposalBadge')}
+                    </Badge>
                     <Badge variant="outline">{t(`workload.assistMoveKind.${proposal.moveKind}` as never)}</Badge>
+                    {proposal.resolvesLeaveConflict && (
+                      <Badge variant="warning" data-testid={`workload-assist-conflict-leave-${proposal.taskId}`}>
+                        {t('workload.assistAvoidLeaveBadge')}
+                      </Badge>
+                    )}
+                    {proposal.resolvesHolidayConflict && (
+                      <Badge variant="warning" data-testid={`workload-assist-conflict-holiday-${proposal.taskId}`}>
+                        {t('workload.assistAvoidHolidayBadge')}
+                      </Badge>
+                    )}
                     <span className="text-xs text-muted-foreground">{proposal.projectName}</span>
                   </div>
                   <p className="font-medium text-foreground">

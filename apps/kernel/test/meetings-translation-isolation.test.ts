@@ -340,6 +340,18 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_order_zns.sql',
       // #8182 (Zalo OA follower broadcast): org_purge restates the full table list with zalo_broadcast, zalo_broadcast_opt_out, and zalo_broadcast_config added before conversation_identity and channel_connection.
       'ludy_kernel_org_purge_zalo_broadcast.sql',
+      // #8350 (Wave 17C Slice 2): org_purge restates the full table list adding ludy_notes.todo_filter before ludy_notes.todo_feed.
+      'ludy_notes_todo_filters.sql',
+      // #8183 (Zalo OA share-info card): org_purge restates the full table list with ludy_kernel.contact_share_consent added before conversation_note, conversation, and conversation_identity.
+      'ludy_kernel_org_purge_contact_share_consent.sql',
+      // #8318 (per-org occasion pack wake switch): org_purge restates the full table list adding ludy_social.occasion_off.
+      'ludy_kernel_org_purge_occasion_off.sql',
+      // #8344 (Wave 17A Slice 2 public note share links): org_purge restates the full table list with ludy_notes.note_share_otp and ludy_notes.note_share_link added ahead of ludy_notes.note.
+      'ludy_notes_share_links.sql',
+      // #8342 (Wave 17F Client Portal v2): org_purge restates the full table list with ludy_projects.project_intake_form added before ludy_projects.project.
+      'ludy_projects_portal_intake_deliverables.sql',
+      // #8340 (Wave 17D Slice 2): org_purge restates the full table list adding ludy_projects.project_comms_attachment and ludy_projects.project_comms_bookmark ahead of project_comms_message and collecting Comms attachment blob keys.
+      'ludy_projects_comms_v2_bookmarks_attachments.sql',
       // #8311 (party per-field contact trust marks): org_purge restates the full table list clearing email_trust, email_source_conversation_id, phone_trust, and phone_source_conversation_id on kept parties.
       'ludy_kernel_org_purge_party_contact_trust.sql',
     ]);

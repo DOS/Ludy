@@ -23,6 +23,8 @@ import {
   type MyWorkTask,
   type NoteSummary,
   type TodoCompleteResult,
+  type TodoFilterCriteria,
+  type TodoFilterSummary,
   type TodoListColor,
   type TodoListSectionInput,
   type TodoListSort,
@@ -54,6 +56,13 @@ import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
 import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
 import { MyWorkVyPlannerPanel } from '../components/my-work-vy-planner.tsx';
 import { MyWorkFocusBar } from '../components/my-work/my-work-focus-bar.tsx';
+import {
+  MyWorkSmartFilterDialog,
+  MyWorkSmartFiltersStrip,
+  type ActiveSmartFilter,
+  type SmartFilterFormValue,
+} from '../components/my-work/my-work-smart-filters.tsx';
+import { MyWorkStreakCard } from '../components/my-work/my-work-streak-card.tsx';
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
 import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
@@ -97,6 +106,13 @@ import {
   type UpcomingHorizon,
 } from '../lib/my-work.ts';
 import { matchMyWorkKeyboardShortcut, type MyWorkKeyboardAction } from '../lib/my-work-keyboard.ts';
+import {
+  BUILTIN_SMART_FILTERS,
+  DEFAULT_SMART_FILTER_COLOR,
+  applySmartFilterCriteria,
+  buildCriteriaFromCurrentFilters,
+  computeWeeklyStreak,
+} from '../lib/my-work-smart-filters.ts';
 import {
   MY_WORK_NAV_SELECT_EVENT,
   buildMyWorkHref,
@@ -1216,6 +1232,12 @@ export function MyWorkPage() {
   const sortMode: TodoListSort = displayPrefs.sortBy === 'priority' ? 'priority' : 'manual';
   const [projectFilter, setProjectFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeSmartFilter, setActiveSmartFilter] = useState<ActiveSmartFilter>(null);
+  const [smartFilterDialog, setSmartFilterDialog] = useState<
+    | { mode: 'create'; filter: null; initialCriteria: TodoFilterCriteria }
+    | { mode: 'edit'; filter: TodoFilterSummary }
+    | null
+  >(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -1241,6 +1263,8 @@ export function MyWorkPage() {
     setFocusOverlayOpen(false);
     setFocusSyncPending(false);
     setPreferredFocusMinutes(25);
+    setActiveSmartFilter(null);
+    setSmartFilterDialog(null);
   }
   useEffect(() => {
     focusSessionRef.current = focusSession;
@@ -1284,9 +1308,12 @@ export function MyWorkPage() {
   const refetchInterval = pollEvery(live, 60_000, SAFETY_POLL_MS);
   const listsQuery = useQuery({ ...orpc.notes.todos.lists.list.queryOptions({ input: {} }), refetchInterval });
   const personalLists = listsQuery.data?.lists ?? [];
+  const smartFiltersQuery = useQuery({ ...orpc.notes.todos.filters.list.queryOptions({ input: {} }), refetchInterval });
+  const savedSmartFilters = smartFiltersQuery.data?.filters ?? [];
   const activeList = listFilter !== 'all' && listFilter !== 'inbox' ? personalLists.find((l) => l.id === listFilter) : undefined;
   const effectiveListFilter = listFilter === 'all' || listFilter === 'inbox' || activeList ? listFilter : 'all';
   const listById = useMemo(() => new Map(personalLists.map((l) => [l.id, l])), [personalLists]);
+  const listNamesById = useMemo(() => new Map(personalLists.map((l) => [l.id, l.name])), [personalLists]);
 
   const needsWork = view === 'open' || view === 'upcoming' || view === 'calendar';
   const myWorkInput = useMemo(
@@ -1313,6 +1340,21 @@ export function MyWorkPage() {
   const work = useQuery({ ...orpc.notes.todos.myWork.queryOptions({ input: myWorkInput }), refetchInterval, enabled: needsWork });
   const closed = useQuery({ ...orpc.notes.todos.list.queryOptions({ input: closedInput }), refetchInterval, enabled: view === 'done' || view === 'trash' });
   const hasTodoFilters = effectiveListFilter !== 'all' || tagFilter !== '' || priorityFilter !== null;
+  const streakDoneQuery = useQuery({
+    ...orpc.notes.todos.list.queryOptions({ input: { view: 'done', limit: 100 } }),
+    enabled: view !== 'trash' && !(view === 'done' && !hasTodoFilters),
+    staleTime: 60_000,
+    refetchInterval,
+  });
+  const streakDoneItems = view === 'done' && !hasTodoFilters ? (closed.data ?? []) : (streakDoneQuery.data ?? []);
+  const weeklyStreak = useMemo(() => computeWeeklyStreak(streakDoneItems, today, viewerTz), [streakDoneItems, today, viewerTz]);
+  const activeSmartFilterCriteria = useMemo(() => {
+    if (!activeSmartFilter) return null;
+    if (activeSmartFilter.kind === 'builtin') {
+      return BUILTIN_SMART_FILTERS.find((preset) => preset.id === activeSmartFilter.id)?.criteria ?? null;
+    }
+    return savedSmartFilters.find((item) => item.id === activeSmartFilter.id)?.criteria ?? null;
+  }, [activeSmartFilter, savedSmartFilters]);
   // Preview-only duplicate estimates capped at the notes.todos.list schema max (500); server import_todoist validates all rows under lock.
   const importOpenTodos = useQuery({
     ...orpc.notes.todos.list.queryOptions({ input: { view: 'open', limit: 500 } }),
@@ -1337,29 +1379,36 @@ export function MyWorkPage() {
     projectsActive && projectOptions.length > 0 && (projectFilter === 'none' || projectOptions.some((p) => p.id === projectFilter)) ? projectFilter : '';
   const filtered = useMemo(() => {
     const base = needsWork ? filterMyWork(todos, tasks, effectiveProjectFilter) : { todos, tasks };
-    if (!searchQuery.trim()) return base;
-    return {
-      todos: base.todos.filter((item) =>
-        matchesMyWorkSearchQuery(
-          {
-            title: item.title,
-            tags: item.tags,
-            listName: item.listId ? (listById.get(item.listId)?.name ?? null) : null,
-          },
-          searchQuery,
-        ),
-      ),
-      tasks: base.tasks.filter((task) =>
-        matchesMyWorkSearchQuery(
-          {
-            title: taskTitleText(task),
-            projectName: task.project?.name ?? null,
-          },
-          searchQuery,
-        ),
-      ),
-    };
-  }, [needsWork, todos, tasks, effectiveProjectFilter, searchQuery, listById]);
+    const afterSearch = !searchQuery.trim()
+      ? base
+      : {
+          todos: base.todos.filter((item) =>
+            matchesMyWorkSearchQuery(
+              {
+                title: item.title,
+                tags: item.tags,
+                listName: item.listId ? (listById.get(item.listId)?.name ?? null) : null,
+              },
+              searchQuery,
+            ),
+          ),
+          tasks: base.tasks.filter((task) =>
+            matchesMyWorkSearchQuery(
+              {
+                title: taskTitleText(task),
+                projectName: task.project?.name ?? null,
+              },
+              searchQuery,
+            ),
+          ),
+        };
+    if (!needsWork || !activeSmartFilterCriteria) return afterSearch;
+    return applySmartFilterCriteria(afterSearch.todos, afterSearch.tasks, activeSmartFilterCriteria, {
+      today,
+      timeZone: viewerTz,
+      listNamesById,
+    });
+  }, [needsWork, todos, tasks, effectiveProjectFilter, searchQuery, listById, activeSmartFilterCriteria, today, viewerTz, listNamesById]);
   const groups = useMemo<MyWorkDisplayGroup[]>(
     () =>
       view === 'open' && !activeList
@@ -3292,12 +3341,59 @@ export function MyWorkPage() {
     );
   };
 
-  const hasFilters = tagFilter !== '' || priorityFilter !== null || effectiveProjectFilter !== '' || searchQuery.trim() !== '';
+  const smartFilterCreate = useMutation({
+    mutationFn: (value: SmartFilterFormValue) =>
+      client.notes.todos.filters.create({
+        name: value.name,
+        icon: null,
+        color: value.color,
+        pinned: value.pinned,
+        criteria: value.criteria,
+      }),
+    onSuccess: (created) => {
+      setSmartFilterDialog(null);
+      setActiveSmartFilter({ kind: 'saved', id: created.filterId });
+      toast(t('smartFilters.createdToast'), 'success');
+    },
+    onSettled: refresh,
+  });
+
+  const smartFilterUpdate = useMutation({
+    mutationFn: (v: { filterId: string; revision: number; icon: string | null; value: SmartFilterFormValue }) =>
+      client.notes.todos.filters.update({
+        filterId: v.filterId,
+        revision: v.revision,
+        name: v.value.name,
+        icon: v.icon,
+        color: v.value.color,
+        pinned: v.value.pinned,
+        criteria: v.value.criteria,
+      }),
+    onSuccess: () => {
+      setSmartFilterDialog(null);
+      toast(t('smartFilters.updatedToast'), 'success');
+    },
+    onSettled: refresh,
+  });
+
+  const smartFilterDelete = useMutation({
+    mutationFn: (filterId: string) => client.notes.todos.filters.delete({ filterId }),
+    onSuccess: (_res, filterId) => {
+      setSmartFilterDialog(null);
+      setActiveSmartFilter((cur) => (cur?.kind === 'saved' && cur.id === filterId ? null : cur));
+      toast(t('smartFilters.deletedToast'), 'success');
+    },
+    onSettled: refresh,
+  });
+
+  const hasFilters =
+    tagFilter !== '' || priorityFilter !== null || effectiveProjectFilter !== '' || searchQuery.trim() !== '' || activeSmartFilter !== null;
   const clearFilters = () => {
     setTagFilter('');
     setPriorityFilter(null);
     setProjectFilter('');
     setSearchQuery('');
+    setActiveSmartFilter(null);
     setSelected(null);
   };
   const toggleGroupCollapsed = (groupId: string) => {
@@ -3505,6 +3601,54 @@ export function MyWorkPage() {
                 }
               : {})}
           />
+          {needsWork && (
+            <MyWorkSmartFiltersStrip
+              savedFilters={savedSmartFilters}
+              activeFilter={activeSmartFilter}
+              onSelectFilter={(next) => {
+                setActiveSmartFilter(next);
+                setSelected(null);
+              }}
+              writer={writer}
+              pending={smartFilterCreate.isPending || smartFilterUpdate.isPending || smartFilterDelete.isPending}
+              onOpenCreateDialog={() => {
+                smartFilterCreate.reset();
+                smartFilterUpdate.reset();
+                smartFilterDelete.reset();
+                setSmartFilterDialog({
+                  mode: 'create',
+                  filter: null,
+                  initialCriteria: buildCriteriaFromCurrentFilters({
+                    priorityFilter,
+                    tagFilter,
+                    listFilter: effectiveListFilter,
+                    projectFilter: effectiveProjectFilter,
+                    searchQuery,
+                  }),
+                });
+              }}
+              onOpenEditDialog={(item) => {
+                smartFilterCreate.reset();
+                smartFilterUpdate.reset();
+                smartFilterDelete.reset();
+                setSmartFilterDialog({ mode: 'edit', filter: item });
+              }}
+              onTogglePin={(item) => {
+                smartFilterUpdate.mutate({
+                  filterId: item.id,
+                  revision: item.revision,
+                  icon: item.icon,
+                  value: {
+                    name: item.name,
+                    color: item.color,
+                    pinned: !item.pinned,
+                    criteria: item.criteria,
+                  },
+                });
+              }}
+            />
+          )}
+          {view !== 'trash' && <MyWorkStreakCard summary={weeklyStreak} today={today} locale={locale} />}
           {needsWork && effectiveListFilter === 'all' && work.data?.noSeatHint && (
             <Alert className="border-border bg-muted/35" data-testid="my-work-no-seat-hint">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
@@ -4266,6 +4410,49 @@ export function MyWorkPage() {
         renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
         renderSourceDetail={({ sourceNote, slug: s }) => <TodoSourceDetail sourceNote={sourceNote} slug={s} />}
       />
+      {smartFilterDialog && (
+        <MyWorkSmartFilterDialog
+          key={smartFilterDialog.mode === 'edit' ? `${smartFilterDialog.filter.id}:${smartFilterDialog.filter.revision}` : 'create'}
+          open
+          mode={smartFilterDialog.mode}
+          initialName={smartFilterDialog.mode === 'edit' ? smartFilterDialog.filter.name : ''}
+          initialColor={smartFilterDialog.mode === 'edit' ? smartFilterDialog.filter.color : DEFAULT_SMART_FILTER_COLOR}
+          initialPinned={smartFilterDialog.mode === 'edit' ? smartFilterDialog.filter.pinned : true}
+          initialCriteria={
+            smartFilterDialog.mode === 'edit' ? smartFilterDialog.filter.criteria : smartFilterDialog.initialCriteria
+          }
+          pending={smartFilterCreate.isPending || smartFilterUpdate.isPending || smartFilterDelete.isPending}
+          error={
+            smartFilterCreate.error
+              ? errorMessage(smartFilterCreate.error)
+              : smartFilterUpdate.error
+                ? errorMessage(smartFilterUpdate.error)
+                : smartFilterDelete.error
+                  ? errorMessage(smartFilterDelete.error)
+                  : null
+          }
+          onOpenChange={(open) => {
+            if (!open) setSmartFilterDialog(null);
+          }}
+          onSubmit={(value) => {
+            if (smartFilterDialog.mode === 'create') {
+              smartFilterCreate.mutate(value);
+            } else {
+              smartFilterUpdate.mutate({
+                filterId: smartFilterDialog.filter.id,
+                revision: smartFilterDialog.filter.revision,
+                icon: smartFilterDialog.filter.icon,
+                value,
+              });
+            }
+          }}
+          onDelete={
+            smartFilterDialog.mode === 'edit'
+              ? () => smartFilterDelete.mutate(smartFilterDialog.filter.id)
+              : undefined
+          }
+        />
+      )}
       {listDialog && (
         <ListEditDialog
           mode={listDialog.mode}

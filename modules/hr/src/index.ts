@@ -25,6 +25,7 @@ import { hrBusinessTripExpenseCommands, hrBusinessTripExpenseQueries } from './b
 import { hrPayrollAdjustmentCommands, hrPayrollAdjustmentQueries } from './payroll-adjustments.ts';
 import { hrSalaryAdvanceCommands, hrSalaryAdvanceQueries } from './salary-advance.ts';
 import { hrAddendumAssetsCommands, hrAddendumAssetsQueries } from './addendum-assets.ts';
+import { hrAddendumEsignCommands } from './addendum-esign.ts';
 import { hrOkrCommands, hrOkrQueries } from './okr.ts';
 import { hrShiftCommands, hrShiftQueries } from './shifts.ts';
 import { hrShiftOpenCommands, hrShiftOpenQueries } from './shifts-open.ts';
@@ -33,6 +34,7 @@ import { hrShiftAiCommands, hrShiftAiQueries } from './shifts-ai.ts';
 import { hrTeamCommands, hrTeamQueries } from './team-directory.ts';
 import { hrRecruitingCommands, hrRecruitingQueries } from './recruiting.ts';
 import { hrRecruitingFollowUpCommands, hrRecruitingFollowUpQueries } from './recruiting-followup.ts';
+import { hrRecruitingHandoverQueries } from './recruiting-handover.ts';
 import { hrRecruitingEmailCommands, hrRecruitingEmailQueries } from './recruiting-email.ts';
 import { hrRecruitingOffersCommands, hrRecruitingOffersQueries } from './recruiting-offers.ts';
 import { hrTodayQueries } from './today.ts';
@@ -48,6 +50,7 @@ import { hrStage8cCommands, hrStage8cQueries } from './stage8c-compensation.ts';
 import { hrStage8dCommands, hrStage8dQueries } from './stage8d.ts';
 import { hrDependentRequestCommands, hrDependentRequestQueries } from './dependents.ts';
 import { hrContractRenewalCommands, hrContractRenewalQueries } from './contract-renewal.ts';
+import { hrContractLifecycleCommands, hrContractLifecycleQueries } from './contract-lifecycle.ts';
 import { hrMinutesCopyCommands, hrMinutesCopyQueries } from './minutes-copy.ts';
 import { hrCertificateCommands, hrCertificateQueries } from './certificates.ts';
 import { hrEmployeeDocumentCommands, hrEmployeeDocumentQueries } from './employee-documents.ts';
@@ -72,11 +75,14 @@ import { hrPreboardingAiCommands, hrPreboardingAiQueries } from './preboarding-a
 import { hrTimesheetSignoffCommands, hrTimesheetSignoffQueries } from './timesheet-signoff.ts';
 import { hrTimesheetFreezeAiCommands, hrTimesheetFreezeAiQueries } from './timesheet-signoff-ai.ts';
 import { hrPayrollVarianceCommands, hrPayrollVarianceQueries } from './payroll-variance.ts';
+import { hrFilingPackCommands, hrFilingPackQueries } from './filing-pack.ts';
+import { hrPayrollGlReconcileCommands } from './payroll-gl-reconcile.ts';
 
 export * from './attendance-import.ts';
 export * from './departments.ts';
 export * from './employees.ts';
 export * from './contract-renewal.ts';
+export * from './contract-lifecycle.ts';
 export * from './employee-bulk-io.ts';
 export * from './contract-pdf.ts';
 export * from './leave.ts';
@@ -84,6 +90,7 @@ export * from './leave-carryover.ts';
 export * from './leave-requests.ts';
 export * from './recruiting.ts';
 export * from './recruiting-followup.ts';
+export * from './recruiting-handover.ts';
 export * from './recruiting-email.ts';
 export * from './recruiting-email-mail.ts';
 export * from './recruiting-offers.ts';
@@ -102,6 +109,13 @@ export * from './payroll-vietqr.ts';
 export { contractorVietQrGet } from './contractor-vietqr.ts';
 export * from './payroll-preview.ts';
 export * from './payroll-variance.ts';
+export * from './filing-pack.ts';
+export {
+  buildFilingPackWorkbook,
+  inspectFilingPackWorkbook,
+  type BuildFilingPackWorkbookInput,
+} from './filing-pack-xlsx.ts';
+export * from './payroll-gl-reconcile.ts';
 export {
   evaluateExpenseDuplicates,
   isUnrejectedExpenseStatus,
@@ -127,10 +141,11 @@ export { buildDeclarationWorkbook, amountCell } from './declaration-xlsx.ts';
 export { buildBankFileWorkbook } from './bank-file-xlsx.ts';
 
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across 145+ HR commands.
-export const hrCommands: CommandDef<any, any>[] = [...hrDepartmentCommands, ...hrEmployeeCommands, ...hrEmployeeBulkCommands, ...hrPayrollCommands, ...hrPostingCommands, ...hrPaymentCommands, ...hrBankFileCommands, ...hrDeclarationCommands, ...hrBankTemplateCommands, ...hrLeaveCommands, ...hrLeaveCarryoverCommands, ...hrLeaveRequestCommands, ...hrAttendanceCommands, ...hrAttendanceImportCommands, ...hrAttendanceCorrectionCommands, ...hrCompOffCommands, ...hrOnboardingCommands, ...hrOvertimeCommands, ...hrProbationCommands, ...hrSalaryAdvanceCommands, ...hrPayrollAdjustmentCommands, ...hrBusinessTripCommands, ...hrBusinessTripExpenseCommands, ...hrAddendumAssetsCommands, ...hrOkrCommands, ...hrShiftCommands, ...hrShiftOpenCommands, ...hrShiftSmartCommands, ...hrShiftAiCommands, ...hrTeamCommands, ...hrRecruitingCommands, ...hrRecruitingFollowUpCommands, ...hrRecruitingEmailCommands, ...hrRecruitingOffersCommands, ...hrRecruitingIntakeCommands, ...hrRecruitingScreenCommands, ...hrPayslipPolicyCommands, ...hrPayslipEmailCommands, ...hrExecutiveCommands, ...hrStage8cCommands, ...hrStage8dCommands, ...hrDependentRequestCommands, ...hrContractRenewalCommands, ...hrMinutesCopyCommands, ...hrCertificateCommands, ...hrEmployeeDocumentCommands, ...hrHolidayCommands, ...hrRecognitionDisciplineCommands, ...hrStage11cCommands, ...hrApprovalHubCommands, ...hrAppraisalCommands, ...hrBhxhC12Commands, ...hrPitFinalizationCommands, ...hrDepartmentCostCommands, ...hrChatCommands, ...hrPayslipChatCommands, ...hrChatReminderCommands, ...hrContractorCommands, ...hrContractorPayoutCommands, ...hrContractorPostingCommands, ...hrContractorAiCommands, ...hrPreboardingCommands, ...hrPreboardingAiCommands, ...hrTimesheetSignoffCommands, ...hrTimesheetFreezeAiCommands, ...hrPayrollVarianceCommands];
+export const hrCommands: CommandDef<any, any>[] = [...hrDepartmentCommands, ...hrEmployeeCommands, ...hrEmployeeBulkCommands, ...hrPayrollCommands, ...hrPostingCommands, ...hrPaymentCommands, ...hrBankFileCommands, ...hrDeclarationCommands, ...hrBankTemplateCommands, ...hrLeaveCommands, ...hrLeaveCarryoverCommands, ...hrLeaveRequestCommands, ...hrAttendanceCommands, ...hrAttendanceImportCommands, ...hrAttendanceCorrectionCommands, ...hrCompOffCommands, ...hrOnboardingCommands, ...hrOvertimeCommands, ...hrProbationCommands, ...hrSalaryAdvanceCommands, ...hrPayrollAdjustmentCommands, ...hrBusinessTripCommands, ...hrBusinessTripExpenseCommands, ...hrAddendumAssetsCommands, ...hrAddendumEsignCommands, ...hrOkrCommands, ...hrShiftCommands, ...hrShiftOpenCommands, ...hrShiftSmartCommands, ...hrShiftAiCommands, ...hrTeamCommands, ...hrRecruitingCommands, ...hrRecruitingFollowUpCommands, ...hrRecruitingEmailCommands, ...hrRecruitingOffersCommands, ...hrRecruitingIntakeCommands, ...hrRecruitingScreenCommands, ...hrPayslipPolicyCommands, ...hrPayslipEmailCommands, ...hrExecutiveCommands, ...hrStage8cCommands, ...hrStage8dCommands, ...hrDependentRequestCommands, ...hrContractRenewalCommands, ...hrContractLifecycleCommands, ...hrMinutesCopyCommands, ...hrCertificateCommands, ...hrEmployeeDocumentCommands, ...hrHolidayCommands, ...hrRecognitionDisciplineCommands, ...hrStage11cCommands, ...hrApprovalHubCommands, ...hrAppraisalCommands, ...hrBhxhC12Commands, ...hrPitFinalizationCommands, ...hrDepartmentCostCommands, ...hrChatCommands, ...hrPayslipChatCommands, ...hrChatReminderCommands, ...hrContractorCommands, ...hrContractorPayoutCommands, ...hrContractorPostingCommands, ...hrContractorAiCommands, ...hrPreboardingCommands, ...hrPreboardingAiCommands, ...hrTimesheetSignoffCommands, ...hrTimesheetFreezeAiCommands, ...hrPayrollVarianceCommands, ...hrFilingPackCommands, ...hrPayrollGlReconcileCommands];
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() signature and collapses TS2590 union explosion across 130+ HR queries.
-export const hrQueries: QueryDef<any, any>[] = [...hrDepartmentQueries, ...hrEmployeeQueries, ...hrEmployeeBulkQueries, ...hrPayrollQueries, ...hrPayrollPreviewQueries, ...hrPaymentQueries, ...hrBankFileQueries, ...hrPayrollVietQrQueries, ...hrDeclarationQueries, ...hrBankTemplateQueries, ...hrLeaveQueries, ...hrLeaveCarryoverQueries, ...hrLeaveRequestQueries, ...hrAttendanceQueries, ...hrAttendanceImportQueries, ...hrAttendanceCorrectionQueries, ...hrCompOffQueries, ...hrOnboardingQueries, ...hrOvertimeQueries, ...hrProbationQueries, ...hrSalaryAdvanceQueries, ...hrPayrollAdjustmentQueries, ...hrBusinessTripQueries, ...hrBusinessTripExpenseQueries, ...hrAddendumAssetsQueries, ...hrOkrQueries, ...hrShiftQueries, ...hrShiftOpenQueries, ...hrShiftAiQueries, ...hrTeamQueries, ...hrRecruitingQueries, ...hrRecruitingFollowUpQueries, ...hrRecruitingEmailQueries, ...hrRecruitingOffersQueries, ...hrTodayQueries, ...hrRecruitingAnalyticsQueries, ...hrRecruitingIntakeQueries, ...hrRecruitingScreenQueries, ...hrSelfCoworkerQueries, ...hrPayslipPolicyQueries, ...hrPayslipEmailQueries, ...hrExecutiveQueries, ...hrStage8cQueries, ...hrStage8dQueries, ...hrDependentRequestQueries, ...hrContractRenewalQueries, ...hrMinutesCopyQueries, ...hrCertificateQueries, ...hrEmployeeDocumentQueries, ...hrHolidayQueries, ...hrRecognitionDisciplineQueries, ...hrStage11cQueries, ...hrApprovalHubQueries, ...hrAppraisalQueries, ...hrBhxhC12Queries, ...hrPitFinalizationQueries, ...hrDepartmentCostQueries, ...hrChatQueries, ...hrPayslipChatQueries, ...hrChatReminderQueries, ...hrContractorQueries, ...hrContractorPayoutQueries, ...hrContractorVietQrQueries, ...hrContractorAiQueries, ...hrPreboardingQueries, ...hrPreboardingAiQueries, ...hrTimesheetSignoffQueries, ...hrTimesheetFreezeAiQueries, ...hrPayrollVarianceQueries];
+export const hrQueries: QueryDef<any, any>[] = [...hrDepartmentQueries, ...hrEmployeeQueries, ...hrEmployeeBulkQueries, ...hrPayrollQueries, ...hrPayrollPreviewQueries, ...hrPaymentQueries, ...hrBankFileQueries, ...hrPayrollVietQrQueries, ...hrDeclarationQueries, ...hrBankTemplateQueries, ...hrLeaveQueries, ...hrLeaveCarryoverQueries, ...hrLeaveRequestQueries, ...hrAttendanceQueries, ...hrAttendanceImportQueries, ...hrAttendanceCorrectionQueries, ...hrCompOffQueries, ...hrOnboardingQueries, ...hrOvertimeQueries, ...hrProbationQueries, ...hrSalaryAdvanceQueries, ...hrPayrollAdjustmentQueries, ...hrBusinessTripQueries, ...hrBusinessTripExpenseQueries, ...hrAddendumAssetsQueries, ...hrOkrQueries, ...hrShiftQueries, ...hrShiftOpenQueries, ...hrShiftAiQueries, ...hrTeamQueries, ...hrRecruitingQueries, ...hrRecruitingFollowUpQueries, ...hrRecruitingHandoverQueries, ...hrRecruitingEmailQueries, ...hrRecruitingOffersQueries, ...hrTodayQueries, ...hrRecruitingAnalyticsQueries, ...hrRecruitingIntakeQueries, ...hrRecruitingScreenQueries, ...hrSelfCoworkerQueries, ...hrPayslipPolicyQueries, ...hrPayslipEmailQueries, ...hrExecutiveQueries, ...hrStage8cQueries, ...hrStage8dQueries, ...hrDependentRequestQueries, ...hrContractRenewalQueries, ...hrContractLifecycleQueries, ...hrMinutesCopyQueries, ...hrCertificateQueries, ...hrEmployeeDocumentQueries, ...hrHolidayQueries, ...hrRecognitionDisciplineQueries, ...hrStage11cQueries, ...hrApprovalHubQueries, ...hrAppraisalQueries, ...hrBhxhC12Queries, ...hrPitFinalizationQueries, ...hrDepartmentCostQueries, ...hrChatQueries, ...hrPayslipChatQueries, ...hrChatReminderQueries, ...hrContractorQueries, ...hrContractorPayoutQueries, ...hrContractorVietQrQueries, ...hrContractorAiQueries, ...hrPreboardingQueries, ...hrPreboardingAiQueries, ...hrTimesheetSignoffQueries, ...hrTimesheetFreezeAiQueries, ...hrPayrollVarianceQueries, ...hrFilingPackQueries];
 export { buildHrMinutesCopyCommands } from './minutes-copy.ts';
+export { addendumEsignSync } from './addendum-esign.ts';
 export { computeCertificateExpiryState, type HrCertificateComplianceSource } from './certificates.ts';
 export { computeDocumentExpiryState, type HrEmployeeDocumentChecklistAiSource } from './employee-documents.ts';
 export {

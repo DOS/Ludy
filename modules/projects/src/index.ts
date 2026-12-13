@@ -11,6 +11,16 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import { projectsToday } from './today.ts';
+import {
+  projectsPortfolioExecutiveBriefInputs,
+  projectsPortfolioOverview,
+  type ProjectPortfolioExecutiveBriefInputs,
+} from './portfolio.ts';
+export {
+  projectsPortfolioExecutiveBriefInputs,
+  projectsPortfolioOverview,
+  type ProjectPortfolioExecutiveBriefInputs,
+};
 import { tasksFromNoteSeats, tasksFromNoteStatus } from './tasks-from-note.ts';
 import {
   tasksFromSourceConfirm,
@@ -19,6 +29,14 @@ import {
   tasksFromSourceStatus,
 } from './tasks-from-source.ts';
 import { projectWeeklyStatusSendMail, projectWeeklyStatusShareNote, projectWeeklyStatusSource } from './weekly-status.ts';
+import {
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
+} from './budget-health.ts';
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -45,6 +63,13 @@ import {
 } from './labels.ts';
 import {
   projectCommsAiDigestSource,
+  projectCommsAttachmentCreate,
+  projectCommsAttachmentDelete,
+  projectCommsAttachmentDownloadMeta,
+  projectCommsAttachmentList,
+  projectCommsBookmarkAdd,
+  projectCommsBookmarkRemove,
+  projectCommsBookmarksList,
   projectCommsChannelCreate,
   projectCommsChannelList,
   projectCommsChannelUpdate,
@@ -61,6 +86,7 @@ import {
   projectCommsThreadMarkRead,
   projectCommsThreadUpdate,
   type ProjectCommsAiDigestSource,
+  type ProjectCommsAttachmentDownloadMeta,
 } from './comms.ts';
 import {
   projectSavedViewCommands,
@@ -127,6 +153,7 @@ import {
   projectTaskSetParent,
 } from './sub-issues.ts';
 import {
+  projectAttachmentSetPortalCurated,
   projectTaskAttachmentCommands,
   projectTaskAttachmentCreate,
   projectTaskAttachmentDelete,
@@ -135,6 +162,13 @@ import {
   projectTaskAttachmentQueries,
   type ProjectTaskAttachmentDownloadMeta,
 } from './attachments.ts';
+import {
+  projectIntakeFormCommands,
+  projectIntakeFormCreate,
+  projectIntakeFormList,
+  projectIntakeFormQueries,
+  projectIntakeFormRevoke,
+} from './intake-forms.ts';
 import {
   projectTimeDelete,
   projectTimeExportCsv,
@@ -234,7 +268,9 @@ export {
   projectTemplateArchive,
   projectTemplateCreate,
   projectTemplateList,
+  starterPlaybookSopNotes,
   starterProjectTemplates,
+  type StarterPlaybookSopNote,
 } from './templates.ts';
 export {
   projectWeeklyStatusSendMail,
@@ -382,7 +418,9 @@ import {
   projectTriageQueries,
   projectTriageReopen,
   projectTriageSnooze,
+  projectTriageVyInputs,
   type ProjectTriageAssistSource,
+  type ProjectTriageVyInputsSource,
 } from './triage.ts';
 import { roadmapSignalCommands, roadmapSignalQueries } from './roadmap-signals.ts';
 export {
@@ -394,6 +432,7 @@ export {
 } from './roadmap-mail.ts';
 export {
   type ProjectTriageAssistSource,
+  type ProjectTriageVyInputsSource,
   projectTriageAccept,
   projectTriageAssistSource,
   projectTriageCreate,
@@ -402,6 +441,7 @@ export {
   projectTriageMerge,
   projectTriageReopen,
   projectTriageSnooze,
+  projectTriageVyInputs,
 };
 export {
   type RoadmapAiChangelogSource,
@@ -497,6 +537,14 @@ export {
   type ProjectCustomFieldAiSchemaSource,
   projectCommsAiDigestSource,
   type ProjectCommsAiDigestSource,
+  projectCommsAttachmentCreate,
+  projectCommsAttachmentDelete,
+  projectCommsAttachmentDownloadMeta,
+  projectCommsAttachmentList,
+  type ProjectCommsAttachmentDownloadMeta,
+  projectCommsBookmarkAdd,
+  projectCommsBookmarkRemove,
+  projectCommsBookmarksList,
   projectCommsChannelCreate,
   projectCommsChannelList,
   projectCommsChannelUpdate,
@@ -537,11 +585,21 @@ export {
   projectTaskCreateSubIssue,
   projectTaskListSubIssues,
   projectTaskSetParent,
+  projectAttachmentSetPortalCurated,
   projectTaskAttachmentCreate,
   projectTaskAttachmentDelete,
   projectTaskAttachmentDownloadMeta,
   projectTaskAttachmentList,
   type ProjectTaskAttachmentDownloadMeta,
+  projectIntakeFormCreate,
+  projectIntakeFormList,
+  projectIntakeFormRevoke,
+  buildRetainerMonthWindow,
+  computeRetainerRolloverPeriods,
+  projectBudgetHealthInputs,
+  projectBudgetRetainerRollover,
+  type MonthlyTimeBucket,
+  type ProjectBudgetHealthInputsSource,
 };
 export {
   projectArchive,
@@ -610,6 +668,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeUnmarkBilled,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
+  ...projectIntakeFormCommands,
   ...projectAutomationCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
@@ -623,6 +682,8 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectUnassignedTasks,
   projectTaskProjects,
   projectsToday,
+  projectsPortfolioExecutiveBriefInputs,
+  projectsPortfolioOverview,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
   tasksFromNoteSeats,
@@ -651,8 +712,11 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeSummary,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
+  projectBudgetRetainerRollover,
+  projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
   ...projectPortalQueries,
+  ...projectIntakeFormQueries,
   ...projectDeliveryAnalyticsQueries,
   ...projectAutomationQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

@@ -3,9 +3,10 @@
 // not fit (an amount of more than 18 digits) is left out instead of being sent wrong. The database side (each rule fires once, who is woken) is in mcp-wake-engage.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { containsGoogleReviewLink, type AdsFlag } from '@ludy/kernel-contract';
+import { containsGoogleReviewLink, isSalesWeekWakeDue, previousCompletedSalesWeekStart, type AdsFlag } from '@ludy/kernel-contract';
 import { LINE_WAKE_EVENTS, wakeBody } from '../src/mcp-wake-body.ts';
-import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, conversationItems, crmItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, leadItems, occasionItems, OCCASION_KEY_IDS, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import { SHIPMENT_STATUS_KEY_IDS, adsItems, channelItems, contactShareItems, conversationItems, crmDueBackItems, crmItems, crmReferralItems, crmReviewAskItems, crmShipmentItems, crmSignalItems, emailItems, emailWelcomeMissingItems, engageWakeFeed, leadItems, occasionItems, OCCASION_KEY_IDS, salesWeekItems, socialItems, wakeAmount, wakeKey } from '../src/mcp-wake-engage.ts';
+import type { Runtime } from '@ludy/kernel-runtime';
 
 const KEY = /^(engage|social|ads)(_[a-z]+)+(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}:\d{4}-\d{2}-\d{2}$/;
 const head = (type: string) => ({ id: randomUUID(), type, created_at: '2026-11-19T03:00:00.000Z', org: randomUUID(), grant: randomUUID() });
@@ -40,24 +41,29 @@ describe('Engage wake feed helpers', () => {
     }
   });
 
-  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, and a quiet past customer', () => {
-    const [step, deal, booking, party, quietDeal, conv] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  it('turns the CRM rows into events: the quote follow-up with its amount and currency, a booking tomorrow, a no-show booking, and a quiet past customer', () => {
+    const [step, deal, booking, noShowBooking, eventType, party, quietDeal, conv] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const items = crmItems({
       quoteSteps: [{ stepId: step, dealId: deal, sinceOn: '2026-11-14', dealAmount: '15000000.00', currency: 'VND' }],
       bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
+      bookingsNoShow: [{ bookingId: noShowBooking, eventTypeId: eventType, on: '2026-11-19' }],
       quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
     });
     expect(items.map((i) => i.data)).toEqual([
       { deal_id: deal, next_step_id: step, since: '2026-11-14', deal_amount: '15000000', currency: 'vnd' },
       { booking_id: booking, on: '2026-11-20' },
+      { booking_id: noShowBooking, event_type_id: eventType, on: '2026-11-19' },
       { party_id: party, deal_id: quietDeal, conversation_id: conv, channel: 'email', last_contact_on: '2026-09-10' },
     ]);
-    expect(items[2]?.type).toBe('engage.customer_quiet');
-    expect(items[2]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
+    expect(items[2]?.type).toBe('engage.booking_no_show');
+    expect(items[2]?.key).toBe(`engage_booking_no_show:${noShowBooking}:2026-11-19`);
+    expect(items[3]?.type).toBe('engage.customer_quiet');
+    expect(items[3]?.key).toBe(`engage_customer_quiet:${party}:2026-09-10`);
     const withoutQuiet = crmItems(
       {
         quoteSteps: [],
         bookingsTomorrow: [{ bookingId: booking, on: '2026-11-20' }],
+        bookingsNoShow: [],
         quietCustomers: [{ partyId: party, dealId: quietDeal, conversationId: conv, channel: 'email', lastContactOn: '2026-09-10' }],
       },
       { includeQuietCustomers: false },
@@ -122,6 +128,22 @@ describe('Engage wake feed helpers', () => {
     expect(emailItems({ campaigns: [], guard: { paused: true, pausedAt: null } }, org, now)).toEqual([]);
   });
 
+  it('turns Email welcome-missing facts into engage.email_welcome_missing events with topic_id and on only (#8187)', () => {
+    const topicId = randomUUID();
+    const items = emailWelcomeMissingItems({ welcomeMissing: [{ topicId, on: '2026-12-07' }] });
+    expect(items).toEqual([
+      {
+        type: 'engage.email_welcome_missing',
+        key: `engage_email_welcome_missing:${topicId}:2026-12-07`,
+        data: { topic_id: topicId, on: '2026-12-07' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
+    expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
+    expect(emailWelcomeMissingItems({ welcomeMissing: [] })).toEqual([]);
+  });
+
   it('turns the wave 2 reads into events: one key per item and window, Vietnam\'s day, the same key on a repeat, each a body the builder accepts (#6818)', () => {
     const [quote, deal, step, variant, post, queue, channel] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     // 18:00 UTC is 01:00 the next day in Vietnam.
@@ -168,6 +190,33 @@ describe('Engage wake feed helpers', () => {
     expect(occasionItems(new Date('2027-11-05T05:00:00.000Z')).map((i) => i.data)).toEqual([{ occasion: 'black_friday', on: '2027-11-26' }]);
     // A year later the same occasion is a new key, so it wakes again.
     expect(occasionItems(new Date('2028-01-05T05:00:00.000Z')).map((i) => i.key)).toEqual([`social_occasion_ahead:${OCCASION_KEY_IDS.tet}:2028-01-26`]);
+    // Per-org off switches (#8318): switched-off occasions emit nothing while others still wake.
+    expect(occasionItems(new Date('2027-01-15T18:00:00.000Z'), ['tet'])).toEqual([]);
+    expect(occasionItems(new Date('2027-01-15T18:00:00.000Z'), new Set(['black_friday']))).toEqual(items);
+  });
+
+  it('fails closed on social.occasion_ahead when social.wake.occasions errors or returns a malformed payload (#8318)', async () => {
+    const grant = { orgId: randomUUID(), grantId: randomUUID(), userId: randomUUID() };
+    const plan = { kind: 'company' as const, scopes: ['ludy.read', 'ludy.social.draft'], appsOff: [], unansweredHours: 4, replyWindowHours: 3, quoteDays: 5 };
+    const at = () => new Date('2027-01-16T05:00:00.000Z');
+    const makeRuntime = (occasionsReply: () => Promise<unknown>) =>
+      ({
+        query: async (name: string) => {
+          if (name === 'kernel.wake.conversations') return { newInbound: [], unanswered: [], replyWindow: [], comments: [], reviews: [] };
+          if (name === 'social.wake.facts') return { postsFailed: [], queuesLow: [] };
+          if (name === 'social.wake.occasions') return occasionsReply();
+          throw new Error(`unexpected query ${name}`);
+        },
+      }) as unknown as Runtime;
+
+    // Empty off list emits Tết 2027.
+    expect((await engageWakeFeed(makeRuntime(async () => ({ off: [] })), at).read(grant, plan)).map((i) => i.data)).toEqual([{ occasion: 'tet', on: '2027-02-06' }]);
+    // Switched off emits nothing.
+    expect(await engageWakeFeed(makeRuntime(async () => ({ off: ['tet'] })), at).read(grant, plan)).toEqual([]);
+    // Read error fails closed (emits nothing).
+    expect(await engageWakeFeed(makeRuntime(async () => { throw new Error('db unavailable'); }), at).read(grant, plan)).toEqual([]);
+    // Malformed payload fails closed (emits nothing).
+    expect(await engageWakeFeed(makeRuntime(async () => ({ off: ['unknown_occasion'] })), at).read(grant, plan)).toEqual([]);
   });
 
   it('turns shipment tracking updates into distinct keys per (shipment, status) and unshipped orders into one key per order (#8176)', () => {
@@ -209,6 +258,23 @@ describe('Engage wake feed helpers', () => {
     expect(leadItems({ leads: [] })).toEqual([]);
   });
 
+  it('turns Zalo OA share-info consent rows into engage.contact_shared events with ids and Vietnam calendar day only (#8183)', () => {
+    const [shareId, conversationId, partyId] = [randomUUID(), randomUUID(), randomUUID()];
+    // 18:00 UTC is 01:00 the next day in Vietnam.
+    const items = contactShareItems({ shares: [{ shareId, conversationId, partyId, sharedAt: '2026-12-12T18:00:00.000Z' }] });
+    expect(items).toEqual([
+      {
+        type: 'engage.contact_shared',
+        key: `engage_contact_shared:${shareId}:2026-12-13`,
+        data: { conversation_id: conversationId, party_id: partyId, on: '2026-12-13' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, items[0]!.type)).toBe(true);
+    expect(() => wakeBody({ ...head(items[0]!.type), data: items[0]!.data })).not.toThrow();
+    expect(contactShareItems({ shares: [] })).toEqual([]);
+  });
+
   it('turns Google review ask rows into engage.review_ask_due events keyed by party and completion day (#8180)', () => {
     const [partyA, convA, orderId, partyB, convB, bookingId] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const items = crmReviewAskItems({
@@ -237,6 +303,63 @@ describe('Engage wake feed helpers', () => {
     expect(crmReviewAskItems({ items: [] })).toEqual([]);
   });
 
+  it('turns customer due-back rows into engage.customer_due_back events keyed by party, event type, and due day (#8179)', () => {
+    const [partyA, typeA, bookingA, typeB, bookingB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmDueBackItems({
+      items: [
+        { partyId: partyA, eventTypeId: typeA, lastBookingId: bookingA, dueOn: '2026-12-12' },
+        { partyId: partyA, eventTypeId: typeB, lastBookingId: bookingB, dueOn: '2026-12-12' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.customer_due_back',
+        key: `engage_customer_due_back:${partyA}:${typeA}:2026-12-12`,
+        data: { party_id: partyA, event_type_id: typeA, last_booking_id: bookingA, due_on: '2026-12-12' },
+      },
+      {
+        type: 'engage.customer_due_back',
+        key: `engage_customer_due_back:${partyA}:${typeB}:2026-12-12`,
+        data: { party_id: partyA, event_type_id: typeB, last_booking_id: bookingB, due_on: '2026-12-12' },
+      },
+    ]);
+    expect(items[0]!.key).not.toBe(items[1]!.key);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmDueBackItems({ items: [] })).toEqual([]);
+  });
+
+  it('turns won referred deals into engage.referral_won events keyed by deal and won day (#8184)', () => {
+    const [dealA, refA, dealB, refB] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const items = crmReferralItems({
+      items: [
+        { dealId: dealA, referrerPartyId: refA, wonOn: '2026-12-13' },
+        { dealId: dealB, referrerPartyId: refB, wonOn: '2026-12-12' },
+      ],
+    });
+    expect(items).toEqual([
+      {
+        type: 'engage.referral_won',
+        key: `engage_referral_won:${dealA}:2026-12-13`,
+        data: { deal_id: dealA, referrer_party_id: refA, won_on: '2026-12-13' },
+      },
+      {
+        type: 'engage.referral_won',
+        key: `engage_referral_won:${dealB}:2026-12-12`,
+        data: { deal_id: dealB, referrer_party_id: refB, won_on: '2026-12-12' },
+      },
+    ]);
+    for (const i of items) {
+      expect(i.key).toMatch(KEY);
+      expect(Object.hasOwn(LINE_WAKE_EVENTS, i.type)).toBe(true);
+      expect(() => wakeBody({ ...head(i.type), data: i.data })).not.toThrow();
+    }
+    expect(crmReferralItems({ items: [] })).toEqual([]);
+  });
+
   it('matches Google review links across query suffixes, fragments, param order, and case without prefix false positives (#8180)', () => {
     const placeId = 'ChIJN1t_tDeuEmsRUsoyG83fr8180';
     const allowed = new Set([placeId]);
@@ -253,6 +376,33 @@ describe('Engage wake feed helpers', () => {
     expect(containsGoogleReviewLink(`https://search.google.com/local/writereview?placeid=${placeId.toLowerCase()}`, allowed)).toBe(false);
     expect(containsGoogleReviewLink(`https://evil.example/local/writereview?placeid=${placeId}`, allowed)).toBe(false);
     expect(containsGoogleReviewLink('https://search.google.com/local/writereview?placeid=ChIJOtherLocation123456', allowed)).toBe(false);
+  });
+
+  it('emits engage.sales_week_ready on Monday at or after 07:00 Vietnam time with { week_start } only (#8181)', () => {
+    const orgId = randomUUID();
+    // Monday 2026-12-14 06:59 Vietnam time = 2026-12-13T23:59:00Z -> not due yet.
+    const beforeSeven = new Date('2026-12-13T23:59:00.000Z');
+    expect(isSalesWeekWakeDue(beforeSeven)).toEqual({ due: false, weekStart: '2026-12-07' });
+    expect(salesWeekItems(beforeSeven, orgId)).toEqual([]);
+
+    // Monday 2026-12-14 07:00 Vietnam time = 2026-12-14T00:00:00Z -> due for 2026-12-07..2026-12-13.
+    const atSeven = new Date('2026-12-14T00:00:00.000Z');
+    expect(isSalesWeekWakeDue(atSeven)).toEqual({ due: true, weekStart: '2026-12-07' });
+    const items = salesWeekItems(atSeven, orgId);
+    expect(items).toEqual([
+      {
+        type: 'engage.sales_week_ready',
+        key: `engage_sales_week_ready:${orgId}:2026-12-07`,
+        data: { week_start: '2026-12-07' },
+      },
+    ]);
+    expect(items[0]!.key).toMatch(KEY);
+    expect(Object.hasOwn(LINE_WAKE_EVENTS, 'engage.sales_week_ready')).toBe(true);
+    expect(() => wakeBody({ ...head('engage.sales_week_ready'), data: items[0]!.data })).not.toThrow();
+
+    // Tuesday 2026-12-15 07:00 Vietnam time -> not due; Sunday 2026-12-13 23:00 VN resolves to previous completed week 2026-11-30.
+    expect(salesWeekItems(new Date('2026-12-15T00:00:00.000Z'), orgId)).toEqual([]);
+    expect(previousCompletedSalesWeekStart(new Date('2026-12-13T16:00:00.000Z'))).toBe('2026-11-30');
   });
 
   it('keeps an amount to four decimals and leaves out one that does not fit', () => {

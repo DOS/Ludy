@@ -3,8 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams, useRouter, useRouterState } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
-import { Button } from '@ludy/ui/components/button';
-import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import {
@@ -21,10 +19,7 @@ import { CommandPalette, type PaletteEntry } from '../components/command-palette
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
-import { LyOpsDrawer } from '../components/ly-ops-drawer.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
-import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { orpc, errorMessage } from '../lib/api.ts';
@@ -34,6 +29,7 @@ import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
 import { shellBadges, unreadNotices } from '../lib/overview.ts';
 import { isPaletteShortcut, searchTerm } from '../lib/palette.ts';
+import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
 import { buildQuickActionEntries, buildRecentPaletteEntries } from '../lib/palette-entries.ts';
 import {
   detailSectionKeyForPath,
@@ -160,10 +156,6 @@ export function OrgLayout() {
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [vyDrawerOpen, setVyDrawerOpen] = useState(false);
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
-  const [lyDrawerOpen, setLyDrawerOpen] = useState(false);
-  const lyTriggerRef = useRef<HTMLButtonElement>(null);
-  const coworkerNames = useCoworkerNames();
-  const tLy = useTranslations('lyOps');
   const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
@@ -171,13 +163,7 @@ export function OrgLayout() {
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
-    setLyDrawerOpen(false);
   }, [slug]);
-  useEffect(() => {
-    if (screenApp !== 'finance') {
-      setLyDrawerOpen(false);
-    }
-  }, [screenApp]);
   useEffect(() => {
     const onOpenVy = (event: Event) => {
       const detail = (event as CustomEvent<OpenVyDrawerDetail>).detail;
@@ -336,7 +322,7 @@ export function OrgLayout() {
   }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
-  const typed = (financeOn || notesOn) && paletteOpen ? searchTerm(paletteQuery) : null;
+  const typed = (financeOn || notesOn || projectsOn) && paletteOpen ? searchTerm(paletteQuery) : null;
   const term = useSettled(typed, 250);
   // Documents and journal entries of the entity chosen in the shell (#1280), where the results link to.
   const entity = useChosenEntity();
@@ -352,12 +338,21 @@ export function OrgLayout() {
     enabled: notesOn && term !== null && term === typed,
     staleTime: 30_000,
   });
+  // Unaccented Vietnamese full-text search across Project Comms (#8340); RLS hides private projects and other users' unpublished scheduled drafts.
+  const commsFound = useQuery({
+    ...orpc.projects.comms.search.queryOptions({ input: { q: term ?? '', limit: 8 } }),
+    enabled: projectsOn && term !== null && term === typed,
+    staleTime: 30_000,
+  });
   const searchState =
     typed === null
       ? 'idle'
-      : (financeOn && found.isError) || (notesOn && notesFound.isError)
+      : (financeOn && found.isError) || (notesOn && notesFound.isError) || (projectsOn && commsFound.isError)
         ? 'failed'
-        : term !== typed || (financeOn && (!entity.ready || found.isFetching)) || (notesOn && notesFound.isFetching)
+        : term !== typed ||
+            (financeOn && (!entity.ready || found.isFetching)) ||
+            (notesOn && notesFound.isFetching) ||
+            (projectsOn && commsFound.isFetching)
           ? 'searching'
           : 'idle';
   const paletteKeys = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K';
@@ -478,10 +473,13 @@ export function OrgLayout() {
         theme,
         canQuickCapture,
         canCreateTeamTask,
+        canAskNotesVy: notesOn,
         strings: {
           newTask: tp('newTask'),
           quickCapturePalette: tmw('quickCapturePalette'),
           tasksLabel: t('tasks'),
+          askNotesVy: tp('askNotesVy'),
+          askNotesVyDetail: tp('askNotesVyDetail'),
           switchThemeAction: tp('switchThemeAction'),
           switchOrgAction: tp('switchOrgAction'),
           currentChoice: tp('currentChoice'),
@@ -494,6 +492,7 @@ export function OrgLayout() {
         },
         onQuickCapture: () => setQuickCaptureOpen(true),
         onNewTeamTask: () => void navigate({ to: '/o/$slug/tasks', params: { slug }, search: { new: '1' } }),
+        onAskNotesVy: () => void navigate({ to: '/o/$slug/notes', params: { slug }, search: { askVy: '1' } }),
         onSwitchOrg: (orgSlug) => void navigate({ to: '/o/$slug/overview', params: { slug: orgSlug } }),
         onOpenClients: () => void navigate({ to: '/clients' }),
         onAddOrg: () => void navigate({ to: '/onboarding' }),
@@ -502,11 +501,12 @@ export function OrgLayout() {
         onSignOut: () => void signOut(),
       }),
     ],
-    [recentEntries, NAV, pending.data, reviews.data, socialOn, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
+    [recentEntries, NAV, pending.data, reviews.data, socialOn, notesOn, me.data?.orgs, org?.name, slug, locale, theme, canQuickCapture, canCreateTeamTask, t, tp, tmw, tc, f, navigate, setLocale, setTheme],
   );
   const foundEntries = useMemo<PaletteEntry[]>(() => {
     const settled = typed !== null && term === typed;
     const notes = (settled && notesOn ? notesFound.data : undefined) ?? [];
+    const commsHits = (settled && projectsOn ? commsFound.data?.hits : undefined) ?? [];
     const rememberSearchRecord = (path: string, label: string, detail?: string) => {
       const targetPathname = stripSearchAndHash(path).toLowerCase();
       const currentRelative = normalizeOrgRelativePath(resolvedPathname, slug)?.toLowerCase();
@@ -532,8 +532,31 @@ export function OrgLayout() {
         },
       };
     });
+    const commsEntries = commsHits.map((hit) => {
+      const detail = `${hit.projectName} · #${hit.channelName} · ${hit.excerpt}`;
+      const relPath = `/projects/${encodeURIComponent(hit.projectId)}?view=comms&channelId=${encodeURIComponent(hit.channelId)}&threadId=${encodeURIComponent(hit.threadId)}`;
+      return {
+        id: `comms:${hit.messageId}`,
+        group: 'comms' as const,
+        label: hit.threadTitle,
+        detail,
+        run: () => {
+          rememberSearchRecord(relPath, hit.threadTitle, `${hit.projectName} · #${hit.channelName}`);
+          void navigate({
+            to: '/o/$slug/projects/$id',
+            params: { slug, id: hit.projectId },
+            search: { view: 'comms', channelId: hit.channelId, threadId: hit.threadId } as never,
+          }).then(() => {
+            notifyProjectViewSelect(hit.projectId, 'comms', {
+              channelId: hit.channelId,
+              threadId: hit.threadId,
+            });
+          });
+        },
+      };
+    });
     const data = settled && financeOn ? found.data : undefined;
-    if (!data) return noteEntries;
+    if (!data) return [...noteEntries, ...commsEntries];
     return [
       ...data.parties.map((p) => {
         const detail = p.taxCode ? tp('taxCode', { code: p.taxCode }) : undefined;
@@ -598,8 +621,9 @@ export function OrgLayout() {
         };
       }),
       ...noteEntries,
+      ...commsEntries,
     ];
-  }, [found.data, notesFound.data, financeOn, notesOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, financeOn, notesOn, projectsOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, navigate]);
 
   const shellNav = ({ mode, onNavigate }: { mode: 'sidebar' | 'drawer'; onNavigate?: () => void }) => (
     <ShellNav
@@ -725,23 +749,6 @@ export function OrgLayout() {
             )}
           >
             <OrgLeftNotice />
-            {financeOn && screenApp === 'finance' && Boolean(org) && (
-              <div className="mb-3 flex justify-end print:hidden">
-                <Button
-                  ref={lyTriggerRef}
-                  type="button"
-                  variant={lyDrawerOpen ? 'secondary' : 'outline'}
-                  size="sm"
-                  className={cn(PHONE_TARGET, 'gap-1.5')}
-                  aria-expanded={lyDrawerOpen}
-                  onClick={() => setLyDrawerOpen((prev) => !prev)}
-                  data-testid="ly-drawer-trigger"
-                >
-                  <NavIcon name="appAi" className="size-4 text-proposal" aria-hidden="true" />
-                  <span>{tLy('openTrigger', { name: coworkerNames.finance })}</span>
-                </Button>
-              </div>
-            )}
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet />}
           </main>
           <CommandPalette
@@ -777,17 +784,6 @@ export function OrgLayout() {
             roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
           }
         />
-        {financeOn && screenApp === 'finance' && (
-          <LyOpsDrawer
-            orgId={org?.orgId}
-            slug={slug}
-            open={lyDrawerOpen}
-            onOpenChange={setLyDrawerOpen}
-            canUseVy={canUseVy}
-            permissionsLoaded={orgDetail.isSuccess}
-            triggerRef={lyTriggerRef}
-          />
-        )}
       </div>
     </div>
     </TooltipProvider>

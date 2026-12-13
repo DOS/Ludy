@@ -49,6 +49,10 @@ const deal = (partyDuplicateOf: Deal['partyDuplicateOf']): Deal => ({
   canDelete: true,
   followUp: null,
   partyDuplicateOf,
+  referredByPartyId: null,
+  referredByPartyName: null,
+  referredByOrigin: 'ui',
+  referralWonAt: null,
   createdAt: '2026-11-01T00:00:00.000Z',
   updatedAt: '2026-11-01T00:00:00.000Z',
 });

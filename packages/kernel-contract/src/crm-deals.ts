@@ -94,6 +94,11 @@ export interface Deal {
   // 'mcp' when a connected AI app made the deal (under the name of the person who connected it), and whether its title or lost reason may be the app's text: the screen says so (#4149).
   actorOrigin: 'ui' | 'mcp';
   tainted: boolean;
+  // Optional referrer contact (#8184): cannot be the deal's own customer; 'mcp' when set by a connected AI app; referralWonAt stamped once on first win.
+  referredByPartyId: string | null;
+  referredByPartyName: string | null;
+  referredByOrigin: 'ui' | 'mcp';
+  referralWonAt: string | null;
 }
 
 export interface DealPage {
@@ -115,6 +120,8 @@ export const zDealCreate = z.strictObject({
   ownerUserId: zId.nullable().optional(),
   // Defaults to the first open stage.
   stageId: zId.optional(),
+  // Optional referrer contact (#8184); cannot equal partyId.
+  referredByPartyId: zId.nullable().optional(),
 });
 export type DealCreate = z.infer<typeof zDealCreate>;
 
@@ -140,11 +147,15 @@ export const zDealUpdate = z.strictObject({
   amount: zDealAmount,
   expectedClose: zLocalDate.nullable(),
   ownerUserId: zId.nullable(),
+  // Optional referrer contact (#8184): omit to keep existing value, null to clear, UUID to set.
+  referredByPartyId: zId.nullable().optional(),
 });
 export type DealUpdate = z.infer<typeof zDealUpdate>;
 
-// The edit a connected AI app may make to a deal it made itself (#6624, epic #3857): the title, the amount (a decimal string) and the expected close day, the fields it set when it opened the deal. Never the
-// customer, the owner or the stage (a stage change stays on the move). A field left out keeps its value; `expectedClose: null` clears the day.
+// The edit a connected AI app may make to a deal (#6624, #8184, epic #3857):
+// - On an open deal this grant created: title, amount, expectedClose, and referredByPartyId (set, change, or clear).
+// - On any open deal whose referrer is currently empty: fill referredByPartyId only (never overwrites an existing referrer or touches closed deals).
+// Never the customer, the owner or the stage (a stage change stays on the move).
 export const zMcpDealUpdate = z
   .strictObject({
     dealId: zId,
@@ -153,8 +164,11 @@ export const zMcpDealUpdate = z
     title: zTitle.optional(),
     amount: zDealAmount.optional(),
     expectedClose: zLocalDate.nullable().optional(),
+    referredByPartyId: zId.nullable().optional(),
   })
-  .refine((v) => v.title !== undefined || v.amount !== undefined || v.expectedClose !== undefined, { message: 'name at least one of title, amount and expectedClose' });
+  .refine((v) => v.title !== undefined || v.amount !== undefined || v.expectedClose !== undefined || v.referredByPartyId !== undefined, {
+    message: 'name at least one of title, amount, expectedClose and referredByPartyId',
+  });
 export type McpDealUpdate = z.infer<typeof zMcpDealUpdate>;
 
 // Moves a deal to a stage and a place in it: after `afterDealId`, before `beforeDealId`, or at the end of the stage when
@@ -224,6 +238,10 @@ export const zDeal = z.object({
   updatedAt: z.string(),
   actorOrigin: z.enum(['ui', 'mcp']),
   tainted: z.boolean(),
+  referredByPartyId: zId.nullable(),
+  referredByPartyName: z.string().nullable(),
+  referredByOrigin: z.enum(['ui', 'mcp']),
+  referralWonAt: z.string().nullable(),
 });
 export const zDealPage = z.object({ items: z.array(zDeal), next: zDealCursor.nullable() });
 

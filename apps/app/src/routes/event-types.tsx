@@ -5,7 +5,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { EVENT_TYPE_ASSIGNMENTS, EVENT_TYPE_LOCATION_KINDS, type EventType, type EventTypeAssignment, type EventTypeLocationKind } from '@ludy/kernel-contract';
+import { defaultBookingEventTypeInput, EVENT_TYPE_ASSIGNMENTS, EVENT_TYPE_LOCATION_KINDS, type EventType, type EventTypeAssignment, type EventTypeLocationKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -14,7 +14,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { FormPanel } from '../components/form-panel.tsx';
-import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
+import { ErrorText, FieldError, fieldControl, fieldErrorId, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { CopyBookingLinkButton, OpenBookingPageLink, bookingUrlOf } from '../components/booking-link.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { appOrigin, BOOKING_EVENT_TYPES_ID, bookingLinkOf } from '../lib/booking.ts';
@@ -208,7 +208,9 @@ export function EventTypeForm({
             {number('minNoticeHours')}
             {number('horizonDays')}
             {number('dailyLimit', t('noLimit'))}
+            {number('dueBackDays', t('dueBackAuto'))}
           </div>
+          <p className="text-xs text-subtle-foreground">{t('dueBackHint')}</p>
           <div className="flex flex-wrap gap-2">
             <label className="flex min-w-48 flex-1 flex-col gap-1 text-xs text-muted-foreground">
               {t('fields.host')}
@@ -349,7 +351,21 @@ function EventTypeRow({ slug, type, members, me, manager, editor }: { slug: stri
   );
 }
 
-function AddEventType({ slug, members, me, manager }: { slug: string; members: readonly EventTypeMember[]; me: string; manager: boolean }) {
+function AddEventType({
+  slug,
+  orgName,
+  members,
+  me,
+  manager,
+  empty,
+}: {
+  slug: string;
+  orgName?: string | undefined;
+  members: readonly EventTypeMember[];
+  me: string;
+  manager: boolean;
+  empty: boolean;
+}) {
   const t = useTranslations('eventTypes');
   const [open, setOpen] = useState(false);
   const create = useMutation(
@@ -360,11 +376,40 @@ function AddEventType({ slug, members, me, manager }: { slug: string; members: r
       },
     }),
   );
+  const quickCreate = useMutation(
+    orpc.crm.eventTypes.create.mutationOptions({
+      onSuccess: refresh,
+    }),
+  );
   return (
-    <div className="mt-4">
-      <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
-        {t('addTitle')}
-      </Button>
+    <div className="mt-4 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {empty && (
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-11"
+            loading={quickCreate.isPending}
+            disabled={quickCreate.isPending}
+            onClick={() =>
+              quickCreate.mutate(
+                defaultBookingEventTypeInput({
+                  orgName: orgName ?? slug,
+                  orgSlug: slug,
+                  hostUserId: me,
+                }),
+              )
+            }
+            data-testid="event-type-quick-create"
+          >
+            {quickCreate.isPending ? t('quickCreating') : t('quickCreate')}
+          </Button>
+        )}
+        <Button type="button" variant="outline" size="sm" className="max-md:min-h-11" onClick={() => setOpen(true)}>
+          {t('addTitle')}
+        </Button>
+      </div>
+      {quickCreate.error && <ErrorText>{errorMessage(quickCreate.error)}</ErrorText>}
       {open && (
         <EventTypeForm
           slug={slug}
@@ -387,10 +432,23 @@ function AddEventType({ slug, members, me, manager }: { slug: string; members: r
 }
 
 // Every member reads the list; role decides what they may change.
-export function EventTypesCard({ slug, members, me, role }: { slug: string; members: readonly EventTypeMember[]; me: string; role: EventTypeMember['role'] }) {
+export function EventTypesCard({
+  slug,
+  orgName,
+  members,
+  me,
+  role,
+}: {
+  slug: string;
+  orgName?: string | undefined;
+  members: readonly EventTypeMember[];
+  me: string;
+  role: EventTypeMember['role'];
+}) {
   const t = useTranslations('eventTypes');
   const types = useQuery(orpc.crm.eventTypes.list.queryOptions());
   const manager = role === 'owner' || role === 'admin';
+  const list = types.data ?? [];
   return (
     <Card id={BOOKING_EVENT_TYPES_ID} tabIndex={-1} className="block scroll-mt-20 p-4 outline-none" aria-label={t('title')}>
       <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
@@ -398,19 +456,19 @@ export function EventTypesCard({ slug, members, me, role }: { slug: string; memb
       {types.isLoading ? (
         <RowsSkeleton />
       ) : types.error ? (
-        <ErrorText>{errorMessage(types.error)}</ErrorText>
+        <LoadError error={types.error} refetch={types.refetch} isFetching={types.isFetching} />
       ) : (
         <>
-          {(types.data ?? []).length === 0 ? (
+          {list.length === 0 ? (
             <p className="mt-3 text-sm text-subtle-foreground">{t('empty')}</p>
           ) : (
             <ul className="mt-3 divide-y">
-              {(types.data ?? []).map((type) => (
+              {list.map((type) => (
                 <EventTypeRow key={`${type.id}:${type.updatedAt}`} slug={slug} type={type} members={members} me={me} manager={manager} editor={role !== 'viewer'} />
               ))}
             </ul>
           )}
-          {role !== 'viewer' && <AddEventType slug={slug} members={members} me={me} manager={manager} />}
+          {role !== 'viewer' && <AddEventType slug={slug} orgName={orgName} members={members} me={me} manager={manager} empty={list.length === 0} />}
         </>
       )}
     </Card>

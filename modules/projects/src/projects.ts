@@ -36,6 +36,7 @@ import {
   type ProjectCandidateTask,
   type ProjectColumn,
   type ProjectDetail,
+  type ProjectHealthStatus,
   type ProjectListResult,
   type ProjectMemberCompletedTasksResult,
   type ProjectMemberView,
@@ -78,6 +79,7 @@ import {
   assertClientPartyExists,
   assertNotArchived,
   assertOrgMembers,
+  assertValidProjectDateRange,
   canManageProject,
   canWriteProject,
   countHiddenProjectTasks,
@@ -129,6 +131,9 @@ export const projectCreate = defineCommand({
       'budget_currency',
       'budget_hours',
       'client_party_id',
+      'start_on',
+      'target_on',
+      'health_status',
       'created_by',
       'created_at',
       'updated_at',
@@ -154,6 +159,10 @@ export const projectCreate = defineCommand({
     if (clientPartyId !== null) {
       await assertClientPartyExists(ctx.trx, ctx.orgId, clientPartyId);
     }
+    const startOn = input.startOn ?? null;
+    const targetOn = input.targetOn ?? null;
+    const healthStatus = input.healthStatus ?? null;
+    assertValidProjectDateRange(startOn, targetOn);
     const description = descriptionOf(input.description);
     const created = await ctx.trx
       .insertInto('ludy_projects.project')
@@ -169,6 +178,9 @@ export const projectCreate = defineCommand({
         budget_currency: budgetCurrency,
         budget_hours: budgetHours,
         client_party_id: clientPartyId,
+        start_on: startOn,
+        target_on: targetOn,
+        health_status: healthStatus,
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -201,6 +213,9 @@ export const projectCreate = defineCommand({
       budgetCurrency,
       budgetHours,
       clientPartyId,
+      startOn,
+      targetOn,
+      healthStatus,
       memberCount: memberIds.length,
     });
     await ctx.emit('projects.project.created', { projectId: created.id, ownerUserId });
@@ -228,6 +243,9 @@ export const projectUpdate = defineCommand({
       'budget_currency',
       'budget_hours',
       'client_party_id',
+      'start_on',
+      'target_on',
+      'health_status',
       'updated_at',
     ]),
     tableWrite(TABLES, 'ludy_projects', 'project_member', ['org_id', 'project_id', 'user_id', 'created_at']),
@@ -258,6 +276,10 @@ export const projectUpdate = defineCommand({
     if (nextClientPartyId !== null && nextClientPartyId !== row.client_party_id) {
       await assertClientPartyExists(ctx.trx, ctx.orgId, nextClientPartyId);
     }
+    const nextStartOn = input.startOn !== undefined ? input.startOn : row.start_on;
+    const nextTargetOn = input.targetOn !== undefined ? input.targetOn : row.target_on;
+    const nextHealthStatus = input.healthStatus !== undefined ? input.healthStatus : row.health_status;
+    assertValidProjectDateRange(nextStartOn, nextTargetOn);
     const changed = [
       ...(nextName !== row.name ? ['name'] : []),
       ...(nextDescription !== row.description ? ['description'] : []),
@@ -270,6 +292,9 @@ export const projectUpdate = defineCommand({
       ...(nextBudgetCurrency !== row.budget_currency ? ['budgetCurrency'] : []),
       ...(nextBudgetHours !== prevBudgetHours ? ['budgetHours'] : []),
       ...(nextClientPartyId !== row.client_party_id ? ['clientPartyId'] : []),
+      ...(nextStartOn !== row.start_on ? ['startOn'] : []),
+      ...(nextTargetOn !== row.target_on ? ['targetOn'] : []),
+      ...(nextHealthStatus !== row.health_status ? ['healthStatus'] : []),
     ];
 
     if (changed.length > 0) {
@@ -338,6 +363,9 @@ export const projectUpdate = defineCommand({
           budget_currency: nextBudgetCurrency,
           budget_hours: nextBudgetHours,
           client_party_id: nextClientPartyId,
+          start_on: nextStartOn,
+          target_on: nextTargetOn,
+          health_status: nextHealthStatus,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -359,6 +387,9 @@ export const projectUpdate = defineCommand({
       ...(input.budgetCurrency !== undefined ? { budgetCurrency: nextBudgetCurrency } : {}),
       ...(input.budgetHours !== undefined ? { budgetHours: nextBudgetHours } : {}),
       ...(input.clientPartyId !== undefined ? { clientPartyId: nextClientPartyId } : {}),
+      ...(input.startOn !== undefined ? { startOn: nextStartOn } : {}),
+      ...(input.targetOn !== undefined ? { targetOn: nextTargetOn } : {}),
+      ...(input.healthStatus !== undefined ? { healthStatus: nextHealthStatus } : {}),
     });
     if (changed.length > 0) {
       await ctx.emit('projects.project.updated', { projectId: row.id });
@@ -939,6 +970,9 @@ export const projectList = defineQuery({
         'p.budget_currency',
         'p.budget_hours',
         'p.client_party_id',
+        'p.start_on',
+        'p.target_on',
+        'p.health_status',
         'p.created_at',
         'p.updated_at',
       ])
@@ -1036,6 +1070,9 @@ export const projectList = defineQuery({
         budgetCurrency: r.budget_currency as ProjectBudgetCurrency,
         budgetHours: formatBudgetDecimalOutput(r.budget_hours),
         clientPartyId: r.client_party_id,
+        startOn: r.start_on,
+        targetOn: r.target_on,
+        healthStatus: r.health_status as ProjectHealthStatus | null,
         memberCount: membersByProject.get(r.id) ?? 0,
         openTaskCount: counts?.open ?? 0,
         doneTaskCount: counts?.done ?? 0,
@@ -1087,6 +1124,9 @@ export const projectGet = defineQuery({
       budgetCurrency: row.budget_currency,
       budgetHours: formatBudgetDecimalOutput(row.budget_hours),
       clientPartyId: row.client_party_id,
+      startOn: row.start_on,
+      targetOn: row.target_on,
+      healthStatus: row.health_status,
       budgetSummary,
       canManage: canManageProject(ctx.role, userId, row.owner_user_id),
       canWrite: canWriteProject(ctx.role, row.status),
@@ -1180,6 +1220,9 @@ export const projectBoard = defineQuery({
       budgetCurrency: row.budget_currency,
       budgetHours: formatBudgetDecimalOutput(row.budget_hours),
       clientPartyId: row.client_party_id,
+      startOn: row.start_on,
+      targetOn: row.target_on,
+      healthStatus: row.health_status,
       budgetSummary,
       canManage: canManageProject(ctx.role, userId, row.owner_user_id),
       canWrite: canWriteProject(ctx.role, row.status),

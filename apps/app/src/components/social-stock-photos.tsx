@@ -9,7 +9,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { client, errorMessage, queryClient } from '../lib/api.ts';
-import { ErrorText, Spinner } from './ui.tsx';
+import { ErrorText } from './ui.tsx';
 
 export const PEXELS_URL = 'https://www.pexels.com';
 
@@ -99,8 +99,7 @@ export function StockPhotoSearch({ onSaved, mode = 'library', disabled = false }
         }}
       >
         <Input value={typed} maxLength={100} onChange={(e) => setTyped(e.target.value)} placeholder={t('stock.placeholder')} aria-label={t('stock.search')} className="h-8 max-w-xs text-sm" />
-        <Button type="submit" size="sm" variant="outline" disabled={typed.trim() === '' || results.isFetching}>
-          {results.isFetching && !results.isFetchingNextPage ? <Spinner className="text-current" /> : null}
+        <Button type="submit" size="sm" variant="outline" loading={results.isFetching && !results.isFetchingNextPage} disabled={typed.trim() === '' || results.isFetching}>
           {t('stock.submit')}
         </Button>
       </form>
@@ -124,8 +123,7 @@ export function StockPhotoSearch({ onSaved, mode = 'library', disabled = false }
                 </div>
                 <StockCredit photographer={photo.photographer} photographerUrl={photo.photographerUrl} className="truncate text-xs text-subtle-foreground" />
                 <div className="flex flex-wrap items-center gap-1">
-                  <Button size="sm" variant={saved ? 'ghost' : 'outline'} className="h-7 px-2 text-xs" disabled={disabled || saved || save.isPending} onClick={() => save.mutate(photo)}>
-                    {busy ? <Spinner className="text-current" /> : null}
+                  <Button size="sm" variant={saved ? 'ghost' : 'outline'} className="h-7 px-2 text-xs" loading={busy} disabled={disabled || saved || save.isPending} onClick={() => save.mutate(photo)}>
                     {saved ? t(mode === 'post' ? 'stock.added' : 'stock.saved') : t(mode === 'post' ? 'stock.saveAndAdd' : 'stock.save')}
                   </Button>
                   <a href={pexelsHref(photo.pageUrl) ?? PEXELS_URL} target="_blank" rel="noopener noreferrer" className="text-xs text-link hover:underline">
@@ -138,8 +136,7 @@ export function StockPhotoSearch({ onSaved, mode = 'library', disabled = false }
         </ul>
       )}
       {results.hasNextPage && (
-        <Button variant="ghost" size="sm" disabled={results.isFetchingNextPage} onClick={() => void results.fetchNextPage()}>
-          {results.isFetchingNextPage ? <Spinner className="text-current" /> : null}
+        <Button variant="ghost" size="sm" loading={results.isFetchingNextPage} disabled={results.isFetchingNextPage} onClick={() => void results.fetchNextPage()}>
           {t('stock.more')}
         </Button>
       )}

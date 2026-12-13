@@ -30,7 +30,9 @@ export {
   bookingCancelApproved,
   bookingCreateApproved,
   bookingMoveApproved,
+  bookingRebookInviteApproved,
   bookingZnsRemindApproved,
+  eventTypeCreateApproved,
   orderZnsNotifyApproved,
   orderShipmentCreateApproved,
   quoteAcceptApproved,
@@ -38,6 +40,17 @@ export {
   salesOrderCancelApproved,
   salesOrderDeliverApproved,
 } from './engage-proposals.ts';
+export {
+  DEFAULT_BOOKING_DURATION_MIN,
+  DEFAULT_BOOKING_HORIZON_DAYS,
+  DEFAULT_BOOKING_LOCATION_KIND,
+  DEFAULT_BOOKING_MIN_NOTICE_MIN,
+  DEFAULT_BOOKING_SLUG_FALLBACK,
+  DEFAULT_BOOKING_TITLE_FALLBACK,
+  defaultBookingEventTypeInput,
+  resolveBookingTypeCreateInput,
+  uniqueEventTypeSlug,
+} from '@ludy/kernel-contract';
 export {
   ORDER_SHIPMENT_QUEUED_EVENT,
   ORDER_SHIPMENT_QUOTE_REQUESTED_EVENT,
@@ -69,8 +82,10 @@ import { crmOpenDealsSignals } from './signals-open-deals.ts';
 import { crmWonDealsSignals } from './signals-won-deals.ts';
 import { crmToday } from './today.ts';
 import { crmWakeQueries } from './wake.ts';
+import { dueBackCommands, dueBackQueries } from './due-back.ts';
 import { quietCustomerQueries } from './quiet-customers.ts';
 import { reviewAskQueries } from './review-asks.ts';
+import { salesWeekQueries } from './sales-week.ts';
 
 export { dealMeetingUpdateApply, dealMeetingUpdateCommands } from './deal-meeting-update.ts';
 export { dealCommands, dealConversations, dealCreate, dealDelete, dealGet, dealList, dealMove, dealQueries, dealTitles, dealUpdate, partyConversations, partyDeals, partySearch, pipelineSetup, pipelineStages } from './deals.ts';
@@ -83,7 +98,7 @@ export * from './agent.ts';
 export * from './booking-feed.ts';
 export * from './contacts.ts';
 export * from './mcp.ts';
-export { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze } from './mcp-write.ts';
+export { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpQuoteSave, mcpQuoteRevise, mcpNextStepDone, mcpNextStepSnooze, mcpBookingMarkNoShow, mcpBookingLinkDeal } from './mcp-write.ts';
 export { importCancel, importCommands, importCommit, importExpire, importFillTaxSuggestions, importPreview, importQueries, importStage, importTaxLookupCandidates, type ImportTaxLookupCandidate, type ImportTaxLookupCandidatesResult } from './import.ts';
 
 export { dealSettingGet, dealSettingSet, nextStepCommands, nextStepDone, nextStepList, nextStepQueries, nextStepRaise, nextStepSnooze, staleDays } from './next-steps.ts';
@@ -106,8 +121,10 @@ export { dealSalesOrders, quoteAccept, quoteDecline, salesOrderCancel, salesOrde
 export { crmSegmentBehaviourParties, segmentBehaviourQueries } from './segment-behaviour.ts';
 
 export { crmToday } from './today.ts';
-export { crmQuietCustomersList, queryQuietCustomers, quietCustomerQueries, type QuietCustomerRow } from './quiet-customers.ts';
+export { crmQuietCustomersList, queryQuietCustomers, QUIET_CUSTOMERS_MAX, quietCustomerQueries, quietCustomersSql, type QuietCustomerRow, type QuietCustomersQueryOptions, type RawQuietRow } from './quiet-customers.ts';
+export { crmDueBackCustomersList, crmDueBackSnooze, dueBackCommands, dueBackQueries, queryDueBackCustomers, type DueBackCustomerRow } from './due-back.ts';
+export { collectSalesWeekFigures, crmSalesWeekSummary, loadSalesWeekSummary, mcpSalesWeekSummary, salesWeekQueries } from './sales-week.ts';
 
-export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands];
-export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...reviewAskQueries, ...bookingPrepQueries];
+export const crmCommands = [...crmEngageProposalCommands, ...eventTypeCommands, ...bookingCommands, ...bookingZnsCommands, ...orderZnsCommands, ...shippingCommands, ...bookingFeedCommands, ...dealCommands, ...dealMeetingUpdateCommands, ...stageCommands, ...importCommands, ...nextStepCommands, ...attentionCommands, ...quoteCommands, ...quotePdfCommands, ...salesOrderCommands, ...mcpCrmWriteCommands, ...meetingFactsCommands, ...profileSuggestCommands, ...bookingPrepCommands, ...dueBackCommands];
+export const crmQueries = [...eventTypeQueries, ...bookingQueries, ...bookingZnsQueries, ...orderZnsQueries, ...shippingQueries, ...crmAgentQueries, ...bookingFeedQueries, ...dealQueries, ...boardQueries, ...contactQueries, ...companySuggestQueries, ...profileSuggestQueries, ...importQueries, ...nextStepQueries, ...attentionQueries, ...quoteQueries, quoteSuggestSource, ...followupQueries, ...meetingBriefQueries, ...meetingFactsQueries, quoteReport, ...quotePdfQueries, ...salesOrderQueries, ...segmentBehaviourQueries, crmToday, crmWonDealsSignals, crmOpenDealsSignals, ...mcpCrmQueries, ...crmWakeQueries, ...quietCustomerQueries, ...dueBackQueries, ...reviewAskQueries, ...bookingPrepQueries, ...salesWeekQueries];
 export { crmManifest } from './manifest.ts';

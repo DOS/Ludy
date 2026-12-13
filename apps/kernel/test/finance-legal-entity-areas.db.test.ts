@@ -608,4 +608,47 @@ suite('finance books per legal entity, part 2b (#1280)', () => {
       await expect(runtime.query('finance.customers.list', { legalEntityId: other }, limited)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
     }
   });
+
+  it('scopes finance.document.exports by legal_entity_id so cross-entity exports never leak (#8546)', async () => {
+    const supplier = (
+      await admin((c) => c.query<{ id: string }>(`INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'NCC xuất sổ', 'organization') RETURNING id`, [org.orgId]))
+    ).rows[0]?.id as string;
+    const seedDoc = async (entityId: string, invoiceNo: string) => {
+      const docId = randomUUID();
+      await admin(async (c) => {
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, '1C26T', $4, '2026-11-15', 'VND', 500000, 0, 500000, 'purchase', $5)`,
+          [org.orgId, docId, supplier, invoiceNo, entityId],
+        );
+        const entryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-11-15', 'Mua hàng', 'finance.purchase_document', $3, $4)`,
+          [org.orgId, entryId, docId, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '642', 500000, 0, $3, $4), ($1, $2, 2, '331', 0, 500000, $3, $4)`,
+          [org.orgId, entryId, supplier, entityId],
+        );
+        await c.query('COMMIT');
+      });
+      return docId;
+    };
+    const defaultDoc = await seedDoc(defaultEntity, 'EXP-DEF-1');
+    const branchDoc = await seedDoc(branch, 'EXP-BR-1');
+
+    // Record three exports after both documents are posted: branch-only, default-explicit, and legacy/omitted legalEntityId.
+    await runtime.execute('finance.journal.export', { from: '2026-11-01', to: '2026-11-20', entries: 1, legalEntityId: branch }, as(owner));
+    await runtime.execute('finance.journal.export', { from: '2026-11-02', to: '2026-11-21', entries: 1, legalEntityId: defaultEntity }, as(owner));
+    await runtime.execute('finance.journal.export', { from: '2026-11-03', to: '2026-11-22', entries: 1 }, as(owner));
+
+    const defaultHistory = await runtime.query<Array<{ from: string | null }>>('finance.document.exports', { documentId: defaultDoc }, as(owner));
+    expect(defaultHistory.map((h) => h.from)).toEqual(['2026-11-02', '2026-11-03']);
+
+    const branchHistory = await runtime.query<Array<{ from: string | null }>>('finance.document.exports', { documentId: branchDoc }, as(owner));
+    expect(branchHistory.map((h) => h.from)).toEqual(['2026-11-01']);
+  });
 });

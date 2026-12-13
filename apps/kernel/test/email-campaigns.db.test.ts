@@ -9,21 +9,25 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, createPool, type Db } from '@ludy/db';
+import { createDb, createPool, type Database, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  EmailAudience,
-  EmailAudienceDetail,
-  EmailCampaign,
-  EmailCampaignDetail,
-  EmailCampaignTestSendResult,
-  EmailContact,
-  EmailMarketingStatus,
-  EmailSenderDomain,
-  EmailTopic,
+import {
+  vietnamDayBounds,
+  vietnamToday,
+  vietnamYesterday,
+  type EmailAudience,
+  type EmailAudienceDetail,
+  type EmailCampaign,
+  type EmailCampaignDetail,
+  type EmailCampaignTestSendResult,
+  type EmailContact,
+  type EmailMarketingStatus,
+  type EmailSenderDomain,
+  type EmailTopic,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -991,5 +995,250 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     // Non-worker role (ludy_app) and unsealed ludy_worker without system context cannot call predicate.
     await expect(pool.query('SELECT ludy_email.campaign_has_independent_approver($1)', [camp.id])).rejects.toThrow();
     await expect(workerPool.query('SELECT ludy_email.campaign_has_independent_approver($1)', [camp.id])).rejects.toThrow(/NO_CONTEXT/);
+  });
+
+  it('scales warm-up cap only when yesterday (Vietnam day) reached half cap cleanly, never on a single send or dirty bounce rate (#8208)', async () => {
+    const now = new Date();
+    const todayVn = vietnamToday(now);
+    const yesterdayVn = vietnamYesterday(now);
+    const { start: yesterdayStart } = vietnamDayBounds(yesterdayVn);
+    const yesterdayNoon = new Date(yesterdayStart.getTime() + 12 * 3_600_000);
+    const threeDaysAgo = new Date(yesterdayStart.getTime() - 2 * 86_400_000 + 12 * 3_600_000);
+
+    async function setupWarmupOrg(tag: string) {
+      const owner = await seedOrg(`Warmup${tag}`);
+      await verifyDomain(owner.orgId, owner.userId, `warmup-${tag.toLowerCase()}.example.com`);
+      const topic = await api.execute<EmailTopic>(
+        'email.topic.create',
+        { name: `Tin ${tag}`, preferenceText: `Tin ${tag}`, isDefault: true },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      const contact = await api.execute<EmailContact>(
+        'email.contact.create',
+        { email: `sub-${tag.toLowerCase()}@example.test`, name: 'Sub', topicIds: [topic.id], consentBasis: 'in_person' },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      const list = await api.execute<EmailAudience>(
+        'email.audience.create',
+        { kind: 'list', name: `List ${tag}` },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      await api.execute(
+        'email.audience.members.add',
+        { audienceId: list.id, contactPointIds: [contact.id] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      const camp = await api.execute<EmailCampaign>(
+        'email.campaign.create',
+        {
+          name: `Camp ${tag}`,
+          topicId: topic.id,
+          audienceId: list.id,
+          locale: 'vi',
+          fromLocalPart: 'news',
+          subject: `Warmup ${tag}`,
+          preheader: '',
+          blocks: [{ type: 'text', text: 'Xin chào' }],
+        },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      await api.execute('email.campaign.submit', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      await api.execute('email.campaign.decide', { id: camp.id, decision: 'approved' }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      await api.execute('email.campaign.schedule', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+      await admin(
+        `INSERT INTO ludy_email.marketing_setting (org_id, warmup_daily_cap, warmup_last_scaled_on)
+         VALUES ($1, 50, $2::date)
+         ON CONFLICT (org_id) DO UPDATE SET warmup_daily_cap = 50, warmup_last_scaled_on = $2::date`,
+        [owner.orgId, yesterdayVn],
+      );
+      return { owner, camp };
+    }
+
+    async function seedSentMessages(orgId: string, count: number, sentAt: Date, hardBounces = 0) {
+      const ids = Array.from({ length: count }, () => randomUUID());
+      const hashes = ids.map((id) => sha256Hex(`${orgId}-${id}`));
+      const headers = ids.map((id) => `<${id}@example.test>`);
+      const bounceIds = ids.slice(0, hardBounces);
+      // Step through mail_message_guard's valid state transitions (sending -> sent -> delivered/bounced).
+      await admin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at)
+         SELECT $1::uuid, u.id, 'marketing', 'email.campaign', 'email.campaign', u.to_hash, u.header, 'sending', $5::timestamptz, $5::timestamptz
+           FROM UNNEST($2::uuid[], $3::text[], $4::text[]) AS u(id, to_hash, header)`,
+        [orgId, ids, hashes, headers, sentAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent', sent_at = $3::timestamptz, updated_at = $3::timestamptz
+          WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+        [orgId, ids, sentAt],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = CASE WHEN id = ANY($3::uuid[]) THEN 'bounced' ELSE 'delivered' END,
+                updated_at = $4::timestamptz
+          WHERE org_id = $1::uuid AND id = ANY($2::uuid[])`,
+        [orgId, ids, bounceIds, sentAt],
+      );
+      if (hardBounces > 0) {
+        const eventIds = bounceIds.map((id) => `ev-${id}`);
+        await admin(
+          `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at)
+           SELECT $1::uuid, u.msg_id, 'resend', u.ev_id, 'bounce_hard', $4::timestamptz
+             FROM UNNEST($2::uuid[], $3::text[]) AS u(msg_id, ev_id)`,
+          [orgId, bounceIds, eventIds, sentAt],
+        );
+      }
+    }
+
+    // 1) Under half cap (1 test send yesterday out of cap 50): cap stays 50.
+    const low = await setupWarmupOrg('Low');
+    await seedSentMessages(low.owner.orgId, 1, yesterdayNoon);
+    await worker.execute('email.campaign.dispatch', { campaignId: low.camp.id }, { actor: SYSTEM, orgId: low.owner.orgId });
+    const lowStatus = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(low.owner.userId), orgId: low.owner.orgId });
+    expect(lowStatus.setting.warmupDailyCap).toBe(50);
+
+    // 2) Full clean day (25 clean sends = half of cap 50): cap doubles to 100 and last_scaled_on advances to today VN.
+    const clean = await setupWarmupOrg('Clean');
+    await seedSentMessages(clean.owner.orgId, 25, yesterdayNoon);
+    await worker.execute('email.campaign.dispatch', { campaignId: clean.camp.id }, { actor: SYSTEM, orgId: clean.owner.orgId });
+    const cleanStatus = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(clean.owner.userId), orgId: clean.owner.orgId });
+    expect(cleanStatus.setting.warmupDailyCap).toBe(100);
+    const cleanRow = await admin<{ last_scaled: string }>(
+      `SELECT warmup_last_scaled_on::text AS last_scaled FROM ludy_email.marketing_setting WHERE org_id = $1`,
+      [clean.owner.orgId],
+    );
+    expect(cleanRow[0]?.last_scaled).toBe(todayVn);
+
+    // 3) Dirty yesterday (50 sends with 3 hard bounces = 6% >= 5%), even while 7-day rolling rate is kept < 5% by prior clean sends: cap stays 50.
+    const dirty = await setupWarmupOrg('Dirty');
+    await seedSentMessages(dirty.owner.orgId, 100, threeDaysAgo, 0);
+    await seedSentMessages(dirty.owner.orgId, 50, yesterdayNoon, 3);
+    await worker.execute('email.campaign.dispatch', { campaignId: dirty.camp.id }, { actor: SYSTEM, orgId: dirty.owner.orgId });
+    const dirtyStatus = await api.query<EmailMarketingStatus>('email.marketing.status', {}, { actor: asUser(dirty.owner.userId), orgId: dirty.owner.orgId });
+    expect(dirtyStatus.setting.guardPausedAt).toBeNull();
+    expect(dirtyStatus.setting.warmupDailyCap).toBe(50);
+  });
+
+  it('settles campaign mails without full recipient recount until the last pending/queued row, and keeps counts exact under interleaved concurrent settles (#8203)', async () => {
+    const owner = await seedOrg('E7PerfSettle');
+    await verifyDomain(owner.orgId, owner.userId, 'perf-settle-e7.example.com');
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Perf settle', preferenceText: 'Updates', isDefault: true },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const cpIds: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const c = await api.execute<EmailContact>(
+        'email.contact.create',
+        { email: `perf-settle-${i}@example.test`, name: `Recipient ${i}`, topicIds: [topic.id], consentBasis: 'in_person' },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      );
+      cpIds.push(c.id);
+    }
+    const list = await api.execute<EmailAudience>(
+      'email.audience.create',
+      { kind: 'list', name: 'Perf settle list' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.audience.members.add',
+      { audienceId: list.id, contactPointIds: cpIds },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    const camp = await api.execute<EmailCampaign>(
+      'email.campaign.create',
+      {
+        name: 'Perf settle campaign',
+        topicId: topic.id,
+        audienceId: list.id,
+        locale: 'vi',
+        fromLocalPart: 'news',
+        subject: 'Perf settle subject',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute('email.campaign.submit', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    await api.execute('email.campaign.decide', { id: camp.id, decision: 'approved' }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    await api.execute('email.campaign.schedule', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+
+    const dispatched = await worker.execute<{ action: string; queued: number; skipped: number }>(
+      'email.campaign.dispatch',
+      { campaignId: camp.id },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(dispatched).toEqual({ action: 'dispatched', queued: 6, skipped: 0 });
+
+    const recRows = await admin<{ mail_message_id: string }>(
+      `SELECT mail_message_id FROM ludy_email.campaign_recipient
+        WHERE org_id = $1 AND campaign_id = $2 AND mail_message_id IS NOT NULL
+        ORDER BY id ASC`,
+      [owner.orgId, camp.id],
+    );
+    expect(recRows).toHaveLength(6);
+    const mailIds = recRows.map((r) => r.mail_message_id);
+
+    const recordedSql: string[] = [];
+    const loggedWorkerDb = new Kysely<Database>({
+      dialect: new PostgresDialect({ pool: workerPool }),
+      log(event) {
+        if (event.level === 'query') recordedSql.push(event.query.sql);
+      },
+    });
+    const loggedWorker = new Runtime(loggedWorkerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register({
+      commands: [...kernelCommands, ...emailCommands],
+      queries: [...kernelQueries({ inboundDomain: INBOUND_DOMAIN }), ...emailQueries],
+    });
+
+    const isFullRecount = (s: string) => s.includes('campaign_recipient') && s.toLowerCase().includes('group by');
+    const isCampaignLock = (s: string) => s.includes('"ludy_email"."campaign"') && s.toLowerCase().includes('for update');
+
+    // Settle the first 3 recipients: neither full recipient recount nor campaign row lock should run.
+    for (let i = 0; i < 3; i += 1) {
+      recordedSql.length = 0;
+      const outcome = i === 0 ? 'failed' : 'sent';
+      const res = await loggedWorker.execute<{ updated: boolean }>(
+        'email.campaign.mail_settled',
+        { mailMessageId: mailIds[i]!, outcome },
+        { actor: SYSTEM, orgId: owner.orgId },
+      );
+      expect(res.updated).toBe(true);
+      expect(recordedSql.filter(isFullRecount)).toHaveLength(0);
+      expect(recordedSql.filter(isCampaignLock)).toHaveLength(0);
+    }
+
+    const midDetail = await api.query<EmailCampaignDetail>('email.campaign.get', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    expect(midDetail.campaign.status).toBe('sending');
+
+    // Settle the last 3 recipients concurrently (interleaved): campaign must finalize to 'sent' with exact counts.
+    recordedSql.length = 0;
+    const outcomes = ['sent', 'ambiguous', 'sent'] as const;
+    await Promise.all(
+      mailIds.slice(3).map((mailMessageId, idx) =>
+        loggedWorker.execute<{ updated: boolean }>(
+          'email.campaign.mail_settled',
+          { mailMessageId, outcome: outcomes[idx]! },
+          { actor: SYSTEM, orgId: owner.orgId },
+        ),
+      ),
+    );
+    expect(recordedSql.filter(isFullRecount).length).toBeGreaterThanOrEqual(1);
+
+    const doneDetail = await api.query<EmailCampaignDetail>('email.campaign.get', { id: camp.id }, { actor: asUser(owner.userId), orgId: owner.orgId });
+    expect(doneDetail.campaign.status).toBe('sent');
+    expect(doneDetail.campaign.sentAt).not.toBeNull();
+    expect(doneDetail.campaign.totalRecipients).toBe(6);
+    expect(doneDetail.campaign.queuedCount).toBe(6);
+    expect(doneDetail.campaign.skippedCount).toBe(0);
+    expect(doneDetail.counts).toMatchObject({ total: 6, pending: 0, queued: 0, skipped: 0, sent: 4, failed: 1, ambiguous: 1 });
+
+    // Replaying mail_settled on an already-sent campaign must stay idempotent and skip the full recount.
+    recordedSql.length = 0;
+    await loggedWorker.execute('email.campaign.mail_settled', { mailMessageId: mailIds[5]!, outcome: 'sent' }, { actor: SYSTEM, orgId: owner.orgId });
+    expect(recordedSql.filter(isFullRecount)).toHaveLength(0);
   });
 });

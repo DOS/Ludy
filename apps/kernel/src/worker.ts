@@ -28,6 +28,7 @@ import { archiveSource, expandArchive, recordArchiveFailure, type ArchiveSource 
 import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.ts';
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
+import { PROJECTS_COMMS_SCHEDULED_SWEEP_MS, sweepProjectsCommsScheduled } from './projects-comms-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
 import { wakeProjectsAutomation } from './mcp-wake-projects.ts';
@@ -83,7 +84,7 @@ import { runBankStatementRetention } from './bank-statement-retention.ts';
 import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking } from './crm-worker.ts';
+import { CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmImports, sweepCrmShipmentPii, sweepShipmentTracking, sweepStaleZnsQueued } from './crm-worker.ts';
 import { MEMBER_VY_SWEEP_CRON, MEMBER_VY_SWEEP_EXPIRE_SECONDS, MEMBER_VY_SWEEP_TZ, sweepMemberVyFormerMembers, sweepMemberVyResults } from './member-vy-worker.ts';
 import { MEMBER_VY_RUNS_SWEEP_CRON, runMemberVyRunsSweep } from './member-vy-runs-sweep.ts';
 import { COWORKER_PROVISION_SWEEP_CRON, COWORKER_PROVISION_SWEEP_EXPIRE_SECONDS, createCoworkerProvisionBackoff, sweepCoworkerProvisioning } from './coworker-provision-worker.ts';
@@ -111,7 +112,7 @@ import { meetingPlatformRefreshCommand } from './meeting-platform-credential.ts'
 import { MEETINGS_IMPORT_SWEEP_CRON, MEETINGS_IMPORT_SWEEP_EXPIRE_SECONDS, runMeetingsImportSweep } from './meetings-import-sweep.ts';
 import { CHAT_JOB_EXPIRE_SECONDS, CHAT_RETRY_DELAY_SECONDS, CHAT_RETRY_LIMIT, runMeetingChat, type ChatJob } from './meeting-chat-job.ts';
 import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingChatSweep } from './meeting-chat-sweep.ts';
-import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
+import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNoteShareOtpCleanup, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJob, type MeetingsTranscriptExtractJob } from './meeting-transcript-extract-worker.ts';
@@ -1703,6 +1704,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             opsAlert('[projects-portal-cleanup] ALERT the nightly client portal OTP cleanup failed; the error is in the worker log', error);
           });
       }
+      if (deps.runtime.installed('notes')) {
+        await sweepNoteShareOtpCleanup({ runtime: deps.runtime, workerDb: deps.workerDb })
+          .then((res) => {
+            if (res.deleted > 0) console.log(`[notes-share-otp-cleanup] orgs=${res.orgs} otps=${res.deleted}`);
+          })
+          .catch((error: unknown) => {
+            opsAlert('[notes-share-otp-cleanup] ALERT the nightly note share OTP cleanup failed; the error is in the worker log', error);
+          });
+      }
       if (deps.runtime.installed('ads')) {
         await pruneAdsStateReads({ runtime: deps.runtime, workerDb: deps.workerDb }).catch((error: unknown) => {
           opsAlert('[ads-state-prune] ALERT the nightly ads state-read ledger prune failed; the error is in the worker log', error);
@@ -2122,11 +2132,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       });
     });
     await boss.schedule(QUEUES.crmOrderShipmentTrack, CRM_SHIPMENT_TRACK_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
+    // Zalo ZNS sends that stayed queued (#8201): every 30 minutes, the ones past their timeout are settled as unknown so the monthly cap and the booking's reminder state stay true.
+    await boss.work(QUEUES.crmZnsStale, { batchSize: 1 }, async () => {
+      const { orgs, settled } = await sweepStaleZnsQueued({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (settled > 0) console.log(`[crm-zns-stale] settled ${settled} stale queued sends in ${orgs} orgs`);
+    });
+    await boss.schedule(QUEUES.crmZnsStale, CRM_ZNS_STALE_CRON, null, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.crmImportExpire);
     await dropCron(QUEUES.crmDealStale);
     await dropCron(QUEUES.crmBookingPrep);
     await dropCron(QUEUES.crmOrderShipmentTrack);
+    await dropCron(QUEUES.crmZnsStale);
   }
 
   // Meetings transcription (#2578, M4b): one job per run the recorder started, never retried by the queue (a retry would send the audio again).
@@ -3836,6 +3853,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     ? setInterval(() => void projectsRecurringSweep(), PROJECTS_RECURRING_SWEEP_MS)
     : null;
   void projectsRecurringSweep();
+
+  // Scheduled project comms messages (Refs #8340): every minute, publish due async messages.
+  let projectsCommsScheduled = false;
+  const projectsCommsScheduledSweep = async () => {
+    if (projectsCommsScheduled || !deps.runtime.installed('projects')) return;
+    projectsCommsScheduled = true;
+    try {
+      const published = await sweepProjectsCommsScheduled({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (published > 0) console.log(`[projects-comms-scheduled] published ${published}`);
+    } catch (error) {
+      console.error('[projects-comms-scheduled] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      projectsCommsScheduled = false;
+    }
+  };
+  const projectsCommsScheduledTimer = deps.runtime.installed('projects')
+    ? setInterval(() => void projectsCommsScheduledSweep(), PROJECTS_COMMS_SCHEDULED_SWEEP_MS)
+    : null;
+  void projectsCommsScheduledSweep();
 
   // Review reminders (#703): every 15 minutes, the posts whose review has waited a day or whose time is close; then the
   // due date reminders of assigned posts (#1359), due within a day or overdue.
@@ -5996,6 +6032,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (evergreenTimer) clearInterval(evergreenTimer);
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
+    if (projectsCommsScheduledTimer) clearInterval(projectsCommsScheduledTimer);
     if (reminderTimer) clearInterval(reminderTimer);
     if (queueLowTimer) clearInterval(queueLowTimer);
     if (digestTimer) clearInterval(digestTimer);

@@ -81,6 +81,7 @@ export const zMcpSalesOrderInput = z.strictObject({ orderId: zId });
 export const zMcpBookingsInput = z.strictObject({
   period: z.enum(['upcoming', 'past']).default('upcoming').describe('upcoming (not ended yet, the earliest first) or past (ended, the latest first).'),
   dealId: zId.optional().describe('Only bookings linked to this deal.'),
+  partyId: zId.optional().describe('Only verified bookings of this customer (a party id from ludy_parties_list or a wake event, including merged duplicate records).'),
   limit: zLimit,
   cursor: z.strictObject({ startsAt: z.iso.datetime({ offset: true }), id: zId }).optional().describe('The `next` of the previous answer, to read the following page (leave the other inputs as they were).'),
 });
@@ -113,6 +114,9 @@ export interface McpDeal {
   closedAt: string | null;
   // The open next step of the deal (its id is what ludy_next_step_done and ludy_next_step_snooze take) while it is not snoozed.
   followUp: { id: string; reason: string; sinceOn: string } | null;
+  // Optional referrer contact id (#8184) and whether a connected AI app set it ('mcp' | 'ui').
+  referredByPartyId: string | null;
+  referredByOrigin: 'ui' | 'mcp';
   // The row's version, which ludy_deal_move needs: a deal someone changed since is refused instead of overwritten.
   version: number;
   createdAt: string;
@@ -143,6 +147,8 @@ function dealOf(row: Parameters<typeof dealView>[0]): McpDeal {
     lostReason: line(d.lostReason),
     closedAt: d.closedAt,
     followUp: d.followUp === null ? null : { id: d.followUp.id, reason: d.followUp.reason, sinceOn: d.followUp.sinceOn },
+    referredByPartyId: d.referredByPartyId,
+    referredByOrigin: d.referredByOrigin,
     version: d.version,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
@@ -570,6 +576,8 @@ export interface McpBooking {
   consentProven: boolean;
   deal: { id: string; title: string; stage: string; status: string } | null;
   meetingState: string | null;
+  noShowAt: string | null;
+  rebookInvitedAt: string | null;
 }
 export interface McpBookings {
   bookings: McpBooking[];
@@ -592,12 +600,38 @@ export const mcpBookings = defineQuery({
       .innerJoin('ludy_crm.event_type as e', (j) => j.onRef('e.org_id', '=', 'b.org_id').onRef('e.id', '=', 'b.event_type_id'))
       .leftJoin('ludy_crm.deal as dl', (j) => j.onRef('dl.org_id', '=', 'b.org_id').onRef('dl.id', '=', 'b.deal_id'))
       .leftJoin('ludy_crm.pipeline_stage as ds', (j) => j.onRef('ds.org_id', '=', 'dl.org_id').onRef('ds.id', '=', 'dl.stage_id'))
-      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.party_unverified', 'b.zns_consent_at', 'b.zns_consent_version', 'b.zns_consent_source', 'b.meeting_state', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
+      .select(['b.id', 'b.status', 'b.starts_at', 'b.ends_at', 'b.time_zone', 'b.visitor_name', 'b.email', 'b.phone', 'b.note', 'b.party_id', 'b.party_unverified', 'b.zns_consent_at', 'b.zns_consent_version', 'b.zns_consent_source', 'b.meeting_state', 'b.no_show_at', 'b.rebook_invited_at', 'b.deal_id', 'dl.title as deal_title', 'ds.name as deal_stage', 'ds.kind as deal_status', 'e.id as type_id', 'e.slug', 'e.title'])
       .where('b.org_id', '=', ctx.orgId)
-      // The bookings the screen lists: confirmed and cancelled ones (requests the worker refused are not bookings).
-      .where('b.status', 'in', ['confirmed', 'cancelled'])
+      // The bookings the screen lists: confirmed, cancelled and no_show ones (requests the worker refused are not bookings).
+      .where('b.status', 'in', ['confirmed', 'cancelled', 'no_show'])
       .where('b.ends_at', upcoming ? '>' : '<=', new Date());
     if (input.dealId) q = q.where('b.deal_id', '=', input.dealId);
+    if (input.partyId) {
+      // Match verified bookings across the target customer's canonical/duplicate cluster inside this org only;
+      // erased parties and unverified public-page bookings are excluded so spoofed emails cannot inject notes into a customer's history.
+      q = q
+        .where('b.party_id', 'is not', null)
+        .where('b.party_unverified', '=', false)
+        .where(
+          sql<boolean>`EXISTS (
+            SELECT 1
+            FROM ludy_kernel.party target_p
+            JOIN ludy_kernel.party kp
+              ON kp.org_id = target_p.org_id
+             AND kp.id = COALESCE(target_p.duplicate_of, target_p.id)
+             AND kp.duplicate_of IS NULL
+             AND kp.erased_at IS NULL
+            JOIN ludy_kernel.party booking_p
+              ON booking_p.org_id = target_p.org_id
+             AND booking_p.id = b.party_id
+             AND booking_p.erased_at IS NULL
+             AND COALESCE(booking_p.duplicate_of, booking_p.id) = kp.id
+            WHERE target_p.org_id = ${ctx.orgId}::uuid
+              AND target_p.id = ${input.partyId}::uuid
+              AND target_p.erased_at IS NULL
+          )`,
+        );
+    }
     // The page key is (starts_at, id), in the direction of the list: after the cursor going forward (upcoming), before it going back (past).
     if (input.cursor) q = q.where(sql<boolean>`(b.starts_at, b.id) ${sql.raw(upcoming ? '>' : '<')} (${new Date(input.cursor.startsAt)}::timestamptz, ${input.cursor.id}::uuid)`);
     const rows = await q.orderBy('b.starts_at', upcoming ? 'asc' : 'desc').orderBy('b.id', upcoming ? 'asc' : 'desc').limit(input.limit + 1).execute();
@@ -629,6 +663,8 @@ export const mcpBookings = defineQuery({
           consentProven,
           deal: r.deal_id !== null && r.deal_title !== null && r.deal_stage !== null && r.deal_status !== null ? { id: r.deal_id, title: plainLine(r.deal_title, TEXT_MAX), stage: plainLine(r.deal_stage, TEXT_MAX), status: r.deal_status } : null,
           meetingState: r.meeting_state,
+          noShowAt: r.no_show_at === null ? null : iso(r.no_show_at),
+          rebookInvitedAt: r.rebook_invited_at === null ? null : iso(r.rebook_invited_at),
         };
       },
     );

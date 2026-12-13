@@ -12,7 +12,7 @@ import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
 import { emailEngageProposalCommands } from '@ludy/mod-email';
-import { postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
+import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
 const PROPOSED = {
@@ -84,6 +84,14 @@ const SPECS: readonly ToolSpec[] = [
       HOW,
   },
   {
+    command: 'kernel.conversation.request_info_approved',
+    tool: 'ludy_conversation_request_info',
+    title: 'Propose sending the Zalo OA share-info card',
+    description:
+      'Proposes sending the organization\'s fixed Zalo OA share-info card (request_user_info) in a Zalo OA direct thread (conversationId from ludy_conversations_list) so the customer can share their name, phone, and address with Decree 13 consent. Takes no custom text: the card always uses the fixed owner-configured title and subtitle stored in Ludy settings, never AI text. Only available on active Zalo OA direct threads inside the 48-hour free reply window; refused at approval otherwise.' +
+      HOW,
+  },
+  {
     command: 'crm.quote.send_approved',
     tool: 'ludy_quote_send',
     title: 'Propose sending a quote',
@@ -97,6 +105,15 @@ const SPECS: readonly ToolSpec[] = [
     title: 'Propose recording that a customer accepted a quote',
     description:
       'Proposes recording that the customer accepted a SENT quote, which creates the sales order when a person approves (quoteId and `version` from ludy_quote: the version you read; messageId: the id of the customer\'s own message (from ludy_conversation) in which they say yes, which a person reads beside the quote. It must be an incoming message in a thread a person linked to the quote\'s customer, written after the quote was last sent; otherwise it is refused then. acceptedOn: the day the customer said yes, optional, never after today; acceptedVia: chat, email, phone, in_person or other, optional). A quote that expired, was edited, replaced or already decided is refused then. Never propose it for a message that only asks a question or negotiates.' + HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.event_type.create_approved',
+    tool: 'ludy_booking_type_create',
+    title: 'Propose creating a booking event type',
+    description:
+      'Proposes creating a public booking event type for the organization (all arguments optional: leave empty `{}` to propose the default 30-minute type derived from the organization\'s name and slug, with default working hours, 2-hour minimum notice, 30-day booking horizon, and in-person format; or pass optional title, slug, durationMin, minNoticeMin, horizonDays, locationKind ("in_person", "phone", or "video"), locationValue, or description). The event type is created with the approving owner or admin as host only when a person approves, and remains editable later in Ludy settings; after approval you can read its slug via ludy_booking_slots and propose sharing its link via ludy_conversation_reply.' +
+      HOW,
     module: 'crm',
   },
   {
@@ -120,6 +137,15 @@ const SPECS: readonly ToolSpec[] = [
     tool: 'ludy_booking_cancel',
     title: 'Propose cancelling a booking',
     description: 'Proposes cancelling a confirmed booking that has not started (bookingId from ludy_bookings_list). The guest is mailed the cancellation when a person approves.' + HOW,
+    module: 'crm',
+  },
+  {
+    command: 'crm.booking.rebook_invite_approved',
+    tool: 'ludy_booking_rebook_invite',
+    title: 'Propose sending a rebook invite email for a missed or cancelled booking',
+    description:
+      'Proposes sending ONE rebook invite email to the guest of a no_show or cancelled booking (bookingId from ludy_bookings_list; optional short note up to 500 characters) using Ludy\'s fixed template and the active event type\'s public booking link. Use after `engage.booking_no_show` or a cancellation when `rebookInvitedAt` is null. When a person approves, Ludy refuses if the booking already received a rebook invite, the event type is inactive, the guest has no valid email, or the address is suppressed or unsubscribed (fail-closed).' +
+      HOW,
     module: 'crm',
   },
   {
@@ -185,11 +211,29 @@ const SPECS: readonly ToolSpec[] = [
     module: 'social',
   },
   {
+    command: 'social.occasion.pack_apply_approved',
+    tool: 'ludy_occasion_pack_apply',
+    title: 'Propose applying an occasion campaign pack',
+    description:
+      'Proposes the Social part of an occasion campaign pack (Tết, 8/3, 20/10 or Black Friday; occasion and `on`, the occasion\'s own date from ludy_social_occasions) as ONE card a person approves once: it creates the pack label and a calendar note for the day (if missing), puts the label on the posts you name (postIds: up to 20 draft or scheduled posts of the org, from ludy_social_posts_list), adds up to 10 more calendar notes (each `on` within 60 days of the occasion, a short title) and up to 10 ideas (title, optional note) to the ideas backlog. Draft the posts first (ludy_social_draft_create), then propose the pack with their ids. A post that is gone, archived or already published when the person approves is skipped and reported; the rest still applies. It sends and spends nothing; each post still needs its own approval to be scheduled (ludy_post_submit).' +
+      HOW,
+    module: 'social',
+  },
+  {
     command: 'email.campaign.schedule_approved',
     tool: 'ludy_email_campaign_schedule',
     title: 'Propose sending an Email campaign',
     description:
       'Proposes sending an Email campaign that a person has ALREADY approved (id from ludy_email_campaigns, a campaign whose status is "approved": you cannot approve a campaign, and a campaign changed after its approval needs a new approval first). `sendAt` is an optional ISO time with an offset, at most 90 days ahead; leave it out to ask for the send as soon as a person approves. Customer-facing and not undoable: the campaign goes to the people of its audience who agreed to its topic, exactly as it stands when a person approves. A person must approve this proposal in Ludy; a `sendAt` that has passed by then refuses it. The sender domain, the guard, the content checks and the four-eyes rule are judged then, and the consent of each recipient, the 3-mails-in-24-hours rule and the daily cap are judged as each mail leaves.' +
+      HOW,
+    module: 'email',
+  },
+  {
+    command: 'email.contact.invite_approved',
+    tool: 'ludy_email_contact_invite',
+    title: 'Propose inviting a chat contact to double opt-in for Email',
+    description:
+      'Proposes sending ONE double opt-in confirmation email to a contact (partyId) for a marketing topic (topicId from ludy_email_topics), optionally citing their inbound chat message (messageId). Uses basis double_opt_in ONLY: it never subscribes a contact directly. Once a person approves in Ludy, Ludy queues the confirmation email and the subscription stays pending until the customer clicks the confirmation link (suppressed addresses are never emailed).' +
       HOW,
     module: 'email',
   },
@@ -245,7 +289,7 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
-const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
+const TWINS = new Map<string, { input: unknown }>([...conversationProposalCommands, ...crmEngageProposalCommands, postSubmitApproved, variantScheduleApproved, occasionPackApplyApproved, ...emailEngageProposalCommands, ...adsEngageProposalCommands].map((c) => [c.name, c]));
 
 // The JSON Schema a tool's arguments are advertised with, from the same zod schema that checks them.
 const schemaOf = (schema: z.ZodType): Record<string, unknown> => {

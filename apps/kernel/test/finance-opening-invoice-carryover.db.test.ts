@@ -336,4 +336,88 @@ suite('opening invoice carry-over after opening entry reversal (#6906)', () => {
     await expect(preview(other.entity, other.owner, other.orgId)).rejects.toMatchObject({ code: 'OPENING_INVOICE_NO_OPENING_ENTRY', status: 409 });
     await expect(preview(branch, other.owner, other.orgId)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
   });
+
+  it('serializes opening_invoice.carry_over with opening_invoice.replace via per-line advisory locks (#8547)', async () => {
+    const setupEntity = async (label: string) => {
+      const entityId = String(
+        (
+          await admin((c) =>
+            c.query<{ id: string }>(`INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, $2, 'branch', $3) RETURNING id`, [o.orgId, label, o.owner]),
+          )
+        ).rows[0]?.id,
+      );
+      const p1 = await party(`Khach ${label} 1`);
+      const p2 = await party(`Nha cung cap ${label} 2`);
+      const lines: Line[] = [
+        { account: '131', debit: '1000000', party: p1 },
+        { account: '331', credit: '600000', party: p2 },
+        { account: '421', credit: '400000' },
+      ];
+      const oldId = await postEntry('finance.opening_balance', '2025-12-31', lines, null, entityId);
+      await replace({ legalEntityId: entityId, partyId: p1, accountCode: '131', invoices: [{ invoiceNumber: 'CARRY-1', issueDate: '2025-10-10', dueDate: null, amount: '400000' }] });
+      await replace({ legalEntityId: entityId, partyId: p2, accountCode: '331', invoices: [{ invoiceNumber: 'CARRY-2', issueDate: '2025-10-11', dueDate: null, amount: '300000' }] });
+      await postEntry(
+        'finance.reversal',
+        '2025-12-31',
+        lines.map((l) => ({ account: l.account, debit: l.credit ?? '0', credit: l.debit ?? '0', party: l.party ?? null })),
+        oldId,
+        entityId,
+      );
+      const newId = await postEntry('finance.opening_balance', '2025-12-31', lines, null, entityId);
+      return { entityId, newId, p1, p2 };
+    };
+
+    // 1. Deterministic lock serialization: holding the per-line advisory lock for line 1 blocks carry_over until
+    // the holder commits its invoice, after which carry_over sees already_has_invoices for line 1 and only carries line 2.
+    const det = await setupEntity('LockDet');
+    const holder = new pg.Client({ connectionString: adminUrl });
+    await holder.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))`, [`finance.opening_invoice:${o.orgId}:${det.newId}:1`]);
+
+      let settled = false;
+      const carryPromise = carryOver(det.entityId, o.owner).finally(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(settled).toBe(false);
+
+      // Holder writes an invoice for line 1 and commits, simulating opening_invoice.replace winning the lock.
+      await holder.query(
+        `INSERT INTO ludy_finance.opening_invoice (org_id, legal_entity_id, entry_id, line_no, invoice_number, issue_date, due_date, amount, created_by)
+         VALUES ($1, $2, $3, 1, 'MANUAL-1', '2025-10-01', null, 500000, $4)`,
+        [o.orgId, det.entityId, det.newId, o.owner],
+      );
+      await holder.query('COMMIT');
+
+      const res = await carryPromise;
+      expect(res.carriedCount).toBe(1);
+      expect(res.skippedCount).toBe(1);
+      expect(res.skipped.map((s) => [s.invoiceNumber, s.reason])).toEqual([['CARRY-1', 'already_has_invoices']]);
+    } finally {
+      await holder.end();
+    }
+
+    const detList = await list(det.entityId);
+    expect(detList.lines.find((l) => l.partyId === det.p1)?.invoices.map((i) => i.invoiceNumber)).toEqual(['MANUAL-1']);
+    expect(detList.lines.find((l) => l.partyId === det.p2)?.invoices.map((i) => i.invoiceNumber)).toEqual(['CARRY-2']);
+
+    // 2. Concurrent carry_over + replace on the same target line: both succeed cleanly with no error or duplicates.
+    const conc = await setupEntity('LockConc');
+    const [carryRes, replaceRes] = await Promise.all([
+      carryOver(conc.entityId, o.owner),
+      replace({
+        legalEntityId: conc.entityId,
+        partyId: conc.p1,
+        accountCode: '131',
+        invoices: [{ invoiceNumber: 'REPL-1', issueDate: '2025-10-05', dueDate: null, amount: '600000' }],
+      }),
+    ]);
+    expect(replaceRes).toMatchObject({ count: 1, invoicedAmount: '600000' });
+    expect(carryRes.carriedCount + carryRes.skippedCount).toBe(2);
+    const concList = await list(conc.entityId);
+    expect(concList.lines.find((l) => l.partyId === conc.p1)?.invoices.map((i) => i.invoiceNumber)).toEqual(['REPL-1']);
+    expect(concList.lines.find((l) => l.partyId === conc.p2)?.invoices.map((i) => i.invoiceNumber)).toEqual(['CARRY-2']);
+  });
 });

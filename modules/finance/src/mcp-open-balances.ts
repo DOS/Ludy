@@ -11,8 +11,7 @@ import { sql } from 'kysely';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { SUPPLIER_PAYMENT_COMMAND } from '@ludy/kernel-contract';
-import { daysBetween } from './domain/payment-reminder.ts';
-import { wholeOrgEntity } from './mcp-whole-org.ts';
+import { companyGrantOnly, wholeOrgEntity } from './mcp-whole-org.ts';
 import { databaseToday } from './period-lock.ts';
 import { loadCustomers } from './payment-reminders.ts';
 
@@ -76,10 +75,11 @@ export const mcpOpenBalances = defineQuery({
   access: GRANTORS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpOpenBalances> => {
+    companyGrantOnly(ctx);
     const entity = await wholeOrgEntity(ctx);
     const today = await databaseToday(ctx.trx);
-    const list: Accum[] = [];
     if (input.side === 'receivable') {
+      const list: Accum[] = [];
       for (const c of await loadCustomers(ctx, entity, today)) {
         const a: Accum = { partyId: c.partyId, name: line(c.name), buckets: empty(), count: c.receivable.open.length, oldest: Number.NEGATIVE_INFINITY };
         for (const i of c.receivable.open) {
@@ -91,31 +91,76 @@ export const mcpOpenBalances = defineQuery({
         a.buckets.notYet = a.buckets.notYet.plus(c.receivable.other);
         if (a.count > 0 || c.receivable.other !== '0') list.push(a);
       }
-    } else {
-      const { rows } = await sql<{ party_id: string; name: string | null; invoice_date: string; total: string }>`
-        SELECT coalesce(x.duplicate_of, x.id)::text AS party_id, k.name, d.invoice_date::text AS invoice_date, d.total::text AS total
-          FROM ludy_finance.purchase_document d
-          JOIN ludy_kernel.party x ON x.org_id = d.org_id AND x.id = d.party_id
-          JOIN ludy_kernel.party k ON k.org_id = x.org_id AND k.id = coalesce(x.duplicate_of, x.id)
-         WHERE d.org_id = ${ctx.orgId}::uuid AND d.legal_entity_id = ${entity}::uuid AND d.direction = 'purchase' AND d.total > 0
-           AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
-           AND NOT EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid'))
-           AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = d.org_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending'
-                             AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text)`.execute(ctx.trx);
-      const byParty = new Map<string, Accum>();
-      for (const r of rows) {
-        const a = byParty.get(r.party_id) ?? { partyId: r.party_id, name: line(r.name ?? ''), buckets: empty(), count: 0, oldest: Number.NEGATIVE_INFINITY };
-        const days = daysBetween(r.invoice_date, today);
-        const key = bucketOf(days);
-        a.buckets[key] = a.buckets[key].plus(money(r.total));
-        a.count += 1;
-        a.oldest = Math.max(a.oldest, days);
-        byParty.set(r.party_id, a);
-      }
-      list.push(...byParty.values());
+      list.sort((p, q) => q.oldest - p.oldest || (p.partyId < q.partyId ? -1 : 1));
+      const parties = list.slice(0, input.limit).map(finish);
+      return { side: 'receivable', basis: 'due_date', asOf: today, parties, total: list.length, truncated: list.length > parties.length };
     }
-    list.sort((p, q) => q.oldest - p.oldest || (p.partyId < q.partyId ? -1 : 1));
-    const parties = list.slice(0, input.limit).map(finish);
-    return { side: input.side, basis: input.side === 'receivable' ? 'due_date' : 'invoice_date', asOf: today, parties, total: list.length, truncated: list.length > parties.length };
+    const { rows } = await sql<{
+      party_id: string;
+      name: string | null;
+      invoice_count: number;
+      not_yet: string;
+      d1_to_30: string;
+      d31_to_60: string;
+      d61_to_90: string;
+      over_90: string;
+      total_parties: number;
+    }>`
+      WITH grouped AS (
+        SELECT
+          coalesce(x.duplicate_of, x.id)::text AS party_id,
+          k.name,
+          count(*)::int AS invoice_count,
+          max(${today}::date - d.invoice_date)::int AS oldest,
+          coalesce(sum(d.total) FILTER (WHERE (${today}::date - d.invoice_date) <= 0), 0)::text AS not_yet,
+          coalesce(sum(d.total) FILTER (WHERE (${today}::date - d.invoice_date) BETWEEN 1 AND 30), 0)::text AS d1_to_30,
+          coalesce(sum(d.total) FILTER (WHERE (${today}::date - d.invoice_date) BETWEEN 31 AND 60), 0)::text AS d31_to_60,
+          coalesce(sum(d.total) FILTER (WHERE (${today}::date - d.invoice_date) BETWEEN 61 AND 90), 0)::text AS d61_to_90,
+          coalesce(sum(d.total) FILTER (WHERE (${today}::date - d.invoice_date) > 90), 0)::text AS over_90
+        FROM ludy_finance.purchase_document d
+        JOIN ludy_kernel.party x ON x.org_id = d.org_id AND x.id = d.party_id
+        JOIN ludy_kernel.party k ON k.org_id = x.org_id AND k.id = coalesce(x.duplicate_of, x.id)
+       WHERE d.org_id = ${ctx.orgId}::uuid AND d.legal_entity_id = ${entity}::uuid AND d.direction = 'purchase' AND d.total > 0
+         AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)
+         AND NOT EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid'))
+         AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = d.org_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending'
+                           AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text)
+       GROUP BY coalesce(x.duplicate_of, x.id), k.name
+      )
+      SELECT
+        party_id,
+        name,
+        invoice_count,
+        not_yet,
+        d1_to_30,
+        d31_to_60,
+        d61_to_90,
+        over_90,
+        count(*) OVER ()::int AS total_parties
+      FROM grouped
+      ORDER BY oldest DESC, party_id ASC
+      LIMIT ${input.limit}`.execute(ctx.trx);
+    const parties: McpBalanceRow[] = rows.map((r) => {
+      const notYet = money(r.not_yet);
+      const d1to30 = money(r.d1_to_30);
+      const d31to60 = money(r.d31_to_60);
+      const d61to90 = money(r.d61_to_90);
+      const over90 = money(r.over_90);
+      return {
+        partyId: r.party_id,
+        name: line(r.name ?? ''),
+        open: notYet.plus(d1to30).plus(d31to60).plus(d61to90).plus(over90).toFixed(),
+        buckets: {
+          notYet: notYet.toFixed(),
+          d1to30: d1to30.toFixed(),
+          d31to60: d31to60.toFixed(),
+          d61to90: d61to90.toFixed(),
+          over90: over90.toFixed(),
+        },
+        invoiceCount: r.invoice_count,
+      };
+    });
+    const total = rows[0]?.total_parties ?? 0;
+    return { side: 'payable', basis: 'invoice_date', asOf: today, parties, total, truncated: total > parties.length };
   },
 });

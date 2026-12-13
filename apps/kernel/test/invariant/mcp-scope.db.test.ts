@@ -136,6 +136,8 @@ const REACHABLE = [
   'crm.mcp.booking_slots:ludy.read',
   // Shared Zalo ZNS cap/usage/enabled order notice types for a company grant's owner or admin only (#8178; graduated from CRM_READS in Step 1). Pinned in test/invariant/mcp-zns-status.db.test.ts.
   'crm.mcp.zns_status:ludy.read',
+  // Deterministic weekly sales summary (#8181; graduated from CRM_READS in Step 1, step 0 was #8497): Monday..Sunday Vietnam-calendar counts, decimal-string money per currency, open deals by stage, and top 5 largest stale deal IDs (zero PII); member-bound grants read strictly what their member may read under RLS. Pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
+  'crm.mcp.sales_week_summary:ludy.read',
   // The Hộp thư conversations, read inside the sealed grant contexts of #3858 slice b (a company grant the whole org, a member-bound grant what its member may read), as paged allowlist projections. They are
   // named `kernel.mcp.*` on purpose: the check below keeps every `kernel.conversation.*` and `kernel.inbox*` name, the screens' own queries, out of a grant's reach. Pinned in
   // test/invariant/mcp-conversation-reads.db.test.ts.
@@ -159,8 +161,16 @@ const REACHABLE = [
   // - `kernel.mcp.review_links`: active Google Business Profile location review links (`https://search.google.com/local/writereview?placeid=<id>`) with `tainted: true` only (never tokens, external account ids, or customer PII).
   // Both are owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
   'crm.wake.review_asks:ludy.read',
+  // Customer due-back reminder wake read (#8179, graduated from Step 0 #8413): ids and Vietnam dueOn calendar day only for `engage.customer_due_back`
+  // (never customer names, contact details, booking notes, or event type titles). Owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
+  'crm.wake.due_back:ludy.read',
+  // Referral won wake read (#8184, graduated from Step 0 #8520): deal id, referrer party id, and Vietnam wonOn calendar day only for `engage.referral_won`
+  // (never customer names, referrer names, deal titles, or amounts). Owner/admin company grants alone; pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
+  'crm.wake.referrals:ludy.read',
   'kernel.mcp.review_links:ludy.read',
   'social.wake.facts:ludy.read',
+  // Per-org switched-off campaign pack occasions (#8318, graduated from Step 0 #8377): ids-only list of switched-off occasion words (`tet`, `women_day`, `vietnam_women_day`, `black_friday`), for a company grant of an owner or admin only (never tenant text or another org's switches). Pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
+  'social.wake.occasions:ludy.read',
   'kernel.wake.channels:ludy.read',
   // Meta Lead Ads wake read for Dy (#8175 PR 2, graduated from Step 0 #8246): newly arrived open `kind = 'lead'` threads in the last 24 hours,
   // returning conversation id and opened timestamp only (never customer name, phone, email, or form answers). Company grants alone; pinned in test/invariant/mcp-wake-lead-new.db.test.ts.
@@ -190,6 +200,10 @@ const REACHABLE = [
   'notes.mcp.my_notes:ludy.member.read',
   // Zalo OA follower broadcast counts-only audience read (#8182, graduated from KERNEL_READS_PENDING): company grants (owner/admin) only; pinned in mcp-zalo-broadcast.db.test.ts.
   'kernel.mcp.zalo_audience:ludy.read',
+  // Zalo OA share-info card wake read (#8183, graduated from KERNEL_WAKE_READS_PENDING): ids and sharedAt only for engage.contact_shared (never phone, name, address, or purpose text); company grants (owner/admin) alone; pinned in mcp-zalo-share-info.db.test.ts.
+  'kernel.wake.contact_shares:ludy.read',
+  // Email missing-welcome wake read (#8187, graduated from EMAIL_READS): ids and Vietnam week Monday only for engage.email_welcome_missing (zero PII); company grants (owner/admin) alone; pinned in mcp-email-welcome-optout.db.test.ts.
+  'email.wake.facts:ludy.read',
 ];
 // The cross-app signals (Vy V4 and V5, #2967 and #2969) may join the set, each one when its line has reviewed what it returns: the kernel rules and the line reads they
 // call (a query run inside a query keeps the caller's identity, so a rule over MCP needs every read it calls to declare the scope as well). They are optional here so each can land
@@ -235,14 +249,13 @@ const SIGN_READS: readonly string[] = [];
 // `social.mcp.media_library` and `social.mcp.brand_context` (#6819): graduated into REACHABLE in step 1; pinned in test/invariant/mcp-social-media-brand.db.test.ts.
 // `social.mcp.occasions` (#8177, step 0): the upcoming Vietnamese occasions of the pack (Tết, 8/3, 20/10, Black Friday; at most 90 days ahead) as an id, a day, the days to go and the name of the pack label, for a company grant holding `ludy.social.draft`
 // (the same listing rule as `ludy_social_brand_context`); every date comes from `occasions.ts`, never typed, and it reads no tenant row. Optional here before Step 1 registers it; graduated into REACHABLE in step 1 (#8177).
-// `social.wake.occasions` (#8318, step 0): ids-only list of campaign pack occasion words (`tet`, `women_day`, `vietnam_women_day`, `black_friday`) switched off by the org, for a company grant of an owner or admin only (never tenant text or another org's switches). Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
+// `social.wake.occasions` (#8318): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-social-occasions.db.test.ts.
 const SOCIAL_READS: readonly string[] = [
   'social.mcp.channels:ludy.read',
   'social.mcp.change_requests:ludy.read',
-  'social.wake.occasions:ludy.read',
 ];
 
-// Graduated into REACHABLE in #6824 step 1; pinned in test/invariant/mcp-email-segment-presets.db.test.ts.
+// Graduated into REACHABLE in #6824 and #8187 step 1 (`email.wake.facts:ludy.read`, pinned in test/invariant/mcp-email-welcome-optout.db.test.ts).
 const EMAIL_READS: readonly string[] = [];
 
 // Graduated into REACHABLE in #6825 step 1; pinned in test/invariant/mcp-ads-attribution.db.test.ts.
@@ -257,15 +270,15 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.wake.shipments:ludy.read` (#8176): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-shipments.db.test.ts.
 // `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
+// `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
+// `crm.mcp.sales_week_summary:ludy.read` (#8181): graduated into REACHABLE in Step 1 (Step 0 was #8497); pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
+// `crm.wake.referrals:ludy.read` (#8184): graduated into REACHABLE in Step 1 (Step 0 was #8520); pinned in test/invariant/mcp-wake-crm-referrals.db.test.ts.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
 ];
 
-// `kernel.wake.leads:ludy.read` graduated into REACHABLE in #8175 PR 2 Step 1 (step 0 was #8246).
-// #8183 (Zalo OA share-info card, step 0): `kernel.wake.contact_shares:ludy.read` is the ids-only wake read run by the wake sweep as a company grant for `engage.contact_shared` (shareId, conversationId, partyId, and sharedAt only; never phone, name, address, or purpose text), for a company grant's owner or admin only. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
-const KERNEL_WAKE_READS_PENDING: readonly string[] = [
-  'kernel.wake.contact_shares:ludy.read',
-];
+// `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
+const KERNEL_WAKE_READS_PENDING: readonly string[] = [];
 
 // `kernel.mcp.review_links:ludy.read` (#8180) and `kernel.mcp.zalo_audience:ludy.read` (#8182) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
 const KERNEL_READS_PENDING: readonly string[] = [];
@@ -308,16 +321,21 @@ const ENGAGE_WRITES: readonly string[] = [
   'crm.mcp.next_step_snooze:ludy.engage.write',
   // Proposal-free GHN fee quote request (#8195, S3; graduated from step 0 #8232): inserts a `status = 'quoting'` row on `ludy_crm.sales_order_shipment` (no outbox emit, no carrier create) so Dy reads a server-owned GHN quote before proposing shipment creation.
   'crm.mcp.order_shipment_quote:ludy.engage.write',
+  // Booking no-show mark/undo and manual deal link (#8185, graduated from step 0 #8418): narrow R1 internal updates on `ludy_crm.booking`; pinned in mcp-engage-write.db.test.ts.
+  'crm.mcp.booking_mark_no_show:ludy.engage.write',
+  'crm.mcp.booking_link_deal:ludy.engage.write',
   'email.mcp.campaign_draft_save:ludy.engage.write',
   'email.mcp.template_draft_save:ludy.engage.write',
   // The narrow revision of an AI campaign draft a person sent back (#6590, owner decision 2026-12-05; test/invariant/mcp-email-campaign-revise.db.test.ts): the guard lets the sealed context UPDATE the subject and blocks of a draft this very grant made, while it is sent back.
   'email.mcp.campaign_revise:ludy.engage.write',
+  // Narrow R1 opt-out-only write twin (#8187, graduated from Step 0 #8512; test/invariant/mcp-email-welcome-optout.db.test.ts): records chat refusal with inbound messageId evidence and suppresses marketing email; never opts anyone in.
+  'email.mcp.opt_out:ludy.engage.write',
   'ads.mcp.campaign_draft_save:ludy.ads.draft',
 ];
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Graduated into ENGAGE_WRITES in #8195 Step 1 (`crm.mcp.order_shipment_quote`) and #8175 PR 2 Step 1 (`kernel.mcp.conversation_set_intent`); the list stays, empty, as the other graduated lists do.
+// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`); the list stays, empty, as the other graduated lists do.
 const ENGAGE_WRITES_PENDING: readonly string[] = [];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
@@ -387,12 +405,18 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'crm.order.zns_notify_approved': 'ludy.engage.write',
     // #8182 (graduated from PROPOSALS_PENDING): the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown; it runs only from an approved proposal, as the approver.
     'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
-    // #8311: proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click.
-    'kernel.party.fill_contact_approved': 'ludy.engage.write',
-    // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window; it runs only from an approved proposal, as the approver.
-    'kernel.conversation.request_info_approved': 'ludy.engage.write',
-    // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
+    // #8177: the pack-level twin that applies an approved occasion campaign pack (the label on draft or queued posts, calendar notes, ideas) in one approval; it runs only from an approved proposal, as the approver.
     'social.occasion.pack_apply_approved': 'ludy.engage.write',
+    // #8183 (graduated from PROPOSALS_PENDING): the twin that sends the fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active 48h free reply window; it runs only from an approved proposal, as the approver.
+    'kernel.conversation.request_info_approved': 'ludy.engage.write',
+    // #8185 (graduated from PROPOSALS_PENDING): the twin that queues one rebook invite email for a no-show or cancelled booking; it runs only from an approved proposal, as the approver.
+    'crm.booking.rebook_invite_approved': 'ludy.engage.write',
+    // #8207 (graduated from PROPOSALS_PENDING): the twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin); it runs only from an approved proposal, as the approver.
+    'crm.event_type.create_approved': 'ludy.engage.write',
+    // #8187 (graduated from PROPOSALS_PENDING): the twin that queues one double opt-in invitation email for a chat contact (basis `double_opt_in` only, subscription stays `pending` until confirmed); it runs only from an approved proposal, as the approver.
+    'email.contact.invite_approved': 'ludy.engage.write',
+    // #8311 (graduated from PROPOSALS_PENDING): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click.
+    'kernel.party.fill_contact_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
@@ -425,7 +449,7 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
       const disallowedNotes = q.name.startsWith('notes.') && q.name !== 'notes.mcp.my_notes';
       expect(disallowedNotes || q.name.startsWith('kernel.member_vy.') || q.name.startsWith('kernel.inbox') || q.name.startsWith('kernel.conversation.'), q.name).toBe(false);
       if (q.name === 'notes.mcp.my_notes') expect((q as { mcp: { scope: string } }).mcp.scope, q.name).toBe('ludy.member.read');
-      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares') expect(q.access, q.name).toEqual(['owner', 'admin']);
+      if (q.name === 'crm.mcp.zns_status' || q.name === 'crm.wake.review_asks' || q.name === 'crm.wake.due_back' || q.name === 'crm.wake.referrals' || q.name === 'kernel.mcp.review_links' || q.name === 'kernel.mcp.zalo_audience' || q.name === 'finance.mcp.marketplace_order' || q.name === 'social.wake.occasions' || q.name === 'kernel.wake.contact_shares' || q.name === 'email.wake.facts') expect(q.access, q.name).toEqual(['owner', 'admin']);
     }
   });
 
@@ -595,8 +619,8 @@ suite('an MCP grant past the HTTP edge: scope, standing and storage (#2975)', ()
         });
       }
     }
-    // Step 0 (#8318): once social.wake.occasions is registered, pin that a company grant of the owner reads the org's switched-off occasions while the same owner's member-bound grant and browser sessions (owner and member) are refused 403.
-    if (socialQueries.some((q) => q.name === 'social.wake.occasions')) {
+    // Step 1 (#8318, graduated from #8377): pin that a company grant of the owner reads the org's switched-off occasions while the same owner's member-bound grant and browser sessions (owner and member) are refused 403.
+    {
       const memberGrant = randomUUID();
       await admin(async (c) => {
         await c.query(`UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1`, [orgA]);

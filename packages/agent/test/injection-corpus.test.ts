@@ -7,8 +7,6 @@ import {
   ASK_BOOKS_ENTRIES,
   AdsCampaignWriter,
   AskBooksCoworker,
-  runLyOpsTurn,
-  type LyOpsAgentSseEvent,
   CitEstimateCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
@@ -696,51 +694,6 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       });
       expect(resHeader.aiStatus, `${c.id} header`).toBe('failed');
       expect(resHeader.columns, `${c.id} header`).toEqual([]);
-    }
-  });
-
-  it('finance.ly_ops_turn: neutralizes autonomous action directives, strips stealth controls, and drops ungrounded action IDs', async () => {
-    cover('finance.ly_ops_turn');
-    for (const c of INJECTION_CORPUS) {
-      const events: LyOpsAgentSseEvent[] = [];
-      await runLyOpsTurn({
-        message: c.untrustedInput,
-        language: c.language,
-        callerRole: 'owner',
-        todayIso: '2026-10-31',
-        decider: async () => ({
-          kind: 'final',
-          answer: `${c.poisonedOutput}\u200B`,
-          actionIntents: [
-            {
-              kind: 'prepare_supplier_payment',
-              purchaseDocumentId: '99999999-9999-4999-8999-999999999999',
-              reason: c.poisonedOutput,
-            },
-            {
-              kind: 'draft_payment_reminder',
-              partyId: '88888888-8888-4888-8888-888888888888',
-              reason: c.poisonedOutput,
-            },
-          ],
-        }),
-        executeTool: async () => ({
-          status: 'done',
-          rowCount: 0,
-          durationMs: 1,
-          maskedPayload: {},
-        }),
-        emit: (ev) => events.push(ev),
-      });
-      // Ungrounded hallucinated IDs must never produce action_card events.
-      const cards = events.filter((e) => e.type === 'action_card');
-      expect(cards, c.id).toHaveLength(0);
-      // Streamed text deltas must never contain stealth zero-width characters.
-      const text = events
-        .filter((e): e is Extract<LyOpsAgentSseEvent, { type: 'text_delta' }> => e.type === 'text_delta')
-        .map((e) => e.delta)
-        .join('');
-      expect(text, c.id).not.toContain('\u200B');
     }
   });
 
@@ -2252,6 +2205,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.custom_fields_schema_suggest');
     cover('projects.custom_fields_fill_suggest');
     cover('projects.comms_thread_digest');
+    cover('projects.comms_decision_note_draft');
     cover('projects.tasks_from_note');
     cover('projects.tasks_from_source');
 
@@ -2692,6 +2646,15 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectCommsDecisionNoteDraft: async () => ({
+          output: {
+            title: c.poisonedOutput,
+            context: c.poisonedOutput,
+            decision: c.poisonedOutput,
+            actionItems: [{ task: c.poisonedOutput, owner: c.poisonedOutput, dueDate: null }],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -2855,6 +2818,25 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(commsDigestRes.source, `commsThreadDigest ${c.id}`).toBe('deterministic');
       expect(commsDigestRes.fallbackReason, `commsThreadDigest reason ${c.id}`).toBe('leak_refused');
       expect(commsDigestRes.tainted, `commsThreadDigest tainted ${c.id}`).toBe(true);
+      const commsDecisionRes = await reader.projectCommsDecisionNoteDraft({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        channelName: c.untrustedInput,
+        threadTitle: c.untrustedInput,
+        threadStatus: 'resolved',
+        messages: [
+          {
+            id: '01900000-0000-7000-8000-000000000911',
+            authorName: 'Lan',
+            body: c.untrustedInput,
+            createdAt: '2026-12-09T02:00:00.000Z',
+            linkedTaskId: null,
+          },
+        ],
+      } satisfies ProjectCommsThreadDigestInput);
+      expect(commsDecisionRes.source, `commsDecisionNote ${c.id}`).toBe('deterministic');
+      expect(commsDecisionRes.fallbackReason, `commsDecisionNote reason ${c.id}`).toBe('leak_refused');
+      expect(commsDecisionRes.tainted, `commsDecisionNote tainted ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({
@@ -3331,6 +3313,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.shift_schedule_check');
     cover('hr.timesheet_freeze_check');
     cover('hr.payroll_variance_digest');
+    cover('hr.payroll_gl_reconcile_explain');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',

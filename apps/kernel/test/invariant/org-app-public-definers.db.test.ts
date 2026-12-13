@@ -46,52 +46,7 @@ interface PendingEntry {
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
 // so `Invariant suite (from base)` stays green while step 2 lands its migration/caller, then promote in step 3.
 // Every entry must cite an issue (#NNN) in `reason` and carry a YYYY-MM-DD `expires` date (expired entries fail CI).
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_notes.note_share_link_view(text)',
-    app: 'notes',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'notes-share-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 public read-only note share link view definer gated via publicPageAllowed in notes-share-link.ts)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_notes.note_share_link_open(text,text)',
-    app: 'notes',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'notes-share-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 OTP-verified note share link open definer gated via publicPageAllowed in notes-share-link.ts)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_notes.note_share_otp_request(text,text,text,text,text)',
-    app: 'notes',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'notes-share-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 public note share link OTP request definer gated via publicPageAllowed in notes-share-link.ts)',
-    expires: '2027-01-31',
-  },
-  {
-    fn: 'ludy_notes.note_share_otp_verify(text,text,text,text)',
-    app: 'notes',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'notes-share-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 public note share link OTP verify definer gated via publicPageAllowed in notes-share-link.ts)',
-    expires: '2027-01-31',
-  },
-];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -100,22 +55,9 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   [
-    'ludy_ads.autoboost_release_posts(uuid)',
-    'sealed-context release of one automated Boost rule\'s inert post rows (refused, or launched with a launch a switch-off cancelled): needs ctx_org_id, a user actor who approved the rule in this very transaction (approved_at is not before the transaction start) and the caller\'s legal-entity scope; reached only inside the Runtime-gated ads.autoboost.enable execution',
-    { reason: '#8201 (autoboost refused posts and re-approval release, step 1; the migration lands in the follow-up PR)', expires: '2027-01-31' },
-  ],
-  [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
     BOT_RTMS_PENDING,
-  ],
-  [
-    'ludy_notes.personal_erase_note_share_machinery(text)',
-    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
-    {
-      reason: 'Two-step pre-registration for #8344 (Wave 17A Slice 2 PDPL erasure definer for MACHINERY table ludy_notes.note_share_otp)',
-      expires: '2027-01-31',
-    },
   ],
 ];
 
@@ -219,6 +161,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_otp_request(text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_otp_verify(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_feedback_submit(text,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_deliverable_download(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.project_intake_form_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_find(text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.github_webhook_hook_put(uuid,text,integer,text,text,text,bytea)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-github-webhook.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_careers_resolve_opening(text,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-careers-http.ts', secdef: true, appExecutable: true },
@@ -233,6 +178,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.campaign_click_resolve(uuid,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'email-click.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.public_page_org(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.todo_feed_events(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-todo-feed.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.note_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.note_share_link_open(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.note_share_otp_request(text,text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_notes.note_share_otp_verify(text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_resolve(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_interview_booking_consume(text,timestamp with time zone,timestamp with time zone)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-interview-booking-http.ts', secdef: true, appExecutable: true },
@@ -246,6 +195,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
 const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_ads.account_history_delete(uuid,boolean,date)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_ads.autoboost_committed(uuid,date,date)', 'sealed-context helper summing the ledger commitments of one automated Boost rule (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)'],
+  ['ludy_ads.autoboost_release_posts(uuid)', 'sealed-context release of one automated Boost rule\'s inert post rows (refused, or launched with a launch a switch-off cancelled): needs ctx_org_id, a user actor who approved the rule in this very transaction (approved_at is not before the transaction start) and the caller\'s legal-entity scope; reached only inside the Runtime-gated ads.autoboost.enable execution'],
   ['ludy_ads.autoboost_standing_now(uuid)', 'sealed-context helper answering whether a rule still has its standing approval (requires ctx_org_id; reached only inside Runtime-gated ads autoboost commands and queries)'],
   ['ludy_ads.autoboost_within_cap(uuid,numeric,date,date)', 'sealed-context helper judging one boost against the monthly cap under the org lock (requires ctx_org_id; reached only inside the Runtime-gated ads.autoboost.run_one)'],
   ['ludy_ads.deletion_request_enqueue(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
@@ -261,6 +211,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_ads.launch_commitments_of(text,date,date,uuid)', 'sealed-context helper delegating to ludy_ads.launch_commitments_pick (requires ctx_org_id/ctx_actor_type inside Runtime-gated commands/queries)'],
   ['ludy_ads.launch_request_retry(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_crm.booking_manage_token(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_email.chat_opt_out_suppress(uuid,uuid)', 'sealed-context definer (requires ctx_org_id and either an active user actor or ctx_mcp_engage_write); validates party and inbound chat message in the sealed org and inserts marketing unsubscribe_all rows into ludy_kernel.mail_suppression without reading or returning suppression rows or PII; only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
@@ -587,6 +538,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.redact_drop_private_results(uuid)', 'sealed-context definer (requires ctx_org_id and the recorder of the meeting); reachable only after the Runtime has run the recorder-only redaction command (#6038)'],
   ['ludy_meetings.search_segment_ids(text,integer,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.transcript_publish(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_notes.personal_erase_note_share_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_notes.private_counts()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_notes.private_erase(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_notes.private_failed_attachment_count()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -604,6 +556,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_projects.github_webhook_hook_status(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_projects.github_webhook_pending_enqueue(text,text,text,bigint,bytea)', 'orgless webhook pending-buffer enqueue (stores no org data; worker claim/sweep gates on org_app_on and runtime.appOn)'],
   ['ludy_projects.has_project_acceptance_envelope(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_projects.personal_data_erase_comms_scheduled(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_projects.personal_data_erase_github_notice(text,text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_projects.personal_erase_portal_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_projects.personal_erase_roadmap_machinery(text)', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],

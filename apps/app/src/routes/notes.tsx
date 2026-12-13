@@ -14,6 +14,7 @@ import {
   NOTE_BODY_MAX,
   NOTE_LIST_VIEWS,
   NOTE_SELECTION_MAX_CHARS,
+  addTodoLocalDays,
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
@@ -50,6 +51,10 @@ import {
   NoteSelectionVyUndoBar,
 } from '../components/note-selection-vy.tsx';
 import { NoteShareCommsDialog } from '../components/note-share-comms-dialog.tsx';
+import { NoteShareDialog } from '../components/note-share-dialog.tsx';
+import { NoteKnowledgeQaPanel } from '../components/notes/note-knowledge-qa-panel.tsx';
+import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../components/notes/note-sop-controls.tsx';
+import { NoteSopVyDialog } from '../components/notes/note-sop-vy-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import { NewFromTemplateButton } from '../components/note-templates-history.tsx';
 import {
@@ -67,6 +72,7 @@ import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/ap
 import { Markdown, toggleMarkdownTaskLine, type CalloutVariant, type WikiLinkResolver } from '../lib/markdown.tsx';
 import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdown-edit.ts';
 import { createAutosaver, type Autosaver, type NoteValues, type SaveState } from '../lib/note-autosave.ts';
+import type { NoteTocHeading } from '../lib/note-toc.ts';
 import {
   insertAfterSelectionRange,
   replaceSelectionRange,
@@ -195,6 +201,8 @@ function Editor({
   const [confirmShare, setConfirmShare] = useState(false);
   const [confirmMeetingRefresh, setConfirmMeetingRefresh] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [publicShareOpen, setPublicShareOpen] = useState(false);
+  const [sopVyOpen, setSopVyOpen] = useState(false);
   const [exportingSingle, setExportingSingle] = useState(false);
   const [shareCommsState, setShareCommsState] = useState<{
     open: boolean;
@@ -448,6 +456,46 @@ function Editor({
       void refreshNotes();
     },
   });
+  const sopUpdate = useMutation({
+    mutationFn: async (payload: NoteSopUpdatePayload) => {
+      if (editable) await saver.settle();
+      if (saver.dirty()) throw new Error(t('conflict'));
+      return api.notes.setSopStatus({
+        noteId: note.id,
+        expectedRevision: saver.revision(),
+        docKind: payload.docKind,
+        ...(payload.sopStatus !== undefined ? { sopStatus: payload.sopStatus } : {}),
+        ...(payload.reviewDueOn !== undefined ? { reviewDueOn: payload.reviewDueOn } : {}),
+      });
+    },
+    onSuccess: (done) => {
+      saver.setRevision(done.revision);
+      void refreshNotes();
+    },
+  });
+  const headingIdPrefix = `note-heading-${note.id}`;
+  const todayIso = todayLocalDate(browserTimeZone());
+  const handleJumpToHeading = (heading: NoteTocHeading) => {
+    if (typeof document !== 'undefined') {
+      const targetEl = document.getElementById(heading.id);
+      if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if ((!editable || !showEditor) && typeof targetEl.focus === 'function') {
+          targetEl.focus({ preventScroll: true });
+        }
+      }
+    }
+    const el = bodyRef.current;
+    if (editable && showEditor && el) {
+      el.focus();
+      const pos = Math.min(heading.charOffset, el.value.length);
+      el.setSelectionRange(pos, pos);
+      setCursorPos(pos);
+      setSelection({ start: pos, end: pos });
+      const totalLines = Math.max(1, el.value.split('\n').length);
+      el.scrollTop = Math.floor((heading.lineIndex / totalLines) * el.scrollHeight);
+    }
+  };
   const createSubpage = useMutation({
     mutationFn: () =>
       api.notes.create({
@@ -948,6 +996,7 @@ function Editor({
         calloutLabels={calloutLabels}
         isTaskSynced={canMakeTodo ? isTaskSynced : undefined}
         syncedTaskLabel={t('syncedTodoBadge')}
+        headingIdPrefix={headingIdPrefix}
       />
     );
 
@@ -996,6 +1045,17 @@ function Editor({
               </span>
             </div>
             {wikiToggle.error && <ErrorText>{errorMessage(wikiToggle.error)}</ErrorText>}
+            {!inTrash && (
+              <NoteSopControlBar
+                note={note}
+                canManageSop={mayManage && !inTrash}
+                pending={sopUpdate.isPending}
+                disabled={blocked || state === 'conflict'}
+                error={sopUpdate.error}
+                todayIso={todayIso}
+                onUpdateSop={(payload) => sopUpdate.mutate(payload)}
+              />
+            )}
             {note.parentNoteId && (
               <div
                 className="flex flex-wrap items-center gap-1.5 text-xs text-subtle-foreground"
@@ -1021,6 +1081,20 @@ function Editor({
                 aria-label={t('exportActions.label')}
                 data-testid="note-export-actions"
               >
+                {editable && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={blocked || state === 'conflict'}
+                    onClick={() => setSopVyOpen(true)}
+                    className="gap-1.5 max-md:min-h-11"
+                    data-testid="note-standardize-sop-btn"
+                  >
+                    <ProjectIcon name="sparkles" className="size-3.5" />
+                    <span>{t('sopVy.triggerButton')}</span>
+                  </Button>
+                )}
                 {canAddSubpage && (
                   <Button
                     type="button"
@@ -1067,6 +1141,18 @@ function Editor({
                     data-testid="note-share-comms"
                   >
                     {t('exportActions.shareComms')}
+                  </Button>
+                )}
+                {mayManage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setPublicShareOpen(true)}
+                    className="max-md:min-h-11"
+                    data-testid="note-public-share-btn"
+                  >
+                    {t('publicShare.triggerButton')}
                   </Button>
                 )}
               </div>
@@ -1468,6 +1554,7 @@ function Editor({
                     makeTodoDisabled={makeTodo.isPending}
                     resolveWikiLink={resolveWikiLink}
                     calloutLabels={calloutLabels}
+                    headingIdPrefix={headingIdPrefix}
                   />
                 )}
                 {!note.mine && <p className="text-xs text-subtle-foreground">{t('readOnly')}</p>}
@@ -1587,6 +1674,50 @@ function Editor({
             fromSelection={shareCommsState.fromSelection}
           />
         )}
+        {mayManage && (
+          <NoteShareDialog
+            open={publicShareOpen}
+            onOpenChange={setPublicShareOpen}
+            slug={slug}
+            noteId={note.id}
+            noteVisibility={note.visibility}
+          />
+        )}
+        {editable && (
+          <NoteSopVyDialog
+            slug={slug}
+            noteId={note.id}
+            noteRevision={note.revision}
+            open={sopVyOpen}
+            onOpenChange={setSopVyOpen}
+            beforeAction={async () => {
+              await saver.settle();
+              if (saver.dirty()) {
+                throw new Error(t('conflict'));
+              }
+              return saver.revision();
+            }}
+            onApplied={async (nextRevision, { suggestedReviewDays }) => {
+              if ((note.docKind ?? 'note') !== 'sop' && mayManage) {
+                try {
+                  const reviewDueOn = addTodoLocalDays(todayIso, suggestedReviewDays);
+                  await api.notes.setSopStatus({
+                    noteId: note.id,
+                    expectedRevision: nextRevision,
+                    docKind: 'sop',
+                    sopStatus: 'draft',
+                    reviewDueOn,
+                  });
+                } catch {
+                  // Degrade gracefully when caller lacks SOP management permission; never fail the saved text edit.
+                }
+              }
+              await reload();
+              await refreshNotes();
+              toast(t('sopVy.appliedToast'), 'success');
+            }}
+          />
+        )}
       </section>
       {!focusMode && inspectorOpen && (
         <NoteInspectorPane
@@ -1636,6 +1767,8 @@ function Editor({
             }
           }}
           onTaskProposalCreated={() => void refreshNotes()}
+          headingIdPrefix={headingIdPrefix}
+          onJumpToHeading={handleJumpToHeading}
           onClose={onCloseInspector}
         />
       )}
@@ -1724,9 +1857,16 @@ export function NotesPage() {
     };
   }, [navigate, slug, view]);
 
-  // A tag, notebook, stack or bucket filters the lists, not a search.
+  // A tag, notebook, stack, bucket or SOP filter narrows the lists, not a search.
   const tag = search.q ? undefined : search.tag;
   const bucket = search.q || search.notebook || search.stack ? undefined : search.bucket;
+  const sopFilter = search.q || view === 'trash' ? undefined : search.sop;
+  const sopQueryFilter =
+    sopFilter === 'sop'
+      ? { docKind: 'sop' as const }
+      : sopFilter === 'review_due'
+        ? { docKind: 'sop' as const, sopStatus: 'review_due' as const }
+        : {};
   const notebookFilter = search.q
     ? {}
     : search.notebook
@@ -1734,13 +1874,16 @@ export function NotesPage() {
       : search.stack
         ? { stackName: search.stack }
         : {};
-  const backScope: Pick<NotesSearch, 'notebook' | 'stack' | 'bucket'> = search.notebook
-    ? { notebook: search.notebook }
-    : search.stack
-      ? { stack: search.stack }
-      : bucket
-        ? { bucket }
-        : {};
+  const backScope: Pick<NotesSearch, 'notebook' | 'stack' | 'bucket' | 'sop'> = {
+    ...(search.notebook
+      ? { notebook: search.notebook }
+      : search.stack
+        ? { stack: search.stack }
+        : bucket
+          ? { bucket }
+          : {}),
+    ...(sopFilter ? { sop: sopFilter } : {}),
+  };
   const back: NotesSearch = search.q ? { q: search.q } : { list: view, ...backScope, ...(tag ? { tag } : {}) };
 
   const me = useQuery(orpc.me.get.queryOptions());
@@ -1750,9 +1893,17 @@ export function NotesPage() {
   const notebooksList = notebooksQuery.data?.notebooks ?? [];
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const organizeTriggerRef = useRef<HTMLButtonElement>(null);
+  const [knowledgeQaOpen, setKnowledgeQaOpen] = useState(search.askVy === '1');
+  useEffect(() => {
+    if (search.askVy === '1') {
+      setKnowledgeQaOpen(true);
+      const { askVy: _ignored, ...rest } = search;
+      void navigate({ to: '/o/$slug/notes', params: { slug }, search: rest, replace: true });
+    }
+  }, [search, navigate, slug]);
   // The whole list gives the tag chips; with a tag chosen, the filtered list is the one shown.
-  const all = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter } }), enabled: !search.q });
-  const tagged = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, tag: tag ?? '' } }), enabled: !search.q && tag !== undefined });
+  const all = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, ...sopQueryFilter } }), enabled: !search.q });
+  const tagged = useQuery({ ...orpc.notes.list.queryOptions({ input: { view, ...notebookFilter, ...sopQueryFilter, tag: tag ?? '' } }), enabled: !search.q && tag !== undefined });
   const list = tag ? tagged : all;
   const chips = tagCounts(all.data ?? []);
   const found = useQuery({ ...orpc.notes.search.queryOptions({ input: { q: search.q ?? '' } }), enabled: Boolean(search.q) });
@@ -2004,6 +2155,17 @@ export function NotesPage() {
                   buttonRef={organizeTriggerRef}
                 />
               )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setKnowledgeQaOpen(true)}
+                data-testid="notes-ask-vy-btn"
+                className="gap-1.5 max-md:min-h-11"
+              >
+                <ProjectIcon name="sparkles" className="size-3.5" />
+                <span>{t('knowledgeQa.triggerButton')}</span>
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -2087,6 +2249,48 @@ export function NotesPage() {
                   ))}
                 </TabsList>
               </Tabs>
+            )}
+            {!search.q && view !== 'trash' && (
+              <div
+                role="group"
+                aria-label={t('sop.filterLabel')}
+                data-testid="notes-sop-filter-bar"
+                className="mt-2.5 flex flex-wrap gap-1.5"
+              >
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={sopFilter === 'sop' ? 'default' : 'outline'}
+                  aria-pressed={sopFilter === 'sop'}
+                  onClick={() => {
+                    const { sop: _prev, ...restScope } = backScope;
+                    go({ list: view, ...restScope, ...(sopFilter === 'sop' ? {} : { sop: 'sop' }), ...(tag ? { tag } : {}) });
+                  }}
+                  data-testid="notes-filter-sop"
+                  className="rounded-full max-md:min-h-11"
+                >
+                  {t('sop.filterSop')}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={sopFilter === 'review_due' ? 'default' : 'outline'}
+                  aria-pressed={sopFilter === 'review_due'}
+                  onClick={() => {
+                    const { sop: _prev, ...restScope } = backScope;
+                    go({
+                      list: view,
+                      ...restScope,
+                      ...(sopFilter === 'review_due' ? {} : { sop: 'review_due' }),
+                      ...(tag ? { tag } : {}),
+                    });
+                  }}
+                  data-testid="notes-filter-review-due"
+                  className="rounded-full max-md:min-h-11"
+                >
+                  {t('sop.filterReviewDue')}
+                </Button>
+              </div>
             )}
             {!search.q && role !== undefined && (
               <NotebooksSidebar
@@ -2197,6 +2401,7 @@ export function NotesPage() {
                   renderMeta={(n) => (
                     <>
                       <VisibilityBadge note={n} />
+                      <NoteSopBadge note={n} />
                       {n.visibility === 'org' && n.editableByOrg && (
                         <Badge variant="secondary" data-testid="note-row-wiki-badge">
                           {t('wiki.badge')}
@@ -2269,6 +2474,19 @@ export function NotesPage() {
           </div>
         )}
       </div>
+      {role !== undefined && (
+        <NoteKnowledgeQaPanel
+          slug={slug}
+          open={knowledgeQaOpen}
+          onOpenChange={setKnowledgeQaOpen}
+          onSelectCitation={(citation) => {
+            go({
+              list: citation.visibility === 'org' ? 'shared' : 'mine',
+              note: citation.noteId,
+            });
+          }}
+        />
+      )}
       {writer && (
         <NoteImportDialog
           mode="enex"

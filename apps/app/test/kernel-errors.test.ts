@@ -14,6 +14,10 @@ const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
 // Codes the SPA never receives, so it keeps the kernel's message for them.
 const NOT_SHOWN: Record<string, string> = {
+  // The refusal of a Vy invite draft on an HR contract or meeting minutes envelope (#8552): the screens that ask for one
+  // (the Vy invite composer, the expiring links panel) show the confidential note `sign.expiringLinks.confidentialNote`
+  // for this code instead of an error text.
+  SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN: 'sign Vy invite draft confidential note',
   // The conversation merge (#3139) is a system command: the worker folds a thread split by an early reply and no screen sends it.
   CONVERSATION_MERGE_INCOMPLETE: 'conversation merge',
   CONVERSATION_MERGE_INVALID: 'conversation merge',

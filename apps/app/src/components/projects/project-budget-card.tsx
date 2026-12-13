@@ -22,6 +22,8 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { formatDecimalHours, formatDecimalMoney } from '../../lib/projects-time.ts';
+import { ProjectBudgetHealthBriefDialog } from './project-budget-health-brief-dialog.tsx';
+import { ProjectRetainerRolloverCard } from './project-retainer-rollover-card.tsx';
 
 const BUDGET_AMOUNT_PATTERN = /^\d{1,16}(\.\d{1,2})?$/;
 const BUDGET_HOURS_PATTERN = /^\d{1,8}(\.\d{1,2})?$/;
@@ -149,10 +151,12 @@ export function ProjectBudgetCard({
   summary,
   canManage = false,
   onEdit,
+  onOpenVyBrief,
 }: {
   summary: ProjectBudgetSummary;
   canManage?: boolean;
   onEdit?: (() => void) | undefined;
+  onOpenVyBrief?: (() => void) | undefined;
 }) {
   const t = useTranslations('projects.budget');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
@@ -182,18 +186,32 @@ export function ProjectBudgetCard({
             </Badge>
           )}
         </div>
-        {canManage && onEdit && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onEdit}
-            className="min-h-11 text-xs md:min-h-8"
-            data-testid="project-budget-edit-btn"
-          >
-            {t('editBtn')}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenVyBrief && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onOpenVyBrief}
+              className="min-h-11 text-xs md:min-h-8"
+              data-testid="project-budget-vy-brief-btn"
+            >
+              {t('vyBriefBtn')}
+            </Button>
+          )}
+          {canManage && onEdit && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onEdit}
+              className="min-h-11 text-xs md:min-h-8"
+              data-testid="project-budget-edit-btn"
+            >
+              {t('editBtn')}
+            </Button>
+          )}
+        </div>
       </div>
 
       {summary.budgetAmount !== null && (
@@ -434,16 +452,21 @@ function draftFromSummary(summary: ProjectBudgetSummary | undefined): ProjectBud
  */
 export function ProjectBudgetSection({
   projectId,
+  slug,
+  timeZone,
   summary,
   canManage,
 }: {
   projectId: string;
+  slug?: string | undefined;
+  timeZone?: string | undefined;
   summary: ProjectBudgetSummary | undefined;
   canManage: boolean;
 }) {
   const t = useTranslations('projects.budget');
   const idPrefix = useId();
   const [editing, setEditing] = useState(false);
+  const [briefOpen, setBriefOpen] = useState(false);
   const [draft, setDraft] = useState<ProjectBudgetDraft>(() => draftFromSummary(summary));
   const [amountError, setAmountError] = useState(false);
   const [hoursError, setHoursError] = useState(false);
@@ -550,7 +573,28 @@ export function ProjectBudgetSection({
   }
 
   if (summary?.hasBudget) {
-    return <ProjectBudgetCard summary={summary} canManage={canManage} onEdit={canManage ? openEditor : undefined} />;
+    return (
+      <div className="space-y-3">
+        <ProjectBudgetCard
+          summary={summary}
+          canManage={canManage}
+          onEdit={canManage ? openEditor : undefined}
+          onOpenVyBrief={() => setBriefOpen(true)}
+        />
+        {summary.billingMode === 'retainer' && (
+          <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
+        )}
+        {briefOpen && (
+          <ProjectBudgetHealthBriefDialog
+            open={briefOpen}
+            onOpenChange={setBriefOpen}
+            slug={slug}
+            projectId={projectId}
+            timeZone={timeZone}
+          />
+        )}
+      </div>
+    );
   }
 
   if (!canManage) return null;

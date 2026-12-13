@@ -11,6 +11,7 @@
 //   engage.reply_window_closing     the platform's reply window closes within N hours (default 3)                     window: the day it closes
 //   engage.quote_unanswered         the follow-up of a sent quote, raised after N days (default 5), with the deal's amount and currency   window: the day the quote was sent
 //   engage.booking_tomorrow         a confirmed booking that starts tomorrow                                          window: the day of the booking
+//   engage.booking_no_show          an ended booking marked no-show in the last week                                  window: the day of the booking
 //   engage.email_campaign_sent      an Email campaign that finished sending in the last week (from email.mcp.campaigns)  window: the day it finished
 //   engage.email_marketing_paused   the org's marketing guard paused all campaigns (from email.mcp.campaigns)               window: the day it paused
 //   social.post_comment_new         a comment under a published post, in the last day                                 window: the day it arrived
@@ -19,7 +20,7 @@
 //   engage.channel_broken           a Social or messaging channel whose sign-in expired or broke (kernel.wake.channels)  window: the day the status changed
 //   social.post_failed              a post a channel failed to publish, in the last week (social.wake.facts)           window: the day it failed
 //   social.queue_low                a queue that ran low and told the team (social.wake.facts)                         window: the day of the dip
-//   social.occasion_ahead           an occasion of the campaign pack (Tết, 8/3, 20/10, Black Friday) is three weeks away (pure date rules, no read)   window: the occasion's day
+//   social.occasion_ahead           an occasion of the campaign pack (Tết, 8/3, 20/10, Black Friday) is three weeks away (social.wake.occasions filters switched-off occasions)   window: the occasion's day
 //   ads.pace_over                   a monthly cap on course to be passed (from ads.mcp.flags, as the Ads screen)       window: the month
 //   ads.daily_cap_over              a day that spent more than its share of a daily cap (from ads.mcp.flags)           window: the day
 //   ads.monthly_cap_over            a day that spent more than its share of a monthly cap (from ads.mcp.flags)         window: the day
@@ -29,25 +30,35 @@ import {
   ENGAGE_WAKE_LOOKBACK_DAYS,
   ENGAGE_WAKE_PAGES_MAX,
   ENGAGE_WAKE_ROWS_MAX,
+  isSalesWeekWakeDue,
   vietnamDayOf,
   zEngageWakeChannels,
+  zEngageWakeContactShares,
   zEngageWakeConversations,
   zEngageWakeCrm,
+  zEngageWakeCrmDueBack,
+  zEngageWakeCrmReferrals,
   zEngageWakeCrmReviewAsks,
   zEngageWakeCrmShipments,
   zEngageWakeCrmSignals,
   zEngageWakeEmail,
+  zEngageWakeEmailFacts,
   zEngageWakeLeads,
+  zEngageWakeOccasions,
   zEngageWakeSocial,
   zAdsFlag,
   type AdsFlag,
   type EngageWakeChannels,
+  type EngageWakeContactShares,
   type EngageWakeConversations,
   type EngageWakeCrm,
+  type EngageWakeCrmDueBack,
+  type EngageWakeCrmReferrals,
   type EngageWakeCrmReviewAsks,
   type EngageWakeCrmShipments,
   type EngageWakeCrmSignals,
   type EngageWakeEmail,
+  type EngageWakeEmailFacts,
   type EngageWakeLeads,
   type EngageWakeShipmentStatus,
   type EngageWakeSocial,
@@ -102,6 +113,7 @@ export function crmItems(read: EngageWakeCrm, opts: { includeQuietCustomers?: bo
     if (dealAmount !== null) out.push(item('engage.quote_unanswered', s.stepId, s.sinceOn, { deal_id: s.dealId, next_step_id: s.stepId, since: s.sinceOn, deal_amount: dealAmount, currency: currencyWord(s.currency) }));
   }
   for (const b of read.bookingsTomorrow) out.push(item('engage.booking_tomorrow', b.bookingId, b.on, { booking_id: b.bookingId, on: b.on }));
+  for (const b of read.bookingsNoShow) out.push(item('engage.booking_no_show', b.bookingId, b.on, { booking_id: b.bookingId, event_type_id: b.eventTypeId, on: b.on }));
   if (opts.includeQuietCustomers !== false) {
     for (const q of read.quietCustomers) {
       // Keyed by (partyId, lastContactOn) so each quiet customer wakes Dy at most once per 60-day quiet window (#6831).
@@ -176,6 +188,38 @@ export function crmReviewAskItems(read: EngageWakeCrmReviewAsks): LineWakeItem[]
   );
 }
 
+// Customer due-back wake rule (crm.wake.due_back, #8179): once per (party, event type, due window) via composite seen-key.
+export function crmDueBackItems(read: EngageWakeCrmDueBack): LineWakeItem[] {
+  return read.items.map((r) => ({
+    type: 'engage.customer_due_back',
+    key: `engage_customer_due_back:${r.partyId}:${r.eventTypeId}:${r.dueOn}`,
+    data: {
+      party_id: r.partyId,
+      event_type_id: r.eventTypeId,
+      last_booking_id: r.lastBookingId,
+      due_on: r.dueOn,
+    },
+  }));
+}
+
+// Deal referral won wake rule (crm.wake.referrals, #8184): once per referred deal's first win day (`referral_won_at`).
+export function crmReferralItems(read: EngageWakeCrmReferrals): LineWakeItem[] {
+  return read.items.map((r) =>
+    item('engage.referral_won', r.dealId, r.wonOn, {
+      deal_id: r.dealId,
+      referrer_party_id: r.referrerPartyId,
+      won_on: r.wonOn,
+    }),
+  );
+}
+
+// Dy's weekly sales note wake rule (#8181): Monday 07:00+ Vietnam time, once per (org, grant, week_start), body `{ week_start }` only.
+export function salesWeekItems(now: Date, orgId: string): LineWakeItem[] {
+  const { due, weekStart } = isSalesWeekWakeDue(now);
+  if (!due) return [];
+  return [item('engage.sales_week_ready', orgId, weekStart, { week_start: weekStart })];
+}
+
 // Social's wave 2 rules (social.wake.facts): a failed post (one wake per channel's variant and day) and a queue that dipped (a new dip after a refill is a new instant, so a new window).
 export function socialItems(read: EngageWakeSocial): LineWakeItem[] {
   const out: LineWakeItem[] = [];
@@ -198,10 +242,13 @@ export const OCCASION_KEY_IDS: Readonly<Record<SocialPackOccasion, string>> = Ob
   black_friday: '00000000-0000-4000-8000-0000000000a4',
 });
 
-// The occasion campaign pack (#8177): the occasions whose wake is open on `now`'s day in Vietnam (three weeks ahead, and a week more for a late sweep), from the pure date rules of the Social module (the lunar calendar
-// included, no date typed by hand). Every grant is offered the same answer, and the "seen" rule sends each occasion once: the carried data is the occasion word and its day.
-export function occasionItems(now: Date): LineWakeItem[] {
-  return packOccasionsDue(vietnamDayOf(now)).map((o) => ({ type: 'social.occasion_ahead', key: wakeKey('social.occasion_ahead', OCCASION_KEY_IDS[o.id], o.date), data: { occasion: o.id, on: o.date } }));
+// The occasion campaign pack (#8177, #8318): the occasions whose wake is open on `now`'s day in Vietnam (three weeks ahead, and a week more for a late sweep), from the pure date rules of the Social module (the lunar
+// calendar included, no date typed by hand), skipping any occasion the org switched off. The "seen" rule sends each occasion once: the carried data is the occasion word and its day.
+export function occasionItems(now: Date, off: ReadonlySet<SocialPackOccasion> | readonly SocialPackOccasion[] = []): LineWakeItem[] {
+  const muted = off instanceof Set ? off : new Set(off);
+  return packOccasionsDue(vietnamDayOf(now))
+    .filter((o) => !muted.has(o.id))
+    .map((o) => ({ type: 'social.occasion_ahead', key: wakeKey('social.occasion_ahead', OCCASION_KEY_IDS[o.id], o.date), data: { occasion: o.id, on: o.date } }));
 }
 
 // A channel whose sign-in expired or broke (kernel.wake.channels), once for the day its status changed.
@@ -217,6 +264,15 @@ export function leadItems(read: EngageWakeLeads): LineWakeItem[] {
   return read.leads.map((lead) => {
     const since = vietnamDayOf(lead.since);
     return item('engage.lead_new', lead.id, since, { conversation_id: lead.id, since });
+  });
+}
+
+// A customer shared contact details via the Zalo OA share-info card (kernel.wake.contact_shares, #8183),
+// once per consent record and Vietnam day (ids and day only; never phone, name, address, or purpose text).
+export function contactShareItems(read: EngageWakeContactShares): LineWakeItem[] {
+  return read.shares.map((s) => {
+    const on = vietnamDayOf(s.sharedAt);
+    return item('engage.contact_shared', s.shareId, on, { conversation_id: s.conversationId, party_id: s.partyId, on });
   });
 }
 
@@ -236,6 +292,11 @@ export function emailItems(read: EngageWakeEmail, orgId: string, now: Date): Lin
     out.push(item('engage.email_marketing_paused', orgId, pausedOn, { subject_id: orgId, paused_on: pausedOn }));
   }
   return out;
+}
+
+// Active topics with confirmed subscribers this week and no active published welcome template (#8187): topic_id + Vietnam week Monday only.
+export function emailWelcomeMissingItems(read: EngageWakeEmailFacts): LineWakeItem[] {
+  return read.welcomeMissing.map((row) => item('engage.email_welcome_missing', row.topicId, row.on, { topic_id: row.topicId, on: row.on }));
 }
 
 // The Ads screen's flags (the same read, ads.mcp.flags) as events: a cap on course to be passed this month, and a day over its share of a cap. The cost-per-result flags are not about pace or a cap and are left to the
@@ -268,14 +329,58 @@ function grantActor(grant: WakeGrant, plan: McpWakeLinePlan): UserActor {
   return { type: 'user', userId: grant.userId, aal: 'aal1', mcp: { grantId: grant.grantId, clientId: 'wake-up', clientName: 'Wake-up', scopes: plan.scopes } };
 }
 
-// A read that is not available (the module is off, the grant may not read it) gives nothing; a fault is worth a line and the other reads still run.
+// A read that is not available (the module is off, the grant may not read it) gives nothing; any other fault is logged and counted, by the read's name and the error's code and never a value (#8201, C6),
+// and the other reads still run. A read that answers but no longer fits the wake contract is logged and counted the same way (`parse`): without that, a refused 422 after a contract change, or a changed
+// shape, would end the feed for the line with no sign and the coworker would simply stop being woken. The count is per process and per read and kind, for the log and the tests.
+const readFaults = new Map<string, number>();
+const faultLoggedAt = new Map<string, number>();
+// One log line per read, kind and code each ten minutes (the sweep runs every minute for every grant; the count still counts every one).
+const FAULT_LOG_EVERY_MS = 600_000;
+
+export function noteWakeReadFault(name: string, kind: 'refused' | 'parse', code: string, grant: WakeGrant, now: number = Date.now()): void {
+  const key = `${name}|${kind}|${code}`;
+  readFaults.set(key, (readFaults.get(key) ?? 0) + 1);
+  const last = faultLoggedAt.get(key);
+  if (last !== undefined && now - last < FAULT_LOG_EVERY_MS) return;
+  faultLoggedAt.set(key, now);
+  console.warn(`[mcp-wake-engage] ${name} for ${grant.grantId.slice(0, 8)}: ${kind === 'parse' ? 'answer does not fit the wake contract' : 'read failed'} (${code})`);
+}
+
+// What the reads failed with since the process started: `<read>|<refused|parse>|<code>` and how many times.
+export function wakeReadFaultCounts(): Record<string, number> {
+  return Object.fromEntries(readFaults);
+}
+
+// The tests start from none.
+export function resetWakeReadFaults(): void {
+  readFaults.clear();
+  faultLoggedAt.clear();
+}
+
+// An error that says nothing is wrong: the app is off for the org (MODULE_OFF), or the grant does not hold the wake type's scope (MCP_WAKE_SCOPE), which is how a coworker without the line's scope is left out, or the module is not installed on this deployment (QUERY_NOT_FOUND, LUDY_MODULES).
+const expectedRefusal = (error: unknown): boolean => error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'MCP_WAKE_SCOPE' || error.code === 'QUERY_NOT_FOUND');
+
 async function readOrNull<T>(runtime: Runtime, name: string, input: unknown, grant: WakeGrant, plan: McpWakeLinePlan): Promise<T | null> {
   try {
-    return await runtime.query<T>(name, input, { actor: grantActor(grant, plan), orgId: grant.orgId });
+    const answer = await runtime.query<T>(name, input, { actor: grantActor(grant, plan), orgId: grant.orgId });
+    // An answer of nothing is not a read that was refused: null is how the caller tells those apart, so it is counted as an answer that does not fit.
+    if (answer === null || answer === undefined) {
+      noteWakeReadFault(name, 'parse', 'EMPTY', grant);
+      return null;
+    }
+    return answer;
   } catch (error) {
-    if (!(error instanceof DomainError) || error.status >= 500 || error.status === 403) console.warn(`[mcp-wake-engage] ${name} for ${grant.grantId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+    if (!expectedRefusal(error)) noteWakeReadFault(name, 'refused', error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error', grant);
     return null;
   }
+}
+
+// An answer held to its contract: the data, or null with a log line and a count when it does not fit (the shape's issue paths are not logged: they could name a field of a person's data, so only the read's name).
+function parsedOrNote<T>(name: string, grant: WakeGrant, schema: { safeParse: (raw: unknown) => { success: true; data: T } | { success: false } }, raw: unknown): T | null {
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  noteWakeReadFault(name, 'parse', 'CONTRACT', grant);
+  return null;
 }
 
 // A read gives one page of at most ENGAGE_WAKE_ROWS_MAX rows of each list, so the next page is asked for while any list came back full (at most ENGAGE_WAKE_PAGES_MAX pages), and the pages are put together: no
@@ -295,7 +400,7 @@ async function readPages<T>(runtime: Runtime, name: string, base: Record<string,
 // `now` is the clock of the date rules (the occasion pack); a test pins it so a rule that depends on the calendar does not change its answer with the day the test runs.
 export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Date()): LineWakeFeed {
   return {
-    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
+    types: ['engage.conversation_new', 'engage.conversation_unanswered', 'engage.reply_window_closing', 'engage.quote_unanswered', 'engage.booking_tomorrow', 'engage.booking_no_show', 'engage.email_campaign_sent', 'engage.email_marketing_paused', 'engage.email_welcome_missing', 'engage.review_new', 'engage.customer_quiet', 'engage.quote_viewed', 'engage.deal_stale', 'engage.channel_broken', 'engage.shipment_update', 'engage.order_unshipped', 'engage.lead_new', 'engage.review_ask_due', 'engage.contact_shared', 'engage.customer_due_back', 'engage.referral_won', 'engage.sales_week_ready', 'social.post_comment_new', 'social.post_failed', 'social.queue_low', 'social.occasion_ahead', 'ads.pace_over', 'ads.daily_cap_over', 'ads.monthly_cap_over'],
     read: async (grant, plan) => {
       const out: LineWakeItem[] = [];
       const scopes = plan.scopes;
@@ -312,10 +417,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           { unansweredHours: plan.unansweredHours, replyWindowHours: plan.replyWindowHours },
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeConversations.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('kernel.wake.conversations', grant, zEngageWakeConversations, raw),
           (pages) => ({ newInbound: pages.flatMap((p) => p.newInbound), unanswered: pages.flatMap((p) => p.unanswered), replyWindow: pages.flatMap((p) => p.replyWindow), comments: pages.flatMap((p) => p.comments), reviews: pages.flatMap((p) => p.reviews) }),
           (p) => [p.newInbound, p.unanswered, p.replyWindow, p.comments, p.reviews].some((list) => list.length >= ENGAGE_WAKE_ROWS_MAX),
         );
@@ -326,25 +428,25 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
         }
       }
       if (engage) {
+        // Quiet customers are returned in a single bounded pass on page 0 (at most ENGAGE_WAKE_ROWS_MAX * ENGAGE_WAKE_PAGES_MAX
+        // rows) and skipped when Social is off, so `queryQuietCustomers` runs at most once per wake pass per grant (#8203).
         const crm = await readPages<EngageWakeCrm>(
           runtime,
           'crm.wake.facts',
-          {},
+          inboxOn ? {} : { includeQuietCustomers: false },
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeCrm.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('crm.wake.facts', grant, zEngageWakeCrm, raw),
           (pages) => ({
             quoteSteps: pages.flatMap((p) => p.quoteSteps),
             bookingsTomorrow: pages.flatMap((p) => p.bookingsTomorrow),
+            bookingsNoShow: pages.flatMap((p) => p.bookingsNoShow),
             quietCustomers: pages.flatMap((p) => p.quietCustomers),
           }),
           (p) =>
             p.quoteSteps.length >= ENGAGE_WAKE_ROWS_MAX ||
             p.bookingsTomorrow.length >= ENGAGE_WAKE_ROWS_MAX ||
-            (inboxOn && p.quietCustomers.length >= ENGAGE_WAKE_ROWS_MAX),
+            p.bookingsNoShow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (crm) {
           // `ludy_kernel.mail_suppression` carries `mcp_sealed_closed` (hidden from `mcp_company`), so filter quiet
@@ -383,10 +485,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeCrmSignals.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('crm.wake.signals', grant, zEngageWakeCrmSignals, raw),
           (pages) => ({ quotesViewed: pages.flatMap((p) => p.quotesViewed), dealsStale: pages.flatMap((p) => p.dealsStale) }),
           (p) => p.quotesViewed.length >= ENGAGE_WAKE_ROWS_MAX || p.dealsStale.length >= ENGAGE_WAKE_ROWS_MAX,
         );
@@ -398,10 +497,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeCrmShipments.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('crm.wake.shipments', grant, zEngageWakeCrmShipments, raw),
           (pages) => ({
             shipmentUpdates: pages.flatMap((p) => p.shipmentUpdates),
             ordersUnshipped: pages.flatMap((p) => p.ordersUnshipped),
@@ -449,6 +545,60 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
             }
           }
         }
+        // Customer due-back reminder per booking type (#8179): ids and dueOn calendar day only.
+        // `ludy_kernel.mail_suppression` carries `mcp_sealed_closed`, so post-filter partyIds through SYSTEM-only
+        // `kernel.mail.suppressed_parties` (fail-closed on error) so opted-out customers are never woken.
+        const dueBack = await readPages<EngageWakeCrmDueBack>(
+          runtime,
+          'crm.wake.due_back',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeCrmDueBack.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (dueBack && dueBack.items.length > 0) {
+          const uniquePartyIds = [...new Set(dueBack.items.map((r) => r.partyId))];
+          const suppressed = new Set<string>();
+          let suppressionOk = true;
+          try {
+            for (let i = 0; i < uniquePartyIds.length; i += SUPPRESSED_PARTIES_CHUNK_MAX) {
+              const chunk = uniquePartyIds.slice(i, i + SUPPRESSED_PARTIES_CHUNK_MAX);
+              const res = await runtime.query<{ suppressedPartyIds: string[] }>(
+                'kernel.mail.suppressed_parties',
+                { partyIds: chunk },
+                { actor: WAKE_ENGAGE_SYSTEM, orgId: grant.orgId },
+              );
+              for (const id of res.suppressedPartyIds) suppressed.add(id);
+            }
+          } catch {
+            console.warn(`[mcp-wake-engage] kernel.mail.suppressed_parties failed for ${grant.grantId.slice(0, 8)}: skipping due-back customers`);
+            suppressionOk = false;
+          }
+          if (suppressionOk) {
+            out.push(...crmDueBackItems({ items: dueBack.items.filter((r) => !suppressed.has(r.partyId)) }));
+          }
+        }
+        // Deal referral won (#8184): ids and first-win Vietnam day only; wakes Dy once per referred deal so Dy can propose a thank-you.
+        const referrals = await readPages<EngageWakeCrmReferrals>(
+          runtime,
+          'crm.wake.referrals',
+          {},
+          grant,
+          plan,
+          (raw) => parsedOrNote('crm.wake.referrals', grant, zEngageWakeCrmReferrals, raw),
+          (pages) => ({ items: pages.flatMap((p) => p.items) }),
+          (p) => p.items.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (referrals) out.push(...crmReferralItems(referrals));
+        // Dy's weekly sales note (#8181): Monday 07:00+ Vietnam time, once per org per week, skipped when CRM or Notes is switched off.
+        if (!plan.appsOff.includes('crm') && !plan.appsOff.includes('notes')) {
+          out.push(...salesWeekItems(now(), grant.orgId));
+        }
       }
       // A channel's sign-in is the Social app's: with it off no coworker is woken about one (ADR-0053). The engage-scope grant hears it, as the Home flag shows it to the owner.
       if (engage && inboxOn) {
@@ -458,10 +608,7 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeChannels.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('kernel.wake.channels', grant, zEngageWakeChannels, raw),
           (pages) => ({ channels: pages.flatMap((p) => p.channels) }),
           (p) => p.channels.length >= ENGAGE_WAKE_ROWS_MAX,
         );
@@ -473,14 +620,26 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeLeads.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('kernel.wake.leads', grant, zEngageWakeLeads, raw),
           (pages) => ({ leads: pages.flatMap((p) => p.leads) }),
           (p) => p.leads.length >= ENGAGE_WAKE_ROWS_MAX,
         );
         if (leads) out.push(...leadItems(leads));
+        // Zalo OA share-info submissions (#8183): ids-only wake for customer contact shares in the last 7 days.
+        const contactShares = await readPages<EngageWakeContactShares>(
+          runtime,
+          'kernel.wake.contact_shares',
+          {},
+          grant,
+          plan,
+          (raw) => {
+            const parsed = zEngageWakeContactShares.safeParse(raw);
+            return parsed.success ? parsed.data : null;
+          },
+          (pages) => ({ shares: pages.flatMap((p) => p.shares) }),
+          (p) => p.shares.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (contactShares) out.push(...contactShareItems(contactShares));
       }
       if (social && inboxOn) {
         const facts = await readPages<EngageWakeSocial>(
@@ -489,30 +648,44 @@ export function engageWakeFeed(runtime: Runtime, now: () => Date = () => new Dat
           {},
           grant,
           plan,
-          (raw) => {
-            const parsed = zEngageWakeSocial.safeParse(raw);
-            return parsed.success ? parsed.data : null;
-          },
+          (raw) => parsedOrNote('social.wake.facts', grant, zEngageWakeSocial, raw),
           (pages) => ({ postsFailed: pages.flatMap((p) => p.postsFailed), queuesLow: pages.flatMap((p) => p.queuesLow) }),
           (p) => p.postsFailed.length >= ENGAGE_WAKE_ROWS_MAX || p.queuesLow.length >= ENGAGE_WAKE_ROWS_MAX,
         );
-        if (facts) {
-          out.push(...socialItems(facts));
-          // The campaign pack's occasions: a date rule with no read of its own, so it rides the Social facts read: an org without the Social module or its entitlement (no facts) hears nothing for a tool it cannot see.
-          out.push(...occasionItems(now()));
+        if (facts) out.push(...socialItems(facts));
+        // The campaign pack's occasions (#8177, #8318): read the org's off switches only when a pack wake window is open;
+        // fail closed when the read is unavailable (including Social module off/unentitled) or malformed so a switched-off occasion never wakes Uy.
+        const current = now();
+        if (packOccasionsDue(vietnamDayOf(current)).length > 0) {
+          const raw = await readOrNull<unknown>(runtime, 'social.wake.occasions', {}, grant, plan);
+          const parsed = raw === null ? null : zEngageWakeOccasions.safeParse(raw);
+          if (parsed?.success) out.push(...occasionItems(current, parsed.data.off));
+          else if (parsed) console.warn(`[mcp-wake-engage] social.wake.occasions for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
         }
       }
-      // Email: the sent campaigns of the week and the guard's state, from the read the Email tools use (an owner's or an admin's company grant; with the Email module off the read is not there and nothing is sent).
+      // Email: the sent campaigns of the week, the guard's state, and topics missing a welcome template (#8187).
       if (engage && !plan.appsOff.includes('email')) {
         const raw = await readOrNull<unknown>(runtime, 'email.mcp.campaigns', { status: 'sent', limit: 50 }, grant, plan);
-        const parsed = raw === null ? null : zEngageWakeEmail.safeParse(raw);
-        if (parsed?.success) out.push(...emailItems(parsed.data, grant.orgId, new Date()));
-        // A read that answered but no longer fits the contract would stop these wakes without a sign: say so (the shape only, never the data).
-        else if (parsed) console.warn(`[mcp-wake-engage] email.mcp.campaigns for ${grant.grantId.slice(0, 8)} does not fit the wake contract`);
+        // A read that answered but no longer fits the contract would stop these wakes without a sign: it is logged and counted (the read's name only, never the data).
+        const parsed = raw === null ? null : parsedOrNote('email.mcp.campaigns', grant, zEngageWakeEmail, raw);
+        if (parsed) out.push(...emailItems(parsed, grant.orgId, new Date()));
+        const emailFacts = await readPages<EngageWakeEmailFacts>(
+          runtime,
+          'email.wake.facts',
+          {},
+          grant,
+          plan,
+          (rawFacts) => parsedOrNote('email.wake.facts', grant, zEngageWakeEmailFacts, rawFacts),
+          (pages) => ({ welcomeMissing: pages.flatMap((p) => p.welcomeMissing) }),
+          (p) => p.welcomeMissing.length >= ENGAGE_WAKE_ROWS_MAX,
+        );
+        if (emailFacts) out.push(...emailWelcomeMissingItems(emailFacts));
       }
       if (ads) {
         const raw = await readOrNull<{ flags?: unknown }>(runtime, 'ads.mcp.flags', {}, grant, plan);
-        const flags = Array.isArray(raw?.flags) ? raw.flags.map((f) => zAdsFlag.safeParse(f)).flatMap((p) => (p.success ? [p.data] : [])) : [];
+        // An empty list is a valid answer; an answer without the list is not.
+        if (raw !== null && !Array.isArray(raw.flags)) noteWakeReadFault('ads.mcp.flags', 'parse', 'CONTRACT', grant);
+        const flags = Array.isArray(raw?.flags) ? raw.flags.flatMap((f) => parsedOrNote('ads.mcp.flags', grant, zAdsFlag, f) ?? []) : [];
         out.push(...adsItems(flags, grant.orgId));
       }
       return out;

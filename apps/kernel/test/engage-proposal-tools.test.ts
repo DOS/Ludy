@@ -23,13 +23,16 @@ const TOOLS: Record<string, string> = {
   ludy_conversation_reply_privately: 'kernel.conversation.reply_privately_approved',
   ludy_conversation_hide: 'kernel.conversation.hide_approved',
   ludy_conversation_follow_up: 'kernel.conversation.follow_up_approved',
+  ludy_conversation_request_info: 'kernel.conversation.request_info_approved',
   ludy_party_fill_contact_propose: 'kernel.party.fill_contact_approved',
   ludy_zalo_broadcast_send: 'kernel.zalo.broadcast_send_approved',
   ludy_quote_send: 'crm.quote.send_approved',
   ludy_quote_accept: 'crm.quote.accept_approved',
+  ludy_booking_type_create: 'crm.event_type.create_approved',
   ludy_booking_create: 'crm.booking.create_approved',
   ludy_booking_move: 'crm.booking.move_approved',
   ludy_booking_cancel: 'crm.booking.cancel_approved',
+  ludy_booking_rebook_invite: 'crm.booking.rebook_invite_approved',
   ludy_booking_zns_remind: 'crm.booking.zns_remind_approved',
   ludy_order_zns_notify: 'crm.order.zns_notify_approved',
   ludy_order_shipment_create: 'crm.order.shipment_create_approved',
@@ -37,7 +40,9 @@ const TOOLS: Record<string, string> = {
   ludy_sales_order_cancel: 'crm.sales_order.cancel_approved',
   ludy_post_submit: 'social.post.submit_approved',
   ludy_variant_schedule: 'social.variant.schedule_approved',
+  ludy_occasion_pack_apply: 'social.occasion.pack_apply_approved',
   ludy_email_campaign_schedule: 'email.campaign.schedule_approved',
+  ludy_email_contact_invite: 'email.contact.invite_approved',
   ludy_ads_pause_all: 'ads.pause_all_approved',
   ludy_ads_launch_stop: 'ads.launch.stop_approved',
   ludy_ads_object_pause: 'ads.object.pause_approved',
@@ -51,9 +56,9 @@ const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 26 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 31 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(26);
+    expect(Object.values(TOOLS)).toHaveLength(31);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -68,7 +73,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(26);
+    expect(all.length).toBe(31);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -80,14 +85,18 @@ describe('the Engage proposal tools (#3863)', () => {
       expect(tool.rows({}), tool.name).toBe(0);
     }
     const module = (name: string) => all.find((t) => t.name === name)?.module;
+    expect(module('ludy_occasion_pack_apply')).toBe('social');
+    expect(module('ludy_booking_type_create')).toBe('crm');
     expect(module('ludy_booking_create')).toBe('crm');
     expect(module('ludy_booking_move')).toBe('crm');
+    expect(module('ludy_booking_rebook_invite')).toBe('crm');
     expect(module('ludy_quote_send')).toBe('crm');
     expect(module('ludy_quote_accept')).toBe('crm');
     expect(module('ludy_sales_order_deliver')).toBe('crm');
     expect(module('ludy_sales_order_cancel')).toBe('crm');
     expect(module('ludy_order_zns_notify')).toBe('crm');
     expect(module('ludy_email_campaign_schedule')).toBe('email');
+    expect(module('ludy_email_contact_invite')).toBe('email');
     for (const tool of ADS_TOOLS) expect(module(tool), tool).toBe('ads');
     expect(module('ludy_post_submit')).toBe('social');
     expect(module('ludy_ads_pause_all')).toBe('ads');
@@ -187,5 +196,50 @@ describe('the ZNS booking reminder and order notice tools (#8197, #8178)', () =>
     expect(orderZns?.description).toMatch(/ludy_zns_status/);
     expect(orderZns?.description).toMatch(/znsNoticeConsent\.proven/);
     expect(orderZns?.description).toMatch(/ludy_conversation_reply/);
+  });
+});
+
+describe('the default booking event type proposal tool (#8207)', () => {
+  const tool = () => listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_booking_type_create');
+
+  it('accepts an empty object for one-click defaults or safe overrides, and refuses hostUserId, google_meet, or unknown keys', () => {
+    expect(tool()?.argsSchema.safeParse({}).success).toBe(true);
+    expect(
+      tool()?.argsSchema.safeParse({
+        title: 'Tư vấn làm móng 30 phút',
+        slug: 'lam-mong-30',
+        durationMin: 30,
+        minNoticeMin: 120,
+        horizonDays: 30,
+        locationKind: 'in_person',
+        locationValue: '12 Nguyễn Huệ',
+        description: 'Gặp tại tiệm',
+      }).success,
+    ).toBe(true);
+    for (const bad of [
+      { hostUserId: '00000000-0000-4000-8000-000000000001' },
+      { locationKind: 'google_meet' },
+      { slug: 'Bad Slug!' },
+      { durationMin: 4 },
+      { horizonDays: 0 },
+      { active: true },
+    ]) {
+      expect(tool()?.argsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(tool()?.description).toMatch(/ludy_booking_slots/);
+    expect(tool()?.description).toMatch(/ludy_conversation_reply/);
+  });
+
+  it('hands crm.event_type.create_approved the payload and returns the pending proposal', async () => {
+    calls.length = 0;
+    expect(await tool()?.read({})).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'crm.event_type.create_approved', input: { payload: {} } }]);
+  });
+
+  it('is offered only to company grants with ludy.engage.write', () => {
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_booking_type_create')).toBe(false);
+    }
+    expect(tool()).toBeDefined();
   });
 });

@@ -18,13 +18,13 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { classifyAdvanceMatchReason, compactAdvanceSummary } from './domain/advance-settle.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
 
 const SETTLERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
-const PREFIX = '141%';
 
 const usersOnly = () => new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới xem chứng từ quyết toán tạm ứng');
 const partyNotFound = () => new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy đối tượng tạm ứng');
@@ -52,17 +52,16 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
   const partyName = partyRow.kept_name.slice(0, 300);
 
   // Open 141 balance for this canonical person in this entity through asOf.
-  const kept = sql`coalesce(dp.duplicate_of, l.party_id)`;
+  const partyGroupIds = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${keptPartyId}::uuid OR pg.duplicate_of = ${keptPartyId}::uuid)`;
   const balRes = await sql<{ balance: string | null }>`
     SELECT sum(l.debit) - sum(l.credit) AS balance
     FROM ludy_finance.journal_line l
     JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
-    LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${entity}::uuid
-      AND l.account_code LIKE ${PREFIX}
+      AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
       AND j.entry_date <= ${asOf}::date
-      AND ${kept} = ${keptPartyId}::uuid`.execute(ctx.trx);
+      AND l.party_id IN (${partyGroupIds})`.execute(ctx.trx);
   const rawBalance: InstanceType<typeof Decimal> = new Decimal(balRes.rows[0]?.balance ?? '0');
   if (!rawBalance.greaterThan(0)) {
     return zAdvanceSettleCandidates.parse({
@@ -87,12 +86,11 @@ async function advanceSettleCandidates(ctx: QueryContext, input: AdvanceSettleCa
         sum(l.credit) OVER () AS total_credit
       FROM ludy_finance.journal_line l
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
-      LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
       WHERE l.org_id = ${ctx.orgId}::uuid
         AND l.legal_entity_id = ${entity}::uuid
-        AND l.account_code LIKE ${PREFIX}
+        AND ${prefixConditionSql(sql.ref('l.account_code'), '141')}
         AND j.entry_date <= ${asOf}::date
-        AND ${kept} = ${keptPartyId}::uuid
+        AND l.party_id IN (${partyGroupIds})
         AND j.reverses_entry_id IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM ludy_finance.journal_entry r

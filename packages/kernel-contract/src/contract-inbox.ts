@@ -43,6 +43,8 @@ import {
   zParty,
   zCustomerCursor,
   zCustomerPage,
+  zVendorCursor,
+  zVendorPage,
   zDuplicateHint,
   zProposalStatus,
   zPurchaseDocument,
@@ -109,6 +111,12 @@ import {
   zConversationPrivateReply,
   zConversationReplied,
   zConversationReply,
+  zConversationRequestInfo,
+  zConversationRequestInfoResult,
+  zConversationSharePhoneResolve,
+  zConversationSharePhoneResolved,
+  zZaloShareInfoSetting,
+  zZaloShareInfoSettingSet,
   zConversationRetention,
   zConversationRetentionSet,
   zConversationEraseContact,
@@ -336,6 +344,9 @@ export const inboxContractParts = {
   parties: {
     // Vendors by default; all: true lists customers too (the party picker of vouchers, #327).
     list: oc.input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional() })).output(z.array(zParty)),
+    // Every role (#8549): vendors by name, a page at a time (after: the last vendor shown; more: others follow).
+    // q searches the name and the tax code of the vendor or any of its duplicates.
+    vendors: oc.input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional(), after: zVendorCursor.optional() })).output(zVendorPage),
     // The party pickers of vouchers (#8167): the same parties and the same `q` filter as list, with `truncated` when more matched than the 500 shown, and the parties of `include` (the one already chosen) added when they are
     // outside the first 500. Every role reads.
     pick: oc
@@ -397,6 +408,24 @@ export const inboxContractParts = {
   },
   documents: {
     list: oc.input(z.object({ from: zLocalDate.optional(), to: zLocalDate.optional(), legalEntityId: zId.optional() })).output(z.array(zPurchaseDocument)),
+    // Keyset-paginated list with LIMIT + 1 truncation detection (#8361, #8504).
+    listPage: oc
+      .input(
+        z.object({
+          from: zLocalDate.optional(),
+          to: zLocalDate.optional(),
+          legalEntityId: zId.optional(),
+          before: zId.optional(),
+          limit: z.number().int().positive().max(1000).optional(),
+        }),
+      )
+      .output(
+        z.object({
+          items: z.array(zPurchaseDocument),
+          truncated: z.boolean(),
+          nextCursor: zId.nullable(),
+        }),
+      ),
     // Every role (issue #878): the exports a recorded document went out in, for its history.
     exports: oc.input(z.object({ documentId: zId })).output(z.array(zDocumentExport)),
   },
@@ -500,6 +529,11 @@ export const inboxContractParts = {
     createSavedReply: oc.input(zSavedReplyInput).output(z.object({ id: zId })),
     updateSavedReply: oc.input(zSavedReplyUpdate).output(z.object({ id: zId })),
     deleteSavedReply: oc.input(zSavedReplyId).output(z.object({ id: zId })),
+    // Zalo OA share-info card (#8183): fixed template request inside free window, owner settings, and pending phone suggestion resolution.
+    requestInfo: oc.input(zConversationRequestInfo).output(zConversationRequestInfoResult),
+    zaloShareInfoSetting: oc.input(z.strictObject({})).output(zZaloShareInfoSetting),
+    setZaloShareInfoSetting: oc.input(zZaloShareInfoSettingSet).output(zZaloShareInfoSetting),
+    resolveSharePhone: oc.input(zConversationSharePhoneResolve).output(zConversationSharePhoneResolved),
     // Zalo OA follower broadcast (#8182): live counts, monthly VND cap (default 0.00), drafts, direct send, and manual opt-out.
     zaloBroadcastOverview: oc.input(zZaloBroadcastOverviewInput).output(zZaloBroadcastOverview),
     zaloBroadcastConfigSet: oc.input(zZaloBroadcastConfigSet).output(zZaloBroadcastConfigView),

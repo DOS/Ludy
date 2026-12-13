@@ -158,6 +158,12 @@ export const zContactList = z.strictObject({
   limit: z.number().int().min(1).max(CONTACT_PAGE_MAX).optional(),
 });
 
+export const zPartyReferralCounts = z.strictObject({
+  customers: z.number().int().nonnegative(),
+  won: z.number().int().nonnegative(),
+});
+export type PartyReferralCounts = z.infer<typeof zPartyReferralCounts>;
+
 export const zContact = z.object({
   id: zId,
   kind: zPartyKind,
@@ -177,6 +183,8 @@ export const zContact = z.object({
   peopleCount: z.number().int(),
   // The open deals of the party (a deal sits on either kind).
   openDeals: z.number().int(),
+  // Distinct referred customers and how many of them have at least one won referred deal (#8184).
+  referrals: zPartyReferralCounts,
   // 'mcp' when a connected AI app added the contact (under the name of the person who connected it), and whether its text may be the app's (#4149): the screen says so.
   actorOrigin: z.enum(['ui', 'mcp']),
   tainted: z.boolean(),

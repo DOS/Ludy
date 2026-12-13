@@ -31,6 +31,7 @@ function fakeContact(): ContactRecord {
     company: { id: '00000000-0000-4000-8000-000000000199', name: 'Công ty TNHH Sao Mai' },
     peopleCount: 0,
     openDeals: 1,
+    referrals: { customers: 0, won: 0 },
     actorOrigin: 'ui',
     tainted: false,
   };
@@ -54,6 +55,10 @@ function fakeOpenDeal(): ContactDeal {
     canDelete: true,
     followUp: { id: NEXT_STEP_ID, reason: 'no_activity', sinceOn: '2026-11-12' },
     partyDuplicateOf: null,
+    referredByPartyId: null,
+    referredByPartyName: null,
+    referredByOrigin: 'ui',
+    referralWonAt: null,
     createdAt: '2026-11-10T08:00:00.000Z',
     updatedAt: '2026-11-25T08:00:00.000Z',
     actorOrigin: 'ui',

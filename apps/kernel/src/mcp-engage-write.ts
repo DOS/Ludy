@@ -18,8 +18,8 @@ import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime'
 import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
 import { CONVERSATION_INTENTS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
-import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
-import { mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
+import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
+import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -57,6 +57,8 @@ interface WriteSpec {
   project: (value: Obj) => Obj;
 }
 
+export const MCP_DAILY_DRAFT_LIMIT_MESSAGE = 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ sáng';
+
 export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: string, budget: McpWriteBudget, chargeDailyDraft?: (grantId: string) => Promise<number>): ToolDescriptor[] {
   const grantId = actor.mcp?.grantId;
   const tool = (spec: WriteSpec): ToolDescriptor => ({
@@ -74,11 +76,11 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       // The budget is taken before the command runs, so a refused write changes nothing.
       const ticket = budget.take(grantId);
       if (!ticket.allowed) throw new DomainError('RATE_LIMITED', 429, 'Quá nhiều thay đổi trong một lúc, hãy thử lại sau', { retryAfterSeconds: ticket.retryAfterSeconds, what: 'writes' });
-      // The daily draft cap is in the database (`mcp_drafts_charge`), so it holds across API instances and restarts: used up, the seconds to midnight UTC, refused as rate limited before anything runs.
+      // The daily draft cap is in the database (`mcp_drafts_charge`), so it holds across API instances and restarts: used up, the seconds to midnight Vietnam time (Asia/Ho_Chi_Minh), refused as rate limited before anything runs.
       if (spec.dailyDraft) {
         if (chargeDailyDraft === undefined) throw new DomainError('FORBIDDEN', 403, 'Công cụ này chưa sẵn sàng', { rule: 'mcp_scope' });
         const wait = await chargeDailyDraft(grantId);
-        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, 'Đã hết số bản nháp trong ngày, sẽ được tính lại từ 0 giờ UTC', { retryAfterSeconds: wait, what: 'daily_drafts' });
+        if (wait > 0) throw new DomainError('RATE_LIMITED', 429, MCP_DAILY_DRAFT_LIMIT_MESSAGE, { retryAfterSeconds: wait, what: 'daily_drafts' });
       }
       const done = await runtime.execute<Obj>(spec.command.name, args, { actor, orgId });
       return spec.project(done);
@@ -87,8 +89,22 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
     rows: () => 0,
   });
   const pick = (value: Obj, keys: readonly string[]): Obj => Object.fromEntries(keys.map((k) => [k, value[k] ?? null]));
-  const dealOut = (v: Obj): Obj => pick(v, ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'version']);
-  const dealSchema = { type: 'object', properties: { id: ID, partyId: ID, stageId: ID, stageKind: { enum: ['open', 'won', 'lost'] }, amount: ID, currency: ID, version: { type: 'integer' } }, required: ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'version'] };
+  const dealOut = (v: Obj): Obj => pick(v, ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version']);
+  const dealSchema = {
+    type: 'object',
+    properties: {
+      id: ID,
+      partyId: ID,
+      stageId: ID,
+      stageKind: { enum: ['open', 'won', 'lost'] },
+      amount: ID,
+      currency: ID,
+      referredByPartyId: NS,
+      referredByOrigin: { enum: ['ui', 'mcp'] },
+      version: { type: 'integer' },
+    },
+    required: ['id', 'partyId', 'stageId', 'stageKind', 'amount', 'currency', 'referredByPartyId', 'referredByOrigin', 'version'],
+  };
   const quoteOut = (v: Obj): Obj => pick(v, ['id', 'dealId', 'partyId', 'status', 'revision', 'version', 'subtotal', 'vatAmount', 'total', 'lineCount', 'validUntil']);
   const quoteSchema = {
     type: 'object',
@@ -196,7 +212,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       module: 'crm',
       scope: ENGAGE,
       title: 'Create a deal',
-      description: `Creates ONE open sales deal for a customer (partyId): a title, an amount as a decimal string in VND, an expected close day or null, and optionally the owner (a member) and an open stage (default: the first open stage). It never creates a deal in a closed stage. Every call creates a new deal, so list the customer's deals first. ${TAINT}${LIMIT}${NEVER}`,
+      description: `Creates ONE open sales deal for a customer (partyId): a title, an amount as a decimal string in VND, an expected close day or null, and optionally the owner (a member), an open stage (default: the first open stage), and a referrer contact (referredByPartyId, must differ from partyId). It never creates a deal in a closed stage. Every call creates a new deal, so list the customer's deals first. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpDealCreate,
       outputSchema: dealSchema,
       project: dealOut,
@@ -216,8 +232,8 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       overwrites: true,
       module: 'crm',
       scope: ENGAGE,
-      title: 'Edit a deal you made',
-      description: `Edits ONE deal that this very connection created with ludy_deal_create, while it is still open: the title, the amount as a decimal string in VND (up to two decimals) and the expected close day (a date, or null to clear it); a field you leave out keeps its value, and at least one must be named. Send the version you read: a deal someone changed since is refused (STALE_VERSION), read it again. It does not touch the customer, the owner or the stage (use ludy_deal_move for a stage), and it refuses a deal a person or another connection made (DEAL_NOT_EDITABLE) and a closed deal (DEAL_CLOSED). Editing closes the deal's open next step, as a person's edit does. The title is text from you, so the deal stays marked as an AI's and not trusted. ${TAINT}${LIMIT}${NEVER}`,
+      title: 'Edit a deal or set its referrer',
+      description: `Edits ONE open deal: on a deal this very connection created with ludy_deal_create, updates title, amount (decimal string in VND, up to two decimals), expectedClose (date or null), and/or referredByPartyId (referrer contact id or null); on any open deal whose referrer is currently empty, fills referredByPartyId alone (marked as set by AI / tainted, never overwriting an existing referrer or touching other fields). The referrer cannot be the deal's own customer (DEAL_REFERRER_SAME_AS_CUSTOMER). Send the version you read: a deal someone changed since is refused (STALE_VERSION), read it again. Refuses closed deals (DEAL_CLOSED) and disallowed edits (DEAL_NOT_EDITABLE). Editing closes the deal's open next step, as a person's edit does. ${TAINT}${LIMIT}${NEVER}`,
       command: mcpDealUpdate,
       outputSchema: dealSchema,
       project: dealOut,
@@ -264,6 +280,41 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       project: steps,
     }),
     tool({
+      name: 'ludy_booking_mark_no_show',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Mark an ended booking no-show (or undo within 24 hours)',
+      description: `Marks ONE ended confirmed booking (bookingId from ludy_bookings_list) as no_show (noShow: true, default), or undoes it back to confirmed within 24 hours (noShow: false). Refuses bookings that have not ended yet, cancelled bookings, or undo after 24 hours. ${LIMIT}${NEVER}`,
+      command: mcpBookingMarkNoShow,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          bookingId: ID,
+          status: { enum: ['confirmed', 'no_show'] },
+          noShowAt: NS,
+        },
+        required: ['bookingId', 'status', 'noShowAt'],
+      },
+      project: (v) => pick(v, ['bookingId', 'status', 'noShowAt']),
+    }),
+    tool({
+      name: 'ludy_booking_link_deal',
+      module: 'crm',
+      scope: ENGAGE,
+      title: 'Link a booking to a deal',
+      description: `Links ONE confirmed, cancelled or no-show booking (bookingId from ludy_bookings_list) to ONE sales deal (dealId from ludy_deals_list) with deal_link_source "manual". Never unlinks or alters the booking time or guest. ${LIMIT}${NEVER}`,
+      command: mcpBookingLinkDeal,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          bookingId: ID,
+          dealId: NS,
+        },
+        required: ['bookingId', 'dealId'],
+      },
+      project: (v) => pick(v, ['bookingId', 'dealId']),
+    }),
+    tool({
       name: 'ludy_order_shipment_quote',
       module: 'crm',
       scope: ENGAGE,
@@ -300,7 +351,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       module: 'email',
       scope: ENGAGE,
       title: 'Save an Email campaign draft',
-      description: `Saves ONE NEW Email campaign DRAFT: a name, the topic (topicId from ludy_email_topics), either an audience (audienceId from ludy_email_audiences) or a built-in behaviour preset by name (behaviourPreset: bought, quoted, or booked, with optional behaviourWithinDays; behaviour segments below the minimum segment size are refused), the language, the sender's local part (the domain is the organization's verified one), an optional reply-to, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks and the [QC] label a person's draft gets and answers with the draft's id, status, revision and the lint issues (code and severity). The draft is marked as written by an AI coworker; it is NOT submitted, approved, scheduled or sent: a person reads it in Email, changes it, sends it for review and approves it, and only then can scheduling it be proposed. Every call makes a new draft and edits none, so do not repeat one that succeeded; a limited number of drafts a day is allowed per connection and per organization (shared with Social drafts), and over it the answer says when it starts again (midnight UTC). ${TAINT}${LIMIT}${NEVER}`,
+      description: `Saves ONE NEW Email campaign DRAFT: a name, the topic (topicId from ludy_email_topics), either an audience (audienceId from ludy_email_audiences) or a built-in behaviour preset by name (behaviourPreset: bought, quoted, or booked, with optional behaviourWithinDays; behaviour segments below the minimum segment size are refused), the language, the sender's local part (the domain is the organization's verified one), an optional reply-to, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks and the [QC] label a person's draft gets and answers with the draft's id, status, revision and the lint issues (code and severity). The draft is marked as written by an AI coworker; it is NOT submitted, approved, scheduled or sent: a person reads it in Email, changes it, sends it for review and approves it, and only then can scheduling it be proposed. Every call makes a new draft and edits none, so do not repeat one that succeeded; a limited number of drafts a day is allowed per connection and per organization (shared with Social drafts), and over it the answer says when it starts again (midnight Vietnam time, 00:00 UTC+7). ${TAINT}${LIMIT}${NEVER}`,
       command: mcpEmailCampaignDraftSave,
       outputSchema: {
         type: 'object',
@@ -336,7 +387,7 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
       module: 'email',
       scope: ENGAGE,
       title: 'Save an Email template draft',
-      description: `Saves ONE NEW Email marketing TEMPLATE, unpublished: a name, the language, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks a person's template gets and answers with the template's id, whether it is published (never, at first), the AI mark and the lint issues (code and severity). The template is marked as written by an AI coworker and is NOT published: a person reads it in Email, changes it and publishes it, and until then no campaign can use it. It is always a marketing template, never one of the system's transactional mails, and it edits, publishes and archives no template. Every call makes a new template, so do not repeat one that succeeded; a limited number of drafts a day is allowed per connection and per organization (shared with Social and campaign drafts), and over it the answer says when it starts again (midnight UTC). ${TAINT}${LIMIT}${NEVER}`,
+      description: `Saves ONE NEW Email marketing TEMPLATE, unpublished: a name, the language, the subject, the preheader and the content blocks (heading, text, button, image, divider, columns, promo, footer). Ludy applies the same checks a person's template gets and answers with the template's id, whether it is published (never, at first), the AI mark and the lint issues (code and severity). The template is marked as written by an AI coworker and is NOT published: a person reads it in Email, changes it and publishes it, and until then no campaign can use it. It is always a marketing template, never one of the system's transactional mails, and it edits, publishes and archives no template. Every call makes a new template, so do not repeat one that succeeded; a limited number of drafts a day is allowed per connection and per organization (shared with Social and campaign drafts), and over it the answer says when it starts again (midnight Vietnam time, 00:00 UTC+7). ${TAINT}${LIMIT}${NEVER}`,
       command: mcpEmailTemplateDraftSave,
       outputSchema: {
         type: 'object',
@@ -347,6 +398,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         ...pick(v, ['id', 'locale', 'publishedVersion', 'aiDrafted']),
         issues: Array.isArray(v.lintIssues) ? (v.lintIssues as Obj[]).map((i) => pick(i, ['code', 'severity'])) : [],
       }),
+    }),
+    tool({
+      name: 'ludy_email_opt_out',
+      module: 'email',
+      scope: ENGAGE,
+      title: 'Record contact marketing email opt-out from chat',
+      description: `Records that a contact (partyId) refused marketing email in chat, citing the customer's inbound message id (messageId). Omit topicId to opt out of all marketing topics and add a marketing suppression row; pass topicId (from ludy_email_topics) to opt out of just that topic. Strictly opt-out only: this tool NEVER opts anyone in, never lifts a suppression, and never sends email. ${LIMIT}${NEVER}`,
+      command: mcpEmailOptOut,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          partyId: ID,
+          scope: { enum: ['all', 'topic'] },
+          topicId: NS,
+          unsubscribedCount: { type: 'integer' },
+          suppressedCount: { type: 'integer' },
+        },
+        required: ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount'],
+      },
+      project: (v) => pick(v, ['partyId', 'scope', 'topicId', 'unsubscribedCount', 'suppressedCount']),
     }),
   ];
 }

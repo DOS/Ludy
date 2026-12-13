@@ -4,7 +4,7 @@ import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import type { Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, vietnamToday, zonedDate } from '@ludy/kernel-contract';
 import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -25,7 +25,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectAutomationProposalView, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailLintResult, EmailTemplateLocale, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord } from '@ludy/kernel-contract';
 import type { ContactProfileExtractSourceOutput, McpWakeView, MeetingHookView, MeetingResearchSourceOutput } from '@ludy/kernel-contract';
 import { makePairingCode } from './mcp-endpoint.ts';
 import { assertWakeHostPublic, makeWakeSecret, type WakeResolve } from './mcp-wake-setup.ts';
@@ -91,6 +91,7 @@ import {
   type OrgSummary,
 } from '@ludy/kernel';
 import type {
+  HrPayrollGlReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
   PartyTaxLookupResult,
@@ -101,8 +102,8 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import type { FollowupSource, MeetingBriefSource, SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectTriageAssistSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
-import { enrichMeetingSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
@@ -222,6 +223,11 @@ import {
   type HrPayrollVarianceAiPorts,
 } from './hr-payroll-variance-ai.ts';
 import {
+  explainHrPayrollGlReconcileWithLy,
+  hrPayrollGlReconcileAi,
+  type HrPayrollGlReconcileAiPorts,
+} from './hr-payroll-gl-reconcile-ai.ts';
+import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
   type ShiftCoveragePorts,
@@ -305,17 +311,28 @@ import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import { prepareProjectWeeklyStatus, projectWeeklyStatusAi } from './project-weekly-status-ai.ts';
+import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './project-budget-health-ai.ts';
+import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
   prepareProjectCustomFieldSchemaSuggestions,
   projectCustomFieldsAi,
 } from './project-custom-fields-ai.ts';
-import { prepareProjectCommsThreadDigest, projectCommsAi } from './project-comms-ai.ts';
+import {
+  prepareProjectCommsDecisionNoteDraft,
+  prepareProjectCommsThreadDigest,
+  projectCommsAi,
+} from './project-comms-ai.ts';
 import { prepareProjectCycleSummary, projectCycleSummaryAi } from './project-cycle-summary-ai.ts';
 import { preparePortalStatusDraft, projectPortalAi } from './project-portal-ai.ts';
 import { prepareRoadmapChangelogDraft, prepareRoadmapDedupe, prepareRoadmapSignalMatch, projectRoadmapAi } from './project-roadmap-ai.ts';
 import { prepareProjectTriageAssist, projectTriageAi } from './project-triage-ai.ts';
+import {
+  prepareProjectIntakeReplyDraft,
+  prepareProjectTriageIntakeAssist,
+  projectTriageIntakeAi,
+} from './project-triage-intake-ai.ts';
 import { prepareProjectIssueTriageSuggest, projectIssueTriageAi } from './project-issue-triage-ai.ts';
 import {
   hydrateProjectAutomationProposalWithVy,
@@ -359,7 +376,7 @@ import {
   type SignAi,
 } from './sign-ai.ts';
 import { draftProjectAcceptanceSummary, signAcceptanceAi } from './sign-acceptance-ai.ts';
-import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesOrganize, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
+import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeetingAdherence, assigneeStatusOf, runMeetingAssignee, briefStatusOf, digestStatusOf, followupNoteStatusOf, followupReplyStatusOf, labelSuggestStatusOf, meetingVyStatusOf, procedureStatusOf, runMeetingBrief, runMeetingFollowupNote, runMeetingFollowupReply, runMeetingTitle, runMeetingDigest, askStatusOf, plainAskLines, notesVyStatusOf, readNotesVyResults, runLiveNotes, runMeetingAsk, runMeetingDecisionsAsk, runMeetingChapters, runMeetingSummary, runMeetingTranslation, runNotesEnhance, runNotesKnowledgeQa, runNotesOrganize, runNotesStandardizeSop, runNotesSuggestTodos, runNotesSummarize, runNotesTodoPlan, runNotesDailyReview, runNotesTransformSelection, runProjectsTasksFromNote, runProjectsTasksFromSource, runTranscriptTranslation, tasksFromNoteStatusOf, tasksFromSourceStatusOf, titleStatusOf, transcriptTranslationStatusOf, translationStatusOf, type ModelPort, runMeetingCommitments, runMeetingLabelSuggest, wordLookalikesStatusOf, runMeetingWordLookalikes, speakerGuessStatusOf, runMeetingSpeakerGuess, runMeetingOpenPoints, runMeetingDecisionConflict, runMeetingPayPromise, runMeetingProcedure, catchUpStatusOf, runMeetingCatchUp, notesMinutesStatusOf, runMeetingNotesMinutes, runMeetingSalesInsight, salesInsightStatusOf, runMeetingTemplateSuggest, quoteCheckStatusOf, runMeetingQuoteCheck } from './member-vy-ports.ts';
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
@@ -937,6 +954,7 @@ export function createRpcHandler(
   // Notes v2 (#3563): independent budgets for Vy daily planner and unfiled inbox organizer.
   const noteTodoPlanBudget = draftBucket(6, 30);
   const noteOrganizeBudget = draftBucket(6, 30);
+  const noteKnowledgeQaBudget = draftBucket(10, 40);
   const emailDrafts = draftBucket();
   const suggestionBudget = () => draftBucket(12, 60);
   const conversationAi: ConversationAi = { reader: conversationReader ?? null, intentBudget: suggestionBudget(), contactBudget: suggestionBudget(), cache: new IntentCache() };
@@ -1255,6 +1273,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollGlReconcileAi = hrPayrollGlReconcileAi(
+    conversationReader?.hrPayrollGlReconcileExplain
+      ? {
+          hrPayrollGlReconcileExplain:
+            conversationReader.hrPayrollGlReconcileExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1337,6 +1364,25 @@ export function createRpcHandler(
     conversationReader?.projectWeeklyStatus ? { projectWeeklyStatus: conversationReader.projectWeeklyStatus.bind(conversationReader) } : null,
     suggestionBudget(),
   );
+  const projectBudgetHealthCoworker = projectBudgetHealthAi(
+    conversationReader?.projectBudgetHealthBrief
+      ? { projectBudgetHealthBrief: conversationReader.projectBudgetHealthBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const projectTriageIntakeCoworker = projectTriageIntakeAi(
+    conversationReader
+      ? {
+          ...(conversationReader.projectTriageIntakeAssist
+            ? { projectTriageIntakeAssist: conversationReader.projectTriageIntakeAssist.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectIntakeReplyDraft
+            ? { projectIntakeReplyDraft: conversationReader.projectIntakeReplyDraft.bind(conversationReader) }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const projectGoalCheckinCoworker = projectGoalCheckinAi(
     conversationReader?.projectGoalCheckinDraft ? { projectGoalCheckinDraft: conversationReader.projectGoalCheckinDraft.bind(conversationReader) } : null,
     suggestionBudget(),
@@ -1355,8 +1401,27 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const projectCommsCoworker = projectCommsAi(
-    conversationReader?.projectCommsThreadDigest
-      ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
+    conversationReader
+      ? {
+          ...(conversationReader.projectCommsThreadDigest
+            ? { projectCommsThreadDigest: conversationReader.projectCommsThreadDigest.bind(conversationReader) }
+            : {}),
+          ...(conversationReader.projectCommsDecisionNoteDraft
+            ? {
+                projectCommsDecisionNoteDraft:
+                  conversationReader.projectCommsDecisionNoteDraft.bind(conversationReader),
+              }
+            : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectPortfolioBriefCoworker = projectPortfolioBriefAi(
+    conversationReader?.projectPortfolioExecutiveBrief
+      ? {
+          projectPortfolioExecutiveBrief:
+            conversationReader.projectPortfolioExecutiveBrief.bind(conversationReader),
+        }
       : null,
     suggestionBudget(),
   );
@@ -1821,6 +1886,11 @@ export function createRpcHandler(
   const hrPayrollVarianceAiPorts = (orgId: string, actor: UserActor): HrPayrollVarianceAiPorts => ({
     readSource: (input) => runtime.query<HrPayrollVarianceAiSource>('hr.payroll.variance.ai_source', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.payroll.variance.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPayrollGlReconcileAiPorts = (orgId: string, actor: UserActor): HrPayrollGlReconcileAiPorts => ({
+    readSource: (input) => runtime.execute<HrPayrollGlReconcileResult>('hr.payroll.gl_reconcile.read', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.payroll.gl_reconcile.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -2316,6 +2386,9 @@ export function createRpcHandler(
           ),
         ),
         renew: os.hr.contract.renew.handler(hrCommand('hr.contract.renew')),
+        addendumTemplates: os.hr.contract.addendumTemplates.handler(hrQuery('hr.contract.addendum_templates')),
+        lifecycleQueue: os.hr.contract.lifecycleQueue.handler(hrQuery('hr.contract.lifecycle_queue')),
+        sendLifecycleReminders: os.hr.contract.sendLifecycleReminders.handler(hrCommand('hr.contract.reminders.send')),
       },
       executive: {
         dashboard: os.hr.executive.dashboard.handler(hrQuery('hr.executive.dashboard')),
@@ -2793,6 +2866,10 @@ export function createRpcHandler(
             ),
           ),
         ),
+        esign: {
+          link: os.hr.addendum.esign.link.handler(hrCommand('hr.addendum.esign.link')),
+          sync: os.hr.addendum.esign.sync.handler(hrCommand('hr.addendum.esign.sync')),
+        },
       },
       timeline: {
         get: os.hr.timeline.get.handler(hrQuery('hr.timeline.get')),
@@ -3083,6 +3160,29 @@ export function createRpcHandler(
         vietqrList: os.hr.payroll.vietqrList.handler(hrQuery('hr.payroll.vietqr.list')),
         // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run.
         bankFileSummary: os.hr.payroll.bankFileSummary.handler(hrQuery('hr.payroll.bank_file.summary')),
+        // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export.
+        filingPack: {
+          summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
+          export: os.hr.payroll.filingPack.export.handler(hrCommand('hr.payroll.filing_pack.export')),
+        },
+        // Stage 24 (S24-1, #8527): Payroll-to-GL reconciliation, 05/KK-TNCN <-> 3335 tie-out & Ly variance explainer.
+        glReconcile: {
+          read: os.hr.payroll.glReconcile.read.handler(hrCommand('hr.payroll.gl_reconcile.read')),
+          explain: os.hr.payroll.glReconcile.explain.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              explainHrPayrollGlReconcileWithLy(
+                payrollGlReconcileAi,
+                hrPayrollGlReconcileAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
+        },
         lines: {
           setInputs: os.hr.payroll.lines.setInputs.handler(hrCommand('hr.payroll.line.inputs.set')),
           adjust: os.hr.payroll.lines.adjust.handler(hrCommand('hr.payroll.line.adjust')),
@@ -3189,6 +3289,7 @@ export function createRpcHandler(
           moveStage: os.hr.recruiting.candidates.moveStage.handler(hrCommand('hr.recruiting.candidate.move_stage')),
           scheduleInterview: os.hr.recruiting.candidates.scheduleInterview.handler(hrCommand('hr.recruiting.candidate.schedule_interview')),
           cancelInterview: os.hr.recruiting.candidates.cancelInterview.handler(hrCommand('hr.recruiting.candidate.cancel_interview')),
+          hirePreview: os.hr.recruiting.candidates.hirePreview.handler(hrQuery('hr.recruiting.candidate.hire_preview')),
           hire: os.hr.recruiting.candidates.hire.handler(hrCommand('hr.recruiting.candidate.hire')),
           erase: os.hr.recruiting.candidates.erase.handler(({ context, input }) =>
             inHr(context, async (orgId, actor): Promise<HrCandidateEraseResult> => {
@@ -3447,6 +3548,7 @@ export function createRpcHandler(
       list: os.notes.list.handler(notesQuery('notes.note.list')),
       get: os.notes.get.handler(notesQuery('notes.note.get')),
       backlinks: os.notes.backlinks.handler(notesQuery('notes.note.backlinks')),
+      outgoingLinks: os.notes.outgoingLinks.handler(notesQuery('notes.note.outgoing_links')),
       search: os.notes.search.handler(notesQuery('notes.note.search')),
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
       create: os.notes.create.handler(notesCommand('notes.note.create')),
@@ -3459,6 +3561,7 @@ export function createRpcHandler(
       ),
       meetingHandoffState: os.notes.meetingHandoffState.handler(notesQuery('notes.meeting_handoff.state')),
       update: os.notes.update.handler(notesCommand('notes.note.update')),
+      setSopStatus: os.notes.setSopStatus.handler(notesCommand('notes.note.set_sop_status')),
       versions: os.notes.versions.handler(notesQuery('notes.note.versions')),
       restoreVersion: os.notes.restoreVersion.handler(notesCommand('notes.note.restore_version')),
       setVisibility: os.notes.setVisibility.handler(notesCommand('notes.note.set_visibility')),
@@ -3472,6 +3575,11 @@ export function createRpcHandler(
       attachments: {
         list: os.notes.attachments.list.handler(notesQuery('notes.attachment.list')),
         delete: os.notes.attachments.delete.handler(notesCommand('notes.attachment.delete')),
+      },
+      shareLinks: {
+        list: os.notes.shareLinks.list.handler(notesQuery('notes.share_link.list')),
+        create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
+        revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
       },
       notebooks: {
         list: os.notes.notebooks.list.handler(notesQuery('notes.notebook.list')),
@@ -3509,6 +3617,16 @@ export function createRpcHandler(
           runNotesTransformSelection({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
         ),
       ),
+      knowledgeQa: os.notes.knowledgeQa.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesKnowledgeQa({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteKnowledgeQaBudget }, orgId, actor, input),
+        ),
+      ),
+      standardizeSop: os.notes.standardizeSop.handler(({ context, input }) =>
+        inNotes(context, (orgId, actor) =>
+          runNotesStandardizeSop({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteOrganizeBudget }, orgId, actor, input),
+        ),
+      ),
       dailyReview: os.notes.dailyReview.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) =>
           runNotesDailyReview({ runtime, model: summaryModel, meter: aiMeter ?? (() => null), budget: noteTodoPlanBudget }, orgId, actor, input),
@@ -3518,6 +3636,7 @@ export function createRpcHandler(
         inNotes(context, (orgId, actor) => readNotesVyResults({ runtime }, orgId, actor, input.noteId)),
       ),
       acceptSummary: os.notes.acceptSummary.handler(notesCommand('notes.note.accept_summary')),
+      starterTemplates: os.notes.starterTemplates.handler(notesQuery('notes.template.starters')),
       templates: {
         list: os.notes.templates.list.handler(notesQuery('notes.template.list')),
         create: os.notes.templates.create.handler(notesCommand('notes.template.create')),
@@ -3559,6 +3678,12 @@ export function createRpcHandler(
           create: os.notes.todos.lists.create.handler(notesCommand('notes.todo_list.create')),
           update: os.notes.todos.lists.update.handler(notesCommand('notes.todo_list.update')),
           delete: os.notes.todos.lists.delete.handler(notesCommand('notes.todo_list.delete')),
+        },
+        filters: {
+          list: os.notes.todos.filters.list.handler(notesQuery('notes.todo_filter.list')),
+          create: os.notes.todos.filters.create.handler(notesCommand('notes.todo_filter.create')),
+          update: os.notes.todos.filters.update.handler(notesCommand('notes.todo_filter.update')),
+          delete: os.notes.todos.filters.delete.handler(notesCommand('notes.todo_filter.delete')),
         },
       },
     },
@@ -4164,6 +4289,10 @@ export function createRpcHandler(
         quietCustomers: os.crm.nextSteps.quietCustomers.handler(({ context }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.quiet_customers.list', {}, { actor, orgId })),
         ),
+        dueBackCustomers: os.crm.nextSteps.dueBackCustomers.handler(({ context }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.due_back.list', {}, { actor, orgId })),
+        ),
+        snoozeDueBack: os.crm.nextSteps.snoozeDueBack.handler(crmCommand('crm.due_back.snooze')),
         done: os.crm.nextSteps.done.handler(crmCommand('crm.next_step.done')),
         snooze: os.crm.nextSteps.snooze.handler(crmCommand('crm.next_step.snooze')),
         draft: os.crm.nextSteps.draft.handler(({ context, input }) =>
@@ -4183,6 +4312,11 @@ export function createRpcHandler(
       reviewAsks: {
         list: os.crm.reviewAsks.list.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) => runtime.query('crm.review_asks.list', input, { actor, orgId })),
+        ),
+      },
+      salesWeek: {
+        summary: os.crm.salesWeek.summary.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) => runtime.query('crm.sales_week.summary', input, { actor, orgId })),
         ),
       },
       dealSetting: {
@@ -4400,6 +4534,8 @@ export function createRpcHandler(
         ),
         confirmContact: os.crm.bookings.confirmContact.handler(crmCommand('crm.booking.confirm_contact')),
         confirmZnsConsent: os.crm.bookings.confirmZnsConsent.handler(crmCommand('crm.booking.confirm_zns_consent')),
+        markNoShow: os.crm.bookings.markNoShow.handler(crmCommand('crm.booking.mark_no_show')),
+        rebookInvite: os.crm.bookings.rebookInvite.handler(crmCommand('crm.booking.rebook_invite')),
         // Times to offer a client (#1440): the type's free slots, inside the days and times the client's message asks
         // for when the deployment's model can read it (a paid call, on the drafts' budget), else the next free ones.
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.
@@ -4958,6 +5094,10 @@ export function createRpcHandler(
         read: os.social.notifications.read.handler(socialCommand('social.notification.read')),
         mute: os.social.notifications.mute.handler(socialCommand('social.notification.mute')),
         mail: os.social.notifications.mail.handler(socialCommand('social.notification.mail')),
+      },
+      occasions: {
+        off: os.social.occasions.off.handler(socialQuery('social.occasion.off_list')),
+        set: os.social.occasions.set.handler(socialCommand('social.occasion.set')),
       },
       accounts: {
         trends: os.social.accounts.trends.handler(socialQuery('social.account.trends')),
@@ -5809,6 +5949,9 @@ export function createRpcHandler(
       list: os.parties.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.vendors.list', input, { actor, orgId })),
       ),
+      vendors: os.parties.vendors.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.vendors.page', input, { actor, orgId })),
+      ),
       pick: os.parties.pick.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.parties.pick', input, { actor, orgId })),
       ),
@@ -5939,6 +6082,9 @@ export function createRpcHandler(
     documents: {
       list: os.documents.list.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.documents.list', input, { actor, orgId })),
+      ),
+      listPage: os.documents.listPage.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.documents.list', { ...input, paginated: true }, { actor, orgId })),
       ),
       exports: os.documents.exports.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.document.exports', input, { actor, orgId }))),
     },
@@ -6087,6 +6233,10 @@ export function createRpcHandler(
       createSavedReply: os.conversations.createSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_create', input, { actor, orgId }))),
       updateSavedReply: os.conversations.updateSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_update', input, { actor, orgId }))),
       deleteSavedReply: os.conversations.deleteSavedReply.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.saved_reply_delete', input, { actor, orgId }))),
+      requestInfo: os.conversations.requestInfo.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.request_info', input, { actor, orgId }))),
+      zaloShareInfoSetting: os.conversations.zaloShareInfoSetting.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.conversation.zalo_share_info_setting', {}, { actor, orgId }))),
+      setZaloShareInfoSetting: os.conversations.setZaloShareInfoSetting.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.zalo_share_info_setting_set', input, { actor, orgId }))),
+      resolveSharePhone: os.conversations.resolveSharePhone.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.conversation.share_phone_resolve', input, { actor, orgId }))),
       zaloBroadcastOverview: os.conversations.zaloBroadcastOverview.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.zalo.broadcast_overview', input, { actor, orgId }))),
       zaloBroadcastConfigSet: os.conversations.zaloBroadcastConfigSet.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_config_set', input, { actor, orgId }))),
       zaloBroadcastDraftSave: os.conversations.zaloBroadcastDraftSave.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.zalo.broadcast_draft_save', input, { actor, orgId }))),
@@ -6220,7 +6370,8 @@ export function createRpcHandler(
             { ...(input.legalEntityId !== undefined ? { legalEntityId: input.legalEntityId } : {}), partyId: input.partyId, accountCode: input.accountCode },
             { actor, orgId },
           );
-          return draftOpeningInvoices(financeOpeningInvoiceDraftAi, orgId, actor.userId, source, input.statementText);
+          const openingInvoiceAi = await withKillSwitchOff(runtime, { actor, orgId }, financeOpeningInvoiceDraftAi);
+          return draftOpeningInvoices(openingInvoiceAi, orgId, actor.userId, source, input.statementText);
         }),
       ),
       carryOverPreview: os.openingInvoice.carryOverPreview.handler(({ context, input }) =>
@@ -6512,10 +6663,11 @@ export function createRpcHandler(
     // "Ask the books in plain words" (#5181): the coworker only chooses a report and a kind of period; the report is then read as the asking member, in their own transaction, so the read's own role list, scope and refusal apply unchanged.
     financeAskBooks: {
       ask: os.financeAskBooks.ask.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => {
+        inFinance(context, async (orgId, actor) => {
           const askQuery: AskBooksQuery = <T>(name: string, ask: Record<string, unknown>) => runtime.query<T>(name, ask, { actor, orgId });
+          const askAi = input.pick ? financeAskBooksAi : await withKillSwitchOff(runtime, { actor, orgId }, financeAskBooksAi);
           return askBooks(
-            financeAskBooksAi,
+            askAi,
             askQuery,
             orgId,
             actor.userId,
@@ -6631,7 +6783,8 @@ export function createRpcHandler(
             },
             { actor, orgId },
           );
-          return proposeAdvanceSettle(financeAdvanceSettleAi, orgId, actor.userId, source, input.language);
+          const advanceSettle = await withKillSwitchOff(runtime, { actor, orgId }, financeAdvanceSettleAi);
+          return proposeAdvanceSettle(advanceSettle, orgId, actor.userId, source, input.language);
         }),
       ),
     },
@@ -6901,8 +7054,9 @@ export function createRpcHandler(
             },
             { actor, orgId },
           );
+          const wordingAi = await withKillSwitchOff(runtime, { actor, orgId }, reminderAi);
           return wordReminder(
-            reminderAi,
+            wordingAi,
             orgId,
             actor.userId,
             {
@@ -7053,6 +7207,9 @@ export function createRpcHandler(
       },
       drafts: {
         list: os.einvoice.drafts.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.list', input ?? {}, { actor, orgId }))),
+        listPage: os.einvoice.drafts.listPage.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.list', { ...input, paginated: true }, { actor, orgId })),
+        ),
         get: os.einvoice.drafts.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.get', input, { actor, orgId }))),
         check: os.einvoice.drafts.check.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice_draft.check', input, { actor, orgId }))),
         save: os.einvoice.drafts.save.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.einvoice_draft.save', input, { actor, orgId }))),
@@ -7077,7 +7234,8 @@ export function createRpcHandler(
         suggestReason: os.einvoice.drafts.suggestReason.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<EInvoiceReasonSource>('finance.einvoice.reason_source', { originalDraftId: input.originalDraftId }, { actor, orgId });
-            return suggestCorrectionReason(einvoiceReasonCoworker, orgId, actor.userId, source, input);
+            const reasonAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceReasonCoworker);
+            return suggestCorrectionReason(reasonAi, orgId, actor.userId, source, input);
           }),
         ),
         correctionOptions: os.einvoice.drafts.correctionOptions.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.einvoice.correction_options', input, { actor, orgId }))),
@@ -7091,7 +7249,8 @@ export function createRpcHandler(
         suggest: os.einvoice.drafts.suggest.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<EInvoiceSuggestSource>('finance.einvoice_draft.suggest_source', input, { actor, orgId });
-            return suggestEInvoiceDraft(einvoiceCoworker, orgId, actor.userId, source, input);
+            const draftAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceCoworker);
+            return suggestEInvoiceDraft(draftAi, orgId, actor.userId, source, input);
           }),
         ),
       },
@@ -7386,8 +7545,9 @@ export function createRpcHandler(
                   { actor, orgId },
                 )
               : null;
+            const anomalyAi = await withKillSwitchOff(runtime, { actor, orgId }, marketplaceStockAnomalyCoworker);
             return summarizeMarketplaceStockAnomalyWithLy(
-              marketplaceStockAnomalyCoworker,
+              anomalyAi,
               orgId,
               actor.userId,
               preview,
@@ -7460,7 +7620,8 @@ export function createRpcHandler(
       columnsProposal: os.marketplace.columnsProposal.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const status = await runtime.query<MarketplaceColumnsStatus>('finance.marketplace.columns', { fileId: input.fileId }, { actor, orgId });
-          return proposeMarketplaceColumns(financeMarketplaceColumnsAi, orgId, actor.userId, status.sheet, input.lang ?? 'vi');
+          const columnsAi = await withKillSwitchOff(runtime, { actor, orgId }, financeMarketplaceColumnsAi);
+          return proposeMarketplaceColumns(columnsAi, orgId, actor.userId, status.sheet, input.lang ?? 'vi');
         }),
       ),
       // Saves the mapping of a passed check (#4037): the command re-reads the file's check in its own transaction and refuses anything that is not the same file, platform and mapping the person saw checked.
@@ -7497,7 +7658,8 @@ export function createRpcHandler(
       suggest: os.marketplace.suggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<MarketplaceSuggestSource>('finance.marketplace.suggest_source', input, { actor, orgId });
-          return suggestMarketplaceItems(stockCoworker, orgId, actor.userId, source, input.lang ?? 'vi');
+          const stockAiEffective = await withKillSwitchOff(runtime, { actor, orgId }, stockCoworker);
+          return suggestMarketplaceItems(stockAiEffective, orgId, actor.userId, source, input.lang ?? 'vi');
         }),
       ),
       unassign: os.marketplace.unassign.handler(({ context, input }) =>
@@ -7693,7 +7855,8 @@ export function createRpcHandler(
       suggest: os.stock.suggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<SuggestSource>('finance.stock.suggest_source', input, { actor, orgId });
-          return suggestItems(stockCoworker, orgId, actor.userId, source, input.lang ?? 'vi');
+          const stockAiEffective = await withKillSwitchOff(runtime, { actor, orgId }, stockCoworker);
+          return suggestItems(stockAiEffective, orgId, actor.userId, source, input.lang ?? 'vi');
         }),
       ),
       low: os.stock.low.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.stock.low', input ?? {}, { actor, orgId }))),
@@ -7732,7 +7895,8 @@ export function createRpcHandler(
         suggest: os.stock.transfers.suggest.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             const source = await runtime.query<StockTransferSuggestSource>('finance.stock_transfer.suggest_source', input ?? {}, { actor, orgId });
-            return suggestStockTransferWithLy(stockTransferCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
+            const transferAi = await withKillSwitchOff(runtime, { actor, orgId }, stockTransferCoworker);
+            return suggestStockTransferWithLy(transferAi, orgId, actor.userId, source, input?.lang ?? 'vi');
           }),
         ),
       },
@@ -7752,14 +7916,16 @@ export function createRpcHandler(
               },
               { actor, orgId },
             );
-            return summarizeStockExpiryWithLy(stockExpiryCoworker, orgId, actor.userId, source, input?.lang ?? 'vi');
+            const expiryAi = await withKillSwitchOff(runtime, { actor, orgId }, stockExpiryCoworker);
+            return summarizeStockExpiryWithLy(expiryAi, orgId, actor.userId, source, input?.lang ?? 'vi');
           }),
         ),
       },
       reorderDraft: os.stock.reorderDraft.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const source = await runtime.query<ReorderSource>('finance.stock.reorder_source', input, { actor, orgId });
-          return draftReorder(stockCoworker, orgId, actor.userId, source, input.lang ?? 'vi', input.hint);
+          const stockAiEffective = await withKillSwitchOff(runtime, { actor, orgId }, stockCoworker);
+          return draftReorder(stockAiEffective, orgId, actor.userId, source, input.lang ?? 'vi', input.hint);
         }),
       ),
       counts: {
@@ -8066,7 +8232,8 @@ export function createRpcHandler(
       accountSuggest: os.bank.accountSuggest.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const read = await runtime.query<BankAccountSuggestRead>('finance.bank.account_suggestion', { bankLineId: input.bankLineId }, { actor, orgId });
-          return suggestBankLineAccount(financeBankLineAccountAi, orgId, actor.userId, read);
+          const accountSuggestAi = await withKillSwitchOff(runtime, { actor, orgId }, financeBankLineAccountAi);
+          return suggestBankLineAccount(accountSuggestAi, orgId, actor.userId, read);
         }),
       ),
       suggestions: os.bank.suggestions.handler(({ context, input }) =>
@@ -8333,6 +8500,18 @@ export function createRpcHandler(
         inEmail(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('email.subscription.change', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      contactOptOut: os.email.contactOptOut.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.opt_out', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      contactInvite: os.email.contactInvite.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('email.contact.invite', rest, { actor, orgId, idempotencyKey });
         }),
       ),
       revokeUnsubscribeToken: os.email.revokeUnsubscribeToken.handler(({ context, input }) =>
@@ -8920,6 +9099,23 @@ export function createRpcHandler(
     },
     projects: {
       list: os.projects.list.handler(projectsQuery('projects.project.list')),
+      portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
+      portfolioExecutiveBrief: os.projects.portfolioExecutiveBrief.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectPortfolioExecutiveBriefInputs>(
+            'projects.portfolio.executive_brief_inputs',
+            input.includeArchived ? { includeArchived: true } : {},
+            { actor, orgId },
+          );
+          return prepareProjectPortfolioExecutiveBrief(
+            projectPortfolioBriefCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
       get: os.projects.get.handler(projectsQuery('projects.project.get')),
       board: os.projects.board.handler(projectsQuery('projects.board')),
       weeklyStatus: os.projects.weeklyStatus.handler(({ context, input }) =>
@@ -8964,7 +9160,79 @@ export function createRpcHandler(
       listTemplates: os.projects.listTemplates.handler(projectsQuery('projects.template.list')),
       createTemplate: os.projects.createTemplate.handler(projectsCommand('projects.template.create')),
       archiveTemplate: os.projects.archiveTemplate.handler(projectsCommand('projects.template.archive')),
-      createFromTemplate: os.projects.createFromTemplate.handler(projectsCommand('projects.project.create_from_template')),
+      createFromTemplate: os.projects.createFromTemplate.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const created = await runtime.execute<ProjectCreateFromTemplateResult>(
+            'projects.project.create_from_template',
+            rest,
+            { actor, orgId, idempotencyKey },
+          );
+          const createdSopNotes: Array<{ id: string; title: string }> = [];
+          const shouldCreateSops =
+            input.builtinKey !== undefined && (input.includeStarterSops ?? true) === true;
+
+          if (shouldCreateSops && notes) {
+            const sopBlueprints = starterPlaybookSopNotes(input.builtinKey!, input.language ?? 'vi');
+            if (sopBlueprints.length > 0) {
+              try {
+                const orgApps = await runtime
+                  .query<{ apps: Array<{ id: string; effective: boolean }> }>('kernel.org.apps', {}, { actor, orgId })
+                  .catch(() => null);
+                const notesRow = orgApps?.apps.find((a) => a.id === 'notes');
+                const notesEffective = notesRow ? notesRow.effective : true;
+                const isPrivateProject = input.visibility === 'private';
+
+                if (notesEffective) {
+                  let allowOrgWiki = !isPrivateProject;
+                  if (allowOrgWiki) {
+                    const orgDetail = await runtime.query<{ wholeOrgScope?: boolean }>('kernel.org.get', {}, { actor, orgId });
+                    if (orgDetail.wholeOrgScope !== true) {
+                      allowOrgWiki = false;
+                    }
+                  }
+
+                  if (isPrivateProject || allowOrgWiki) {
+                    const noteVisibility = isPrivateProject ? 'private' : 'org';
+                    const today = zonedDate(input.timeZone ?? DEFAULT_TIME_ZONE, Date.now());
+                    const reviewDueOn = addTodoLocalDays(today, 180);
+                    for (const sop of sopBlueprints) {
+                      const tags = [...new Set(['sop', input.builtinKey!, ...sop.tags])].slice(0, 20);
+                      const note = await runtime.execute<{ noteId: string; revision: number }>(
+                        'notes.note.create',
+                        {
+                          title: sop.title,
+                          body: sop.body,
+                          visibility: noteVisibility,
+                          ...(noteVisibility === 'org' ? { editableByOrg: true } : {}),
+                          docKind: 'sop',
+                          sopStatus: 'active',
+                          reviewDueOn,
+                          tags,
+                          link: {
+                            targetType: 'projects.project',
+                            targetId: created.projectId,
+                          },
+                        },
+                        { actor, orgId, idempotencyKey: `playbook-sop-note:${idempotencyKey}:${sop.key}` },
+                      );
+                      createdSopNotes.push({ id: note.noteId, title: sop.title });
+                    }
+                  }
+                }
+              } catch {
+                // Degrade gracefully when notes is disabled or caller lacks permission; never fail project creation.
+              }
+            }
+          }
+
+          return {
+            ...created,
+            createdSopNoteIds: createdSopNotes.map((n) => n.id),
+            createdSopNotes,
+          };
+        }),
+      ),
       getTaskRecurrence: os.projects.getTaskRecurrence.handler(projectsQuery('projects.task.recurrence.get')),
       setTaskRecurrence: os.projects.setTaskRecurrence.handler(projectsCommand('projects.task.recurrence.set')),
       clearTaskRecurrence: os.projects.clearTaskRecurrence.handler(projectsCommand('projects.task.recurrence.clear')),
@@ -9034,6 +9302,9 @@ export function createRpcHandler(
         setParent: os.projects.task.setParent.handler(projectsCommand('projects.task.set_parent')),
         attachmentsList: os.projects.task.attachmentsList.handler(projectsQuery('projects.task.attachment.list')),
         attachmentsDelete: os.projects.task.attachmentsDelete.handler(projectsCommand('projects.task.attachment.delete')),
+        attachmentsSetPortalCurated: os.projects.task.attachmentsSetPortalCurated.handler(
+          projectsCommand('projects.attachment.set_portal_curated'),
+        ),
       },
       issue: {
         triageSuggest: os.projects.issue.triageSuggest.handler(({ context, input }) =>
@@ -9098,6 +9369,22 @@ export function createRpcHandler(
               );
             }),
           ),
+          decisionNoteDraft: os.projects.comms.threads.decisionNoteDraft.handler(({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<ProjectCommsAiDigestSource>(
+                'projects.comms.ai_digest_source',
+                { projectId: input.projectId, threadId: input.threadId },
+                { actor, orgId },
+              );
+              return prepareProjectCommsDecisionNoteDraft(
+                projectCommsCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.locale ?? 'vi',
+              );
+            }),
+          ),
         },
         messages: {
           create: os.projects.comms.messages.create.handler(projectsCommand('projects.comms.message.create')),
@@ -9109,6 +9396,21 @@ export function createRpcHandler(
         },
         inbox: {
           list: os.projects.comms.inbox.list.handler(projectsQuery('projects.comms.inbox.list')),
+        },
+        search: os.projects.comms.search.handler(projectsQuery('projects.comms.search')),
+        scheduled: {
+          list: os.projects.comms.scheduled.list.handler(projectsQuery('projects.comms.scheduled.list')),
+          update: os.projects.comms.scheduled.update.handler(projectsCommand('projects.comms.scheduled.update')),
+          cancel: os.projects.comms.scheduled.cancel.handler(projectsCommand('projects.comms.scheduled.cancel')),
+        },
+        bookmarks: {
+          list: os.projects.comms.bookmarks.list.handler(projectsQuery('projects.comms.bookmarks_list')),
+          add: os.projects.comms.bookmarks.add.handler(projectsCommand('projects.comms.bookmark_add')),
+          remove: os.projects.comms.bookmarks.remove.handler(projectsCommand('projects.comms.bookmark_remove')),
+        },
+        attachments: {
+          list: os.projects.comms.attachments.list.handler(projectsQuery('projects.comms.attachment.list')),
+          delete: os.projects.comms.attachments.delete.handler(projectsCommand('projects.comms.attachment.delete')),
         },
       },
       savedView: {
@@ -9339,6 +9641,79 @@ export function createRpcHandler(
       timeInvoiceHandoff: os.projects.timeInvoiceHandoff.handler(projectsQuery('projects.time.invoice_handoff')),
       markTimeBilled: os.projects.markTimeBilled.handler(projectsCommand('projects.time.mark_billed')),
       unmarkTimeBilled: os.projects.unmarkTimeBilled.handler(projectsCommand('projects.time.unmark_billed')),
+      retainerRollover: os.projects.retainerRollover.handler(projectsQuery('projects.budget.retainer_rollover')),
+      budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectBudgetHealthInputsSource>(
+            'projects.budget.health_inputs',
+            { projectId: input.projectId, months: input.months, timeZone: input.timeZone },
+            { actor, orgId },
+          );
+          return prepareProjectBudgetHealthBrief(
+            projectBudgetHealthCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
+      triageAssist: os.projects.triageAssist.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectTriageVyInputsSource>(
+            'projects.triage.vy_inputs',
+            { itemId: input.itemId },
+            { actor, orgId },
+          );
+          let conversationAutoDraft = true;
+          if (source.item.sourceType === 'kernel.conversation') {
+            const { autoDraft } = await runtime.query<ConversationAutoDraft>(
+              'kernel.conversation.auto_draft',
+              {},
+              { actor, orgId },
+            );
+            conversationAutoDraft = autoDraft;
+          }
+          return prepareProjectTriageIntakeAssist(
+            projectTriageIntakeCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+            { conversationAutoDraft },
+          );
+        }),
+      ),
+      intakeReplyDraft: os.projects.intakeReplyDraft.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectTriageVyInputsSource>(
+            'projects.triage.vy_inputs',
+            { itemId: input.itemId },
+            { actor, orgId },
+          );
+          let conversationAutoDraft = true;
+          if (source.item.sourceType === 'kernel.conversation') {
+            const { autoDraft } = await runtime.query<ConversationAutoDraft>(
+              'kernel.conversation.auto_draft',
+              {},
+              { actor, orgId },
+            );
+            conversationAutoDraft = autoDraft;
+          }
+          return prepareProjectIntakeReplyDraft(
+            projectTriageIntakeCoworker,
+            orgId,
+            actor.userId,
+            source,
+            {
+              language: input.language ?? 'vi',
+              suggestedCategory: input.suggestedCategory ?? null,
+              tone: input.tone ?? 'polite',
+              conversationAutoDraft,
+            },
+          );
+        }),
+      ),
       triage: {
         create: os.projects.triage.create.handler(projectsCommand('projects.triage.create')),
         list: os.projects.triage.list.handler(projectsQuery('projects.triage.list')),
@@ -10203,6 +10578,15 @@ export function createRpcHandler(
             );
           }),
         ),
+      },
+      intakeForms: {
+        list: os.projects.intakeForms.list.handler(projectsQuery('projects.intake_form.list')),
+        create: os.projects.intakeForms.create.handler(({ context, input }) =>
+          inProjects(context, (orgId, actor) =>
+            runtime.execute('projects.intake_form.create', input, { actor, orgId }),
+          ),
+        ),
+        revoke: os.projects.intakeForms.revoke.handler(projectsCommand('projects.intake_form.revoke')),
       },
       deliveryAnalytics: os.projects.deliveryAnalytics.handler(projectsQuery('projects.project.delivery_analytics')),
       delivery: {

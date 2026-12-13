@@ -88,6 +88,8 @@ export const EXPORT_TABLES = {
   'kernel.conversation_draft': { from: 'ludy_kernel.conversation_draft', omit: [] },
   'kernel.saved_reply': { from: 'ludy_kernel.saved_reply', omit: [] },
   'kernel.conversation_note': { from: 'ludy_kernel.conversation_note', omit: [] },
+  // Zalo OA share-info Decree 13 consent records (#8183): exported with conversation history, deleted on contact erasure and org purge.
+  'kernel.contact_share_consent': { from: 'ludy_kernel.contact_share_consent', omit: [] },
   // Zalo OA follower broadcasts (#8182): per-OA cap/cooldown settings, broadcast drafts and sent ledger, and opt-out records (omitting deployment-keyed external_user_id_hash).
   'kernel.zalo_broadcast_config': { from: 'ludy_kernel.zalo_broadcast_config', omit: [] },
   'kernel.zalo_broadcast': { from: 'ludy_kernel.zalo_broadcast', omit: [] },
@@ -285,6 +287,7 @@ export const EXPORT_TABLES = {
   'notes.attachment': { from: 'ludy_notes.attachment', omit: ['search'] },
   'notes.notebook': { from: 'ludy_notes.notebook', omit: [] },
   'notes.link': { from: 'ludy_notes.link', omit: [] },
+  'notes.note_share_link': { from: 'ludy_notes.note_share_link', omit: ['token_hash'] },
   'notes.note_template': { from: 'ludy_notes.note_template', omit: [] },
   'notes.private_count': { from: 'ludy_notes.private_counts()', omit: [] },
   'notes.private_notebook_count': { from: 'ludy_notes.private_notebook_counts()', omit: [] },
@@ -340,6 +343,7 @@ export const EXPORT_TABLES = {
   'social.media_archive': { from: 'ludy_social.media_archive', omit: [] },
   'social.media_attribution': { from: 'ludy_social.media_attribution', omit: [] },
   'social.media_tag': { from: 'ludy_social.media_tag', omit: [] },
+  'social.occasion_off': { from: 'ludy_social.occasion_off', omit: [] },
   'social.post_label': { from: 'ludy_social.post_label', omit: [] },
   'social.post_version': { from: 'ludy_social.post_version', omit: [] },
   'social.publish_hold': { from: 'ludy_social.publish_hold', omit: [] },
@@ -379,6 +383,7 @@ export const EXPORT_TABLES = {
   'kernel.member_vy_private_count': { from: 'ludy_kernel.member_vy_private_counts()', omit: [] },
   'projects.member_capacity': { from: 'ludy_projects.member_capacity', omit: [] },
   'projects.portal_link': { from: 'ludy_projects.portal_link', omit: ['token_hash'] },
+  'projects.project_intake_form': { from: 'ludy_projects.project_intake_form', omit: ['token_hash'] },
   'projects.portal_task': { from: 'ludy_projects.portal_task', omit: [] },
   'projects.portal_feedback': { from: 'ludy_projects.portal_feedback', omit: ['submitter_email_hash'] },
   'projects.portal_update': { from: 'ludy_projects.portal_update', omit: [] },
@@ -389,7 +394,16 @@ export const EXPORT_TABLES = {
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_comms_channel': { from: 'ludy_projects.project_comms_channel', omit: [] },
   'projects.project_comms_thread': { from: 'ludy_projects.project_comms_thread', omit: [] },
-  'projects.project_comms_message': { from: 'ludy_projects.project_comms_message', omit: [] },
+  // Exclude unpublished author-private scheduled comms drafts (#8340) and derived tsvector column from org exports.
+  'projects.project_comms_message': {
+    from: '(SELECT m.* FROM ludy_projects.project_comms_message m WHERE m.scheduled_for IS NULL OR m.published_at IS NOT NULL)',
+    omit: ['search'],
+  },
+  // Exclude attachments belonging to unpublished author-private scheduled comms drafts (#8340).
+  'projects.project_comms_attachment': {
+    from: '(SELECT a.* FROM ludy_projects.project_comms_attachment a WHERE EXISTS (SELECT 1 FROM ludy_projects.project_comms_message m WHERE m.org_id = a.org_id AND m.id = a.message_id AND (m.scheduled_for IS NULL OR m.published_at IS NOT NULL)))',
+    omit: [],
+  },
   'projects.project_custom_field': { from: 'ludy_projects.project_custom_field', omit: [] },
   'projects.project_cycle': { from: 'ludy_projects.project_cycle', omit: [] },
   'projects.project_cycle_snapshot': { from: 'ludy_projects.project_cycle_snapshot', omit: [] },

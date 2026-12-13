@@ -35,7 +35,7 @@ const DKIM_SELECTOR = 'canary-selector-6441';
 
 const SENDER_KEYS = ['checkedAt', 'dkimOk', 'dmarcPresent', 'domain', 'failingSince', 'heldElsewhere', 'id', 'spfOk', 'status', 'txtOk', 'verifiedAt'];
 const TEMPLATE_KEYS = ['id', 'kind', 'locale', 'name', 'published', 'slot', 'subject', 'updatedAt'];
-const TOPIC_KEYS = ['id', 'isDefault', 'name'];
+const TOPIC_KEYS = ['id', 'isDefault', 'name', 'welcomeTemplateId'];
 const AUDIENCE_KEYS = ['createdAt', 'description', 'filter', 'id', 'kind', 'memberCount', 'name', 'updatedAt'];
 const CAMPAIGN_KEYS = [
   'approvalState',
@@ -281,7 +281,7 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
     const topics = await read<{ topics: Row[] }>('email.mcp.topics');
     expect(topics.topics).toHaveLength(1);
     expect(sorted(topics.topics[0]!)).toEqual(TOPIC_KEYS);
-    expect(topics.topics[0]).toMatchObject({ id: ids.topicA, name: 'Chủ đề A', isDefault: true });
+    expect(topics.topics[0]).toMatchObject({ id: ids.topicA, name: 'Chủ đề A', isDefault: true, welcomeTemplateId: null });
 
     const audiences = await read<{ audiences: Array<Row & { filter: Row }> }>('email.mcp.audiences');
     expect(audiences.audiences).toHaveLength(2);

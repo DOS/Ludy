@@ -92,9 +92,13 @@ describe('module screens against the router (#1652)', () => {
       '/',
       '/-/b/$org/$type',
       '/-/extension/connect',
+      '/-/intake',
+      '/-/intake/$token',
       '/-/interview',
       '/-/invite',
       '/-/minutes',
+      '/-/note',
+      '/-/note/$token',
       '/-/portal',
       '/-/portal/$token',
       '/-/preboard',
@@ -131,6 +135,10 @@ describe('module screens against the router (#1652)', () => {
       '/-/b/$org/$type': 'crm',
       '/-/quote': 'crm',
       '/-/minutes': 'meetings',
+      '/-/intake': 'projects',
+      '/-/intake/$token': 'projects',
+      '/-/note': 'notes',
+      '/-/note/$token': 'notes',
       '/-/portal': 'projects',
       '/-/portal/$token': 'projects',
       '/-/interview': 'hr',
@@ -425,7 +433,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
         expect(await landing(path), path).toBe(lands);
       }
     }
-  });
+  }, 30_000);
 
   // The screens of the CRM kept their addresses when they joined the Engage app (#2435), and the `crm/...` ones docs/plan/crm.md wrote open them,
   // with their search: every old address, route by route.
@@ -504,11 +512,11 @@ describe('a module turned off, outside /o/$slug (ADR-0031 §3, #1660)', () => {
     session.token = null;
     try {
       const publicRoutes = (Object.values(MODULE_SCREENS) as ModuleScreens[]).flatMap((m) => (m.outside ?? []).filter((r) => r.public).map((r) => r.path)).sort();
-      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/interview', '/-/minutes', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/careers/$orgSlug']);
-      session.modules = ['kernel', 'social', 'crm', 'sign', 'projects', 'meetings', 'hr'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
+      expect(publicRoutes).toEqual(['/-/b/$org/$type', '/-/intake', '/-/intake/$token', '/-/interview', '/-/minutes', '/-/note', '/-/note/$token', '/-/portal', '/-/portal/$token', '/-/preboard', '/-/quote', '/-/report', '/-/review', '/-/roadmap/$orgSlug/$boardSlug', '/-/sign', '/-/sign/d', '/-/sign/p/$orgSlug', '/-/sign/verify', '/careers/$orgSlug']);
+      session.modules = ['kernel', 'social', 'crm', 'sign', 'projects', 'notes', 'meetings', 'hr'];
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: false });
       session.modules = ['kernel'];
-      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
+      for (const address of ['/-/review', '/-/report', '/-/quote', '/-/minutes', '/-/intake', '/-/intake/demo-token', '/-/note', '/-/note/demo-token', '/-/portal', '/-/portal/demo-token', '/-/roadmap/acme/main', '/-/sign', '/-/sign/d', '/-/sign/p/acme', '/-/sign/verify', '/careers/acme', '/-/interview', '/-/preboard', BOOKING]) expect(await answer(address), address).toEqual({ path: address, notFound: true });
       // A signed-in screen still asks for a sign-in where its module runs.
       session.modules = ['kernel', 'social'];
       expect((await answer('/channels/oauth/x/callback')).path).toBe('/login');

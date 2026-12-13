@@ -82,8 +82,10 @@ import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { dayIsPast, flightsByDay, flightsRange, flightsWanted } from '../lib/social-flights.ts';
 import { useLabels } from './social-labels.tsx';
 import { PlanExportPanel } from './social-plan-export.tsx';
-import { occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
+import { filterOffPackOccasions, occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
 import { OccasionPackButton, packOpenFor } from './social-occasion-pack.tsx';
+
+const NO_OFF_OCCASIONS: readonly string[] = [];
 
 const excerpt = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -169,7 +171,7 @@ export function Chip({
     .filter(Boolean)
     .join(' · ');
   const look = cn(
-    'block overflow-hidden rounded-md border px-1.5 py-0.5 text-xs text-foreground transition-colors hover:border-ring/60',
+    'block overflow-hidden rounded-md border px-1.5 py-0.5 text-xs text-foreground transition-colors hover:border-ring/60 pointer-coarse:min-h-11 max-md:min-h-11',
     group.planned ? 'border-dashed bg-background text-muted-foreground' : 'bg-card',
     // Taken down from its platform (#860): still on its day, struck through.
     group.items.every((i) => i.v.status === 'removed') && 'text-muted-foreground line-through',
@@ -220,7 +222,7 @@ export function Chip({
       title={title}
       data-testid="calendar-chip"
       data-channels={group.items.length}
-      className={cn(look, onPlan && 'min-w-0 flex-1', draggable && 'cursor-grab active:cursor-grabbing')}
+      className={cn(look, 'focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none', onPlan && 'min-w-0 flex-1', draggable && 'cursor-grab active:cursor-grabbing')}
     >
       {content}
     </Link>
@@ -234,7 +236,7 @@ export function Chip({
         onClick={onPlan}
         aria-label={t(`calendar.${menu}Of`, { text })}
         title={t(`calendar.${menu}`)}
-        className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100"
+        className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11"
       >
         ⋯
       </button>
@@ -252,14 +254,15 @@ function OccasionChip({ occasion, onStart }: { occasion: Occasion; onStart: (o: 
       type="button"
       disabled={!open}
       onClick={() => onStart(occasion)}
+      data-testid="occasion-chip"
       title={open ? t('draftFor', { name }) : name}
       className={cn(
-        'block w-full truncate rounded-md px-1.5 py-0.5 text-left text-xs font-medium',
+        'flex w-full items-center rounded-md px-1.5 py-0.5 text-left text-xs font-medium pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
         occasion.kind === 'shopping' ? 'bg-warning/15 text-foreground' : 'bg-primary/10 text-foreground',
         open ? 'hover:ring-1 hover:ring-ring/60' : 'cursor-default opacity-70',
       )}
     >
-      {name}
+      <span className="truncate">{name}</span>
     </button>
   );
 }
@@ -305,9 +308,11 @@ function BestSlotChip({ slot, onStart }: { slot: BestTimeSuggestion; onStart: (s
       title={t('bestSlotHint', { engagement: f.number(Math.round(slot.engagement)), posts: String(slot.posts) })}
       aria-label={t('bestSlotStart', { time: f.time(iso) })}
       onClick={() => onStart(slot)}
-      className="block w-full truncate rounded-md border border-dashed border-primary/50 bg-primary/5 px-1.5 py-0.5 text-left text-xs text-primary hover:bg-primary/10 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      className="flex w-full items-center rounded-md border border-dashed border-primary/50 bg-primary/5 px-1.5 py-0.5 text-left text-xs text-primary hover:bg-primary/10 pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
     >
-      <span className="font-mono tabular-nums">{f.time(iso)}</span> {t('bestSlot')}
+      <span className="truncate">
+        <span className="font-mono tabular-nums">{f.time(iso)}</span> {t('bestSlot')}
+      </span>
     </button>
   );
 }
@@ -738,6 +743,7 @@ export function SocialCalendar({
   const [noteDraft, setNoteDraft] = useState<NoteDraft | null>(null);
   // The content plan export (#978), for members and above.
   const [exporting, setExporting] = useState(false);
+  const exportButton = useRef<HTMLButtonElement>(null);
   const byDay = useMemo(() => groupsByDay(groups), [groups]);
   // The day whose full list is open (#1220).
   const [dayOpen, setDayOpen] = useState<string | null>(null);
@@ -943,13 +949,15 @@ export function SocialCalendar({
     if (connectionId) void navigate({ to: '/o/$slug/social/new', params: { slug }, search: bestSlotSearch(slot, connectionId) });
   };
   const [showOccasions, setShowOccasions] = useState(() => occasionsShown(slug));
-  const occasions = useMemo(() => (showOccasions ? occasionsBetween(dayId(days[0] as Date), dayId(days.at(-1) as Date)) : []), [days, showOccasions]);
+  const occasionOff = useQuery({ ...orpc.social.occasions.off.queryOptions({ input: {} }), enabled: showOccasions });
+  const offOccasions = occasionOff.data?.off ?? NO_OFF_OCCASIONS;
+  const occasions = useMemo(() => (showOccasions ? filterOffPackOccasions(occasionsBetween(dayId(days[0] as Date), dayId(days.at(-1) as Date)), offOccasions) : []), [days, showOccasions, offOccasions]);
   const occasionsByDay = useMemo(() => {
     const map = new Map<string, Occasion[]>();
     for (const o of occasions) map.set(o.date, [...(map.get(o.date) ?? []), o]);
     return map;
   }, [occasions]);
-  const upcoming = useMemo(() => (showOccasions ? occasionsBetween(dayId(new Date()), dayId(addDays(new Date(), 60))) : []), [showOccasions]);
+  const upcoming = useMemo(() => (showOccasions ? filterOffPackOccasions(occasionsBetween(dayId(new Date()), dayId(addDays(new Date(), 60))), offOccasions) : []), [showOccasions, offOccasions]);
   const startFor = (o: Occasion) => {
     const at = occasionStart(o.date);
     if (!at) return;
@@ -1022,7 +1030,7 @@ export function SocialCalendar({
           </Button>
         )}
         {canWrite && (
-          <Button variant="ghost" size="sm" aria-expanded={exporting} onClick={() => setExporting(!exporting)}>
+          <Button ref={exportButton} variant="ghost" size="sm" aria-haspopup="dialog" onClick={() => setExporting(true)}>
             {t('planExport.open')}
           </Button>
         )}
@@ -1059,7 +1067,7 @@ export function SocialCalendar({
       {!picking && canWrite && connectionId !== undefined && <p className="text-xs text-subtle-foreground">{t('calendar.filteredDragHint')}</p>}
       {!picking && canWrite && openSlots.length > 0 &&<p className="text-xs text-subtle-foreground">{t(canDecide ? 'calendar.slotHint' : 'calendar.slotHintMember')}</p>}
       {noteDraft && <NoteEditor key={'note' in noteDraft ? noteDraft.note.id : noteDraft.day} draft={noteDraft} onClose={() => setNoteDraft(null)} />}
-      {exporting && canWrite && <PlanExportPanel slug={slug} month={anchor} onClose={() => setExporting(false)} />}
+      {exporting && canWrite && <PlanExportPanel slug={slug} month={anchor} onClose={() => setExporting(false)} returnTo={() => exportButton.current} />}
       {!dayOpen && editor}
       {!dayOpen && notices}
       {undated.error && <ErrorText>{errorMessage(undated.error)}</ErrorText>}
@@ -1145,7 +1153,7 @@ export function SocialCalendar({
                             type="button"
                             onClick={() => start(d)}
                             aria-label={t('calendar.newOn', { day: f.date(id) })}
-                            className="rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:min-h-8 max-sm:min-w-6 max-sm:text-base max-sm:opacity-100 pointer-coarse:opacity-100"
+                            className="rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none max-sm:min-h-11 max-sm:min-w-6 max-sm:text-base max-sm:opacity-100 pointer-coarse:min-h-11 pointer-coarse:opacity-100"
                           >
                             +
                           </button>
@@ -1163,7 +1171,7 @@ export function SocialCalendar({
                           }}
                           aria-label={t('calendar.adsOn', { day: f.date(id) })}
                           data-testid="calendar-day-ads"
-                          className="inline-flex self-start items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:opacity-100 max-sm:w-full"
+                          className="inline-flex self-start items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 max-md:min-h-11 pointer-coarse:opacity-100 max-sm:w-full"
                         >
                           {t('calendar.adsShort')}
                         </button>
@@ -1186,7 +1194,7 @@ export function SocialCalendar({
                           ref={keep(dotButtons.current, id)}
                           onClick={() => setDayOpen(id)}
                           data-testid="calendar-day-dots"
-                          className="flex min-h-8 max-w-full items-center gap-0.5 self-start overflow-hidden rounded px-0.5 sm:hidden focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                          className="flex min-h-11 max-w-full items-center gap-0.5 self-start overflow-hidden rounded px-0.5 sm:hidden focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
                         >
                           {list.slice(0, 3).map((group) => (
                             <span key={group.key} aria-hidden="true" className={cn('size-1.5 rounded-full', group.planned ? 'border border-primary' : 'bg-primary')} />
@@ -1229,7 +1237,7 @@ export function SocialCalendar({
                           ref={keep(moreButtons.current, id)}
                           onClick={() => setDayOpen(id)}
                           data-testid="calendar-more"
-                          className={cn('inline-flex min-h-6 self-start items-center rounded px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none', view === 'month' && 'max-sm:hidden')}
+                          className={cn('inline-flex min-h-6 self-start items-center rounded px-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:min-h-11 max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none', view === 'month' && 'max-sm:hidden')}
                         >
                           {t('calendar.more', { count: list.length - shown })}
                           <span className="sr-only"> {t('calendar.moreOf', { day: f.date(id) })}</span>

@@ -13,7 +13,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
-import { ADS_REQUEST_MIN_SECONDS, ADS_SPEND_SCOPES, isAdProviderId, isAdWriteProviderId, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsAccountLink, zId, type AdAccountLiveView, type AdAccountView, type AdsSyncRunView } from '@ludy/kernel-contract';
+import { ADS_REQUEST_MIN_SECONDS, ADS_SPEND_SCOPES, isAdProviderId, isAdWriteProviderId, vietnamToday, zAdsAccountConfigure, zAdsAccountDeleteHistory, zAdsAccountLink, zId, type AdAccountLiveView, type AdAccountView, type AdsSyncRunView } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { historyStart } from './domain.ts';
 import { hasOpenLaunch, hasStandingCommitment, openLaunchObjects } from './launch-ledger.ts';
@@ -108,7 +108,7 @@ export const adsAccountLink = defineCommand({
       adAccountId = existing.id;
     } else {
       const legalEntityId = await resolveEntity(ctx, input.legalEntityId);
-      const today = ctx.now.toISOString().slice(0, 10);
+      const today = vietnamToday(ctx.now);
       const inserted = await ctx.trx
         .insertInto('ludy_ads.ad_account')
         .values({
@@ -263,7 +263,7 @@ export const adsAccountDeleteHistory = defineCommand({
       // The row goes with a closed connection: its write connection must not outlive it holding a sealed token.
       await closeWriteConnections(ctx, { adAccountId: row.id });
     }
-    const done = await deleteHistory(ctx, row.id, removeAccount, ctx.now.toISOString().slice(0, 10));
+    const done = await deleteHistory(ctx, row.id, removeAccount, vietnamToday(ctx.now));
     ctx.audit({ adAccountId: row.id, days: done.days, runs: done.runs, removed: done.removed, ...(abandoned && abandoned.launches > 0 ? { launchesNotWoundDown: abandoned.launches, objects: abandoned.objects } : {}) });
     return { adAccountId: row.id, ...done };
   },
@@ -295,7 +295,7 @@ export const adsAccountErase = defineCommand({
     // wound down are left behind with the audit row, which lists the platform ids of what they made (bounded) so it can be paused by hand at the platform.
     const abandoned = await openLaunchObjects(ctx, input.adAccountId);
     await closeWriteConnections(ctx, { adAccountId: input.adAccountId, otherGrantor: !sameGrantor });
-    const done = await deleteHistory(ctx, input.adAccountId, true, ctx.now.toISOString().slice(0, 10));
+    const done = await deleteHistory(ctx, input.adAccountId, true, vietnamToday(ctx.now));
     ctx.audit({ adAccountId: input.adAccountId, days: done.days, runs: done.runs, source: 'platform_deletion', ...(abandoned.launches > 0 ? { launchesNotWoundDown: abandoned.launches, objects: abandoned.objects } : {}) });
     return { adAccountId: input.adAccountId, ...done };
   },

@@ -1,7 +1,7 @@
 // The event types card's helpers (issue #1314): the form to the saved input and back, the slug that follows the
 // title, and who may host or manage; team types (#1373) with their co-hosts.
 import { describe, expect, it } from 'vitest';
-import { slugOf, type EventType } from '@ludy/kernel-contract';
+import { defaultBookingEventTypeInput, resolveBookingTypeCreateInput, slugOf, uniqueEventTypeSlug, type EventType } from '@ludy/kernel-contract';
 import { coHostChoices, draftOf, EVENT_TYPE_CHECKED_FIELDS, eventTypeFieldInvalid, hostChoices, inputOf, mayManage, withCoHost, withHost, withTitle, type EventTypeMember } from '../src/lib/event-types.ts';
 
 const ME = '00000000-0000-7000-8000-000000000001';
@@ -39,6 +39,7 @@ describe('event type form', () => {
         minNoticeMin: 90,
         horizonDays: 60,
         dailyLimit: null,
+        dueBackDays: null,
         locationKind: 'video',
         locationValue: null,
         hostUserId: ME,
@@ -48,6 +49,8 @@ describe('event type form', () => {
     });
     expect(inputOf({ ...draft, durationMin: '30.5' })).toEqual({ invalid: 'durationMin' });
     expect(inputOf({ ...draft, dailyLimit: 'x' })).toEqual({ invalid: 'dailyLimit' });
+    expect(inputOf({ ...draft, dueBackDays: '0' })).toEqual({ invalid: 'dueBackDays' });
+    expect(inputOf({ ...draft, dueBackDays: '366' })).toEqual({ invalid: 'dueBackDays' });
     expect(inputOf({ ...draft, minNoticeHours: '' })).toEqual({ invalid: 'minNoticeHours' });
   });
 
@@ -71,6 +74,7 @@ describe('event type form', () => {
       minNoticeMin: 120,
       horizonDays: 30,
       dailyLimit: 3,
+      dueBackDays: 28,
       locationKind: 'phone',
       locationValue: '0901234567',
       hostUserId: OTHER,
@@ -107,5 +111,48 @@ describe('event type form', () => {
     // Back to a single host: the co-hosts are not sent.
     const back = inputOf({ ...withOther, assignment: 'single' });
     expect('input' in back && back.input.coHostUserIds).toEqual([]);
+  });
+
+  it('builds one-click 30-minute defaults from the org name and slug, avoiding collisions (#8207)', () => {
+    const first = defaultBookingEventTypeInput({ orgName: 'Tiệm Nail Hoa', orgSlug: 'tiem-nail-hoa', hostUserId: ME });
+    expect(first).toEqual({
+      slug: 'tiem-nail-hoa',
+      title: 'Lịch hẹn Tiệm Nail Hoa',
+      description: null,
+      durationMin: 30,
+      bufferBeforeMin: 0,
+      bufferAfterMin: 0,
+      minNoticeMin: 120,
+      horizonDays: 30,
+      dailyLimit: null,
+      dueBackDays: null,
+      locationKind: 'in_person',
+      locationValue: null,
+      hostUserId: ME,
+      assignment: 'single',
+      coHostUserIds: [],
+    });
+    // Avoids colliding with an existing or archived slug.
+    const second = defaultBookingEventTypeInput({ orgName: 'Tiệm Nail Hoa', hostUserId: ME, existingSlugs: ['tiem-nail-hoa', 'tiem-nail-hoa-2'] });
+    expect(second.slug).toBe('tiem-nail-hoa-3');
+    // Handles non-alphanumeric org names cleanly.
+    const symbols = defaultBookingEventTypeInput({ orgName: '!!!', hostUserId: ME });
+    expect(symbols.slug).toBe('lich-hen-30-phut');
+    expect(uniqueEventTypeSlug('a'.repeat(60), ['a'.repeat(60)])).toHaveLength(60);
+    // MCP proposal overrides keep defaults for omitted fields and preserve explicit slugs verbatim.
+    const custom = resolveBookingTypeCreateInput({
+      orgName: 'Tiệm Nail Hoa',
+      hostUserId: ME,
+      existingSlugs: ['tiem-nail-hoa'],
+      proposal: { title: 'Chăm sóc móng', durationMin: 45, locationKind: 'phone' },
+    });
+    expect(custom).toMatchObject({ title: 'Chăm sóc móng', slug: 'cham-soc-mong', durationMin: 45, minNoticeMin: 120, horizonDays: 30, locationKind: 'phone', hostUserId: ME });
+    const explicitSlug = resolveBookingTypeCreateInput({
+      orgName: 'Tiệm Nail Hoa',
+      hostUserId: ME,
+      existingSlugs: ['tiem-nail-hoa'],
+      proposal: { slug: 'tiem-nail-hoa' },
+    });
+    expect(explicitSlug.slug).toBe('tiem-nail-hoa');
   });
 });

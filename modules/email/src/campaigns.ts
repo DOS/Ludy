@@ -17,6 +17,7 @@ import {
   EMAIL_MAX_24H_MARKETING_PER_ADDRESS,
   lintEmailContent,
   tableWrite,
+  vietnamToday,
   zEmailBlock,
   zEmailCampaignAiPersistDraftCall,
   zEmailCampaignAiPersistRewriteCall,
@@ -60,11 +61,12 @@ import { resolveFrom, type SenderDomainState } from './domain.ts';
 import {
   campaignContentHash,
   evaluateMarketingGuardRates,
+  evaluateWarmupScale,
   extractCampaignOutboundLinks,
   extractEmailDomain,
   lintEmailCampaign,
-  nextWarmupCap,
   normalizeCampaignSubject,
+  warmupYesterdayWindow,
   withoutRemoteImages,
 } from './domain/campaigns.ts';
 import { renderEmailTemplate, sampleMergeFields, type MarketingFooterContext } from './domain/index.ts';
@@ -81,7 +83,6 @@ const MAX_OPEN_AI_DRAFTS_PER_ORG = 50;
 const DEFAULT_BATCH_LIMIT = 25;
 const DEFAULT_PER_DOMAIN_BATCH = 20;
 const MAX_SCHEDULE_AHEAD_MS = 90 * 86_400_000;
-const VIETNAM_OFFSET_MS = 7 * 3600_000;
 
 const addressOf = (sender: string): string => /<([^<>@\s]+@[^<>\s]+)>\s*$/.exec(sender)?.[1] ?? sender.trim();
 
@@ -97,10 +98,6 @@ function actorIdentifier(ctx: Pick<CommandContext, 'actor' | 'memberVy'>): strin
   if (ctx.actor.type === 'user') return ctx.actor.userId;
   if (ctx.actor.type === 'agent') return ctx.memberVy?.memberUserId ?? ctx.actor.agentId;
   return '00000000-0000-0000-0000-000000000000';
-}
-
-function vietnamDateIso(at: Date): string {
-  return new Date(at.getTime() + VIETNAM_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 function parseBlocks(raw: unknown): EmailBlock[] {
@@ -438,7 +435,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source = 'email.campaign'
+       AND m.source IN ('email.campaign', 'email.welcome')
        AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
 
@@ -450,18 +447,18 @@ async function computeGuardMetrics(
       JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
      WHERE e.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source = 'email.campaign'
+       AND m.source IN ('email.campaign', 'email.welcome')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}
        AND e.occurred_at >= ${windowStart}
        AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
 
-  const todayStr = vietnamDateIso(now);
+  const todayStr = vietnamToday(now);
   const { rows: todayRows } = await sql<{ today_cnt: string }>`
     SELECT pg_catalog.count(*)::text AS today_cnt
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source = 'email.campaign'
+       AND m.source IN ('email.campaign', 'email.welcome')
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND (m.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${todayStr}::date`.execute(ctx.trx);
 
@@ -1799,7 +1796,23 @@ export const emailGuardResume = defineCommand({
 // Worker system commands & render-time queries
 // ---------------------------------------------------------------------------
 
-async function finalizeCampaignIfDone(ctx: CommandContext, campaignId: string): Promise<void> {
+async function finalizeCampaignIfDone(
+  ctx: CommandContext,
+  campaignId: string,
+  opts: { onlyIfSending?: boolean } = {},
+): Promise<void> {
+  // Lock the campaign row FIRST so concurrent finalizers serialize and the second recount
+  // observes the first transaction's committed recipient update under READ COMMITTED (#8203).
+  const campaign = await ctx.trx
+    .selectFrom('ludy_email.campaign')
+    .select(['status', 'recipient_snapshot_done'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', campaignId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!campaign) return;
+  if (opts.onlyIfSending && campaign.status !== 'sending') return;
+
   const countsRows = await ctx.trx
     .selectFrom('ludy_email.campaign_recipient')
     .select(['status', sql<string>`count(*)::text`.as('cnt')])
@@ -1825,15 +1838,6 @@ async function finalizeCampaignIfDone(ctx: CommandContext, campaignId: string): 
       queuedCount += n;
     }
   }
-
-  const campaign = await ctx.trx
-    .selectFrom('ludy_email.campaign')
-    .select(['status', 'recipient_snapshot_done'])
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', campaignId)
-    .forUpdate()
-    .executeTakeFirst();
-  if (!campaign) return;
 
   const shouldComplete = campaign.status === 'sending' && campaign.recipient_snapshot_done && remaining === 0;
   await ctx.trx
@@ -1990,7 +1994,7 @@ export const emailCampaignDispatch = defineCommand({
       campaign.status === 'paused' &&
       campaign.pause_reason === 'daily_cap' &&
       campaign.paused_at &&
-      vietnamDateIso(campaign.paused_at) < vietnamDateIso(ctx.now)
+      vietnamToday(campaign.paused_at) < vietnamToday(ctx.now)
     ) {
       await ctx.trx
         .updateTable('ludy_email.campaign')
@@ -2045,26 +2049,46 @@ export const emailCampaignDispatch = defineCommand({
       return { action: 'paused_domain', queued: 0, skipped: 0 };
     }
 
-    // Progress warm-up daily cap cleanly across Vietnam business days when clean.
+    // Progress warm-up daily cap across Vietnam calendar days only when yesterday reached at least half
+    // of the cap and stayed strictly under the hard-bounce and complaint pause thresholds (#8208).
     const settingRow = await ensureMarketingSettingForWrite(ctx);
-    const todayStr = vietnamDateIso(ctx.now);
+    const todayStr = vietnamToday(ctx.now);
     const lastScaled =
       settingRow.warmup_last_scaled_on instanceof Date
         ? settingRow.warmup_last_scaled_on.toISOString().slice(0, 10)
         : settingRow.warmup_last_scaled_on;
     let effectiveWarmupCap = settingRow.warmup_daily_cap;
     if (lastScaled && lastScaled < todayStr && settingRow.warmup_daily_cap < settingRow.max_daily_cap) {
-      const yesterdayStart = new Date(ctx.now.getTime() - 2 * 86_400_000);
-      const { rows: prevRows } = await sql<{ cnt: string }>`
-        SELECT pg_catalog.count(*)::text AS cnt
-          FROM ludy_kernel.mail_message
-         WHERE org_id = ${ctx.orgId}::uuid
-           AND stream = 'marketing'
-           AND source = 'email.campaign'
-           AND status IN ('sent', 'delivered')
-           AND created_at >= ${yesterdayStart}`.execute(ctx.trx);
-      if (Number(prevRows[0]?.cnt ?? '0') > 0) {
-        effectiveWarmupCap = nextWarmupCap(settingRow.warmup_daily_cap, settingRow.max_daily_cap);
+      const { start: yesterdayStart, end: todayStart } = warmupYesterdayWindow(ctx.now);
+      const { rows: prevRows } = await sql<{
+        sent_cnt: string;
+        complaints: string;
+        hard_bounces: string;
+      }>`
+        SELECT
+          pg_catalog.count(DISTINCT m.id)::text AS sent_cnt,
+          pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' OR m.status = 'complained' THEN m.id END)::text AS complaints,
+          pg_catalog.count(DISTINCT CASE WHEN e.kind = 'bounce_hard' OR m.status = 'bounced' THEN m.id END)::text AS hard_bounces
+          FROM ludy_kernel.mail_message m
+          LEFT JOIN ludy_kernel.mail_event e
+            ON e.org_id = m.org_id
+           AND e.message_id = m.id
+           AND e.kind IN ('complaint', 'bounce_hard')
+         WHERE m.org_id = ${ctx.orgId}::uuid
+           AND m.stream = 'marketing'
+           AND m.source IN ('email.campaign', 'email.welcome')
+           AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
+           AND COALESCE(m.sent_at, m.created_at) >= ${yesterdayStart}
+           AND COALESCE(m.sent_at, m.created_at) < ${todayStart}`.execute(ctx.trx);
+      const decision = evaluateWarmupScale({
+        currentWarmupCap: settingRow.warmup_daily_cap,
+        maxDailyCap: settingRow.max_daily_cap,
+        yesterdaySentCount: Number(prevRows[0]?.sent_cnt ?? '0'),
+        yesterdayHardBounceCount: Number(prevRows[0]?.hard_bounces ?? '0'),
+        yesterdayComplaintCount: Number(prevRows[0]?.complaints ?? '0'),
+      });
+      if (decision.shouldScale) {
+        effectiveWarmupCap = decision.nextCap;
         await ctx.trx
           .updateTable('ludy_email.marketing_setting')
           .set({
@@ -2437,6 +2461,7 @@ export const emailCampaignMailSettled = defineCommand({
         ? mailRow.status
         : mappedFromInput;
 
+    const prevStatus = rec.status as EmailCampaignRecipientStatus;
     await ctx.trx
       .updateTable('ludy_email.campaign_recipient')
       .set({
@@ -2449,7 +2474,41 @@ export const emailCampaignMailSettled = defineCommand({
       .where('id', '=', rec.id)
       .execute();
 
-    await finalizeCampaignIfDone(ctx, rec.campaign_id);
+    // Update counters by delta only when queued/skipped membership changed, and skip the full
+    // recipient recount and campaign row lock unless no unlocked pending/queued rows remain (#8203).
+    // FOR KEY SHARE SKIP LOCKED ensures concurrent final settles all enter finalizeCampaignIfDone
+    // and serialize on its campaign lock so the last committer marks the campaign sent with exact counts.
+    // `nextStatus` is always a settled status (never 'pending' or 'skipped'), so it always counts toward `queued_count`.
+    const queuedDelta = prevStatus === 'pending' || prevStatus === 'skipped' ? 1 : 0;
+    const skippedDelta = prevStatus === 'skipped' ? -1 : 0;
+
+    const { rows: remainingProbe } = await sql<{ id: string }>`
+      SELECT id
+        FROM ludy_email.campaign_recipient
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND campaign_id = ${rec.campaign_id}::uuid
+         AND status IN ('pending', 'queued')
+       LIMIT 1
+       FOR KEY SHARE SKIP LOCKED`.execute(ctx.trx);
+
+    if (remainingProbe.length > 0) {
+      if (queuedDelta !== 0 || skippedDelta !== 0) {
+        await ctx.trx
+          .updateTable('ludy_email.campaign')
+          .set({
+            queued_count: sql<number>`pg_catalog.greatest(0, queued_count + ${queuedDelta})`,
+            skipped_count: sql<number>`pg_catalog.greatest(0, skipped_count + ${skippedDelta})`,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', rec.campaign_id)
+          .execute();
+      }
+    } else {
+      await finalizeCampaignIfDone(ctx, rec.campaign_id, {
+        onlyIfSending: queuedDelta === 0 && skippedDelta === 0,
+      });
+    }
     return { updated: true };
   },
 });
@@ -2830,6 +2889,422 @@ export const emailLintQuery = defineQuery({
   },
 });
 
+export interface EmailWelcomeEnqueueResult {
+  queued: boolean;
+  mailMessageId?: string | undefined;
+  skipReason?:
+    | 'unsubscribed'
+    | 'already_sent'
+    | 'no_template'
+    | 'template_unpublished'
+    | 'erased'
+    | 'suppressed'
+    | 'domain_unverified'
+    | 'guard_paused'
+    | 'daily_cap'
+    | 'freq_cap_24h'
+    | undefined;
+}
+
+// System-only welcome email enqueue triggered once when a subscription becomes active via double opt-in
+// confirmation or a single-opt-in signup form (#8187). Goes through the exact same marketing gates
+// (active consent, suppression, 3-in-24h cap, daily cap, marketing guard, verified domain, Decree 91/2020 [QC]
+// + unsubscribe footer) and stamps `subscription.welcome_sent_at` so re-confirmation never sends again.
+export const emailWelcomeEnqueue = defineCommand({
+  name: 'email.welcome.enqueue',
+  input: z.strictObject({
+    contactPointId: zId,
+    topicId: zId,
+  }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [
+    tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['welcome_sent_at', 'updated_at']),
+    tableWrite(emailManifest.tables, 'ludy_email', 'marketing_setting', [
+      'warmup_daily_cap',
+      'warmup_last_scaled_on',
+      'guard_paused_at',
+      'guard_pause_reason',
+      'guard_complaint_rate',
+      'guard_bounce_rate',
+      'updated_at',
+    ]),
+    tableWrite(emailManifest.tables, 'ludy_email', 'campaign', ['status', 'paused_at', 'pause_reason', 'updated_at']),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_message', [
+      'org_id',
+      'id',
+      'stream',
+      'source',
+      'source_id',
+      'template_key',
+      'to_address',
+      'to_hash',
+      'subject',
+      'payload',
+      'message_id_header',
+      'status',
+      'error_code',
+      'created_by',
+    ]),
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'notification', [
+      'org_id',
+      'id',
+      'user_id',
+      'kind',
+      'dedupe_key',
+      'event_id',
+      'subject_type',
+      'subject_id',
+      'detail',
+      'created_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'email.topic', id: input.topicId }),
+  handler: async (ctx, input): Promise<EmailWelcomeEnqueueResult> => {
+    const sub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select(['id', 'status', 'welcome_sent_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', input.contactPointId)
+      .where('topic_id', '=', input.topicId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!sub || sub.status !== 'subscribed') {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'unsubscribed' });
+      return { queued: false, skipReason: 'unsubscribed' };
+    }
+    if (sub.welcome_sent_at !== null) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'already_sent' });
+      return { queued: false, skipReason: 'already_sent' };
+    }
+
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'welcome_template_id', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .executeTakeFirst();
+    if (!topic || topic.archived_at !== null || !topic.welcome_template_id) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'no_template' });
+      return { queued: false, skipReason: 'no_template' };
+    }
+
+    const tpl = await ctx.trx
+      .selectFrom('ludy_email.template as t')
+      .innerJoin('ludy_email.template_version as tv', (j) =>
+        j
+          .onRef('tv.org_id', '=', 't.org_id')
+          .onRef('tv.template_id', '=', 't.id')
+          .onRef('tv.version', '=', 't.published_version'),
+      )
+      .select(['t.id', 't.kind', 't.archived_at', 'tv.version', 'tv.subject'])
+      .where('t.org_id', '=', ctx.orgId)
+      .where('t.id', '=', topic.welcome_template_id)
+      .where('t.kind', '=', 'campaign')
+      .where('t.archived_at', 'is', null)
+      .executeTakeFirst();
+    if (!tpl) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'template_unpublished' });
+      return { queued: false, skipReason: 'template_unpublished' };
+    }
+
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point')
+      .select(['id', 'kind', 'value_norm', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.contactPointId)
+      .executeTakeFirst();
+    if (!cp || cp.erased_at !== null || cp.kind !== 'email' || !cp.value_norm) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'erased' });
+      return { queued: false, skipReason: 'erased' };
+    }
+
+    const hash = await mailAddressHash(ctx, cp.value_norm);
+    const activeSup = await ctx.trx
+      .selectFrom('ludy_kernel.mail_suppression')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('to_hash', '=', hash)
+      .where('lifted_at', 'is', null)
+      .limit(1)
+      .executeTakeFirst();
+    if (activeSup) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'suppressed' });
+      return { queued: false, skipReason: 'suppressed' };
+    }
+
+    const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
+    if (!from.ok) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'domain_unverified' });
+      return { queued: false, skipReason: 'domain_unverified' };
+    }
+
+    const guard = await enforceMarketingGuardInTx(ctx, ctx.now);
+    if (guard.paused) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'guard_paused' });
+      return { queued: false, skipReason: 'guard_paused' };
+    }
+    if (guard.status.metrics.sentToday >= guard.status.metrics.effectiveDailyCap) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'daily_cap' });
+      return { queued: false, skipReason: 'daily_cap' };
+    }
+
+    const since24h = new Date(ctx.now.getTime() - 86_400_000);
+    const { rows: freqRows } = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS cnt
+        FROM ludy_kernel.mail_message
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND stream = 'marketing'
+         AND to_hash = ${hash}
+         AND (
+           status IN ('queued', 'sending')
+           OR (
+             status IN ('sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+             AND COALESCE(sent_at, created_at) >= ${since24h}
+           )
+         )`.execute(ctx.trx);
+    if (Number(freqRows[0]?.cnt ?? '0') >= EMAIL_MAX_24H_MARKETING_PER_ADDRESS) {
+      ctx.audit({ contactPointId: input.contactPointId, topicId: input.topicId, queued: false, skipReason: 'freq_cap_24h' });
+      return { queued: false, skipReason: 'freq_cap_24h' };
+    }
+
+    const normalizedSubject = normalizeCampaignSubject(tpl.subject, guard.status.setting.qcLabelEnabled);
+    const mailRecords = await batchCreateMailMessages(ctx, [
+      {
+        stream: 'marketing',
+        source: 'email.welcome',
+        sourceId: sub.id,
+        templateKey: 'email.welcome',
+        to: cp.value_norm,
+        subject: normalizedSubject,
+        status: 'queued',
+        payload: {
+          subscriptionId: sub.id,
+          contactPointId: cp.id,
+          topicId: topic.id,
+          templateId: tpl.id,
+          templateVersion: tpl.version,
+        },
+      },
+    ]);
+
+    const mailRecord = mailRecords[0];
+    if (!mailRecord || mailRecord.status !== 'queued') {
+      ctx.audit({ contactPointId: cp.id, topicId: topic.id, queued: false, skipReason: 'suppressed' });
+      return { queued: false, skipReason: 'suppressed' };
+    }
+
+    await ctx.trx
+      .updateTable('ludy_email.subscription')
+      .set({ welcome_sent_at: ctx.now, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', sub.id)
+      .execute();
+
+    ctx.audit({
+      contactPointId: cp.id,
+      topicId: topic.id,
+      templateId: tpl.id,
+      templateVersion: tpl.version,
+      queued: true,
+    });
+    return { queued: true, mailMessageId: mailRecord.id };
+  },
+});
+
+export const emailWelcomeRenderContext = defineQuery({
+  name: 'email.welcome.render_context',
+  input: z.strictObject({
+    contactPointId: zId,
+    topicId: zId,
+    templateId: zId,
+    templateVersion: z.number().int().positive(),
+    brandName: z.string().default('Ludy'),
+    publicUrl: z.string().default('https://ludy.vn'),
+    unsubscribeUrl: z.string().nullable().default(null),
+  }),
+  access: 'system',
+  handler: async (ctx, input): Promise<CampaignRenderContextResult> => {
+    const topic = await ctx.trx
+      .selectFrom('ludy_email.topic')
+      .select(['id', 'name', 'archived_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.topicId)
+      .executeTakeFirst();
+    if (!topic || topic.archived_at !== null) {
+      return {
+        sendable: false,
+        skipReason: 'cancelled',
+        subject: '',
+        html: '',
+        text: '',
+        fromName: input.brandName,
+        fromAddress: '',
+        replyTo: null,
+        listId: '',
+        feedbackId: '',
+      };
+    }
+
+    const tpl = await ctx.trx
+      .selectFrom('ludy_email.template as t')
+      .innerJoin('ludy_email.template_version as tv', (j) =>
+        j.onRef('tv.org_id', '=', 't.org_id').onRef('tv.template_id', '=', 't.id'),
+      )
+      .select(['t.id', 't.locale', 't.kind', 'tv.version', 'tv.subject', 'tv.preheader', 'tv.blocks'])
+      .where('t.org_id', '=', ctx.orgId)
+      .where('t.id', '=', input.templateId)
+      .where('t.kind', '=', 'campaign')
+      .where('t.archived_at', 'is', null)
+      .where('t.published_version', 'is not', null)
+      .where('tv.version', '=', input.templateVersion)
+      .executeTakeFirst();
+    if (!tpl) {
+      return {
+        sendable: false,
+        skipReason: 'cancelled',
+        subject: '',
+        html: '',
+        text: '',
+        fromName: input.brandName,
+        fromAddress: '',
+        replyTo: null,
+        listId: '',
+        feedbackId: '',
+      };
+    }
+
+    const from = await resolveOrgMarketingFrom(ctx, 'no-reply', null);
+    if (!from.ok) {
+      return {
+        sendable: false,
+        skipReason: 'domain_failing',
+        subject: tpl.subject,
+        html: '',
+        text: '',
+        fromName: from.orgName || input.brandName,
+        fromAddress: '',
+        replyTo: null,
+        listId: '',
+        feedbackId: '',
+      };
+    }
+
+    const setting = settingView(await readMarketingSettingRow(ctx));
+    if (setting.guardPausedAt !== null) {
+      return {
+        sendable: false,
+        skipReason: 'paused',
+        subject: tpl.subject,
+        html: '',
+        text: '',
+        fromName: from.orgName || input.brandName,
+        fromAddress: '',
+        replyTo: null,
+        listId: '',
+        feedbackId: '',
+      };
+    }
+    const subjectTemplate = normalizeCampaignSubject(tpl.subject, setting.qcLabelEnabled);
+    const cp = await ctx.trx
+      .selectFrom('ludy_kernel.contact_point as cp')
+      .innerJoin('ludy_kernel.party as p', (j) => j.onRef('p.org_id', '=', 'cp.org_id').onRef('p.id', '=', 'cp.party_id'))
+      .select(['cp.value_norm', 'cp.erased_at', 'p.name as party_name'])
+      .where('cp.org_id', '=', ctx.orgId)
+      .where('cp.id', '=', input.contactPointId)
+      .executeTakeFirst();
+    if (!cp || cp.erased_at !== null || !cp.value_norm) {
+      return {
+        sendable: false,
+        skipReason: 'erased',
+        subject: subjectTemplate,
+        html: '',
+        text: '',
+        fromName: from.name || input.brandName,
+        fromAddress: from.address,
+        replyTo: from.replyTo,
+        listId: `<${topic.id}.${from.domain}>`,
+        feedbackId: `${tpl.id}:${ctx.orgId}:welcome:ludy`,
+      };
+    }
+
+    const sub = await ctx.trx
+      .selectFrom('ludy_email.subscription')
+      .select('status')
+      .where('org_id', '=', ctx.orgId)
+      .where('contact_point_id', '=', input.contactPointId)
+      .where('topic_id', '=', topic.id)
+      .executeTakeFirst();
+    if (sub?.status !== 'subscribed') {
+      return {
+        sendable: false,
+        skipReason: 'unsubscribed',
+        subject: subjectTemplate,
+        html: '',
+        text: '',
+        fromName: from.name || input.brandName,
+        fromAddress: from.address,
+        replyTo: from.replyTo,
+        listId: `<${topic.id}.${from.domain}>`,
+        feedbackId: `${tpl.id}:${ctx.orgId}:welcome:ludy`,
+      };
+    }
+
+    const blocks = parseBlocks(tpl.blocks);
+    const baseFields = sampleMergeFields(from.orgName || input.brandName, input.brandName, input.publicUrl);
+    const unsubUrl = input.unsubscribeUrl ?? baseFields.unsubscribe_url ?? `${input.publicUrl}/unsubscribe/preview`;
+    const locale = tpl.locale === 'en' ? 'en' : 'vi';
+    const footer: MarketingFooterContext = {
+      legalName: from.orgName || input.brandName,
+      legalAddress: locale === 'vi' ? 'Việt Nam' : 'Vietnam',
+      topicReason:
+        locale === 'vi'
+          ? `bạn đã đăng ký nhận "${topic.name}"`
+          : `you subscribed to "${topic.name}"`,
+      unsubscribeUrl: unsubUrl,
+      preferencesUrl: unsubUrl,
+    };
+
+    const rendered = renderEmailTemplate(
+      {
+        kind: 'campaign',
+        locale,
+        subject: subjectTemplate,
+        preheader: tpl.preheader,
+        blocks,
+      },
+      {
+        ...baseFields,
+        org_name: from.orgName || input.brandName,
+        brand_name: input.brandName,
+        recipient_name: cp.party_name,
+        recipient_email: cp.value_norm,
+        topic_name: topic.name,
+        unsubscribe_url: unsubUrl,
+        preferences_url: unsubUrl,
+      },
+      footer,
+    );
+
+    return {
+      sendable: true,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      fromName: from.name || input.brandName,
+      fromAddress: from.address,
+      replyTo: from.replyTo,
+      listId: `<${topic.id}.${from.domain}>`,
+      feedbackId: `${tpl.id}:${ctx.orgId}:welcome:ludy`,
+      senderDomainId: from.senderDomainId,
+      dkimSelector: from.dkimSelector,
+      clickTrackingEnabled: false,
+      clickLinks: [],
+    };
+  },
+});
+
 export const campaignCommands = [
   emailCampaignCreate,
   emailCampaignUpdate,
@@ -2848,6 +3323,7 @@ export const campaignCommands = [
   emailCampaignMailSettled,
   emailCampaignEventSettled,
   emailGuardEvaluate,
+  emailWelcomeEnqueue,
 ];
 
 export const campaignQueries = [
@@ -2856,5 +3332,6 @@ export const campaignQueries = [
   emailCampaignAnalytics,
   emailMarketingStatus,
   emailCampaignRenderContext,
+  emailWelcomeRenderContext,
   emailLintQuery,
 ];

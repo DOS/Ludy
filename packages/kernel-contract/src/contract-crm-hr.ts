@@ -114,6 +114,18 @@ import {
   zHrSmeJdTemplatesResult,
 } from './hr-stage22.ts';
 import {
+  zHrCandidateHirePreviewAsk,
+  zHrCandidateHirePreviewResult,
+} from './hr-stage22-handover.ts';
+import {
+  zHrContractLifecycleQueueQuery,
+  zHrContractLifecycleQueueView,
+  zHrContractLifecycleRemindersResult,
+  zHrContractLifecycleRemindersSend,
+  zHrSmeAddendumTemplatesAsk,
+  zHrSmeAddendumTemplatesResult,
+} from './hr-stage23.ts';
+import {
   zHrMinutesCopyDeleteInput,
   zHrMinutesCopyDeleteResult,
   zHrMinutesCopyGetInput,
@@ -137,6 +149,10 @@ import {
   zConversationOther,
 } from './conversations.ts';
 import {
+  zSalesWeekSummary,
+  zSalesWeekSummaryInput,
+} from './crm-sales-week.ts';
+import {
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -152,6 +168,9 @@ import {
   zSalesOrderUndeliver,
 } from './crm-sales-orders.ts';
 import {
+  zDueBackCustomersList,
+  zDueBackSnoozeInput,
+  zDueBackSnoozed,
   zPartyAttentionList,
   zPartyAttentionMarkSeen,
   zPartyAttentionQuery,
@@ -225,7 +244,9 @@ import {
   zBookingDealUnlink,
   zBookingItem,
   zBookingListQuery,
+  zBookingMarkNoShow,
   zBookingMove,
+  zBookingRebookInvite,
   zBookingSuggestInput,
   zBookingSuggestion,
   zBookingZnsConfigSet,
@@ -324,6 +345,11 @@ import {
   zHrRunWritten,
   zHrThirteenthMonthPreviewResult,
 } from './hr-payroll.ts';
+import {
+  zHrFilingPackAsk,
+  zHrFilingPackExportResult,
+  zHrFilingPackSummary,
+} from './hr-stage24-filing-pack.ts';
 import {
   zHrBankTemplate,
   zHrBankTemplateCreate,
@@ -658,6 +684,11 @@ import {
   zHrTimelineResult,
 } from './hr-addendum-assets.ts';
 import {
+  zHrAddendumEsignLink,
+  zHrAddendumEsignSync,
+  zHrAddendumEsignSyncResult,
+} from './hr-stage23-esign.ts';
+import {
   zHrCertificateComplianceSummaryAsk,
   zHrCertificateComplianceSummaryResult,
   zHrCertificateCreate,
@@ -945,6 +976,12 @@ import {
   zHrInterviewBookingLinkCreated,
   zHrInterviewBookingLinkItem,
 } from './hr-stage9d.ts';
+import {
+  zHrPayrollGlReconcileExplainInput,
+  zHrPayrollGlReconcileExplainResult,
+  zHrPayrollGlReconcileReadInput,
+  zHrPayrollGlReconcileResult,
+} from './hr-gl-reconcile.ts';
 
   // Ludy CRM's booking slice (issue #1314), when the deployment runs the crm module: the org's event types, which
   // everyone reads; owners and admins manage them all, a member those they host.
@@ -982,6 +1019,9 @@ export const crmContract = {
     // Booking security confirmations (#8197): member confirms an unverified contact link or unproven Zalo ZNS consent.
     confirmContact: oc.input(zBookingConfirmContact).output(z.strictObject({ bookingId: z.string(), partyId: z.string(), contactVerified: z.literal(true) })),
     confirmZnsConsent: oc.input(zBookingConfirmZnsConsent).output(z.strictObject({ bookingId: z.string(), consentProven: z.literal(true), znsConsentSource: z.literal('manual') })),
+    // Booking no-show mark/undo (within 24h) and single rebook invite email (#8185).
+    markNoShow: oc.input(zBookingMarkNoShow).output(z.strictObject({ bookingId: z.string(), status: z.enum(['confirmed', 'no_show']), noShowAt: z.string().nullable() })),
+    rebookInvite: oc.input(zBookingRebookInvite).output(z.strictObject({ bookingId: z.string(), mailId: z.string(), rebookInvitedAt: z.string() })),
   },
   // The contacts of the CRM (K4, #2228): the org's parties, searched without Vietnamese marks, filtered and sorted by a
   // Filter AST of the `crm.party` scope (a saved view stores the same), a page at a time. Every role reads.
@@ -1051,10 +1091,17 @@ export const crmContract = {
     draft: oc.input(zFollowupDraftInput).output(zFollowupDrafted),
     // Quiet past customers (won deal, no contact for 60+ days, email or Telegram thread, not opted out; #6831): works with AI off.
     quietCustomers: oc.input(z.strictObject({})).output(zQuietCustomersList),
+    // Customers due back per booking event type (#8179): works with AI off; owners/admins can open the thread/contact or snooze.
+    dueBackCustomers: oc.input(z.strictObject({})).output(zDueBackCustomersList),
+    snoozeDueBack: oc.input(zDueBackSnoozeInput).output(zDueBackSnoozed),
   },
   // Customers due for a Google review ask after full delivery or an attended booking (works with AI off, #8180).
   reviewAsks: {
     list: oc.input(zReviewAsksListInput).output(zReviewAsksList),
+  },
+  // Deterministic weekly sales summary for the AI-off CRM "Tuần rồi" block (#8181).
+  salesWeek: {
+    summary: oc.input(zSalesWeekSummaryInput).output(zSalesWeekSummary),
   },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {
@@ -1141,6 +1188,9 @@ export const hrContract = {
     renewalPreview: oc.input(zHrContractRenewalPreviewAsk).output(zHrContractRenewalPreviewResult),
     renewalCheck: oc.input(zHrContractRenewalCheckAsk).output(zHrContractRenewalCheckResult),
     renew: oc.input(zHrContractRenew).output(zHrWritten),
+    addendumTemplates: oc.input(zHrSmeAddendumTemplatesAsk).output(zHrSmeAddendumTemplatesResult),
+    lifecycleQueue: oc.input(zHrContractLifecycleQueueQuery).output(zHrContractLifecycleQueueView),
+    sendLifecycleReminders: oc.input(zHrContractLifecycleRemindersSend).output(zHrContractLifecycleRemindersResult),
   },
   executive: {
     dashboard: oc.input(zHrExecutiveDashboardAsk).output(zHrExecutiveDashboardResult),
@@ -1441,6 +1491,10 @@ export const hrContract = {
     void: oc.input(zHrAddendumVoid).output(zHrAddendumWriteResult),
     pdf: oc.input(zHrAddendumPdfAsk).output(zHrAddendumPdfResult),
     check: oc.input(zHrAddendumCheckAsk).output(zHrAddendumCheckResult),
+    esign: {
+      link: oc.input(zHrAddendumEsignLink).output(zHrAddendumView),
+      sync: oc.input(zHrAddendumEsignSync).output(zHrAddendumEsignSyncResult),
+    },
   },
   timeline: {
     get: oc.input(zHrTimelineAsk).output(zHrTimelineResult),
@@ -1621,6 +1675,16 @@ export const hrContract = {
     vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run (counts by bank, missing account/bank counts).
     bankFileSummary: oc.input(zHrBankFileSummaryQuery).output(zHrBankFileSummary),
+    // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export (GL Tie-Out + D02-LT + 05/KK-TNCN).
+    filingPack: {
+      summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
+      export: oc.input(zHrFilingPackAsk).output(zHrFilingPackExportResult),
+    },
+    // Stage 24 (S24-1, #8527): Payroll-to-GL reconciliation (334/338x/3335/141), 05/KK-TNCN <-> 3335 tie-out & metered Ly variance explanation.
+    glReconcile: {
+      read: oc.input(zHrPayrollGlReconcileReadInput).output(zHrPayrollGlReconcileResult),
+      explain: oc.input(zHrPayrollGlReconcileExplainInput).output(zHrPayrollGlReconcileExplainResult),
+    },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),
@@ -1690,6 +1754,7 @@ export const hrContract = {
       moveStage: oc.input(zHrCandidateMoveStage).output(zHrCandidateWritten),
       scheduleInterview: oc.input(zHrCandidateScheduleInterview).output(zHrCandidateInterviewScheduled),
       cancelInterview: oc.input(zHrCandidateRef).output(zHrCandidateInterviewCancelled),
+      hirePreview: oc.input(zHrCandidateHirePreviewAsk).output(zHrCandidateHirePreviewResult),
       hire: oc.input(zHrCandidateHire).output(zHrCandidateHireResult),
       erase: oc.input(zHrCandidateRef).output(zHrCandidateEraseResult),
       cvDownload: oc.input(zHrCandidateRef).output(zHrCandidateCvResult),

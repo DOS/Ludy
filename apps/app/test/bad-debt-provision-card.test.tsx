@@ -132,7 +132,7 @@ describe('the year-end bad-debt provision card (#8159)', () => {
     expect(en).toContain('data-testid="bad-debt-badge"');
     expect(en).toContain('Worksheet, nothing posted');
     expect(en).toContain('Provisional figures');
-    expect(en).toMatch(/id="bad-debt-date"[^>]*value="2026-12-31"/);
+    expect(en).toMatch(/id="bad-debt-date"[^>]*value="31\/12\/2026"/);
     expect(render(null, 'vi')).toContain('Bảng tính, chưa ghi sổ gì');
     expect(render(null, 'vi')).toContain('Số liệu tạm');
   });

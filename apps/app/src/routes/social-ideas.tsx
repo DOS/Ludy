@@ -19,10 +19,12 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useChannelScope } from '../components/social-channel-access.tsx';
 import { LabelChip, useLabels, type SocialLabel } from '../components/social-labels.tsx';
 import { MediaField, Thumb, type MediaItem } from '../components/social-media.tsx';
-import { Empty, ErrorText, LoadError, PageHeader, Spinner } from '../components/ui.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import { Empty, ErrorText, ListSkeleton, LoadError, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { providerName } from '../lib/social.ts';
 import { BOARD_STAGES, OCCASION_MAX, SUGGEST_COUNTS, SUGGEST_DEFAULT_COUNT, THEME_MAX, ideasOccasion, linkHost, type IdeaStage } from '../lib/social-ideas.ts';
 
@@ -44,8 +46,11 @@ type Suggestion = Awaited<ReturnType<typeof client.social.ideas.suggest>>['ideas
 
 // Ideas from the AI (#1181): a theme, an optional label or occasion, how many, and whose voice; the answer is a list to
 // pick from, and only the ideas ticked are added to the board (as new ideas marked as AI suggestions, with the label).
-function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel[]; onClose: () => void }) {
+// Results render inside a ProposalSurface with CoworkerAttribution and a role="status" live region (DESIGN.md 5.6, #8204).
+export function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel[]; onClose: () => void }) {
   const t = useTranslations('social.ideas.suggest');
+  const tSurface = useTranslations('proposalSurface');
+  const marketingName = useCoworkerNames().marketing;
   const locale = useLocale();
   const channels = useQuery(orpc.channels.list.queryOptions({ input: {} }));
   // A member limited to some channels (#1081) may take only those channels' voices.
@@ -149,8 +154,7 @@ function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel[]; onC
         </div>
         {ask.error ? <ErrorText>{errorMessage(ask.error)}</ErrorText> : null}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={!theme.trim() || busy}>
-            {ask.isPending ? <Spinner className="text-current" /> : null}
+          <Button type="submit" loading={ask.isPending} disabled={!theme.trim() || busy}>
             {ask.data ? t('again') : t('ask')}
           </Button>
           <Button type="button" variant="ghost" onClick={onClose}>
@@ -158,30 +162,39 @@ function SuggestPanel({ labels, onClose }: { labels: readonly SocialLabel[]; onC
           </Button>
         </div>
       </form>
-      {ideas.length > 0 && (
-        <fieldset className="space-y-2">
-          <legend className="text-sm font-medium text-foreground">{t('results')}</legend>
-          <p className="text-xs text-subtle-foreground">{t('resultsHint')}</p>
-          <ul className="space-y-1.5">
-            {ideas.map((idea, i) => (
-              <li key={`${i}-${idea.title}`}>
-                <label className="flex items-start gap-2 rounded-lg border border-dashed p-2 text-sm">
-                  <Checkbox className="mt-0.5" checked={kept.includes(i) || saved.includes(i)} disabled={keep.isPending || saved.includes(i)} onCheckedChange={() => setKept(kept.includes(i) ? kept.filter((x) => x !== i) : [...kept, i])} />
-                  <span className="min-w-0 space-y-0.5">
-                    <span className="block font-medium break-words text-foreground">{idea.title}</span>
-                    {idea.note && <span className="block text-xs break-words whitespace-pre-line text-muted-foreground">{idea.note}</span>}
-                  </span>
-                </label>
-              </li>
-            ))}
-          </ul>
-          {keep.error ? <ErrorText>{errorMessage(keep.error)}</ErrorText> : null}
-          <Button type="button" className="max-md:min-h-11" disabled={kept.length === 0 || busy} onClick={() => keep.mutate(kept)}>
-            {keep.isPending ? <Spinner className="text-current" /> : null}
-            {t('keep', { count: kept.length })}
-          </Button>
-        </fieldset>
-      )}
+      <div role="status" aria-live="polite" aria-atomic="false" data-testid="ideas-suggest-results">
+        {ideas.length > 0 && (
+          <ProposalSurface proposed className="space-y-3" data-testid="ideas-suggest-surface">
+            <CoworkerAttribution
+              coworker="marketing"
+              badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+              badgeVariant="proposal"
+              source={t('resultsHint', { name: marketingName })}
+              tag="ai"
+            />
+            <fieldset className="space-y-2">
+              <legend className="sr-only">{t('results', { name: marketingName })}</legend>
+              <ul className="space-y-1.5">
+                {ideas.map((idea, i) => (
+                  <li key={`${i}-${idea.title}`}>
+                    <label className="flex items-start gap-2 rounded-lg border border-dashed border-proposal/40 bg-background/70 p-2 text-sm">
+                      <Checkbox className="mt-0.5" checked={kept.includes(i) || saved.includes(i)} disabled={keep.isPending || saved.includes(i)} onCheckedChange={() => setKept(kept.includes(i) ? kept.filter((x) => x !== i) : [...kept, i])} />
+                      <span className="min-w-0 space-y-0.5">
+                        <span className="block font-medium break-words text-foreground">{idea.title}</span>
+                        {idea.note && <span className="block text-xs break-words whitespace-pre-line text-muted-foreground">{idea.note}</span>}
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              {keep.error ? <ErrorText>{errorMessage(keep.error)}</ErrorText> : null}
+              <Button type="button" className="max-md:min-h-11" loading={keep.isPending} disabled={kept.length === 0 || busy} onClick={() => keep.mutate(kept)}>
+                {t('keep', { count: kept.length })}
+              </Button>
+            </fieldset>
+          </ProposalSurface>
+        )}
+      </div>
     </div>
   );
 }
@@ -234,8 +247,7 @@ function IdeaForm({ id, initial, labels, onSave, onCancel, pending, error }: { i
       )}
       {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
       <div className="flex gap-2">
-        <Button type="submit" disabled={!valid || pending}>
-          {pending ? <Spinner className="text-current" /> : null}
+        <Button type="submit" loading={pending} disabled={!valid || pending}>
           {t('save')}
         </Button>
         {onCancel && (
@@ -248,8 +260,10 @@ function IdeaForm({ id, initial, labels, onSave, onCancel, pending, error }: { i
   );
 }
 
-function IdeaCard({ idea, labels, canWrite }: { idea: Idea; labels: readonly SocialLabel[]; canWrite: boolean }) {
+export function IdeaCard({ idea, labels, canWrite }: { idea: Idea; labels: readonly SocialLabel[]; canWrite: boolean }) {
   const t = useTranslations('social.ideas');
+  const tSurface = useTranslations('proposalSurface');
+  const marketingName = useCoworkerNames().marketing;
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
@@ -271,10 +285,18 @@ function IdeaCard({ idea, labels, canWrite }: { idea: Idea; labels: readonly Soc
     );
   }
   const host = idea.linkUrl ? linkHost(idea.linkUrl) : null;
-  return (
-    <Card className="block space-y-2 p-3" data-testid="idea-card">
+  const cardBody = (
+    <>
+      {idea.origin === 'ai' && (
+        <CoworkerAttribution
+          coworker="marketing"
+          showRole={false}
+          badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+          badgeVariant="proposal"
+          tag="ai"
+        />
+      )}
       <p className="text-sm font-medium break-words text-foreground">{idea.title}</p>
-      {idea.origin === 'ai' && <p className="text-xs text-subtle-foreground">{t('fromAi')}</p>}
       {idea.note && <p className="line-clamp-3 text-xs break-words whitespace-pre-line text-muted-foreground">{idea.note}</p>}
       {host && (
         <a href={idea.linkUrl ?? undefined} target="_blank" rel="noreferrer noopener" className="block truncate text-xs text-link hover:underline">
@@ -343,6 +365,18 @@ function IdeaCard({ idea, labels, canWrite }: { idea: Idea; labels: readonly Soc
         )}
       </div>
       {move.error && <ErrorText>{errorMessage(move.error)}</ErrorText>}
+    </>
+  );
+  if (idea.origin === 'ai') {
+    return (
+      <ProposalSurface proposed={idea.postId === null && idea.stage !== 'archived'} className="space-y-2 p-3" data-testid="idea-card">
+        {cardBody}
+      </ProposalSurface>
+    );
+  }
+  return (
+    <Card className="block space-y-2 p-3" data-testid="idea-card">
+      {cardBody}
     </Card>
   );
 }
@@ -364,6 +398,7 @@ export function SocialIdeasPage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social.ideas');
   const tCommon = useTranslations('common');
+  const marketingName = useCoworkerNames().marketing;
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const canWrite = role === 'owner' || role === 'admin' || role === 'member';
@@ -413,8 +448,8 @@ export function SocialIdeasPage() {
         <Sheet open={suggesting} onOpenChange={setSuggesting}>
           <SheetContent closeLabel={tCommon('close')} className="sm:max-w-lg" data-testid="idea-suggest-sheet">
             <SheetHeader>
-              <SheetTitle>{t('suggest.title')}</SheetTitle>
-              <SheetDescription>{t('suggest.hint')}</SheetDescription>
+              <SheetTitle>{t('suggest.title', { name: marketingName })}</SheetTitle>
+              <SheetDescription>{t('suggest.hint', { name: marketingName })}</SheetDescription>
             </SheetHeader>
             <SheetBody>{suggesting && <SuggestPanel labels={labels} onClose={() => setSuggesting(false)} />}</SheetBody>
           </SheetContent>
@@ -454,7 +489,7 @@ export function SocialIdeasPage() {
         )}
       </div>
       {list.isLoading ? (
-        <Spinner />
+        <ListSkeleton rows={3} />
       ) : list.error ? (
         <LoadError error={list.error} refetch={list.refetch} isFetching={list.isFetching} />
       ) : archived ? (

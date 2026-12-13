@@ -24,6 +24,7 @@ import {
   parseThreadsNotices,
   parseTikTokShopConversationNotice,
   parseZaloNotice,
+  parseZaloShareInfoEvent,
   parseZaloUnfollowEvent,
   type ConversationAdapter,
   type ConversationLeadResult,
@@ -331,6 +332,34 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           }
         }
         if (!unfollowFailed) await finishNotice(deps.workerDb, notice.seq);
+        continue;
+      }
+      // Zalo OA user_submit_info notices (#8183): record Decree 13 consent and fill empty contact fields in worker system context.
+      const shareInfo = parseZaloShareInfoEvent(notice.body);
+      if (shareInfo !== null) {
+        let shareFailed = false;
+        const targets = await connectionsFor(deps.workerDb, 'zalo_oa', shareInfo.accountId);
+        for (const target of targets) {
+          try {
+            await deps.runtime.execute(
+              'kernel.conversation.zalo_share_info_ingest',
+              {
+                connectionId: target.connectionId,
+                userId: shareInfo.userId,
+                eventKey: shareInfo.eventKey,
+                sharedAt: shareInfo.at,
+                name: shareInfo.name,
+                phone: shareInfo.phone,
+                address: shareInfo.address,
+              },
+              { actor: SYSTEM, orgId: target.orgId },
+            );
+          } catch (error) {
+            if (isPermanent(error)) log(`zalo share-info ingest refused (${(error as DomainError).code})`);
+            else shareFailed = true;
+          }
+        }
+        if (!shareFailed) await finishNotice(deps.workerDb, notice.seq);
         continue;
       }
     }
@@ -1544,6 +1573,7 @@ export async function runConversationJob(deps: SendDeps, job: ConversationJob): 
       text: work.text,
       callKey: work.callKey,
       ...(work.isAutoReply ? { isAutoReply: true } : {}),
+      ...(work.shareInfoCard ? { shareInfoCard: work.shareInfoCard } : {}),
     });
   } catch {
     answer = { kind: 'unknown' as const, code: 'ADAPTER_ERROR' };

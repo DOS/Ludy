@@ -241,4 +241,12 @@ suite('stock reads and assignment for a member limited to one legal entity (#643
     expect(waiting.map((l) => [l.documentId, l.lineNo])).toEqual([[docA, 1]]);
     expect((await query<Move[]>('finance.stock_move.list', { itemId: itemA }, owner)).map((m) => [m.documentId, m.lineNo])).toEqual([[docA, 2]]);
   });
+
+  it('rejects unauthorized legalEntityId on stock report, periods, unassigned, and export (#8440)', async () => {
+    const unknownEntity = randomUUID();
+    await expect(query('finance.stock.report', { month: MONTH, legalEntityId: unknownEntity }, branch)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+    await expect(query('finance.stock.periods', { legalEntityId: unknownEntity }, branch)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+    await expect(query('finance.stock.unassigned', { legalEntityId: unknownEntity }, branch)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+    await expect(execute('finance.stock.export', { month: MONTH, items: 0, card: false, legalEntityId: unknownEntity }, branch)).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+  });
 });

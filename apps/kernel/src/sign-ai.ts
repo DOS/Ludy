@@ -3506,6 +3506,8 @@ export async function draftSignInviteMessage(params: {
     throw new DomainError('FORBIDDEN', 403, 'Workspace user context required');
   }
 
+  // Runs before any meter or model work: it refuses HR contracts and meeting minutes with
+  // SIGN_CONFIDENTIAL_AI_DRAFT_FORBIDDEN (403, #8552), which propagates to the caller as is.
   const source = await runtime.query<SignInviteDraftSource>(
     'sign.ai.invite_draft_source',
     input.envelopeId
@@ -4075,6 +4077,15 @@ export async function getSignRenewalBrief(params: {
   }
 }
 
+/**
+ * Neutral title sent to the model when the caller asks to omit the template's
+ * own title (#8426): a template saved from a sent contract can carry the
+ * counterparty's name, which the field suggestion does not need.
+ */
+export function neutralSignTemplateSuggestTitle(language: 'vi' | 'en'): string {
+  return language === 'en' ? 'Signing template' : 'Mẫu tài liệu ký';
+}
+
 export async function suggestSignTemplateFields(params: {
   ai: SignAi;
   runtime: Pick<Runtime, 'query'>;
@@ -4141,7 +4152,7 @@ export async function suggestSignTemplateFields(params: {
     const runSuggest = ai.reader.suggestTemplateFormFields.bind(ai.reader);
     const aiRes = await withAiScope({ orgId, meter: guardedMeter }, () =>
       runSuggest({
-        templateTitle: source.title,
+        templateTitle: input.omitTitle ? neutralSignTemplateSuggestTitle(language) : source.title,
         pageCount: source.pageCount,
         pages: input.pages ?? [],
         language,

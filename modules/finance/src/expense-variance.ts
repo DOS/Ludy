@@ -17,6 +17,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { CLOSING_ACCOUNT } from './domain/tt133-reports.ts';
 import { averageOf, basisMonths, buildExpenseVariance, monthBounds, sourceKindOf, type BooksRow, type MonthAmounts, type VarianceLine } from './domain/expense-variance.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -25,8 +26,8 @@ import { balances } from './statements.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
-// Class 6 and the class 8 expense accounts (domain isExpenseAccount), as a database pattern.
-const EXPENSE_PATTERN = '^(6[0-9]|811|821)';
+// Class 6 and the class 8 expense accounts (domain isExpenseAccount), as leakproof prefixes.
+const EXPENSE_PREFIXES = ['6', '811', '821'] as const;
 
 export const monthNotEnded = () => new DomainError('MONTH_NOT_ENDED', 422, 'Tháng này chưa kết thúc; hãy chọn một tháng đã qua để so sánh chi phí');
 
@@ -44,9 +45,7 @@ export async function booksRows(ctx: QueryContext, entity: string): Promise<Book
 async function monthlyAmounts(ctx: QueryContext, entity: string, months: readonly string[]): Promise<MonthAmounts[]> {
   const parts = months.map((month) => {
     const { from, to } = monthBounds(month);
-    return balances(ctx, entity, from, to, true)
-      .where(sql<boolean>`l.account_code ~ ${EXPENSE_PATTERN}`)
-      .select(sql.lit(month).as('part'));
+    return balances(ctx, entity, from, to, true, EXPENSE_PREFIXES).select(sql.lit(month).as('part'));
   });
   const [first, ...rest] = parts;
   if (!first) throw new Error('the variance reads no month');
@@ -99,8 +98,8 @@ async function contributorRows(ctx: QueryContext, entity: string, month: string,
       JOIN ludy_finance.journal_entry j ON j.org_id = l.org_id AND j.id = l.entry_id
       WHERE l.org_id = ${ctx.orgId} AND l.legal_entity_id = ${entity}
         AND j.entry_date >= ${windowFrom}::date AND j.entry_date <= ${mTo}::date
-        AND l.account_code ~ ${EXPENSE_PATTERN}
-        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = j.org_id AND c.entry_id = j.id AND c.account_code LIKE ${`${CLOSING_ACCOUNT}%`})
+        AND (${sql.join(EXPENSE_PREFIXES.map((p) => prefixConditionSql(sql.ref('l.account_code'), p)), sql` OR `)})
+        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line c WHERE c.org_id = j.org_id AND c.legal_entity_id = j.legal_entity_id AND c.entry_id = j.id AND ${prefixConditionSql(sql.ref('c.account_code'), CLOSING_ACCOUNT)})
         AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry rv WHERE rv.org_id = j.org_id AND rv.reverses_entry_id = j.id AND rv.entry_date >= ${windowFrom}::date AND rv.entry_date <= ${mTo}::date)
         AND NOT (j.reverses_entry_id IS NOT NULL AND EXISTS (SELECT 1 FROM ludy_finance.journal_entry og WHERE og.org_id = j.org_id AND og.id = j.reverses_entry_id AND og.entry_date >= ${windowFrom}::date AND og.entry_date <= ${mTo}::date))
     ),

@@ -414,6 +414,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
       problems.push(...(await axeScanProblems(page, `${theme} overview customize open`)));
       await page.getByTestId('home-customize-cancel').click();
       await expect(page.getByTestId('home-customize-panel')).toHaveCount(0);
+      await expect(page.getByTestId('home-customize-btn')).toBeFocused();
 
       await gotoChecked(page, `/o/${slug}/notifications`, cspViolations, `${theme} overview`);
       await page.waitForLoadState('networkidle');
@@ -534,9 +535,17 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
 
     const customizeBtn = page.getByTestId('home-customize-btn');
     await customizeBtn.click();
-    await expect(customizeBtn).toBeFocused();
     const panel = page.getByTestId('home-customize-panel');
     await expect(panel).toBeVisible();
+    await expect(panel.locator('#home-customize-heading')).toBeFocused();
+    // Panel renders directly below PageHeader inside the current viewport and above TodayList (#8384).
+    const panelBox = await panel.boundingBox();
+    const todayBox = await page.locator('#overview-today').boundingBox();
+    expect(panelBox, 'panel boundingBox').not.toBeNull();
+    expect(todayBox, '#overview-today boundingBox').not.toBeNull();
+    expect(panelBox!.y, 'panel visible inside 800px viewport without scrolling').toBeGreaterThanOrEqual(0);
+    expect(panelBox!.y, 'panel top within viewport').toBeLessThan(800);
+    expect(panelBox!.y, 'panel positioned above TodayList').toBeLessThan(todayBox!.y);
     await expect(panel.getByTestId('home-customize-up-finance_tax_deadlines')).toBeDisabled();
     await expect(panel.getByTestId('home-customize-down-esign_pending')).toBeDisabled();
 

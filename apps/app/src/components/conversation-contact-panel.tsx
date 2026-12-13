@@ -4,16 +4,19 @@
 // threads that the reader may read, and the way to link the thread to a contact or to create one. Linking is for those who may reply. What the reader may
 // read of other threads is the database's decision: a thread they may not read is simply not listed.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import type { ConversationShareConsentView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText } from './ui.tsx';
 import { PaneError, PanelSkeleton } from './conversation-states.tsx';
 import { ContactOtherRow } from './conversation-contact-others.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useFormat } from '../i18n/provider.tsx';
 import { channelKindLabel } from '../lib/conversation-labels.ts';
 import { dismissContactMatch, dismissedContactMatches } from '../lib/conversation-dismissed.ts';
 import { installedModules } from '../lib/org-modules.ts';
@@ -40,6 +43,58 @@ const refresh = () => {
 };
 const SEARCH_PAUSE_MS = 300;
 const MATCHES_STALE_MS = 5 * 60_000;
+
+function ShareConsentCard({ consent, canWrite }: { consent: ConversationShareConsentView; canWrite: boolean }) {
+  const t = useTranslations('conversations');
+  const f = useFormat();
+  const resolve = useMutation({
+    mutationFn: (action: 'accept' | 'dismiss') =>
+      client.conversations.resolveSharePhone({ consentId: consent.id, action }),
+    onSuccess: () => {
+      refresh();
+    },
+  });
+  return (
+    <section className="space-y-2 rounded-md border border-border bg-muted/40 p-3 text-xs" data-testid="conversation-share-consent">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Badge variant="outline">{t('shareInfo.consentBadge')}</Badge>
+        <span className="text-muted-foreground">{f.dateTime(consent.sharedAt)}</span>
+      </div>
+      <p className="text-muted-foreground">{t('shareInfo.purposeLine', { text: consent.purposeText })}</p>
+      {consent.pendingPhoneStatus === 'pending' && consent.pendingPhone && (
+        <div className="space-y-2 rounded-md border border-border bg-background p-2" data-testid="conversation-share-pending-phone">
+          <p className="font-medium text-foreground">{t('shareInfo.pendingPhonePrompt', { phone: consent.pendingPhone })}</p>
+          {resolve.error && <ErrorText>{errorMessage(resolve.error)}</ErrorText>}
+          {canWrite && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                className={TOUCH_BUTTON}
+                loading={resolve.isPending}
+                onClick={() => resolve.mutate('accept')}
+                data-testid="conversation-share-phone-accept"
+              >
+                {t('shareInfo.acceptPhone')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={TOUCH_BUTTON}
+                disabled={resolve.isPending}
+                onClick={() => resolve.mutate('dismiss')}
+                data-testid="conversation-share-phone-dismiss"
+              >
+                {t('shareInfo.dismissPhone')}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 function subscribeQueryCache(onStoreChange: () => void): () => void {
   const cache = queryClient?.getQueryCache?.();
@@ -253,6 +308,210 @@ function LinkContact({ conversationId, defaultName, hasParty, paused = false, ma
   );
 }
 
+// Email marketing opt-out and double opt-in invite from Hộp thư (#8187): works with AI off, uses 44px touch targets,
+// cites the latest inbound customer message when present, and never opts anyone in directly.
+function ContactEmailConsent({
+  partyId,
+  latestInboundMessageId,
+  paused = false,
+}: {
+  partyId: string;
+  latestInboundMessageId: string | null;
+  paused?: boolean;
+}) {
+  const t = useTranslations('conversations.contact.email');
+  const tc = useTranslations('conversations.contact');
+  const [confirmOptOut, setConfirmOptOut] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [topicId, setTopicId] = useState('');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const topicSelectId = useId();
+  const optOutTriggerRef = useRef<HTMLButtonElement>(null);
+  const optOutConfirmRef = useRef<HTMLButtonElement>(null);
+  const inviteTriggerRef = useRef<HTMLButtonElement>(null);
+  const inviteSelectRef = useRef<HTMLSelectElement>(null);
+  useInlineDisclosureFocus({ open: confirmOptOut && !paused, openTargetRef: optOutConfirmRef, returnTargetRef: optOutTriggerRef });
+  useInlineDisclosureFocus({ open: inviteOpen && !paused, openTargetRef: inviteSelectRef, returnTargetRef: inviteTriggerRef });
+
+  const topicsQuery = useQuery({
+    ...orpc.email.topics.queryOptions(),
+    enabled: inviteOpen && !paused,
+  });
+  const activeTopics = (topicsQuery.data?.topics ?? []).filter((tp) => tp.archivedAt === null);
+  const selectedTopicId = topicId || activeTopics[0]?.id || '';
+
+  const optOut = useMutation({
+    mutationFn: () =>
+      client.email.contactOptOut({
+        partyId,
+        ...(latestInboundMessageId ? { messageId: latestInboundMessageId } : {}),
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: () => {
+      setConfirmOptOut(false);
+      setStatusMessage(t('optOutDone'));
+    },
+  });
+
+  const invite = useMutation({
+    mutationFn: (targetTopicId: string) =>
+      client.email.contactInvite({
+        partyId,
+        topicId: targetTopicId,
+        ...(latestInboundMessageId ? { messageId: latestInboundMessageId } : {}),
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    onSuccess: (res) => {
+      setInviteOpen(false);
+      if (res.status === 'already_subscribed') setStatusMessage(t('inviteAlreadySubscribed'));
+      else if (res.status === 'suppressed') setStatusMessage(t('inviteSuppressed'));
+      else setStatusMessage(t('inviteSent'));
+    },
+  });
+
+  return (
+    <section className="space-y-2 rounded-md border border-border p-2.5" data-testid="contact-email-consent">
+      <h4 className="text-xs font-semibold text-foreground">{t('title')}</h4>
+      <div className="flex flex-wrap gap-1.5">
+        <Button
+          ref={optOutTriggerRef}
+          type="button"
+          size="sm"
+          variant="outline"
+          className={TOUCH_BUTTON}
+          disabled={paused}
+          data-testid="contact-email-opt-out-open"
+          onClick={() => {
+            setConfirmOptOut((v) => !v);
+            setInviteOpen(false);
+            setStatusMessage(null);
+          }}
+        >
+          {t('optOut')}
+        </Button>
+        <Button
+          ref={inviteTriggerRef}
+          type="button"
+          size="sm"
+          variant="outline"
+          className={TOUCH_BUTTON}
+          disabled={paused}
+          data-testid="contact-email-invite-open"
+          onClick={() => {
+            setInviteOpen((v) => !v);
+            setConfirmOptOut(false);
+            setStatusMessage(null);
+          }}
+        >
+          {t('invite')}
+        </Button>
+      </div>
+      {confirmOptOut && (
+        <div
+          className="space-y-2 rounded-md border border-border bg-muted/40 p-2"
+          data-testid="contact-email-opt-out-confirm-box"
+          onKeyDown={(e) => handleInlineEscape(e, () => setConfirmOptOut(false), optOut.isPending)}
+        >
+          <p className="text-xs text-muted-foreground">{t('optOutHint')}</p>
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              ref={optOutConfirmRef}
+              type="button"
+              size="sm"
+              variant="destructive"
+              className={TOUCH_BUTTON}
+              loading={optOut.isPending}
+              disabled={paused}
+              data-testid="contact-email-opt-out-confirm"
+              onClick={() => optOut.mutate()}
+            >
+              {t('optOutConfirm')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={TOUCH_BUTTON}
+              disabled={optOut.isPending}
+              onClick={() => setConfirmOptOut(false)}
+            >
+              {tc('cancel')}
+            </Button>
+          </div>
+          {optOut.error && <ErrorText>{errorMessage(optOut.error)}</ErrorText>}
+        </div>
+      )}
+      {inviteOpen && (
+        <form
+          className="space-y-2 rounded-md border border-border bg-muted/40 p-2"
+          data-testid="contact-email-invite-form"
+          onKeyDown={(e) => handleInlineEscape(e, () => setInviteOpen(false), invite.isPending)}
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (selectedTopicId) invite.mutate(selectedTopicId);
+          }}
+        >
+          <p className="text-xs text-muted-foreground">{t('inviteHint')}</p>
+          {topicsQuery.isError ? (
+            <ErrorText>{errorMessage(topicsQuery.error)}</ErrorText>
+          ) : !topicsQuery.isPending && activeTopics.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{t('noTopics')}</p>
+          ) : (
+            <div className="space-y-1">
+              <label htmlFor={topicSelectId} className="block text-xs font-medium text-foreground">
+                {t('inviteTopic')}
+              </label>
+              <NativeSelect
+                ref={inviteSelectRef}
+                id={topicSelectId}
+                className="w-full min-h-[44px]"
+                value={selectedTopicId}
+                disabled={paused || topicsQuery.isPending || invite.isPending}
+                data-testid="contact-email-invite-topic"
+                onChange={(e) => setTopicId(e.target.value)}
+              >
+                {activeTopics.map((tp) => (
+                  <NativeSelectOption key={tp.id} value={tp.id}>
+                    {tp.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              type="submit"
+              size="sm"
+              className={TOUCH_BUTTON}
+              loading={invite.isPending}
+              disabled={!selectedTopicId}
+              data-testid="contact-email-invite-submit"
+            >
+              {t('inviteSend')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={TOUCH_BUTTON}
+              disabled={invite.isPending}
+              onClick={() => setInviteOpen(false)}
+            >
+              {tc('cancel')}
+            </Button>
+          </div>
+          {invite.error && <ErrorText>{errorMessage(invite.error)}</ErrorText>}
+        </form>
+      )}
+      {statusMessage && (
+        <p role="status" className="text-xs text-muted-foreground" data-testid="contact-email-status">
+          {statusMessage}
+        </p>
+      )}
+    </section>
+  );
+}
+
 // `onErased`: the thread is gone once its customer is erased, so the screen leaves it.
 export function ContactPanel({
   conversationId,
@@ -340,6 +599,14 @@ export function ContactPanel({
   const canWriteThread = canWrite && (c.kind === 'comment_thread' || canWriteDirect);
   const showPrivatePanel = !effectiveError;
   const workCount = tasksCount + others.length;
+  let latestInboundMessageId: string | null = null;
+  for (let i = detail.data.messages.length - 1; i >= 0; i -= 1) {
+    const msg = detail.data.messages[i]!;
+    if (msg.direction === 'in' && msg.authorKind === 'contact' && !msg.removed) {
+      latestInboundMessageId = msg.id;
+      break;
+    }
+  }
   return (
     <>
       {(paused || verifyingAccess) && (verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />)}
@@ -396,6 +663,9 @@ export function ContactPanel({
             </TabsTrigger>
           </TabsList>
           <TabsContent value="info" keepMounted className="space-y-4 pt-2">
+            {showPrivatePanel && !hidePanelContent && detail.data.shareConsent && (
+              <ShareConsentCard consent={detail.data.shareConsent} canWrite={canWriteThread} />
+            )}
             {showPrivatePanel && canWriteThread && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
             {canWriteThread && !hidePanelContent && !effectiveError && c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && <ConfirmAppLink conversationId={conversationId} partyId={c.contact.partyId} />}
             {canWriteThread && <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />}
@@ -405,6 +675,14 @@ export function ContactPanel({
             )}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && canWrite && (
               <ContactProfileSuggestions key={`profile-suggestions:${conversationId}:${c.contact.partyId}`} partyId={c.contact.partyId} conversationId={conversationId} canEdit={canWrite} />
+            )}
+            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && canWrite && installedModules().includes('email') && (
+              <ContactEmailConsent
+                key={`email-consent:${conversationId}:${c.contact.partyId}`}
+                partyId={c.contact.partyId}
+                latestInboundMessageId={latestInboundMessageId}
+                paused={paused}
+              />
             )}
             {showPrivatePanel && isAdmin && !hidePanelContent && <PersonalDataSection detail={detail.data} contactName={contactName(c.contact)} onErased={onErased} />}
           </TabsContent>

@@ -83,8 +83,6 @@ export const AI_FEATURES = {
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
   // number, date, name, advice or promise. Code validates the choice, resolves the period and runs the read as the asking member; a person reads the card.
   'finance.ask_books': 'finance',
-  // The finance coworker's interactive operations drawer multi-step read-only tool loop (#7934, Wave 67b): PII-masked via request-scoped PiiShield, max 4 read-only tool steps per turn, zero autonomous writes, human approves every Confirmation Action Card.
-  'finance.ly_ops_turn': 'finance',
   // The finance coworker's Tier 2 fallback natural-language action draft parser (#8065, Wave 68a): runs only when Tier 1 deterministic parser returns null; strict closed-enum Zod + PiiShield + injection guards; zero writes.
   'finance.ly_action_draft': 'finance',
   // The finance coworker's Tier 2 fallback custom Excel export template builder (#8066, Wave 68b): runs only when Tier 1 deterministic mapper matched <2 columns or left unmatched tokens; closed-catalog Zod + injection guards; zero writes.
@@ -256,6 +254,8 @@ export const AI_FEATURES = {
   'projects.custom_fields_fill_suggest': 'projects',
   // Vy's async project comms thread digest & action-task extractor (#7719, Wave 15G Slice 3): <<< >>> fenced channel/thread/message context, deterministic AI-off fallback, human explicitly approves every suggested task.
   'projects.comms_thread_digest': 'projects',
+  // Vy's async project comms decision note draft (#8340, Wave 17D Slice 2): <<< >>> fenced thread messages, deterministic AI-off fallback, human explicitly reviews and saves as note.
+  'projects.comms_decision_note_draft': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized JD-CV criteria screening explainer (#6972 Stage 14B S14-2): reads alias C1, deterministic match %, criteria breakdown, and optional scrubbed notes only; never auto-rejects or disqualifies.
@@ -324,6 +324,8 @@ export const AI_FEATURES = {
   'hr.timesheet_freeze_check': 'hr',
   // Ly's zero-PII month-over-month payroll variance digest (#8138 Stage 20 S20-2): reads D1..Dn department aliases and E1..En top movers only (0 employee names, 0 department names, 0 codes/CCCD/bank/IDs/notes).
   'hr.payroll_variance_digest': 'hr',
+  // Ly's zero-PII payroll-to-GL reconciliation explainer (#8527 Stage 24 S24-1): reads account-level decimal totals & 05/KK-TNCN <-> 3335 PIT tie-out only (0 employee PII, 0 entity names, 0 UUIDs).
+  'hr.payroll_gl_reconcile_explain': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

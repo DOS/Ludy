@@ -5,11 +5,22 @@ import {
   zId,
 } from './schemas.ts';
 import {
+  zProjectCommsAttachmentDeleteInput,
+  zProjectCommsAttachmentDeleteResult,
+  zProjectCommsAttachmentListInput,
+  zProjectCommsAttachmentListResult,
+  zProjectCommsBookmarkAddInput,
+  zProjectCommsBookmarkMutateResult,
+  zProjectCommsBookmarkRemoveInput,
+  zProjectCommsBookmarksListInput,
+  zProjectCommsBookmarksListResult,
   zProjectCommsChannelCreateInput,
   zProjectCommsChannelListInput,
   zProjectCommsChannelListResult,
   zProjectCommsChannelMutateResult,
   zProjectCommsChannelUpdateInput,
+  zProjectCommsDecisionNoteDraftInput,
+  zProjectCommsDecisionNoteDraftResult,
   zProjectCommsInboxListInput,
   zProjectCommsInboxListResult,
   zProjectCommsMessageConvertToTaskInput,
@@ -19,6 +30,14 @@ import {
   zProjectCommsMessageMutateResult,
   zProjectCommsMessageReactInput,
   zProjectCommsMessageUpdateInput,
+  zProjectCommsScheduledCancelInput,
+  zProjectCommsScheduledCancelResult,
+  zProjectCommsScheduledListInput,
+  zProjectCommsScheduledListResult,
+  zProjectCommsScheduledUpdateInput,
+  zProjectCommsScheduledUpdateResult,
+  zProjectCommsSearchInput,
+  zProjectCommsSearchResult,
   zProjectCommsThreadCreateInput,
   zProjectCommsThreadCreateResult,
   zProjectCommsThreadDigestInput,
@@ -63,6 +82,10 @@ import {
   zProjectDetail,
   zProjectListInput,
   zProjectListResult,
+  zProjectPortfolioExecutiveBriefInput,
+  zProjectPortfolioExecutiveBriefResult,
+  zProjectPortfolioOverviewInput,
+  zProjectPortfolioOverviewResult,
   zProjectMemberMutate,
   zProjectSetOwner,
   zProjectSetStatus,
@@ -161,6 +184,10 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  zProjectRetainerRolloverInput,
+  zProjectRetainerRolloverResult,
+  zProjectBudgetHealthBriefInput,
+  zProjectBudgetHealthBriefResult,
   zProjectTimeUpdateFields,
   validTimeLogRange,
   validTimeUpdateRange,
@@ -258,6 +285,8 @@ import {
   zProjectTaskAttachmentListResult,
   zProjectTaskAttachmentDeleteInput,
   zProjectTaskAttachmentDeleteResult,
+  zProjectAttachmentSetPortalCuratedInput,
+  zProjectAttachmentSetPortalCuratedResult,
   zProjectUpdate,
   zProjectWeeklyStatus,
   zProjectWeeklyStatusInput,
@@ -318,6 +347,12 @@ import {
   zProjectAutomationVySuggestResult,
 } from './projects-automations.ts';
 import {
+  zProjectIntakeFormCreateInput,
+  zProjectIntakeFormCreateResult,
+  zProjectIntakeFormListInput,
+  zProjectIntakeFormListResult,
+  zProjectIntakeFormMutateResult,
+  zProjectIntakeFormRevokeInput,
   zProjectPortalFeedbackListInput,
   zProjectPortalFeedbackListResult,
   zProjectPortalFeedbackReplyInput,
@@ -383,12 +418,16 @@ import {
 import {
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
   validProjectTriageSourcePair,
+  zProjectIntakeReplyDraftInput,
+  zProjectIntakeReplyDraftResult,
   zProjectTriageAcceptInput,
   zProjectTriageAcceptResult,
   zProjectTriageAssistInput,
   zProjectTriageAssistResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
+  zProjectTriageIntakeAssistInput,
+  zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
   zProjectTriageListResult,
   zProjectTriageMergeInput,
@@ -553,6 +592,10 @@ import {
   zEmailTopic,
   zEmailTopicCreateCall,
   zEmailTopicList,
+  zEmailContactInviteCall,
+  zEmailContactInviteResult,
+  zEmailContactOptOutCall,
+  zEmailContactOptOutResult,
   zEmailTopicUpdateCall,
   zEmailUnsubscribeTokenRevokeCall,
   zEmailUnsubscribeTokenRevokeResult,
@@ -878,6 +921,8 @@ export const emailContract = {
   createContact: oc.input(zEmailContactCreateCall).output(zEmailContact),
   consentHistory: oc.input(zEmailConsentHistoryQuery).output(zEmailConsentHistory),
   changeSubscription: oc.input(zEmailSubscriptionChangeCall).output(zEmailSubscriptionSummary),
+  contactOptOut: oc.input(zEmailContactOptOutCall).output(zEmailContactOptOutResult),
+  contactInvite: oc.input(zEmailContactInviteCall).output(zEmailContactInviteResult),
   signupForms: oc.output(zEmailSignupFormList),
   createSignupForm: oc.input(zEmailSignupFormCreateCall).output(zEmailSignupForm),
   updateSignupForm: oc.input(zEmailSignupFormUpdateCall).output(zEmailSignupForm),
@@ -1005,6 +1050,8 @@ export const adsContract = {
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
 export const projectsContract = {
   list: oc.input(zProjectListInput).output(zProjectListResult),
+  portfolioOverview: oc.input(zProjectPortfolioOverviewInput).output(zProjectPortfolioOverviewResult),
+  portfolioExecutiveBrief: oc.input(zProjectPortfolioExecutiveBriefInput).output(zProjectPortfolioExecutiveBriefResult),
   get: oc.input(z.strictObject({ id: zId })).output(zProjectDetail),
   board: oc.input(zProjectBoardInput).output(zProjectBoard),
   weeklyStatus: oc.input(zProjectWeeklyStatusInput).output(zProjectWeeklyStatus),
@@ -1134,6 +1181,9 @@ export const projectsContract = {
     attachmentsDelete: oc
       .input(zProjectTaskAttachmentDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskAttachmentDeleteResult),
+    attachmentsSetPortalCurated: oc
+      .input(zProjectAttachmentSetPortalCuratedInput.extend({ idempotencyKey: zId }))
+      .output(zProjectAttachmentSetPortalCuratedResult),
   },
   issue: {
     triageSuggest: oc
@@ -1177,6 +1227,7 @@ export const projectsContract = {
       update: oc.input(zProjectCommsThreadUpdateInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMutateResult),
       markRead: oc.input(zProjectCommsThreadMarkReadInput.extend({ idempotencyKey: zId })).output(zProjectCommsThreadMarkReadResult),
       digest: oc.input(zProjectCommsThreadDigestInput).output(zProjectCommsThreadDigestResult),
+      decisionNoteDraft: oc.input(zProjectCommsDecisionNoteDraftInput).output(zProjectCommsDecisionNoteDraftResult),
     },
     messages: {
       create: oc.input(zProjectCommsMessageCreateInput.extend({ idempotencyKey: zId })).output(zProjectCommsMessageCreateResult),
@@ -1186,6 +1237,31 @@ export const projectsContract = {
     },
     inbox: {
       list: oc.input(zProjectCommsInboxListInput).output(zProjectCommsInboxListResult),
+    },
+    search: oc.input(zProjectCommsSearchInput).output(zProjectCommsSearchResult),
+    scheduled: {
+      list: oc.input(zProjectCommsScheduledListInput).output(zProjectCommsScheduledListResult),
+      update: oc
+        .input(zProjectCommsScheduledUpdateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsScheduledUpdateResult),
+      cancel: oc
+        .input(zProjectCommsScheduledCancelInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsScheduledCancelResult),
+    },
+    bookmarks: {
+      list: oc.input(zProjectCommsBookmarksListInput).output(zProjectCommsBookmarksListResult),
+      add: oc
+        .input(zProjectCommsBookmarkAddInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsBookmarkMutateResult),
+      remove: oc
+        .input(zProjectCommsBookmarkRemoveInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsBookmarkMutateResult),
+    },
+    attachments: {
+      list: oc.input(zProjectCommsAttachmentListInput).output(zProjectCommsAttachmentListResult),
+      delete: oc
+        .input(zProjectCommsAttachmentDeleteInput.extend({ idempotencyKey: zId }))
+        .output(zProjectCommsAttachmentDeleteResult),
     },
   },
   savedView: {
@@ -1362,6 +1438,10 @@ export const projectsContract = {
   unmarkTimeBilled: oc
     .input(zProjectTimeUnmarkBilledInput.extend({ idempotencyKey: zId }))
     .output(zProjectTimeUnmarkBilledResult),
+  retainerRollover: oc.input(zProjectRetainerRolloverInput).output(zProjectRetainerRolloverResult),
+  budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
+  triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
+  intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),
   triage: {
     create: oc
       .input(
@@ -1460,6 +1540,13 @@ export const projectsContract = {
     updateDraftWithVy: oc
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
+  },
+  intakeForms: {
+    list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),
+    create: oc.input(zProjectIntakeFormCreateInput).output(zProjectIntakeFormCreateResult),
+    revoke: oc
+      .input(zProjectIntakeFormRevokeInput.extend({ idempotencyKey: zId }))
+      .output(zProjectIntakeFormMutateResult),
   },
   deliveryAnalytics: oc.input(zProjectDeliveryAnalyticsInput).output(zProjectDeliveryAnalytics),
   delivery: {

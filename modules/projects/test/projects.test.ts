@@ -29,6 +29,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_rule',
       'project_automation_run',
       'project_column',
+      'project_comms_attachment',
+      'project_comms_bookmark',
       'project_comms_channel',
       'project_comms_message',
       'project_comms_read',
@@ -39,6 +41,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_cycle_task_history',
       'project_goal',
       'project_goal_link',
+      'project_intake_form',
       'project_issue_template',
       'project_label',
       'project_member',
@@ -135,6 +138,13 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.reason).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.payload).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_automation_proposal.decision_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.search).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.scheduled_for).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_message.published_at).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_attachment.filename).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_comms_attachment.storage_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.user_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.message_id).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
@@ -145,6 +155,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_automation_proposal', table: 'project_automation_proposal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_attachment', table: 'project_comms_attachment', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_comms_bookmark', table: 'project_comms_bookmark', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_message', table: 'project_comms_message', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_read', table: 'project_comms_read', legalEntityScoped: false, audit: 'command' },
@@ -152,6 +164,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_custom_field', table: 'project_custom_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_intake_form', table: 'project_intake_form', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_saved_view', table: 'project_saved_view', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_triage_item', table: 'project_triage_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_announcement', table: 'roadmap_announcement', legalEntityScoped: false, audit: 'command' },
@@ -163,8 +176,9 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 137 commands and 73 queries with consistent module prefix', () => {
+  it('exports all 157 commands and 93 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
+      'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
       'projects.automation.proposal.approve',
       'projects.automation.proposal.create',
@@ -182,12 +196,19 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.column.init_defaults',
       'projects.column.reorder',
       'projects.column.update',
+      'projects.comms.attachment.create',
+      'projects.comms.attachment.delete',
+      'projects.comms.bookmark_add',
+      'projects.comms.bookmark_remove',
       'projects.comms.channel.create',
       'projects.comms.channel.update',
       'projects.comms.message.convert_to_task',
       'projects.comms.message.create',
       'projects.comms.message.react',
       'projects.comms.message.update',
+      'projects.comms.scheduled.cancel',
+      'projects.comms.scheduled.publish_due',
+      'projects.comms.scheduled.update',
       'projects.comms.thread.create',
       'projects.comms.thread.mark_read',
       'projects.comms.thread.update',
@@ -221,6 +242,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.link',
       'projects.goal.unlink',
       'projects.goal.update',
+      'projects.intake_form.create',
+      'projects.intake_form.revoke',
       'projects.issue_template.create',
       'projects.issue_template.delete',
       'projects.issue_template.update',
@@ -323,9 +346,16 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.automation.vy_suggest_source',
       'projects.board',
       'projects.board_snapshots',
+      'projects.budget.health_inputs',
+      'projects.budget.retainer_rollover',
       'projects.comms.ai_digest_source',
+      'projects.comms.attachment.download_meta',
+      'projects.comms.attachment.list',
+      'projects.comms.bookmarks_list',
       'projects.comms.channel.list',
       'projects.comms.inbox.list',
+      'projects.comms.scheduled.list',
+      'projects.comms.search',
       'projects.comms.thread.get',
       'projects.comms.thread.list',
       'projects.custom_field.ai_fill_source',
@@ -347,6 +377,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
+      'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
       'projects.label.list',
@@ -358,6 +389,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.feedback.list',
       'projects.portal.link.list',
       'projects.portal.status_draft_source',
+      'projects.portfolio.executive_brief_inputs',
+      'projects.portfolio.overview',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
       'projects.project.get',
@@ -390,6 +423,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.timeline',
       'projects.today',
       'projects.triage.list',
+      'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',
       'projects.weekly_status_source',

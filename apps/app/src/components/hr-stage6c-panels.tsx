@@ -7,6 +7,7 @@ import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  HR_SME_ADDENDUM_TEMPLATES,
   SIGN_BY_SOURCE_MAX,
   vietnamToday,
   type HrAddendumCheckResult,
@@ -17,6 +18,7 @@ import {
   type HrEmployee,
   type HrOnboardingSubmissionView,
   type HrSelfAssetView,
+  type HrSmeAddendumTemplateKey,
   type HrTimelineEvent,
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
@@ -28,6 +30,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { HrAddendumEsignStatusBadge, HrAddendumEsignSyncBar } from './hr-addendum-esign-panel.tsx';
 import { HrContractSignHandoff } from './hr-contract-sign-handoff.tsx';
 import { signEnvelopePollMs } from './quote-sign-handoff.tsx';
 import { ErrorText, TableSkeleton } from './ui.tsx';
@@ -95,6 +98,7 @@ export function HrAddendumPanel({
   const latestEmployment = employee.employments[employee.employments.length - 1] ?? null;
   const [prevEmpId, setPrevEmpId] = useState(employee.id);
   const [employmentId, setEmploymentId] = useState(latestEmployment?.id ?? '');
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState<HrSmeAddendumTemplateKey | ''>('');
   const [addendumNumber, setAddendumNumber] = useState('PL-01');
   const [effectiveOn, setEffectiveOn] = useState(vietnamToday());
   const [previousPayRate, setPreviousPayRate] = useState(latestEmployment?.baseWage ?? '');
@@ -110,6 +114,7 @@ export function HrAddendumPanel({
     setPrevEmpId(employee.id);
     const latest = employee.employments[employee.employments.length - 1] ?? null;
     setEmploymentId(latest?.id ?? '');
+    setSelectedTemplateKey('');
     setAddendumNumber('PL-01');
     setEffectiveOn(vietnamToday());
     setPreviousPayRate(latest?.baseWage ?? '');
@@ -211,6 +216,15 @@ export function HrAddendumPanel({
     },
   });
 
+  const linkEsign = useMutation({
+    mutationFn: ({ addendumId, signEnvelopeId }: { addendumId: string; signEnvelopeId: string }) =>
+      client.hr.addendum.esign.link({ addendumId, signEnvelopeId }),
+    onSuccess: async () => {
+      await refresh();
+      await listQ.refetch();
+    },
+  });
+
   const addendums: readonly HrAddendumView[] = listQ.data ?? [];
   const signAddendumIdChunks: string[][] = [];
   if (signEnabled && !employee.erased) {
@@ -242,6 +256,16 @@ export function HrAddendumPanel({
       signEnvelopeByAddendum.set(env.sourceId, env);
     }
   }
+  const pendingEsignSyncCount = addendums.filter((item) => {
+    if (item.status !== 'issued' || item.signEnvelopeId === null || item.syncedEmploymentId !== null) {
+      return false;
+    }
+    const liveEnv = signEnvelopeByAddendum.get(item.id);
+    if (liveEnv) {
+      return liveEnv.status === 'sent' || liveEnv.status === 'in_progress' || liveEnv.status === 'completed';
+    }
+    return item.esignStatus === null || item.esignStatus === 'pending_sign' || item.esignStatus === 'completed';
+  }).length;
   const active = employee.endedOn === null;
   const selectedEmployment =
     employee.employments.find((item) => item.id === employmentId) ?? latestEmployment;
@@ -262,6 +286,23 @@ export function HrAddendumPanel({
     createAddendum.mutate(issueImmediately);
   };
 
+  const selectedTemplate = selectedTemplateKey
+    ? (HR_SME_ADDENDUM_TEMPLATES.find((tpl) => tpl.templateKey === selectedTemplateKey) ?? null)
+    : null;
+
+  const applySmeTemplate = (rawKey: string) => {
+    const key = rawKey as HrSmeAddendumTemplateKey | '';
+    setSelectedTemplateKey(key);
+    if (!key) return;
+    const tpl = HR_SME_ADDENDUM_TEMPLATES.find((item) => item.templateKey === key);
+    if (!tpl) return;
+    const content = locale === 'en' ? tpl.en : tpl.vi;
+    const nextSeq = String(addendums.length + 1).padStart(2, '0');
+    setAddendumNumber(`${content.defaultAddendumPrefix}-${nextSeq}`);
+    setChangeSummary(content.changeSummary);
+    setCheckResult(null);
+  };
+
   return (
     <Card className="mt-4 block space-y-4 p-4" data-testid="hr-addendum-panel">
       <div>
@@ -271,6 +312,33 @@ export function HrAddendumPanel({
 
       {active && employee.employments.length > 0 && (
         <form className="space-y-3 border-t pt-3" onSubmit={(ev) => handleCreate(ev, false)}>
+          <div className="space-y-1">
+            <Label htmlFor={`hr-add-tpl-${employee.id}`}>{t('templateLabel')}</Label>
+            <NativeSelect
+              id={`hr-add-tpl-${employee.id}`}
+              className="min-h-11 [&_select]:min-h-11"
+              value={selectedTemplateKey}
+              onChange={(ev) => applySmeTemplate(ev.target.value)}
+              data-testid="hr-addendum-template-select"
+            >
+              <NativeSelectOption value="">{t('templatePlaceholder')}</NativeSelectOption>
+              {HR_SME_ADDENDUM_TEMPLATES.map((tpl) => (
+                <NativeSelectOption key={tpl.templateKey} value={tpl.templateKey}>
+                  {locale === 'en' ? tpl.en.title : tpl.vi.title}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {selectedTemplate && (selectedTemplate.affectsPayRate || selectedTemplate.affectsTitle) && (
+              <div className="flex flex-wrap gap-1.5 pt-1" data-testid="hr-addendum-template-hints">
+                {selectedTemplate.affectsPayRate && (
+                  <Badge variant="secondary">{t('templateAffectsPay')}</Badge>
+                )}
+                {selectedTemplate.affectsTitle && (
+                  <Badge variant="secondary">{t('templateAffectsTitle')}</Badge>
+                )}
+              </div>
+            )}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor={`hr-add-emp-${employee.id}`}>{t('baseContractLabel')}</Label>
@@ -439,9 +507,20 @@ export function HrAddendumPanel({
 
       <div className="space-y-2 border-t pt-3">
         <h4 className="text-sm font-medium text-foreground">{t('listTitle')}</h4>
+        {signEnabled && active && !employee.erased && (
+          <HrAddendumEsignSyncBar
+            employeeId={employee.id}
+            pendingCount={pendingEsignSyncCount}
+            onSynced={async () => {
+              await refresh();
+              await listQ.refetch();
+            }}
+          />
+        )}
         {downloadPdf.error && <ErrorText>{errorMessage(downloadPdf.error)}</ErrorText>}
         {issueAddendum.error && <ErrorText>{errorMessage(issueAddendum.error)}</ErrorText>}
         {voidAddendum.error && <ErrorText>{errorMessage(voidAddendum.error)}</ErrorText>}
+        {linkEsign.error && <ErrorText>{errorMessage(linkEsign.error)}</ErrorText>}
         {listQ.isPending ? (
           <TableSkeleton columns={4} rows={2} />
         ) : listQ.error ? (
@@ -468,7 +547,8 @@ export function HrAddendumPanel({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-foreground">{item.addendumNumber}</span>
                       <Badge variant={ADDENDUM_BADGE[item.status]}>{t(`statuses.${item.status}`)}</Badge>
-                      <span className="text-xs text-subtle-foreground">
+                      <HrAddendumEsignStatusBadge item={item} />
+                      <span className="text-xs text-subtle-foreground tabular-nums">
                         {t('effectiveOnInline', { date: f.date(item.effectiveOn) })}
                       </span>
                     </div>
@@ -517,13 +597,21 @@ export function HrAddendumPanel({
                               status: item.status,
                             },
                           }}
-                          canEdit={active && item.status === 'issued'}
+                          canEdit={
+                            active &&
+                            item.status === 'issued' &&
+                            item.syncedEmploymentId === null &&
+                            item.esignStatus !== 'completed'
+                          }
                           signEnabled={signEnabled}
                           envelope={rowEnvelope}
                           envelopeLoading={rowEnvelopeLoading}
+                          onCreated={(envelopeId) =>
+                            linkEsign.mutate({ addendumId: item.id, signEnvelopeId: envelopeId })
+                          }
                         />
                       )}
-                      {item.status !== 'voided' && (
+                      {item.status !== 'voided' && item.syncedEmploymentId === null && (
                         <Button
                           type="button"
                           size="sm"

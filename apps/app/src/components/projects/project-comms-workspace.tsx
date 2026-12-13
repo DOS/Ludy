@@ -4,16 +4,24 @@
 // 1-click message-to-task conversion, and task detail linked threads section.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  PROJECT_COMMS_ATTACHMENTS_MAX,
   PROJECT_COMMS_CHANNEL_DESCRIPTION_MAX,
   PROJECT_COMMS_CHANNEL_NAME_MAX,
   PROJECT_COMMS_DEFAULT_CHANNEL_NAME,
   PROJECT_COMMS_DEFAULT_CHANNEL_SLUG,
   PROJECT_COMMS_MESSAGE_BODY_MAX,
+  PROJECT_COMMS_SCHEDULE_MAX_DAYS,
+  PROJECT_COMMS_SEARCH_QUERY_MAX,
   PROJECT_COMMS_THREAD_TITLE_MAX,
+  type ProjectCommsAttachmentItem,
+  type ProjectCommsBookmarkItem,
   type ProjectCommsChannelItem,
+  type ProjectCommsDecisionNoteDraftResult,
   type ProjectCommsDigestSuggestedTask,
   type ProjectCommsInboxFilter,
   type ProjectCommsMessageItem,
+  type ProjectCommsScheduledItem,
+  type ProjectCommsSearchHit,
   type ProjectCommsThreadDigestResult,
   type ProjectCommsThreadItem,
   type ProjectMemberView,
@@ -48,14 +56,74 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat, useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import {
+  fetchProjectCommsAttachmentBlob,
+  triggerBlobDownload,
+  uploadProjectCommsAttachment,
+} from '../../lib/attachments.ts';
 import { notifyProjectViewSelect } from '../../lib/project-nav-prefs.ts';
 import { toast } from '../../lib/toast.ts';
 import { useFormPanelRequestClose } from '../form-panel-context.ts';
+import { notesInstalled } from '../notes-panel.tsx';
 import { memberLabel, refreshProjectQueries } from '../project-task-dialog.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 
 export const COMMS_QUICK_REACTIONS = ['👍', '✅', '🎉', '❤️', '👀'] as const;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function buildLocalDateTimeInputValue(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export function parseLocalDateTimeInputValue(value: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const local = new Date(year, month - 1, day, hour, minute, 0, 0);
+  if (
+    Number.isNaN(local.getTime()) ||
+    local.getFullYear() !== year ||
+    local.getMonth() !== month - 1 ||
+    local.getDate() !== day ||
+    local.getHours() !== hour ||
+    local.getMinutes() !== minute
+  ) {
+    return null;
+  }
+  return local.toISOString();
+}
+
+export function isValidFutureScheduleIso(isoString: string | null, now = new Date()): boolean {
+  if (!isoString) return false;
+  const ms = new Date(isoString).getTime();
+  if (Number.isNaN(ms)) return false;
+  return ms > now.getTime() && ms <= now.getTime() + PROJECT_COMMS_SCHEDULE_MAX_DAYS * DAY_MS;
+}
+
+export function computeTomorrowMorningAt830(now = new Date()): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 8, 30, 0, 0);
+}
+
+export function computeNextMondayMorningAt830(now = new Date()): Date {
+  const day = now.getDay(); // 0 = Sun, 1 = Mon, ...
+  let daysUntilMonday = (1 - day + 7) % 7;
+  const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilMonday, 8, 30, 0, 0);
+  if (candidate.getTime() <= now.getTime()) {
+    daysUntilMonday += 7;
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysUntilMonday, 8, 30, 0, 0);
+  }
+  return candidate;
+}
 
 export type CommsThreadStatusFilter = 'open' | 'resolved' | 'all';
 
@@ -187,6 +255,125 @@ function invalidateCommsQueries(): Promise<void> {
   return queryClient.invalidateQueries({ queryKey: orpc.projects.comms.key() });
 }
 
+const IMAGE_PREVIEW_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+export function formatCommsAttachmentSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} B`;
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function CommsAttachmentCard({
+  attachment,
+  slug,
+  canDelete,
+  deleting,
+  onDelete,
+  downloadLabel,
+  deleteLabel,
+  imageAlt,
+}: {
+  attachment: ProjectCommsAttachmentItem;
+  slug: string;
+  canDelete: boolean;
+  deleting: boolean;
+  onDelete: () => void;
+  downloadLabel: string;
+  deleteLabel: string;
+  imageAlt: string;
+}) {
+  const isImage = IMAGE_PREVIEW_TYPES.has(attachment.contentType.toLowerCase());
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (!isImage) return;
+    let active = true;
+    let createdUrl: string | null = null;
+    void fetchProjectCommsAttachmentBlob(attachment.id, slug)
+      .then((blob) => {
+        if (!active) return;
+        createdUrl = URL.createObjectURL(blob);
+        setPreviewUrl(createdUrl);
+      })
+      .catch(() => {
+        // Preview failure stays silent; download button remains available.
+      });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [attachment.id, isImage, slug]);
+
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      const blob = await fetchProjectCommsAttachmentBlob(attachment.id, slug);
+      triggerBlobDownload(blob, attachment.filename);
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid={`comms-attachment-${attachment.id}`}
+      className="flex flex-col gap-2 rounded-md border border-border bg-muted/20 p-2 text-xs"
+    >
+      {isImage && previewUrl && (
+        <img
+          src={previewUrl}
+          alt={imageAlt}
+          data-testid={`comms-attachment-preview-${attachment.id}`}
+          className="max-h-48 w-auto max-w-full rounded border border-border object-contain"
+        />
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <ProjectIcon name="paperclip" className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate font-medium text-foreground">
+            {attachment.filename}
+          </span>
+          <span className="shrink-0 text-muted-foreground tabular-nums">
+            ({formatCommsAttachmentSize(attachment.sizeBytes)})
+          </span>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={downloading}
+            onClick={() => void handleDownload()}
+            data-testid={`comms-attachment-download-${attachment.id}`}
+            className="min-h-11 gap-1 px-2 text-xs md:min-h-7"
+          >
+            <ProjectIcon name="download" className="size-3" />
+            <span>{downloadLabel}</span>
+          </Button>
+          {canDelete && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={deleting}
+              onClick={onDelete}
+              data-testid={`comms-attachment-delete-${attachment.id}`}
+              className="min-h-11 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
+            >
+              <ProjectIcon name="trash" className="size-3" />
+              <span>{deleteLabel}</span>
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function MentionPickerBar({
   members,
   selectedIds,
@@ -296,11 +483,46 @@ export function ProjectCommsWorkspace({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, CommsReplyDraft>>({});
   const [replyMentionPickerOpen, setReplyMentionPickerOpen] = useState(false);
 
+  // Wave 17D Slice 1 (#8340): Comms FTS search + Scheduled async messages state
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
+  const [scheduledForLocal, setScheduledForLocal] = useState('');
+  const [scheduledStripOpen, setScheduledStripOpen] = useState(true);
+  const [editingScheduledId, setEditingScheduledId] = useState<string | null>(null);
+  const [editingScheduledBody, setEditingScheduledBody] = useState('');
+  const [editingScheduledLocal, setEditingScheduledLocal] = useState('');
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed.length < 2) {
+      setDebouncedSearch('');
+      return;
+    }
+    const handle = setTimeout(() => setDebouncedSearch(trimmed), 250);
+    return () => clearTimeout(handle);
+  }, [searchInput]);
+
   // Message inline edit/delete/reaction picker state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingMessageBody, setEditingMessageBody] = useState('');
   const [confirmDeleteMessageId, setConfirmDeleteMessageId] = useState<string | null>(null);
   const [reactionPickerMessageId, setReactionPickerMessageId] = useState<string | null>(null);
+
+  // Wave 17D Slice 2 (#8340): Personal Bookmarks, Isolated Comms Attachments & @Vy Decision Note Draft state
+  const [bookmarksOnly, setBookmarksOnly] = useState(false);
+  const [pendingReplyFiles, setPendingReplyFiles] = useState<File[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadingMessageId, setUploadingMessageId] = useState<string | null>(null);
+  const [attachmentActionError, setAttachmentActionError] = useState<string | null>(null);
+  const replyFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [decisionNoteOpen, setDecisionNoteOpen] = useState(false);
+  const [decisionNoteDraft, setDecisionNoteDraft] = useState<ProjectCommsDecisionNoteDraftResult | null>(null);
+  const [decisionNoteTitle, setDecisionNoteTitle] = useState('');
+  const [decisionNoteBody, setDecisionNoteBody] = useState('');
+  const [decisionNoteSavedId, setDecisionNoteSavedId] = useState<string | null>(null);
+  const [decisionNoteError, setDecisionNoteError] = useState<string | null>(null);
 
   // @Vy AI thread digest & action-task extractor state (Wave 15G Slice 3)
   const [digestResult, setDigestResult] = useState<ProjectCommsThreadDigestResult | null>(null);
@@ -371,6 +593,38 @@ export function ProjectCommsWorkspace({
     }),
     enabled: Boolean(selectedThreadId),
   });
+
+  const searchQuery = useQuery({
+    ...orpc.projects.comms.search.queryOptions({
+      input: {
+        q: debouncedSearch || 'xx',
+        projectId,
+        ...(selectedChannelId ? { channelId: selectedChannelId } : {}),
+        limit: 25,
+      },
+    }),
+    enabled: debouncedSearch.length >= 2,
+    staleTime: 15_000,
+  });
+  const searchHits: readonly ProjectCommsSearchHit[] = debouncedSearch.length >= 2 ? (searchQuery.data?.hits ?? []) : [];
+
+  const scheduledQuery = useQuery(
+    orpc.projects.comms.scheduled.list.queryOptions({
+      input: { projectId, limit: 50 },
+    }),
+  );
+  const scheduledItems: readonly ProjectCommsScheduledItem[] = scheduledQuery.data?.items ?? [];
+
+  const bookmarksQuery = useQuery(
+    orpc.projects.comms.bookmarks.list.queryOptions({
+      input: { projectId, limit: 100 },
+    }),
+  );
+  const bookmarkItems: readonly ProjectCommsBookmarkItem[] = bookmarksQuery.data?.items ?? [];
+  const bookmarkedMessageIds = useMemo(
+    () => new Set(bookmarkItems.map((b) => b.messageId)),
+    [bookmarkItems],
+  );
 
   const activeThread = threadDetailQuery.data?.thread ?? null;
   const activeMessages = threadDetailQuery.data?.messages ?? [];
@@ -458,7 +712,37 @@ export function ProjectCommsWorkspace({
       onSuccess: async (_res, variables) => {
         setReplyDrafts((prev) => clearCommsReplyDraft(prev, variables.threadId));
         setReplyMentionPickerOpen(false);
+        setSchedulePickerOpen(false);
+        setScheduledForLocal('');
         await invalidateCommsQueries();
+        if (variables.scheduledFor) {
+          toast(t('comms.scheduledCreatedToast', { time: f.dateTime(variables.scheduledFor) }), 'success');
+        }
+      },
+    }),
+  );
+
+  const updateScheduledMutation = useMutation(
+    orpc.projects.comms.scheduled.update.mutationOptions({
+      onSuccess: async (_res, variables) => {
+        setEditingScheduledId(null);
+        setEditingScheduledBody('');
+        setEditingScheduledLocal('');
+        await invalidateCommsQueries();
+        toast(
+          variables.sendNow ? t('comms.scheduledSentNowToast') : t('comms.scheduledUpdatedToast'),
+          'success',
+        );
+      },
+    }),
+  );
+
+  const cancelScheduledMutation = useMutation(
+    orpc.projects.comms.scheduled.cancel.mutationOptions({
+      onSuccess: async () => {
+        setEditingScheduledId(null);
+        await invalidateCommsQueries();
+        toast(t('comms.scheduledCancelledToast'), 'success');
       },
     }),
   );
@@ -515,12 +799,117 @@ export function ProjectCommsWorkspace({
     }),
   );
 
+  const addBookmarkMutation = useMutation(
+    orpc.projects.comms.bookmarks.add.mutationOptions({
+      onSuccess: async () => {
+        await invalidateCommsQueries();
+        toast(t('comms.bookmarkAddedToast'), 'success');
+      },
+      onError: (err) => {
+        toast(errorMessage(err), 'error');
+      },
+    }),
+  );
+
+  const removeBookmarkMutation = useMutation(
+    orpc.projects.comms.bookmarks.remove.mutationOptions({
+      onSuccess: async () => {
+        await invalidateCommsQueries();
+        toast(t('comms.bookmarkRemovedToast'), 'success');
+      },
+      onError: (err) => {
+        toast(errorMessage(err), 'error');
+      },
+    }),
+  );
+
+  const deleteAttachmentMutation = useMutation(
+    orpc.projects.comms.attachments.delete.mutationOptions({
+      onSuccess: async () => {
+        await invalidateCommsQueries();
+        toast(t('comms.attachmentDeletedToast'), 'success');
+      },
+      onError: (err) => {
+        toast(errorMessage(err), 'error');
+      },
+    }),
+  );
+
+  const decisionNoteDraftMutation = useMutation(
+    orpc.projects.comms.threads.decisionNoteDraft.mutationOptions({
+      onSuccess: (res) => {
+        setDecisionNoteDraft(res);
+        setDecisionNoteTitle(res.title);
+        setDecisionNoteBody(res.bodyMarkdown);
+        setDecisionNoteSavedId(null);
+        setDecisionNoteError(null);
+        setDecisionNoteOpen(true);
+      },
+      onError: (err) => {
+        const msg = errorMessage(err);
+        setDecisionNoteError(msg);
+        toast(msg, 'error');
+      },
+    }),
+  );
+
+  const saveDecisionNoteMutation = useMutation({
+    ...orpc.notes.create.mutationOptions(),
+    onSuccess: (created) => {
+      setDecisionNoteSavedId(created.noteId);
+      setDecisionNoteError(null);
+      const notesApi = (orpc as { notes?: { key?: () => unknown[] } } | undefined)?.notes;
+      void queryClient.invalidateQueries({
+        queryKey: typeof notesApi?.key === 'function' ? notesApi.key() : ['notes'],
+      });
+      toast(t('comms.decisionNoteSavedToast'), 'success');
+    },
+    onError: (err) => {
+      const msg = errorMessage(err);
+      setDecisionNoteError(msg);
+      toast(msg, 'error');
+    },
+  });
+
+  const decisionNoteFallbackNotice = useMemo(() => {
+    if (!decisionNoteDraft || decisionNoteDraft.source !== 'deterministic') return null;
+    switch (decisionNoteDraft.fallbackReason) {
+      case 'ai_off':
+        return t('comms.digestFallbackAiOff');
+      case 'budget_exceeded':
+        return t('comms.digestFallbackBudget');
+      case 'leak_refused':
+        return t('comms.digestFallbackLeakRefused');
+      case 'unavailable':
+        return t('comms.digestFallbackUnavailable');
+      default:
+        return t('comms.digestFallbackAiOff');
+    }
+  }, [decisionNoteDraft, t]);
+
+  let isNotesAppOn = false;
+  if (decisionNoteOpen) {
+    try {
+      isNotesAppOn = notesInstalled();
+    } catch {
+      isNotesAppOn = false;
+    }
+  }
+
   useEffect(() => {
     setDigestResult(null);
     setDigestTaskTitles({});
     setDigestCreatedTaskIds({});
     setCreatingDigestTaskIdx(null);
     setReplyMentionPickerOpen(false);
+    setSchedulePickerOpen(false);
+    setScheduledForLocal('');
+    setPendingReplyFiles([]);
+    setAttachmentActionError(null);
+    setDecisionNoteOpen(false);
+    setDecisionNoteDraft(null);
+    setDecisionNoteSavedId(null);
+    setDecisionNoteError(null);
   }, [selectedThreadId]);
 
   const handleApproveDigestTask = async (idx: number, suggestion: ProjectCommsDigestSuggestedTask) => {
@@ -657,16 +1046,103 @@ export function ProjectCommsWorkspace({
     );
   };
 
-  const handleSendReply = () => {
-    if (!activeThread || !effectiveCanWrite || createMessageMutation.isPending) return;
+  const parsedReplyScheduledIso = scheduledForLocal ? parseLocalDateTimeInputValue(scheduledForLocal) : null;
+  const replyScheduleActive = Boolean(scheduledForLocal);
+  const replyScheduleValid = !replyScheduleActive || isValidFutureScheduleIso(parsedReplyScheduledIso);
+
+  const handleSendReply = async () => {
+    if (!activeThread || !effectiveCanWrite || createMessageMutation.isPending || uploadingFiles) return;
     const trimmed = replyBody.trim();
     if (!trimmed) return;
-    createMessageMutation.mutate({
-      projectId,
-      threadId: activeThread.id,
-      body: trimmed,
-      ...(replyMentions.length > 0 ? { mentions: replyMentions } : {}),
-      idempotencyKey: crypto.randomUUID(),
+    if (replyScheduleActive && !isValidFutureScheduleIso(parsedReplyScheduledIso)) return;
+    const filesToUpload = [...pendingReplyFiles];
+    setAttachmentActionError(null);
+    try {
+      const created = await createMessageMutation.mutateAsync({
+        projectId,
+        threadId: activeThread.id,
+        body: trimmed,
+        ...(replyMentions.length > 0 ? { mentions: replyMentions } : {}),
+        ...(parsedReplyScheduledIso ? { scheduledFor: parsedReplyScheduledIso } : {}),
+        idempotencyKey: crypto.randomUUID(),
+      });
+      if (filesToUpload.length > 0) {
+        setUploadingFiles(true);
+        let uploadedCount = 0;
+        try {
+          for (const file of filesToUpload) {
+            await uploadProjectCommsAttachment(projectId, activeThread.id, created.message.id, file, slug);
+            uploadedCount += 1;
+            setPendingReplyFiles((prev) => prev.filter((item) => item !== file));
+          }
+          toast(t('comms.attachmentUploadedToast'), 'success');
+        } catch (err) {
+          const msg = errorMessage(err);
+          setAttachmentActionError(msg);
+          toast(msg, 'error');
+        } finally {
+          if (uploadedCount > 0) {
+            await invalidateCommsQueries();
+          }
+          setUploadingFiles(false);
+        }
+      }
+    } catch {
+      // createMessageMutation error is surfaced via activeError.
+    }
+  };
+
+  const handleAttachToExistingMessage = async (messageId: string, files: FileList | null) => {
+    if (!activeThread || !effectiveCanWrite || !files || files.length === 0) return;
+    setUploadingMessageId(messageId);
+    setAttachmentActionError(null);
+    let uploadedCount = 0;
+    try {
+      const list = Array.from(files).slice(0, PROJECT_COMMS_ATTACHMENTS_MAX);
+      for (const file of list) {
+        await uploadProjectCommsAttachment(projectId, activeThread.id, messageId, file, slug);
+        uploadedCount += 1;
+      }
+      toast(t('comms.attachmentUploadedToast'), 'success');
+    } catch (err) {
+      const msg = errorMessage(err);
+      setAttachmentActionError(msg);
+      toast(msg, 'error');
+    } finally {
+      if (uploadedCount > 0) {
+        await invalidateCommsQueries();
+      }
+      setUploadingMessageId(null);
+    }
+  };
+
+  const handleCopyDecisionNote = async () => {
+    const cleanTitle = decisionNoteTitle.trim();
+    const cleanBody = decisionNoteBody.trim();
+    const payload = cleanBody.startsWith('#') ? cleanBody : `# ${cleanTitle}\n\n${cleanBody}`;
+    if (!navigator.clipboard?.writeText) {
+      toast(t('comms.decisionNoteCopyUnsupported'), 'error');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(payload);
+      toast(t('comms.decisionNoteCopiedToast'), 'success');
+    } catch {
+      toast(t('comms.decisionNoteCopyUnsupported'), 'error');
+    }
+  };
+
+  const handleSaveDecisionNote = () => {
+    const cleanTitle = decisionNoteTitle.trim();
+    const cleanBody = decisionNoteBody.trim();
+    if (!cleanTitle || !cleanBody || !decisionNoteDraft || saveDecisionNoteMutation.isPending) return;
+    setDecisionNoteError(null);
+    saveDecisionNoteMutation.mutate({
+      title: cleanTitle.slice(0, 200),
+      body: cleanBody,
+      tags: decisionNoteDraft.tags,
+      visibility: 'org',
+      tainted: decisionNoteDraft.tainted,
     });
   };
 
@@ -710,6 +1186,8 @@ export function ProjectCommsWorkspace({
     updateThreadMutation.error ??
     markReadMutation.error ??
     createMessageMutation.error ??
+    updateScheduledMutation.error ??
+    cancelScheduledMutation.error ??
     updateMessageMutation.error ??
     reactMessageMutation.error ??
     convertToTaskMutation.error ??
@@ -723,6 +1201,194 @@ export function ProjectCommsWorkspace({
       className="space-y-3"
     >
       {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+
+      {scheduledItems.length > 0 && (
+        <section
+          aria-label={t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}
+          data-testid="comms-scheduled-strip"
+          className="rounded-xl border border-border bg-card"
+        >
+          <button
+            type="button"
+            aria-expanded={scheduledStripOpen}
+            onClick={() => setScheduledStripOpen((prev) => !prev)}
+            data-testid="comms-scheduled-strip-toggle"
+            className="flex min-h-11 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-semibold text-foreground hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <span className="flex items-center gap-2">
+              <ProjectIcon name="clock" className="size-3.5 text-primary" />
+              <span>{t('comms.scheduledStripHeading', { count: String(scheduledItems.length) })}</span>
+            </span>
+            <span className="text-xs font-normal text-muted-foreground">
+              {scheduledStripOpen ? t('comms.scheduledToggleCollapse') : t('comms.scheduledToggleExpand')}
+            </span>
+          </button>
+          {scheduledStripOpen && (
+            <ul className="divide-y divide-border border-t border-border" data-testid="comms-scheduled-list">
+              {scheduledItems.map((item) => {
+                const isEditingItem = editingScheduledId === item.id;
+                const parsedEditIso = editingScheduledLocal ? parseLocalDateTimeInputValue(editingScheduledLocal) : null;
+                const editTimeValid = isValidFutureScheduleIso(parsedEditIso);
+                return (
+                  <li key={item.id} data-testid={`comms-scheduled-item-${item.id}`} className="space-y-2 px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedChannelId(item.channelId);
+                          setSelectedThreadId(item.threadId);
+                          onSelectionChange?.({ channelId: item.channelId, threadId: item.threadId });
+                        }}
+                        className="flex min-h-11 min-w-0 items-center gap-1.5 text-left text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+                      >
+                        <span className="text-muted-foreground">#{item.channelName}</span>
+                        <span className="truncate font-medium text-foreground">{item.threadTitle}</span>
+                      </button>
+                      <Badge variant="outline" className="text-xs tabular-nums">
+                        {t('comms.scheduledForLabel', { time: f.dateTime(item.scheduledFor) })}
+                      </Badge>
+                    </div>
+
+                    {isEditingItem ? (
+                      <form
+                        className="space-y-2"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const trimmed = editingScheduledBody.trim();
+                          if (!trimmed || !parsedEditIso || !editTimeValid || updateScheduledMutation.isPending) return;
+                          updateScheduledMutation.mutate({
+                            projectId: item.projectId,
+                            threadId: item.threadId,
+                            messageId: item.id,
+                            body: trimmed,
+                            scheduledFor: parsedEditIso,
+                            idempotencyKey: crypto.randomUUID(),
+                          });
+                        }}
+                      >
+                        <div className="space-y-1">
+                          <Label htmlFor={`comms-sched-body-${item.id}`} className="sr-only">
+                            {t('comms.scheduledBodyLabel')}
+                          </Label>
+                          <Textarea
+                            id={`comms-sched-body-${item.id}`}
+                            rows={2}
+                            maxLength={PROJECT_COMMS_MESSAGE_BODY_MAX}
+                            value={editingScheduledBody}
+                            onChange={(e) => setEditingScheduledBody(e.target.value)}
+                            data-testid={`comms-scheduled-edit-body-${item.id}`}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Label htmlFor={`comms-sched-time-${item.id}`} className="text-xs text-muted-foreground">
+                            {t('comms.scheduledTimeLabel')}
+                          </Label>
+                          <Input
+                            id={`comms-sched-time-${item.id}`}
+                            type="datetime-local"
+                            aria-invalid={!editTimeValid}
+                            value={editingScheduledLocal}
+                            onChange={(e) => setEditingScheduledLocal(e.target.value)}
+                            data-testid={`comms-scheduled-edit-time-${item.id}`}
+                            className="w-auto max-w-full text-xs max-md:min-h-11"
+                          />
+                          {!editTimeValid && (
+                            <span role="alert" className="text-xs text-destructive">{t('comms.scheduleInvalidHint')}</span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="submit"
+                            size="sm"
+                            loading={updateScheduledMutation.isPending}
+                            disabled={!editingScheduledBody.trim() || !editTimeValid}
+                            data-testid={`comms-scheduled-edit-save-${item.id}`}
+                            className="min-h-11 text-xs md:min-h-7"
+                          >
+                            {t('comms.save')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setEditingScheduledId(null);
+                              setEditingScheduledBody('');
+                              setEditingScheduledLocal('');
+                            }}
+                            className="min-h-11 text-xs md:min-h-7"
+                          >
+                            {tc('cancel')}
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <>
+                        <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground">{item.body}</p>
+                        {effectiveCanWrite && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setEditingScheduledId(item.id);
+                                setEditingScheduledBody(item.body);
+                                setEditingScheduledLocal(buildLocalDateTimeInputValue(new Date(item.scheduledFor)));
+                              }}
+                              data-testid={`comms-scheduled-edit-${item.id}`}
+                              className="min-h-11 px-2 text-xs md:min-h-7"
+                            >
+                              {t('comms.scheduledEdit')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={updateScheduledMutation.isPending}
+                              onClick={() =>
+                                updateScheduledMutation.mutate({
+                                  projectId: item.projectId,
+                                  threadId: item.threadId,
+                                  messageId: item.id,
+                                  sendNow: true,
+                                  idempotencyKey: crypto.randomUUID(),
+                                })
+                              }
+                              data-testid={`comms-scheduled-send-now-${item.id}`}
+                              className="min-h-11 px-2 text-xs md:min-h-7"
+                            >
+                              {t('comms.scheduledSendNow')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={cancelScheduledMutation.isPending}
+                              onClick={() =>
+                                cancelScheduledMutation.mutate({
+                                  projectId: item.projectId,
+                                  threadId: item.threadId,
+                                  messageId: item.id,
+                                  idempotencyKey: crypto.randomUUID(),
+                                })
+                              }
+                              data-testid={`comms-scheduled-cancel-${item.id}`}
+                              className="min-h-11 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
+                            >
+                              {t('comms.scheduledCancel')}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       <div className="grid min-h-[32rem] grid-cols-1 overflow-hidden rounded-xl border border-border bg-card lg:grid-cols-[220px_310px_minmax(0,1fr)]">
         {/* Pane 1: Channels sidebar */}
@@ -913,6 +1579,38 @@ export function ProjectCommsWorkspace({
               )}
             </div>
 
+            <div className="flex items-center gap-1.5">
+              <Label htmlFor={`comms-search-${projectId}`} className="sr-only">
+                {t('comms.searchLabel')}
+              </Label>
+              <Input
+                id={`comms-search-${projectId}`}
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                maxLength={PROJECT_COMMS_SEARCH_QUERY_MAX}
+                placeholder={t('comms.searchPlaceholder')}
+                data-testid="comms-search-input"
+                className="h-9 text-xs max-md:min-h-11"
+              />
+              {searchInput && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSearchInput('');
+                    setDebouncedSearch('');
+                  }}
+                  aria-label={t('comms.searchClear')}
+                  data-testid="comms-search-clear"
+                  className="min-h-11 shrink-0 px-2 text-xs md:min-h-8"
+                >
+                  {t('comms.searchClear')}
+                </Button>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('comms.threadFiltersLabel')}>
               {(['open', 'resolved', 'all'] as const).map((status) => (
                 <button
@@ -934,7 +1632,10 @@ export function ProjectCommsWorkspace({
               <button
                 type="button"
                 aria-pressed={unreadOnly}
-                onClick={() => setUnreadOnly((prev) => !prev)}
+                onClick={() => {
+                  setUnreadOnly((prev) => !prev);
+                  setBookmarksOnly(false);
+                }}
                 data-testid="comms-filter-unread"
                 className={cn(
                   'inline-flex min-h-11 items-center rounded-md border px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
@@ -945,11 +1646,162 @@ export function ProjectCommsWorkspace({
               >
                 {t('comms.filters.unread')}
               </button>
+              <button
+                type="button"
+                aria-pressed={bookmarksOnly}
+                onClick={() => {
+                  setBookmarksOnly((prev) => !prev);
+                  setUnreadOnly(false);
+                }}
+                data-testid="comms-filter-bookmarks"
+                className={cn(
+                  'inline-flex min-h-11 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                  bookmarksOnly
+                    ? 'border-primary/40 bg-primary/15 text-primary'
+                    : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <span>{t('comms.bookmarksFilter')}</span>
+                {bookmarkItems.length > 0 && (
+                  <span className="tabular-nums" data-testid="comms-bookmarks-count">
+                    ({bookmarkItems.length})
+                  </span>
+                )}
+              </button>
             </div>
           </div>
 
           <div className="flex-1 overflow-y-auto">
-            {threadsQuery.isPending ? (
+            {debouncedSearch.length >= 2 ? (
+              searchQuery.isPending ? (
+                <div className="p-3">
+                  <ListSkeleton rows={3} />
+                </div>
+              ) : searchQuery.error ? (
+                <div className="p-3">
+                  <LoadError
+                    error={searchQuery.error}
+                    refetch={searchQuery.refetch}
+                    isFetching={searchQuery.isFetching}
+                  />
+                </div>
+              ) : searchHits.length === 0 ? (
+                <div className="p-4" data-testid="comms-search-empty">
+                  <Empty
+                    compact
+                    title={t('comms.searchEmpty')}
+                    hint={t('comms.searchEmptyHint')}
+                  />
+                </div>
+              ) : (
+                <div data-testid="comms-search-results">
+                  <p className="border-b border-border bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                    {t('comms.searchResultsHeading', { count: String(searchHits.length) })}
+                  </p>
+                  <ul className="divide-y divide-border">
+                    {searchHits.map((hit) => (
+                      <li key={hit.messageId}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedChannelId(hit.channelId);
+                            setSelectedThreadId(hit.threadId);
+                            onSelectionChange?.({ channelId: hit.channelId, threadId: hit.threadId });
+                          }}
+                          data-testid={`comms-search-hit-${hit.messageId}`}
+                          className="flex min-h-11 w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          <span className="truncate text-xs font-semibold text-foreground">{hit.threadTitle}</span>
+                          <span className="line-clamp-2 text-xs text-muted-foreground">{hit.excerpt}</span>
+                          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>#{hit.channelName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{hit.authorName}</span>
+                            <span aria-hidden="true">·</span>
+                            <time dateTime={hit.createdAt} className="tabular-nums">
+                              {f.dateTime(hit.createdAt)}
+                            </time>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            ) : bookmarksOnly ? (
+              bookmarksQuery.isPending ? (
+                <div className="p-3">
+                  <ListSkeleton rows={3} />
+                </div>
+              ) : bookmarksQuery.error ? (
+                <div className="p-3">
+                  <LoadError
+                    error={bookmarksQuery.error}
+                    refetch={bookmarksQuery.refetch}
+                    isFetching={bookmarksQuery.isFetching}
+                  />
+                </div>
+              ) : bookmarkItems.length === 0 ? (
+                <div className="p-4" data-testid="comms-bookmarks-empty">
+                  <Empty
+                    compact
+                    title={t('comms.bookmarksEmpty')}
+                    hint={t('comms.bookmarksEmptyHint')}
+                  />
+                </div>
+              ) : (
+                <div data-testid="comms-bookmarks-list">
+                  <p className="border-b border-border bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                    {t('comms.bookmarksHeading', { count: String(bookmarkItems.length) })}
+                  </p>
+                  <ul className="divide-y divide-border">
+                    {bookmarkItems.map((bm) => (
+                      <li key={bm.bookmarkId} className="flex items-start gap-1 px-2 py-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedChannelId(bm.channelId);
+                            setSelectedThreadId(bm.threadId);
+                            onSelectionChange?.({ channelId: bm.channelId, threadId: bm.threadId });
+                          }}
+                          data-testid={`comms-bookmark-item-${bm.messageId}`}
+                          className="flex min-h-11 min-w-0 flex-1 flex-col gap-1 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          <span className="truncate text-xs font-semibold text-foreground">{bm.threadTitle}</span>
+                          <span className="line-clamp-2 text-xs text-muted-foreground">{bm.body}</span>
+                          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>#{bm.channelName}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{bm.authorName}</span>
+                            <span aria-hidden="true">·</span>
+                            <time dateTime={bm.messageCreatedAt} className="tabular-nums">
+                              {f.dateTime(bm.messageCreatedAt)}
+                            </time>
+                          </span>
+                        </button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={removeBookmarkMutation.isPending}
+                          onClick={() =>
+                            removeBookmarkMutation.mutate({
+                              projectId: bm.projectId,
+                              messageId: bm.messageId,
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                          data-testid={`comms-bookmark-remove-${bm.messageId}`}
+                          className="min-h-11 shrink-0 px-2 text-xs text-muted-foreground hover:text-destructive md:min-h-7"
+                        >
+                          {t('comms.bookmarkRemove')}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            ) : threadsQuery.isPending ? (
               <div className="p-3">
                 <ListSkeleton rows={4} />
               </div>
@@ -1138,24 +1990,49 @@ export function ProjectCommsWorkspace({
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     {effectiveCanWrite && nonDeletedMessagesCount >= 1 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={digestThreadMutation.isPending}
-                        loading={digestThreadMutation.isPending}
-                        onClick={() =>
-                          digestThreadMutation.mutate({
-                            projectId,
-                            threadId: activeThread.id,
-                            locale: locale === 'en' ? 'en' : 'vi',
-                          })
-                        }
-                        data-testid="comms-thread-digest-button"
-                        className="min-h-11 text-xs md:min-h-7"
-                      >
-                        {digestThreadMutation.isPending ? t('comms.digestLoading') : t('comms.digestButton')}
-                      </Button>
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={digestThreadMutation.isPending}
+                          loading={digestThreadMutation.isPending}
+                          onClick={() =>
+                            digestThreadMutation.mutate({
+                              projectId,
+                              threadId: activeThread.id,
+                              locale: locale === 'en' ? 'en' : 'vi',
+                            })
+                          }
+                          data-testid="comms-thread-digest-button"
+                          className="min-h-11 text-xs md:min-h-7"
+                        >
+                          {digestThreadMutation.isPending ? t('comms.digestLoading') : t('comms.digestButton')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={decisionNoteDraftMutation.isPending}
+                          loading={decisionNoteDraftMutation.isPending}
+                          onClick={() =>
+                            decisionNoteDraftMutation.mutate({
+                              projectId,
+                              threadId: activeThread.id,
+                              locale: locale === 'en' ? 'en' : 'vi',
+                            })
+                          }
+                          data-testid="comms-decision-note-button"
+                          className="min-h-11 gap-1 text-xs md:min-h-7"
+                        >
+                          <ProjectIcon name="sparkles" className="size-3.5" />
+                          <span>
+                            {decisionNoteDraftMutation.isPending
+                              ? t('comms.decisionNoteLoading')
+                              : t('comms.decisionNoteButton')}
+                          </span>
+                        </Button>
+                      </>
                     )}
                     {effectiveCanWrite && (
                       <>
@@ -1401,8 +2278,8 @@ export function ProjectCommsWorkspace({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5 text-xs">
                               <span className="font-semibold text-foreground">{authorName}</span>
-                              <time dateTime={msg.createdAt} className="text-muted-foreground tabular-nums">
-                                {f.dateTime(msg.createdAt)}
+                              <time dateTime={msg.publishedAt ?? msg.createdAt} className="text-muted-foreground tabular-nums">
+                                {f.dateTime(msg.publishedAt ?? msg.createdAt)}
                               </time>
                               {msg.editedAt && !msg.deletedAt && (
                                 <span className="text-muted-foreground">({t('comms.editedLabel')})</span>
@@ -1548,6 +2425,41 @@ export function ProjectCommsWorkspace({
                             </p>
                           )}
 
+                          {msg.deletedAt === null && msg.attachments && msg.attachments.length > 0 && (
+                            <div
+                              className="space-y-1.5 pt-1"
+                              data-testid={`comms-message-attachments-${msg.id}`}
+                            >
+                              {msg.attachments.map((att) => {
+                                const canDeleteAtt =
+                                  effectiveCanWrite &&
+                                  (att.uploadedBy === currentUserId ||
+                                    msg.authorUserId === currentUserId ||
+                                    isOrgAdmin);
+                                return (
+                                  <CommsAttachmentCard
+                                    key={att.id}
+                                    attachment={att}
+                                    slug={slug}
+                                    canDelete={canDeleteAtt}
+                                    deleting={deleteAttachmentMutation.isPending}
+                                    onDelete={() =>
+                                      deleteAttachmentMutation.mutate({
+                                        projectId,
+                                        threadId: activeThread.id,
+                                        attachmentId: att.id,
+                                        idempotencyKey: crypto.randomUUID(),
+                                      })
+                                    }
+                                    downloadLabel={t('comms.attachmentDownload')}
+                                    deleteLabel={t('comms.attachmentDelete')}
+                                    imageAlt={t('comms.attachmentImagePreviewAlt', { name: att.filename })}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )}
+
                           {msg.deletedAt === null && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
                               {reactionEntries.map(([emoji, users]) => {
@@ -1649,6 +2561,64 @@ export function ProjectCommsWorkspace({
                                   <span>{t('comms.convertToTask')}</span>
                                 </Button>
                               ) : null}
+
+                              {(() => {
+                                const isBookmarked =
+                                  msg.bookmarked === true || bookmarkedMessageIds.has(msg.id);
+                                return (
+                                  <button
+                                    type="button"
+                                    aria-pressed={isBookmarked}
+                                    disabled={addBookmarkMutation.isPending || removeBookmarkMutation.isPending}
+                                    onClick={() => {
+                                      if (isBookmarked) {
+                                        removeBookmarkMutation.mutate({
+                                          projectId,
+                                          messageId: msg.id,
+                                          idempotencyKey: crypto.randomUUID(),
+                                        });
+                                      } else {
+                                        addBookmarkMutation.mutate({
+                                          projectId,
+                                          threadId: activeThread.id,
+                                          messageId: msg.id,
+                                          idempotencyKey: crypto.randomUUID(),
+                                        });
+                                      }
+                                    }}
+                                    data-testid={`comms-bookmark-toggle-${msg.id}`}
+                                    className={cn(
+                                      'inline-flex min-h-11 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                                      isBookmarked
+                                        ? 'border-primary/40 bg-primary/15 font-medium text-primary'
+                                        : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
+                                    )}
+                                  >
+                                    <ProjectIcon name="flag" className="size-3" />
+                                    <span>
+                                      {isBookmarked ? t('comms.bookmarkRemove') : t('comms.bookmarkAdd')}
+                                    </span>
+                                  </button>
+                                );
+                              })()}
+
+                              {canModify && (
+                                <label className="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full border border-border bg-background px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-within:ring-2 focus-within:ring-ring md:min-h-7">
+                                  <ProjectIcon name="paperclip" className="size-3" />
+                                  <span>{t('comms.attachToMessageButton')}</span>
+                                  <input
+                                    type="file"
+                                    multiple
+                                    disabled={uploadingMessageId === msg.id}
+                                    onChange={(e) => {
+                                      void handleAttachToExistingMessage(msg.id, e.target.files);
+                                      e.target.value = '';
+                                    }}
+                                    data-testid={`comms-message-file-input-${msg.id}`}
+                                    className="sr-only"
+                                  />
+                                </label>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1665,7 +2635,7 @@ export function ProjectCommsWorkspace({
                     className="space-y-2"
                     onSubmit={(event) => {
                       event.preventDefault();
-                      handleSendReply();
+                      void handleSendReply();
                     }}
                   >
                     {replyMentionPickerOpen && (
@@ -1698,14 +2668,141 @@ export function ProjectCommsWorkspace({
                         onKeyDown={(e) => {
                           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                             e.preventDefault();
-                            handleSendReply();
+                            void handleSendReply();
                           }
                         }}
                         data-testid="comms-reply-input"
                       />
                     </div>
+                    {schedulePickerOpen && (
+                      <div
+                        role="group"
+                        aria-label={t('comms.schedulePickerLabel')}
+                        data-testid="comms-schedule-picker"
+                        className="space-y-2 rounded-lg border border-border bg-background p-2.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setScheduledForLocal(buildLocalDateTimeInputValue(computeTomorrowMorningAt830()))
+                            }
+                            data-testid="comms-schedule-preset-tomorrow"
+                            className="min-h-11 px-2.5 text-xs md:min-h-7"
+                          >
+                            {t('comms.schedulePresetTomorrow')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setScheduledForLocal(buildLocalDateTimeInputValue(computeNextMondayMorningAt830()))
+                            }
+                            data-testid="comms-schedule-preset-monday"
+                            className="min-h-11 px-2.5 text-xs md:min-h-7"
+                          >
+                            {t('comms.schedulePresetMonday')}
+                          </Button>
+                          {scheduledForLocal && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setScheduledForLocal('')}
+                              data-testid="comms-schedule-clear"
+                              className="min-h-11 px-2 text-xs text-muted-foreground md:min-h-7"
+                            >
+                              {t('comms.scheduleClear')}
+                            </Button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Label htmlFor={`comms-schedule-input-${activeThread.id}`} className="text-xs text-muted-foreground">
+                            {t('comms.scheduleCustomLabel')}
+                          </Label>
+                          <Input
+                            id={`comms-schedule-input-${activeThread.id}`}
+                            type="datetime-local"
+                            aria-invalid={replyScheduleActive && !replyScheduleValid}
+                            value={scheduledForLocal}
+                            onChange={(e) => setScheduledForLocal(e.target.value)}
+                            data-testid="comms-schedule-datetime-input"
+                            className="w-auto max-w-full text-xs max-md:min-h-11"
+                          />
+                          {replyScheduleActive && !replyScheduleValid && (
+                            <span role="alert" className="text-xs text-destructive" data-testid="comms-schedule-invalid-hint">
+                              {t('comms.scheduleInvalidHint')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    {pendingReplyFiles.length > 0 && (
+                      <div
+                        className="space-y-1.5 rounded-lg border border-border bg-background p-2"
+                        data-testid="comms-pending-attachments"
+                      >
+                        <p className="text-xs font-medium text-muted-foreground">
+                          {t('comms.attachmentsPendingLabel', { count: String(pendingReplyFiles.length) })}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {pendingReplyFiles.map((file, idx) => (
+                            <span
+                              key={`${file.name}-${file.size}-${idx}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs text-foreground"
+                            >
+                              <ProjectIcon name="paperclip" className="size-3 text-muted-foreground" />
+                              <span className="max-w-44 truncate">{file.name}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingReplyFiles((prev) => prev.filter((_, fileIdx) => fileIdx !== idx))
+                                }
+                                aria-label={t('comms.attachmentRemovePending', { name: file.name })}
+                                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-muted-foreground hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-5 md:min-h-0 md:min-w-0"
+                              >
+                                <ProjectIcon name="remove" className="size-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {attachmentActionError && <ErrorText>{attachmentActionError}</ErrorText>}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          ref={replyFileInputRef}
+                          type="file"
+                          multiple
+                          tabIndex={-1}
+                          aria-label={t('comms.attachFilesButton')}
+                          onChange={(e) => {
+                            const picked = Array.from(e.target.files ?? []);
+                            if (picked.length > 0) {
+                              setPendingReplyFiles((prev) =>
+                                [...prev, ...picked].slice(0, PROJECT_COMMS_ATTACHMENTS_MAX),
+                              );
+                            }
+                            e.target.value = '';
+                          }}
+                          data-testid="comms-reply-file-input"
+                          className="sr-only"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => replyFileInputRef.current?.click()}
+                          data-testid="comms-reply-attach-button"
+                          className="min-h-11 gap-1 text-xs md:min-h-7"
+                        >
+                          <ProjectIcon name="paperclip" className="size-3.5" />
+                          <span>{t('comms.attachFilesButton')}</span>
+                        </Button>
                         <Button
                           type="button"
                           variant="outline"
@@ -1718,17 +2815,33 @@ export function ProjectCommsWorkspace({
                           {t('comms.mentionButton')}
                           {replyMentions.length > 0 ? ` (${replyMentions.length})` : ''}
                         </Button>
+                        <Button
+                          type="button"
+                          variant={replyScheduleActive ? 'secondary' : 'outline'}
+                          size="sm"
+                          aria-expanded={schedulePickerOpen}
+                          onClick={() => setSchedulePickerOpen((prev) => !prev)}
+                          data-testid="comms-schedule-toggle"
+                          className="min-h-11 gap-1 text-xs md:min-h-7"
+                        >
+                          <ProjectIcon name="clock" className="size-3.5" />
+                          <span>
+                            {parsedReplyScheduledIso
+                              ? f.dateTime(parsedReplyScheduledIso)
+                              : t('comms.scheduleButton')}
+                          </span>
+                        </Button>
                         <span className="text-xs text-muted-foreground">{t('comms.replyShortcutHint')}</span>
                       </div>
                       <Button
                         type="submit"
                         size="sm"
-                        loading={createMessageMutation.isPending}
-                        disabled={!replyBody.trim()}
+                        loading={createMessageMutation.isPending || uploadingFiles}
+                        disabled={!replyBody.trim() || !replyScheduleValid || uploadingFiles}
                         data-testid="comms-reply-submit"
                         className="min-h-11 px-4 text-xs md:min-h-8"
                       >
-                        {t('comms.sendReply')}
+                        {replyScheduleActive ? t('comms.scheduleSubmit') : t('comms.sendReply')}
                       </Button>
                     </div>
                   </form>
@@ -2008,6 +3121,130 @@ export function ProjectCommsWorkspace({
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* @Vy Decision Note Draft Dialog */}
+      <Dialog open={decisionNoteOpen} onOpenChange={setDecisionNoteOpen}>
+        <DialogContent className="sm:max-w-2xl" closeLabel={tc('close')} data-testid="comms-decision-note-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('comms.decisionNoteDialogTitle')}</DialogTitle>
+            <DialogDescription>{t('comms.decisionNoteDialogDesc')}</DialogDescription>
+          </DialogHeader>
+
+          {decisionNoteDraft && (
+            <div className="space-y-3">
+              <CoworkerAttribution
+                coworker="gm"
+                title={t('comms.decisionNoteDialogTitle')}
+                badgeLabel={
+                  decisionNoteDraft.source === 'ai'
+                    ? t('comms.digestBadgeAi')
+                    : t('comms.digestBadgeDeterministic')
+                }
+                badgeVariant={decisionNoteDraft.source === 'ai' ? 'proposal' : 'secondary'}
+                badgeTestId="comms-decision-note-source-badge"
+                source={decisionNoteFallbackNotice}
+                sourceTestId="comms-decision-note-fallback-notice"
+              />
+
+              <div className="space-y-1.5">
+                <Label htmlFor="comms-decision-note-title">{t('comms.decisionNoteTitleLabel')}</Label>
+                <Input
+                  id="comms-decision-note-title"
+                  value={decisionNoteTitle}
+                  onChange={(e) => setDecisionNoteTitle(e.target.value)}
+                  maxLength={200}
+                  data-testid="comms-decision-note-title"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="comms-decision-note-body">{t('comms.decisionNoteBodyLabel')}</Label>
+                <Textarea
+                  id="comms-decision-note-body"
+                  rows={10}
+                  value={decisionNoteBody}
+                  onChange={(e) => setDecisionNoteBody(e.target.value)}
+                  data-testid="comms-decision-note-body"
+                  className="font-mono text-xs"
+                />
+              </div>
+
+              {!isNotesAppOn && (
+                <p className="text-xs text-muted-foreground" data-testid="comms-decision-note-notes-off">
+                  {t('comms.decisionNoteNotesOffHint')}
+                </p>
+              )}
+
+              {decisionNoteSavedId && (
+                <div
+                  data-testid="comms-decision-note-saved-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-xs text-foreground"
+                >
+                  <span>{t('comms.decisionNoteSavedToast')}</span>
+                  <Link
+                    to="/o/$slug/notes"
+                    params={{ slug }}
+                    search={{ note: decisionNoteSavedId }}
+                    data-testid="comms-decision-note-saved-link"
+                    className="inline-flex min-h-11 items-center font-medium text-primary underline underline-offset-2 md:min-h-0"
+                  >
+                    {t('comms.decisionNoteOpenNote')}
+                  </Link>
+                </div>
+              )}
+
+              {decisionNoteError && <ErrorText>{decisionNoteError}</ErrorText>}
+            </div>
+          )}
+
+          <DialogFooter className="flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void handleCopyDecisionNote()}
+              data-testid="comms-decision-note-copy"
+              className="max-md:min-h-11"
+            >
+              <ProjectIcon name="template" className="size-3.5" />
+              <span>{t('comms.decisionNoteCopyButton')}</span>
+            </Button>
+            {activeThread && (
+              <Button
+                type="button"
+                variant="outline"
+                loading={decisionNoteDraftMutation.isPending}
+                onClick={() =>
+                  decisionNoteDraftMutation.mutate({
+                    projectId,
+                    threadId: activeThread.id,
+                    locale: locale === 'en' ? 'en' : 'vi',
+                  })
+                }
+                data-testid="comms-decision-note-regenerate"
+                className="max-md:min-h-11"
+              >
+                {t('comms.decisionNoteRegenerate')}
+              </Button>
+            )}
+            {isNotesAppOn && (
+              <Button
+                type="button"
+                loading={saveDecisionNoteMutation.isPending}
+                disabled={
+                  !decisionNoteTitle.trim() ||
+                  !decisionNoteBody.trim() ||
+                  Boolean(decisionNoteSavedId)
+                }
+                onClick={handleSaveDecisionNote}
+                data-testid="comms-decision-note-save"
+                className="max-md:min-h-11"
+              >
+                {t('comms.decisionNoteSaveButton')}
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }
@@ -2015,15 +3252,45 @@ export function ProjectCommsWorkspace({
 export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
   const t = useTranslations('projects');
   const f = useFormat();
-  const [filter, setFilter] = useState<ProjectCommsInboxFilter>('unread');
+  const [filter, setFilter] = useState<ProjectCommsInboxFilter | 'bookmarks'>('unread');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
 
-  const inboxQuery = useQuery(
-    orpc.projects.comms.inbox.list.queryOptions({
-      input: { filter, limit: 50 },
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed.length < 2) {
+      setDebouncedSearch('');
+      return;
+    }
+    const handle = setTimeout(() => setDebouncedSearch(trimmed), 250);
+    return () => clearTimeout(handle);
+  }, [searchInput]);
+
+  const inboxQuery = useQuery({
+    ...orpc.projects.comms.inbox.list.queryOptions({
+      input: { filter: filter === 'bookmarks' ? 'all' : filter, limit: 50 },
     }),
-  );
+    enabled: filter !== 'bookmarks',
+  });
+
+  const bookmarksQuery = useQuery({
+    ...orpc.projects.comms.bookmarks.list.queryOptions({
+      input: { limit: 50 },
+    }),
+    enabled: filter === 'bookmarks',
+  });
+
+  const searchQuery = useQuery({
+    ...orpc.projects.comms.search.queryOptions({
+      input: { q: debouncedSearch || 'xx', limit: 30 },
+    }),
+    enabled: debouncedSearch.length >= 2,
+    staleTime: 15_000,
+  });
 
   const items = inboxQuery.data?.items ?? [];
+  const bookmarkItems = bookmarksQuery.data?.items ?? [];
+  const searchHits = debouncedSearch.length >= 2 ? (searchQuery.data?.hits ?? []) : [];
 
   return (
     <section aria-label={t('comms.inboxHeading')} data-testid="projects-comms-inbox-panel" className="space-y-4">
@@ -2046,10 +3313,151 @@ export function ProjectCommsInboxPanel({ orgSlug }: { orgSlug: string }) {
               {t(`comms.inboxFilters.${option}`)}
             </button>
           ))}
+          <button
+            type="button"
+            aria-pressed={filter === 'bookmarks'}
+            onClick={() => setFilter('bookmarks')}
+            data-testid="comms-inbox-filter-bookmarks"
+            className={cn(
+              'inline-flex min-h-11 items-center rounded-md border px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8',
+              filter === 'bookmarks'
+                ? 'border-primary/40 bg-primary/15 text-primary'
+                : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
+            )}
+          >
+            {t('comms.bookmarksFilter')}
+          </button>
+        </div>
+
+        <div className="flex min-w-60 flex-1 items-center gap-1.5 sm:max-w-sm">
+          <Label htmlFor="comms-inbox-search" className="sr-only">
+            {t('comms.searchLabel')}
+          </Label>
+          <Input
+            id="comms-inbox-search"
+            type="search"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            maxLength={PROJECT_COMMS_SEARCH_QUERY_MAX}
+            placeholder={t('comms.searchInboxPlaceholder')}
+            data-testid="comms-inbox-search-input"
+            className="h-9 text-xs max-md:min-h-11"
+          />
+          {searchInput && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setSearchInput('');
+                setDebouncedSearch('');
+              }}
+              aria-label={t('comms.searchClear')}
+              className="min-h-11 shrink-0 px-2 text-xs md:min-h-8"
+            >
+              {t('comms.searchClear')}
+            </Button>
+          )}
         </div>
       </div>
 
-      {inboxQuery.isPending ? (
+      {debouncedSearch.length >= 2 ? (
+        searchQuery.isPending ? (
+          <ListSkeleton rows={3} />
+        ) : searchQuery.error ? (
+          <LoadError
+            error={searchQuery.error}
+            refetch={searchQuery.refetch}
+            isFetching={searchQuery.isFetching}
+          />
+        ) : searchHits.length === 0 ? (
+          <Empty title={t('comms.searchEmpty')} hint={t('comms.searchEmptyHint')} />
+        ) : (
+          <ul className="space-y-2" data-testid="comms-inbox-search-results">
+            {searchHits.map((hit) => (
+              <li key={hit.messageId}>
+                <Link
+                  to="/o/$slug/projects/$id"
+                  params={{ slug: orgSlug, id: hit.projectId }}
+                  search={
+                    {
+                      view: 'comms',
+                      channelId: hit.channelId,
+                      threadId: hit.threadId,
+                    } as never
+                  }
+                  data-testid={`comms-inbox-search-hit-${hit.messageId}`}
+                  className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <Card className="space-y-1.5 p-4 transition-colors hover:bg-muted/35">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline">{hit.projectName}</Badge>
+                        <span>#{hit.channelName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{hit.authorName}</span>
+                      </span>
+                      <time dateTime={hit.createdAt} className="tabular-nums">
+                        {f.dateTime(hit.createdAt)}
+                      </time>
+                    </div>
+                    <p className="truncate text-sm font-semibold text-foreground">{hit.threadTitle}</p>
+                    <p className="line-clamp-2 text-xs text-muted-foreground">{hit.excerpt}</p>
+                  </Card>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : filter === 'bookmarks' ? (
+        bookmarksQuery.isPending ? (
+          <ListSkeleton rows={3} />
+        ) : bookmarksQuery.error ? (
+          <LoadError
+            error={bookmarksQuery.error}
+            refetch={bookmarksQuery.refetch}
+            isFetching={bookmarksQuery.isFetching}
+          />
+        ) : bookmarkItems.length === 0 ? (
+          <Empty title={t('comms.bookmarksEmpty')} hint={t('comms.bookmarksEmptyHint')} />
+        ) : (
+          <ul className="space-y-2" data-testid="comms-inbox-bookmarks-list">
+            {bookmarkItems.map((bm) => (
+              <li key={bm.bookmarkId}>
+                <Link
+                  to="/o/$slug/projects/$id"
+                  params={{ slug: orgSlug, id: bm.projectId }}
+                  search={
+                    {
+                      view: 'comms',
+                      channelId: bm.channelId,
+                      threadId: bm.threadId,
+                    } as never
+                  }
+                  data-testid={`comms-inbox-bookmark-${bm.messageId}`}
+                  className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <Card className="space-y-1.5 p-4 transition-colors hover:bg-muted/35">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline">{bm.projectName}</Badge>
+                        <span>#{bm.channelName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{bm.authorName}</span>
+                      </span>
+                      <time dateTime={bm.messageCreatedAt} className="tabular-nums">
+                        {f.dateTime(bm.messageCreatedAt)}
+                      </time>
+                    </div>
+                    <p className="truncate text-sm font-semibold text-foreground">{bm.threadTitle}</p>
+                    <p className="line-clamp-2 text-xs text-muted-foreground">{bm.body}</p>
+                  </Card>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : inboxQuery.isPending ? (
         <ListSkeleton rows={4} />
       ) : inboxQuery.error ? (
         <LoadError

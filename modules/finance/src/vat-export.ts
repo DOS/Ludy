@@ -3,12 +3,13 @@
 // rate, as on a purchase or sales listing). Same cell rules as the journal export (export.ts): amounts exact through
 // moneyCell, text never read as a formula. Headers and labels stay Vietnamese in every locale: the file goes to
 // Vietnamese accountants and their software.
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { money } from '@ludy/l10n-vn';
 import { setMoneyCell as setMoney, setTextCell as setText } from './export.ts';
 import { addSideTotals, type SideTotals, type VatRate } from './domain/vat-return.ts';
 import { REDUCED_RATE_PERCENT, STANDARD_RATE_PERCENT, reducedRateWorksheet, type ReducedRateWorksheet } from './domain/reduced-rate-appendix.ts';
 import type { VatInvoiceView, VatReport, VatSide, VatWarning } from './vat.ts';
+import { pace, streamWorkbook, type StreamedWorkbook } from './xlsx-stream.ts';
 
 export const VAT_RATE_LABELS: Readonly<Record<VatRate, string>> = {
   '0': '0%',
@@ -33,28 +34,53 @@ export const VAT_WARNING_LABELS: Readonly<Record<VatWarning, string>> = {
 
 const noTaxCode = (brand: string) => `Chưa nhập mã số thuế của tổ chức nên ${brand} chưa nhận ra hóa đơn bán ra`;
 
-function invoiceSheet(workbook: ExcelJS.Workbook, name: string, side: VatSide, partyHeader: string, taxCodeHeader: string, brand: string): void {
-  const sheet = workbook.addWorksheet(name);
+async function invoiceSheet(
+  workbook: StreamedWorkbook,
+  name: string,
+  side: VatSide,
+  partyHeader: string,
+  taxCodeHeader: string,
+  brand: string,
+): Promise<void> {
+  const sheet = workbook.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
   sheet.columns = [
-    { header: 'STT', key: 'no', width: 6 },
-    { header: 'Ngày hóa đơn', key: 'issueDate', width: 14 },
-    { header: 'Ký hiệu HĐ', key: 'series', width: 12 },
-    { header: 'Số HĐ', key: 'number', width: 12 },
-    { header: taxCodeHeader, key: 'taxCode', width: 16 },
-    { header: partyHeader, key: 'partyName', width: 36 },
-    { header: 'Thuế suất', key: 'rate', width: 16 },
-    { header: 'Giá trị chưa có thuế', key: 'taxable', width: 22 },
-    { header: 'Thuế GTGT', key: 'vat', width: 20 },
-    { header: 'Ghi chú', key: 'note', width: 40 },
+    { key: 'no', width: 6 },
+    { key: 'issueDate', width: 14 },
+    { key: 'series', width: 12 },
+    { key: 'number', width: 12 },
+    { key: 'taxCode', width: 16 },
+    { key: 'partyName', width: 36 },
+    { key: 'rate', width: 16 },
+    { key: 'taxable', width: 22 },
+    { key: 'vat', width: 20 },
+    { key: 'note', width: 40 },
   ];
-  sheet.getRow(1).font = { bold: true };
-  sheet.views = [{ state: 'frozen', ySplit: 1 }];
+  const head = sheet.addRow([]);
+  const headers: Array<[string, string]> = [
+    ['no', 'STT'],
+    ['issueDate', 'Ngày hóa đơn'],
+    ['series', 'Ký hiệu HĐ'],
+    ['number', 'Số HĐ'],
+    ['taxCode', taxCodeHeader],
+    ['partyName', partyHeader],
+    ['rate', 'Thuế suất'],
+    ['taxable', 'Giá trị chưa có thuế'],
+    ['vat', 'Thuế GTGT'],
+    ['note', 'Ghi chú'],
+  ];
+  for (const [key, label] of headers) setText(head.getCell(key), label);
+  head.font = { bold: true };
+  head.commit();
   if (!side.available) {
     const row = sheet.addRow([]);
     setText(row.getCell('partyName'), noTaxCode(brand));
+    row.commit();
+    sheet.commit();
     return;
   }
-  side.documents.forEach((doc: VatInvoiceView, index) => {
+  let written = 0;
+  for (let index = 0; index < side.documents.length; index += 1) {
+    const doc = side.documents[index] as VatInvoiceView;
     const parts = doc.saleDate ? [`Ngày bán ${doc.saleDate}`] : [];
     for (const w of doc.warnings) parts.push(VAT_WARNING_LABELS[w]);
     const note = parts.join('; ');
@@ -70,19 +96,28 @@ function invoiceSheet(workbook: ExcelJS.Workbook, name: string, side: VatSide, p
       setMoney(row.getCell('taxable'), rate.taxable);
       setMoney(row.getCell('vat'), rate.vat);
       setText(row.getCell('note'), note);
+      row.commit();
+      await pace(++written);
     }
-  });
+  }
   const total = sheet.addRow([]);
   setText(total.getCell('partyName'), 'Tổng cộng');
   setMoney(total.getCell('taxable'), side.totals.taxable);
   setMoney(total.getCell('vat'), side.totals.vat);
   total.font = { bold: true };
+  total.commit();
+  sheet.commit();
 }
 
 // The sheet of the reduced-rate worksheet (#6647): Section II of Mẫu số 01, Phụ lục III, Decree 174/2025/NĐ-CP, as a reference for the accountant. The source of the form and every rule of the
 // figures are in domain/reduced-rate-appendix.ts; the notes under the table say the same to the person who opens the file.
 export const REDUCED_RATE_SHEET = 'Bảng kê giảm thuế 8%';
-function reducedRateSheet(workbook: ExcelJS.Workbook, worksheet: ReducedRateWorksheet, period: { period: string; from: string; to: string }, orgName: string): void {
+async function reducedRateSheet(
+  workbook: StreamedWorkbook,
+  worksheet: ReducedRateWorksheet,
+  period: { period: string; from: string; to: string },
+  orgName: string,
+): Promise<void> {
   const sheet = workbook.addWorksheet(REDUCED_RATE_SHEET);
   sheet.columns = [
     { key: 'no', width: 6 },
@@ -95,9 +130,14 @@ function reducedRateSheet(workbook: ExcelJS.Workbook, worksheet: ReducedRateWork
   const title = sheet.addRow([]);
   setText(title.getCell('name'), 'Bảng kê tham khảo: giảm thuế giá trị gia tăng theo Nghị quyết số 204/2025/QH15, Phần II (hàng hóa, dịch vụ bán ra trong kỳ)');
   title.font = { bold: true };
-  setText(sheet.addRow([]).getCell('name'), `Kèm tờ khai thuế GTGT, kỳ tính thuế ${period.period} (${period.from} đến ${period.to}). [01] Tên người nộp thuế: ${orgName}`);
-  setText(sheet.addRow([]).getCell('name'), 'Đơn vị tiền: Đồng Việt Nam');
-  sheet.addRow([]);
+  title.commit();
+  const subtitle = sheet.addRow([]);
+  setText(subtitle.getCell('name'), `Kèm tờ khai thuế GTGT, kỳ tính thuế ${period.period} (${period.from} đến ${period.to}). [01] Tên người nộp thuế: ${orgName}`);
+  subtitle.commit();
+  const currencyRow = sheet.addRow([]);
+  setText(currencyRow.getCell('name'), 'Đơn vị tiền: Đồng Việt Nam');
+  currencyRow.commit();
+  sheet.addRow([]).commit();
   const head = sheet.addRow([]);
   setText(head.getCell('no'), 'STT');
   setText(head.getCell('name'), 'Tên hàng hóa, dịch vụ');
@@ -107,8 +147,11 @@ function reducedRateSheet(workbook: ExcelJS.Workbook, worksheet: ReducedRateWork
   setText(head.getCell('relief'), 'Thuế GTGT của hàng hóa, dịch vụ bán ra được giảm');
   head.font = { bold: true };
   head.alignment = { wrapText: true, vertical: 'top' };
+  head.commit();
   const numbers = sheet.addRow([]);
   for (const [key, label] of [['no', '(1)'], ['name', '(2)'], ['taxable', '(3)'], ['standard', '(4)'], ['reduced', '(5)=(4)x80%'], ['relief', '(6)=(3)x[(4)-(5)]']] as const) setText(numbers.getCell(key), label);
+  numbers.commit();
+  let written = 0;
   for (const r of worksheet.rows) {
     const row = sheet.addRow([]);
     row.getCell('no').value = r.no;
@@ -118,13 +161,16 @@ function reducedRateSheet(workbook: ExcelJS.Workbook, worksheet: ReducedRateWork
     setText(row.getCell('standard'), `${STANDARD_RATE_PERCENT}%`);
     setText(row.getCell('reduced'), `${REDUCED_RATE_PERCENT}%`);
     setMoney(row.getCell('relief'), r.reduced);
+    row.commit();
+    await pace(++written);
   }
   const total = sheet.addRow([]);
   setText(total.getCell('name'), 'Tổng cộng');
   setMoney(total.getCell('taxable'), worksheet.taxable);
   setMoney(total.getCell('relief'), worksheet.reduced);
   total.font = { bold: true };
-  sheet.addRow([]);
+  total.commit();
+  sheet.addRow([]).commit();
   const notes = [
     'Bảng kê tham khảo, không phải mẫu để nộp: kế toán rà soát và lập phụ lục theo mẫu trước khi nộp. Chỉ gồm Phần II (hàng hóa, dịch vụ bán ra) của các hóa đơn ở sheet Bán ra; không có Phần I (mua vào được khấu trừ) và Phần III ([09]).',
     'Cột (2) là tham chiếu hóa đơn, không phải tên hàng hóa, dịch vụ: kế toán ghi tên khi lập phụ lục. Mỗi dòng là một hóa đơn bán ra có dòng thuế suất 8%; cột (3) là giá trị chưa thuế của dòng 8% đó.',
@@ -134,7 +180,12 @@ function reducedRateSheet(workbook: ExcelJS.Workbook, worksheet: ReducedRateWork
   if (worksheet.outsidePeriod > 0) {
     notes.push(`${worksheet.outsidePeriod} hóa đơn có dòng thuế suất 8% ngoài thời gian được giảm thuế không đưa vào bảng này: xem sheet Bán ra.`);
   }
-  for (const note of notes) setText(sheet.addRow([]).getCell('name'), note);
+  for (const note of notes) {
+    const row = sheet.addRow([]);
+    setText(row.getCell('name'), note);
+    row.commit();
+  }
+  sheet.commit();
 }
 
 // The sales at a rate Ludy cannot place, when there are any: a non-zero taxable value or a non-zero VAT (a sale with VAT and no taxed line has the VAT on this rate and no taxable value, #5238).
@@ -145,23 +196,26 @@ function unplacedRate(totals: Pick<SideTotals, 'byRate'>): { taxable: string; va
 }
 
 function rateTotalsTable(summary: ExcelJS.Worksheet, title: string, side: Pick<VatSide, 'available' | 'totals'>, brand: string): void {
-  summary.addRow([]);
+  summary.addRow([]).commit();
   const head = summary.addRow([]);
   setText(head.getCell('label'), title);
   setText(head.getCell('taxable'), 'Giá trị chưa có thuế');
   setText(head.getCell('vat'), 'Thuế GTGT');
   head.font = { bold: true };
+  head.commit();
   for (const rate of side.totals.byRate) {
     const row = summary.addRow([]);
     setText(row.getCell('label'), VAT_RATE_LABELS[rate.rate]);
     setMoney(row.getCell('taxable'), rate.taxable);
     setMoney(row.getCell('vat'), rate.vat);
+    row.commit();
   }
   const total = summary.addRow([]);
   setText(total.getCell('label'), side.available ? `Tổng cộng (${side.totals.documents} hóa đơn)` : noTaxCode(brand));
   setMoney(total.getCell('taxable'), side.totals.taxable);
   setMoney(total.getCell('vat'), side.totals.vat);
   total.font = { bold: true };
+  total.commit();
 }
 
 // The number of invoices a VAT export lists, for its audit row: the purchases, the sales and the supplementary sales (#3541) that the working and
@@ -171,80 +225,90 @@ export function vatReportDocumentCount(report: Pick<VatReport, 'input' | 'output
 }
 
 // brand: the product name users see (BRAND_NAME, #1045), as the file's creator and in its notes.
-export async function buildVatWorkbook(report: VatReport, orgName: string, brand = 'Ludy'): Promise<Uint8Array> {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = brand;
-  workbook.title = `Tờ khai GTGT ${report.period.period} ${orgName}`;
+export function buildVatWorkbook(report: VatReport, orgName: string, brand = 'Ludy'): Promise<Uint8Array> {
+  return streamWorkbook(async (workbook) => {
+    workbook.creator = brand;
+    workbook.lastModifiedBy = brand;
+    workbook.title = `Tờ khai GTGT ${report.period.period} ${orgName}`;
 
-  const summary = workbook.addWorksheet('Tổng hợp');
-  summary.columns = [
-    { key: 'code', width: 10 },
-    { key: 'label', width: 70 },
-    { key: 'taxable', width: 22 },
-    { key: 'vat', width: 20 },
-  ];
-  const heading = summary.addRow([]);
-  setText(heading.getCell('label'), `Kỳ ${report.period.period} (${report.period.from} đến ${report.period.to})`);
-  heading.font = { bold: true };
+    const summary = workbook.addWorksheet('Tổng hợp');
+    summary.columns = [
+      { key: 'code', width: 10 },
+      { key: 'label', width: 70 },
+      { key: 'taxable', width: 22 },
+      { key: 'vat', width: 20 },
+    ];
+    const heading = summary.addRow([]);
+    setText(heading.getCell('label'), `Kỳ ${report.period.period} (${report.period.from} đến ${report.period.to})`);
+    heading.font = { bold: true };
+    heading.commit();
 
-  summary.addRow([]);
-  const formHead = summary.addRow([]);
-  setText(formHead.getCell('code'), 'Chỉ tiêu');
-  setText(formHead.getCell('label'), 'Tờ khai 01/GTGT');
-  setText(formHead.getCell('taxable'), 'Số tiền');
-  formHead.font = { bold: true };
-  for (const indicator of report.indicators) {
-    const row = summary.addRow([]);
-    setText(row.getCell('code'), `[${indicator.code}]`);
-    setText(row.getCell('label'), indicator.label);
-    setMoney(row.getCell('taxable'), indicator.amount);
-  }
-  const reduced = report.output.available ? reducedRateWorksheet(report.output.documents) : null;
-  const note = summary.addRow([]);
-  setText(
-    note.getCell('label'),
-    `Chỉ tiêu [25] (thuế GTGT được khấu trừ) do kế toán xác định; hàng hóa 8% kê khai thêm phụ lục giảm thuế GTGT${reduced ? ` (sheet ${REDUCED_RATE_SHEET} là bảng kê tham khảo)` : ''}.`,
-  );
-  // Sales at a rate Ludy cannot place are in the totals but in no indicator (issue #358). A sale with VAT and no taxed line puts its VAT on this rate with a taxable value of 0 (#5238),
-  // so the note stands when either figure is not zero.
-  const otherSales = unplacedRate(report.output.totals);
-  if (otherSales) {
-    const row = summary.addRow([]);
-    setText(row.getCell('label'), 'Doanh thu bán ra chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai');
-    setMoney(row.getCell('taxable'), otherSales.taxable);
-    setMoney(row.getCell('vat'), otherSales.vat);
-  }
-
-  rateTotalsTable(summary, 'Hóa đơn bán ra theo thuế suất', report.output, brand);
-  rateTotalsTable(summary, 'Hóa đơn mua vào theo thuế suất', report.input, brand);
-
-  if (report.supplementary.documents.length > 0) {
-    rateTotalsTable(summary, 'Hóa đơn bán ra cần kê khai bổ sung theo thuế suất', { available: true, totals: report.supplementary.totals }, brand);
-    const combinedOutput = addSideTotals(report.output.totals, report.supplementary.totals);
-    const combinedRow = summary.addRow([]);
-    setText(combinedRow.getCell('label'), `Tổng bán ra sau bổ sung (${combinedOutput.documents} hóa đơn)`);
-    setMoney(combinedRow.getCell('taxable'), combinedOutput.taxable);
-    setMoney(combinedRow.getCell('vat'), combinedOutput.vat);
-    combinedRow.font = { bold: true };
-    const suppNote = summary.addRow([]);
-    setText(
-      suppNote.getCell('label'),
-      'Các hóa đơn cần kê khai bổ sung nằm ngoài bảng kê bán ra và chỉ tiêu [26] đến [35] ở trên (kỳ đã khóa sổ hoặc đã nộp tờ khai); số tổng sau bổ sung dùng để đối chiếu khi lập tờ khai bổ sung.',
-    );
-    const otherSupplementary = unplacedRate(report.supplementary.totals);
-    if (otherSupplementary) {
+    summary.addRow([]).commit();
+    const formHead = summary.addRow([]);
+    setText(formHead.getCell('code'), 'Chỉ tiêu');
+    setText(formHead.getCell('label'), 'Tờ khai 01/GTGT');
+    setText(formHead.getCell('taxable'), 'Số tiền');
+    formHead.font = { bold: true };
+    formHead.commit();
+    for (const indicator of report.indicators) {
       const row = summary.addRow([]);
-      setText(row.getCell('label'), 'Doanh thu bán ra cần kê khai bổ sung chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai bổ sung');
-      setMoney(row.getCell('taxable'), otherSupplementary.taxable);
-      setMoney(row.getCell('vat'), otherSupplementary.vat);
+      setText(row.getCell('code'), `[${indicator.code}]`);
+      setText(row.getCell('label'), indicator.label);
+      setMoney(row.getCell('taxable'), indicator.amount);
+      row.commit();
     }
-  }
+    const reduced = report.output.available ? reducedRateWorksheet(report.output.documents) : null;
+    const note = summary.addRow([]);
+    setText(
+      note.getCell('label'),
+      `Chỉ tiêu [25] (thuế GTGT được khấu trừ) do kế toán xác định; hàng hóa 8% kê khai thêm phụ lục giảm thuế GTGT${reduced ? ` (sheet ${REDUCED_RATE_SHEET} là bảng kê tham khảo)` : ''}.`,
+    );
+    note.commit();
+    // Sales at a rate Ludy cannot place are in the totals but in no indicator (issue #358). A sale with VAT and no taxed line puts its VAT on this rate with a taxable value of 0 (#5238),
+    // so the note stands when either figure is not zero.
+    const otherSales = unplacedRate(report.output.totals);
+    if (otherSales) {
+      const row = summary.addRow([]);
+      setText(row.getCell('label'), 'Doanh thu bán ra chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai');
+      setMoney(row.getCell('taxable'), otherSales.taxable);
+      setMoney(row.getCell('vat'), otherSales.vat);
+      row.commit();
+    }
 
-  invoiceSheet(workbook, 'Bán ra', report.output, 'Tên người mua', 'MST người mua', brand);
-  invoiceSheet(workbook, 'Mua vào', report.input, 'Tên người bán', 'MST người bán', brand);
-  if (reduced) reducedRateSheet(workbook, reduced, report.period, orgName);
-  if (report.supplementary.documents.length > 0) {
-    invoiceSheet(workbook, 'Kê khai bổ sung', { available: true, ...report.supplementary }, 'Tên người mua', 'MST người mua', brand);
-  }
-  return new Uint8Array(await workbook.xlsx.writeBuffer());
+    rateTotalsTable(summary, 'Hóa đơn bán ra theo thuế suất', report.output, brand);
+    rateTotalsTable(summary, 'Hóa đơn mua vào theo thuế suất', report.input, brand);
+
+    if (report.supplementary.documents.length > 0) {
+      rateTotalsTable(summary, 'Hóa đơn bán ra cần kê khai bổ sung theo thuế suất', { available: true, totals: report.supplementary.totals }, brand);
+      const combinedOutput = addSideTotals(report.output.totals, report.supplementary.totals);
+      const combinedRow = summary.addRow([]);
+      setText(combinedRow.getCell('label'), `Tổng bán ra sau bổ sung (${combinedOutput.documents} hóa đơn)`);
+      setMoney(combinedRow.getCell('taxable'), combinedOutput.taxable);
+      setMoney(combinedRow.getCell('vat'), combinedOutput.vat);
+      combinedRow.font = { bold: true };
+      combinedRow.commit();
+      const suppNote = summary.addRow([]);
+      setText(
+        suppNote.getCell('label'),
+        'Các hóa đơn cần kê khai bổ sung nằm ngoài bảng kê bán ra và chỉ tiêu [26] đến [35] ở trên (kỳ đã khóa sổ hoặc đã nộp tờ khai); số tổng sau bổ sung dùng để đối chiếu khi lập tờ khai bổ sung.',
+      );
+      suppNote.commit();
+      const otherSupplementary = unplacedRate(report.supplementary.totals);
+      if (otherSupplementary) {
+        const row = summary.addRow([]);
+        setText(row.getCell('label'), 'Doanh thu bán ra cần kê khai bổ sung chưa rõ thuế suất, không nằm trong chỉ tiêu nào: kiểm tra các hóa đơn đó trước khi nộp tờ khai bổ sung');
+        setMoney(row.getCell('taxable'), otherSupplementary.taxable);
+        setMoney(row.getCell('vat'), otherSupplementary.vat);
+        row.commit();
+      }
+    }
+    summary.commit();
+
+    await invoiceSheet(workbook, 'Bán ra', report.output, 'Tên người mua', 'MST người mua', brand);
+    await invoiceSheet(workbook, 'Mua vào', report.input, 'Tên người bán', 'MST người bán', brand);
+    if (reduced) await reducedRateSheet(workbook, reduced, report.period, orgName);
+    if (report.supplementary.documents.length > 0) {
+      await invoiceSheet(workbook, 'Kê khai bổ sung', { available: true, ...report.supplementary }, 'Tên người mua', 'MST người mua', brand);
+    }
+  });
 }

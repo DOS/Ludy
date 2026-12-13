@@ -1288,6 +1288,9 @@ export type SocialChannelOptionTable = Refine<
 >;
 export type SocialNotificationTable = Refine<G.SocialNotificationTable, { kind: ColumnType<SocialNotificationKind, SocialNotificationKind, never> }>;
 export type SocialNotificationMuteTable = Refine<G.SocialNotificationMuteTable, { kind: ColumnType<SocialNotificationKind, SocialNotificationKind, never> }>;
+export const SOCIAL_OCCASION_OFF_OCCASIONS = ['tet', 'women_day', 'vietnam_women_day', 'black_friday'] as const;
+type SocialOccasionOffOccasion = (typeof SOCIAL_OCCASION_OFF_OCCASIONS)[number];
+export type SocialOccasionOffTable = Refine<G.SocialOccasionOffTable, { occasion: ColumnType<SocialOccasionOffOccasion, SocialOccasionOffOccasion, never> }>;
 export type SocialCalendarNoteTable = Refine<G.SocialCalendarNoteTable, { color: Generated<SocialLabelColor> }>;
 export type SocialMediaAttributionTable = Refine<G.SocialMediaAttributionTable, { provider: SocialMediaAttributionProvider }>;
 export type SocialWatermarkTable = Refine<G.SocialWatermarkTable, { corner: SocialWatermarkCorner }>;
@@ -1320,7 +1323,7 @@ export type CrmEventTypeTable = Refine<
 export const PIPELINE_STAGE_KINDS = ['open', 'won', 'lost'] as const;
 export const DEAL_CURRENCIES = ['VND'] as const;
 export type CrmPipelineStageTable = Refine<G.CrmPipelineStageTable, { kind: (typeof PIPELINE_STAGE_KINDS)[number] }>;
-export type CrmDealTable = Refine<G.CrmDealTable, { currency: Generated<(typeof DEAL_CURRENCIES)[number]>; actor_origin: Generated<ActorOrigin> }>;
+export type CrmDealTable = Refine<G.CrmDealTable, { currency: Generated<(typeof DEAL_CURRENCIES)[number]>; actor_origin: Generated<ActorOrigin>; referred_by_origin: Generated<ActorOrigin> }>;
 // A quote of a deal (#2693): a draft until a person sends it (crm.quote.send, #2694); the status, the number and the sent columns change only through the guard trigger's transitions.
 export const QUOTE_STATUSES = ['draft', 'sent', 'accepted', 'declined', 'superseded'] as const;
 export const QUOTE_SENT_VIA = ['link', 'email'] as const;
@@ -1386,6 +1389,16 @@ export const MESSAGE_DIRECTIONS = ['in', 'out'] as const;
 export const MESSAGE_AUTHOR_KINDS = ['contact', 'member', 'system'] as const;
 export const MESSAGE_SEND_STATES = ['queued', 'sending', 'sent', 'failed', 'unknown'] as const;
 export const MESSAGE_HIDE_REQUESTS = ['hide', 'unhide'] as const;
+export const MESSAGE_TEMPLATE_KINDS = ['zalo_share_info'] as const;
+export const CONTACT_SHARE_CONSENT_SOURCES = ['zalo_share_info'] as const;
+export const CONTACT_SHARE_PENDING_PHONE_STATUSES = ['none', 'pending', 'accepted', 'dismissed'] as const;
+export type ContactShareConsentTable = Refine<
+  G.KernelContactShareConsentTable,
+  {
+    source: ColumnType<(typeof CONTACT_SHARE_CONSENT_SOURCES)[number], (typeof CONTACT_SHARE_CONSENT_SOURCES)[number], G.NotGranted>;
+    pending_phone_status: Generated<(typeof CONTACT_SHARE_PENDING_PHONE_STATUSES)[number]>;
+  }
+>;
 export type ConversationTable = Refine<
   G.KernelConversationTable,
   {
@@ -1403,6 +1416,7 @@ export type ConversationMessageTable = Refine<
     author_kind: (typeof MESSAGE_AUTHOR_KINDS)[number];
     send_state: (typeof MESSAGE_SEND_STATES)[number] | null;
     hide_request: (typeof MESSAGE_HIDE_REQUESTS)[number] | null;
+    template_kind: ColumnType<(typeof MESSAGE_TEMPLATE_KINDS)[number] | null, (typeof MESSAGE_TEMPLATE_KINDS)[number] | null, G.NotGranted>;
   }
 >;
 // A customer's image of a message (#2357): pending while only the platform's address is known, stored once its bytes are.
@@ -1437,8 +1451,8 @@ export type ConversationAttachmentTable = Refine<
   G.KernelConversationAttachmentTable,
   { kind: (typeof CONVERSATION_KINDS)[number]; state: Generated<(typeof ATTACHMENT_STATES)[number]>; content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null }
 >;
-// Bookings of the public booking page (#1318): requested, then confirmed or refused by the worker.
-export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled'] as const;
+// Bookings of the public booking page (#1318, #8185): requested, then confirmed or refused by the worker; ended confirmed bookings may be marked no_show.
+export const BOOKING_STATUSES = ['pending', 'confirmed', 'refused', 'cancelled', 'no_show'] as const;
 export const BOOKING_REFUSALS = ['taken', 'unavailable'] as const;
 // The Google Meet of a booking (C7, #1375).
 export const BOOKING_MEETING_STATES = ['none', 'pending', 'ready', 'failed'] as const;
@@ -1528,7 +1542,7 @@ export const NOTE_ATTACHMENT_EXTRACT_STATUSES = ['pending', 'done', 'skipped', '
 export type NoteAttachmentExtractStatus = (typeof NOTE_ATTACHMENT_EXTRACT_STATUSES)[number];
 export const NOTE_ACTOR_ORIGINS = ['ui', 'mcp'] as const;
 export type NoteActorOrigin = (typeof NOTE_ACTOR_ORIGINS)[number];
-export const NOTE_AI_COWORKERS = ['uy'] as const;
+export const NOTE_AI_COWORKERS = ['uy', 'dy'] as const;
 export type NoteAiCoworker = (typeof NOTE_AI_COWORKERS)[number];
 export type NotesNoteTable = Refine<
   G.NotesNoteTable,
@@ -1548,6 +1562,10 @@ export const TODO_STATUSES = ['open', 'done', 'handed_over', 'cancelled'] as con
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 export type NotesTodoTable = Refine<G.NotesTodoTable, { status: Generated<TodoStatus> }>;
 export type NotesTodoFeedTable = G.NotesTodoFeedTable;
+// Author-only saved smart filters on My Work (#8350, ADR-0037).
+export const TODO_FILTER_COLORS = ['slate', 'blue', 'emerald', 'amber', 'rose', 'violet'] as const;
+export type TodoFilterColor = (typeof TODO_FILTER_COLORS)[number];
+export type NotesTodoFilterTable = Refine<G.NotesTodoFilterTable, { color: TodoFilterColor | null }>;
 
 // The ads module (#2217, ADR-0040): the level of a row of daily figures (the account, or one of its campaigns), how a sync
 // of an ad account ended, and how it failed (the channel layer's typed errors).
@@ -1686,7 +1704,7 @@ export type AdsAdCampaignRequestTable = Refine<
 // An automatic Boost rule (#6511, W6): the values an approval froze, and the posts the rule dealt with. The database's guards hold who writes them
 // (ludy_ads.autoboost_rule_guard, ludy_ads.autoboost_post_guard).
 export const AD_AUTOBOOST_AUDIENCES = ['vn_all', 'vn_young', 'vn_women', 'hcm_hn'] as const;
-export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval'] as const;
+export const AD_AUTOBOOST_OUTCOMES = ['launched', 'needs_approval', 'refused'] as const;
 export type AdsAdAutoboostRuleTable = Refine<
   G.AdsAdAutoboostRuleTable,
   {
@@ -2146,10 +2164,13 @@ export type HrBusinessTripExpenseTable = Refine<
 >;
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
+export const HR_ADDENDUM_ESIGN_STATUSES = ['pending_sign', 'completed', 'declined', 'voided', 'expired'] as const;
+export type HrAddendumEsignStatus = (typeof HR_ADDENDUM_ESIGN_STATUSES)[number];
 export type HrContractAddendumTable = Refine<
   G.HrContractAddendumTable,
   {
     status: Generated<HrAddendumStatus>;
+    esign_status: HrAddendumEsignStatus | null;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -2709,6 +2730,8 @@ export const PROJECT_BILLING_MODES = ['fixed_fee', 'time_and_materials', 'retain
 export type ProjectBillingMode = (typeof PROJECT_BILLING_MODES)[number];
 export const PROJECT_BUDGET_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
 export type ProjectBudgetCurrency = (typeof PROJECT_BUDGET_CURRENCIES)[number];
+export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
+export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
 export type ProjectColumnStatus = (typeof PROJECT_COLUMN_STATUSES)[number];
 export const PROJECT_COLUMN_COLORS = ['neutral', 'primary', 'warning', 'proposal', 'success', 'destructive'] as const;
@@ -2730,6 +2753,7 @@ export type ProjectsProjectTable = Refine<
     visibility: Generated<ProjectVisibility>;
     billing_mode: ProjectBillingMode | null;
     budget_currency: Generated<ProjectBudgetCurrency>;
+    health_status: ProjectHealthStatus | null;
   }
 >;
 
@@ -2875,7 +2899,7 @@ export type ProjectsRoadmapSignalTable = Refine<
   }
 >;
 
-export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual'] as const;
+export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual', 'projects.intake_form'] as const;
 export type ProjectTriageSourceType = (typeof PROJECT_TRIAGE_SOURCE_TYPES)[number];
 
 export const PROJECT_TRIAGE_STATUSES = ['pending', 'snoozed', 'accepted', 'merged', 'declined'] as const;
@@ -3532,6 +3556,7 @@ type Refined = Tables<{
   'ludy_notes.notebook': NotesNotebookTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
+  'ludy_notes.todo_filter': NotesTodoFilterTable;
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
@@ -3542,6 +3567,8 @@ type Refined = Tables<{
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
+  'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
+  'ludy_projects.project_comms_bookmark': G.ProjectsProjectCommsBookmarkTable;
   'ludy_projects.project_comms_channel': G.ProjectsProjectCommsChannelTable;
   'ludy_projects.project_comms_message': G.ProjectsProjectCommsMessageTable;
   'ludy_projects.project_comms_read': G.ProjectsProjectCommsReadTable;
@@ -3611,6 +3638,7 @@ type Refined = Tables<{
   'ludy_kernel.audit_event': AuditEventTable;
   'ludy_kernel.party': PartyTable;
   'ludy_kernel.contact_point': ContactPointTable;
+  'ludy_kernel.contact_share_consent': ContactShareConsentTable;
   'ludy_kernel.file': FileTable;
   'ludy_kernel.file_upload': FileUploadTable;
   'ludy_kernel.extraction': ExtractionTable;
@@ -3748,6 +3776,7 @@ type Refined = Tables<{
   'ludy_social.channel_option': SocialChannelOptionTable;
   'ludy_social.notification': SocialNotificationTable;
   'ludy_social.notification_mute': SocialNotificationMuteTable;
+  'ludy_social.occasion_off': SocialOccasionOffTable;
   'ludy_social.calendar_note': SocialCalendarNoteTable;
   'ludy_social.media_attribution': SocialMediaAttributionTable;
   'ludy_social.watermark': SocialWatermarkTable;

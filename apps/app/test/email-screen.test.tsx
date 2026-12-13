@@ -601,18 +601,20 @@ describe('Email E4 UI panels (#541)', () => {
     expect(campaignEn).not.toContain('email-campaign-composer-sheet');
   });
 
-  it('shows the sender mailbox, the reply-to and the AI mark where a person submits or approves a campaign (#6451 review N2)', () => {
+  it('shows the sender mailbox, the reply-to and the marketing coworker attribution where a person submits or approves a campaign (#6451 review N2, #8204)', () => {
     const ai = renderWithIntl('en', <CampaignSenderSummary campaign={{ fromLocalPart: 'news', replyTo: 'help@shop.example', aiDrafted: true }} />);
     expect(ai).toContain('From mailbox');
     expect(ai).toContain('news');
     expect(ai).toContain('Reply-to address');
     expect(ai).toContain('help@shop.example');
-    expect(ai).toContain('AI draft');
-    expect(ai).toContain('An AI app wrote this draft');
+    expect(ai).toContain('data-testid="coworker-attribution"');
+    expect(ai).toContain('data-source-tag="ai"');
+    expect(ai).toContain('border-dashed');
+    expect(ai).toContain('Drafted by Uy');
     const person = renderWithIntl('vi', <CampaignSenderSummary campaign={{ fromLocalPart: 'no-reply', replyTo: null, aiDrafted: false }} />);
     expect(person).toContain('Hộp thư gửi đi');
     expect(person).toContain('no-reply');
     expect(person).toContain('Không có (người nhận không phản hồi được)');
-    expect(person).not.toContain('Bản nháp do ứng dụng AI soạn');
+    expect(person).not.toContain('data-testid="coworker-attribution"');
   });
 });

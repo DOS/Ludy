@@ -12,8 +12,9 @@ import { DomainError, defineCommand, defineQuery, type CommandContext } from '@l
 import { chartAccounts } from './accounts.ts';
 import { money } from '@ludy/l10n-vn';
 import { STOCK_GOODS_ACCOUNT, STOCK_SALE_DEFAULT_ACCOUNT, moveQuantity, movableQuantity, normalizeAlias, oppositeQuantity, sameUnit } from './domain/stock.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision } from './source-entry.ts';
-import { loadItem, reverseLiveReturns, writeStockMove } from './stock.ts';
+import { loadItem, reverseLiveReturns, writeStockMove, writeStockMovesBatch, type StockMoveWrite } from './stock.ts';
 import { resolveWarehouseId } from './stock-warehouse.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -101,8 +102,8 @@ export async function postDocumentStock(
   if (candidates.length === 0) return { moved: 0, unassigned: 0 };
   const keys = [...new Set(candidates.map(({ line }) => normalizeAlias(line.description)).filter((key) => key !== ''))];
   const { byCode, byAlias } = keys.length > 0 ? await matchesFor(ctx, document.legalEntityId, keys) : { byCode: new Map(), byAlias: new Map() };
-  let moved = 0;
   let unassigned = 0;
+  const movesToWrite: StockMoveWrite[] = [];
   for (const { line, quantity } of candidates) {
     const key = normalizeAlias(line.description);
     const code = byCode.get(key);
@@ -116,10 +117,10 @@ export async function postDocumentStock(
       if (goods.has(line.account)) unassigned += 1;
       continue;
     }
-    await writeStockMove(ctx, { itemId: target.itemId, date: document.date, quantity: signed, source: { type: 'document_line', documentId: document.documentId, lineNo: line.lineNo } });
-    moved += 1;
+    movesToWrite.push({ itemId: target.itemId, date: document.date, quantity: signed, source: { type: 'document_line', documentId: document.documentId, lineNo: line.lineNo } });
   }
-  return { moved, unassigned };
+  await writeStockMovesBatch(ctx, movesToWrite);
+  return { moved: movesToWrite.length, unassigned };
 }
 
 // The item an order line moves, by the same fixed chain as a document line (the item's code in the item's unit, else a taught name with its factor); nothing is guessed. Null
@@ -158,8 +159,17 @@ export async function reverseDocumentStock(ctx: CommandContext, documentId: stri
     // The returns of a sale come back first (#3712): the database refuses to reverse a sale move that still has a live return. The goods that really came back are returned again against the
     // replacement document's move, by a person.
     await reverseLiveReturns(ctx, move.id, date);
-    await writeStockMove(ctx, { itemId: move.item_id, date, quantity: oppositeQuantity(move.quantity), warehouseId: move.warehouse_id, source: { type: 'reversal', reversesMoveId: move.id } });
   }
+  await writeStockMovesBatch(
+    ctx,
+    moves.map((move) => ({
+      itemId: move.item_id,
+      date,
+      quantity: oppositeQuantity(move.quantity),
+      warehouseId: move.warehouse_id,
+      source: { type: 'reversal', reversesMoveId: move.id },
+    })),
+  );
   return moves.length;
 }
 
@@ -174,6 +184,7 @@ export const stockUnassigned = defineQuery({
   input: zStockUnassignedInput,
   access: ALL,
   handler: async (ctx, input): Promise<StockUnassignedLine[]> => {
+    const legalEntityId = input.legalEntityId ? await resolveLegalEntity(ctx, input.legalEntityId) : undefined;
     let query = ctx.trx
       .selectFrom('ludy_finance.purchase_line as l')
       .innerJoin('ludy_finance.purchase_document as d', (join) => join.onRef('d.org_id', '=', 'l.org_id').onRef('d.id', '=', 'l.document_id'))
@@ -192,7 +203,7 @@ export const stockUnassigned = defineQuery({
           ELSE (l.debit_account = ${STOCK_GOODS_ACCOUNT.purchase} OR l.debit_account IN (SELECT o.code FROM ludy_finance.org_account AS o WHERE o.org_id = l.org_id AND o.root_code = ${STOCK_GOODS_ACCOUNT.purchase}))
         END`,
       );
-    if (input.legalEntityId) query = query.where('d.legal_entity_id', '=', input.legalEntityId);
+    if (legalEntityId) query = query.where('d.legal_entity_id', '=', legalEntityId);
     const rows = await query.orderBy('d.invoice_date', 'desc').orderBy('d.id').orderBy('l.line_no').limit(input.limit ?? 200).execute();
     return rows.map((r) => ({
       documentId: r.document_id,

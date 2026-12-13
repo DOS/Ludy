@@ -55,14 +55,6 @@ const RECIPIENT_BADGE_VARIANT: Record<SignBulkRecipientStatus, 'secondary' | 'br
   cancelled: 'outline',
 };
 
-export function parseSignBulkSearch(search: Record<string, unknown>): { templateId?: string } {
-  const raw = search.templateId;
-  if (typeof raw === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
-    return { templateId: raw.toLowerCase() };
-  }
-  return {};
-}
-
 export function SignBulkPage() {
   const t = useTranslations('sign.bulk');
   const f = useFormat();

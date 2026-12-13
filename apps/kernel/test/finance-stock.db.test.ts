@@ -304,4 +304,60 @@ suite('stock items, aliases and moves (#2512)', () => {
     expect(await asRole(o.member, async (c) => (await c.query(aliasInsert, [o.orgId, id])).rowCount)).toBe(1);
     await expect(asRole(o.member, async (c) => { await c.query(aliasInsert, [o.orgId, id]); return c.query("UPDATE ludy_finance.stock_alias SET alias_key = 'z' WHERE org_id = $1", [o.orgId]); })).rejects.toMatchObject({ code: '42501', message: expect.stringContaining('permission denied') });
   });
+
+  it('restricts manual finance.stock_move.record to owners/admins (R2) and supports search/pagination on stock_item.list (#8440)', async () => {
+    const o = await org();
+    const { id: a } = await save(o, { code: 'SKU-A', name: 'Cà phê Arabica' });
+    const { id: b } = await save(o, { code: 'SKU-B', name: 'Trà xanh' });
+    const { id: c } = await save(o, { code: 'SKU-C', name: 'Cà phê Robusta' });
+
+    // Only owners and admins may record manual stock moves; members and viewers are refused.
+    await expect(execute(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-01', quantity: '3' }, o.member)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(execute(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-01', quantity: '3' }, o.viewer)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(execute<{ id: string }>(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-01', quantity: '3' }, o.admin)).resolves.toMatchObject({ id: expect.any(String) });
+    await expect(execute<{ id: string }>(o, 'finance.stock_move.record', { itemId: a, date: '2026-11-02', quantity: '-1' }, o.owner)).resolves.toMatchObject({ id: expect.any(String) });
+
+    // Grouped LEFT JOIN returns exact balances and move counts, including 0 for items without moves.
+    const all = await list(o);
+    expect(all.map((i) => [i.id, i.onHand, i.moves])).toEqual([
+      [a, '2', 2],
+      [b, '0', 0],
+      [c, '0', 0],
+    ]);
+
+    // Optional search and pagination are backwards-compatible and deterministic.
+    const coffee = await list(o, { search: 'cà phê' });
+    expect(coffee.map((i) => i.code)).toEqual(['SKU-A', 'SKU-C']);
+    const page2 = await list(o, { limit: 1, offset: 1 });
+    expect(page2.map((i) => i.code)).toEqual(['SKU-B']);
+  });
+
+  it('supports combined search, includeInactive, wildcard escaping, and limit+1 pagination probe on stock_item.list (#8505)', async () => {
+    const o = await org();
+    await save(o, { code: 'CAT-01', name: 'Cà phê 100% hạt' });
+    await save(o, { code: 'CAT-02', name: 'Cà phê hòa tan' });
+    await save(o, { code: 'CAT-03', name: 'Cà phê phin' });
+    const { id: inactiveId } = await save(o, { code: 'CAT-04', name: 'Cà phê ngưng bán' });
+    await save(o, { code: 'TEA-01', name: 'Trà ô long' });
+    await execute(o, 'finance.stock_item.set_active', { itemId: inactiveId, active: false });
+
+    // Page 0 with page size 2 uses limit=3 probe -> 3 rows returned (hasMore=true), slice(0, 2) = CAT-01, CAT-02.
+    const p0 = await list(o, { search: 'cà phê', limit: 3, offset: 0 });
+    expect(p0.map((i) => i.code)).toEqual(['CAT-01', 'CAT-02', 'CAT-03']);
+    // Page 1 with offset=2 -> 1 row returned (hasMore=false).
+    const p1 = await list(o, { search: 'cà phê', limit: 3, offset: 2 });
+    expect(p1.map((i) => i.code)).toEqual(['CAT-03']);
+
+    // includeInactive=true exposes the deactivated matching item in deterministic code order.
+    const withInactive = await list(o, { search: 'cà phê', includeInactive: true, limit: 3, offset: 2 });
+    expect(withInactive.map((i) => i.code)).toEqual(['CAT-03', 'CAT-04']);
+
+    // Literal '%' wildcard is escaped so it matches only the item containing '%', not all rows.
+    const pct = await list(o, { search: '100%' });
+    expect(pct.map((i) => i.code)).toEqual(['CAT-01']);
+
+    // Whitespace-only search returns the full active catalog unchanged.
+    const blank = await list(o, { search: '   ' });
+    expect(blank.map((i) => i.code)).toEqual(['CAT-01', 'CAT-02', 'CAT-03', 'TEA-01']);
+  });
 });

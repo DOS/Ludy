@@ -40,16 +40,17 @@ import {
   serializePayPromiseSubject, LABEL_SUGGEST_LIMITS, LabelSuggestError, suggestMeetingLabels, type LabelRules,
   WordLookalikesError, suggestWordLookalikes, SpeakerGuessError, guessSpeakers, serializeSpeakerGuessSubject,
   DealUpdateError, proposeDealUpdate, AdherenceError, checkAgenda, NOTE_AI_LIMITS, NOTE_AI_TIMEOUT_MS,
+  NOTE_SOP_LIMITS, NoteSopStandardizeError,
   TASKS_FROM_NOTE_LIMITS, AskError, DigestError, writeDigest, AssigneeError, pickAssignee,
   BriefError, writeBrief, ChaptersError, chapterMeeting, NoteAiError, NoteAiModelError,
-  NoteOrganizeError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
-  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicNoteSelectionTransform, noKnowledge,
+  NoteOrganizeError, NoteKnowledgeQaError, NoteSelectionAiError, TodoPlanError, SummaryError, TasksFromNoteError, TasksFromSourceError,
+  TranslationError, askAcrossDecisions, askAcrossMeetings, bindPorts, buildDeterministicDailyReview, deterministicKnowledgeQaAnswer, deterministicNoteSelectionTransform, noKnowledge,
   organizeUnfiledNotes, planTodosForToday, privateText, proposeTasksFromNote, proposeTasksFromSource,
-  revealPrivateText, reviewDayWithVy, runNoteSelectionTransform, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
+  revealPrivateText, reviewDayWithVy, runNoteKnowledgeQa, runNoteSelectionTransform, runNoteSopStandardize, standardizeNoteToSopDeterministic, enhanceNotes, suggestTodosFromNote, summarizeMeeting, summarizeNote,
   translateSummary, translateTranscriptChunk, planTranscriptChunks, chunkExpectedUsage, lineHash,
   type BoundPorts, type CheckedAnswer, type DailyReviewAiInput, type DailyReviewCompletedInput, type DailyReviewUnfinishedInput,
   type DailyReviewUpcomingInput, type MemberRef, type MemoryEntry, type MemoryPort,
-  type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type Ports,
+  type ModelPort, type NoteOrganizeInputNote, type NoteOrganizeInputNotebook, type NoteSopCandidateNote, type NoteSopSuggestedLink, type Ports,
   type TaskSourceKind, type TodoPlanInputItem, TitleError, suggestMeetingTitles,
   CommitmentsError, listCommitments, FollowupNoteError, draftFollowupPersonalNote,
   FollowupReplyError, checkMeetingFollowupReplies, serializeFollowupReplySubject,
@@ -77,8 +78,11 @@ import {
   type FollowupDraft, type FollowupNoteAnswer, type FollowupNoteAsk, type FollowupNoteStatus,
   type FollowupReplyCheckAnswer, type FollowupReplyFacts, type FollowupReplyStatus,
   type LiveNotesDone, type LiveNotesInput, type MeetingSummaryTemplate, type MinutesTemplateCopy,
-  type Note, type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
+  NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT,
+  type Note, type NoteKnowledgeCitation, type NoteKnowledgeQaInput, type NoteKnowledgeQaResult,
+  type NoteOrganizeInput, type NoteOrganizeResult, type NoteOrganizeSuggestion,
   type NoteSelectionTransformInput, type NoteSelectionTransformResult,
+  type NoteStandardizeSopInput, type NoteStandardizeSopResult, type NoteSummary,
   type DailyReviewInput, type DailyReviewResult, type DailyReviewTopPriority, type DailyReviewUnfinishedItem,
   type NoteSuggestTodosInput, type NoteSuggestTodosResult, type NoteSummarizeInput, type NoteSummarizeResult,
   type NoteVyResults, type NoteVyStatus, type ProjectSeat, type ProjectTaskSourceType,
@@ -351,6 +355,8 @@ function codeOf(error: unknown): string {
   if (error instanceof TodoPlanError) return error.code;
   if (error instanceof NoteOrganizeError) return error.code;
   if (error instanceof NoteSelectionAiError) return error.code;
+  if (error instanceof NoteKnowledgeQaError) return error.code;
+  if (error instanceof NoteSopStandardizeError) return error.code;
   if (error instanceof NoteAiModelError) return error.kind === 'timeout' ? 'NOTE_AI_TIMEOUT' : 'NOTE_AI_FAILED';
   return 'SUMMARY_FAILED';
 }
@@ -4312,6 +4318,475 @@ export async function runNotesTransformSelection(
       mode: input.mode,
       outputText: result.parsed.outputText,
       actionItems: result.parsed.actionItems,
+      tainted: true,
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+// Member-scoped @Vy Knowledge Base Q&A for Notes (Wave 17A Slice 3, #8345, ADR-0037, ADR-0049 stage A):
+// queries ONLY caller-readable private + shared org notes via notes.vy.knowledge_search under caller RLS,
+// enforces vy.use, runs pure model outside any DB transaction, strictly validates every returned citation
+// against the caller-retrieved note set, stores counts-only JSON in member_vy_result (zero question text
+// or note content), and always falls back to deterministic keyword-snippet answers when AI is off or over budget.
+export async function runNotesKnowledgeQa(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: NoteKnowledgeQaInput,
+): Promise<NoteKnowledgeQaResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+  const limit = input.limit ?? NOTE_KNOWLEDGE_QA_LIMIT_DEFAULT;
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+
+  const sources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+    'notes.vy.knowledge_search',
+    { question: input.question, limit },
+    as,
+  );
+
+  const fallback = (
+    ai: 'off' | 'budget' | 'unavailable',
+    currentSources: readonly NoteKnowledgeCitation[] = sources,
+  ): NoteKnowledgeQaResult => {
+    const det = deterministicKnowledgeQaAnswer(input.question, currentSources, language);
+    return {
+      ai,
+      answer: det.answer,
+      citations: det.citations,
+      matchedCount: currentSources.length,
+      tainted: false,
+    };
+  };
+
+  // Re-run caller-scoped knowledge_search before emitting deterministic excerpts after any async work
+  // (model call, run.start, or result.store) so a note unshared or trashed mid-flight never leaks (#8459).
+  const recheckedFallback = async (
+    ai: 'off' | 'budget' | 'unavailable',
+  ): Promise<NoteKnowledgeQaResult> => {
+    let freshSources: NoteKnowledgeCitation[] = [];
+    try {
+      freshSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+        'notes.vy.knowledge_search',
+        { question: input.question, limit },
+        as,
+      );
+    } catch (recheckError: unknown) {
+      console.error(`[notes-knowledge-qa] fallback source recheck failed: ${notesAiCodeOf(recheckError)}`);
+      freshSources = [];
+    }
+    return fallback(ai, freshSources);
+  };
+
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return fallback('budget');
+    return fallback('off');
+  }
+
+  if (sources.length === 0) {
+    const det = deterministicKnowledgeQaAnswer(input.question, [], language);
+    return {
+      ai: 'no_matches',
+      answer: det.answer,
+      citations: [],
+      matchedCount: 0,
+      tainted: false,
+    };
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return fallback('budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.organize', subjectType: 'member', subjectId: actor.userId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return await recheckedFallback('budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof runNoteKnowledgeQa>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          runNoteKnowledgeQa({ question: input.question, sources, language }, ports),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-knowledge-qa] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-knowledge-qa] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return await recheckedFallback('budget');
+      }
+      return await recheckedFallback('unavailable');
+    }
+
+    // Re-verify caller readability under RLS after model generation (guards TOCTOU privacy/trash/edit changes mid-run).
+    let latestSources: NoteKnowledgeCitation[];
+    try {
+      latestSources = await deps.runtime.query<NoteKnowledgeCitation[]>(
+        'notes.vy.knowledge_search',
+        { question: input.question, limit },
+        as,
+      );
+    } catch (error: unknown) {
+      const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-knowledge-qa] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      throw error;
+    }
+
+    // Fail closed if any source fed to the model was revoked, unshared, trashed, or modified in place
+    // (including PDPL redaction) mid-run: never return model text synthesized from stale or revoked content (#8459).
+    const latestById = new Map(latestSources.map((s) => [s.noteId, s]));
+    const sourceChanged = (prev: NoteKnowledgeCitation, next: NoteKnowledgeCitation | undefined): boolean =>
+      !next ||
+      next.revision !== prev.revision ||
+      next.title !== prev.title ||
+      next.excerpt !== prev.excerpt;
+    const anySourceInvalidated = sources.some((s) => sourceChanged(s, latestById.get(s.noteId)));
+
+    // Strict deterministic allowlist: map cited noteIds ONLY against unchanged caller-retrieved notes still readable now.
+    const initialById = new Map(sources.map((s) => [s.noteId, s]));
+    const liveById = new Map<string, NoteKnowledgeCitation>();
+    for (const latest of latestSources) {
+      const prev = initialById.get(latest.noteId);
+      if (prev && !sourceChanged(prev, latest)) {
+        liveById.set(latest.noteId, latest);
+      }
+    }
+    const validatedCitations: NoteKnowledgeCitation[] = [];
+    for (const citedId of result.parsed.citedNoteIds) {
+      const matched = liveById.get(citedId);
+      if (matched) validatedCitations.push(matched);
+    }
+
+    // Store counts only in member_vy_result (ADR-0049: zero question text, zero note titles or excerpts).
+    const countsJson = JSON.stringify({
+      ...result.counts,
+      citationCount: anySourceInvalidated ? 0 : validatedCitations.length,
+      droppedCitations:
+        result.counts.droppedCitations +
+        (anySourceInvalidated
+          ? result.parsed.citedNoteIds.length
+          : result.parsed.citedNoteIds.length - validatedCitations.length),
+    });
+    // Note: 3rd argument is `logPrefix` only; `kernel.member_vy.result.store` keys by `runId` (feature 'notes.organize').
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-knowledge-qa', runId, countsJson, 1);
+    if (stoppedCode !== null) {
+      return await recheckedFallback('off');
+    }
+    if (anySourceInvalidated) {
+      return fallback('unavailable', latestSources);
+    }
+
+    return {
+      ai: 'used',
+      answer: result.parsed.answer,
+      citations: validatedCitations,
+      matchedCount: latestSources.length,
+      tainted: true,
+    };
+  } finally {
+    ticket.release();
+  }
+}
+
+async function loadCallerReadableSopCandidates(
+  deps: Pick<MeetingSummaryDeps, 'runtime'>,
+  as: { actor: UserActor; orgId: string },
+  sourceNote: Note,
+): Promise<NoteSopCandidateNote[]> {
+  const searchSeed = `${sourceNote.title} ${sourceNote.body.slice(0, 200)}`.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const [knowledgeHits, mineNotes, sharedNotes] = await Promise.all([
+    searchSeed.length >= 2
+      ? deps.runtime
+          .query<NoteKnowledgeCitation[]>('notes.vy.knowledge_search', { question: searchSeed, limit: 12 }, as)
+          .catch(() => [] as NoteKnowledgeCitation[])
+      : Promise.resolve([] as NoteKnowledgeCitation[]),
+    deps.runtime.query<NoteSummary[]>('notes.note.list', { view: 'mine', limit: NOTE_SOP_LIMITS.maxCandidates }, as),
+    deps.runtime.query<NoteSummary[]>('notes.note.list', { view: 'shared', limit: NOTE_SOP_LIMITS.maxCandidates }, as),
+  ]);
+
+  const candidates: NoteSopCandidateNote[] = [];
+  const seen = new Set<string>([sourceNote.id]);
+
+  for (const hit of knowledgeHits) {
+    if (seen.has(hit.noteId) || candidates.length >= NOTE_SOP_LIMITS.maxCandidates) continue;
+    seen.add(hit.noteId);
+    candidates.push({ noteId: hit.noteId, title: hit.title, excerpt: hit.excerpt });
+  }
+
+  for (const list of [mineNotes, sharedNotes]) {
+    for (const item of list) {
+      if (item.deletedAt !== null || seen.has(item.id) || candidates.length >= NOTE_SOP_LIMITS.maxCandidates) continue;
+      seen.add(item.id);
+      candidates.push({
+        noteId: item.id,
+        title: item.title,
+        excerpt: item.tags.join(' '),
+      });
+    }
+  }
+
+  return candidates;
+}
+
+async function reverifySopSuggestedLinks(
+  deps: Pick<MeetingSummaryDeps, 'runtime'>,
+  as: { actor: UserActor; orgId: string },
+  sourceNoteId: string,
+  links: readonly NoteSopSuggestedLink[],
+): Promise<{ verifiedLinks: NoteSopSuggestedLink[]; droppedByToctou: number }> {
+  const bounded = links.slice(0, NOTE_SOP_LIMITS.maxSuggestedLinks);
+  const checks = await Promise.all(
+    bounded.map(async (link) => {
+      if (link.noteId === sourceNoteId) return null;
+      try {
+        const live = await deps.runtime.query<Note>('notes.note.get', { noteId: link.noteId }, as);
+        if (live.deletedAt !== null || live.id === sourceNoteId) return null;
+        return {
+          noteId: live.id,
+          title: live.title,
+          reason: link.reason,
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+
+  const verifiedLinks: NoteSopSuggestedLink[] = [];
+  const seen = new Set<string>();
+  let droppedByToctou = 0;
+  for (const entry of checks) {
+    if (!entry || seen.has(entry.noteId)) {
+      droppedByToctou += 1;
+      continue;
+    }
+    seen.add(entry.noteId);
+    verifiedLinks.push(entry);
+  }
+  return { verifiedLinks, droppedByToctou };
+}
+
+// Member-scoped @Vy SOP Standardizer & Verified Internal Link Suggester (Wave 18A Slice 3, #8534, Epic #8531, ADR-0037, ADR-0049):
+// read-only proposal that restructures a readable rough note into SOP Markdown sections + up to 5 verified internal [[Note Title]]
+// suggestions, reuses member_vy_run feature 'notes.organize' storing counts only (zero note titles/bodies/PII), never mutates the note,
+// and re-verifies both source note and every suggestedLink under caller RLS on EVERY return path.
+export async function runNotesStandardizeSop(
+  deps: MeetingSummaryDeps,
+  orgId: string,
+  actor: UserActor,
+  input: NoteStandardizeSopInput,
+): Promise<NoteStandardizeSopResult> {
+  const timeoutMs = deps.timeoutMs ?? NOTE_AI_TIMEOUT_MS;
+  const as = { actor, orgId };
+  const language = input.language ?? 'vi';
+
+  const status = await notesVyStatusOf(deps, orgId, actor);
+  if (status.reason === 'forbidden') {
+    throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+  }
+
+  const note = await deps.runtime.query<Note>('notes.note.get', { noteId: input.noteId }, as);
+  if (note.deletedAt !== null) {
+    throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+  }
+
+  const candidates = await loadCallerReadableSopCandidates(deps, as, note);
+
+  const reverifySource = async (runIdForFailure?: string): Promise<Note> => {
+    try {
+      const latest = await deps.runtime.query<Note>('notes.note.get', { noteId: input.noteId }, as);
+      if (latest.deletedAt !== null) {
+        throw new DomainError('NOTE_IN_TRASH', 409, 'Ghi chú đang ở thùng rác; hãy khôi phục trước');
+      }
+      return latest;
+    } catch (error: unknown) {
+      if (runIdForFailure) {
+        const errorCode = error instanceof DomainError ? error.code : notesAiCodeOf(error);
+        try {
+          await deps.runtime.execute('kernel.member_vy.result.store', { runId: runIdForFailure, outcome: { status: 'failed', errorCode } }, as);
+        } catch (storeError: unknown) {
+          console.error(`[notes-sop-standardize] failed result not stored: ${notesAiCodeOf(storeError)}`);
+        }
+      }
+      throw error;
+    }
+  };
+
+  const deterministicFallback = async (
+    ai: 'off' | 'budget' | 'unavailable',
+    preverifiedSource?: Note,
+  ): Promise<NoteStandardizeSopResult> => {
+    const liveSource = preverifiedSource ?? (await reverifySource());
+    const det = standardizeNoteToSopDeterministic({
+      sourceNoteId: liveSource.id,
+      noteTitle: liveSource.title,
+      noteBody: liveSource.body,
+      candidates,
+      language,
+    });
+    const { verifiedLinks } = await reverifySopSuggestedLinks(deps, as, liveSource.id, det.suggestedLinks);
+    return {
+      ai,
+      draftTitle: det.draftTitle,
+      draftBody: det.draftBody,
+      suggestedReviewDays: det.suggestedReviewDays,
+      suggestedLinks: verifiedLinks,
+      tainted: true,
+    };
+  };
+
+  const model = deps.model;
+  const meter = deps.meter(actor);
+  if (!model || !meter || !status.available) {
+    if (status.reason === 'budget') return deterministicFallback('budget');
+    return deterministicFallback('off');
+  }
+
+  const ticket = deps.budget.take(orgId, actor.userId);
+  if (!ticket.allowed) {
+    return deterministicFallback('budget');
+  }
+
+  try {
+    let runId: string;
+    try {
+      const started = await deps.runtime.execute<{ runId: string }>(
+        'kernel.member_vy.run.start',
+        { feature: 'notes.organize', subjectType: 'notes.note', subjectId: input.noteId },
+        as,
+      );
+      runId = started.runId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'VY_RUN_BUSY')) {
+        return await deterministicFallback('budget');
+      }
+      throw error;
+    }
+
+    const ports = bindPorts(
+      { orgId, memberUserId: actor.userId },
+      { model, memory: nothingToRemember, knowledge: noKnowledge },
+    );
+    let result: Awaited<ReturnType<typeof runNoteSopStandardize>>;
+    try {
+      result = await withDeadline(
+        withAiScope({ orgId, memberRunId: runId, meter }, () =>
+          runNoteSopStandardize(
+            {
+              sourceNoteId: note.id,
+              noteTitle: note.title,
+              noteBody: note.body,
+              candidates,
+              language,
+            },
+            ports,
+          ),
+        ),
+        timeoutMs,
+      );
+    } catch (error: unknown) {
+      const errorCode = notesAiCodeOf(error);
+      try {
+        await deps.runtime.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode } }, as);
+      } catch (storeError: unknown) {
+        console.error(`[notes-sop-standardize] failed result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      console.error(`[notes-sop-standardize] run failed: ${errorCode}`);
+      if (
+        error instanceof AiBudgetExhaustedError ||
+        errorCode === 'AI_BUDGET_EXHAUSTED' ||
+        errorCode === 'AI_BUDGET_EXCEEDED'
+      ) {
+        return await deterministicFallback('budget');
+      }
+      return await deterministicFallback('unavailable');
+    }
+
+    // Re-verify source note readability & revision/content stability under caller RLS after generation.
+    const latestSource = await reverifySource(runId);
+    const sourceChanged =
+      latestSource.revision !== note.revision ||
+      latestSource.title !== note.title ||
+      latestSource.body !== note.body;
+
+    if (sourceChanged) {
+      try {
+        await deps.runtime.execute(
+          'kernel.member_vy.result.store',
+          { runId, outcome: { status: 'failed', errorCode: 'NOTE_REVISION_CONFLICT' } },
+          as,
+        );
+      } catch (storeError: unknown) {
+        console.error(`[notes-sop-standardize] stale source result not stored: ${notesAiCodeOf(storeError)}`);
+      }
+      return await deterministicFallback('unavailable', latestSource);
+    }
+
+    // Re-verify EVERY suggestedLink.noteId under caller RLS (dropping any note unshared/trashed mid-flight).
+    const { verifiedLinks, droppedByToctou } = await reverifySopSuggestedLinks(
+      deps,
+      as,
+      latestSource.id,
+      result.parsed.suggestedLinks,
+    );
+
+    // Store counts ONLY in member_vy_result (ADR-0049: zero note titles, zero body text, zero PII).
+    const countsJson = JSON.stringify({
+      ...result.counts,
+      suggestedLinkCount: verifiedLinks.length,
+      droppedLinks: result.counts.droppedLinks + droppedByToctou,
+    });
+    const stoppedCode = await storeNotesVyReady(deps, as, 'notes-sop-standardize', runId, countsJson, note.revision);
+    if (stoppedCode !== null) {
+      return await deterministicFallback('off', latestSource);
+    }
+
+    return {
+      ai: 'used',
+      draftTitle: result.parsed.draftTitle,
+      draftBody: result.parsed.draftBody,
+      suggestedReviewDays: result.parsed.suggestedReviewDays,
+      suggestedLinks: verifiedLinks,
       tainted: true,
     };
   } finally {

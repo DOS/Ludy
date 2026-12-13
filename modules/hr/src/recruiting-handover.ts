@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// HR Stage 22 (S22-2, #8390):
+// 1-click Offer & Pre-boarding handover into Employee & Contract:
+// - `hr.recruiting.candidate.hire_preview` sensitive query returning accepted/active offer terms
+//   (with Labor Code 2019 Art. 25 `<= 60`-day probation cap suggestion) and masked pre-boarding readiness.
+// - Deterministic helpers for `hr.recruiting.candidate.hire` preserving `payroll_employee.id === preboarding_invite.id`
+//   so SubjectVault `'employee:' || id` ciphertexts unseal without re-encryption, and reusing existing
+//   approved pre-boarding employees without creating duplicates.
+import { sql } from 'kysely';
+import {
+  HR_RELATIONS,
+  zHrCandidateHirePreviewAsk,
+  type HrCandidateHirePreviewResult,
+  type HrContractType,
+  type HrHirePreviewOffer,
+  type HrHirePreviewPreboarding,
+  type HrJobOfferStatus,
+  type HrPreboardingInviteStatus,
+} from '@ludy/kernel-contract';
+import { DomainError, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { PROBATION_CAPS, addCalendarDaysIso, money, type ProbationRoleTier } from '@ludy/l10n-vn';
+import { MANAGERS, assertLegalEntityAllowed, requireKnownBank, userOf } from './employees.ts';
+import { isoDate } from './payroll-dates.ts';
+
+const isoDateNullable = (value: Date | string | null | undefined): string | null => {
+  if (value === null || value === undefined) return null;
+  return typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10);
+};
+
+const formatDecimalWage = (raw: string): string => {
+  const parsed = money(raw);
+  return parsed.isInteger() ? parsed.toFixed(0) : parsed.toFixed(2);
+};
+
+const formatDecimalWageNullable = (raw: string | null | undefined): string | null =>
+  raw === null || raw === undefined ? null : formatDecimalWage(raw);
+
+const candidateNotFound = () =>
+  new DomainError('HR_CANDIDATE_NOT_FOUND', 404, 'Không tìm thấy ứng viên này');
+const candidateErased = () =>
+  new DomainError('HR_CANDIDATE_ERASED', 409, 'Hồ sơ ứng viên này đã được xóa theo yêu cầu');
+
+function countValidDependents(raw: unknown): number {
+  if (!Array.isArray(raw)) return 0;
+  let count = 0;
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const fullName = typeof rec.fullName === 'string' ? rec.fullName.trim() : '';
+    const relationship =
+      typeof rec.relationship === 'string' && (HR_RELATIONS as readonly string[]).includes(rec.relationship);
+    if (fullName && relationship) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Computes inclusive probation end date capped strictly by `PROBATION_CAPS[tier].maxDays` (Labor Code 2019 Art. 25,
+ * defaulting to `'college_or_above'` 60 calendar days when omitted).
+ */
+export function computeSuggestedProbationEndOn(
+  startOn: string | null | undefined,
+  probationMonths: number | null | undefined,
+  probationRoleTier: ProbationRoleTier = 'college_or_above',
+): string | null {
+  if (!startOn || probationMonths === null || probationMonths === undefined || probationMonths < 1) {
+    return null;
+  }
+  const maxDays = PROBATION_CAPS[probationRoleTier].maxDays;
+  const cappedDays = Math.min(probationMonths * 30, maxDays);
+  return addCalendarDaysIso(startOn, cappedDays - 1);
+}
+
+export interface HandoverOfferRow {
+  id: string;
+  status: HrJobOfferStatus;
+  job_title: string;
+  department_name: string | null;
+  contract_type: HrContractType;
+  offered_base_wage: string;
+  probation_wage: string | null;
+  allowances_wage: string;
+  probation_months: number | null;
+  start_on: string;
+}
+
+export async function loadHandoverOffer(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  params: { legalEntityId: string; candidateId: string },
+): Promise<HandoverOfferRow | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_hr.job_offer')
+    .select([
+      'id',
+      'status',
+      'job_title',
+      'department_name',
+      'contract_type',
+      'offered_base_wage',
+      'probation_wage',
+      'allowances_wage',
+      'probation_months',
+      'start_on',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', params.legalEntityId)
+    .where('candidate_id', '=', params.candidateId)
+    .where('status', 'in', ['accepted', 'sent', 'approved'])
+    .orderBy(sql`CASE WHEN status = 'accepted' THEN 0 WHEN status = 'sent' THEN 1 ELSE 2 END`, 'asc')
+    .orderBy(sql`COALESCE(decided_at, sent_at, approved_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    status: row.status as HrJobOfferStatus,
+    job_title: row.job_title,
+    department_name: row.department_name,
+    contract_type: row.contract_type as HrContractType,
+    offered_base_wage: formatDecimalWage(row.offered_base_wage),
+    probation_wage: formatDecimalWageNullable(row.probation_wage),
+    allowances_wage: formatDecimalWage(row.allowances_wage),
+    probation_months: row.probation_months,
+    start_on: isoDate(row.start_on),
+  };
+}
+
+export async function loadActiveDepartmentIdByName(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  params: { legalEntityId: string; departmentName: string | null },
+): Promise<string | null> {
+  const trimmed = params.departmentName?.trim();
+  if (!trimmed) return null;
+  const dept = await ctx.trx
+    .selectFrom('ludy_hr.department')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', params.legalEntityId)
+    .where('archived_at', 'is', null)
+    .where(sql<boolean>`pg_catalog.lower(pg_catalog.btrim(name)) = pg_catalog.lower(${trimmed})`)
+    .orderBy('id', 'asc')
+    .limit(1)
+    .executeTakeFirst();
+  return dept?.id ?? null;
+}
+
+export interface LockedHandoverPreboardingInvite {
+  id: string;
+  status: 'submitted' | 'approved';
+  employee_id: string | null;
+  hasOwnEmployeeLink: boolean;
+  expected_start_date: string | null;
+  display_name: string | null;
+  phone: string | null;
+  address: string | null;
+  birth_date: string | null;
+  bank_code: string | null;
+  national_id_sealed: string | null;
+  tax_code_sealed: string | null;
+  insurance_number_sealed: string | null;
+  bank_account_sealed: string | null;
+  hasSealedPii: boolean;
+}
+
+export async function lockHandoverPreboardingInvite(
+  ctx: CommandContext,
+  params: { legalEntityId: string; candidateId: string },
+): Promise<LockedHandoverPreboardingInvite | null> {
+  const row = await ctx.trx
+    .selectFrom('ludy_hr.preboarding_invite')
+    .select([
+      'id',
+      'status',
+      'employee_id',
+      'expected_start_date',
+      'display_name',
+      'phone',
+      'address',
+      'birth_date',
+      'bank_code',
+      'national_id_sealed',
+      'tax_code_sealed',
+      'insurance_number_sealed',
+      'bank_account_sealed',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', params.legalEntityId)
+    .where('candidate_id', '=', params.candidateId)
+    .where('status', 'in', ['submitted', 'approved'])
+    .where('pdpl_consent_at', 'is not', null)
+    .orderBy(sql`CASE WHEN status = 'approved' AND employee_id IS NOT NULL THEN 0 WHEN status = 'submitted' THEN 1 ELSE 2 END`, 'asc')
+    .orderBy(sql`COALESCE(submitted_at, reviewed_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .forUpdate()
+    .executeTakeFirst();
+
+  if (!row) return null;
+
+  let linkedEmployeeId = row.employee_id;
+  if (linkedEmployeeId === null) {
+    const siblingApproved = await ctx.trx
+      .selectFrom('ludy_hr.preboarding_invite')
+      .select('employee_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', params.legalEntityId)
+      .where('candidate_id', '=', params.candidateId)
+      .where('status', '=', 'approved')
+      .where('employee_id', 'is not', null)
+      .orderBy('reviewed_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    linkedEmployeeId = siblingApproved?.employee_id ?? null;
+  }
+
+  return {
+    id: row.id,
+    status: row.status as 'submitted' | 'approved',
+    employee_id: linkedEmployeeId,
+    hasOwnEmployeeLink: row.employee_id !== null,
+    expected_start_date: isoDateNullable(row.expected_start_date),
+    display_name: row.display_name,
+    phone: row.phone,
+    address: row.address,
+    birth_date: isoDateNullable(row.birth_date),
+    bank_code: row.bank_code,
+    national_id_sealed: row.national_id_sealed,
+    tax_code_sealed: row.tax_code_sealed,
+    insurance_number_sealed: row.insurance_number_sealed,
+    bank_account_sealed: row.bank_account_sealed,
+    hasSealedPii: Boolean(
+      row.national_id_sealed !== null ||
+        row.tax_code_sealed !== null ||
+        row.insurance_number_sealed !== null ||
+        row.bank_account_sealed !== null,
+    ),
+  };
+}
+
+export async function syncPreboardingEmployeeForHire(
+  ctx: CommandContext,
+  params: {
+    invite: LockedHandoverPreboardingInvite;
+    legalEntityId: string;
+    departmentId: string | null;
+    hasExplicitDepartmentId: boolean;
+    jobTitle: string | null;
+    hasExplicitJobTitle: boolean;
+    candidateDisplayName: string;
+    candidatePhone: string | null;
+    userId: string;
+  },
+): Promise<{
+  employeeId: string;
+  reusedExistingEmployee: boolean;
+}> {
+  const { invite } = params;
+  requireKnownBank(invite.bank_code);
+
+  let employeeId = invite.employee_id;
+  let reusedExistingEmployee = false;
+
+  if (employeeId !== null) {
+    const emp = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select([
+        'id',
+        'status',
+        'erased_at',
+        'department_id',
+        'job_title',
+        'address',
+        'phone',
+        'birth_date',
+        'bank_code',
+        'national_id_sealed',
+        'tax_code_sealed',
+        'insurance_number_sealed',
+        'bank_account_sealed',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', employeeId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!emp) {
+      throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy hồ sơ nhân viên liên kết');
+    }
+    if (emp.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên này đã được xóa theo yêu cầu, không sửa được nữa');
+    }
+    if (emp.status !== 'active') {
+      throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Nhân viên này đã nghỉ việc');
+    }
+
+    const patch: {
+      department_id?: string | null;
+      job_title?: string | null;
+      address?: string | null;
+      phone?: string | null;
+      birth_date?: string | null;
+      bank_code?: string | null;
+      national_id_sealed?: string | null;
+      tax_code_sealed?: string | null;
+      insurance_number_sealed?: string | null;
+      bank_account_sealed?: string | null;
+      updated_at: Date;
+    } = {
+      updated_at: ctx.now,
+    };
+
+    if (params.hasExplicitDepartmentId || params.departmentId !== null) {
+      patch.department_id = params.departmentId;
+    }
+    if (params.hasExplicitJobTitle || params.jobTitle !== null) {
+      patch.job_title = params.jobTitle;
+    }
+    if (emp.address === null && invite.address !== null) patch.address = invite.address;
+    const fallbackPhone = invite.phone ?? params.candidatePhone;
+    if (emp.phone === null && fallbackPhone !== null) patch.phone = fallbackPhone;
+    if (emp.birth_date === null && invite.birth_date !== null) patch.birth_date = invite.birth_date;
+    if (emp.national_id_sealed === null && invite.national_id_sealed !== null) {
+      patch.national_id_sealed = invite.national_id_sealed;
+    }
+    if (emp.tax_code_sealed === null && invite.tax_code_sealed !== null) {
+      patch.tax_code_sealed = invite.tax_code_sealed;
+    }
+    if (emp.insurance_number_sealed === null && invite.insurance_number_sealed !== null) {
+      patch.insurance_number_sealed = invite.insurance_number_sealed;
+    }
+    if (emp.bank_account_sealed === null && invite.bank_account_sealed !== null) {
+      patch.bank_account_sealed = invite.bank_account_sealed;
+      if (invite.bank_code !== null) {
+        patch.bank_code = invite.bank_code;
+      }
+    } else if (emp.bank_code === null && invite.bank_code !== null) {
+      patch.bank_code = invite.bank_code;
+    }
+
+    await ctx.trx
+      .updateTable('ludy_hr.payroll_employee')
+      .set(patch)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', employeeId)
+      .execute();
+
+    reusedExistingEmployee = true;
+  } else {
+    // Preserve invite.id as payroll_employee.id so SubjectVault ('employee:' || invite.id) keys unseal without re-encryption.
+    employeeId = invite.id;
+    await ctx.trx
+      .insertInto('ludy_hr.payroll_employee')
+      .values({
+        org_id: ctx.orgId,
+        id: employeeId,
+        legal_entity_id: params.legalEntityId,
+        department_id: params.departmentId,
+        job_title: params.jobTitle,
+        display_name: invite.display_name ?? params.candidateDisplayName,
+        address: invite.address,
+        phone: invite.phone ?? params.candidatePhone,
+        emergency_contact: null,
+        national_id_sealed: invite.national_id_sealed,
+        bank_account_sealed: invite.bank_account_sealed,
+        bank_code: invite.bank_code,
+        birth_date: invite.birth_date,
+        tax_code_sealed: invite.tax_code_sealed,
+        insurance_number_sealed: invite.insurance_number_sealed,
+        is_foreign: false,
+        work_permit_exempt: false,
+        work_permit_expires_on: null,
+        work_permit_number_sealed: null,
+        created_by: params.userId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .execute();
+  }
+
+  if (!invite.hasOwnEmployeeLink || invite.status !== 'approved' || invite.employee_id !== employeeId) {
+    await ctx.trx
+      .updateTable('ludy_hr.preboarding_invite')
+      .set({
+        status: 'approved',
+        employee_id: employeeId,
+        reviewed_at: ctx.now,
+        reviewed_by: params.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', invite.id)
+      .execute();
+  }
+
+  return { employeeId, reusedExistingEmployee };
+}
+
+export const candidateHirePreview = defineQuery({
+  name: 'hr.recruiting.candidate.hire_preview',
+  input: zHrCandidateHirePreviewAsk,
+  access: MANAGERS,
+  sensitive: true,
+  target: (input) => ({ type: 'hr.candidate', id: input.candidateId }),
+  handler: async (ctx, input): Promise<HrCandidateHirePreviewResult> => {
+    userOf(ctx.actor);
+    const candidate = await ctx.trx
+      .selectFrom('ludy_hr.candidate')
+      .select(['id', 'legal_entity_id', 'erased_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.candidateId)
+      .executeTakeFirst();
+    if (!candidate) throw candidateNotFound();
+    await assertLegalEntityAllowed(ctx, candidate.legal_entity_id);
+    if (candidate.erased_at !== null) throw candidateErased();
+
+    const offer = await loadHandoverOffer(ctx, {
+      legalEntityId: candidate.legal_entity_id,
+      candidateId: candidate.id,
+    });
+
+    const acceptedOffer: HrHirePreviewOffer | null = offer
+      ? {
+          offerId: offer.id,
+          status: offer.status,
+          jobTitle: offer.job_title,
+          departmentName: offer.department_name,
+          contractType: offer.contract_type,
+          offeredBaseWage: offer.offered_base_wage,
+          probationWage: offer.probation_wage,
+          allowancesWage: offer.allowances_wage,
+          probationMonths: offer.probation_months,
+          startOn: offer.start_on,
+          suggestedProbationEndOn: computeSuggestedProbationEndOn(
+            offer.start_on,
+            offer.probation_months,
+            input.probationRoleTier ?? 'college_or_above',
+          ),
+        }
+      : null;
+
+    const preboardingRow = await ctx.trx
+      .selectFrom('ludy_hr.preboarding_invite')
+      .select([
+        'id',
+        'status',
+        'employee_id',
+        'expected_start_date',
+        'pdpl_consent_at',
+        'bank_code',
+        sql<boolean>`(national_id_sealed IS NOT NULL)`.as('has_national_id'),
+        sql<boolean>`(tax_code_sealed IS NOT NULL)`.as('has_tax_code'),
+        sql<boolean>`(bank_account_sealed IS NOT NULL)`.as('has_bank_account'),
+        sql<boolean>`(insurance_number_sealed IS NOT NULL)`.as('has_insurance_number'),
+        'dependents_json',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', candidate.legal_entity_id)
+      .where('candidate_id', '=', candidate.id)
+      .where('status', 'in', ['submitted', 'approved'])
+      .orderBy(sql`CASE WHEN status = 'approved' AND employee_id IS NOT NULL THEN 0 WHEN status = 'submitted' THEN 1 ELSE 2 END`, 'asc')
+      .orderBy(sql`COALESCE(submitted_at, reviewed_at, created_at)`, 'desc')
+      .orderBy('id', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+
+    const preboarding: HrHirePreviewPreboarding | null = preboardingRow
+      ? {
+          inviteId: preboardingRow.id,
+          status: preboardingRow.status as HrPreboardingInviteStatus,
+          linkedEmployeeId: preboardingRow.employee_id,
+          expectedStartDate: isoDateNullable(preboardingRow.expected_start_date),
+          pdplConsented: preboardingRow.pdpl_consent_at !== null,
+          bankCode: preboardingRow.bank_code,
+          hasNationalId: Boolean(preboardingRow.has_national_id),
+          hasTaxCode: Boolean(preboardingRow.has_tax_code),
+          hasBankAccount: Boolean(preboardingRow.has_bank_account),
+          hasInsuranceNumber: Boolean(preboardingRow.has_insurance_number),
+          dependentsCount: countValidDependents(preboardingRow.dependents_json),
+        }
+      : null;
+
+    return {
+      candidateId: candidate.id,
+      legalEntityId: candidate.legal_entity_id,
+      acceptedOffer,
+      preboarding,
+    };
+  },
+});
+
+export const hrRecruitingHandoverQueries = [candidateHirePreview];

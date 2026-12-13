@@ -436,6 +436,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCommsDecisionNoteDraft: async () => ({
+      output: {
+        title: 'Quyet dinh: Chot lich ban giao giao dien',
+        context: 'Nhom thao luan ve moc ban giao trang chu va tai lieu huong dan cho khach hang.',
+        decision: 'Thong nhat ban giao trang chu vao thu Sau va hoan thien tai lieu huong dan truoc khi gui.',
+        actionItems: [
+          {
+            task: 'Hoan thien tai lieu huong dan ban giao',
+            owner: 'Lan',
+            dueDate: 'Thu Sau',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
@@ -965,6 +980,18 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayrollGlReconcileExplain: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-03 (TT133) có tổng dự kiến 54.000.000 đồng chưa ghi sổ trên sổ cái, chênh lệch 54.000.000 đồng.',
+        highlights: [
+          'TK 334 dự kiến 40.000.000 đồng hiện có phát sinh Có 0 đồng.',
+          'Đối chiếu 05/KK-TNCN quý 2026-Q1 với TK 3335 đang lệch 1.000.000 đồng.',
+        ],
+        nextActions: ['Kế toán kiểm tra đề xuất hạch toán đang chờ duyệt trong Hộp thư.'],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1126,11 +1153,6 @@ function createStubRuntime() {
       output: { entry: 'profit_loss', period: 'named', lead: 'Day la bao cao ket qua kinh doanh cua ky duoc chon.' },
       usage: zeroUsage,
     })),
-    lyOpsDecider: async () => ({
-      kind: 'final',
-      answer: 'Theo sổ sách hiện có, tổng quan tài chính 30 ngày qua ổn định.',
-      actionIntents: [],
-    }),
     payroll: new PayrollCoworker(STUB_CONFIG, {
       prepare: async ({ prompt }) => ({ output: { items: [{ id: firstId(prompt, 'S1'), field: 'allowances', note: 'E1 ket thuc thu viec trong thang, can kiem tra phu cap.' }] }, usage: zeroUsage }),
       flag: async ({ prompt }) => ({ output: { items: [{ id: firstId(prompt, 'A1'), sentence: 'Luong thap hon muc toi thieu vung can kiem tra.' }] }, usage: zeroUsage }),

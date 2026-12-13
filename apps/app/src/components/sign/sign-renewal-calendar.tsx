@@ -59,6 +59,8 @@ export interface SignRenewalCalendarProps {
   errorText?: string | undefined;
   /** The renewals list failed while installments loaded: the calendar still shows the payments. */
   renewalsError?: boolean | undefined;
+  /** The installment list failed while renewals loaded: the calendar still shows renewals and deposits (#8400). */
+  installmentsError?: boolean | undefined;
   /** A loader hit its row limit, so later rows may be missing: said on screen and in the copied plan. */
   truncated?: boolean | undefined;
   initialMode?: RenewalCalendarMode | undefined;
@@ -95,6 +97,7 @@ export function SignRenewalCalendar({
   isError = false,
   errorText,
   renewalsError = false,
+  installmentsError = false,
   truncated = false,
   initialMode = 'month',
   vy,
@@ -112,8 +115,13 @@ export function SignRenewalCalendar({
   );
 
   const planText = useMemo(
-    () => buildRenewalPlanText(calendar, locale, { renewalsMissing: renewalsError, truncated }),
-    [calendar, locale, renewalsError, truncated],
+    () =>
+      buildRenewalPlanText(calendar, locale, {
+        renewalsMissing: renewalsError,
+        installmentsMissing: installmentsError,
+        truncated,
+      }),
+    [calendar, locale, renewalsError, installmentsError, truncated],
   );
   const visibleGroups = showAllGroups
     ? calendar.groups
@@ -222,6 +230,11 @@ export function SignRenewalCalendar({
             {renewalsError ? (
               <Alert data-testid="sign-renewal-calendar-renewals-error">
                 <AlertDescription className="text-xs">{t('renewalsPartialError')}</AlertDescription>
+              </Alert>
+            ) : null}
+            {installmentsError ? (
+              <Alert data-testid="sign-renewal-calendar-installments-error">
+                <AlertDescription className="text-xs">{t('installmentsPartialError')}</AlertDescription>
               </Alert>
             ) : null}
             {truncated ? (

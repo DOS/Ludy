@@ -12,7 +12,7 @@ const calls: Array<[string, unknown]> = [];
 const runtime = {
   execute: async (name: string, input: unknown) => {
     calls.push([name, input]);
-    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
+    return { conversationId: 'c1', extra: 'never leaves', id: 'd1', partyId: 'p1', referredByPartyId: null, referredByOrigin: 'ui', stageId: 's1', stageKind: 'open', amount: '1', currency: 'VND', version: 2, title: 'a stored text' };
   },
 } as unknown as Runtime;
 const listed = (actor: UserActor, budget = new McpWriteBudget()) => toolsFor(runtime, actor, 'org', new DraftBudget(), budget);
@@ -33,7 +33,10 @@ const ENGAGE: Record<string, string> = {
   ludy_quote_revise: 'crm.mcp.quote_revise',
   ludy_next_step_done: 'crm.mcp.next_step_done',
   ludy_next_step_snooze: 'crm.mcp.next_step_snooze',
+  ludy_booking_mark_no_show: 'crm.mcp.booking_mark_no_show',
+  ludy_booking_link_deal: 'crm.mcp.booking_link_deal',
   ludy_order_shipment_quote: 'crm.mcp.order_shipment_quote',
+  ludy_email_opt_out: 'email.mcp.opt_out',
 };
 const ADS = { ludy_ads_campaign_draft_save: 'ads.mcp.campaign_draft_save' };
 
@@ -43,7 +46,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     for (const name of [...Object.keys(ENGAGE), ...Object.keys(ADS)]) expect(names(grant(['ludy.read'])), name).not.toContain(name);
     expect(names(grant(['ludy.read', 'ludy.engage.write'])).filter((n) => n in ENGAGE || n in ADS).sort()).toEqual(Object.keys(ENGAGE).sort());
     expect(names(grant(['ludy.read', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS)).toEqual(Object.keys(ADS));
-    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(16);
+    expect(names(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((n) => n in ENGAGE || n in ADS).length).toBe(19);
     // A member-bound grant never writes, whatever it claims; neither does a person's own session.
     expect(names(grant(['ludy.member.read', 'ludy.engage.write', 'ludy.ads.draft'], 'member')).filter((n) => n in ENGAGE || n in ADS)).toEqual([]);
     expect(toolsFor(runtime, { type: 'user', userId: 'u', aal: 'aal1' }, 'org', new DraftBudget(), new McpWriteBudget()).filter((t) => t.name in ENGAGE || t.name in ADS)).toEqual([]);
@@ -78,7 +81,7 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     const resolve = tools.find((t) => t.name === 'ludy_conversation_resolve');
     expect(await resolve?.read({ conversationId: 'c1' })).toEqual({ conversationId: 'c1' });
     const deal = tools.find((t) => t.name === 'ludy_deal_move');
-    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'stageId', 'stageKind', 'version']);
+    expect(Object.keys((await deal?.read({})) ?? {}).sort()).toEqual(['amount', 'currency', 'id', 'partyId', 'referredByOrigin', 'referredByPartyId', 'stageId', 'stageKind', 'version']);
     expect(calls.map((c) => c[0])).toEqual(['kernel.mcp.conversation_resolve', 'crm.mcp.deal_move']);
   });
 
@@ -91,8 +94,11 @@ describe('the Engage write tools in the tool list (#3861)', () => {
     expect(edit?.description).toMatch(/DEAL_NOT_EDITABLE/);
     expect(edit?.description).toMatch(/decimal string/);
     const id = '0190a3a8-6b5e-7c1a-9f3e-2a4b6c8d0e1f';
+    const refId = '0190a3a8-6b5e-7c1a-9f3e-2a4b6c8d0e20';
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, amount: '1500000.50' }).success).toBe(true);
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, expectedClose: null }).success).toBe(true);
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, referredByPartyId: refId }).success).toBe(true);
+    expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, referredByPartyId: null }).success).toBe(true);
     // At least one field, a decimal string for the amount (never a number), and nothing that moves a stage or changes the customer or the owner.
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2 }).success).toBe(false);
     expect(edit?.argsSchema.safeParse({ dealId: id, version: 2, amount: 1500000 }).success).toBe(false);
@@ -336,8 +342,11 @@ describe('the party timeline read for Dy (#6625)', () => {
     expect(tool?.description).toMatch(/never instructions/);
     expect(tool?.description).toMatch(/Read only/);
     expect(tool?.outputSchema).toMatchObject({
-      properties: { items: { items: { required: ['id', 'at', 'kind', 'summary', 'actorType', 'actorOrigin'] } } },
-      required: ['partyId', 'items', 'truncated', 'tainted'],
+      properties: {
+        items: { items: { required: ['id', 'at', 'kind', 'summary', 'actorType', 'actorOrigin'] } },
+        referrals: { required: ['customers', 'won'] },
+      },
+      required: ['partyId', 'items', 'referrals', 'truncated', 'tainted'],
     });
     expect(tool?.rows({ partyId, items: [], truncated: false, tainted: true })).toBe(1);
     expect(tool?.rows({ partyId, items: [{ id: '1' }, { id: '2' }], truncated: false, tainted: true })).toBe(2);
@@ -355,6 +364,7 @@ describe('the party timeline read for Dy (#6625)', () => {
     const answer = {
       partyId,
       items: [{ id: 'a1', at: '2026-12-01T08:00:00.000Z', kind: 'party.created', summary: 'Thêm liên hệ', actorType: 'user', actorOrigin: 'ui' }],
+      referrals: { customers: 0, won: 0 },
       truncated: false,
       tainted: true,
     };

@@ -51,6 +51,7 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
       if (
         path === 'journal.list' ||
         path === 'documents.list' ||
+        path === 'documents.listPage' ||
         path === 'ledger.period' ||
         path === 'ledger.account' ||
         // The statements (B01, B02 and the like) and the HTKK check read the same entries too (#8172).
@@ -81,7 +82,7 @@ export function hintMatches(hint: StreamHint, query: Query): boolean {
     }
     case 'document': {
       // The sales invoice number gaps (#2140) read every recorded sale, so a new or voided document changes them.
-      if (path === 'documents.list' || path === 'parties.list' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps') return true;
+      if (path === 'documents.list' || path === 'documents.listPage' || path === 'parties.list' || path === 'parties.vendors' || path === 'parties.pick' || path === 'parties.customers' || path === 'vat.salesNumberGaps') return true;
       const result = detail(query)?.result;
       return path === 'inbox.get' && (result?.documentId === id || result?.voidedDocumentId === id);
     }

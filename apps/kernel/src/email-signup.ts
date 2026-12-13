@@ -62,6 +62,9 @@ interface SqlSubmitResult {
   formId: string;
   doubleOptIn: boolean;
   sendConfirmation: boolean;
+  contactPointId?: string;
+  topicId?: string;
+  welcomeEligible?: boolean;
   messageId?: string;
   messageIdHeader?: string;
   orgName?: string;
@@ -71,6 +74,10 @@ interface SqlSubmitResult {
 }
 
 interface SqlConfirmResult {
+  orgId?: string;
+  contactPointId?: string;
+  topicId?: string;
+  welcomeEligible?: boolean;
   orgName: string;
   topicName: string;
   preferenceText: string | null;
@@ -220,6 +227,18 @@ export async function emailSignupFormSubmit(
     }
   }
 
+  if (!result.doubleOptIn && result.welcomeEligible && result.contactPointId && result.topicId) {
+    await runtime
+      .execute(
+        'email.welcome.enqueue',
+        { contactPointId: result.contactPointId, topicId: result.topicId },
+        { actor: { type: 'system', component: 'email.signup' }, orgId: result.orgId },
+      )
+      .catch((err: unknown) => {
+        console.error('[email.welcome] enqueue failed on signup submit', err instanceof Error ? err.message : String(err));
+      });
+  }
+
   // Return uniform outcome summary without disclosing whether an address was previously suppressed.
   const publicStatus = result.doubleOptIn ? 'pending_confirmation' : 'subscribed';
   return {
@@ -246,6 +265,17 @@ export async function emailSignupConfirmCommit(
     return rows[0]?.result ?? null;
   });
   if (!row) return null;
+  if (row.welcomeEligible && row.orgId && row.contactPointId && row.topicId) {
+    await runtime
+      .execute(
+        'email.welcome.enqueue',
+        { contactPointId: row.contactPointId, topicId: row.topicId },
+        { actor: { type: 'system', component: 'email.signup' }, orgId: row.orgId },
+      )
+      .catch((err: unknown) => {
+        console.error('[email.welcome] enqueue failed on signup confirm', err instanceof Error ? err.message : String(err));
+      });
+  }
   return {
     confirmed: true,
     topic_name: row.topicName,

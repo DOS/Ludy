@@ -69,7 +69,13 @@ interface Candidate {
   headline: string;
   primaryText: string;
   linkUrl: string | null;
+  // A post a link goal cannot use for lack of a link of its own (#8196): never launched, counted as skipped and logged once.
+  skip?: 'no_own_link';
 }
+
+// The posts already reported as skipped for want of a link, so the log says it once per process and not at every sweep.
+const reportedNoLink = new Set<string>();
+const REPORTED_NO_LINK_MAX = 1000;
 
 // The database failed in a way that passes: left to the next sweep, which asks again (nothing was written by the call that failed).
 const passing = (error: unknown): boolean => error instanceof DomainError && (error.code === 'RETRY' || error.code === 'OVERLOADED' || error.code === 'INTERNAL');
@@ -111,6 +117,22 @@ export async function runAdsAutoboostForOrg(deps: { runtime: Runtime }, orgId: s
       continue;
     }
     ruleRun: for (const post of candidates) {
+      if (post.skip === 'no_own_link') {
+        tally.skipped++;
+        const key = `${rule.ruleId}:${post.postId}`;
+        if (!reportedNoLink.has(key)) {
+          // Bounded: a long-running process forgets the oldest reports and may log a post again, rather than hold every rule and post pair for ever.
+          if (reportedNoLink.size >= REPORTED_NO_LINK_MAX) reportedNoLink.clear();
+          reportedNoLink.add(key);
+          console.warn(`[ads-autoboost] ${orgId}: rule ${rule.ruleId} skipped post ${post.postId}: no_own_link (the post has no https link of its own; the permalink would send the paid traffic back to the post)`);
+        }
+        continue;
+      }
+      // Belt and braces: a link goal never launches without a link of its own, whatever Social answered.
+      if (rule.goal !== 'messages' && post.linkUrl === null) {
+        tally.skipped++;
+        continue;
+      }
       tally.offered++;
       let done: AdsAutoboostRun;
       try {

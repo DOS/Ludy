@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: 'acme' }),
+  useSearch: () => ({}),
   Link: ({ children, to, hash, ...rest }: { children?: ReactNode; to?: string; hash?: string }) => (
     <a href={`${to ?? ''}${hash ? `#${hash}` : ''}`} {...(rest as object)}>
       {children}
@@ -168,6 +169,7 @@ const makeType = (over: Partial<EventType>): EventType => ({
   minNoticeMin: 0,
   horizonDays: 60,
   dailyLimit: null,
+  dueBackDays: null,
   locationKind: 'video',
   locationValue: null,
   hostUserId: ME,
@@ -194,6 +196,7 @@ const makeContact = (over: Partial<Contact>): Contact => ({
   company: null,
   peopleCount: 0,
   openDeals: 0,
+  referrals: { customers: 0, won: 0 },
   actorOrigin: 'ui',
   tainted: false,
   ...over,
@@ -216,6 +219,10 @@ const makeDeal = (over: Partial<Deal>): Deal => ({
   canDelete: true,
   followUp: null,
   partyDuplicateOf: null,
+  referredByPartyId: null,
+  referredByPartyName: null,
+  referredByOrigin: 'ui',
+  referralWonAt: null,
   createdAt: at,
   updatedAt: at,
   actorOrigin: 'ui',
@@ -240,6 +247,8 @@ const makeBooking = (over: Partial<BookingItem> = {}): BookingItem => ({
   meeting: { state: 'none', url: null },
   deal: null,
   dealSuggestions: [],
+  noShowAt: null,
+  rebookInvitedAt: null,
   ...over,
 });
 

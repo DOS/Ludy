@@ -6,6 +6,7 @@ import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { AwayAutoReplyCard } from '../../components/away-auto-reply-card.tsx';
+import { ZaloShareInfoCard } from '../../components/zalo-share-info-card.tsx';
 import { ZaloBroadcastPanel } from '../../components/zalo-broadcast-panel.tsx';
 import { ConversationRetentionCard } from '../../components/conversation-retention.tsx';
 import { EngageWakeRulesCard } from '../../components/engage-wake-rules.tsx';
@@ -213,6 +214,8 @@ export function SettingsSalesPage() {
                 <EngageWakeRulesCard key={`engage-wake-rules:${org.slug}`} />
                 {/* One fixed away message outside working hours (#6830, owner decision 2026-12-06): Messenger and Zalo OA only, text approved once by owner/admin. */}
                 <AwayAutoReplyCard key={`away-auto-reply:${org.slug}`} />
+                {/* Fixed Zalo OA share-info card copy (#8183, owner decision 2026-12-12): owner-configured title & subtitle for Decree 13 consent capture. */}
+                <ZaloShareInfoCard key={`zalo-share-info:${org.slug}`} />
                 {/* Zalo OA follower broadcast (#8182, owner decision 2026-12-12): owner-configured monthly VND cap (default 0), 7-day cooldown, AI-off composer and Uy drafts. */}
                 <ZaloBroadcastPanel key={`zalo-broadcast:${org.slug}`} isOwner={org.role === 'owner'} />
               </SettingsSection>
@@ -227,7 +230,7 @@ export function SettingsSalesPage() {
               {/* The member's own working hours and days off (#1313). */}
               <WorkingHoursCard key={`working-hours:${org.slug}`} canEdit={org.role !== 'viewer'} />
               {/* The booking pages' event types (#1314), with the crm module. */}
-              {crm && me && <EventTypesCard key={`event-types:${org.slug}`} slug={org.slug} members={org.members} me={me.userId} role={org.role} />}
+              {crm && me && <EventTypesCard key={`event-types:${org.slug}`} slug={org.slug} orgName={org.name} members={org.members} me={me.userId} role={org.role} />}
             </SettingsSection>
           </>
         );

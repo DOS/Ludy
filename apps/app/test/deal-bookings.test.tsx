@@ -59,6 +59,8 @@ const booking = (id: string, over: Partial<BookingItem> = {}): BookingItem => ({
   meeting: { state: 'none', url: null },
   deal: { id: DEAL_ID, title: 'Gói kế toán năm', stage: 'Báo giá', status: 'open', source: 'manual' },
   dealSuggestions: [],
+  noShowAt: null,
+  rebookInvitedAt: null,
   ...over,
 });
 const count = (html: string, needle: string) => html.split(needle).length - 1;

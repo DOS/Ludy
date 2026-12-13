@@ -126,12 +126,18 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.order.zns_notify_approved': 'ludy.engage.write',
       // #8182 (graduated from ENGAGE_TWINS_PENDING): the twin that sends an approved Zalo OA follower broadcast within the owner-set monthly VND cap and 7-day per-OA cooldown (R2: it runs only from an approved proposal, as the approver).
       'kernel.zalo.broadcast_send_approved': 'ludy.engage.write',
-      // #8311: proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click.
-      'kernel.party.fill_contact_approved': 'ludy.engage.write',
-      // Step 1 of 2 for #8183: the twin that sends a fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active free reply window (R2: it runs only from an approved proposal, as the approver).
-      'kernel.conversation.request_info_approved': 'ludy.engage.write',
-      // Step 0 of 2 for #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2, run as the approver); the change that adds it is the next PR.
+      // #8177: the pack-level twin that applies an approved occasion campaign pack in one approval (R2: it runs only from an approved proposal, as the approver).
       'social.occasion.pack_apply_approved': 'ludy.engage.write',
+      // #8183 (graduated from ENGAGE_TWINS_PENDING): the twin that sends the fixed Zalo OA share-info card (owner-configured title/subtitle, never AI text) inside the active 48h free reply window (R2: it runs only from an approved proposal, as the approver).
+      'kernel.conversation.request_info_approved': 'ludy.engage.write',
+      // #8185 (graduated from ENGAGE_TWINS_PENDING): the twin that queues one rebook invite email for a no-show or cancelled booking (R2: it runs only from an approved proposal, as the approver).
+      'crm.booking.rebook_invite_approved': 'ludy.engage.write',
+      // #8207 (graduated from ENGAGE_TWINS_PENDING): the twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) (R2: it runs only from an approved proposal, as the approver).
+      'crm.event_type.create_approved': 'ludy.engage.write',
+      // #8187 (graduated from ENGAGE_TWINS_PENDING): the twin that queues one double opt-in invitation email for a chat contact (basis `double_opt_in` only, subscription stays `pending` until confirmed; R2: it runs only from an approved proposal, as the approver).
+      'email.contact.invite_approved': 'ludy.engage.write',
+      // #8311 (graduated from ENGAGE_TWINS_PENDING): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click.
+      'kernel.party.fill_contact_approved': 'ludy.engage.write',
     };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');

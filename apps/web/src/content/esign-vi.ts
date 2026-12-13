@@ -37,11 +37,11 @@ export const esignVi = {
     items: [
       {
         id: 'mau-tai-lieu-va-soan-thao',
-        title: '9 mẫu SME, 5 bộ hồ sơ & kho điều khoản',
+        title: '9 mẫu SME, lưu hợp đồng đã gửi thành mẫu',
         lead: 'Gói hồ sơ theo ngành, tạo bộ nhiều tệp 1 chạm; biên bản nghiệm thu & thanh lý 1 chạm.',
         points: [
-          '9 mẫu SME, kho điều khoản dùng lại, tự điền MST từ CRM & nhân bản đổi đối tác',
-          'Chuyển Word (.docx) sang PDF A4, gửi theo lô, danh bạ người ký & so sánh sửa',
+          'Sổ số hợp đồng: gợi ý số tiếp theo, báo trùng/bỏ số & CSV cho kế toán',
+          'Danh bạ người ký, nhân bản đổi đối tác & dọn mẫu không dùng, ít ký, trùng tên',
         ],
       },
       {
@@ -58,8 +58,8 @@ export const esignVi = {
         title: 'Ký dẫn đường, standee QR & cổng tra cứu',
         lead: 'Form 2 bước, mã PIN qua Zalo, mẫu nhắc Zalo/Email theo loại, tiến độ người ký & tự dừng nhắc.',
         points: [
-          'Link PDF form 2 bước, danh sách giấy tờ đính kèm & QR quầy tự đổi mỗi 5 phút',
-          'Ký dẫn đường, trạng thái đã xem, nhắc ký Zalo 1 chạm & biên nhận QR Zalo sau ký',
+          'PDF form 2 bước, giấy tờ đính kèm, trạng thái đã xem & biên nhận QR Zalo sau ký',
+          'Link ký sắp hết hạn: gia hạn +3/+7 ngày theo lô & nhắc ký Zalo 1 chạm',
         ],
       },
       {
@@ -74,10 +74,10 @@ export const esignVi = {
       {
         id: 'theo-doi-gia-han-va-vy',
         title: 'Lịch gia hạn, nhắc Zalo/SMS 1 chạm & sổ tay',
-        lead: 'Radar gia hạn, Nhịp chuyển đổi ký, lọc kẹt >48h & tạo việc nhắc nghĩa vụ lên Công việc.',
+        lead: 'Nhịp chuyển đổi ký, lọc kẹt >48h, Bản tin tuần theo nhân viên chép Zalo & phụ lục gia hạn.',
         points: [
           'So sánh cũ-mới (giá trị, ngày/hở hạn, cọc/TK, đợt) & lọc tiến độ theo nhân viên',
-          'Sổ tay 6 quy tắc (kiểm giá trị/VAT, phạt 8%) & phụ lục gia hạn 1 chạm',
+          'Hợp đồng cần liên hệ lại: từ chối, hết hạn, hủy 30/90 ngày, giá trị theo tiền tệ',
         ],
       },
       {
@@ -113,7 +113,7 @@ export const esignVi = {
     does: [
       'Tóm tắt trước duyệt, hồ sơ đối tác, gia hạn & cọc; kiểm độ rõ chữ ký, giấy tờ thiếu',
       'Rà giá trị/VAT & phạt 8%, tóm tắt 3 dòng; nháp lời mời, nhắc nhóm & ghi chú bàn giao',
-      'Gợi ý ô ký PDF form 2 bước, soạn nháp việc Ludy Projects & ghi chú thanh toán',
+      'Gợi ý ô ký; nháp việc Ludy Projects, ghi chú thanh toán, nhắc hạn ký, tin liên hệ lại',
     ],
     doesNotTitle: `${N.gm} không làm`,
     doesNot: [
@@ -126,7 +126,7 @@ export const esignVi = {
     title: 'Ludy eSign dành cho ai',
     lead: 'Gọn nhẹ cho chủ doanh nghiệp nhỏ, nối liền phòng ban hoặc tự host.',
     items: [
-      { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, hàng đợi ký quầy, kiểm tra trước gửi & thu VietQR.' },
+      { title: 'Chủ doanh nghiệp nhỏ & hộ kinh doanh', body: '9 mẫu SME, in standee QR A5/A4/2-up/4-up, tạo việc nhắc nghĩa vụ lên Công việc & thu VietQR.' },
       { title: 'Bán hàng, dự án, kế toán & nhân sự', body: 'Thống kê tỷ lệ & tốc độ ký theo nhân viên/mẫu (CSV UTF-8), gộp nhiều đợt thành 1 hoá đơn & khoá HR.' },
       { title: 'Đội kỹ thuật & tổ chức tự cài đặt', body: 'Mã nguồn mở AGPL-3.0 chạy bằng Docker Compose, sẵn Webhook, MCP và REST API.' },
     ],
@@ -140,7 +140,7 @@ export const esignVi = {
       },
       {
         q: 'Khách ký qua Zalo hoặc quét QR có cần tài khoản không?',
-        a: 'Không. Mở link Zalo/QR: thẻ tóm tắt 3 dòng trước ký (bên gửi, tiền, hạn), đọc gọn chỉnh cỡ chữ, tìm không dấu, xem lại & tải bản xem trước, không tài khoản.',
+        a: 'Không. Mở link Zalo/QR: thẻ tóm tắt 3 dòng trước ký, chọn tiếng Việt/Anh, đọc gọn chỉnh cỡ chữ, tìm không dấu, xem lại & tải bản xem trước, không tài khoản.',
       },
       {
         q: 'Tắt AI thì các tính năng ký có chạy bình thường không?',
@@ -247,7 +247,7 @@ export const esignVi = {
     },
     obligationsAndPlaybook: {
       title: 'Lịch gia hạn, so sánh cũ-mới & sổ tay',
-      sub: 'Lịch gia hạn & phí định kỳ theo tháng/quý · Sổ tay 6 quy tắc',
+      sub: 'Lịch gia hạn & phí định kỳ theo tháng/quý · Sổ tay kiểm giá trị/VAT',
       milestones: ['So sánh cũ-mới', 'Nhắc cọc & >48h', 'Phụ lục 1 chạm'],
       diffOld: 'Phạt 12%',
       diffNew: 'Phạt ≤ 8%',

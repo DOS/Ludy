@@ -223,7 +223,7 @@ export function MyWorkToolbar({
             {t('layout.splitCalendar')}
           </Button>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {onStartFocus && (
             <Button
               type="button"

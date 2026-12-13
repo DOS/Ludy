@@ -15,6 +15,10 @@ const deal = (over: Partial<Deal> = {}): Deal =>
     amount: '1500000.00',
     expectedClose: '2026-12-01',
     ownerUserId: null,
+    referredByPartyId: null,
+    referredByPartyName: null,
+    referredByOrigin: 'ui',
+    referralWonAt: null,
     ...over,
   }) as unknown as Deal;
 
@@ -43,8 +47,21 @@ describe('dealFormValues', () => {
   it('starts a new deal from the preset customer and the owner "me", and a typed pick wins over the preset', () => {
     const preset: PartyChoice = { id: '00000000-0000-4000-8000-000000000020', name: 'Preset', kind: 'organization', taxCode: null };
     const picked: PartyChoice = { ...preset, id: '00000000-0000-4000-8000-000000000021', name: 'Picked' };
-    expect(dealFormValues(null, preset, {})).toMatchObject({ title: '', amount: '', ownerUserId: 'me', party: preset });
+    expect(dealFormValues(null, preset, {})).toMatchObject({ title: '', amount: '', ownerUserId: 'me', party: preset, referredBy: null });
     expect(dealFormValues(null, preset, { party: picked }).party).toBe(picked);
+  });
+
+  it('tracks referredBy from the deal, preserves typed edits across versions, and allows clearing to null (#8184)', () => {
+    const refA: PartyChoice = { id: '00000000-0000-4000-8000-000000000030', name: 'Chị Lan', kind: 'person', taxCode: null };
+    const refB: PartyChoice = { id: '00000000-0000-4000-8000-000000000031', name: 'Anh Minh', kind: 'person', taxCode: null };
+    const withRef = deal({ referredByPartyId: refA.id, referredByPartyName: refA.name });
+    expect(dealFormValues(withRef, null, {}).referredBy).toMatchObject({ id: refA.id, name: refA.name });
+    // Clearing to null stays null even when a newer version arrives with the old referrer.
+    const cleared = dealFormValues(deal({ version: 2, referredByPartyId: refA.id, referredByPartyName: refA.name }), null, { referredBy: null });
+    expect(cleared.referredBy).toBeNull();
+    // Picking a different referrer survives a version bump.
+    const changed = dealFormValues(deal({ version: 2, referredByPartyId: refA.id, referredByPartyName: refA.name }), null, { referredBy: refB });
+    expect(changed.referredBy).toBe(refB);
   });
 });
 

@@ -29,6 +29,9 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx';
+import { SignTeamDigestDialog } from '../components/sign/sign-team-digest-dialog.tsx';
+import { SignClosedRecoveryPanel } from '../components/sign/sign-closed-recovery-panel.tsx';
+import { SignExpiringLinksPanel } from '../components/sign/sign-expiring-links-panel.tsx';
 import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
 import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
@@ -2150,6 +2153,7 @@ export function SignEnvelopesPage() {
   const [drafterOpen, setDrafterOpen] = useState(false);
   const [drafterInitialKind, setDrafterInitialKind] = useState<SignStarterTemplateKind | undefined>(undefined);
   const [dossierOpen, setDossierOpen] = useState(false);
+  const [teamDigestOpen, setTeamDigestOpen] = useState(false);
   const [followupTarget, setFollowupTarget] = useState<{
     parentEnvelopeId: string;
     parentTitle: string;
@@ -3290,6 +3294,12 @@ export function SignEnvelopesPage() {
                 >
                   {t('dossier.openButton')}
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setTeamDigestOpen(true)}
+                  data-testid="sign-open-team-digest-btn"
+                >
+                  {t('teamDigest.openButton')}
+                </DropdownMenuItem>
                 {canWriteSign ? (
                   <>
                     <DropdownMenuItem
@@ -3816,6 +3826,23 @@ export function SignEnvelopesPage() {
                 {t('archiveOrganizer.exportCsvButton')}
               </Button>
             </div>
+          ) : null}
+          {tab === 'closed' ? (
+            <SignClosedRecoveryPanel
+              slug={slug}
+              canWriteSign={canWriteSign}
+              canAskVy={canAskVy}
+              onDuplicate={(item) => void handleDuplicateEnvelope(item)}
+              pendingDuplicateId={pendingRowAction?.kind === 'duplicate' ? pendingRowAction.id : null}
+            />
+          ) : null}
+          {tab === 'actionNeeded' ? (
+            <SignExpiringLinksPanel
+              slug={slug}
+              canWriteSign={canWriteSign}
+              canAskVy={canAskVy}
+              canManageEnvelope={(createdBy) => canManageEnvelope({ createdBy: createdBy ?? '' })}
+            />
           ) : null}
           {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
@@ -4627,6 +4654,16 @@ export function SignEnvelopesPage() {
           onOpenChange={setDossierOpen}
           orgSlug={slug || undefined}
           canUseVy={canAskVy}
+        />
+      ) : null}
+
+      {teamDigestOpen ? (
+        <SignTeamDigestDialog
+          open={teamDigestOpen}
+          onOpenChange={setTeamDigestOpen}
+          slug={slug}
+          canUseVy={canAskVy}
+          members={orgQuery.data?.members}
         />
       ) : null}
 

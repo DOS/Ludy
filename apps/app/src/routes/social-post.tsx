@@ -44,6 +44,7 @@ import { ReviewChecklistTicks } from '../components/social-review-checklist.tsx'
 import { checksFor, fullyTicked } from '../lib/social-review-checklist.ts';
 import { NoneLeftToReview, ReviewKeysHint, useReviewShortcuts } from '../components/social-review-keys.tsx';
 import { awaitsApprovalBy, firstUnticked, markReviewMove, takeReviewMove } from '../lib/social-review-keys.ts';
+import { approveVerbFor } from '../lib/social-review-verb.ts';
 import { SuggestEdit } from '../components/social-suggest.tsx';
 import { nextAfterDecision, nextPendingId, previousPendingId } from '../lib/review.ts';
 import { CampaignFindings, LabelPicker, useLabels } from '../components/social-labels.tsx';
@@ -57,11 +58,13 @@ import { ThreadSplitField } from '../components/social-thread-split.tsx';
 import { AdvancedOptions } from '../components/social-advanced-options.tsx';
 import { postStatus } from '../lib/social-post-status.ts';
 import { ProofreadProposal } from '../components/social-proofread.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { TextVariationsCard } from '../components/social-text-variations.tsx';
 import { ErrorText, Notice, PageCanvas, PageHeader, Spinner } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { clearDraft, loadDraft, saveDraft, type StoredDraft } from '../lib/social-draft.ts';
 import { readShareFragment } from '../lib/social-share.ts';
 import { canMoveToFront } from '../lib/social-queue-order.ts';
@@ -1693,10 +1696,13 @@ function UtmFields({ utm, onChange, disabled }: { utm: UtmTags | null; onChange:
 const REWRITES = ['shorten', 'formal', 'casual', 'translate_en', 'translate_vi', 'proofread'] as const;
 
 // An AI rewrite of a text (#583): a proposal shown next to the text, which the member takes or leaves. Taking it marks
-// the post as AI-assisted.
+// the post as AI-assisted. Results render in a ProposalSurface with CoworkerAttribution inside a role="status" region
+// so screen readers announce when the marketing coworker answers (DESIGN.md 5.6, #8204).
 // id: the box's id, which the note about a text going out again on a channel links to (#1156).
-function AiRewrite({ id, text, title, connectionId, onAccept }: { id?: string; text: string; title: string | null; connectionId?: string; onAccept: (next: { text: string; title: string | null }) => void }) {
+export function AiRewrite({ id, text, title, connectionId, onAccept }: { id?: string; text: string; title: string | null; connectionId?: string; onAccept: (next: { text: string; title: string | null }) => void }) {
   const t = useTranslations('social');
+  const tSurface = useTranslations('proposalSurface');
+  const marketingName = useCoworkerNames().marketing;
   const [action, setAction] = useState<(typeof REWRITES)[number]>('shorten');
   // The text the proposal was made from, and how: typed on since, it no longer fits and is not offered.
   const [asked, setAsked] = useState<{ text: string; title: string | null; action: (typeof REWRITES)[number] } | null>(null);
@@ -1708,57 +1714,92 @@ function AiRewrite({ id, text, title, connectionId, onAccept }: { id?: string; t
   });
   const outdated = rewrite.data !== undefined && asked?.text !== text;
   if (getConfig().aiEnabled !== true || !text.trim()) return null;
+  const rewriteLabel = t('aiRewrite', { name: marketingName });
   return (
-    <div id={id} className="space-y-2 rounded-lg border border-dashed p-2">
+    <div id={id} className="space-y-2 rounded-lg border border-dashed p-2.5" data-testid="ai-rewrite-box">
       <div className="flex flex-wrap items-center gap-2">
-        <NativeSelect size="sm" value={action} aria-label={t('aiRewrite')} onChange={(e) => setAction(e.target.value as (typeof REWRITES)[number])}>
+        <NativeSelect size="sm" value={action} aria-label={rewriteLabel} onChange={(e) => setAction(e.target.value as (typeof REWRITES)[number])}>
           {REWRITES.map((a) => (
             <NativeSelectOption key={a} value={a}>
               {t(`aiRewrites.${a}`)}
             </NativeSelectOption>
           ))}
         </NativeSelect>
-        <Button variant="outline" size="sm" disabled={rewrite.isPending} onClick={() => rewrite.mutate()}>
-          {rewrite.isPending ? <Spinner className="text-current" /> : null}
-          {t('aiRewrite')}
+        <Button variant="outline" size="sm" loading={rewrite.isPending} disabled={rewrite.isPending} onClick={() => rewrite.mutate()}>
+          {rewriteLabel}
         </Button>
       </div>
       {rewrite.error && <ErrorText>{errorMessage(rewrite.error)}</ErrorText>}
-      {rewrite.data && asked?.action === 'proofread' && (
-        <ProofreadProposal
-          before={{ text: asked.text, title: asked.title }}
-          after={rewrite.data}
-          outdated={outdated}
-          onApply={() => {
-            onAccept(rewrite.data);
-            rewrite.reset();
-          }}
-          onDiscard={() => rewrite.reset()}
-        />
-      )}
-      {rewrite.data && asked?.action !== 'proofread' && (
-        <div className="space-y-2">
-          {rewrite.data.title && <p className="text-sm font-medium text-foreground">{rewrite.data.title}</p>}
-          <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">{rewrite.data.text}</p>
-          <p className="text-xs text-subtle-foreground">{t(outdated ? 'aiRewriteOutdated' : 'aiRewriteHint')}</p>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              disabled={outdated}
-              onClick={() => {
-                onAccept(rewrite.data);
-                rewrite.reset();
-              }}
-            >
-              {t('aiRewriteUse')}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => rewrite.reset()}>
-              {t('aiRewriteDrop')}
-            </Button>
-          </div>
-        </div>
-      )}
+      <div role="status" aria-live="polite" aria-atomic="false" data-testid="ai-rewrite-result">
+        {rewrite.data && (
+          <ProposalSurface proposed className="space-y-2.5 p-3" data-testid="ai-rewrite-proposal">
+            <CoworkerAttribution
+              coworker="marketing"
+              badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+              badgeVariant="proposal"
+              tag="ai"
+            />
+            {asked?.action === 'proofread' ? (
+              <ProofreadProposal
+                before={{ text: asked.text, title: asked.title }}
+                after={rewrite.data}
+                outdated={outdated}
+                coworkerName={marketingName}
+                onApply={() => {
+                  onAccept(rewrite.data);
+                  rewrite.reset();
+                }}
+                onDiscard={() => rewrite.reset()}
+              />
+            ) : (
+              <div className="space-y-2">
+                {rewrite.data.title && <p className="text-sm font-medium text-foreground">{rewrite.data.title}</p>}
+                <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">{rewrite.data.text}</p>
+                <p className="text-xs text-subtle-foreground">
+                  {t(outdated ? 'aiRewriteOutdated' : 'aiRewriteHint', { name: marketingName })}
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    disabled={outdated}
+                    onClick={() => {
+                      onAccept(rewrite.data);
+                      rewrite.reset();
+                    }}
+                  >
+                    {t('aiRewriteUse')}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => rewrite.reset()}>
+                    {t('aiRewriteDrop')}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </ProposalSurface>
+        )}
+      </div>
     </div>
+  );
+}
+
+// Attribution banner for a post drafted or assisted by the org's marketing coworker (DESIGN.md 5.6, #8204).
+// Keys on origin/tainted so posts drafted through MCP show the same ProposalSurface and coworker attribution.
+export function PostAiBanner({ origin, tainted, proposed = true }: { origin: string; tainted: boolean; proposed?: boolean }) {
+  const t = useTranslations('social');
+  const tSurface = useTranslations('proposalSurface');
+  const marketingName = useCoworkerNames().marketing;
+  if (origin !== 'ai' && !tainted) return null;
+  const isAiOrigin = origin === 'ai';
+  return (
+    <ProposalSurface proposed={proposed} className="mb-4" data-testid="post-ai-banner">
+      <CoworkerAttribution
+        coworker="marketing"
+        badgeLabel={tSurface(isAiOrigin ? 'draftLabels.draftedBy' : 'draftLabels.assistedBy', { name: marketingName })}
+        badgeVariant="proposal"
+        source={t(isAiOrigin ? 'aiBadgeHint' : 'aiAssistedHint', { name: marketingName })}
+        tag="ai"
+      />
+    </ProposalSurface>
   );
 }
 
@@ -2511,8 +2552,7 @@ function HashtagSuggestions({ text, connectionId, onPick, onAiUsed }: { text: st
           </button>
         ))}
         {canAsk && (
-          <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={ai.isPending} onClick={() => ai.mutate()}>
-            {ai.isPending ? <Spinner className="text-current" /> : null}
+          <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" loading={ai.isPending} disabled={ai.isPending} onClick={() => ai.mutate()}>
             {t('hashtagsAi')}
           </Button>
         )}
@@ -2888,14 +2928,12 @@ export function SocialComposePage() {
             <Button variant="outline" size="lg" disabled={chosen.length === 0 || create.isPending} aria-describedby={chosen.length === 0 ? whyId : undefined} onClick={() => create.mutate('draft')}>
               {t('saveDraft')}
             </Button>
-            <Button size="lg" variant={oneStep && when !== 'draft' ? 'outline' : 'default'} disabled={chosen.length === 0 || blocking || create.isPending} aria-describedby={why ? whyId : undefined} onClick={() => create.mutate('submit')}>
-              {create.isPending && create.variables === 'submit' ? <Spinner className="text-current" /> : null}
+            <Button size="lg" variant={oneStep && when !== 'draft' ? 'outline' : 'default'} loading={create.isPending && create.variables === 'submit'} disabled={chosen.length === 0 || blocking || create.isPending} aria-describedby={why ? whyId : undefined} onClick={() => create.mutate('submit')}>
               {t('saveAndSubmit')}
             </Button>
             {/* The button names what happens and when (#3653); a draft with no time has no one-step button. */}
             {oneStep && when !== 'draft' && (
-              <Button size="lg" disabled={chosen.length === 0 || blocking || create.isPending || (when === 'time' && !chosenTime)} aria-describedby={why || publishWhy ? whyId : undefined} onClick={() => create.mutate('publish')} title={t('publishNowHint')}>
-                {create.isPending && create.variables === 'publish' ? <Spinner className="text-current" /> : null}
+              <Button size="lg" loading={create.isPending && create.variables === 'publish'} disabled={chosen.length === 0 || blocking || create.isPending || (when === 'time' && !chosenTime)} aria-describedby={why || publishWhy ? whyId : undefined} onClick={() => create.mutate('publish')} title={t('publishNowHint')}>
                 {when === 'queue' ? t('publishInQueue') : chosenTime ? t('publishAt', { time: f.time(chosenTime), date: dayMonth(chosenTime, locale) }) : t('publishNow')}
               </Button>
             )}
@@ -2941,6 +2979,7 @@ export function SocialComposePage() {
                 <Button
                   size="sm"
                   variant="outline"
+                  loading={aiDraft.isPending && aiDraft.variables === shared.link}
                   disabled={chosen.length === 0 || aiDraft.isPending}
                   onClick={() => {
                     const link = shared.link as string;
@@ -2949,7 +2988,6 @@ export function SocialComposePage() {
                     aiDraft.mutate(link);
                   }}
                 >
-                  {aiDraft.isPending && aiDraft.variables === shared.link ? <Spinner className="text-current" /> : null}
                   {t('share.aiFromLink')}
                 </Button>
               )}
@@ -3062,10 +3100,10 @@ export function SocialComposePage() {
                 <Button
                   variant="outline"
                   size="sm"
+                  loading={aiDraft.isPending}
                   disabled={(!brief.trim() && !source && sentPhotos.length === 0 && !mailId) || (mailId !== null && !mail) || (sourceUrl.trim() !== '' && !source) || (photoMode && sentPhotos.length === 0) || chosen.length === 0 || aiDraft.isPending}
                   onClick={() => aiDraft.mutate(undefined)}
                 >
-                  {aiDraft.isPending ? <Spinner className="text-current" /> : null}
                   {t(photoMode ? 'aiPhotos.draft' : 'aiDraft')}
                 </Button>
                 {aiDraft.error && <ErrorText>{errorMessage(aiDraft.error)}</ErrorText>}
@@ -3185,7 +3223,7 @@ function plannedRemoval(v: Variant): string | null {
 
 // rewriteTarget: the AI rewrite box of the text a channel sends, when the reviewer may use it (#1156).
 // onApproved: after an approval through *Duyệt và sang bài tiếp* or the A shortcut, opens the next post (#1221).
-function ReviewPanel({
+export function ReviewPanel({
   post,
   names,
   onDone,
@@ -3302,7 +3340,7 @@ function ReviewPanel({
       {decide.error && <ErrorText>{errorMessage(decide.error)}</ErrorText>}
       <div className="flex flex-wrap gap-2">
         <Button size="lg" disabled={!canApprove} onClick={() => decide.mutate('approved')}>
-          {t('approve')}
+          {t(`approveVerb.${approveVerbFor(approvable.length > 0 ? approvable : waiting, { archived: post.archivedAt !== null })}`)}
         </Button>
         {/* The same approval, then the next post waiting for this reviewer, or the end of the list (#1221). */}
         {onApproved && (
@@ -4331,8 +4369,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
               {t('back')}
             </Link>
             {editable && (
-              <Button variant="outline" size="lg" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
-                {save.isPending ? <Spinner className="text-current" /> : null}
+              <Button variant="outline" size="lg" loading={save.isPending} disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
                 {t('save')}
               </Button>
             )}
@@ -4342,14 +4379,13 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
               </Button>
             )}
             {canWrite && (
-              <Button variant="outline" size="lg" disabled={dirty || duplicate.isPending} title={dirty ? t('saveFirst') : t('duplicateHint')} onClick={() => duplicate.mutate()}>
-                {duplicate.isPending ? <Spinner className="text-current" /> : null}
+              <Button variant="outline" size="lg" loading={duplicate.isPending} disabled={dirty || duplicate.isPending} title={dirty ? t('saveFirst') : t('duplicateHint')} onClick={() => duplicate.mutate()}>
                 {t('duplicate')}
               </Button>
             )}
             {archiver && !archived && (
               <ConfirmDialog
-                render={<Button variant="outline" size="lg" title={dirty ? t('saveFirst') : blocked ? t(`archive.blocked.${blocked}`) : t('archive.hint')} />}
+                render={<Button loading={archive.isPending} variant="outline" size="lg" title={dirty ? t('saveFirst') : blocked ? t(`archive.blocked.${blocked}`) : t('archive.hint')} />}
                 disabled={dirty || blocked !== null || archive.isPending}
                 title={t('archive.title')}
                 description={t('archive.confirm')}
@@ -4357,7 +4393,6 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
                 destructive
                 onConfirm={() => archive.mutate()}
               >
-                {archive.isPending ? <Spinner className="text-current" /> : null}
                 {t('archive.action')}
               </ConfirmDialog>
             )}
@@ -4368,8 +4403,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-foreground" role="status" data-testid="post-archived">
           <span>{t('archive.banner', { when: f.dateTime(p.archivedAt ?? p.updatedAt) })}</span>
           {archiver && (
-            <Button variant="outline" size="sm" disabled={unarchive.isPending} onClick={() => unarchive.mutate()}>
-              {unarchive.isPending ? <Spinner className="text-current" /> : null}
+            <Button variant="outline" size="sm" loading={unarchive.isPending} disabled={unarchive.isPending} onClick={() => unarchive.mutate()}>
               {t('archive.restore')}
             </Button>
           )}
@@ -4413,12 +4447,11 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
           <ErrorText>{error ? errorMessage(error) : flash}</ErrorText>
         </div>
       )}
-      {(p.origin === 'ai' || p.tainted) && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border bg-muted px-4 py-3 text-sm text-foreground">
-          <Badge variant="secondary">{t(p.origin === 'ai' ? 'aiBadge' : 'aiAssistedBadge')}</Badge>
-          <span>{t(p.origin === 'ai' ? 'aiBadgeHint' : 'aiAssistedHint')}</span>
-        </div>
-      )}
+      <PostAiBanner
+        origin={p.origin}
+        tainted={p.tainted}
+        proposed={p.variants.length === 0 || p.variants.some((v) => v.status === 'draft' || v.status === 'in_review' || v.status === 'changes_requested')}
+      />
       {p.idea && (
         <div className="mb-4 rounded-xl border bg-muted px-4 py-3 text-sm text-foreground">
           {t('ideas.madeFrom')}{' '}
