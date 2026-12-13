@@ -11,10 +11,17 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '@ludy/db/migrate';
-import { PERSONAL_DATA_COLUMNS, type PersonalDataColumn, type PersonalDataHandling, type PersonalDataKind } from '@ludy/kernel';
-import { DATA_CLASSES, columns, type DataClass, type ModuleManifest } from '@ludy/kernel-contract';
+import {
+  PERSONAL_DATA_COLUMNS,
+  PERSONAL_DATA_EXEMPT_COLUMNS,
+  PERSONAL_DATA_PENDING,
+  PERSONAL_DATA_REVERSE_CHECK_SCHEMAS,
+  SEALED_COLUMNS,
+} from '@ludy/kernel';
+import { DATA_CLASSES, columns, type ModuleManifest } from '@ludy/kernel-contract';
 import { commandTargetTypes, entityProblems, numberingCalls, type NumberingCall } from './manifest-entities.ts';
 import { MODULE_MANIFESTS, permissionProblems, sqlPermissionUses, staticPermissionUses, type Grant, type Manifests, type PermissionUse } from './manifest-permissions.ts';
+import { classifiedColumns, personalDataManifestProblems } from './manifest-personal-data.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -73,36 +80,6 @@ const MANIFESTS: Manifests = {
   ...MODULE_MANIFESTS,
 };
 const suite = ADMIN ? describe : describe.skip;
-
-// What the PDPL registry's kinds allow as a column's class (#923): personal data the registry erases or keeps is never
-// internal. The handlings for data that is not a person's (the org's own identity, a keyed hash, a name that only looks
-// personal) leave the class free.
-const CLASS_OF_KIND: Record<PersonalDataKind, readonly DataClass[]> = {
-  email: ['contact'],
-  phone: ['contact'],
-  address: ['contact'],
-  email_list: ['contact'],
-  name: ['pii'],
-  tax_code: ['national_id', 'national_id_if_individual'],
-  // Free text a person wrote (a note's body, #1678), or optional free-text contact fields (job_title, website, #6495).
-  free_text: ['pii', 'contact'],
-  // A bank account number (#2402).
-  account_number: ['payment'],
-  national_id: ['national_id'],
-  other: ['pii', 'contact', 'payment', 'national_id', 'national_id_if_individual', 'sensitive'],
-};
-const PERSONAL_HANDLINGS: readonly PersonalDataHandling[] = ['erase', 'keep_legal', 'keep_record'];
-
-// schema.table.column -> class, from every manifest.
-function classified(): Map<string, { cls: DataClass; file: string }> {
-  const out = new Map<string, { cls: DataClass; file: string }>();
-  for (const { manifest, file } of Object.values(MANIFESTS)) {
-    for (const [schema, tables] of Object.entries(manifest.tables)) {
-      for (const [table, cols] of Object.entries(tables)) for (const [col, cls] of Object.entries(cols)) out.set(`${schema}.${table}.${col}`, { cls, file });
-    }
-  }
-  return out;
-}
 
 suite('module manifests against the catalog (#1588, #1599)', () => {
   const dbName = `ludy_test_manifest_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -240,7 +217,7 @@ suite('module manifests against the catalog (#1588, #1599)', () => {
 
   it('classifies every column of every crove_* table, and no column that does not exist (plan §5.2)', () => {
     expect(columnRows.length).toBeGreaterThan(1000);
-    const known = classified();
+    const known = classifiedColumns(MANIFESTS);
     const tableFile = new Map<string, string>();
     for (const { manifest, file } of Object.values(MANIFESTS)) for (const [schema, tables] of Object.entries(manifest.tables)) for (const t of Object.keys(tables)) tableFile.set(`${schema}.${t}`, file);
     const unclassified = columnRows
@@ -252,17 +229,16 @@ suite('module manifests against the catalog (#1588, #1599)', () => {
     expect(stale, 'classified columns the migrations do not create: remove them').toEqual([]);
   });
 
-  it('agrees with the personal-data registry (#923)', () => {
-    const known = classified();
-    const wrong: string[] = [];
-    for (const [key, entry] of Object.entries(PERSONAL_DATA_COLUMNS) as Array<[string, PersonalDataColumn]>) {
-      const cls = known.get(key)?.cls;
-      if (!cls) continue; // A missing column fails the registry's own invariant test.
-      const handlings = [entry.handling, ...(entry.override ? [entry.override.handling] : [])];
-      if (!handlings.some((h) => PERSONAL_HANDLINGS.includes(h))) continue;
-      if (!CLASS_OF_KIND[entry.kind].includes(cls)) wrong.push(`${key}: ${cls}, but the registry holds it as ${entry.kind} (${entry.handling}); expected ${CLASS_OF_KIND[entry.kind].join(' or ')}`);
-    }
-    expect(wrong, 'personal data classified as something else').toEqual([]);
+  it('agrees with the personal-data registry in both directions (#923, #6736)', () => {
+    // Control-plane tables are not tenant data and are excluded from the personal-data registry (personal-data.ts).
+    const problems = personalDataManifestProblems(classifiedColumns(MODULE_MANIFESTS), {
+      columns: PERSONAL_DATA_COLUMNS,
+      sealed: SEALED_COLUMNS,
+      pending: PERSONAL_DATA_PENDING,
+      exempt: PERSONAL_DATA_EXEMPT_COLUMNS,
+      reverseCheckSchemas: PERSONAL_DATA_REVERSE_CHECK_SCHEMAS,
+    });
+    expect(problems, 'personal-data manifest and registry mismatches').toEqual([]);
   });
 
   it('declares every permission a role grants or something checks, with the seeded rows as its default roles (#1630)', () => {
