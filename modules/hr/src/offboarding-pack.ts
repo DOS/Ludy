@@ -1122,14 +1122,9 @@ async function computeOffboardingPack(
     bucket.pit = bucket.pit.plus(money(line.pit ?? '0'));
     bucket.net = bucket.net.plus(money(line.net ?? '0'));
     if (line.inputs !== null && line.inputs !== undefined) {
-      try {
-        const parsedInputs = zHrPayrollInputs.parse(line.inputs);
-        if (parsedInputs.advance) bucket.advanceDed = bucket.advanceDed.plus(money(parsedInputs.advance));
-        for (const ded of parsedInputs.deductions) {
-          if (ded.kind === 'advance') bucket.advanceDed = bucket.advanceDed.plus(money(ded.amount));
-        }
-      } catch {
-        // Ignore malformed legacy inputs json
+      const parsedInputs = zHrPayrollInputs.safeParse(line.inputs);
+      if (parsedInputs.success && parsedInputs.data.advance) {
+        bucket.advanceDed = bucket.advanceDed.plus(money(parsedInputs.data.advance));
       }
     }
     payrollByEmp.set(line.employee_id, bucket);

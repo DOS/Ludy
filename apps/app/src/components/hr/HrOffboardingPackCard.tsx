@@ -523,27 +523,27 @@ export function HrOffboardingPackCard({
       </Alert>
 
       {actionNotice && (
-        <Notice tone="ok" className="mt-3" data-testid="hr-offboarding-pack-action-notice">
-          {actionNotice}
-        </Notice>
+        <div className="mt-3" data-testid="hr-offboarding-pack-action-notice">
+          <Notice>{actionNotice}</Notice>
+        </div>
       )}
 
       {localValidationError && (
-        <ErrorText className="mt-3" data-testid="hr-offboarding-pack-error">
-          {localValidationError}
-        </ErrorText>
+        <div className="mt-3" data-testid="hr-offboarding-pack-error">
+          <ErrorText>{localValidationError}</ErrorText>
+        </div>
       )}
 
       {Boolean(activeError) && isStepUpRequired(activeError) && (
         <div className="mt-3">
-          <StepUpPrompt onVerified={() => settleMut.reset()} />
+          <StepUpPrompt action={t('settleConfirmBtn')} onVerified={() => settleMut.reset()} />
         </div>
       )}
 
       {Boolean(activeError) && !isStepUpRequired(activeError) && (
-        <ErrorText className="mt-3" data-testid="hr-offboarding-pack-error">
-          {errorMessage(activeError)}
-        </ErrorText>
+        <div className="mt-3" data-testid="hr-offboarding-pack-error">
+          <ErrorText>{errorMessage(activeError)}</ErrorText>
+        </div>
       )}
     </Card>
   );

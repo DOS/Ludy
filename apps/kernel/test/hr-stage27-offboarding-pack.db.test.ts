@@ -296,7 +296,7 @@ suite('HR Stage 27 (S27-2) Atomic Settle-and-Close & 4-Sheet Offboarding Pack (.
       asUser(adminId),
     );
     await exec(
-      'hr.salary_advance.request',
+      'hr.self.salary_advance.submit',
       {
         month: '2026-08',
         amount: '2000000',

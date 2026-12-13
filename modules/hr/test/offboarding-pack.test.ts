@@ -178,6 +178,7 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
           pit: '450000',
           breakdown: {
             insurance: {
+              suspended: null,
               funds: [
                 { fund: 'retirement_death', wage: '20000000', employee: '1600000', employer: '2800000' },
                 { fund: 'sickness_maternity', wage: '20000000', employee: '0', employer: '600000' },
@@ -186,7 +187,16 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
                 { fund: 'unemployment', wage: '20000000', employee: '200000', employer: '200000' },
               ],
             },
-            tax: { assessableIncome: '6900000' },
+            tax: {
+              mode: 'progressive',
+              exemptMealCash: '0',
+              exemptOvertime: '0',
+              exemptNightWork: '0',
+              personalDeduction: '11000000',
+              dependentDeduction: '0',
+              pensionDeduction: '0',
+              assessableIncome: '6900000',
+            },
           },
           adjustsMonth: null,
         },
@@ -204,6 +214,7 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
           pit: '450000',
           breakdown: {
             insurance: {
+              suspended: null,
               funds: [
                 { fund: 'retirement_death', wage: '20000000', employee: '1600000', employer: '2800000' },
                 { fund: 'sickness_maternity', wage: '20000000', employee: '0', employer: '600000' },
@@ -212,7 +223,16 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
                 { fund: 'unemployment', wage: '20000000', employee: '200000', employer: '200000' },
               ],
             },
-            tax: { assessableIncome: '6900000' },
+            tax: {
+              mode: 'progressive',
+              exemptMealCash: '0',
+              exemptOvertime: '0',
+              exemptNightWork: '0',
+              personalDeduction: '11000000',
+              dependentDeduction: '0',
+              pensionDeduction: '0',
+              assessableIncome: '6900000',
+            },
           },
           adjustsMonth: null,
         },
@@ -228,6 +248,7 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
           pit: '120000',
           breakdown: {
             insurance: {
+              suspended: null,
               funds: [
                 { fund: 'retirement_death', wage: '15000000', employee: '1200000', employer: '2100000' },
                 { fund: 'sickness_maternity', wage: '15000000', employee: '0', employer: '450000' },
@@ -236,7 +257,16 @@ describe('HR Stage 27 (S27-2) offboarding-pack unit logic (#8651)', () => {
                 { fund: 'unemployment', wage: '15000000', employee: '150000', employer: '150000' },
               ],
             },
-            tax: { assessableIncome: '2425000' },
+            tax: {
+              mode: 'progressive',
+              exemptMealCash: '0',
+              exemptOvertime: '0',
+              exemptNightWork: '0',
+              personalDeduction: '11000000',
+              dependentDeduction: '0',
+              pensionDeduction: '0',
+              assessableIncome: '2425000',
+            },
           },
           adjustsMonth: null,
         },
