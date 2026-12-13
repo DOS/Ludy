@@ -426,4 +426,108 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
     expect(executed).not.toContain('kernel.file.upload.admit');
     expect(executed).not.toContain('kernel.meeting_platform.import.claim_failed');
   });
+
+  for (const client of ['extension', 'desktop'] as const) {
+    it(`http.ts: POST /api/meetings/:id/media with ${client} token counts against the org upload cap and refuses UPLOAD_LIMIT_REACHED (#7256)`, async () => {
+      const orgId = randomUUID();
+      const meetingId = randomUUID();
+      const tokenId = randomUUID();
+      const userId = randomUUID();
+      const user = makeUser({
+        userId,
+        sessionId: '',
+        extension: { tokenId, orgId, userId, scopes: ['meetings'], expiresAt: new Date(Date.now() + 86_400_000).toISOString(), client },
+      });
+      const store = makeMemoryStore();
+      const executed: Array<{ name: string; input: unknown; actor: unknown }> = [];
+      const runtime = {
+        installed: () => true,
+        modules: () => ['kernel', 'meetings'],
+        query: vi.fn(async (name: string) => {
+          if (name === 'meetings.meeting.extension_status') return { keepVideo: false, liveNotes: false };
+          throw new Error(`unexpected query: ${name}`);
+        }),
+        execute: vi.fn(async (name: string, input: unknown, opts?: { actor?: unknown }) => {
+          executed.push({ name, input, actor: opts?.actor });
+          if (name === 'kernel.file.upload.admit') throw REFUSED;
+          throw new Error(`unexpected command: ${name}`);
+        }),
+      } as unknown as Runtime;
+
+      const broker = { id: 'test', keyId: 'k1', deriveKey: () => Buffer.alloc(32, 7) } as unknown as CredentialBroker;
+      const config = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' });
+      const app = createHttpApp({ config, runtime, store, broker, authenticate: async () => user, pool: {} as pg.Pool, aiEnabled: false });
+
+      const res = await app.request(`/api/meetings/${meetingId}/media?kind=audio`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer crx_test',
+          'content-type': 'audio/ogg',
+          'content-length': String(SAMPLE_OGG.length),
+        },
+        body: SAMPLE_OGG,
+      });
+      expect(res.status).toBe(429);
+      expect(await res.json()).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED' });
+      expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect(store.putCalls).toEqual([]);
+      expect(executed).toHaveLength(1);
+      expect(executed[0]).toMatchObject({
+        name: 'kernel.file.upload.admit',
+        input: { sizeBytes: SAMPLE_OGG.length },
+        actor: { type: 'user', userId: user.userId, extension: { tokenId, scopes: ['meetings'], client } },
+      });
+    });
+
+    it(`http.ts: POST /api/meetings/:id/live-chunk with ${client} token counts against the org upload cap and refuses UPLOAD_LIMIT_REACHED (#7256)`, async () => {
+      const orgId = randomUUID();
+      const meetingId = randomUUID();
+      const tokenId = randomUUID();
+      const userId = randomUUID();
+      const user = makeUser({
+        userId,
+        sessionId: '',
+        extension: { tokenId, orgId, userId, scopes: ['meetings'], expiresAt: new Date(Date.now() + 86_400_000).toISOString(), client },
+      });
+      const store = makeMemoryStore();
+      const executed: Array<{ name: string; input: unknown; actor: unknown }> = [];
+      const runtime = {
+        installed: () => true,
+        modules: () => ['kernel', 'meetings'],
+        query: vi.fn(async (name: string) => {
+          if (name === 'meetings.meeting.extension_status') return { keepVideo: false, liveNotes: true };
+          throw new Error(`unexpected query: ${name}`);
+        }),
+        execute: vi.fn(async (name: string, input: unknown, opts?: { actor?: unknown }) => {
+          executed.push({ name, input, actor: opts?.actor });
+          if (name === 'kernel.file.upload.admit') throw REFUSED;
+          throw new Error(`unexpected command: ${name}`);
+        }),
+      } as unknown as Runtime;
+
+      const broker = { id: 'test', keyId: 'k1', deriveKey: () => Buffer.alloc(32, 7) } as unknown as CredentialBroker;
+      const config = loadConfig({ DATABASE_URL: 'postgres://localhost/x', AUTH_JWT_SECRET: SECRET, AUTH_ISSUER: 'crove-auth', WEB_DIST: '/nonexistent' });
+      const app = createHttpApp({ config, runtime, store, broker, authenticate: async () => user, pool: {} as pg.Pool, aiEnabled: false });
+
+      const res = await app.request(`/api/meetings/${meetingId}/live-chunk?seq=0&lengthSeconds=15`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer crx_test',
+          'content-type': 'audio/ogg',
+          'content-length': String(SAMPLE_OGG.length),
+        },
+        body: SAMPLE_OGG,
+      });
+      expect(res.status).toBe(429);
+      expect(await res.json()).toMatchObject({ code: 'UPLOAD_LIMIT_REACHED' });
+      expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect(store.putCalls).toEqual([]);
+      expect(executed).toHaveLength(1);
+      expect(executed[0]).toMatchObject({
+        name: 'kernel.file.upload.admit',
+        input: { sizeBytes: SAMPLE_OGG.length },
+        actor: { type: 'user', userId: user.userId, extension: { tokenId, scopes: ['meetings'], client } },
+      });
+    });
+  }
 });

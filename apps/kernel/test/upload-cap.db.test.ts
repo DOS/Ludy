@@ -3,14 +3,14 @@
 // sliding 24 hours before a path writes a blob, reserves them under a per-org lock, refuses past the limit with
 // UPLOAD_LIMIT_REACHED and a Vietnamese message that says when uploads open again, and adds nothing for a file the org
 // already stores. Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run makes its own database.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { Runtime, fileKey, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime, fileKey, sha256Hex, type UserActor } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -190,5 +190,80 @@ suite('the per-org upload cap on PostgreSQL (#7253)', () => {
     const reopened = await begin();
     expect(reopened.uploadId).toMatch(/^[0-9a-f-]{36}$/);
     expect(await grantCount()).toBe(2);
+  });
+
+  it('counts browser extension and desktop meetings-scoped uploads in the shared org cap and refuses sha256 or non-meetings scopes (#7256)', async () => {
+    const o = await org();
+    const insertToken = async (id: string, scopes: readonly string[], client: 'extension' | 'desktop') => {
+      await admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, client, created_at, expires_at, created_by)
+           VALUES ($1, $2, $3, $4, 'Test device', $5::text[], $6, now(), now() + interval '30 days', $3)`,
+          [o.orgId, id, o.owner, createHash('sha256').update(randomBytes(32)).digest(), [...scopes], client],
+        ),
+      );
+    };
+    const extActor = (tokenId: string, scopes: readonly string[], client: 'extension' | 'desktop'): UserActor => ({
+      type: 'user',
+      userId: o.owner,
+      aal: 'aal1',
+      mfaAt: null,
+      extension: { tokenId, scopes, client },
+    });
+
+    const extToken = randomUUID();
+    const desktopToken = randomUUID();
+    const notesToken = randomUUID();
+    const zeroScopeDesktop = randomUUID();
+    await insertToken(extToken, ['meetings'], 'extension');
+    await insertToken(desktopToken, ['meetings'], 'desktop');
+    await insertToken(notesToken, ['notes'], 'extension');
+    await insertToken(zeroScopeDesktop, [], 'desktop');
+
+    // Extension and desktop meetings-scoped tokens share the org's 24-hour cap with browser sessions.
+    expect(await rt.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes: 4 * MB }, { actor: extActor(extToken, ['meetings'], 'extension'), orgId: o.orgId })).toEqual({ counted: true });
+    expect(await rt.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes: 4 * MB }, { actor: extActor(desktopToken, ['meetings'], 'desktop'), orgId: o.orgId })).toEqual({ counted: true });
+    expect(await usedBytes(o.orgId)).toBe(8 * MB);
+
+    // Passing the cap is refused for both extension and desktop tokens, and reserves nothing.
+    await expect(
+      rt.execute('kernel.file.upload.admit', { sizeBytes: 3 * MB }, { actor: extActor(extToken, ['meetings'], 'extension'), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+    await expect(
+      rt.execute('kernel.file.upload.admit', { sizeBytes: 3 * MB }, { actor: extActor(desktopToken, ['meetings'], 'desktop'), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+    expect(await usedBytes(o.orgId)).toBe(8 * MB);
+
+    // Defense-in-depth: extension/desktop actors cannot pass sha256 (even for a file already stored in the org).
+    const existingBytes = new TextEncoder().encode(`%PDF-1.4 ${randomUUID()}`);
+    const existingHash = sha256Hex(existingBytes);
+    await rt.execute(
+      'kernel.file.ingest',
+      { filename: 'stored.pdf', contentType: 'application/pdf', sizeBytes: existingBytes.byteLength, sha256: existingHash, storageKey: fileKey(o.orgId, existingHash), generation: `content:${existingHash}`, source: 'upload' },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    await expect(
+      rt.execute('kernel.file.upload.admit', { sizeBytes: 1 * MB, sha256: existingHash }, { actor: extActor(extToken, ['meetings'], 'extension'), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'extension_scope' } });
+    await expect(
+      rt.execute('kernel.file.upload.admit', { sizeBytes: 1 * MB, sha256: existingHash }, { actor: extActor(desktopToken, ['meetings'], 'desktop'), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'extension_scope' } });
+
+    // Non-meetings extension and zero-scope desktop tokens stay refused.
+    await expect(
+      rt.execute('kernel.file.upload.admit', { sizeBytes: 1024 }, { actor: extActor(notesToken, ['notes'], 'extension'), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'extension_scope' } });
+    await expect(
+      rt.execute('kernel.file.upload.admit', { sizeBytes: 1024 }, { actor: extActor(zeroScopeDesktop, [], 'desktop'), orgId: o.orgId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403, details: { rule: 'extension_scope' } });
+
+    // Audit rows name the extension/desktop token on ok admissions.
+    const audited = await admin(async (c) =>
+      (await c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE command = 'kernel.file.upload.admit' AND org_id = $1 AND outcome = 'ok'`,
+        [o.orgId],
+      )).rows.map((r) => r.detail.extensionToken),
+    );
+    expect(audited).toEqual(expect.arrayContaining([extToken, desktopToken]));
   });
 });
