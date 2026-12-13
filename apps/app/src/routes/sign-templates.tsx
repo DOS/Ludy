@@ -105,6 +105,7 @@ import {
 } from '../lib/sign-fields.ts';
 import { buildDirectSigningUrl, buildPublicHubUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { evaluateBulkTemplateEligibility } from '../lib/sign-bulk-csv.ts';
+import { shouldDropDeepLinkedTemplate } from '../lib/sign-templates-search.ts';
 import { toast } from '../lib/toast.ts';
 
 type TemplateFilterTab = 'all' | 'active' | 'draft' | 'archived';
@@ -1706,6 +1707,20 @@ export function SignTemplatesPage() {
     refetchInterval: (query) => shouldPollTemplateDetail(query.state.data),
   });
 
+  // A deep-linked UUID the org cannot read is let go once the list loaded without it (#8486).
+  const dropDeepLinkedTemplate = shouldDropDeepLinkedTemplate({
+    pendingId: pendingCreatedIdRef.current,
+    selectedId,
+    listLoaded: listQuery.isSuccess,
+    listIds: items.map((item) => item.id),
+    detailError: detailQuery.error,
+  });
+  useEffect(() => {
+    if (!dropDeepLinkedTemplate) return;
+    pendingCreatedIdRef.current = null;
+    setSelectedId(items[0]?.id ?? null);
+  }, [dropDeepLinkedTemplate, items]);
+
   const detail = detailQuery.data ?? null;
   const detailMergeVars = detail?.template.mergeVariables ?? [];
 
@@ -2142,7 +2157,7 @@ export function SignTemplatesPage() {
   });
 
   const vySuggestFieldsMutation = useMutation({
-    mutationFn: (input: { templateId: string; language: 'vi' | 'en' }) =>
+    mutationFn: (input: { templateId: string; language: 'vi' | 'en'; omitTitle?: boolean }) =>
       signApi.suggestTemplateFields(input),
     onSuccess: (res, vars) => {
       setVySuggestedFields({
@@ -3493,6 +3508,9 @@ export function SignTemplatesPage() {
                               vySuggestFieldsMutation.mutate({
                                 templateId: detail.template.id,
                                 language: locale === 'en' ? 'en' : 'vi',
+                                // A template title often names a past counterparty;
+                                // Vy gets a neutral title instead (#8426, #8486).
+                                omitTitle: true,
                               })
                             }
                             data-testid="template-vy-suggest-fields-btn"

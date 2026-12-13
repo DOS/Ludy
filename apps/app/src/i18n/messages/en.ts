@@ -36383,6 +36383,7 @@ export const en = {
       inviteHint: 'Copied from the sent contract and may name the counterparty. Review or clear them before saving.',
       subjectLabel: 'Invitation subject (optional)',
       messageLabel: 'Invitation message (optional)',
+      messageTooLongHint: 'The message is longer than {max} characters, so the template keeps only the first {max}. Shorten it if needed.',
       clearInviteButton: 'Clear subject and message',
       submitLabel: 'Save as template',
       submittingLabel: 'Saving template...',
@@ -36468,6 +36469,7 @@ export const en = {
       duplicateWarning: 'This number is already used by "{title}". Check it to avoid a duplicate.',
       numberInTitleHint: 'The contract number is added to the start of the envelope title so the register can read it.',
       truncatedHint: 'The suggestion only counts the newest envelopes; check it in the contract number register.',
+      visibilityHint: 'Some HR contracts other people created are hidden from you, so some numbers may be missing.',
     },
     peek: {
       inspect: 'Inspect',
@@ -38490,6 +38492,7 @@ export const en = {
       expiredOn: 'Expired on {date}',
       voidedOn: 'Voided on {date}',
       amountLabel: 'Offered value: {amount}',
+      depositLabel: 'Deposit: {amount}',
       noAmount: 'No offered value',
       reasonLabel: 'Signer reason: {reason}',
       reasonLoading: 'Loading the decline reason...',
@@ -38517,6 +38520,9 @@ export const en = {
       vyOffNote: 'AI is off, so this is the template for the reason.',
       vyBudgetNote: 'The AI budget is used up, so this is the template for the reason.',
       vyFallbackNote: 'AI could not answer, so this is the template for the reason.',
+      replacePrompt: 'A new draft is ready (more details loaded or Vy answered). Replace your edits?',
+      replaceButton: 'Replace with the new draft',
+      keepButton: 'Keep my edits',
     },
     settings: {
       pageTitle: 'eSign settings',

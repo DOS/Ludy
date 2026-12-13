@@ -148,7 +148,9 @@ function normalizeKey(value: string | null | undefined): string {
  * Suggested fields the template does not have yet: a suggestion is already covered when a field has the same key or
  * label, or, for a signature, initials, stamp or date suggestion, when a field of that type exists for the role the
  * suggestion would go to (`targetRoleId`, #8426): one party's signature never hides the other party's missing one.
- * Without a target role, a field of that type on any role counts.
+ * Without a target role, a field of that type on any role counts. A signature, initials, stamp or date suggestion whose
+ * key only another role's field uses is still missing for the target role: it comes back under a new unique key
+ * (`<key>_2`, `<key>_3`...), since field keys are unique across the template (#8486).
  */
 export function missingSuggestedTemplateFields<T extends SaveAsTemplateSuggestion>(
   existing: readonly SaveAsTemplateFieldLike[],
@@ -157,7 +159,8 @@ export function missingSuggestedTemplateFields<T extends SaveAsTemplateSuggestio
 ): T[] {
   const keys = new Set<string>();
   const labels = new Set<string>();
-  // Labels and types of the target role's fields (every field when there is no target role).
+  // Keys, labels and types of the target role's fields (every field when there is no target role).
+  const roleKeys = new Set<string>();
   const roleLabels = new Set<string>();
   const types = new Set<string>();
   for (const field of existing) {
@@ -166,9 +169,16 @@ export function missingSuggestedTemplateFields<T extends SaveAsTemplateSuggestio
     const label = normalizeKey(field.label);
     if (label) labels.add(label);
     if (!targetRoleId || field.templateRoleId === targetRoleId) {
+      if (key) roleKeys.add(key);
       if (label) roleLabels.add(label);
       types.add(field.fieldType);
     }
+  }
+  // Every key already taken, so a new key never collides with a field or another suggestion.
+  const taken = new Set<string>(keys);
+  for (const suggestion of suggestions) {
+    const key = normalizeKey(suggestion.fieldKey);
+    if (key) taken.add(key);
   }
   const seen = new Set<string>();
   const out: T[] = [];
@@ -176,15 +186,37 @@ export function missingSuggestedTemplateFields<T extends SaveAsTemplateSuggestio
     const key = normalizeKey(suggestion.fieldKey);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    if (keys.has(key)) continue;
-    const label = normalizeKey(suggestion.label);
     const perRole = SINGLE_PER_TEMPLATE_TYPES.has(suggestion.fieldType);
+    if (perRole ? roleKeys.has(key) : keys.has(key)) continue;
+    const label = normalizeKey(suggestion.label);
     // A signature, initials, stamp or date labelled like another role's field ("Chữ ký") is still missing here.
     if (label && (perRole ? roleLabels : labels).has(label)) continue;
     if (perRole && types.has(suggestion.fieldType)) continue;
+    if (keys.has(key)) {
+      const fieldKey = uniqueSuggestedFieldKey(suggestion.fieldKey, taken);
+      if (!fieldKey) continue;
+      taken.add(normalizeKey(fieldKey));
+      out.push({ ...suggestion, fieldKey });
+      continue;
+    }
     out.push(suggestion);
   }
   return out;
+}
+
+/** `<base>_<n>` for the first n from 2 not yet taken (normalized), within the 64-character field key limit. */
+function uniqueSuggestedFieldKey(base: string, taken: ReadonlySet<string>): string | null {
+  const stem = base.slice(0, 60);
+  for (let n = 2; n < 1000; n += 1) {
+    const candidate = `${stem}_${String(n)}`;
+    if (!taken.has(normalizeKey(candidate))) return candidate;
+  }
+  return null;
+}
+
+/** True when a reviewed invite text is longer than the server keeps, so saving cuts it (the hint says so). */
+export function templateTextOverLimit(value: string, max: number): boolean {
+  return value.trim().length > max;
 }
 
 /**
@@ -269,6 +301,9 @@ export function SaveAsTemplateDialog({
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<unknown>(null);
   const [appliedCount, setAppliedCount] = useState<number | null>(null);
+  // A prefilled invite message longer than the cap is cut on save
+  // (reviewedTemplateText); say so instead of trimming silently.
+  const messageTooLong = templateTextOverLimit(message, SAVE_AS_TEMPLATE_MESSAGE_MAX);
 
   // Reset only on the closed to open transition, so a background refetch never wipes what the person typed.
   useEffect(() => {
@@ -513,9 +548,20 @@ export function SaveAsTemplateDialog({
                   maxLength={SAVE_AS_TEMPLATE_MESSAGE_MAX}
                   rows={3}
                   disabled={submitting}
-                  aria-describedby={`${idPrefix}-invite-hint`}
+                  aria-describedby={
+                    messageTooLong ? `${idPrefix}-invite-hint ${idPrefix}-message-too-long` : `${idPrefix}-invite-hint`
+                  }
                   data-testid="sign-save-as-template-message"
                 />
+                {messageTooLong ? (
+                  <p
+                    id={`${idPrefix}-message-too-long`}
+                    className="text-sm text-warning"
+                    data-testid="sign-save-as-template-message-too-long"
+                  >
+                    {t('messageTooLongHint', { max: String(SAVE_AS_TEMPLATE_MESSAGE_MAX) })}
+                  </p>
+                ) : null}
               </div>
               {subject || message ? (
                 <Button
