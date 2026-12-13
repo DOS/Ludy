@@ -32586,6 +32586,9 @@ export const en = {
         spend: 'Let an AI app read the ad accounts and the spend of one',
         today: 'Let an AI app read what needs a person in Ads today',
       },
+      wake: {
+        autoboost_refusals: 'Read actionable automated Boost refusals to call an AI coworker in',
+      },
     },
     crm: {
       booking: {

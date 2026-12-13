@@ -32590,6 +32590,9 @@ export const vi = {
         spend: 'Cho ứng dụng AI xem các tài khoản quảng cáo và chi tiêu của một tài khoản',
         today: 'Cho ứng dụng AI xem việc cần người xử lý hôm nay trong Quảng cáo',
       },
+      wake: {
+        autoboost_refusals: 'Xem các bài bị từ chối tự động đẩy bài cần bổ sung để gọi đồng nghiệp AI vào việc',
+      },
     },
     crm: {
       booking: {

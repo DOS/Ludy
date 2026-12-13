@@ -69,8 +69,8 @@ export type AdsAutoboostRun =
 
 // What the Ads screen shows of a rule (never the hash or the proposal id): the values, whether it is on and until when, and what this month holds.
 export const zAdsAutoboostStateInput = z.strictObject({ adAccountId: zId.optional() });
-// What the sweep reads of the rules that may run now (the system's own query, ads.autoboost.due): each rule's Page, threshold and window as the approval froze them, and the posts the org's
-// rules already dealt with (newest first, at most 500), which the sweep does not offer again. Ids and the rule's own numbers only.
+// What the sweep reads of the rules that may run now (the system's own query, ads.autoboost.due): each rule's Page, threshold and window as the approval froze them, and the posts already dealt
+// with for that rule (active org-wide launches/waiting drafts plus that rule's own refusals, newest first, at most 500), which the sweep does not offer again. Ids and the rule's own numbers only.
 export interface AdsAutoboostDueRule {
   ruleId: string;
   pageConnectionId: string;
