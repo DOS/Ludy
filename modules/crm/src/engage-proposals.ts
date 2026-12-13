@@ -3,7 +3,7 @@
 // `ludy.engage.write` calls `crm.quote.send_approved` and the like; the call never runs, it leaves a pending proposal (tainted) that a person approves in Ludy, and the approval runs the
 // original command as the approver, so every check the original has runs then, on what stands then (a quote that was edited since is refused as stale, a booking that already started is not
 // changeable). The payload is the original's own strict input.
-import { vietnamDate, zApprovedCall, zQuoteAcceptProposal } from '@ludy/kernel-contract';
+import { resolveBookingTypeCreateInput, vietnamDate, zApprovedCall, zBookingTypeCreateProposal, zQuoteAcceptProposal } from '@ludy/kernel-contract';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { requireApprover } from '@ludy/kernel';
 import { sql } from 'kysely';
@@ -85,6 +85,45 @@ export const quoteAcceptApproved = defineCommand({
     const decided = await ctx.run<Record<string, unknown>>('crm.quote.accept', accept);
     ctx.audit({ approved_command: 'crm.quote.accept', cited_message_id: messageId });
     return decided;
+  },
+});
+
+// Proposal-only twin for creating a booking event type (#8207, one-click defaults for a one-person shop):
+// Dy proposes a default 30-minute type (or custom overrides) via `ludy_booking_type_create`; a person approves before
+// `crm.event_type.create` publishes the public booking page with the approving owner or admin as host.
+export const eventTypeCreateApproved = defineCommand({
+  name: 'crm.event_type.create_approved',
+  input: zApprovedCall(zBookingTypeCreateProposal),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'crm.event_type_create',
+  mcp: { scope: 'ludy.engage.write', mode: 'proposal' },
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới duyệt được đề xuất này');
+    const approverId = ctx.actor.userId;
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['name', 'slug'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const existing = await ctx.trx
+      .selectFrom('ludy_crm.event_type')
+      .select('slug')
+      .where('org_id', '=', ctx.orgId)
+      .limit(500)
+      .execute();
+    const createInput = resolveBookingTypeCreateInput({
+      orgName: tenant?.name ?? '',
+      ...(tenant?.slug !== undefined ? { orgSlug: tenant.slug } : {}),
+      hostUserId: approverId,
+      existingSlugs: existing.map((r) => r.slug),
+      proposal: input.payload,
+    });
+    const created = await ctx.run<Record<string, unknown>>('crm.event_type.create', createInput);
+    ctx.audit({ approved_command: 'crm.event_type.create' });
+    return created;
   },
 });
 
@@ -249,6 +288,7 @@ export const salesOrderCancelApproved = defineCommand({
 export const crmEngageProposalCommands = [
   quoteSendApproved,
   quoteAcceptApproved,
+  eventTypeCreateApproved,
   bookingCreateApproved,
   bookingMoveApproved,
   bookingCancelApproved,
