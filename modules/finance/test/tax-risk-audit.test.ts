@@ -72,6 +72,27 @@ function cleanFacts(overrides: Partial<TaxRiskAuditFacts> = {}): TaxRiskAuditFac
       unreviewedNewAccounts: 0,
       unreviewedOffDay: 0,
     },
+    pair7CitDeductibilityProvisional: {
+      applicable: true,
+      year: 2026,
+      monthNumber: 10,
+      today: '2026-10-31',
+      hasRelatedPartyTransactions: false,
+      interestExpense6351: '0',
+      interestIncome515: '0',
+      operatingProfit: '0',
+      depreciation: '0',
+      priorDisallowedInterestCarryforward: [],
+      tk811TotalDebit: '0',
+      tk811EntryCount: 0,
+      tk811PenaltyEntryCount: 0,
+      registeredCharterCapital: null,
+      paidInCapital4111: '0',
+      ytdWelfareExpense: '0',
+      ytd334SalaryCredit: '0',
+      citEstimateYtd: '0',
+      provisionalPaid3334: '0',
+    },
     ...overrides,
   };
 }
@@ -128,7 +149,7 @@ describe('6-Pair Cross-Audit evaluator (#7911)', () => {
     expect(report.score).toBe(100);
     expect(report.riskBand).toBe('low_risk');
     expect(report.counts).toEqual({ high: 0, medium: 0, low: 0, hardBlockers: 0 });
-    expect(report.pairs).toHaveLength(6);
+    expect(report.pairs).toHaveLength(7);
     expect(report.pairs.find((p) => p.key === 'stock_ledger')?.status).toBe('not_applicable');
     expect(report.pairs.filter((p) => p.key !== 'stock_ledger').every((p) => p.status === 'clean')).toBe(true);
   });
