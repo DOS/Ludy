@@ -259,6 +259,8 @@ export const AI_FEATURES = {
   'projects.comms_thread_digest': 'projects',
   // Vy's async project comms decision note draft (#8340, Wave 17D Slice 2): <<< >>> fenced thread messages, deterministic AI-off fallback, human explicitly reviews and saves as note.
   'projects.comms_decision_note_draft': 'projects',
+  // Vy's async project comms weekly check-in blocker summary (#8658, Wave 18D Slice 4): <<< >>> fenced check-ins, strict sourceMessageId grounding, deterministic AI-off fallback, human explicitly confirms follow-up tasks.
+  'projects.comms_blocker_summary': 'projects',
   // Ly's pseudonymized recruiting screening brief and interview focus questions (#3403 Stage 3 slice 3b-1 / #3413): reads alias C1, role facts, readiness flags, and scrubbed untrusted notes only; never decides hire or reject.
   'hr.recruiting_brief': 'hr',
   // Ly's pseudonymized JD-CV criteria screening explainer (#6972 Stage 14B S14-2): reads alias C1, deterministic match %, criteria breakdown, and optional scrubbed notes only; never auto-rejects or disqualifies.

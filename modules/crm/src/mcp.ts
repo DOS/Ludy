@@ -30,7 +30,7 @@ import { CALENDAR_RANGE_MAX_DAYS, DEAL_STAGE_KINDS, QUOTE_STATUSES, SALES_ORDER_
 import { resolvePartyZnsConsents } from '@ludy/kernel';
 import type { MemberRole } from '@ludy/db';
 import { money } from '@ludy/l10n-vn';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, requireMcpGrant, type QueryContext } from '@ludy/kernel-runtime';
 import { DAY_MS, LOOKAHEAD_DAYS, isoSlot, slotReads, spreadSlots, typeSlots, zSuggestWindow } from './agent.ts';
 import { verifiedZaloSharedPhones } from './booking-zns.ts';
 import { base as dealBase, loadStages, view as dealView } from './deals.ts';
@@ -93,10 +93,6 @@ const line = (value: string | null, max = TEXT_MAX): string | null => {
 };
 const iso = (value: Date | string): string => new Date(value).toISOString();
 const day = (value: Date | string): string => (typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10));
-
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
-}
 
 // ---- deals ----
 export interface McpDeal {
@@ -162,7 +158,7 @@ export const mcpDeals = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpDeals> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     let q = dealBase(ctx);
     if (input.stageId) q = q.where('d.stage_id', '=', input.stageId);
     if (input.partyId) q = q.where('d.party_id', '=', input.partyId);
@@ -183,7 +179,7 @@ export const mcpDeal = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpDeal> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     const row = await dealBase(ctx).where('d.id', '=', input.dealId).executeTakeFirst();
     if (!row) throw new DomainError('DEAL_NOT_FOUND', 404, 'Không tìm thấy cơ hội này');
     return dealOf(row);
@@ -270,7 +266,7 @@ export const mcpQuotes = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpQuotes> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     let q = quoteBase(ctx);
     if (input.dealId) q = q.where('q.deal_id', '=', input.dealId);
     if (input.partyId) q = q.where('q.party_id', '=', input.partyId);
@@ -291,7 +287,7 @@ export const mcpQuote = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpQuoteFull> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     // loadQuote reads the quote, its lines and its links; the links (hashes and view counts) are dropped below and never leave.
     const full = await loadQuote(ctx, input.quoteId);
     const { links: _links, ...rest } = full;
@@ -457,7 +453,7 @@ export const mcpSalesOrders = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpSalesOrders> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     let q = salesOrderBase(ctx);
     if (input.dealId) q = q.where('o.deal_id', '=', input.dealId);
     if (input.partyId) q = q.where('o.party_id', '=', input.partyId);
@@ -516,7 +512,7 @@ export const mcpSalesOrder = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpSalesOrderFull> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     const row = await salesOrderBase(ctx)
       .select(['o.buyer_name', 'o.buyer_tax_code', 'o.accepted_via', 'o.cancel_reason'])
       .where('o.id', '=', input.orderId)
@@ -627,7 +623,7 @@ export const mcpBookings = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpBookings> => {
     // A company grant's alone (the tool list does not offer it to a member-bound grant, and the query refuses one too): a guest's contact details are the owner's and admin's.
-    if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    requireMcpGrant(ctx, { companyOnly: true });
     const upcoming = input.period === 'upcoming';
     let q = ctx.trx
       .selectFrom('ludy_crm.booking as b')
@@ -780,7 +776,7 @@ export const mcpBookingSlots = defineQuery({
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpBookingSlots> => {
     // A company grant's alone, like the bookings read it sits beside.
-    if (ctx.actor.type !== 'user' || !ctx.actor.mcp || ctx.actor.mcp.kind === 'member') throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
+    requireMcpGrant(ctx, { companyOnly: true });
     let q = ctx.trx.selectFrom('ludy_crm.event_type').selectAll().where('org_id', '=', ctx.orgId).where('active', '=', true);
     if (input.eventTypeId) q = q.where('id', '=', input.eventTypeId);
     const rows = await q.orderBy('title', 'asc').orderBy('id', 'asc').limit(MCP_SLOT_TYPES_MAX + 1).execute();

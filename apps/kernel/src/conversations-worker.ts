@@ -34,6 +34,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { BIO_INQUIRY_PROVIDER, zConversationBioInquiryIngest, zId, type ConversationLeadIngested } from '@ludy/kernel-contract';
 import { BlobConflictError, DomainError, putFile, sha256Hex, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { AiBudgetExhaustedError, withAiScope, type AiMeter, type ConversationWriter, type ReplyDraftResult } from '@ludy/agent';
 import type { AttachmentSource, DraftSource, HideWork, HistoryWork, ProfileWork, ReplyWork, TelegramChatWork, UsageLimits, UsageReserveResult } from '@ludy/kernel';
 import type { ConversationAwayReplyEnqueue } from '@ludy/kernel-contract';
@@ -1720,12 +1721,12 @@ export interface DraftDeps {
   budget?: DraftBudget | undefined;
 }
 
-// Half of a decimal amount ("20" is "10", "0.000003" is "0.000002"), by integer arithmetic on six decimals: an amount of money is never a JS number.
+// Half of a decimal amount ("20" is "10.000000", "0.000003" is "0.000001"), rounded down at six decimals
+// via decimal.js so a draft cap never exceeds half the org's daily AI cost limit.
 export function halfOf(amount: string): string {
-  const [whole = '0', fraction = ''] = amount.split('.');
-  const micro = BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, '0').slice(0, 6));
-  const half = micro / 2n;
-  return `${half / 1_000_000n}.${String(half % 1_000_000n).padStart(6, '0')}`;
+  const half = money(amount).div(2);
+  if (half.isNegative()) return '0.000000';
+  return half.toFixed(6, Decimal.ROUND_DOWN);
 }
 
 // Writes one requested draft: what became of it, as a short word for the log ('written', 'none', 'limit', 'error', or 'gone' when the draft was decided

@@ -29,7 +29,7 @@ import {
   type EngageWakeCrmZnsUnknown,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 import { queryDueBackCustomers } from './due-back.ts';
 import { queryQuietCustomers, QUIET_CUSTOMERS_MAX } from './quiet-customers.ts';
 import { queryDueReviewAsks } from './review-asks.ts';
@@ -332,9 +332,7 @@ const crmWakeZnsUnknown = defineQuery({
   access: MANAGERS,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<EngageWakeCrmZnsUnknown> => {
-    if (ctx.actor.type !== 'user' || ctx.actor.mcp === undefined || ctx.actor.mcp.kind === 'member') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP của công ty mới dùng được truy vấn này');
-    }
+    requireMcpGrant(ctx, { companyOnly: true });
     const now = new Date();
     const since = new Date(now.getTime() - ENGAGE_WAKE_LOOKBACK_DAYS * DAY_MS);
     const { rows } = await sql<{ send_id: string; booking_id: string | null; order_id: string | null; on: string }>`

@@ -23,7 +23,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { CONVERSATION_INTENTS, CONVERSATION_KINDS, CONVERSATION_STATUSES, plainLine, plainText, zId } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, requireMcpGrant } from '@ludy/kernel-runtime';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 export const MCP_CONVERSATIONS_DEFAULT = 15;
@@ -124,9 +124,6 @@ interface SummaryRow {
   preview: string | null;
 }
 
-function requireGrant(ctx: Pick<QueryContext, 'actor'>): void {
-  if (ctx.actor.type !== 'user' || !ctx.actor.mcp) throw new DomainError('FORBIDDEN', 403, 'Chỉ khách MCP mới dùng được truy vấn này');
-}
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
 const optionalLine = (value: string | null, max: number): string | null => {
   if (value === null) return null;
@@ -186,7 +183,7 @@ export const mcpConversations = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpConversations> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     const where = [sql`TRUE`];
     if (input.status) where.push(sql`c.status = ${input.status}`);
     if (input.kind) where.push(sql`c.kind = ${input.kind}`);
@@ -218,7 +215,7 @@ export const mcpConversation = defineQuery({
   access: ALL,
   mcp: { scope: 'ludy.read' },
   handler: async (ctx, input): Promise<McpConversationDetail> => {
-    requireGrant(ctx);
+    requireMcpGrant(ctx);
     const { rows } = await sql<SummaryRow>`${summarySelect(ctx.orgId)} AND c.id = ${input.conversationId}::uuid`.execute(ctx.trx);
     const row = rows[0];
     // A thread the grant may not read is the same answer as one that does not exist.
