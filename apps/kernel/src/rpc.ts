@@ -92,6 +92,7 @@ import {
 } from '@ludy/kernel';
 import type {
   HrPayrollGlReconcileResult,
+  HrPayrollPitAnnualReconcileResult,
   HrPayrollVarianceAiSource,
   OriginalRemedy,
   PartyTaxLookupResult,
@@ -227,6 +228,11 @@ import {
   hrPayrollGlReconcileAi,
   type HrPayrollGlReconcileAiPorts,
 } from './hr-payroll-gl-reconcile-ai.ts';
+import {
+  explainHrPayrollPitAnnualWithLy,
+  hrPayrollPitAnnualAi,
+  type HrPayrollPitAnnualAiPorts,
+} from './hr-pit-annual-ai.ts';
 import {
   generateShiftCoverageBrief,
   type ShiftCoverageAi,
@@ -1282,6 +1288,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const payrollPitAnnualAi = hrPayrollPitAnnualAi(
+    conversationReader?.hrPayrollPitAnnualExplain
+      ? {
+          hrPayrollPitAnnualExplain:
+            conversationReader.hrPayrollPitAnnualExplain.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   // The finance coworker's wording of a payment reminder (#2488): the same reader and model, a budget of its own. It reads no customer text (the model is told the
   // notice level, the language and the sender's name), so the org's switch for AI on its customers' messages does not apply.
   const reminderAi: ReminderAi = { reader: conversationReader?.reminderWords ? { reminderWords: conversationReader.reminderWords.bind(conversationReader) } : null, budget: suggestionBudget() };
@@ -1891,6 +1906,11 @@ export function createRpcHandler(
   const hrPayrollGlReconcileAiPorts = (orgId: string, actor: UserActor): HrPayrollGlReconcileAiPorts => ({
     readSource: (input) => runtime.execute<HrPayrollGlReconcileResult>('hr.payroll.gl_reconcile.read', input, { actor, orgId }),
     recordAudit: (input) => runtime.execute('hr.payroll.gl_reconcile.ai_audit', input, { actor, orgId }),
+    isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
+  });
+  const hrPayrollPitAnnualAiPorts = (orgId: string, actor: UserActor): HrPayrollPitAnnualAiPorts => ({
+    readSource: (input) => runtime.query<HrPayrollPitAnnualReconcileResult>('hr.payroll.pit_annual.reconcile', input, { actor, orgId }),
+    recordAudit: (input) => runtime.execute('hr.payroll.pit_annual.ai_audit', input, { actor, orgId }),
     isAiStopped: async () => (await runtime.query<{ aiStopped: boolean }>('hr.stage8d.ai_status', {}, { actor, orgId })).aiStopped,
   });
   const hrQuery =
@@ -3165,10 +3185,25 @@ export function createRpcHandler(
           summary: os.hr.payroll.filingPack.summary.handler(hrQuery('hr.payroll.filing_pack.summary')),
           export: os.hr.payroll.filingPack.export.handler(hrCommand('hr.payroll.filing_pack.export')),
         },
-        // Stage 25 (S25-2, #8576): 1-Click annual PIT finalization pack (.xlsx) & batch 03/TNCN issuance.
+        // Stage 25 (S25-1 #8575 & S25-2 #8576): Annual PIT-to-GL 3335 reconciliation, Ly audit, 1-click pack (.xlsx) & batch 03/TNCN issuance.
         pitAnnual: {
           summary: os.hr.payroll.pitAnnual.summary.handler(hrQuery('hr.payroll.pit_annual.summary')),
           export: os.hr.payroll.pitAnnual.export.handler(hrCommand('hr.payroll.pit_annual.export')),
+          reconcile: os.hr.payroll.pitAnnual.reconcile.handler(hrQuery('hr.payroll.pit_annual.reconcile')),
+          explain: os.hr.payroll.pitAnnual.explain.handler(({ context, input }) =>
+            inHr(context, (orgId, actor) =>
+              explainHrPayrollPitAnnualWithLy(
+                payrollPitAnnualAi,
+                hrPayrollPitAnnualAiPorts(orgId, actor),
+                runtime,
+                orgId,
+                actor,
+                input,
+                aiMeter ? aiMeter(actor) : 'runtime',
+                aiPrice ? { price: aiPrice } : undefined,
+              ),
+            ),
+          ),
         },
         pitFinalization: {
           batchIssue03: os.hr.payroll.pitFinalization.batchIssue03.handler(

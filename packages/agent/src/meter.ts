@@ -326,6 +326,8 @@ export const AI_FEATURES = {
   'hr.payroll_variance_digest': 'hr',
   // Ly's zero-PII payroll-to-GL reconciliation explainer (#8527 Stage 24 S24-1): reads account-level decimal totals & 05/KK-TNCN <-> 3335 PIT tie-out only (0 employee PII, 0 entity names, 0 UUIDs).
   'hr.payroll_gl_reconcile_explain': 'hr',
+  // Ly's zero-PII annual PIT-to-GL 3335 reconciliation & readiness audit (#8575 Stage 25 S25-1): reads aggregate 05-1 + 05-2 monthly/annual PIT totals, GL 3335, and 08/UQ + 03/TNCN counts only (0 PII, 0 entity names, 0 UUIDs).
+  'hr.payroll_pit_annual_explain': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.
