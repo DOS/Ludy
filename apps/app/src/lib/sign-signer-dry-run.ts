@@ -120,6 +120,10 @@ export interface DryRunGateBadge {
   readonly detail: string | null;
 }
 
+export type DryRunDepositWarningCode =
+  | 'SIGN_DEPOSIT_CURRENCY_MISMATCH'
+  | 'SIGN_DEPOSIT_DUPLICATE_KEY';
+
 export interface DryRunDepositPreview {
   readonly amountMode: 'fixed' | 'formula';
   readonly formattedAmount: string | null;
@@ -129,6 +133,7 @@ export interface DryRunDepositPreview {
   readonly memoToken: string | null;
   readonly dueDays: number | null;
   readonly pendingFormulaInput: boolean;
+  readonly warningCode: DryRunDepositWarningCode | null;
 }
 
 export interface DryRunSimulatedField {
@@ -219,6 +224,8 @@ export interface DryRunPreviewCopy {
   readonly depositCardTitle: string;
   readonly depositPendingFormula: (fieldKey: string, pct: number) => string;
   readonly depositComputedSummary: (amount: string, memo: string | null, dueDays: number | null) => string;
+  readonly depositCurrencyMismatchWarning: (fieldKey: string) => string;
+  readonly depositDuplicateKeyWarning: (fieldKey: string) => string;
   readonly primaryActionSigner: string;
   readonly primaryActionApprover: string;
   readonly primaryActionDisabledHint: string;
@@ -302,6 +309,10 @@ const PREVIEW_COPY_VI: DryRunPreviewCopy = {
     if (dueDays !== null && dueDays !== undefined) parts.push(`Hạn thanh toán: ${String(dueDays)} ngày`);
     return parts.join(' · ');
   },
+  depositCurrencyMismatchWarning: (fieldKey) =>
+    `Ô công thức "${fieldKey}" đang đặt đơn vị USD; đặt cọc VietQR chỉ hỗ trợ VND hoặc ô không gắn đơn vị tiền tệ.`,
+  depositDuplicateKeyWarning: (fieldKey) =>
+    `Có nhiều ô đang trùng khóa "${fieldKey}" nên chưa thể tính tiền cọc VietQR cho tới khi khóa là duy nhất.`,
   primaryActionSigner: 'Hoàn tất & ký (mô phỏng)',
   primaryActionApprover: 'Duyệt hồ sơ (mô phỏng)',
   primaryActionDisabledHint: 'Nút hoàn tất chỉ bật khi người nhận điền đủ mọi ô bắt buộc.',
@@ -398,6 +409,10 @@ const PREVIEW_COPY_EN: DryRunPreviewCopy = {
     if (dueDays !== null && dueDays !== undefined) parts.push(`Due within: ${String(dueDays)} day(s)`);
     return parts.join(' · ');
   },
+  depositCurrencyMismatchWarning: (fieldKey) =>
+    `Formula field "${fieldKey}" uses USD; VietQR deposits only support VND or unitless formula fields.`,
+  depositDuplicateKeyWarning: (fieldKey) =>
+    `Multiple fields share key "${fieldKey}"; make field keys unique before computing the VietQR deposit.`,
   primaryActionSigner: 'Finish & sign (simulated)',
   primaryActionApprover: 'Approve document (simulated)',
   primaryActionDisabledHint: 'Completion activates only when all required fields are satisfied.',
@@ -593,6 +608,11 @@ function isSimulatedFieldFilled(
   }
 }
 
+function isUnsupportedDepositFormulaCurrency(formula: SignFieldFormula | null | undefined): boolean {
+  const currency = formula?.currency?.trim().toUpperCase() || null;
+  return currency !== null && currency !== 'VND' && currency !== 'NONE';
+}
+
 function computeDepositPreview(params: {
   deposit: DryRunDepositInput | null | undefined;
   sourceKind: string | null | undefined;
@@ -625,6 +645,7 @@ function computeDepositPreview(params: {
       memoToken,
       dueDays,
       pendingFormulaInput: false,
+      warningCode: null,
     };
   }
 
@@ -634,7 +655,40 @@ function computeDepositPreview(params: {
     return null;
   }
 
-  const sourceField = allFields.find((f) => (f.fieldKey ?? '').trim() === targetKey);
+  const matchingFields = allFields.filter((f) => (f.fieldKey ?? '').trim() === targetKey);
+  if (matchingFields.length > 1) {
+    return {
+      amountMode: 'formula',
+      rawAmount: null,
+      formattedAmount: null,
+      depositPercent: pct,
+      formulaFieldKey: targetKey,
+      memoToken,
+      dueDays,
+      pendingFormulaInput: false,
+      warningCode: 'SIGN_DEPOSIT_DUPLICATE_KEY',
+    };
+  }
+
+  const sourceField = matchingFields[0];
+  if (
+    sourceField &&
+    sourceField.fieldType === 'formula' &&
+    isUnsupportedDepositFormulaCurrency(sourceField.formula)
+  ) {
+    return {
+      amountMode: 'formula',
+      rawAmount: null,
+      formattedAmount: null,
+      depositPercent: pct,
+      formulaFieldKey: targetKey,
+      memoToken,
+      dueDays,
+      pendingFormulaInput: false,
+      warningCode: 'SIGN_DEPOSIT_CURRENCY_MISMATCH',
+    };
+  }
+
   let baseDecimalStr: string | null = null;
   if (sourceField && globalEval.visibleByFieldId[sourceField.id] !== false) {
     if (sourceField.fieldType === 'formula') {
@@ -659,6 +713,7 @@ function computeDepositPreview(params: {
       memoToken,
       dueDays,
       pendingFormulaInput: true,
+      warningCode: null,
     };
   }
 
@@ -674,6 +729,7 @@ function computeDepositPreview(params: {
         memoToken,
         dueDays,
         pendingFormulaInput: true,
+        warningCode: null,
       };
     }
     const computedVnd = base.times(pct).div(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
@@ -686,6 +742,7 @@ function computeDepositPreview(params: {
       memoToken,
       dueDays,
       pendingFormulaInput: false,
+      warningCode: null,
     };
   } catch {
     return {
@@ -697,6 +754,7 @@ function computeDepositPreview(params: {
       memoToken,
       dueDays,
       pendingFormulaInput: true,
+      warningCode: null,
     };
   }
 }
@@ -998,7 +1056,8 @@ export type DryRunFlowFindingCode =
   | 'FORMULA_HIDDEN_FIELD'
   | 'MISSING_REQUIRED_LABEL'
   | 'MISSING_CHOICE_OPTIONS'
-  | 'DEPOSIT_FORMULA_MISSING_REF';
+  | 'DEPOSIT_FORMULA_MISSING_REF'
+  | 'SIGN_DEPOSIT_CURRENCY_MISMATCH';
 
 export type DryRunFlowFindingSeverity = 'critical' | 'warn';
 
@@ -1431,9 +1490,11 @@ export function runDryRunDeterministicFlowCheck(input: {
     !isDryRunConfidentialSource(input.sourceKind)
   ) {
     const depKey = input.deposit.formulaFieldKey?.trim() || null;
-    const depField = depKey ? fieldByKey.get(depKey) : undefined;
+    const isDuplicateDepKey = depKey !== null && duplicateKeys.has(depKey);
+    const depField = depKey && !isDuplicateDepKey ? fieldByKey.get(depKey) : undefined;
     if (
       !depKey ||
+      isDuplicateDepKey ||
       !depField ||
       (depField.fieldType !== 'number' && depField.fieldType !== 'formula' && depField.fieldType !== 'pricing_table') ||
       unreachableFieldKeys.has(depKey)
@@ -1446,6 +1507,21 @@ export function runDryRunDeterministicFlowCheck(input: {
         roleName: null,
         fieldId: depField?.id ?? null,
         fieldLabel: depField?.label?.trim() || null,
+        referencedKey: depKey,
+      });
+    } else if (
+      depField.fieldType === 'formula' &&
+      isUnsupportedDepositFormulaCurrency(depField.formula)
+    ) {
+      const depOwner = roleById.get(depField.signerId);
+      findings.push({
+        id: 'deposit-currency-mismatch',
+        code: 'SIGN_DEPOSIT_CURRENCY_MISMATCH',
+        severity: 'critical',
+        roleId: depOwner?.id ?? null,
+        roleName: depOwner ? roleDisplayName(depOwner) : null,
+        fieldId: depField.id,
+        fieldLabel: depField.label?.trim() || depKey,
         referencedKey: depKey,
       });
     }

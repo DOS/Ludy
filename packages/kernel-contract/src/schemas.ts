@@ -671,8 +671,11 @@ export const zInboxItem = z.object({
   requestedByMcp: z.object({ client: z.string(), host: z.string() }).nullable(),
   // Whether an extraction run read the proposal's source (so its invoice checks ran); an agent's proposal has none.
   extracted: z.boolean(),
-  // An expired proposal (#876): the whole days it waited for approval before it expired, its reason; null otherwise.
+  // An expired proposal (#876): the whole days it waited for approval before it expired by org timeout, its reason;
+  // null when it was superseded by a newer proposal (#8317) or is not expired.
   expiredAfterDays: z.number().int().nonnegative().nullable(),
+  // The newer proposal in the same org that replaced this expired proposal (#8317); null for timed-out or active proposals.
+  supersededBy: zId.nullable().optional(),
   // An executed invoice (a purchase or a sale) whose document was voided by reversing its journal entry (#165): no longer in the books, so the
   // list does not show it as posted (#2054), and its file may be read again and the invoice recorded anew. False for any
   // other proposal.

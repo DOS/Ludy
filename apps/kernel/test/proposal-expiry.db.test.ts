@@ -47,6 +47,7 @@ type Detail = {
   status: string;
   revision: number;
   expiredAfterDays: number | null;
+  supersededBy: string | null;
   canApprove: boolean;
   approveReason: string;
   canResubmit: boolean;
@@ -258,9 +259,9 @@ suite('proposal expiry on PostgreSQL (#876)', () => {
     expect(await counts(o.orgId)).toEqual({ ...counted, activity: counted.activity + 1, audit: counted.audit + 1 });
 
     // The Inbox lists it under its state, with its reason; it can no longer be approved.
-    const listed = await rt.query<Array<{ id: string; expiredAfterDays: number | null }>>('kernel.inbox.list', { status: 'expired' }, { actor: asUser(o.member), orgId: o.orgId });
-    expect(listed).toEqual([expect.objectContaining({ id, expiredAfterDays: 4 })]);
-    expect(await view(o, o.admin, id)).toMatchObject({ status: 'expired', expiredAfterDays: 4, canApprove: false, approveReason: 'not_pending' });
+    const listed = await rt.query<Array<{ id: string; expiredAfterDays: number | null; supersededBy: string | null }>>('kernel.inbox.list', { status: 'expired' }, { actor: asUser(o.member), orgId: o.orgId });
+    expect(listed).toEqual([expect.objectContaining({ id, expiredAfterDays: 4, supersededBy: null })]);
+    expect(await view(o, o.admin, id)).toMatchObject({ status: 'expired', expiredAfterDays: 4, supersededBy: null, canApprove: false, approveReason: 'not_pending' });
     await expect(approve(o, o.admin, id)).rejects.toMatchObject({ code: 'PROPOSAL_EXPIRED', status: 409 });
   });
 

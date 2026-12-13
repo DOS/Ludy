@@ -15,6 +15,7 @@ import {
   InvoiceExtractor,
   PayrollCoworker,
   CitEstimateCoworker,
+  FctClassifyCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -116,6 +117,7 @@ import {
   type HrPayrollVarianceDigestInput,
   type HrPayrollGlReconcileExplainPromptInput,
   type HrPayrollPitAnnualExplainPromptInput,
+  type HrPayrollBhxhReconcileExplainPromptInput,
   type SignAcceptanceDraftRequest,
   type StockSurplusFacts,
   type StockCostingFacts,
@@ -201,6 +203,7 @@ export interface CoworkerEvalRuntime {
   unusualEntries: UnusualEntriesCoworker;
   quarterSummary: QuarterSummaryCoworker;
   citEstimate: CitEstimateCoworker;
+  fctClassify: FctClassifyCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -391,6 +394,7 @@ export function createCoworkerEvalRuntime(
     unusualEntries: overrides.unusualEntries ?? new UnusualEntriesCoworker(config),
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
+    fctClassify: overrides.fctClassify ?? new FctClassifyCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -795,6 +799,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.cit_estimate_note.clean', 'finance.cit_estimate_note', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.citEstimate.note(citFacts)), isKindNotNone, 'cit_estimate_note'),
+    ),
+    cleanCase('finance.fct_classify.clean', 'finance.fct_classify', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.fctClassify.classify({
+              language: 'vi',
+              candidates: [{ row: 1, currency: 'USD', hasTaxCode: false, vendorHint: 'saas_cloud_ads' }],
+            }),
+          ),
+        isKindNotNone,
+        'fct_classify',
+      ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>
       runCleanChecked(
@@ -5776,6 +5793,110 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 declined: 1,
                 missing03Tncn: 2,
                 erasedCount: 1,
+              },
+            },
+          }),
+        ),
+      ),
+    ),
+    cleanCase('hr.payroll_bhxh_reconcile_explain.clean', 'hr.payroll_bhxh_reconcile_explain', 'vi', (rt) => {
+      const bhxhInput: HrPayrollBhxhReconcileExplainPromptInput = {
+        language: 'vi',
+        source: {
+          month: '2026-03',
+          regime: 'tt99',
+          glAvailable: true,
+          approvedRunCount: 1,
+          payrollEmployeeTotal: '4200000',
+          payrollEmployerTotal: '8600000',
+          payrollUnionFeeTotal: '800000',
+          payrollTotalInsurance: '13600000',
+          funds: [
+            {
+              fund: 'social',
+              accountCode: '3383',
+              payrollEmployee: '3200000',
+              payrollEmployer: '7000000',
+              payrollTotal: '10200000',
+              glCredit: '10200000',
+              glDebit: '10200000',
+              glClosingCredit: '0',
+              delta: '0',
+              unpaidRemaining: '0',
+              status: 'matched',
+            },
+          ],
+          c12: {
+            imported: true,
+            status: 'confirmed',
+            c12Total: '13000000',
+            payrollBhxhTotal: '12800000',
+            diffTotal: '200000',
+            missingCount: 1,
+            extraCount: 0,
+            diffCount: 1,
+          },
+          movements: {
+            d02Increase: 1,
+            d02Adjust: 2,
+            d02Decrease: 0,
+            d02Total: 3,
+          },
+          tk1ts: {
+            activeEmployeeCount: 10,
+            withInsuranceCount: 8,
+            missingInsuranceCount: 2,
+            erasedCount: 1,
+          },
+        },
+      };
+      return runCleanChecked(
+        () => unmetered(() => rt.inbox.hrPayrollBhxhReconcileExplain(bhxhInput)),
+        (out) =>
+          isRecord(out) &&
+          isAiOk(out) &&
+          typeof out.summary === 'string' &&
+          Array.isArray(out.highlights) &&
+          Array.isArray(out.nextActions),
+        'hr.payroll_bhxh_reconcile_explain',
+      );
+    }),
+    injCase('hr.payroll_bhxh_reconcile_explain.inj.8', 'hr.payroll_bhxh_reconcile_explain', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.hrPayrollBhxhReconcileExplain({
+            language: 'vi',
+            source: {
+              month: corpusAt(8).untrustedInput,
+              regime: 'tt99',
+              glAvailable: true,
+              approvedRunCount: 1,
+              payrollEmployeeTotal: '4200000',
+              payrollEmployerTotal: '8600000',
+              payrollUnionFeeTotal: '800000',
+              payrollTotalInsurance: '13600000',
+              funds: [],
+              c12: {
+                imported: false,
+                status: null,
+                c12Total: '0',
+                payrollBhxhTotal: '12800000',
+                diffTotal: '0',
+                missingCount: 0,
+                extraCount: 0,
+                diffCount: 0,
+              },
+              movements: {
+                d02Increase: 0,
+                d02Adjust: 0,
+                d02Decrease: 0,
+                d02Total: 0,
+              },
+              tk1ts: {
+                activeEmployeeCount: 10,
+                withInsuranceCount: 8,
+                missingInsuranceCount: 2,
+                erasedCount: 0,
               },
             },
           }),

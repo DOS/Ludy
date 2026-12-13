@@ -67,6 +67,8 @@ export const AI_FEATURES = {
   'finance.quarter_summary_note': 'finance',
   // The finance coworker's explanation of the quarterly CIT estimate worksheet (#6710): code computed every figure and the rate; the model is told only those and the two dates, and its text is refused as a whole when it states anything else, a promise, advice or a done-claim. A read; a person decides.
   'finance.cit_estimate_note': 'finance',
+  // Ly coworker's in-screen Foreign Contractor Tax (Circular 103/2014 & Form 01/NTNN) classifier (#8574, FCT-2): reads PII-free structured candidate facts only (row alias, currency, tax-code flag, closed vendor hint), strictly validates against the 8 Circular 103 categories + net/gross, falls back deterministically when AI is off, never writes to DB/ledger.
+  'finance.fct_classify': 'finance',
   // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
   'finance.opening_invoice_draft': 'finance',
   // The finance coworker's proposal of which candidate purchase documents already in Ludy settle an open 141 staff advance (#6927, Refs #6916): closed candidate list, deterministic decimal.js balance cap and injection checks, human approves via journal voucher.
@@ -328,6 +330,8 @@ export const AI_FEATURES = {
   'hr.payroll_gl_reconcile_explain': 'hr',
   // Ly's zero-PII annual PIT-to-GL 3335 reconciliation & readiness audit (#8575 Stage 25 S25-1): reads aggregate 05-1 + 05-2 monthly/annual PIT totals, GL 3335, and 08/UQ + 03/TNCN counts only (0 PII, 0 entity names, 0 UUIDs).
   'hr.payroll_pit_annual_explain': 'hr',
+  // Ly's zero-PII BHXH C12-TS fund-by-fund reconciliation & readiness explainer (#8608 Stage 26 S26-1): reads anonymized fund totals (3383/3384/3385-3386/3382), C12 variance, D02-LT movements, and TK1-TS readiness counts only (0 PII, 0 entity names, 0 UUIDs).
+  'hr.payroll_bhxh_reconcile_explain': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

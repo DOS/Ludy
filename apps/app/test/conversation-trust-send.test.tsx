@@ -47,7 +47,7 @@ type Locale = 'en' | 'vi';
 const wrap = (node: React.ReactNode, locale: Locale) => renderToStaticMarkup(<IntlProvider locale={locale} messages={catalog(locale)}>{node}</IntlProvider>);
 const box = (detail: ConversationDetail, locale: Locale = 'vi') => wrap(<ReplyBox detail={detail} seen={1} onMoved={() => undefined} />, locale);
 
-describe('the "sender not confirmed" mark (IN-2)', () => {
+describe('the "sender not confirmed" mark (IN-2, #8164)', () => {
   it('says it in the new words with the explanation as visible text, not a hover title', () => {
     const vi = wrap(<UnverifiedMark explain />, 'vi');
     expect(vi).toContain('Chưa xác nhận người gửi');
@@ -59,6 +59,27 @@ describe('the "sender not confirmed" mark (IN-2)', () => {
     expect(wrap(<UnverifiedMark explain />, 'en')).toContain('Sender not confirmed');
     // In a list row only the short mark is drawn.
     expect(wrap(<UnverifiedMark />, 'vi')).not.toContain('unverified-explain');
+  });
+
+  it('uses typed-phone wording for bio_inquiry threads and generic unconfirmed wording for other non-email threads, in both VI and EN', () => {
+    const bioVi = wrap(<UnverifiedMark explain kind="direct" provider="bio_inquiry" />, 'vi');
+    expect(bioVi).toContain('Chưa xác nhận người gửi');
+    expect(bioVi).toContain(catalog('vi').conversations.unverifiedBioHint);
+    expect(bioVi).not.toContain(catalog('vi').conversations.unverifiedHint);
+    expect(bioVi).not.toContain('title=');
+
+    const bioEn = wrap(<UnverifiedMark explain kind="direct" provider="bio_inquiry" />, 'en');
+    expect(bioEn).toContain('Sender not confirmed');
+    expect(bioEn).toContain(catalog('en').conversations.unverifiedBioHint);
+    expect(bioEn).not.toContain(catalog('en').conversations.unverifiedHint);
+
+    const leadVi = wrap(<UnverifiedMark explain kind="lead" provider="facebook_page" />, 'vi');
+    expect(leadVi).toContain(catalog('vi').conversations.unverifiedOtherHint);
+    expect(leadVi).not.toContain(catalog('vi').conversations.unverifiedHint);
+
+    const leadEn = wrap(<UnverifiedMark explain kind="lead" provider="facebook_page" />, 'en');
+    expect(leadEn).toContain(catalog('en').conversations.unverifiedOtherHint);
+    expect(leadEn).not.toContain(catalog('en').conversations.unverifiedHint);
   });
 });
 

@@ -185,6 +185,7 @@ const { applyIntentSuggestionBatch, useCustomerAiState, useIntentSuggestions, In
 const { ContactPanel, ContactSuggestions } = await import('../src/components/conversation-contact-panel.tsx');
 const { AutoDraftControl, AutoDraftSetting, IME_ESCAPE_GRACE_MS, resolveSavedReplyEscape, SavedRepliesManager, SavedRepliesPanel } = await import('../src/components/conversation-drafts.tsx');
 const {
+  ConversationListItem,
   ConversationThread,
   hasVerifySettled,
   isConversationAccessDenied,
@@ -1432,5 +1433,76 @@ describe('Inbox AI pause and draft settings sync (#3673)', () => {
     const errPanelHtml = wrap(<ContactPanel conversationId="c1" onOpen={() => undefined} onErased={() => undefined} />);
     expect(errPanelHtml).not.toContain('data-testid="contact-link"');
     expect(errPanelHtml).not.toContain('Khách VIP');
+  });
+
+  it('shows UnverifiedMark on bio_inquiry and non-email unverified threads and gates ContactPanel MeetingAskThread on senderUnverified of any kind (#8164)', () => {
+    const bioSummary = summary({
+      id: 'bio-1',
+      kind: 'direct',
+      senderUnverified: true,
+      channel: { connectionId: 'ch-bio', provider: 'bio_inquiry', displayName: 'Trang giới thiệu' },
+      contact: { identityId: 'ct-bio', displayName: 'Khách Bio', idTail: '3456', partyId: 'party-1', partyName: 'Công ty Khách', address: null },
+    });
+    const verifiedDirectSummary = summary({
+      id: 'dir-1',
+      kind: 'direct',
+      channel: { connectionId: 'ch-zalo', provider: 'zalo_oa', displayName: 'Zalo OA' },
+      contact: { identityId: 'ct-zalo', displayName: 'Khách Zalo', idTail: '7890', partyId: 'party-1', partyName: 'Công ty Khách', address: null },
+    });
+    const leadSummary = summary({
+      id: 'lead-1',
+      kind: 'lead',
+      senderUnverified: true,
+      channel: { connectionId: 'ch-fb', provider: 'facebook_page', displayName: 'Fanpage' },
+      contact: { identityId: 'ct-lead', displayName: 'Khách Lead', idTail: '2222', partyId: 'party-1', partyName: 'Công ty Khách', address: null },
+    });
+
+    // ConversationListItem shows UnverifiedMark on bio_inquiry and lead threads, never on verified direct threads.
+    const bioRowHtml = wrap(<ConversationListItem conversation={bioSummary} open={false} onOpen={() => undefined} />);
+    expect(bioRowHtml).toContain('data-testid="conversation-item-unverified"');
+    expect(bioRowHtml).toContain('data-testid="unverified-sender"');
+    expect(bioRowHtml).not.toContain('data-testid="unverified-explain"');
+
+    const leadRowHtml = wrap(<ConversationListItem conversation={leadSummary} open={false} onOpen={() => undefined} />);
+    expect(leadRowHtml).toContain('data-testid="conversation-item-unverified"');
+    expect(leadRowHtml).toContain('data-testid="unverified-sender"');
+
+    const directRowHtml = wrap(<ConversationListItem conversation={verifiedDirectSummary} open={false} onOpen={() => undefined} />);
+    expect(directRowHtml).not.toContain('data-testid="unverified-sender"');
+
+    // ConversationThread header shows UnverifiedMark with typed-phone explanation for bio_inquiry threads.
+    state.detailError = null;
+    state.detail = { ...state.detail, conversation: bioSummary };
+    const bioThreadHtml = wrap(<ConversationThread conversationId="bio-1" onGone={() => undefined} />);
+    expect(bioThreadHtml).toContain('data-testid="conversation-unverified"');
+    expect(bioThreadHtml).toContain('data-testid="unverified-sender"');
+    expect(bioThreadHtml).toContain('data-testid="unverified-explain"');
+    expect(bioThreadHtml).toContain(catalog('vi').conversations.unverifiedBioHint);
+    expect(bioThreadHtml).not.toContain(catalog('vi').conversations.unverifiedHint);
+
+    state.detail = { ...state.detail, conversation: verifiedDirectSummary };
+    const directThreadHtml = wrap(<ConversationThread conversationId="dir-1" onGone={() => undefined} />);
+    expect(directThreadHtml).not.toContain('data-testid="conversation-unverified"');
+    expect(directThreadHtml).not.toContain('data-testid="unverified-sender"');
+
+    // ContactPanel gates MeetingAskThread on senderUnverified of ANY kind (not only email).
+    state.modules = ['kernel', 'social', 'meetings'];
+    const mountedMeetingAsk = (conv: ConversationSummary): boolean => {
+      state.queries = [];
+      state.detail = { ...state.detail, conversation: conv };
+      wrap(<ContactPanel conversationId={conv.id} onOpen={() => undefined} onErased={() => undefined} />);
+      return state.queries.some((q) => Array.isArray(q.queryKey) && q.queryKey[0] === 'meetings' && q.queryKey[1] === 'links' && q.queryKey[2] === 'byTarget');
+    };
+
+    expect(mountedMeetingAsk(bioSummary)).toBe(false);
+    expect(mountedMeetingAsk(summary({ ...verifiedDirectSummary, id: 'dir-unv', senderUnverified: true }))).toBe(false);
+    expect(mountedMeetingAsk(leadSummary)).toBe(false);
+    expect(mountedMeetingAsk(summary({ ...bioSummary, id: 'mail-unv', kind: 'email', senderUnverified: true }))).toBe(false);
+    expect(mountedMeetingAsk(summary({ ...verifiedDirectSummary, id: 'mail-unk', kind: 'email' }))).toBe(false);
+
+    // Positive controls: verified direct (undefined or false) and verified email (false) mount MeetingAskThread.
+    expect(mountedMeetingAsk(verifiedDirectSummary)).toBe(true);
+    expect(mountedMeetingAsk(summary({ ...verifiedDirectSummary, id: 'dir-ver', senderUnverified: false }))).toBe(true);
+    expect(mountedMeetingAsk(summary({ ...bioSummary, id: 'mail-ver', kind: 'email', senderUnverified: false }))).toBe(true);
   });
 });

@@ -328,4 +328,42 @@ suite('the Hộp thư MCP reads (#3860)', () => {
     expect(found.rows[0]?.valid).toBe(true);
     expect(found.rows[0]?.def).toContain('(org_id, last_message_at DESC NULLS LAST, id DESC)');
   });
+
+  it('reports senderUnverified = true over MCP list and detail for non-email unverified threads such as bio_inquiry (#8164)', async () => {
+    const bioChannel = randomUUID();
+    const bioIdentity = randomUUID();
+    const bioConv = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES ($1, $2, 'bio_inquiry', 'bio', 'Trang giới thiệu', $3)`,
+      [orgA, bioChannel, users.owner],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name)
+       VALUES ($1, $2, 'bio_inquiry', '0900 123 456', 'Khách trang bio')`,
+      [orgA, bioIdentity],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.conversation (org_id, id, channel_connection_id, kind, external_thread_id, identity_id, last_seq, last_message_at, last_inbound_at, sender_unverified)
+       VALUES ($1, $2, $3, 'direct', $4, $5, 1, '2026-11-19T10:00:00Z', '2026-11-19T10:00:00Z', true)`,
+      [orgA, bioConv, bioChannel, `bio:${randomUUID()}`, bioIdentity],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, author_kind, body, tainted, author_identity_id)
+       VALUES ($1, $2, $3, $4, 'direct', 1, 'in', '2026-11-19T10:00:00Z', 'contact', 'Hỏi giá từ trang bio', true, $5)`,
+      [orgA, randomUUID(), bioConv, bioChannel, bioIdentity],
+    );
+
+    const listed = await list('owner', 'company');
+    const bioRow = listed.conversations.find((c) => c.id === bioConv);
+    const verifiedDirect = listed.conversations.find((c) => c.id === conv.a1d);
+    expect(bioRow?.kind).toBe('direct');
+    expect(bioRow?.senderUnverified).toBe(true);
+    expect(verifiedDirect?.senderUnverified).toBe(false);
+
+    const detail = await get('owner', 'company', { conversationId: bioConv });
+    expect(detail.conversation.kind).toBe('direct');
+    expect(detail.conversation.senderUnverified).toBe(true);
+    expect((await get('owner', 'company', { conversationId: conv.a1d })).conversation.senderUnverified).toBe(false);
+  });
 });

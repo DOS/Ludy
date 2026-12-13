@@ -159,6 +159,7 @@ const pendingRow = (id: string, sellerName: string, total = '1100000') => ({
   extracted: true,
   voided: false,
   expiredAfterDays: null,
+  supersededBy: null,
 });
 
 const pendingDetail = (id: string, sellerName: string) => ({
@@ -177,6 +178,7 @@ const pendingDetail = (id: string, sellerName: string) => ({
   signatureStatus: 'verified',
   voided: false,
   expiredAfterDays: null,
+  supersededBy: null,
   decidedAt: '2026-11-23T00:00:00Z',
   resubmittedAs: null,
   resubmittedFrom: null,
@@ -775,5 +777,132 @@ describe('a reply proposal on a thread that has moved on (#8200)', () => {
     expect(button).not.toContain('disabled=""');
     expect(button).not.toContain('aria-describedby');
     expect(state.handlers.approve).toBeTypeOf('function');
+  });
+});
+
+describe('superseded vs time-expired proposal labels (#8317)', () => {
+  const newReplyId = '00000000-0000-4000-8000-000000000099';
+
+  const expiredReplyDetail = (supersededBy: string | null, expiredAfterDays: number | null) => ({
+    ...pendingDetail('p1', 'NCC Alpha'),
+    status: 'expired' as const,
+    kind: 'kernel.conversation_reply',
+    payload: null,
+    canApprove: false,
+    canEdit: false,
+    canReject: false,
+    approveReason: 'not_pending' as const,
+    expiredAfterDays,
+    supersededBy,
+    decidedAt: '2026-12-12T10:15:00Z',
+    engage: {
+      command: 'kernel.conversation.reply_approved',
+      about: [{ label: 'contact', value: 'Trần Thị Khách' }],
+      fields: [{ key: 'body', value: 'Dạ lần một', long: true }],
+    },
+  });
+
+  it('labels a superseded reply card as replaced by a newer reply in VI and EN, with a link to the newer proposal', () => {
+    seedInboxBase();
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], expiredReplyDetail(newReplyId, null));
+
+    const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(viHtml).toContain('đã được thay bằng gợi ý trả lời mới hơn');
+    expect(viHtml).toContain(catalog('vi').inboxDetail.supersededBadge);
+    expect(viHtml).toContain(catalog('vi').inboxDetail.openSupersededBy);
+    expect(viHtml).toContain(`/o/demo/inbox/${newReplyId}`);
+    expect(viHtml).toContain(catalog('vi').inboxDetail.engageSupersededReply);
+    expect(viHtml).not.toContain('quá hạn tổ chức đặt');
+    expect(viHtml).not.toContain(catalog('vi').inboxDetail.expiredAuthorHint);
+
+    const enHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(enHtml).toContain('replaced by a newer reply');
+    expect(enHtml).toContain(catalog('en').inboxDetail.supersededBadge);
+    expect(enHtml).toContain(catalog('en').inboxDetail.openSupersededBy);
+    expect(enHtml).toContain(catalog('en').inboxDetail.engageSupersededReply);
+    expect(enHtml).not.toContain('past the limit the org set');
+    expect(enHtml).not.toContain(catalog('en').inboxDetail.expiredAuthorHint);
+  });
+
+  it('labels a superseded non-reply proposal (occasion pack) with the generic replaced notice', () => {
+    seedInboxBase();
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...expiredReplyDetail(newReplyId, null),
+      kind: 'social.occasion_pack_apply',
+      engage: {
+        command: 'social.occasion.pack_apply_approved',
+        about: [{ label: 'packIdeas', value: '1\n• Ý tưởng' }],
+        fields: [{ key: 'occasion', value: 'tet', long: false }],
+      },
+    });
+
+    const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(viHtml).toContain('đã được thay bằng một đề xuất mới hơn');
+    expect(viHtml).toContain(catalog('vi').inboxDetail.engageSuperseded);
+    expect(viHtml).not.toContain('quá hạn tổ chức đặt');
+  });
+
+  it('labels a superseded Engage hidden card (member/viewer) as replaced without leaking payload', () => {
+    seedInboxBase();
+    state.qc.setQueryData(['org', 'get'], { role: 'member', permissions: [], inboundAddress: 'hd@example.com' });
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], {
+      ...expiredReplyDetail(newReplyId, null),
+      engage: null,
+    });
+
+    const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(viHtml).toContain('data-testid="engage-change-hidden"');
+    expect(viHtml).toContain(catalog('vi').inboxDetail.engageSuperseded);
+    expect(viHtml).toContain(catalog('vi').inboxDetail.supersededBadge);
+    expect(viHtml).not.toContain('quá hạn tổ chức đặt');
+  });
+
+  it('keeps the N-day expiredNotice for a genuinely timed-out proposal', () => {
+    seedInboxBase();
+    state.qc.setQueryData(['inbox', 'get', { id: 'p1' }], expiredReplyDetail(null, 4));
+
+    const viHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'vi');
+    expect(viHtml).toContain('chờ duyệt 4 ngày mà chưa ai duyệt');
+    expect(viHtml).toContain(catalog('vi').inboxDetail.status.expired);
+    expect(viHtml).toContain(catalog('vi').inboxDetail.expiredAuthorHint);
+    expect(viHtml).not.toContain(catalog('vi').inboxDetail.openSupersededBy);
+
+    const enHtml = renderNode(<ProposalDetail slug="demo" id="p1" mode="embedded" />, 'en');
+    expect(enHtml).toContain('waited 4 days and nobody approved it');
+    expect(enHtml).toContain(catalog('en').inboxDetail.status.expired);
+    expect(enHtml).not.toContain(catalog('en').inboxDetail.openSupersededBy);
+  });
+
+  it('distinguishes superseded replies from timed-out proposals in the Inbox expired list', () => {
+    seedInboxBase();
+    state.search = { status: 'expired' };
+    state.viewport = 'md';
+    state.qc.setQueryData(['inbox', 'list', { status: 'expired' }], [
+      {
+        ...pendingRow('p-superseded', 'AI reply'),
+        status: 'expired',
+        kind: 'kernel.conversation_reply',
+        direction: null,
+        total: null,
+        issueDate: null,
+        expiredAfterDays: null,
+        supersededBy: newReplyId,
+      },
+      {
+        ...pendingRow('p-timeout', 'NCC Beta'),
+        status: 'expired',
+        expiredAfterDays: 7,
+        supersededBy: null,
+      },
+    ]);
+
+    const viHtml = renderNode(<InboxPage />, 'vi');
+    expect(viHtml).toContain(catalog('vi').inbox.supersededReplyReason);
+    expect(viHtml).toContain('Hết hạn sau 7 ngày chờ duyệt');
+    expect(viHtml).not.toContain('Hết hạn sau 0 ngày chờ duyệt');
+
+    const enHtml = renderNode(<InboxPage />, 'en');
+    expect(enHtml).toContain(catalog('en').inbox.supersededReplyReason);
+    expect(enHtml).toContain('Expired after waiting 7 days');
   });
 });

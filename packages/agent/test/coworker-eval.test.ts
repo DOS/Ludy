@@ -12,6 +12,7 @@ import {
   InboxReader,
   PayrollCoworker,
   CitEstimateCoworker,
+  FctClassifyCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1005,6 +1006,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrPayrollBhxhReconcileExplain: async () => ({
+      output: {
+        summary:
+          'Tháng 2026-03 (TT99): tổng nghĩa vụ BHXH và KPCĐ là 13.600.000 đồng (NLĐ: 4.200.000 đồng, đơn vị: 8.600.000 đồng, KPCĐ: 800.000 đồng).',
+        highlights: [
+          'C12: 13.000.000 đồng so với BHXH bảng lương: 12.800.000 đồng (chênh lệch: +200.000 đồng).',
+          'D02-LT: 3 biến động; TK1-TS: 2 nhân sự thiếu mã số BHXH.',
+        ],
+        nextActions: [
+          'Kiểm tra chênh lệch C12 và bổ sung mã số BHXH cho 2 nhân sự trước khi lập D02-LT.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1114,6 +1129,20 @@ function createStubRuntime() {
     })),
     citEstimate: new CitEstimateCoworker(STUB_CONFIG, async () => ({
       output: { note: 'Lợi nhuận trước thuế từ đầu năm đến nay là 500.000.000 đồng, nên với thuế suất 17% thuế TNDN ước tính là 85.000.000 đồng.' },
+      usage: zeroUsage,
+    })),
+    fctClassify: new FctClassifyCoworker(STUB_CONFIG, async () => ({
+      output: {
+        items: [
+          {
+            row: 1,
+            category: 'services_saas',
+            contractMode: 'net',
+            confidence: 'high',
+            reason: 'Gợi ý nhóm Dịch vụ/SaaS (5% GTGT, 5% TNDN, NET theo TT 103); cần kiểm tra hợp đồng.',
+          },
+        ],
+      },
       usage: zeroUsage,
     })),
     openingInvoiceDraft: new OpeningInvoiceDraftCoworker(STUB_CONFIG, async () => ({
