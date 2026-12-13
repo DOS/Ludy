@@ -793,7 +793,7 @@ export const pitFinalizationBatchIssue03Command = defineCommand({
            SET certificate_03_issued = true,
                certificate_03_ref = v.ref,
                updated_at = ${ctx.now}
-          FROM pg_catalog.unnest(${ids}::uuid[], ${refs}::text[]) AS v(id, ref)
+          FROM ROWS FROM (pg_catalog.unnest(${ids}::uuid[]), pg_catalog.unnest(${refs}::text[])) AS v(id, ref)
          WHERE p.org_id = ${ctx.orgId}
            AND p.id = v.id
       `.execute(ctx.trx);
