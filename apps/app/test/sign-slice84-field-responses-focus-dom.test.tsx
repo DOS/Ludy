@@ -253,6 +253,14 @@ function TriggerAndDrawerHarness({
   );
 }
 
+// TanStack Query notifyManager batches observer notifications via setTimeout(..., 0).
+async function flushQueryEffects(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+}
+
 describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#8634)', () => {
   const domHarness = createScopedDomHarness();
   let queryClient: QueryClient;
@@ -266,6 +274,8 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
   async function mountHarness(props: HarnessProps = {}) {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const body = domHarness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -279,6 +289,7 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
         </QueryClientProvider>,
       );
     });
+    await flushQueryEffects();
     return { container };
   }
 
@@ -302,9 +313,7 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
     expect(liveRegion?.textContent).toBe('');
 
     // Wait for query data to settle
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flushQueryEffects();
 
     // Click Export CSV -> downloads BOM CSV, announces counts in live region, keeps focus on export button
     const exportBtn = byTestId(container, 'sign-field-responses-export-csv');
@@ -354,9 +363,6 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
     );
 
     const { container } = await mountHarness({ initialOpen: true });
-    await act(async () => {
-      await Promise.resolve();
-    });
 
     const vyBtn = byTestId(container, 'sign-field-responses-vy-btn');
     expect(vyBtn).not.toBeNull();
@@ -395,26 +401,58 @@ describe('SignFieldResponsesDrawer mounted DOM focus & live-region behavior (#86
     );
   });
 
-  it('disables Vy with aria-disabled + confidential note and never calls signApi.checkIntake on hr_contract or meeting_minutes rows', async () => {
-    for (const confidentialKind of ['hr_contract', 'meeting_minutes'] as const) {
-      signApiMock.getFieldResponses.mockResolvedValue(buildSampleResponse(confidentialKind));
-      const { container } = await mountHarness({ initialOpen: true });
-      await act(async () => {
-        await Promise.resolve();
-      });
+  it('disables Vy with aria-disabled + confidential note and never calls signApi.checkIntake on hr_contract rows', async () => {
+    signApiMock.getFieldResponses.mockResolvedValue(buildSampleResponse('hr_contract'));
+    const { container } = await mountHarness({ initialOpen: true });
 
-      const vyBtn = byTestId(container, 'sign-field-responses-vy-btn');
-      expect(vyBtn?.getAttribute('aria-disabled')).toBe('true');
-      expect(vyBtn?.hasAttribute('disabled')).toBe(false);
-      expect(byTestId(container, 'sign-field-responses-confidential-note')).not.toBeNull();
+    const vyBtn = byTestId(container, 'sign-field-responses-vy-btn');
+    expect(vyBtn).not.toBeNull();
+    expect(vyBtn?.getAttribute('aria-disabled')).toBe('true');
+    expect(vyBtn?.hasAttribute('disabled')).toBe(false);
+    expect(byTestId(container, 'sign-field-responses-confidential-note')).not.toBeNull();
 
-      await act(async () => {
-        vyBtn?.focus();
-        vyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      });
+    await act(async () => {
+      vyBtn?.focus();
+      vyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
 
-      expect(signApiMock.checkIntake).not.toHaveBeenCalled();
-      await domHarness.teardownScopedDom();
-    }
+    expect(signApiMock.checkIntake).not.toHaveBeenCalled();
+  });
+
+  it('disables Vy with aria-disabled + confidential note and never calls signApi.checkIntake on meeting_minutes rows', async () => {
+    signApiMock.getFieldResponses.mockResolvedValue(buildSampleResponse('meeting_minutes'));
+    const { container } = await mountHarness({ initialOpen: true });
+
+    const vyBtn = byTestId(container, 'sign-field-responses-vy-btn');
+    expect(vyBtn).not.toBeNull();
+    expect(vyBtn?.getAttribute('aria-disabled')).toBe('true');
+    expect(vyBtn?.hasAttribute('disabled')).toBe(false);
+    expect(byTestId(container, 'sign-field-responses-confidential-note')).not.toBeNull();
+
+    await act(async () => {
+      vyBtn?.focus();
+      vyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(signApiMock.checkIntake).not.toHaveBeenCalled();
+  });
+
+  it('disables Vy with aria-disabled + AI-off note and suppresses onClick when AI is off', async () => {
+    aiState.status = 'off';
+    signApiMock.getFieldResponses.mockResolvedValue(buildSampleResponse('standalone'));
+    const { container } = await mountHarness({ initialOpen: true });
+
+    const vyBtn = byTestId(container, 'sign-field-responses-vy-btn');
+    expect(vyBtn).not.toBeNull();
+    expect(vyBtn?.getAttribute('aria-disabled')).toBe('true');
+    expect(vyBtn?.hasAttribute('disabled')).toBe(false);
+    expect(byTestId(container, 'sign-field-responses-ai-off-note')).not.toBeNull();
+
+    await act(async () => {
+      vyBtn?.focus();
+      vyBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(signApiMock.checkIntake).not.toHaveBeenCalled();
   });
 });

@@ -2646,6 +2646,10 @@ export const envelopeFieldResponses = defineQuery({
       }
       if (input.templateId !== undefined) {
         const templateId = input.templateId;
+        // Template attribution matches analytics.ts (zero migrations):
+        // signing_event ('envelope_created' -> payload_json.templateId) covers template sends,
+        // direct-link envelopes (public_append_event writes templateId), and bulk sends;
+        // ludy_sign.bulk_send.template_id serves as a fallback for bulk-send envelopes.
         base = base.where(
           sql<boolean>`(
             EXISTS (
@@ -2664,26 +2668,17 @@ export const envelopeFieldResponses = defineQuery({
                   AND bs.template_id = ${templateId}::uuid
               )
             )
-            OR (
-              ludy_sign.envelope.direct_link_id IS NOT NULL
-              AND EXISTS (
-                SELECT 1 FROM ludy_sign.template_direct_link AS dl
-                WHERE dl.org_id = ${ctx.orgId}::uuid
-                  AND dl.id = ludy_sign.envelope.direct_link_id
-                  AND dl.template_id = ${templateId}::uuid
-              )
-            )
           )`,
         );
       }
       if (input.dateFrom !== undefined) {
         base = base.where(
-          sql<boolean>`(COALESCE(completed_at, sent_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${input.dateFrom}::date`,
+          sql<boolean>`completed_at >= (${input.dateFrom}::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`,
         );
       }
       if (input.dateTo !== undefined) {
         base = base.where(
-          sql<boolean>`(COALESCE(completed_at, sent_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${input.dateTo}::date`,
+          sql<boolean>`completed_at < ((${input.dateTo}::date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')`,
         );
       }
       return base;
@@ -2718,22 +2713,25 @@ export const envelopeFieldResponses = defineQuery({
         'created_at',
         'created_by',
         'bulk_send_id',
-        'direct_link_id',
         'pending_merge_values_json',
         'retained_org_visible',
         'retained_reader_ids',
       ])
-      .orderBy(sql`COALESCE(completed_at, created_at)`, 'desc')
+      .orderBy('completed_at', 'desc')
       .orderBy('id', 'desc')
       .limit(maxEnvelopes + 1)
       .execute();
 
-    // Defense-in-depth zero-query row-level check; meeting_minutes is already filtered in SQL via applyMeetingMinutesVisibilityFilter.
+    // Defense-in-depth zero-query row-level check; hr_contract and meeting_minutes are already filtered in SQL.
     const verifiedEnvRows = rawEnvRows.filter(
       (env) => !isErasedMinutesEnvelope(env) && canAccessEnvelopeRow(ctx, env),
     );
+    const droppedCount = rawEnvRows.length - verifiedEnvRows.length;
+    const visibleTotalMatched = Math.max(verifiedEnvRows.length, totalMatched - droppedCount);
 
-    const envelopesTruncated = totalMatched > maxEnvelopes || verifiedEnvRows.length > maxEnvelopes;
+    const envelopesTruncated =
+      verifiedEnvRows.length > maxEnvelopes ||
+      (rawEnvRows.length > maxEnvelopes && visibleTotalMatched > maxEnvelopes);
     const envRows = verifiedEnvRows.slice(0, maxEnvelopes);
     if (envRows.length === 0) {
       return {
@@ -2751,12 +2749,9 @@ export const envelopeFieldResponses = defineQuery({
     const bulkSendIds = Array.from(
       new Set(envRows.map((r) => r.bulk_send_id).filter((id): id is string => Boolean(id))),
     );
-    const directLinkIds = Array.from(
-      new Set(envRows.map((r) => r.direct_link_id).filter((id): id is string => Boolean(id))),
-    );
 
     // Explicitly omit signature_png_base64 and attachment_file_id so image/file blobs never enter memory.
-    const [signerRows, fieldRows, folderRows, genesisEvents, bulkSendRows, directLinkRows] =
+    const [signerRows, fieldRows, folderRows, genesisEvents, bulkSendRows] =
       await Promise.all([
         ctx.trx
           .selectFrom('ludy_sign.signer')
@@ -2836,14 +2831,6 @@ export const envelopeFieldResponses = defineQuery({
               .where('id', 'in', bulkSendIds)
               .execute()
           : Promise.resolve([]),
-        directLinkIds.length > 0
-          ? ctx.trx
-              .selectFrom('ludy_sign.template_direct_link')
-              .select(['id', 'template_id'])
-              .where('org_id', '=', ctx.orgId)
-              .where('id', 'in', directLinkIds)
-              .execute()
-          : Promise.resolve([]),
       ]);
 
     const templateIdFromEvent = new Map<string, string>();
@@ -2853,7 +2840,6 @@ export const envelopeFieldResponses = defineQuery({
       if (tplId) templateIdFromEvent.set(ev.envelope_id, tplId);
     }
     const templateIdByBulk = new Map(bulkSendRows.map((b) => [b.id, b.template_id]));
-    const templateIdByDirectLink = new Map(directLinkRows.map((d) => [d.id, d.template_id]));
 
     const resolvedTemplateIdByEnv = new Map<string, string | null>();
     const templateIdsToLoad = new Set<string>();
@@ -2861,7 +2847,6 @@ export const envelopeFieldResponses = defineQuery({
       const tplId =
         templateIdFromEvent.get(env.id) ??
         (env.bulk_send_id ? templateIdByBulk.get(env.bulk_send_id) : undefined) ??
-        (env.direct_link_id ? templateIdByDirectLink.get(env.direct_link_id) : undefined) ??
         null;
       resolvedTemplateIdByEnv.set(env.id, tplId);
       if (tplId) templateIdsToLoad.add(tplId);
@@ -3158,7 +3143,7 @@ export const envelopeFieldResponses = defineQuery({
     return {
       columns: Array.from(columnsByKey.values()),
       rows,
-      totalMatched,
+      totalMatched: visibleTotalMatched,
       truncated: envelopesTruncated || columnsTruncated,
       envelopesTruncated,
       columnsTruncated,

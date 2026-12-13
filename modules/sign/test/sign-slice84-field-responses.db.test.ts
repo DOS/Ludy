@@ -2,7 +2,7 @@
 // PostgreSQL 17 integration tests for eSign Wave 23 Package B / Slice 84 (#8634):
 //   - sign.envelope.field_responses extracts structured answers (text, number, formula, dropdown,
 //     radio, checkbox, date, pricing_table grand total via Decimal) without exposing signature/initials PNG blobs
-//   - Filters by templateId (genesis signing_event, bulk_send, template_direct_link), folderId, dateFrom/dateTo,
+//   - Filters by templateId (genesis signing_event including direct-link envelopes, bulk_send), folderId, dateFrom/dateTo,
 //     explicit envelopeIds, and enforces bounded envelope/column caps with truncated flags
 //   - Enforces strict org_id RLS isolation plus hr_contract and meeting_minutes confidentiality filtering
 import { randomUUID } from 'node:crypto';
@@ -300,7 +300,7 @@ suite('eSign Slice 84 collected signer form & pricing responses on PostgreSQL 17
     const tplSalesId = await insertTemplate(ownerA, orgA, 'Mau Hop Dong Dich Vu');
 
     // Create folder in orgA
-    const folderCreated = await runtime.execute<{ folderId: string }>(
+    const folderCreated = await runtime.execute<{ id: string }>(
       'sign.folder.create',
       { name: 'Khach hang Q4', color: 'emerald' },
       { actor: asUser(ownerA), orgId: orgA },
@@ -314,7 +314,7 @@ suite('eSign Slice 84 collected signer form & pricing responses on PostgreSQL 17
     );
     await runtime.execute(
       'sign.envelope.folder_set',
-      { envelopeId: e1.envelopeId, folderId: folderCreated.folderId },
+      { envelopeId: e1.envelopeId, folderId: folderCreated.id },
       { actor: asUser(ownerA), orgId: orgA },
     );
     await adminReplica(
@@ -452,7 +452,7 @@ suite('eSign Slice 84 collected signer form & pricing responses on PostgreSQL 17
       envelopeId: e1.envelopeId,
       signerId: s1,
       fieldType: 'text',
-      fieldKey: 'ghi_chu_ an',
+      fieldKey: 'ghi_chu_an',
       label: 'Ghi chu dieu kien',
       yNorm: '0.640000',
       required: false,
@@ -615,7 +615,7 @@ suite('eSign Slice 84 collected signer form & pricing responses on PostgreSQL 17
     expect(row1.contractNumber).toBe('05/2026/HĐDV-ABC');
     expect(row1.templateId).toBe(tplSalesId);
     expect(row1.templateTitle).toBe('Mau Hop Dong Dich Vu');
-    expect(row1.folderId).toBe(folderCreated.folderId);
+    expect(row1.folderId).toBe(folderCreated.id);
     expect(row1.folderName).toBe('Khach hang Q4');
     expect(row1.signerName).toBe('Pham Thi Lan');
     expect(row1.signerEmail).toBe('lan@saomai.example');
@@ -635,7 +635,7 @@ suite('eSign Slice 84 collected signer form & pricing responses on PostgreSQL 17
       packageName: 'Goi Chuyen Nghiep',
       filled: true,
     });
-    expect(row1.cells['key:ghi_chu_ an']?.conditionallyHidden).toBe(true);
+    expect(row1.cells['key:ghi_chu_an']?.conditionallyHidden).toBe(true);
 
     // Sink formula total on e2 avoids double counting tam_tinh + tong_thanh_toan
     const row2 = memberRes.rows[1]!;
@@ -679,7 +679,7 @@ suite('eSign Slice 84 collected signer form & pricing responses on PostgreSQL 17
     // Filter by folderId -> returns e1 only
     const byFolder = await runtime.query<SignEnvelopeFieldResponsesResult>(
       'sign.envelope.field_responses',
-      { folderId: folderCreated.folderId },
+      { folderId: folderCreated.id },
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(byFolder.rows.map((r) => r.envelopeId)).toEqual([e1.envelopeId]);

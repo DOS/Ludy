@@ -36125,6 +36125,7 @@ export const en = {
         },
         events: 'Read the signing audit chain of an envelope',
         expire_sweep: 'Expire overdue signing envelopes (system)',
+        field_responses: 'Read collected signer form and pricing responses across completed contracts',
         folder_set: 'Assign or remove a folder on a signing envelope',
         get: 'Read a signing envelope and its signers and fields',
         inspect_complete: 'Record PDF inspection results for an envelope (system)',

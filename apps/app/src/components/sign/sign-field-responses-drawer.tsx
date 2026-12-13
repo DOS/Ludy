@@ -437,12 +437,20 @@ export function SignFieldResponsesDrawerView({
                 variant="secondary"
                 size="sm"
                 aiModule="sign"
-                blockedReason={null}
+                blockedReason={
+                  hasConfidential
+                    ? t('vyConfidentialNote')
+                    : aiOffOrBudgetStop
+                      ? aiBudgetExhausted
+                        ? t('vyBudgetNote')
+                        : t('vyOffNote')
+                      : null
+                }
+                {...(vyNoteId !== undefined ? { blockedReasonId: vyNoteId } : {})}
                 aria-disabled={vyBusy || vyDisabledByScope || aiOffOrBudgetStop || undefined}
                 aria-busy={vyBusy || undefined}
-                aria-describedby={vyNoteId}
                 onClick={() => {
-                  if (!vyBusy && !vyDisabledByScope) {
+                  if (!vyBusy && !vyDisabledByScope && !aiOffOrBudgetStop) {
                     onRunVyCheck();
                   }
                 }}
@@ -714,7 +722,7 @@ export function SignFieldResponsesDrawer({
   const [exporting, setExporting] = useState<boolean>(false);
   const [vyState, setVyState] = useState<FieldResponsesVyState>({ phase: 'idle' });
   const [customPattern, setCustomPattern] = useState<string | undefined>(
-    () => loadNumberingSettings(slug).pattern,
+    () => loadNumberingSettings(slug)?.pattern,
   );
 
   const summaryHeadingRef = useRef<HTMLHeadingElement | null>(null);
@@ -734,7 +742,7 @@ export function SignFieldResponsesDrawer({
       setExportError(null);
       setExporting(false);
       setVyState({ phase: 'idle' });
-      setCustomPattern(loadNumberingSettings(slug).pattern);
+      setCustomPattern(loadNumberingSettings(slug)?.pattern);
       return;
     }
     if (!open && wasOpen) {
@@ -792,7 +800,7 @@ export function SignFieldResponsesDrawer({
   const templateOptions = useMemo<readonly SignFieldResponsesTemplateOption[]>(() => {
     const base =
       providedTemplates ??
-      (templatesQuery.data?.items.map((item) => ({ id: item.id, title: item.title })) ?? []);
+      (templatesQuery.data?.items?.map((item) => ({ id: item.id, title: item.title })) ?? []);
     if (
       initialTemplateId &&
       initialTemplateTitle &&
@@ -806,7 +814,7 @@ export function SignFieldResponsesDrawer({
   const folderOptions = useMemo<readonly SignFieldResponsesFolderOption[]>(
     () =>
       providedFolders ??
-      (foldersQuery.data?.items.map((item) => ({ id: item.id, name: item.name })) ?? []),
+      (foldersQuery.data?.items?.map((item) => ({ id: item.id, name: item.name })) ?? []),
     [providedFolders, foldersQuery.data],
   );
 
