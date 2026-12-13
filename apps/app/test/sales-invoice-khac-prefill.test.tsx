@@ -147,7 +147,10 @@ function seedQueries(): void {
   ]);
   testState.queryClient.setQueryData(['einvoice', 'status'], { sandbox: true });
   testState.queryClient.setQueryData(['einvoice', 'providers'], []);
-  testState.queryClient.setQueryData(['einvoice', 'drafts', 'list', { legalEntityId: undefined }], []);
+  testState.queryClient.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: undefined }], {
+    pages: [{ items: [], truncated: false, nextCursor: null }],
+    pageParams: [undefined],
+  });
   testState.queryClient.setQueryData(['parties', 'customers', {}], { items: [] });
 }
 

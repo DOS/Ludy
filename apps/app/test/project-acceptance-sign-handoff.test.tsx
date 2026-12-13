@@ -575,7 +575,10 @@ describe('ProjectAcceptanceDialogBody 100% AI-off parity & SalesInvoicesPage pre
     ]);
     state.client.setQueryData(['einvoice', 'status'], { sandbox: true });
     state.client.setQueryData(['einvoice', 'providers'], []);
-    state.client.setQueryData(['einvoice', 'drafts', 'list', { legalEntityId: undefined }], []);
+    state.client.setQueryData(['einvoice', 'drafts', 'listPage', { legalEntityId: undefined }], {
+      pages: [{ items: [], truncated: false, nextCursor: null }],
+      pageParams: [undefined],
+    });
 
     const writerHtml = render(
       <SalesInvoicesPage

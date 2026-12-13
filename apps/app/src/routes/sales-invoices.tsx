@@ -1385,8 +1385,8 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
     }),
     enabled: entity.ready,
     refetchInterval: (query) => {
-      const newest = query.state.data?.pages[0]?.items;
-      if (einvoiceDraftsPollInterval(newest, 1) === false) {
+      const allLoaded = query.state.data?.pages.flatMap((p) => p.items);
+      if (einvoiceDraftsPollInterval(allLoaded, 1) === false) {
         pollAttemptsRef.current = 0;
         pollLastFetchCountRef.current = 0;
         return false;
@@ -1396,7 +1396,7 @@ export function SalesInvoicesPage({ prefill }: { prefill?: SalesInvoiceHandoffSe
         pollLastFetchCountRef.current = fetchCount;
         pollAttemptsRef.current += 1;
       }
-      return einvoiceDraftsPollInterval(newest, pollAttemptsRef.current);
+      return einvoiceDraftsPollInterval(allLoaded, pollAttemptsRef.current);
     },
   });
   const loadedDrafts = useMemo(() => {
