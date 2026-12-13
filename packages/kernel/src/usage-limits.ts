@@ -1,14 +1,15 @@
 // Per-org abuse limits (#675, plan §4.12): how much one org may use in any 24 hours of inbound email, attachment
 // bytes, extraction pages and AI cost, so one org cannot spend the whole deployment's AI budget or flood the shared
-// extraction queue (#432 made it fair, not bounded). The worker asks kernel.usage.over before it files a message or
-// reads a document, and records what it used with kernel.usage.record. An item over a limit is never dropped: the
-// worker keeps it, records a deferral (kernel.usage.defer) and tries it again once enough of the window has passed;
-// the org's owners get one mail per metric in any 24 hours. Counted in ludy_kernel.org_usage, a sliding window like
-// the auth email budget.
+// extraction queue (#432 made it fair, not bounded). The worker reserves usage under a per-org advisory lock with
+// kernel.usage.reserve (#7271) before it files a message or reads a document (and records any extra pages with
+// kernel.usage.record). An item over a limit is never dropped: the worker keeps it, records a deferral
+// (kernel.usage.defer) and tries it again once enough of the window has passed; the org's owners get one mail per
+// metric in any 24 hours. Counted in ludy_kernel.org_usage, a sliding window like the auth email budget.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { UPLOAD_USAGE_METRIC, USAGE_DEFERRAL_METRICS, USAGE_DEFERRAL_SUBJECTS, USAGE_METRICS, type UsageMetric } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { createMailMessage } from './mail.ts';
 
 export const USAGE_DEFERRED_TEMPLATE = 'kernel.usage.deferred';
@@ -40,6 +41,48 @@ export interface UsageOver {
   retryAt: string;
 }
 
+export type UsageReserveResult =
+  | { reserved: true; over: null }
+  | { reserved: false; over: UsageOver };
+
+async function checkWindowOver(
+  trx: CommandContext['trx'],
+  orgId: string,
+  metric: UsageMetric,
+  limit: string,
+  refuseZeroLimit = false,
+): Promise<UsageOver | null> {
+  // The rows of the window, oldest first, with the running total: the org is back under the limit once the rows up
+  // to the first one whose removal leaves less than the limit have left the window.
+  const { rows } = await sql<{ used: string; over: boolean; retry_at: Date | null }>`
+    WITH w AS (
+      SELECT created_at, amount,
+             sum(amount) OVER (ORDER BY created_at, id) AS prefix,
+             sum(amount) OVER () AS total
+      FROM ludy_kernel.org_usage
+      WHERE org_id = ${orgId} AND metric = ${metric}
+        -- The day's AI cost bounds the extraction queue (#675): what drafts and rewrites cost is the month's budget's (#2382).
+        AND (metric <> 'ai_cost' OR feature IS NULL OR module IN ('finance', 'conversation'))
+        AND created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int)
+    )
+    SELECT (SELECT coalesce(max(total), 0)::text FROM w) AS used,
+           (SELECT coalesce(max(total), 0) >= ${limit}::numeric FROM w) AS over,
+           (SELECT created_at + pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int) FROM w
+            WHERE total - prefix < ${limit}::numeric ORDER BY created_at LIMIT 1) AS retry_at`.execute(trx);
+  const row = rows[0];
+  if (!row?.over) return null;
+  if (!row.retry_at) {
+    if (!refuseZeroLimit) return null;
+    return {
+      metric,
+      used: row.used,
+      limit,
+      retryAt: new Date(Date.now() + USAGE_WINDOW_HOURS * 3600 * 1000).toISOString(),
+    };
+  }
+  return { metric, used: row.used, limit, retryAt: row.retry_at.toISOString() };
+}
+
 // The first of the metrics the org is at or over its limit on, with when it falls back under; null when it is under
 // all of them. A check before use: one item may take an org past a limit, the next one waits.
 export const usageOver = defineQuery({
@@ -50,28 +93,52 @@ export const usageOver = defineQuery({
     for (const metric of input.metrics) {
       const limit = input.limits[metric];
       if (limit === undefined) continue;
-      // The rows of the window, oldest first, with the running total: the org is back under the limit once the rows up
-      // to the first one whose removal leaves less than the limit have left the window.
-      const { rows } = await sql<{ used: string; over: boolean; retry_at: Date | null }>`
-        WITH w AS (
-          SELECT created_at, amount,
-                 sum(amount) OVER (ORDER BY created_at, id) AS prefix,
-                 sum(amount) OVER () AS total
-          FROM ludy_kernel.org_usage
-          WHERE org_id = ${ctx.orgId} AND metric = ${metric}
-            -- The day's AI cost bounds the extraction queue (#675): what drafts and rewrites cost is the month's budget's (#2382).
-            AND (metric <> 'ai_cost' OR feature IS NULL OR module IN ('finance', 'conversation'))
-            AND created_at > pg_catalog.now() - pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int)
-        )
-        SELECT (SELECT coalesce(max(total), 0)::text FROM w) AS used,
-               (SELECT coalesce(max(total), 0) >= ${limit}::numeric FROM w) AS over,
-               (SELECT created_at + pg_catalog.make_interval(hours => ${USAGE_WINDOW_HOURS}::int) FROM w
-                WHERE total - prefix < ${limit}::numeric ORDER BY created_at LIMIT 1) AS retry_at`.execute(ctx.trx);
-      const row = rows[0];
-      if (!row?.over || !row.retry_at) continue;
-      return { metric, used: row.used, limit, retryAt: row.retry_at.toISOString() };
+      const over = await checkWindowOver(ctx.trx, ctx.orgId, metric, limit);
+      if (over) return over;
     }
     return null;
+  },
+});
+
+const zReserveEntry = z.strictObject({
+  metric: zMetric,
+  limit: zAmount,
+  amount: zAmount,
+});
+
+// Reserves daily abuse-limit usage under a per-org, per-metric advisory transaction lock (#7271): sums the 24-hour
+// window, refuses past any limit (inserting nothing), and inserts positive usage rows in the same transaction so
+// concurrent jobs at the edge of a limit cannot both pass.
+export const usageReserve = defineCommand({
+  name: 'kernel.usage.reserve',
+  input: z.strictObject({
+    entries: z
+      .array(zReserveEntry)
+      .min(1)
+      .max(USAGE_METRICS.length)
+      .refine((entries) => new Set(entries.map((e) => e.metric)).size === entries.length, 'each metric may appear at most once'),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<UsageReserveResult> => {
+    await sql`SET LOCAL lock_timeout = '2s'`.execute(ctx.trx);
+    const orgKey = ctx.orgId.toLowerCase();
+    // Acquire locks in deterministic metric order so multi-metric reservations never deadlock.
+    for (const metric of input.entries.map((e) => e.metric).sort()) {
+      await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('ludy.usage_limit', metric, orgKey));
+    }
+    for (const entry of input.entries) {
+      const over = await checkWindowOver(ctx.trx, ctx.orgId, entry.metric, entry.limit, true);
+      if (over) return { reserved: false, over };
+    }
+    const values = input.entries
+      .filter((e) => /[1-9]/.test(e.amount))
+      .map((e) => ({ org_id: ctx.orgId, metric: e.metric, amount: e.amount }));
+    if (values.length > 0) {
+      await ctx.trx.insertInto('ludy_kernel.org_usage').values(values).execute();
+    }
+    return { reserved: true, over: null };
   },
 });
 
@@ -247,5 +314,5 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
 
 export const admitUpload = admitUploadCommand();
 
-export const usageCommands = [usageRecord, usageDefer];
+export const usageCommands = [usageRecord, usageReserve, usageDefer];
 export const usageQueries = [usageOver];
