@@ -562,4 +562,46 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     });
     expect(finalCounts).toEqual({ je: 2, cv: 2 });
   });
+
+  it('fails fast with PERIOD_LOCKED and creates no proposals when generating drafts in a locked month (#8547)', async () => {
+    const o = await makeOrg();
+    const tpl = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        label: 'Thuê văn phòng tháng bị khóa',
+        category: 'rent',
+        voucherType: 'cash_payment',
+        amount: '15000000',
+        expenseAccount: '6422',
+        cashAccount: '1111',
+        dayOfMonth: 10,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    await rt.execute(
+      'finance.period.lock',
+      { month: '2026-01', legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const lockedRun = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month: '2026-01', legalEntityId: o.entity },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(lockedRun.created).toHaveLength(0);
+    expect(lockedRun.skipped).toHaveLength(0);
+    expect(lockedRun.failed).toEqual([
+      expect.objectContaining({
+        templateId: tpl.id,
+        code: 'PERIOD_LOCKED',
+      }),
+    ]);
+
+    const proposals = await admin(async (c) =>
+      Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.proposal WHERE org_id = $1', [o.orgId])).rows[0]?.n ?? 0),
+    );
+    expect(proposals).toBe(0);
+  });
 });

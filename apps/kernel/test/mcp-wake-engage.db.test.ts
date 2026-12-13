@@ -469,11 +469,13 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
     await o.thread({ kind: 'comment_thread', sinceMinutes: 60, post: true });
     await rows("UPDATE ludy_kernel.tenant SET apps_off = ARRAY['social'] WHERE org_id = $1", [o.orgId]);
     const grantId = await o.wakeUp();
-    await o.sweep([engageWakeFeed(worker)]);
+    // Pin a non-Monday, non-occasion clock so `engage.sales_week_ready` does not fire when only `social` is off (#8181).
+    const quietFeed = engageWakeFeed(worker, () => new Date('2026-11-18T05:00:00Z'));
+    await o.sweep([quietFeed]);
     expect(await o.deliveries(grantId)).toHaveLength(0);
     await rows("UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1", [o.orgId]);
     await o.due(grantId);
-    await o.sweep([engageWakeFeed(worker)]);
+    await o.sweep([quietFeed]);
     expect((await o.deliveries(grantId)).length).toBeGreaterThan(0);
   });
 
@@ -527,7 +529,8 @@ suite('Engage wake rules on PostgreSQL (#3862)', () => {
 
     const grantId = await o.wakeUp();
     const engageOnly = await o.wakeUp(['ludy.read', 'ludy.engage.write']);
-    const feeds = [engageWakeFeed(worker)];
+    // Pin a non-Monday, non-occasion clock so the exact wave-2 type list stays deterministic year-round (#8181).
+    const feeds = [engageWakeFeed(worker, () => new Date('2026-11-18T05:00:00Z'))];
     await o.sweep(feeds);
     const first = await o.deliveries(grantId);
     const byType = (type: string, rows1 = first) => rows1.filter((r) => r.type === type);

@@ -169,6 +169,7 @@ import {
   type TaskPlacement,
 } from '../lib/projects.ts';
 import { EMPTY_PROJECT_TIME_FILTER, type ProjectTimeFilterState } from '../lib/projects-time.ts';
+import { toast } from '../lib/toast.ts';
 import {
   EMPTY_TASK_FILTER,
   TASK_SORT_OPTIONS,
@@ -525,8 +526,21 @@ export function ProjectsPage() {
             mode="create"
             open={templateOpen}
             onOpenChange={setTemplateOpen}
-            onCreated={(projectId) => {
-              void navigate({ to: '/o/$slug/projects/$id', params: { slug, id: projectId } });
+            onCreated={(projectId, result) => {
+              const nav = navigate({ to: '/o/$slug/projects/$id', params: { slug, id: projectId } });
+              const createdSops = result?.createdSopNotes ?? [];
+              if (createdSops.length > 0) {
+                const firstSop = createdSops[0]!;
+                toast(t('templates.createdWithSopsToast', { count: createdSops.length }), 'success', {
+                  holdUntil: nav,
+                  action: {
+                    label: t('templates.openSopAction'),
+                    run: () => {
+                      void navigate({ to: '/o/$slug/notes', params: { slug }, search: { note: firstSop.id } });
+                    },
+                  },
+                });
+              }
             }}
           />
 

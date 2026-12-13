@@ -199,13 +199,16 @@ suite('projects templates & recurring tasks on PostgreSQL (#2607)', () => {
     expect(tplRes.status).toBe(200);
     const listed = tplRes.body as unknown as ProjectTemplateListResult;
     const builtins = listed.templates.filter((t) => t.source === 'builtin');
-    expect(builtins).toHaveLength(5);
+    expect(builtins).toHaveLength(8);
     expect(builtins.map((t) => t.builtinKey)).toEqual([
       'software-project',
       'marketing-project',
       'monthly-close',
       'client-onboarding',
       'campaign-launch',
+      'employee-onboarding',
+      'client-contract-delivery',
+      'branch-opening',
     ]);
     expect(listed.canWrite).toBe(true);
 
@@ -225,10 +228,16 @@ suite('projects templates & recurring tasks on PostgreSQL (#2607)', () => {
     expect(createdRes.status).toBe(200);
     const created = createdRes.body as unknown as ProjectCreateFromTemplateResult;
     expect(created.taskIds).toHaveLength(5);
+    expect(created.createdMilestonesCount).toBe(3);
+    expect(created.createdSopNoteIds).toEqual([]);
+    expect(created.createdSopNotes).toEqual([]);
 
     const board = await query<ProjectBoard>(owner.userId, org.orgId, 'projects.board', { projectId: created.projectId });
     expect(board.project.name).toBe('Khóa sổ T12/2026');
     expect(board.columns).toEqual([]);
+    expect(board.milestones).toHaveLength(3);
+    expect(board.milestones?.[0]?.targetOn).toBe('2026-12-04');
+    expect(board.milestones?.[2]?.targetOn).toBe('2026-12-08');
     expect(board.tasks).toHaveLength(5);
     expect(board.tasks.every((t) => t.columnId === null)).toBe(true);
     // monthly-close offsets: +1, +3, +4, +5, +7 from 2026-12-01 (Asia/Ho_Chi_Minh -> 2026-12-02 23:59+07:00 = 2026-12-02T16:59:00Z).

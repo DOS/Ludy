@@ -268,7 +268,9 @@ export {
   projectTemplateArchive,
   projectTemplateCreate,
   projectTemplateList,
+  starterPlaybookSopNotes,
   starterProjectTemplates,
+  type StarterPlaybookSopNote,
 } from './templates.ts';
 export {
   projectWeeklyStatusSendMail,

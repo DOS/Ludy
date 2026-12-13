@@ -250,7 +250,7 @@ export const openingInvoiceReplace = defineCommand({
   },
 });
 
-async function computeCarryOver(ctx: QueryContext, entity: string): Promise<OpeningInvoiceCarryOverPreviewResult> {
+async function computeCarryOver(ctx: QueryContext, entity: string, options: { lockLines?: boolean } = {}): Promise<OpeningInvoiceCarryOverPreviewResult> {
   const opening = await openingEntryInForce(ctx, entity);
   if (!opening) throw noOpeningEntry();
 
@@ -331,6 +331,23 @@ async function computeCarryOver(ctx: QueryContext, entity: string): Promise<Open
       side,
       cap: new Decimal(side === 'receivable' ? l.debit : l.credit),
     });
+  }
+
+  if (options.lockLines && targetLines.length > 0) {
+    // Acquire per-line advisory locks in ascending lineNo order (matching openingInvoiceReplace) before reading
+    // alreadyPopulated or inserting, so concurrent carry_over and replace serialize cleanly without races.
+    const lineNos = [...new Set(targetLines.map((l) => l.line_no))].sort((a, b) => a - b);
+    await sql`
+      WITH ordered AS MATERIALIZED (
+        SELECT line_no
+        FROM pg_catalog.unnest(${lineNos}::int[]) WITH ORDINALITY AS u(line_no, ord)
+        ORDER BY u.ord
+      )
+      SELECT pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended(${`finance.opening_invoice:${ctx.orgId}:${opening.id}:`} || line_no::text, 0)
+      )
+      FROM ordered
+    `.execute(ctx.trx);
   }
 
   const existingTargetLines = await ctx.trx
@@ -478,7 +495,7 @@ export const openingInvoiceCarryOver = defineCommand({
 
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.opening_invoice.carry_over:${ctx.orgId}:${entity}`}, 0))`.execute(ctx.trx);
 
-    const plan = await computeCarryOver(ctx, entity);
+    const plan = await computeCarryOver(ctx, entity, { lockLines: true });
     if (plan.fitting.length > 0) {
       const sorted = [...plan.fitting].sort((a, b) => a.targetLineNo - b.targetLineNo || a.invoiceNumber.localeCompare(b.invoiceNumber));
       await ctx.trx

@@ -149,6 +149,10 @@ import {
   zConversationOther,
 } from './conversations.ts';
 import {
+  zSalesWeekSummary,
+  zSalesWeekSummaryInput,
+} from './crm-sales-week.ts';
+import {
   zQuoteAccept,
   zQuoteDecided,
   zQuoteDecline,
@@ -341,6 +345,11 @@ import {
   zHrRunWritten,
   zHrThirteenthMonthPreviewResult,
 } from './hr-payroll.ts';
+import {
+  zHrFilingPackAsk,
+  zHrFilingPackExportResult,
+  zHrFilingPackSummary,
+} from './hr-stage24-filing-pack.ts';
 import {
   zHrBankTemplate,
   zHrBankTemplateCreate,
@@ -1084,6 +1093,10 @@ export const crmContract = {
   reviewAsks: {
     list: oc.input(zReviewAsksListInput).output(zReviewAsksList),
   },
+  // Deterministic weekly sales summary for the AI-off CRM "Tuần rồi" block (#8181).
+  salesWeek: {
+    summary: oc.input(zSalesWeekSummaryInput).output(zSalesWeekSummary),
+  },
   // After how many days without a change an open deal raises a next step: everyone reads, owners and admins set it.
   dealSetting: {
     get: oc.input(z.strictObject({})).output(zDealSetting),
@@ -1656,6 +1669,11 @@ export const hrContract = {
     vietqrList: oc.input(zHrPayrollVietQrQuery).output(zHrPayrollVietQrList),
     // Stage 20 (S20-3, #8139): Zero-PII bank readiness summary for an approved run (counts by bank, missing account/bank counts).
     bankFileSummary: oc.input(zHrBankFileSummaryQuery).output(zHrBankFileSummary),
+    // Stage 24 (S24-2, #8528): 1-Click monthly filing pack readiness summary & audited .xlsx export (GL Tie-Out + D02-LT + 05/KK-TNCN).
+    filingPack: {
+      summary: oc.input(zHrFilingPackAsk).output(zHrFilingPackSummary),
+      export: oc.input(zHrFilingPackAsk).output(zHrFilingPackExportResult),
+    },
     lines: {
       setInputs: oc.input(zHrLineInputsSet).output(zHrRunWritten),
       adjust: oc.input(zHrLineAdjust).output(zHrRunWritten),

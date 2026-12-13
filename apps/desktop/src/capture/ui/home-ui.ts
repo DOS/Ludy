@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ludy Desktop Home window DOM controller (ludy-desktop://ui/home.html, #8280/#8420).
-import type { HomeAction, HomeMacPermissions, HomeUpcomingEvent, HomeViewState } from './home-model.ts';
+// Ludy Desktop Home window DOM controller (ludy-desktop://ui/home.html, #8280/#8420/#8536).
+import type { HomeAction, HomeMacPermissions, HomeRecentMeeting, HomeUpcomingEvent, HomeViewState } from './home-model.ts';
 
 type MacSettingsTarget = 'microphone' | 'audio-capture';
 
@@ -9,6 +9,7 @@ interface HomeBridge {
   homeAction(id: string): Promise<boolean>;
   homeRefreshAgenda(): Promise<unknown>;
   homeRecordEvent(eventId: string): Promise<boolean>;
+  homeOpenRecentMeeting(meetingId: string): Promise<boolean>;
   homeRefreshPermissions(): Promise<unknown>;
   homeRequestMacMic(): Promise<boolean>;
   homeOpenMacSettings(target: MacSettingsTarget): Promise<boolean>;
@@ -24,6 +25,8 @@ export interface HomeDomElements {
   readonly upcomingSection?: HTMLElement | null;
   readonly upcomingList?: HTMLElement | null;
   readonly upcomingEmpty?: HTMLElement | null;
+  readonly recentSection?: HTMLElement | null;
+  readonly recentList?: HTMLElement | null;
   readonly macPermsSection?: HTMLElement | null;
   readonly macPermsList?: HTMLElement | null;
 }
@@ -31,6 +34,7 @@ export interface HomeDomElements {
 export interface HomeCallbacks {
   onAction: (id: string) => void;
   onRecordEvent?: (eventId: string) => void;
+  onOpenRecentMeeting?: (meetingId: string) => void;
   onRequestMacMic?: () => void;
   onOpenMacSettings?: (target: MacSettingsTarget) => void;
 }
@@ -48,6 +52,36 @@ function formatEventMeta(event: HomeUpcomingEvent): string {
   const timeRange = start && end ? `${start} - ${end}` : start || end;
   if (timeRange && event.joinHost) return `${timeRange} • ${event.joinHost}`;
   return timeRange || event.joinHost || '';
+}
+
+function formatDurationVi(lengthSeconds: number): string {
+  if (!Number.isFinite(lengthSeconds) || lengthSeconds <= 0) return '';
+  if (lengthSeconds < 60) return `${Math.round(lengthSeconds)} giây`;
+  const mins = Math.round(lengthSeconds / 60);
+  if (mins < 60) return `${mins} phút`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hours} giờ ${remMins} phút` : `${hours} giờ`;
+}
+
+function formatRecentMeta(item: HomeRecentMeeting): string {
+  const parts: string[] = [];
+  if (item.recordedAtMs > 0) {
+    const date = new Date(item.recordedAtMs);
+    if (!Number.isNaN(date.getTime())) {
+      parts.push(
+        date.toLocaleString([], {
+          day: '2-digit',
+          month: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      );
+    }
+  }
+  const duration = formatDurationVi(item.lengthSeconds);
+  if (duration) parts.push(duration);
+  return parts.join(' • ');
 }
 
 function renderButtons(
@@ -125,10 +159,22 @@ function renderUpcoming(
     const meta = doc.createElement('div');
     meta.className = 'home-upcoming-meta';
 
+    const titleRow = doc.createElement('div');
+    titleRow.className = 'home-upcoming-title-row';
+
     const title = doc.createElement('span');
     title.className = 'home-upcoming-title';
     title.textContent = ev.title;
-    meta.appendChild(title);
+    titleRow.appendChild(title);
+
+    if (ev.imminent) {
+      const badge = doc.createElement('span');
+      badge.className = 'home-perm-badge home-imminent-badge';
+      badge.dataset.tone = 'warn';
+      badge.textContent = 'Sắp bắt đầu';
+      titleRow.appendChild(badge);
+    }
+    meta.appendChild(titleRow);
 
     const detailText = formatEventMeta(ev);
     if (detailText) {
@@ -154,6 +200,71 @@ function renderUpcoming(
     list.appendChild(li);
 
     if (focusedEventId !== null && ev.id === focusedEventId && state.canRecord) {
+      refocusTarget = btn;
+    }
+  }
+
+  refocusTarget?.focus();
+  return nextKey;
+}
+
+function renderRecentMeetings(
+  elements: HomeDomElements,
+  items: readonly HomeRecentMeeting[],
+  onOpenRecentMeeting: ((meetingId: string) => void) | undefined,
+  prevKey: string | null,
+  doc: Pick<Document, 'createElement' | 'activeElement'>,
+): string {
+  const section = elements.recentSection;
+  const list = elements.recentList;
+  if (!section || !list) return prevKey ?? '';
+
+  const nextKey = JSON.stringify(items);
+  if (nextKey === prevKey) return prevKey;
+
+  const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
+  const focusedMeetingId = active && list.contains(active) ? (active.dataset?.meetingId ?? null) : null;
+
+  section.classList.toggle('hidden', items.length === 0);
+  list.textContent = '';
+  if (items.length === 0) return nextKey;
+
+  let refocusTarget: HTMLButtonElement | null = null;
+  for (const item of items) {
+    const li = doc.createElement('li');
+    li.className = 'home-recent-item';
+
+    const meta = doc.createElement('div');
+    meta.className = 'home-recent-meta';
+
+    const title = doc.createElement('span');
+    title.className = 'home-upcoming-title';
+    title.textContent = item.title;
+    meta.appendChild(title);
+
+    const detailText = formatRecentMeta(item);
+    if (detailText) {
+      const detail = doc.createElement('span');
+      detail.className = 'hint home-upcoming-detail';
+      detail.textContent = detailText;
+      meta.appendChild(detail);
+    }
+
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'home-recent-btn';
+    btn.textContent = 'Mở biên bản trên web';
+    btn.dataset.meetingId = item.meetingId;
+    btn.setAttribute?.('aria-label', `Mở biên bản ${item.title} trên web`);
+    btn.addEventListener('click', () => {
+      onOpenRecentMeeting?.(item.meetingId);
+    });
+
+    li.appendChild(meta);
+    li.appendChild(btn);
+    list.appendChild(li);
+
+    if (focusedMeetingId !== null && item.meetingId === focusedMeetingId) {
       refocusTarget = btn;
     }
   }
@@ -320,6 +431,7 @@ export function createHomeApplier(
   let prevPrimaryKey: string | null = null;
   let prevSecondaryKey: string | null = null;
   let prevUpcomingKey: string | null = null;
+  let prevRecentKey: string | null = null;
   let prevMacPermsKey: string | null = null;
 
   return (state: HomeViewState | null): void => {
@@ -341,6 +453,7 @@ export function createHomeApplier(
     }
     prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);
     prevUpcomingKey = renderUpcoming(elements, state, callbacks.onRecordEvent, prevUpcomingKey, doc);
+    prevRecentKey = renderRecentMeetings(elements, state.recentMeetings ?? [], callbacks.onOpenRecentMeeting, prevRecentKey, doc);
     prevMacPermsKey = renderMacPermissions(elements, state.macPermissions, callbacks, prevMacPermsKey, doc);
     prevSecondaryKey = renderButtons(elements.secondaryBox, state.secondaryActions, callbacks.onAction, prevSecondaryKey, doc);
   };
@@ -360,6 +473,8 @@ export function bootHomeUi(): void {
   const upcomingList = document.getElementById('home-upcoming-list');
   const upcomingEmpty = document.getElementById('home-upcoming-empty');
   const upcomingRefresh = document.getElementById('home-upcoming-refresh');
+  const recentSection = document.getElementById('home-recent');
+  const recentList = document.getElementById('home-recent-list');
   const macPermsSection = document.getElementById('home-mac-perms');
   const macPermsList = document.getElementById('home-mac-perms-list');
   const permsRefresh = document.getElementById('home-perms-refresh');
@@ -375,6 +490,8 @@ export function bootHomeUi(): void {
       upcomingSection,
       upcomingList,
       upcomingEmpty,
+      recentSection,
+      recentList,
       macPermsSection,
       macPermsList,
     },
@@ -384,6 +501,9 @@ export function bootHomeUi(): void {
       },
       onRecordEvent: (eventId) => {
         void bridge.homeRecordEvent(eventId);
+      },
+      onOpenRecentMeeting: (meetingId) => {
+        void bridge.homeOpenRecentMeeting(meetingId);
       },
       onRequestMacMic: () => {
         void bridge.homeRequestMacMic();

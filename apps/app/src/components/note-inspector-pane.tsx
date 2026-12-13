@@ -8,10 +8,12 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { errorMessage } from '../lib/api.ts';
+import type { NoteTocHeading } from '../lib/note-toc.ts';
 import { parseTags } from '../lib/notes.ts';
 import { projectsInstalled } from '../lib/projects.ts';
 import { NoteLinks, RecordLinkAdder } from './note-links.tsx';
 import { NoteBacklinks, NoteNotebookPicker } from './note-notebooks.tsx';
+import { NoteTocPanel } from './notes/note-toc-panel.tsx';
 import { NoteTaskProposals } from './note-task-proposals.tsx';
 import { NoteVersionHistoryButton, SaveAsTemplateButton } from './note-templates-history.tsx';
 import { NoteVyPanel } from './note-vy-panel.tsx';
@@ -53,6 +55,8 @@ export interface NoteInspectorPaneProps {
   onSummaryApplyingChange: (applying: boolean) => void;
   onSummaryAccepted: () => Promise<void>;
   onTaskProposalCreated: () => void;
+  headingIdPrefix?: string | undefined;
+  onJumpToHeading?: ((heading: NoteTocHeading) => void) | undefined;
   onClose?: (() => void) | undefined;
 }
 
@@ -120,6 +124,8 @@ export function NoteInspectorPane({
   onSummaryApplyingChange,
   onSummaryAccepted,
   onTaskProposalCreated,
+  headingIdPrefix,
+  onJumpToHeading,
   onClose,
 }: NoteInspectorPaneProps) {
   const t = useTranslations('notes');
@@ -229,6 +235,12 @@ export function NoteInspectorPane({
           />
         )}
       </section>
+
+      {!inTrash && (
+        <div className="border-t border-border pt-4">
+          <NoteTocPanel body={effectiveBody} headingIdPrefix={headingIdPrefix} onJumpToHeading={onJumpToHeading} />
+        </div>
+      )}
 
       {!inTrash && (
         <section aria-label={t('inspector.backlinksHeading')} className="border-t border-border pt-4">

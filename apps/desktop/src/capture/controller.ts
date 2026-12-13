@@ -140,6 +140,13 @@ export interface CaptureControllerDeps {
   listWindows(): Promise<OfferedWindow[]>;
   getSession(): CaptureSessionInfo | null;
   onTrayState(patch: Partial<CaptureTrayState>): void;
+  onUploadComplete?: (info: {
+    meetingId: string;
+    title: string;
+    recordedAtMs: number;
+    lengthSeconds: number;
+    session: CaptureSessionInfo;
+  }) => void;
   onUploadFailed?: (info: { meetingId: string; keptOnDisk: boolean }) => void;
   ui: CaptureUIHost;
   platform?: NodeJS.Platform;
@@ -816,6 +823,17 @@ export function createCaptureController(deps: CaptureControllerDeps) {
             ...(finalStopReason !== 'user' ? { stopReason: finalStopReason } : {}),
           });
           await deps.recordingStore.remove(run.recordingId).catch(() => undefined);
+          try {
+            deps.onUploadComplete?.({
+              meetingId: run.meetingId,
+              title: run.title,
+              recordedAtMs: run.startedAt,
+              lengthSeconds: elapsedSeconds,
+              session: run.session,
+            });
+          } catch (callbackError) {
+            log(`onUploadComplete callback failed: ${callbackError instanceof Error ? callbackError.message : String(callbackError)}`);
+          }
         } catch (error) {
           const kept = deps.recordingStore.keepsOnDisk(run.recordingId);
           if (kept) {

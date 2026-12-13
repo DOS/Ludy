@@ -285,6 +285,8 @@ export const KERNEL_ERROR_CODES = [
   // The bookings screen (#1320).
   'BOOKING_NOT_FOUND',
   'DUE_BACK_BOOKING_STALE',
+  'INVALID_WEEK_START',
+  'SALES_WEEK_FIGURE_MISMATCH',
   'BOOKING_HOST_FORBIDDEN',
   'BOOKING_NOT_CHANGEABLE',
   // Dy's meeting brief (#3115).
@@ -721,6 +723,7 @@ export const KERNEL_ERROR_CODES = [
   'UNSUPPORTED_MEDIA_TYPE',
   // The posting of an approved run (#2532).
   'HR_RUN_NOT_APPROVED',
+  'HR_FILING_PACK_NOT_APPROVED',
   // Stage 10A (#2539): link-only payslip notification emails.
   'HR_ORG_SLUG_REQUIRED',
   'HR_POSTING_OPEN',

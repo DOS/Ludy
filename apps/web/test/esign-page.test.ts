@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499):
+// Regression coverage for the Ludy eSign public landing page (/esign and /en/esign, #4605, #5109, #5583, #5677, #5731, #6278, #6745, #6870, #6980, #7056, #7093, #7616, #7783, #7848, #7879, #8000, #8051, #8117, #8141, #8191, #8234, #8284, #8325, #8403, #8470, #8499, #8551):
 // enforces visual-first scannability budgets, zero developer jargon on public copy, core business coverage (Zalo, QR, VietQR, CCCD, 9 SME templates, Vy), bilingual group/visual parity, interactive hero wiring, GPU-only CSS keyframes, 4-vendor 9-row comparison, ASCII font-mono tokens, and DESIGN.md rules.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -163,6 +163,8 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
       // Vietnamese/English switch on the public signing pages (#8406).
       // Live Wave 19 eSign packages (#8499): contract number register with next-number suggestion, duplicate and gap check and accountant CSV (#8473),
       // closed-contract recovery queue (declined, expired, voided in 30/90 days, value per currency) with a copy-only Vy re-engagement draft (#8472).
+      // Live Wave 20 eSign packages (#8551): expiring signing links with batch +3/+7 day extend and a copy-only Zalo nudge (#8501),
+      // template library tidy-up for unused, low-completion and near-duplicate templates (#8502).
       const packageMarkers =
         lang === 'vi'
           ? [
@@ -174,7 +176,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'tóm tắt 3 dòng',
               'trạng thái đã xem',
               'nhắc ký Zalo 1 chạm',
-              'danh bạ người ký',
+              'Danh bạ người ký',
               'nhân bản',
               'Bảng giá tương tác',
               'VietQR cọc động',
@@ -182,7 +184,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'PDF form 2 bước',
               'Làm sạch nền ảnh chữ ký',
               'đối ký 1 chạm',
-              'danh sách giấy tờ đính kèm',
+              'giấy tờ đính kèm',
               'Nhịp chuyển đổi ký',
               'lọc kẹt >48h',
               'nháp hoá đơn 1 chạm',
@@ -198,7 +200,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'phụ lục gia hạn',
               'Lưu lô PDF ký giấy',
               'biên nhận QR Zalo sau ký',
-              'QR quầy tự đổi mỗi 5 phút',
+              'Màn hình quầy đổi QR 5 phút',
               'công nợ VietQR',
               'CSV kế toán',
               'chuỗi hợp đồng theo đối tác',
@@ -249,6 +251,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Sổ số hợp đồng: gợi ý số tiếp theo, báo trùng/bỏ số & CSV cho kế toán',
               'Hợp đồng cần liên hệ lại: từ chối, hết hạn, hủy 30/90 ngày, giá trị theo tiền tệ',
               'tin liên hệ lại',
+              'Link ký sắp hết hạn: gia hạn +3/+7 ngày theo lô',
+              'dọn mẫu không dùng, ít ký, trùng tên',
+              'nhắc hạn ký',
             ]
           : [
               'Folders',
@@ -259,7 +264,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               '3-line',
               'Viewed status',
               '1-tap Zalo reminder',
-              'saved signer directory',
+              'Signer directory',
               '1-click duplicate',
               'Interactive pricing table',
               'Dynamic 36-bank VietQR',
@@ -267,7 +272,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               '2-step PDF',
               'Signature & stamp photo cleanup',
               '1-tap countersign',
-              'supporting document checklist',
+              'document checklist',
               'Conversion pulse',
               'stuck >48h filter',
               '1-click Finance draft invoice',
@@ -283,7 +288,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               '1-click renewal addendum',
               'Bulk paper-signed PDF archive',
               'post-seal QR Zalo receipt',
-              'auto-rotating 5-min counter QR',
+              'Screen QR rotates 5 min',
               'VietQR receivables',
               'accountant CSV',
               'counterparty lineage',
@@ -334,6 +339,9 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Contract number register: next number, duplicate & gap check, accountant CSV',
               'Recovery queue: declined, expired or voided in 30/90 days, value per currency',
               'win-back texts',
+              'Expiring signing links: batch extend +3/+7 days',
+              'tidy unused/duplicate templates',
+              'link nudges',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);

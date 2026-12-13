@@ -15,6 +15,10 @@
       // tools/ui-colors.mjs resolves tailwindcss/theme.css from packages/ui (createRequire), which lists it.
       "ignoreDependencies": ["tailwindcss"]
     },
+    "apps/app": {
+      // apps/app/vite.config.ts swaps catalog-source.ts for catalog-source.browser.ts via a resolveId plugin (#8173).
+      "entry": ["src/i18n/catalog-source.browser.ts"]
+    },
     "apps/desktop": {
       // Electron runs src/main.ts and src/capture/preload.cjs (the build script prepares the app folder); the scripts run from package.json and CI.
       "entry": ["src/main.ts", "src/capture/preload.cjs", "scripts/*.mjs"]

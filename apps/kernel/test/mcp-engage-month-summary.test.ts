@@ -13,6 +13,7 @@ import { toolsFor } from '../src/mcp-endpoint.ts';
 import {
   applyUnmatchedFiguresBanner,
   checkReportDraftFigures,
+  checkSalesWeekDraftFigures,
   collectSummaryFigures,
   isMonthlyReportScheduleDue,
   marketingReportTools,
@@ -248,5 +249,125 @@ describe('MCP tool visibility and end-to-end orchestration (#6826)', () => {
     expect(chargeDailyDraft).not.toHaveBeenCalled();
     expect(query).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('checks Dy sales_week drafts against ludy_sales_week_summary, refusing mismatches naming the field and saving matching drafts as dy (#8181)', async () => {
+    expect(listed(grant(['ludy.read']))).toContain('ludy_sales_week_summary');
+    expect(listed(grant(['ludy.read'], 'member'))).toContain('ludy_sales_week_summary');
+
+    const salesSummary = {
+      weekStart: '2026-12-07',
+      weekEnd: '2026-12-13',
+      newContacts: { total: 4, bySource: [{ source: 'facebook_page', count: 3 }, { source: 'manual', count: 1 }] },
+      newDeals: 2,
+      quotes: { sent: 3, accepted: 1, declined: 1, expired: 0 },
+      orders: { count: 1, valueByCurrency: { VND: '15000000' } },
+      deliveries: { delivered: 2, failed: 1 },
+      openDealsByStage: [{ stageId: '00000000-0000-4000-8000-000000000011', stageName: 'Báo giá', position: 1, count: 2, valueByCurrency: { VND: '25000000' } }],
+      staleDeals: [{ dealId: '00000000-0000-4000-8000-000000000012', stageId: '00000000-0000-4000-8000-000000000011', amount: '12000000', currency: 'VND', reason: 'past_close', sinceOn: '2026-11-15' }],
+      figures: ['0', '1', '12000000', '15000000', '2', '25000000', '3', '4'],
+      tainted: true as const,
+    };
+
+    const goodCheck = checkSalesWeekDraftFigures(
+      'Báo cáo bán hàng tuần 07/12/2026 - 13/12/2026',
+      'Tuần rồi (2026-12-07 đến 2026-12-13): 4 liên hệ mới (Facebook 3, thủ công 1), 2 cơ hội mới, 3 báo giá gửi (1 chấp nhận, 1 từ chối, 0 hết hạn), 1 đơn hàng trị giá 15.000.000 VND, 2 lượt giao thành công và 1 giao thất bại. Cơ hội chậm nhất trị giá 12.000.000 VND quá hạn chốt từ 15/11/2026 (2026-11-15).',
+      salesSummary,
+    );
+    expect(goodCheck.mismatched).toEqual([]);
+    expect(goodCheck.checkedCount).toBeGreaterThanOrEqual(11);
+
+    const badCheck = checkSalesWeekDraftFigures(
+      'Báo cáo bán hàng tuần 07/12/2026',
+      'Tuần rồi có 99 đơn hàng, doanh thu 88.000.000 VND.',
+      salesSummary,
+    );
+    expect(badCheck.mismatched).toEqual([
+      { token: '99', field: 'orders.count', location: 'body' },
+      { token: '88.000.000', field: 'orders.valueByCurrency', location: 'body' },
+    ]);
+
+    // B1 regression: bare years, date-shaped money, and unprefixed ratios must never smuggle fabricated numbers.
+    for (const smuggled of [
+      'Doanh thu 2026.000.000 VND.',
+      'Doanh thu 2026 triệu VND.',
+      'Tuần rồi chốt 2026 đơn hàng.',
+      'Doanh thu 7-12.000.000 VND.',
+      'Doanh thu 12/2026.000 VND.',
+      'Doanh thu 07/12 triệu VND.',
+      'Tuần rồi có 7/12 đơn hàng.',
+    ]) {
+      const check = checkSalesWeekDraftFigures('Báo cáo bán hàng tuần 07/12/2026', smuggled, salesSummary);
+      expect(check.mismatched.length, smuggled).toBeGreaterThan(0);
+    }
+
+    // B2 regression: space-separated Vietnamese multipliers and percentages fail closed when not in summary.figures,
+    // while matching scaled amounts (15 triệu -> 15000000) and plain counts followed by single-letter words (4 đơn) pass.
+    const summaryWithFive = { ...salesSummary, figures: [...salesSummary.figures, '5'] };
+    for (const fabricated of [
+      'Doanh thu 5 tỷ VND.',
+      'Doanh thu 5 triệu VND.',
+      'Doanh thu 5 nghìn VND.',
+      'Tỷ lệ chốt tăng 5%.',
+    ]) {
+      const check = checkSalesWeekDraftFigures('Báo cáo bán hàng tuần 07/12/2026', fabricated, summaryWithFive);
+      expect(check.mismatched.length, fabricated).toBeGreaterThan(0);
+    }
+    const spacedValid = checkSalesWeekDraftFigures(
+      'Báo cáo bán hàng tuần 07/12/2026 - 13/12/2026',
+      'Tuần rồi có 1 đơn hàng trị giá 15 triệu VND, 4 liên hệ mới và 2 cơ hội mới (năm 2026).',
+      salesSummary,
+    );
+    expect(spacedValid.mismatched).toEqual([]);
+
+    const query = vi.fn(async (name: string) => {
+      if (name === 'crm.mcp.sales_week_summary') return salesSummary;
+      throw new DomainError('QUERY_NOT_FOUND', 404, name);
+    });
+    const execute = vi.fn(async (_cmd: string, payload: Record<string, unknown>) => ({
+      noteId: '00000000-0000-4000-8000-000000000222',
+      revision: 1,
+      created: true,
+      kind: 'sales_week',
+      weekStart: payload.weekStart,
+      dedupeKey: `dy:sales_week:${String(payload.weekStart)}`,
+    }));
+    const rt = { query, execute } as unknown as Runtime;
+    const actor = grant(['ludy.read', 'ludy.notes.draft_write']);
+    const tools = marketingReportTools(rt, actor, '00000000-0000-4000-8000-000000000099', new McpWriteBudget(), async () => 0);
+    const createTool = tools.find((t) => t.name === 'ludy_notes_draft_create')!;
+
+    await expect(
+      createTool.read({
+        kind: 'sales_week',
+        weekStart: '2026-12-07',
+        title: 'Báo cáo bán hàng tuần 07/12/2026',
+        body: 'Tuần rồi chốt 99 đơn hàng.',
+      }),
+    ).rejects.toMatchObject({
+      code: 'SALES_WEEK_FIGURE_MISMATCH',
+      status: 422,
+      details: expect.objectContaining({ field: 'orders.count', weekStart: '2026-12-07' }),
+    });
+    expect(execute).not.toHaveBeenCalled();
+
+    const saved = await createTool.read({
+      kind: 'sales_week',
+      weekStart: '2026-12-07',
+      title: 'Báo cáo bán hàng tuần 07/12/2026',
+      body: 'Tuần rồi có 4 liên hệ mới, 2 cơ hội mới, 1 đơn hàng 15.000.000 VND và 2 lượt giao hàng.',
+    });
+    expect(saved).toMatchObject({
+      noteId: '00000000-0000-4000-8000-000000000222',
+      created: true,
+      kind: 'sales_week',
+      weekStart: '2026-12-07',
+      dedupeKey: 'dy:sales_week:2026-12-07',
+      flagged: false,
+      unmatchedFigures: [],
+      tainted: true,
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0]?.[1]).toMatchObject({ kind: 'sales_week', weekStart: '2026-12-07', coworker: 'dy' });
   });
 });
