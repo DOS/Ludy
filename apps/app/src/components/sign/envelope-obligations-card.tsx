@@ -144,6 +144,8 @@ export function EnvelopeObligationsCard({
     queryKey: ['sign', 'obligation', envelopeId],
     queryFn: () => signApi.getObligation(envelopeId),
     enabled: Boolean(envelopeId),
+    // Child renewal sealing can supersede this obligation in another session within the global 10s staleTime.
+    refetchOnMount: 'always',
   });
 
   const record = obligationQuery.data?.obligation ?? null;
