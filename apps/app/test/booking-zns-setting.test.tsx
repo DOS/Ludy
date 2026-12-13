@@ -72,7 +72,7 @@ describe('BookingZnsSetting usage summary (#8366)', () => {
     const viHtml = renderIn('vi');
     expect(viHtml).toContain('đã gửi 2');
     expect(viHtml).toContain('đang chờ 1');
-    expect(viHtml).toContain('không rõ đã gửi chưa 4');
+    expect(viHtml).toContain('không rõ 4');
     expect(viHtml).toContain('lỗi 3');
 
     const enHtml = renderIn('en');

@@ -9968,7 +9968,7 @@ export const vi = {
     znsIntro: 'Gửi mẫu tin nhắc lịch hẹn cố định đã được Zalo duyệt trong hạn mức chi tiêu VND mỗi tháng. Vẫn chạy khi tắt AI; Dy có thể đề xuất gửi nhắc lẻ để bạn duyệt.',
     znsStatusEnabled: 'Đang bật',
     znsStatusDisabled: 'Đang tắt',
-    znsUsage: 'Tháng {month}: đã dùng {spent} / {cap} VND (còn lại {remaining} VND · đã gửi {sent}, đang chờ {queued}, không rõ đã gửi chưa {unknown}, lỗi {failed})',
+    znsUsage: 'Tháng {month}: đã dùng {spent} / {cap} VND (còn {remaining} VND · đã gửi {sent}, đang chờ {queued}, không rõ {unknown}, lỗi {failed})',
     znsChannelLabel: 'Kênh Zalo OA',
     znsChannelEmpty: 'Cần kết nối một kênh Zalo OA đang hoạt động trước',
     znsTemplateIdLabel: 'Mã mẫu ZNS đã được Zalo duyệt',
