@@ -1069,8 +1069,9 @@ export interface ProjectWorkloadRebalanceAssistSource {
   window: {
     startDate: string;
     endDate: string;
-    weeks: ReadonlyArray<{ weekStart: string; weekEnd: string; isoWeek: number; holidayDates: string[] }>;
+    weeks: ReadonlyArray<{ weekStart: string; weekEnd: string; isoWeek: number; holidayDates?: string[] }>;
   };
+  holidayDates?: string[];
   members: Array<{
     userId: string;
     label: string;
@@ -1081,9 +1082,9 @@ export interface ProjectWorkloadRebalanceAssistSource {
       weekStart: string;
       weekEnd: string;
       isoWeek: number;
-      effectiveWeeklyMinutes: number;
-      holidayDates: string[];
-      leaveDates: string[];
+      effectiveWeeklyMinutes?: number;
+      holidayDates?: string[];
+      leaveDates?: string[];
       openTasks: number;
       estimatedMinutes: number;
       remainingMinutes: number;
@@ -1109,8 +1110,8 @@ export interface ProjectWorkloadRebalanceAssistSource {
     estimatedMinutes: number | null;
     openBlockerCount: number;
     isOverdue: boolean;
-    onLeaveConflict: boolean;
-    onHolidayConflict: boolean;
+    onLeaveConflict?: boolean;
+    onHolidayConflict?: boolean;
     revision: number;
   }>;
 }
@@ -1145,6 +1146,7 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
             holidayDates: [],
           })),
         },
+        holidayDates: [],
         members: [],
         seats: [],
         tasks: [],
@@ -1242,6 +1244,7 @@ export const projectWorkloadRebalanceAssistSource = defineQuery({
           holidayDates: computeWeekWorkingCalendar(w.weekStart, summary.window.holidays).holidayDates,
         })),
       },
+      holidayDates: summary.window.holidays.filter((h) => h.kind === 'holiday').map((h) => h.date),
       members,
       seats,
       tasks: [...candidateMap.values()].map((t) => ({

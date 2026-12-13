@@ -346,6 +346,7 @@ suite('Projects Wave 18B Slice 2: VN Public Holidays & Privacy-Safe HR Leave Syn
       { horizon: '2w', weekStart: '2026-04-27', timeZone: 'Asia/Ho_Chi_Minh' },
     );
     const assistMemberA = assistSource.members.find((m) => m.userId === memberA)!;
+    expect(assistSource.holidayDates).toEqual(['2026-04-30', '2026-05-01', '2026-05-05']);
     expect(assistMemberA.weeks[0]!.effectiveWeeklyMinutes).toBe(1200);
     expect(assistMemberA.weeks[0]!.remainingMinutes).toBe(0); // 1200 effective - 1800 estimated -> 0
     expect(assistMemberA.weeks[0]!.leaveDates).toEqual(['2026-04-27']);
