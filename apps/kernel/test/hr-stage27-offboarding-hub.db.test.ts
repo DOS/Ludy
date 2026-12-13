@@ -186,6 +186,7 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
         payFunction: 'admin',
       },
     });
+    const emp1Id = emp1.employeeId!;
 
     // Employee 2: active offboarding checklist with missing MST & BHXH + unreturned asset + open advance
     const emp2 = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
@@ -199,10 +200,11 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
         payFunction: 'sales',
       },
     });
+    const emp2Id = emp2.employeeId!;
 
     // Mark emp1 ended on 2026-03-25 and approve 2026-02 + 2026-03 payroll runs
     await o.exec(o.owner, 'hr.payroll.employee.end', {
-      employeeId: emp1.id,
+      employeeId: emp1Id,
       endedOn: '2026-03-25',
     });
 
@@ -237,15 +239,15 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
         eligibility_status, continuous_12m, single_income_attested,
         authorization_status, certificate_03_issued
       ) VALUES ($1, $2, $3, 2026, $4, 'ineligible_ended', false, false, 'not_applicable', true)`,
-      [o.orgId, randomUUID(), emptyHub.legalEntityId, emp1.id],
+      [o.orgId, randomUUID(), emptyHub.legalEntityId, emp1Id],
     );
 
     // Bootstrap offboarding tasks & assign asset + salary advance on emp2
     await o.exec<HrOffboardingBootstrapResult>(o.admin, 'hr.offboarding.bootstrap', {
-      employeeId: emp2.id,
+      employeeId: emp2Id,
     });
     await o.exec(o.admin, 'hr.assets.assign', {
-      employeeId: emp2.id,
+      employeeId: emp2Id,
       assetCode: 'LAP-27A',
       assetName: 'Laptop Dell 27A',
       handedOverOn: '2026-01-05',
@@ -254,7 +256,7 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
       `INSERT INTO ludy_hr.salary_advance_request (
         org_id, id, legal_entity_id, employee_id, month, amount, reason, status
       ) VALUES ($1, $2, $3, $4, '2026-03', '2000000', 'Tạm ứng test 27A', 'approved')`,
-      [o.orgId, randomUUID(), emptyHub.legalEntityId, emp2.id],
+      [o.orgId, randomUUID(), emptyHub.legalEntityId, emp2Id],
     );
 
     const hub = await o.query<HrOffboardingSettlementHubResult>(
@@ -271,8 +273,8 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
     expect(hub.totals.unreturnedAssetsCount).toBe(1);
     expect(hub.totals.openSalaryAdvancesCount).toBe(1);
 
-    const row1 = hub.employees.find((e) => e.employeeId === emp1.id);
-    const row2 = hub.employees.find((e) => e.employeeId === emp2.id);
+    const row1 = hub.employees.find((e) => e.employeeId === emp1Id);
+    const row2 = hub.employees.find((e) => e.employeeId === emp2Id);
     expect(row1).toBeDefined();
     expect(row2).toBeDefined();
     expect(row1?.cert03Readiness).toBe('issued');
@@ -351,7 +353,7 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
     };
 
     const offExplain: HrOffboardingExplainBlockersResult = await explainHrOffboardingBlockersWithLy(
-      hrOffboardingBlockerAi(null, new DraftBudget(20)),
+      hrOffboardingBlockerAi(null, new DraftBudget({ perUserPerMinute: 20 })),
       ports,
       rt,
       o.orgId,
@@ -368,8 +370,8 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
         {
           hrOffboardingExplain: async (promptInput) => {
             seenPromptPayload = JSON.stringify(promptInput);
-            return metered('hr.offboarding_blocker_explain', async () => ({
-              status: 'used',
+            const res = await metered('hr.offboarding_blocker_explain', async () => ({
+              status: 'used' as const,
               summary: `Tháng 2026-03: ${promptInput.source.blockedCount}/${promptInput.source.employeeCount} nhân sự nghỉ việc còn vướng mục chặn bàn giao.`,
               highlights: [
                 `03/TNCN thiếu MST: ${promptInput.source.cert03MissingTaxCodeCount}, D02-LT thiếu số BHXH: ${promptInput.source.d02NeedsInsuranceNoCount}.`,
@@ -379,14 +381,17 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
                 summary: 'deterministic',
                 highlights: [],
                 nextActions: [],
-                usedAi: false,
+                usedAi: false as const,
               },
               usedAi: true,
-              ai: { ok: true, reason: 'ok' },
+              ai: { ok: true, reason: 'ok' as const },
+              usage: { inputTokens: 85, outputTokens: 25 },
             }));
+            const { usage: _usage, ...outcome } = res;
+            return outcome;
           },
         },
-        new DraftBudget(20),
+        new DraftBudget({ perUserPerMinute: 20 }),
       ),
       ports,
       rt,
@@ -397,8 +402,8 @@ suite('HR Stage 27 S27-1 1-Click Offboarding Settlement Hub & Ly blocker explain
     expect(aiExplain.ai).toBe('used');
     expect(seenPromptPayload).not.toContain('Nguyễn Văn Bí Mật');
     expect(seenPromptPayload).not.toContain('Trần Thị Bàn Giao');
-    expect(seenPromptPayload).not.toContain(emp1.id);
-    expect(seenPromptPayload).not.toContain(emp2.id);
+    expect(seenPromptPayload).not.toContain(emp1Id);
+    expect(seenPromptPayload).not.toContain(emp2Id);
     expect(seenPromptPayload).not.toContain('8123456999');
     expect(seenPromptPayload).not.toContain('8899001122');
 
