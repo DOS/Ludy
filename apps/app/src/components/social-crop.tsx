@@ -130,8 +130,7 @@ export function CropPanel({ item, onDone, onCancel, initial = 'portrait' }: { it
               </p>
             )}
             <div className="flex gap-2">
-              <Button type="button" size="sm" disabled={!rect || save.isPending} onClick={() => save.mutate()}>
-                {save.isPending ? <Spinner className="text-current" /> : null}
+              <Button type="button" size="sm" loading={save.isPending} disabled={!rect || save.isPending} onClick={() => save.mutate()}>
                 {t('save')}
               </Button>
               <Button type="button" size="sm" variant="ghost" disabled={save.isPending} onClick={onCancel}>

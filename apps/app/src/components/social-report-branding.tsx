@@ -155,8 +155,7 @@ export function ReportBrandingCard({ canEdit }: { canEdit: boolean }) {
               }}
             />
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" disabled={pick.isPending} onClick={() => picker.current?.click()}>
-                {pick.isPending ? <Spinner className="text-current" /> : null}
+              <Button size="sm" variant="outline" loading={pick.isPending} disabled={pick.isPending} onClick={() => picker.current?.click()}>
                 {t('upload')}
               </Button>
               <Button size="sm" variant="ghost" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)}>

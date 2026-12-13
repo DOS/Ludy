@@ -61,8 +61,7 @@ function SnippetForm({ initial, onSave, onCancel, pending, error }: { initial: D
       </label>
       {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
       <div className="flex gap-2">
-        <Button type="submit" disabled={!valid || pending}>
-          {pending ? <Spinner className="text-current" /> : null}
+        <Button type="submit" loading={pending} disabled={!valid || pending}>
           {t('save')}
         </Button>
         {onCancel && (

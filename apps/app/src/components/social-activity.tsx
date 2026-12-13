@@ -254,8 +254,7 @@ export function PostActivity({
                 ))}
               </NativeSelect>
             )}
-            <Button type="submit" size="sm" disabled={add.isPending || body.trim() === '' || tooLong}>
-              {add.isPending ? <Spinner className="text-current" /> : null}
+            <Button type="submit" size="sm" loading={add.isPending} disabled={add.isPending || body.trim() === '' || tooLong}>
               {t('send')}
             </Button>
           </div>

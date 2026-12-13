@@ -264,8 +264,10 @@ const PROPOSAL_READS: readonly string[] = [];
 // `crm.mcp.zns_status:ludy.read` (#8178): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-zns-status.db.test.ts.
 // `crm.wake.review_asks:ludy.read` (#8180): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-review-asks.db.test.ts.
 // `crm.wake.due_back:ludy.read` (#8179): graduated into REACHABLE in Step 1; pinned in test/invariant/mcp-wake-crm-due-back.db.test.ts.
+// `crm.mcp.sales_week_summary:ludy.read` (#8181, step 0): deterministic weekly sales figures for Monday..Sunday in Vietnam time (new contacts by source, new deals, quotes sent/accepted/declined/expired, order count and value as decimal strings per currency, deliveries and failed deliveries, open deals by stage, and the 5 largest stale open deal IDs; zero customer PII, deal titles, or free text). Access `['owner', 'admin', 'member', 'viewer']` like `crm.mcp.deals`/`crm.mcp.quotes`/`crm.mcp.sales_orders`, where member-bound grants read strictly what their member may read under RLS. Optional here before Step 1 registers it; graduates into REACHABLE in Step 1.
 const CRM_READS: readonly string[] = [
   'crm.mcp.order_shipments:ludy.read',
+  'crm.mcp.sales_week_summary:ludy.read',
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2) and `kernel.wake.contact_shares:ludy.read` (#8183) both graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
