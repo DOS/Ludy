@@ -67,6 +67,7 @@ import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../compon
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
 import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
 import { MyWorkShutdownModal } from '../components/my-work/my-work-shutdown-modal.tsx';
+import { MyWorkTimeboxCalendar } from '../components/my-work/my-work-timebox-calendar.tsx';
 import { OverdueReschedulePopover } from '../components/my-work/overdue-reschedule-popover.tsx';
 import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { refreshNotes } from '../components/notes-panel.tsx';
@@ -158,32 +159,6 @@ import { useScreenTitle } from '../lib/screen-title.ts';
 import { taskTitleText } from '../lib/task-title.ts';
 
 const LIST_COLOR_DOT = MY_WORK_LIST_COLOR_DOT;
-
-const PRIORITY_BADGE_VARIANT: Record<TodoPriority, 'destructive' | 'warning' | 'brand' | 'outline'> = {
-  1: 'destructive',
-  2: 'warning',
-  3: 'brand',
-  4: 'outline',
-};
-
-function PriorityBadge({ priority }: { priority: TodoPriority }) {
-  const t = useTranslations('myWork');
-  if (priority === 4) return null;
-  const label = t(`priorities.p${priority}`);
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<Badge variant={PRIORITY_BADGE_VARIANT[priority]} aria-label={label} data-testid="todo-priority-badge" />}
-      >
-        <svg viewBox="0 0 12 12" className="size-3 shrink-0" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden="true">
-          <path d="M2.5 1.5v9M2.5 2h6.5l-1.5 2.5L9 7H2.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        {t('priorityShort', { level: String(priority) })}
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
-}
 
 const refresh = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.notes.todos.key() });
@@ -3730,254 +3705,46 @@ export function MyWorkPage() {
                 writer={writer}
                 onOpenFeedDialog={() => setFeedDialogOpen(true)}
               />
-              <p className="text-sm font-medium text-foreground" data-testid="calendar-range-label">
-                {calendarMode === 'day'
-                  ? t('calendar.rangeDayLabel', { day: f.date(calendarAnchor) })
-                  : t('calendar.rangeWeekLabel', {
-                      from: f.date(calendarRange.days[0] ?? calendarAnchor),
-                      to: f.date(calendarRange.days[calendarRange.days.length - 1] ?? calendarAnchor),
-                    })}
-              </p>
-              <div className={cn('grid gap-3', calendarMode === 'week' && 'md:grid-cols-2 lg:grid-cols-7')}>
-                {calendarRange.days.map((day) => {
-                  const items = calendarItemsByDay[day] ?? [];
-                  const isToday = day === today;
-                  return (
-                    <Card
-                      key={day}
-                      data-testid={`calendar-day-${day}`}
-                      className={cn('flex flex-col gap-2 p-3', isToday && 'border-primary/50')}
-                    >
-                      <div className="flex items-center justify-between gap-2 border-b pb-2">
-                        <h2 className="text-xs font-semibold text-foreground">
-                          {formatDayBucketWeekday(day, locale)} · {formatDayBucketShort(day, locale)}
-                        </h2>
-                        {isToday && <Badge variant="brand">{t('calendar.today')}</Badge>}
-                      </div>
-                      {items.length === 0 ? (
-                        <p className="py-2 text-xs text-subtle-foreground">{t('calendar.emptyDay')}</p>
-                      ) : (
-                        <ul className="space-y-2">
-                          {items.map((item) => {
-                            const kindLabel =
-                              item.source === 'todo'
-                                ? t('calendar.todoLabel')
-                                : item.source === 'team_task'
-                                  ? t('teamTask')
-                                  : item.source === 'meeting'
-                                    ? t('calendar.meetingLabel')
-                                    : item.kind === 'time_off'
-                                      ? t('calendar.timeOffLabel')
-                                      : item.kind === 'booking'
-                                        ? t('calendar.bookingLabel')
-                                        : item.title === null
-                                          ? t('calendar.externalBusy')
-                                          : t('calendar.busyBlock');
-                            return (
-                              <li
-                                key={item.id}
-                                data-testid={`calendar-item-${item.source}`}
-                                className={cn(
-                                  'space-y-1.5 rounded-md border p-2 text-xs',
-                                  item.source === 'todo'
-                                    ? 'border-primary/40 bg-primary/5'
-                                    : item.source === 'team_task'
-                                      ? 'border-warning/40 bg-warning/5'
-                                      : item.source === 'meeting'
-                                        ? 'border-border bg-secondary/40'
-                                        : 'border-border bg-muted/40',
-                                )}
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-1">
-                                  <span className="font-medium tabular-nums text-foreground">
-                                    {item.startTime}-{item.endTime}
-                                  </span>
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <Badge variant={item.source === 'todo' ? 'brand' : item.source === 'team_task' ? 'secondary' : 'outline'}>
-                                      {kindLabel}
-                                    </Badge>
-                                    {projectsActive && item.task?.project && (
-                                      <Badge variant="outline" className="max-w-36 truncate" data-testid={`calendar-task-project-${item.task.id}`}>
-                                        {item.task.project.name}
-                                      </Badge>
-                                    )}
-                                  </div>
-                                </div>
-                                {item.task ? (
-                                  <Link
-                                    to="/o/$slug/tasks/$id"
-                                    params={{ slug, id: item.task.id }}
-                                    className="block font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                                  >
-                                    {item.title ?? taskTitleText(item.task)}
-                                  </Link>
-                                ) : (
-                                  <p className="font-medium text-foreground">
-                                    {item.title ?? t('calendar.externalBusy')}
-                                  </p>
-                                )}
-                                {item.task && writer && (
-                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      className="gap-1 max-md:min-h-11"
-                                      aria-label={t('calendar.scheduleFocusBlockAria', { title: item.title ?? taskTitleText(item.task) })}
-                                      data-testid={`calendar-focus-block-${item.task.id}`}
-                                      onClick={() => openTeamTaskFocusBlock(item)}
-                                    >
-                                      <ProjectIcon name="calendar" className="size-3.5" />
-                                      {t('calendar.scheduleFocusBlock')}
-                                    </Button>
-                                  </div>
-                                )}
-                                {item.source === 'meeting' && writer && (
-                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      className="gap-1 max-md:min-h-11"
-                                      loading={creatingMeetingPrepId === item.id}
-                                      disabled={creatingMeetingPrepId != null}
-                                      aria-label={t('calendar.meetingPrepAria', { title: item.title ?? t('calendar.meetingLabel') })}
-                                      data-testid={`calendar-meeting-prep-${item.meeting?.id ?? item.id}`}
-                                      onClick={() => meetingPrepMutation.mutate(item)}
-                                    >
-                                      <ProjectIcon name="file" className="size-3.5" />
-                                      {t('calendar.meetingPrepButton')}
-                                    </Button>
-                                  </div>
-                                )}
-                                {item.todo && writer && (
-                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      className="max-md:min-h-11"
-                                      data-testid={`calendar-edit-timeblock-${item.todo.id}`}
-                                      onClick={() => {
-                                        timeblockMutation.reset();
-                                        untimeblockMutation.reset();
-                                        setTimeblockPrompt({
-                                          todo: item.todo!,
-                                          dueOn: item.todo!.dueOn ?? day,
-                                          dueTime: item.todo!.dueTime ?? item.startTime,
-                                          durationMinutes: item.todo!.durationMinutes ?? 30,
-                                        });
-                                      }}
-                                    >
-                                      {t('timeblock.button')}
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="ghost"
-                                      className="max-md:min-h-11"
-                                      disabled={untimeblockMutation.isPending}
-                                      data-testid={`calendar-untimeblock-${item.todo.id}`}
-                                      onClick={() =>
-                                        untimeblockMutation.mutate({
-                                          todoId: item.todo!.id,
-                                          revision: item.todo!.revision,
-                                          title: item.todo!.title,
-                                        })
-                                      }
-                                    >
-                                      {t('timeblock.clear')}
-                                    </Button>
-                                  </div>
-                                )}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-                    </Card>
-                  );
-                })}
-              </div>
-
-              <section aria-labelledby="calendar-unscheduled-heading" data-testid="calendar-unscheduled-queue" className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 id="calendar-unscheduled-heading" className="text-sm font-medium text-foreground">
-                    {t('calendar.unscheduledTitle')} <span className="text-subtle-foreground tabular-nums">({unscheduledTodos.length})</span>
-                  </h2>
-                  {unscheduledTodos.length > 0 && writer && (
-                    <span className="text-xs text-subtle-foreground">{t('calendar.pickSlotHint')}</span>
-                  )}
-                </div>
-                <Card className="block p-0">
-                  {unscheduledTodos.length === 0 ? (
-                    <p className="px-4 py-3 text-xs text-subtle-foreground">{t('calendar.unscheduledEmpty')}</p>
-                  ) : (
-                    <ul className="divide-y">
-                      {unscheduledTodos.map((todo) => (
-                        <li
-                          key={todo.id}
-                          data-testid={`calendar-unscheduled-${todo.id}`}
-                          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <p className="truncate text-sm font-medium text-foreground">{todo.title}</p>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <PriorityBadge priority={todo.priority} />
-                              <DueChip todo={todo} />
-                            </div>
-                          </div>
-                          {writer && (
-                            <div className="flex flex-wrap items-center gap-1">
-                              {TODO_DURATION_PRESETS.map((minutes) => (
-                                <Button
-                                  key={minutes}
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="max-md:min-h-11"
-                                  disabled={timeblockMutation.isPending}
-                                  data-testid={`calendar-quick-preset-${todo.id}-${minutes}`}
-                                  onClick={() =>
-                                    timeblockMutation.mutate({
-                                      todoId: todo.id,
-                                      revision: todo.revision,
-                                      dueOn: todo.dueOn ?? calendarAnchor,
-                                      dueTime: todo.dueTime ?? '09:00',
-                                      durationMinutes: minutes,
-                                    })
-                                  }
-                                >
-                                  {t('calendar.minutesShort', { minutes })}
-                                </Button>
-                              ))}
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="secondary"
-                                className="max-md:min-h-11"
-                                data-testid={`calendar-open-timeblock-${todo.id}`}
-                                onClick={() => {
-                                  timeblockMutation.reset();
-                                  untimeblockMutation.reset();
-                                  setTimeblockPrompt({
-                                    todo,
-                                    dueOn: todo.dueOn ?? calendarAnchor,
-                                    dueTime: todo.dueTime ?? '09:00',
-                                    durationMinutes: todo.durationMinutes ?? 30,
-                                  });
-                                }}
-                              >
-                                {t('timeblock.button')}
-                              </Button>
-                            </div>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Card>
-              </section>
+              <MyWorkTimeboxCalendar
+                slug={slug}
+                locale={locale}
+                timeZone={viewerTz}
+                today={today}
+                calendarMode={calendarMode}
+                calendarAnchor={calendarAnchor}
+                days={calendarRange.days}
+                rangeLabel={
+                  calendarMode === 'day'
+                    ? t('calendar.rangeDayLabel', { day: f.date(calendarAnchor) })
+                    : t('calendar.rangeWeekLabel', {
+                        from: f.date(calendarRange.days[0] ?? calendarAnchor),
+                        to: f.date(calendarRange.days[calendarRange.days.length - 1] ?? calendarAnchor),
+                      })
+                }
+                itemsByDay={calendarItemsByDay}
+                unscheduledTodos={unscheduledTodos}
+                teamTasks={filtered.tasks}
+                writer={writer}
+                projectsActive={projectsActive}
+                timeblockPending={timeblockMutation.isPending || focusBlockMutation.isPending}
+                untimeblockPending={untimeblockMutation.isPending}
+                creatingMeetingPrepId={creatingMeetingPrepId}
+                onTimeblockTodo={(v) => timeblockMutation.mutate(v)}
+                onUntimeblockTodo={(v) => untimeblockMutation.mutate(v)}
+                onCreateTimeblockedTodo={(v) => focusBlockMutation.mutate(v)}
+                onOpenEditTimeblock={(todo, fallbackDay, fallbackTime) => {
+                  timeblockMutation.reset();
+                  untimeblockMutation.reset();
+                  setTimeblockPrompt({
+                    todo,
+                    dueOn: todo.dueOn ?? fallbackDay,
+                    dueTime: todo.dueTime ?? fallbackTime,
+                    durationMinutes: todo.durationMinutes ?? 30,
+                  });
+                }}
+                onScheduleTeamTask={(item) => openTeamTaskFocusBlock(item)}
+                onOpenMeetingPrep={(item) => meetingPrepMutation.mutate(item)}
+              />
             </div>
           ) : view === 'upcoming' && upcoming ? (
             !upcomingHasAnyItems ? (
