@@ -158,6 +158,8 @@ export interface ProjectWorkloadRebalanceAssistMemberWeekInput {
   overloaded: boolean;
   /** Effective weekly minutes after approved leave and public holidays (Wave 18B). */
   effectiveWeeklyMinutes?: number | undefined;
+  /** Effective public holiday dates in this week (Wave 18B). */
+  holidayDates?: readonly string[] | undefined;
   /** Non-sensitive ISO YYYY-MM-DD dates in this week when the member is on approved leave (Wave 18B). */
   leaveDates?: readonly string[] | undefined;
 }
@@ -203,7 +205,12 @@ export interface ProjectWorkloadRebalanceAssistFacts {
   window: {
     startDate: string;
     endDate: string;
-    weeks: ReadonlyArray<{ weekStart: string; weekEnd: string; isoWeek: number }>;
+    weeks: ReadonlyArray<{
+      weekStart: string;
+      weekEnd: string;
+      isoWeek: number;
+      holidayDates?: readonly string[];
+    }>;
   };
   /** Effective public holiday dates (YYYY-MM-DD). Falls back to statutory Vietnam holidays when omitted (Wave 18B). */
   holidayDates?: readonly string[] | undefined;
@@ -356,7 +363,10 @@ export function workloadRebalanceAssistPrompt(facts: ProjectWorkloadRebalanceAss
   const memberLeaveMap = buildMemberLeaveDateMap(members, tasks);
 
   const weekHeader = facts.window.weeks
-    .map((w) => `W${w.isoWeek}: ${w.weekStart}..${w.weekEnd}`)
+    .map((w) => {
+      const hol = w.holidayDates && w.holidayDates.length > 0 ? ` holidays=[${w.holidayDates.join(',')}]` : '';
+      return `W${w.isoWeek}: ${w.weekStart}..${w.weekEnd}${hol}`;
+    })
     .join(', ');
 
   const horizonHolidays = [...holidaySet]
@@ -447,9 +457,9 @@ function buildAllowedSummaryInput(
     for (const w of m.weeks) {
       pushNum(w.isoWeek);
       pushNum(w.openTasks);
+      pushMinutes(w.effectiveWeeklyMinutes);
       pushMinutes(w.estimatedMinutes);
       pushMinutes(w.remainingMinutes);
-      pushMinutes(w.effectiveWeeklyMinutes);
     }
   }
   for (const s of seats) pushMinutes(s.remainingMinutes);
@@ -466,9 +476,9 @@ function buildAllowedSummaryInput(
     facts.today,
     facts.window.startDate,
     facts.window.endDate,
-    ...facts.window.weeks.flatMap((w) => [w.weekStart, w.weekEnd]),
+    ...facts.window.weeks.flatMap((w) => [w.weekStart, w.weekEnd, ...(w.holidayDates ?? [])]),
     ...(facts.holidayDates ?? []),
-    ...members.flatMap((m) => m.weeks.flatMap((w) => w.leaveDates ?? [])),
+    ...members.flatMap((m) => m.weeks.flatMap((w) => [...(w.holidayDates ?? []), ...(w.leaveDates ?? [])])),
     ...extraDates,
   ]);
 
