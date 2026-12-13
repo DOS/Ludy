@@ -62,8 +62,8 @@ suite('member Vy sweeps (ADR-0049 decision 3, #2822)', () => {
       await c.query('SET session_replication_role = replica');
       const agentId = randomUUID();
       const runId = randomUUID();
-      await c.query(`INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3)`, [org, agentId, userId]);
-      await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at) VALUES ($1, $2, $3, 'notes', 'succeeded', true, now() - interval '2 hours', now() - interval '1 hour', now() - interval '90 minutes')`, [org, runId, agentId]);
+      await c.query(`INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by, created_at) VALUES ($1, $2, 'kernel.member_vy', 'Vy', 'member_vy', $3, $3, ${born})`, [org, agentId, userId]);
+      await c.query(`INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, finished_at) VALUES ($1, $2, $3, 'notes', 'succeeded', true, ${born} - interval '2 hours', ${born} - interval '1 hour', ${born} - interval '90 minutes')`, [org, runId, agentId]);
       await c.query(
         `INSERT INTO ludy_kernel.member_vy_result (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, created_at, expires_at)
          VALUES ($1, $2, $3, $4, 'notes.summary', 'note', $5, 'ready', 'Tóm tắt riêng', ${expired ? "now() - interval '30 days', now() - interval '1 day'" : `${born}, now() + interval '30 days'`})`,
@@ -196,7 +196,7 @@ suite('member Vy sweeps (ADR-0049 decision 3, #2822)', () => {
     const rowsOf = async (user: string) => (await count('member_vy_result', user)) + (await count('member_vy_memory', user));
     const before = { old: await rowsOf(users.old), gone: await rowsOf(users.gone), rejoined: await rowsOf(users.rejoined), recent: await rowsOf(users.recent), member: await rowsOf(users.member) };
     expect(before.old, 'a result and a memory entry').toBe(2);
-    expect(await sweepMemberVyFormerMembers({ runtime: workerRuntime, workerDb }), 'what the pass removed').toBe(before.old);
+    expect(await sweepMemberVyFormerMembers({ runtime: workerRuntime, workerDb }), 'what the pass removed (result, memory, ai_run, member_vy agent)').toBe(before.old + 2);
     expect(await rowsOf(users.old), 'the recorded former member is purged').toBe(0);
     expect(await rowsOf(users.gone), 'no recorded removal: kept').toBe(before.gone);
     expect(await rowsOf(users.rejoined), 'a removal older than 30 days but the data is newer than it, so the latest exit is not recorded: kept').toBe(before.rejoined);

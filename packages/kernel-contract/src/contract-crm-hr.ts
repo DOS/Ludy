@@ -356,6 +356,13 @@ import {
   zHrBhxhPackSummary,
 } from './hr-bhxh-pack.ts';
 import {
+  zHrOffboardingPackAsk,
+  zHrOffboardingPackExportResult,
+  zHrOffboardingPackSummary,
+  zHrOffboardingSettleAndCloseAsk,
+  zHrOffboardingSettleAndCloseResult,
+} from './hr-offboarding-pack.ts';
+import {
   zHrPitAnnualPackAsk,
   zHrPitAnnualPackExportResult,
   zHrPitAnnualPackSummary,
@@ -1709,6 +1716,11 @@ export const hrContract = {
       summary: oc.input(zHrBhxhPackAsk).output(zHrBhxhPackSummary),
       export: oc.input(zHrBhxhPackAsk).output(zHrBhxhPackExportResult),
     },
+    // Stage 27 (S27-2, #8651): 1-Click Offboarding pack readiness summary & audited 4-sheet .xlsx export.
+    offboardingPack: {
+      summary: oc.input(zHrOffboardingPackAsk).output(zHrOffboardingPackSummary),
+      export: oc.input(zHrOffboardingPackAsk).output(zHrOffboardingPackExportResult),
+    },
     // Stage 25 (S25-1 #8575 & S25-2 #8576): Annual PIT-to-GL 3335 reconciliation, Ly audit, 1-click pack (.xlsx) & batch 03/TNCN issuance.
     pitAnnual: {
       summary: oc.input(zHrPitAnnualPackAsk).output(zHrPitAnnualPackSummary),
@@ -1767,6 +1779,7 @@ export const hrContract = {
     pdf: oc.input(zHrOffboardingPdfAsk).output(zHrOffboardingPdfResult),
     clearanceRemind: oc.input(zHrOffboardingClearanceRemind).output(zHrOffboardingClearanceRemindResult),
     syncFinalSettlement: oc.input(zHrOffboardingSyncSettlement).output(zHrOffboardingSyncSettlementResult),
+    settleAndClose: oc.input(zHrOffboardingSettleAndCloseAsk).output(zHrOffboardingSettleAndCloseResult),
   },
   oneOnOne: {
     list: oc.input(zHrOneOnOneListAsk).output(zHrOneOnOneListResult),

@@ -483,3 +483,34 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S26-1` | [#8608](https://github.com/DOS/Ludy/issues/8608) | BHXH C12-TS fund-by-fund reconciliation (`3383`/`3384`/`3386`/`3382`) & inline Ly variance explainer | none |
 | `S26-2` | [#8609](https://github.com/DOS/Ludy/issues/8609) | 1-click BHXH Dossier Pack `.xlsx` (`338x-C12` + `D02-LT` + `TK1-TS` readiness + `C12` variance) | none |
 | `S26-3` | [#8610](https://github.com/DOS/Ludy/issues/8610) | Stage 26 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S26-1` (#8608), `S26-2` (#8609) |
+
+---
+
+## 23. Stage 27: 1-Click Offboarding Settlement Hub (Final Pay, Unused Leave, Advances/Assets, 03/TNCN & D02-LT Decrease + Ly Blocker Check)
+
+**Owner decision:** 2026-12-13 (`A1`, M3 Paid pilot).
+
+Stage 8D already provides per-employee offboarding tasks, asset handovers, advance recovery checks, unused leave payout estimates, severance calculation, and termination confirmation (`modules/hr/src/stage8d.ts`, `offboarding-pdf.ts`, `HrOffboardingPanel`). However, an OPC founder or accountant currently has to click employee by employee across separate offboarding, payroll, `03/TNCN` PIT withholding, and `D02-LT` BHXH decrease screens to close out departures before closing the monthly payroll.
+
+### What Stage 27 delivers
+
+1. **1-Click Offboarding Settlement Hub & Ly blocker explainer (`S27-1`, #8650):**
+   - Tenant-scoped server summary (`hr.offboarding.settlement_hub`) scanning departing/offboarding employees (`termination_date` or active offboarding workflow) in a month (`YYYY-MM`), computing per-employee final net pay preview, unused leave payout, open advance clawback, unreturned asset count, pending leave/timesheet/attendance blockers, draft/locked payroll row status, `03/TNCN` certificate readiness, and `D02-LT` BHXH decrease (`Giảm LĐ`) readiness; reusing existing `modules/hr/src/stage8d.ts` and `declarations.ts` helpers with zero schema changes.
+   - Inline metered **Ly** offboarding blocker explainer (`packages/agent` -> `hr.inbox.explain_offboarding_blocker`) grounded deterministically on verified blocker items (no prompt injection, full deterministic fallback when AI is off/over budget, human approval stays required for every settlement/close/termination action).
+   - Interactive `HrOffboardingHubPanel` mounted on `/hr/employees` alongside the directory queue panels, showing per-employee blocker pills, numeric settlement breakdown (`decimal.js` strings), 1-click blocker preview, and metered Ly explanation.
+2. **Atomic Settle-and-Close & 1-Click Offboarding Pack `.xlsx` (`S27-2`, #8651):**
+   - Runtime command `hr.offboarding.settle_and_close` executing atomically through `Runtime.execute()` (with sorted employee-ID lock ordering before `FOR UPDATE` locks): verifies termination settlement blockers (or authorized override note), creates/links the offboarding final settlement run/snapshot, prepares/issues sequential `03/TNCN` withholding certificate numbers when eligible, and generates the `D02-LT` decrease payload (`Giảm lao động`) for the month.
+   - 1-click Excel dossier export `hr.payroll.offboarding_pack.export` producing a 4-sheet `.xlsx` workbook (`Summary`, `Final Settlement & Leave`, `Assets & Advances`, `D02-LT & 03-TNCN`) with VND amounts, dates, and zero formula injection (`=`, `+`, `-`, `@`, `\t`, `\r` neutralized).
+   - UI export & settle actions cleanly mounted without conflicting with `S27-1` DOM IDs or contracts (`hr.payroll.offboarding_pack.export` / `HrOffboardingPackCard`).
+3. **End-to-end Playwright & WCAG 2.2 AA verification (`S27-3`, #8652):**
+   - Full browser flow on `/hr/employees`: verify Settlement Hub, inline Ly blocker check, atomic settle-and-close, 1-click `.xlsx` download check, and axe-core WCAG 2.2 AA (`0` serious/critical violations) + zero horizontal overflow across desktop and `375x812` mobile viewports.
+
+### Stage 27 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S27-1` | [#8650](https://github.com/DOS/Ludy/issues/8650) | 1-Click Offboarding Settlement Hub & inline Ly blocker explainer (`hr.offboarding.settlement_hub`) | none |
+| `S27-2` | [#8651](https://github.com/DOS/Ludy/issues/8651) | Atomic settle-and-close (`hr.offboarding.settle_and_close`) & 4-sheet Offboarding Pack `.xlsx` | none |
+| `S27-3` | [#8652](https://github.com/DOS/Ludy/issues/8652) | Stage 27 Playwright E2E + desktop & `375x812` mobile WCAG 2.2 AA | `S27-1` (#8650), `S27-2` (#8651) |

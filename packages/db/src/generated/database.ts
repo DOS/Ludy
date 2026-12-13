@@ -1850,6 +1850,9 @@ export interface FinanceCitYearInputTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  has_related_party_transactions: Generated<boolean>;
+  prior_disallowed_interest_carryforward: ColumnType<unknown, string | undefined, string>;
+  registered_charter_capital: string | null;
 }
 
 /** ludy_finance.collection_setting */
@@ -4729,7 +4732,7 @@ export interface KernelAgentTable {
   status: Generated<string>;
   max_risk: Generated<string>;
   daily_run_cap: Generated<number>;
-  created_by: string;
+  created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   kind: Generated<string>;
@@ -4780,7 +4783,7 @@ export interface KernelAiBudgetReservationTable {
 export interface KernelAiRunTable {
   org_id: string;
   id: Generated<string>;
-  agent_id: string;
+  agent_id: string | null;
   module: string;
   status: Generated<string>;
   tainted: Generated<boolean>;

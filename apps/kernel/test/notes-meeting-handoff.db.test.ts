@@ -335,7 +335,19 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
 
     const attState = await query<NoteMeetingHandoffState>('attendee', 'notes.meeting_handoff.state', { meetingId: privateMeetingId });
     expect(attState.summaryNoteId).toBeNull();
-    expect(attState.actionItemTodos).toEqual([{ actionItemId: attendeeItem.itemId, todoId: attTodo.todos[0]!.todoId }]);
+    expect(attState.actionItemTodos).toEqual([
+      {
+        actionItemId: attendeeItem.itemId,
+        todoId: attTodo.todos[0]!.todoId,
+        revision: 1,
+        status: 'open',
+        dueOn: null,
+        dueTime: null,
+        durationMinutes: null,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        calendarEventId: null,
+      },
+    ]);
 
     // Org-visible meeting produces an org-visible summary note, while personal to-dos remain strictly owner-only.
     const orgMeetingId = await seedMeeting('recorder', ['attendee'], { title: 'Họp toàn công ty', visibility: 'org' });
@@ -902,5 +914,104 @@ suite('Wave 14A Slice 1: AI Meeting Notes -> Note + Personal To-dos Handoff (#67
     await expect(query('other', 'notes.note.get', { noteId: procSaved.noteId })).rejects.toMatchObject({
       code: 'NOTE_NOT_FOUND',
     });
+  });
+
+  it('returns caller-scoped timebox metadata in meetingHandoffState across timeblock and untimeblock (#8659)', async () => {
+    const meetingId = await seedMeeting('recorder', ['attendee'], {
+      title: 'Họp triển khai kế hoạch tuần',
+      visibility: 'attendees',
+    });
+    await exec('recorder', 'meetings.summary.save', {
+      meetingId,
+      summary: 'Chốt các đầu việc cần xếp lịch trong tuần.',
+      decisions: [],
+    });
+    const attendeeItem = await exec<{ itemId: string }>('recorder', 'meetings.action_item.create', {
+      meetingId,
+      title: 'Gửi đề xuất giá cho khách hàng',
+      who: 'Người dự',
+      whoUserId: users.attendee,
+      when: 'Thứ ba',
+      whenDate: '2027-06-08',
+      transcriptSeconds: null,
+    });
+    await exec('recorder', 'meetings.result.publish', {
+      meetingId,
+      confirmed: true,
+    });
+
+    const created = await saveMeetingActionItemsAsTodos(runtime, orgId, asUser('attendee'), {
+      meetingId,
+      itemIds: [attendeeItem.itemId],
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    const todo = created.todos[0]!;
+    expect(todo.created).toBe(true);
+
+    const scheduled = await exec<{ todoId: string; revision: number; calendarEventId: string; durationMinutes: number }>(
+      'attendee',
+      'notes.todo.timeblock',
+      {
+        todoId: todo.todoId,
+        revision: todo.revision,
+        dueOn: '2027-06-08',
+        dueTime: '09:30',
+        durationMinutes: 60,
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+    );
+
+    const attendeeState = await query<NoteMeetingHandoffState>('attendee', 'notes.meeting_handoff.state', {
+      meetingId,
+    });
+    expect(attendeeState.actionItemTodos).toEqual([
+      {
+        actionItemId: attendeeItem.itemId,
+        todoId: todo.todoId,
+        revision: scheduled.revision,
+        status: 'open',
+        dueOn: '2027-06-08',
+        dueTime: '09:30',
+        durationMinutes: 60,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        calendarEventId: scheduled.calendarEventId,
+      },
+    ]);
+
+    // ADR-0037 isolation: recorder and org owner never see attendee's personal to-do or timebox metadata.
+    const recorderState = await query<NoteMeetingHandoffState>('recorder', 'notes.meeting_handoff.state', {
+      meetingId,
+    });
+    expect(recorderState.actionItemTodos).toEqual([]);
+    const ownerState = await query<NoteMeetingHandoffState>('owner', 'notes.meeting_handoff.state', {
+      meetingId,
+    });
+    expect(ownerState.actionItemTodos).toEqual([]);
+
+    const unscheduled = await exec<{ todoId: string; revision: number; clearedDueTime: boolean }>(
+      'attendee',
+      'notes.todo.untimeblock',
+      {
+        todoId: todo.todoId,
+        revision: scheduled.revision,
+        clearDueTime: true,
+      },
+    );
+    const afterClear = await query<NoteMeetingHandoffState>('attendee', 'notes.meeting_handoff.state', {
+      meetingId,
+    });
+    expect(afterClear.actionItemTodos).toEqual([
+      {
+        actionItemId: attendeeItem.itemId,
+        todoId: todo.todoId,
+        revision: unscheduled.revision,
+        status: 'open',
+        dueOn: '2027-06-08',
+        dueTime: null,
+        durationMinutes: null,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        calendarEventId: null,
+      },
+    ]);
   });
 });

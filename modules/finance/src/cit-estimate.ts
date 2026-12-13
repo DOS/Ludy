@@ -8,7 +8,16 @@
 // that has not begun has nothing to read (CIT_QUARTER_NOT_STARTED). A quarter still running is read up to today and says so (`quarterEnded`). It writes nothing.
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
-import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR, zFinanceCitEstimate, zFinanceCitEstimateInput, type CitYearInputView, type FinanceCitEstimate } from '@ludy/kernel-contract';
+import {
+  CIT_NOT_COUNTED,
+  CIT_RATE_FIRST_YEAR,
+  zCitInterestCarryforwardEntry,
+  zFinanceCitEstimate,
+  zFinanceCitEstimateInput,
+  type CitInterestCarryforwardEntry,
+  type CitYearInputView,
+  type FinanceCitEstimate,
+} from '@ludy/kernel-contract';
 import { money, toMoney } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
@@ -78,25 +87,60 @@ async function standingCredits3334(ctx: QueryContext, entity: string, year: numb
 
 // A date column as YYYY-MM-DD, whatever the driver returns.
 const day = (value: string | Date): string => (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10);
-const NONE: CitYearInputView = { foundedOn: null, filedRevenue: null, expectedRevenue: null, relatedCompany: false };
+const NONE: CitYearInputView = {
+  foundedOn: null,
+  filedRevenue: null,
+  expectedRevenue: null,
+  relatedCompany: false,
+  hasRelatedPartyTransactions: false,
+  priorDisallowedInterestCarryforward: [],
+  registeredCharterCapital: null,
+};
+
+function parseCarryforward(raw: unknown): CitInterestCarryforwardEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CitInterestCarryforwardEntry[] = [];
+  for (const item of raw) {
+    const parsed = zCitInterestCarryforwardEntry.safeParse(item);
+    if (parsed.success) {
+      out.push({
+        originYear: parsed.data.originYear,
+        remainingAmount: toMoney(money(parsed.data.remainingAmount)),
+      });
+    }
+  }
+  return out;
+}
 
 // What a person entered for a tax year and the year before it (ludy_finance.cit_year_input), nothing known where there is no row. The caller reads through le_scope, so an entity it may not see reads as none.
 export async function readYearInputs(ctx: Pick<QueryContext, 'trx' | 'orgId'>, entity: string, year: number): Promise<{ thisYear: CitYearInputView; priorYear: CitYearInputView }> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.cit_year_input')
-    .select(['tax_year', 'founded_on', 'filed_revenue', 'expected_revenue', 'related_company'])
+    .select([
+      'tax_year',
+      'founded_on',
+      'filed_revenue',
+      'expected_revenue',
+      'related_company',
+      'has_related_party_transactions',
+      'prior_disallowed_interest_carryforward',
+      'registered_charter_capital',
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
     .where('tax_year', 'in', [year, year - 1])
     .execute();
   const view = (taxYear: number): CitYearInputView => {
     const row = rows.find((r) => Number(r.tax_year) === taxYear);
-    if (!row) return { ...NONE };
+    if (!row) return { ...NONE, priorDisallowedInterestCarryforward: [] };
     return {
       foundedOn: row.founded_on === null ? null : day(row.founded_on),
       filedRevenue: row.filed_revenue === null ? null : toMoney(money(row.filed_revenue)),
       expectedRevenue: row.expected_revenue === null ? null : toMoney(money(row.expected_revenue)),
       relatedCompany: row.related_company,
+      hasRelatedPartyTransactions: row.has_related_party_transactions,
+      priorDisallowedInterestCarryforward: parseCarryforward(row.prior_disallowed_interest_carryforward),
+      registeredCharterCapital: row.registered_charter_capital === null ? null : toMoney(money(row.registered_charter_capital)),
     };
   };
   return { thisYear: view(year), priorYear: view(year - 1) };

@@ -33,7 +33,20 @@ const citYearInputSet = defineCommand({
     // Two writers of one entity and year wait for each other, so the audit names what the first left, not what the second read before.
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.cit_year_input:${ctx.orgId}:${entity}:${input.year}`}, 0))`.execute(ctx.trx);
     const before = (await readYearInputs(ctx, entity, input.year)).thisYear;
-    const values = { founded_on: input.foundedOn, filed_revenue: input.filedRevenue, expected_revenue: input.expectedRevenue, related_company: input.relatedCompany };
+    const hasRelatedPartyTransactions = input.hasRelatedPartyTransactions ?? before.hasRelatedPartyTransactions;
+    const priorDisallowedInterestCarryforward =
+      input.priorDisallowedInterestCarryforward ?? before.priorDisallowedInterestCarryforward;
+    const registeredCharterCapital =
+      input.registeredCharterCapital !== undefined ? input.registeredCharterCapital : before.registeredCharterCapital;
+    const values = {
+      founded_on: input.foundedOn,
+      filed_revenue: input.filedRevenue,
+      expected_revenue: input.expectedRevenue,
+      related_company: input.relatedCompany,
+      has_related_party_transactions: hasRelatedPartyTransactions,
+      prior_disallowed_interest_carryforward: JSON.stringify(priorDisallowedInterestCarryforward),
+      registered_charter_capital: registeredCharterCapital,
+    };
     await ctx.trx
       .insertInto('ludy_finance.cit_year_input')
       .values({ org_id: ctx.orgId, legal_entity_id: entity, tax_year: input.year, ...values, updated_by: userId })
@@ -46,10 +59,16 @@ const citYearInputSet = defineCommand({
       filed_revenue: input.filedRevenue,
       expected_revenue: input.expectedRevenue,
       related_company: input.relatedCompany,
+      has_related_party_transactions: hasRelatedPartyTransactions,
+      prior_disallowed_interest_carryforward_count: priorDisallowedInterestCarryforward.length,
+      registered_charter_capital: registeredCharterCapital,
       previous_founded_on: before.foundedOn,
       previous_filed_revenue: before.filedRevenue,
       previous_expected_revenue: before.expectedRevenue,
       previous_related_company: before.relatedCompany,
+      previous_has_related_party_transactions: before.hasRelatedPartyTransactions,
+      previous_prior_disallowed_interest_carryforward_count: before.priorDisallowedInterestCarryforward.length,
+      previous_registered_charter_capital: before.registeredCharterCapital,
     });
     return { year: input.year, legalEntityId: entity };
   },

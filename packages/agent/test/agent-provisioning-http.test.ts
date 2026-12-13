@@ -87,22 +87,48 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     expect(gateway.calls.some((c) => c.url.includes('foreign-agent'))).toBe(false);
   });
 
-  it('finds the live agent of the org when a disabled entitlement holds no agent id, and skips one that is gone or pending', async () => {
+  it('finds the live agent of the org when a disabled entitlement holds no agent id, skipping gone, and ends provisioning agents too (L2, #7295)', async () => {
+    for (const status of ['running', 'provisioning']) {
+      const gateway = fakeGateway((call) => {
+        if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
+        if (call.method === 'GET') return json({ data: [{ agent_id: 'old', role: 'vy', status: 'gone' }, { agent_id: AGENT, role: 'vy', status }] });
+        return json({ agent_id: AGENT, removed: true });
+      });
+      const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+      await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' });
+      expect(gateway.calls.find((c) => c.method === 'DELETE')?.url.endsWith(`/agents/${AGENT}`)).toBe(true);
+    }
+  });
+
+  it('ends the live agent and keeps the removal open when an org has both a live and a pending agent (L2, #7295)', async () => {
     const gateway = fakeGateway((call) => {
       if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
-      if (call.method === 'GET') return json({ data: [{ agent_id: 'old', role: 'vy', status: 'gone' }, { agent_id: 'wait', role: 'vy', status: 'pending' }, { agent_id: AGENT, role: 'vy', status: 'running' }] });
+      if (call.method === 'GET') {
+        return json({
+          data: [
+            { role: 'vy', name: 'Vy', status: 'pending' },
+            { agent_id: AGENT, role: 'vy', status: 'running' },
+          ],
+        });
+      }
       return json({ agent_id: AGENT, removed: true });
     });
     const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
-    await client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' });
+    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled', externalAgentId: AGENT })).rejects.toMatchObject({
+      status: 409,
+      errorCode: 'agent_pending',
+      retryable: true,
+    });
     expect(gateway.calls.find((c) => c.method === 'DELETE')?.url.endsWith(`/agents/${AGENT}`)).toBe(true);
   });
 
-  it('keeps the removal pending while the only agent of the org is still being made', async () => {
-    const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ data: [{ agent_id: AGENT, role: 'vy', status: 'pending' }] })));
-    const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
-    await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' })).rejects.toMatchObject({ status: 409, errorCode: 'agent_pending' });
-    expect(gateway.calls.some((c) => c.method === 'DELETE')).toBe(false);
+  it('keeps the removal pending while the only agent of the org is still being made, including when agent_id is omitted as the gateway sends (L2, #7295)', async () => {
+    for (const pendingItem of [{ agent_id: AGENT, role: 'vy', status: 'pending' }, { role: 'vy', name: 'Vy', status: 'pending' }]) {
+      const gateway = fakeGateway((call) => (call.url.endsWith('/oauth/token') ? json({ access_token: 't', expires_in: 300 }) : json({ data: [pendingItem] })));
+      const client = createAgentProvisioningHttpClient(config, { fetch: gateway.fetchImpl });
+      await expect(client.setEntitlement({ orgId: ORG, coworkerKey: 'gm', status: 'disabled' })).rejects.toMatchObject({ status: 409, errorCode: 'agent_pending', retryable: true });
+      expect(gateway.calls.some((c) => c.method === 'DELETE')).toBe(false);
+    }
   });
 
   it('never clears a stored agent id on the absence of an agent alone: it needs the gateway to list that agent as gone, and a list that is only a part proves nothing', async () => {
@@ -142,13 +168,17 @@ describe('createAgentProvisioningHttpClient (#7278)', () => {
     await expect(disable(absent)).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
     expect(absent.calls.find((c) => c.method === 'DELETE')?.url.endsWith('/agents/other-live')).toBe(true);
     // A complete list that shows the stored agent too, in any state but gone, next to the live one just ended (N1): the row is kept, so the stored agent is not forgotten while it may still run.
-    for (const status of ['running', 'stopped', 'pending']) {
+    for (const status of ['running', 'stopped', 'provisioning', 'pending']) {
       const both = fakeGateway((call) => {
         if (call.url.endsWith('/oauth/token')) return json({ access_token: 't', expires_in: 300 });
         if (call.method === 'GET') return json({ data: [{ agent_id: 'other-live', role: 'vy', status: 'running' }, { agent_id: AGENT, role: 'vy', status }] });
         return json({ agent_id: 'other-live', removed: true });
       });
-      await expect(disable(both)).rejects.toMatchObject({ status: 409, errorCode: 'agent_not_confirmed_gone', retryable: true });
+      await expect(disable(both)).rejects.toMatchObject({
+        status: 409,
+        errorCode: status === 'pending' ? 'agent_pending' : 'agent_not_confirmed_gone',
+        retryable: true,
+      });
       expect(both.calls.find((c) => c.method === 'DELETE')?.url.endsWith('/agents/other-live')).toBe(true);
     }
   });

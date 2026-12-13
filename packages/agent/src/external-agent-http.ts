@@ -1153,6 +1153,11 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
 
   // The org's live agent of the role (null when there is none), whether one is still pending, the ids of the role's agents the gateway says are gone, and whether the list says it is only a part of the org's
   // agents (a page with more after it: any of the usual next-page markers), in which case a missing agent proves nothing.
+  // Gateway statuses (DOS/DOS.AI app-provisioning.md, L2 #7295):
+  //   - `pending`: provision record exists before the agent is created (`agent_id` is omitted via omitempty), so check it before requiring `agent_id`;
+  //   - `provisioning`: agent exists with an `agent_id` and container is booting; treated as live so DELETE can target it (gateway answers 409 operation_in_progress if busy);
+  //   - `running` (and other live states): live agent with an `agent_id`;
+  //   - `gone`: destroyed outside this API.
   async function findAgent(orgId: string, signal?: AbortSignal): Promise<{ live: ProvisionedAgent | null; pending: boolean; gone: ReadonlySet<string>; partial: boolean }> {
     const orgSegment = encodePathSegment(orgId, 'orgId');
     const raw = await request('GET', `/v1/apps/orgs/${orgSegment}/agents`, undefined, signal);
@@ -1163,10 +1168,13 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
     for (const item of data) {
       if (!isRecord(item) || readOptionalString(item, 'role') !== PROVISION_ROLE) continue;
       const status = readOptionalString(item, 'status') ?? 'provisioning';
+      if (status === 'pending') {
+        pending = true;
+        continue;
+      }
       const agentId = readOptionalProvisionId(item, ['agent_id', 'agentId'], 'agent_id');
       if (agentId === undefined) continue;
       if (status === 'gone') gone.add(agentId);
-      else if (status === 'pending') pending = true;
       else {
         const grantId = readOptionalProvisionId(item, ['grant_id', 'grantId'], 'grant_id');
         live ??= { agentId, ...(grantId !== undefined ? { grantId } : {}), status };
@@ -1203,6 +1211,10 @@ export function createAgentProvisioningHttpClient(config: ExternalAgentHttpConfi
       if (agentId !== null) {
         const orgSegment = encodePathSegment(input.orgId, 'orgId');
         await request('DELETE', `/v1/apps/orgs/${orgSegment}/agents/${encodePathSegment(agentId, 'agentId')}`, undefined, input.signal, 404);
+        // When the org has both a live agent and a pending agent (L2, #7295), end the live one now and keep the removal open so the pending agent is not orphaned once it finishes creating.
+        if (found.pending) {
+          throw new ExternalAgentHttpError(409, 'The org still has a pending agent being provisioned', { errorCode: 'agent_pending', retryable: true });
+        }
         // The live agent is not the stored one: the stored agent may still run, so the row is kept and tried again unless the gateway itself lists that agent as gone (the same rule as when no agent is live
         // below). A list that is only a page proves nothing, and a complete list that does not name the stored id at all is not a confirmation either (#7291).
         if (input.externalAgentId && input.externalAgentId !== agentId && (found.partial || !found.gone.has(input.externalAgentId))) {
