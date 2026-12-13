@@ -33,6 +33,7 @@ import { adLaunchCapable } from './ads-launch-capable.ts';
 import { markableDetail, markableListed } from './conversation-sender-mark.ts';
 import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
+import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
   parseGitItemUrl,
   type GithubBindingGetResult,
@@ -919,6 +920,8 @@ export function createRpcHandler(
   apiReplicas: number = drafts.replicas,
   // Optional external OIDC/JWT organization JIT sync on me.get (ADR-0068 Step 2, #8037). Unset or mode 'off': zero extra queries.
   externalOrgSync?: { mode: 'off' | 'jwt'; db: Db },
+  // Optional credential broker for HMAC-signed deal booking links (#8250). Falls back to channels.broker when omitted.
+  dealBookingBroker?: DealBookingKeyBroker,
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -4629,13 +4632,30 @@ export function createRpcHandler(
         // Read-only: the member sends the reply. A model that fails or is off leaves the next free slots and says so.
         suggest: os.crm.bookings.suggest.handler(({ context, input }) =>
           inCrm(context, async (orgId, actor) => {
-            const pick = async (windows: readonly ScheduleWindow[]) => {
-              const s = await runtime.query<SuggestedSlots>('crm.booking.suggest_slots', { eventTypeId: input.eventTypeId, windows }, { actor, orgId });
-              return { eventType: s.eventType, timeZone: s.timeZone, inWindows: s.inWindows, slots: s.slots, today: s.today, days: s.days };
+            const pick = async (windows: readonly ScheduleWindow[], includeDeal = false) => {
+              const s = await runtime.query<SuggestedSlots>(
+                'crm.booking.suggest_slots',
+                { eventTypeId: input.eventTypeId, windows, ...(includeDeal && input.dealId ? { dealId: input.dealId } : {}) },
+                { actor, orgId },
+              );
+              return { eventType: s.eventType, timeZone: s.timeZone, inWindows: s.inWindows, slots: s.slots, today: s.today, days: s.days, deal: s.deal };
             };
-            const { today, days, ...next } = await pick([]);
-            if (!input.message) return { ai: 'skipped' as const, asksForMeeting: null, windows: [], ...next };
-            if (!bookingReader) return { ai: 'off' as const, asksForMeeting: null, windows: [], ...next };
+            const { today, days, deal, ...next } = await pick([], true);
+            const broker = dealBookingBroker ?? channels?.broker;
+            const dealTokenField = input.dealId
+              ? {
+                  dealToken: deal
+                    ? signDealBookingToken(broker, {
+                        orgId,
+                        eventTypeId: next.eventType.id,
+                        dealId: deal.id,
+                        partyId: deal.partyId,
+                      })
+                    : null,
+                }
+              : {};
+            if (!input.message) return { ai: 'skipped' as const, asksForMeeting: null, windows: [], ...next, ...dealTokenField };
+            if (!bookingReader) return { ai: 'off' as const, asksForMeeting: null, windows: [], ...next, ...dealTokenField };
             const ticket = drafts.take(orgId, actor.userId);
             if (!ticket.allowed) {
               throw new DomainError('RATE_LIMITED', 429, ticket.reason === 'busy' ? 'Đang chờ AI trả lời, hãy đợi xong rồi thử tiếp' : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút', {
@@ -4647,16 +4667,16 @@ export function createRpcHandler(
               reading = await bookingReader.read({ message: input.message, today, days, timeZone: next.timeZone });
             } catch (error: unknown) {
               // The budget is spent (#2382): the next free slots still come, and the member is told why Vy did not read the message.
-              if (error instanceof AiBudgetExhaustedError) return { ai: 'budget' as const, asksForMeeting: null, windows: [], ...next };
+              if (error instanceof AiBudgetExhaustedError) return { ai: 'budget' as const, asksForMeeting: null, windows: [], ...next, ...dealTokenField };
               // Neither the message nor the answer is logged.
               console.error('[crm-ai] suggest failed', error instanceof Error ? error.name : typeof error);
-              return { ai: 'failed' as const, asksForMeeting: null, windows: [], ...next };
+              return { ai: 'failed' as const, asksForMeeting: null, windows: [], ...next, ...dealTokenField };
             } finally {
               ticket.release();
             }
-            if (reading.windows.length === 0) return { ai: 'used' as const, asksForMeeting: reading.asksForMeeting, windows: [], ...next };
-            const { today: _t, days: _d, ...picked } = await pick(reading.windows);
-            return { ai: 'used' as const, asksForMeeting: reading.asksForMeeting, windows: reading.windows, ...picked };
+            if (reading.windows.length === 0) return { ai: 'used' as const, asksForMeeting: reading.asksForMeeting, windows: [], ...next, ...dealTokenField };
+            const { today: _t, days: _d, deal: _deal, ...picked } = await pick(reading.windows);
+            return { ai: 'used' as const, asksForMeeting: reading.asksForMeeting, windows: reading.windows, ...picked, ...dealTokenField };
           }),
         ),
       },
@@ -11326,6 +11346,12 @@ export function createRpcHandler(
               (input.title ? neutralizeContractInputText(input.title).slice(0, 300) : '') || rendered.title || meta.labelVi;
 
             const storageKey = fileKey(orgId, rendered.sha256);
+            // Per-org daily upload cap (#7263): admit before writing the rendered starter PDF blob.
+            await runtime.execute(
+              'kernel.file.upload.admit',
+              { sizeBytes: rendered.bytes.byteLength, sha256: rendered.sha256 },
+              { actor, orgId },
+            );
             const generation = await putFile(store, storageKey, rendered.bytes, 'application/pdf', rendered.sha256);
             const ingested = await runtime.execute<{ fileId: string }>(
               'kernel.file.ingest',
@@ -11906,6 +11932,12 @@ export function createRpcHandler(
               const bytes = new Uint8Array(Buffer.from(validated.base64, 'base64'));
               const sha256 = sha256Hex(bytes);
               const storageKey = fileKey(orgId, sha256);
+              // Per-org daily upload cap (#7263): admit before writing the VietQR PNG blob.
+              await runtime.execute(
+                'kernel.file.upload.admit',
+                { sizeBytes: bytes.byteLength, sha256 },
+                { actor, orgId },
+              );
               const generation = await putFile(store, storageKey, bytes, 'image/png', sha256);
               const ingested = await runtime.execute<{ fileId: string }>(
                 'kernel.file.ingest',

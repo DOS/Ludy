@@ -92,7 +92,7 @@ import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
 import { PROPOSAL_PREPARERS, REQUESTABLE, preparedCoAuthors, preparedEntity, resubmitProposal, zPreparedProposal } from './proposal-resubmit.ts';
 import { aiBudgetCommands } from './ai-budget.ts';
-import { admitUpload, admitUploadCommand, usageCommands } from './usage-limits.ts';
+import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUploadCapNotReached, usageCommands } from './usage-limits.ts';
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
 import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
@@ -439,9 +439,15 @@ export const DEFAULT_UPLOAD_BEGIN_LIMITS: UploadBeginLimits = { perMinute: 20 };
 
 // Opens a single-use grant for one presigned upload to a random staging key. The database sets the 5-minute expiry
 // and the creator (the user in the sealed context). The API signs the upload form for the returned key.
-export function beginUploadCommand(limits: UploadBeginLimits = DEFAULT_UPLOAD_BEGIN_LIMITS) {
+export function beginUploadCommand(
+  limits: UploadBeginLimits = DEFAULT_UPLOAD_BEGIN_LIMITS,
+  limitBytes: string = DEFAULT_UPLOAD_BYTES_PER_DAY,
+) {
   if (!Number.isInteger(limits.perMinute) || limits.perMinute < 1 || limits.perMinute > 1000) {
     throw new Error('perMinute must be an integer from 1 to 1000');
+  }
+  if (!/^[1-9]\d{0,17}$/.test(limitBytes)) {
+    throw new Error('the upload limit must be a whole number of bytes of at most 18 digits');
   }
   return defineCommand({
     name: 'kernel.file.upload.begin',
@@ -489,6 +495,8 @@ export function beginUploadCommand(limits: UploadBeginLimits = DEFAULT_UPLOAD_BE
       if (Number(counts.recent) >= limits.perMinute) {
         throw new DomainError('RATE_LIMITED', 429, 'Bạn mở quá nhiều lượt tải lên trong một phút; hãy thử lại sau');
       }
+      // Read-only "already over" check (#7263): do not issue a presigned staging grant when the org is already at or over its 24h cap.
+      await assertUploadCapNotReached(ctx.trx, ctx.orgId, limitBytes);
       const row = await ctx.trx
         .insertInto('ludy_kernel.file_upload')
         .values({ org_id: ctx.orgId, staging_key: newStagingKey(), created_by: userId, max_bytes: String(maxBytes), purpose: input.purpose })
@@ -831,7 +839,13 @@ async function lockPendingProposal(ctx: CommandContext, id: string, revision?: n
   if (!proposal) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất');
   // An expired proposal (#876) is terminal: nobody approves, edits or rejects it any more.
   if (proposal.status === 'expired') {
-    throw new DomainError('PROPOSAL_EXPIRED', 409, 'Đề xuất này đã quá hạn chờ duyệt nên không duyệt, sửa hay từ chối được nữa');
+    throw new DomainError(
+      'PROPOSAL_EXPIRED',
+      409,
+      proposal.superseded_by
+        ? 'Đề xuất này đã được thay bằng đề xuất mới hơn nên không duyệt, sửa hay từ chối được nữa'
+        : 'Đề xuất này đã quá hạn chờ duyệt nên không duyệt, sửa hay từ chối được nữa',
+    );
   }
   if (proposal.status !== 'pending') throw new DomainError('PROPOSAL_DECIDED', 409, 'Đề xuất này đã được xử lý');
   if (revision !== undefined && proposal.revision !== revision) {
@@ -1455,7 +1469,9 @@ export function buildKernelCommands(
     ...taxLookupCommands,
     ...homeLayoutCommands(options.apps ? { apps: options.apps } : {}),
     setAppCommand({ ...(options.shippedModules ? { shipped: options.shippedModules } : {}), ...(options.appBusy ? { busy: options.appBusy } : {}) }),
-    options.uploadBeginLimits ? beginUploadCommand(options.uploadBeginLimits) : beginUpload,
+    options.uploadBeginLimits || options.uploadBytesPerDay
+      ? beginUploadCommand(options.uploadBeginLimits, options.uploadBytesPerDay)
+      : beginUpload,
     options.uploadBytesPerDay ? admitUploadCommand(options.uploadBytesPerDay) : admitUpload,
     options.inboundRotateLimits ? inboundRotateCommand(options.inboundRotateLimits) : rotateInbound,
     options.inboundRotateLimits ? conversationAddressRotateCommand(options.inboundRotateLimits) : rotateConversationAddress,

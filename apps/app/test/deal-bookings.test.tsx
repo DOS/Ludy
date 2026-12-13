@@ -39,7 +39,7 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { BookingDeal, DealBookings } = await import('../src/components/booking-deal.tsx');
 const { bookingLinkOf } = await import('../src/lib/booking.ts');
-const { dealIdOf } = await import('../src/routes/booking-page.tsx');
+const { dealIdOf, dealTokenOf } = await import('../src/routes/booking-page.tsx');
 
 const DEAL_ID = '00000000-0000-4000-8000-000000000040';
 const booking = (id: string, over: Partial<BookingItem> = {}): BookingItem => ({
@@ -223,5 +223,17 @@ describe('"Đặt lịch" from a deal (#3103)', () => {
     expect(dealIdOf('?deal=12345678-1234-0234-1234-123456789012')).toBeNull();
     expect(dealIdOf('?deal=12345678-1234-4234-0234-123456789012')).toBeNull();
     expect(dealIdOf('?deal=01a1d3d0-e67a-7cd2-8c2a-ca4658a32f14')).toBe('01a1d3d0-e67a-7cd2-8c2a-ca4658a32f14');
+  });
+
+  it('recognizes signed HMAC deal tokens separately from legacy deal UUIDs (#8250)', () => {
+    const signedToken = `d1.${'A'.repeat(103)}.${'B'.repeat(43)}`;
+    expect(bookingLinkOf('https://app.example.test', 'acme', 'tu-van', signedToken)).toBe(`https://app.example.test/-/b/acme/tu-van?deal=${signedToken}`);
+    expect(dealTokenOf(`?deal=${signedToken}`)).toBe(signedToken);
+    expect(dealIdOf(`?deal=${signedToken}`)).toBeNull();
+    expect(dealTokenOf(`?deal=${DEAL_ID}`)).toBeNull();
+    expect(dealTokenOf(`?deal=d1.${'A'.repeat(102)}.${'B'.repeat(43)}`)).toBeNull();
+    expect(dealTokenOf(`?deal=d2.${'A'.repeat(103)}.${'B'.repeat(43)}`)).toBeNull();
+    expect(dealTokenOf('?deal=<script>')).toBeNull();
+    expect(dealTokenOf('')).toBeNull();
   });
 });

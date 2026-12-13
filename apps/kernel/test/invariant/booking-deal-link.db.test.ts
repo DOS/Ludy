@@ -329,4 +329,84 @@ suite('a booking never names another org\'s deal on PostgreSQL (#3103)', () => {
       await admin((c) => c.query('UPDATE ludy_crm.booking SET deal_id = NULL, deal_link_source = NULL WHERE org_id = $1', [a.orgId]));
     }
   });
+
+  it('stamps deal_vouched_party_id in booking_request_signed_deal only when all four bindings match live canonical rows, and grants EXECUTE to ludy_app alone (#8250)', async () => {
+    const requestSigned = (
+      c: pg.Client,
+      org: OrgRows,
+      tokenOrgId: string,
+      tokenEventTypeId: string,
+      dealId: string,
+      vouchedPartyId: string,
+    ) =>
+      c
+        .query<{ id: string | null }>(
+          "SELECT ludy_crm.booking_request_signed_deal($1, 'tu-van', now() + interval '4 days', 'Khách ký', 'signed@booking-deal-link.test', NULL, NULL, 'Asia/Ho_Chi_Minh', $2::bytea, $3::uuid, $4::uuid, $5::uuid, $6::uuid, NULL) AS id",
+          [org.slug, `\\x${randomBytes(32).toString('hex')}`, tokenOrgId, tokenEventTypeId, dealId, vouchedPartyId],
+        )
+        .then((r) => r.rows[0]?.id ?? null);
+    const vouchOf = async (c: pg.Client, org: OrgRows, id: string | null) =>
+      (
+        await c.query<{ deal_id: string | null; deal_link_source: string | null; deal_vouched_party_id: string | null }>(
+          'SELECT deal_id, deal_link_source, deal_vouched_party_id FROM ludy_crm.booking WHERE org_id = $1 AND id = $2',
+          [org.orgId, id],
+        )
+      ).rows[0];
+
+    const extraParty = await admin(async (c) => {
+      const p = (await c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind) VALUES ($1, 'Khách khác', 'person') RETURNING id", [a.orgId])).rows[0]!.id;
+      const erased = (await c.query<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, erased_at) VALUES ($1, 'Đã xóa', 'person', now()) RETURNING id", [a.orgId])).rows[0]!.id;
+      const stage = (await c.query<{ id: string }>('SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 LIMIT 1', [a.orgId])).rows[0]!.id;
+      const erasedDeal = (
+        await c.query<{ id: string }>(
+          "INSERT INTO ludy_crm.deal (org_id, party_id, title, stage_id, sort_key, created_by) VALUES ($1, $2, 'Cơ hội xóa', $3, 'Z', $4) RETURNING id",
+          [a.orgId, erased, stage, a.owner],
+        )
+      ).rows[0]!.id;
+      return { otherParty: p, erasedParty: erased, erasedDeal };
+    });
+
+    expect(
+      await inContext(appUrl, null, async (c) => {
+        const valid = await requestSigned(c, a, a.orgId, a.eventType, a.deal, a.party);
+        const wrongOrg = await requestSigned(c, a, b.orgId, a.eventType, a.deal, a.party);
+        const wrongType = await requestSigned(c, a, a.orgId, b.eventType, a.deal, a.party);
+        const wrongDeal = await requestSigned(c, a, a.orgId, a.eventType, b.deal, a.party);
+        const wrongParty = await requestSigned(c, a, a.orgId, a.eventType, a.deal, extraParty.otherParty);
+        const erasedParty = await requestSigned(c, a, a.orgId, a.eventType, extraParty.erasedDeal, extraParty.erasedParty);
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [a.orgId, contextToken(a.owner, a.orgId)]);
+        return [
+          await vouchOf(c, a, valid),
+          await vouchOf(c, a, wrongOrg),
+          await vouchOf(c, a, wrongType),
+          await vouchOf(c, a, wrongDeal),
+          await vouchOf(c, a, wrongParty),
+          await vouchOf(c, a, erasedParty),
+        ];
+      }),
+    ).toEqual([
+      { deal_id: a.deal, deal_link_source: 'page', deal_vouched_party_id: a.party },
+      { deal_id: null, deal_link_source: null, deal_vouched_party_id: null },
+      { deal_id: null, deal_link_source: null, deal_vouched_party_id: null },
+      { deal_id: null, deal_link_source: null, deal_vouched_party_id: null },
+      { deal_id: null, deal_link_source: null, deal_vouched_party_id: null },
+      { deal_id: null, deal_link_source: null, deal_vouched_party_id: null },
+    ]);
+
+    const grants = await admin(async (c) =>
+      (
+        await c.query<{ role: string; can: boolean }>(
+          `SELECT r.role, has_function_privilege(r.role, 'ludy_crm.booking_request_signed_deal(text,text,timestamptz,text,text,text,text,text,bytea,uuid,uuid,uuid,uuid,text)', 'EXECUTE') AS can
+           FROM (VALUES ('ludy_app'), ('ludy_worker'), ('ludy_tenant'), ('ludy_definer_tenant'), ('public')) AS r(role)`,
+        )
+      ).rows,
+    );
+    expect(grants.map((g) => [g.role, g.can])).toEqual([
+      ['ludy_app', true],
+      ['ludy_worker', false],
+      ['ludy_tenant', false],
+      ['ludy_definer_tenant', false],
+      ['public', false],
+    ]);
+  });
 });

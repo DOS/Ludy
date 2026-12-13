@@ -250,6 +250,16 @@ export async function handleEnexImportUpload(deps: {
     });
   }
 
+  // Per-org daily upload cap (#7263): admit total attachment blob bytes before writing any staged blob to BlobStore.
+  const totalBlobBytes = stagedBlobs.reduce((sum, blob) => sum + blob.bytes.byteLength, 0);
+  if (totalBlobBytes > 0) {
+    await deps.runtime.execute(
+      'kernel.file.upload.admit',
+      { sizeBytes: totalBlobBytes },
+      { actor: actorOf(deps.user), orgId: deps.orgId },
+    );
+  }
+
   const uploadedKeys: string[] = [];
   try {
     for (const blob of stagedBlobs) {

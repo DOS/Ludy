@@ -900,6 +900,7 @@ export interface CrmBookingTable {
   no_show_by: string | null;
   rebook_invited_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   rebook_invited_by: string | null;
+  deal_vouched_party_id: string | null;
 }
 
 /** ludy_crm.booking_zns_config */
@@ -5852,6 +5853,7 @@ export interface KernelProposalTable {
   mcp_client_name: string | null;
   mcp_client_host: string | null;
   approvers_told_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  superseded_by: string | null;
 }
 
 /** ludy_kernel.push_subscription */

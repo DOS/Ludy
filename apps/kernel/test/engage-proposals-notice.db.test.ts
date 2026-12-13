@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sweepMcpProposalNotices, upsertIdentity, type NotificationItem } from '@ludy/kernel';
+import { mintContextToken } from '@ludy/kernel-runtime';
 import { ADMIN, startHarness, type Harness } from './engage-proposals-harness.ts';
 
 const suite = ADMIN ? describe : describe.skip;
@@ -86,11 +87,11 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     expect((await listFor(viewer)).items).toEqual([]);
   });
 
-  it('replaces a grant\'s older pending reply for the same thread when it asks for a new one, and nothing else (#8200)', async () => {
+  it('replaces a grant\'s older pending reply for the same thread when it asks for a new one, and nothing else (#8200, #8317)', async () => {
     const { actor } = await h.grant();
     const other = await h.grant();
     const thread = randomUUID();
-    const at = (id: string) => h.q<{ status: string; decided_by: string | null; decision_note: string | null; decided_at: Date | null }>('SELECT status, decided_by, decision_note, decided_at FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [h.orgId, id]).then((r) => r.rows[0]);
+    const at = (id: string) => h.q<{ status: string; decided_by: string | null; decision_note: string | null; decided_at: Date | null; superseded_by: string | null }>('SELECT status, decided_by, decision_note, decided_at, superseded_by FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2', [h.orgId, id]).then((r) => r.rows[0]);
     const old1 = await h.propose(actor, REPLY, { conversationId: thread.toUpperCase(), body: 'Dạ lần một', lastSeenSeq: 1 });
     const old2 = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ lần hai', lastSeenSeq: 2 });
     const rejected = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ đã từ chối', lastSeenSeq: 2 });
@@ -101,12 +102,25 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     expect((await at(old1.proposalId))?.status).toBe('pending');
     await pass();
     // The pass that tells old2 already replaced old1 by it; old2 waits.
-    expect([(await at(old1.proposalId))?.status, (await at(old2.proposalId))?.status]).toEqual(['expired', 'pending']);
+    expect(await at(old1.proposalId)).toMatchObject({ status: 'expired', superseded_by: old2.proposalId });
+    expect(await at(old2.proposalId)).toMatchObject({ status: 'pending', superseded_by: null });
     const fresh = await h.propose(actor, REPLY, { conversationId: thread, body: 'Dạ mới', lastSeenSeq: 3 });
     await pass();
-    // The two older pending replies of this grant for this thread expire, with the day and no decider or note; the new one waits.
-    for (const id of [old1.proposalId, old2.proposalId]) expect(await at(id), id).toMatchObject({ status: 'expired', decided_by: null, decision_note: null, decided_at: expect.any(Date) });
-    expect((await at(fresh.proposalId))?.status).toBe('pending');
+    // The two older pending replies of this grant for this thread expire, with the day, superseded_by pointing to the replacement, and no decider or note; the new one waits.
+    expect(await at(old1.proposalId)).toMatchObject({ status: 'expired', decided_by: null, decision_note: null, decided_at: expect.any(Date), superseded_by: old2.proposalId });
+    expect(await at(old2.proposalId)).toMatchObject({ status: 'expired', decided_by: null, decision_note: null, decided_at: expect.any(Date), superseded_by: fresh.proposalId });
+    expect(await at(fresh.proposalId)).toMatchObject({ status: 'pending', superseded_by: null });
+    // Inbox list and detail expose supersededBy and omit expiredAfterDays so the UI labels them as replaced, not timed out (#8317).
+    const expiredList = await h.runtime.query<Array<{ id: string; expiredAfterDays: number | null; supersededBy: string | null }>>('kernel.inbox.list', { status: 'expired' }, { actor: h.person(h.owner), orgId: h.orgId });
+    expect(expiredList.find((r) => r.id === old1.proposalId)).toMatchObject({ expiredAfterDays: null, supersededBy: old2.proposalId });
+    expect(expiredList.find((r) => r.id === old2.proposalId)).toMatchObject({ expiredAfterDays: null, supersededBy: fresh.proposalId });
+    const old2Detail = await h.runtime.query<{ status: string; expiredAfterDays: number | null; supersededBy: string | null; canResubmit: boolean; canApprove: boolean }>('kernel.inbox.get', { id: old2.proposalId }, { actor: h.person(h.owner), orgId: h.orgId });
+    expect(old2Detail).toMatchObject({ status: 'expired', expiredAfterDays: null, supersededBy: fresh.proposalId, canResubmit: false, canApprove: false });
+    // Approving or resubmitting a superseded proposal is refused with a replacement-specific message.
+    await expect(h.approve(old2.proposalId)).rejects.toMatchObject({ code: 'PROPOSAL_EXPIRED', status: 409, message: expect.stringContaining('thay bằng đề xuất mới hơn') });
+    await expect(
+      h.runtime.execute('kernel.proposal.resubmit', { id: old2.proposalId }, { actor: h.person(h.owner), orgId: h.orgId, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'NOT_RESUBMITTABLE', status: 422, message: expect.stringContaining('thay bằng đề xuất mới hơn') });
     // Another thread, another connection and a proposal a person already decided are left as they were.
     expect((await at(elsewhere.proposalId))?.status).toBe('pending');
     expect((await at(others.proposalId))?.status).toBe('pending');
@@ -114,6 +128,49 @@ suite('the notice of an AI coworker\'s proposal (#4180)', () => {
     // A second pass changes nothing.
     expect(await pass()).toBe(0);
     expect((await at(fresh.proposalId))?.status).toBe('pending');
+    // Database guard (#8317): a non-system user context cannot forge superseded_by on pending -> expired UPDATE
+    // or insert a resubmitted_from proposal referencing a superseded proposal.
+    const appUrl = new URL(h.adminUrl);
+    appUrl.username = 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '', {
+      userId: h.owner,
+      orgId: h.orgId,
+      sessionId: null,
+      aal: 'aal1',
+      mfaAt: null,
+    });
+    const asOwnerSql = async (sqlText: string, params: unknown[]) => {
+      const c = new pg.Client({ connectionString: appUrl.toString() });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [h.orgId, token]);
+        await c.query(sqlText, params);
+        await c.query('COMMIT');
+        return { ok: true as const };
+      } catch (error) {
+        await c.query('ROLLBACK').catch(() => {});
+        const e = error as { code?: string; message: string };
+        return { ok: false as const, code: e.code, message: e.message };
+      } finally {
+        await c.end();
+      }
+    };
+    await expect(
+      asOwnerSql(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now(), superseded_by = $2 WHERE org_id = $1 AND id = $3`, [
+        h.orgId,
+        fresh.proposalId,
+        elsewhere.proposalId,
+      ]),
+    ).resolves.toMatchObject({ ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' });
+    await expect(
+      asOwnerSql(
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, authors, resubmitted_from)
+         VALUES ($1, 'kernel.conversation_reply', $2, 'pending', 'Forged resubmit', '{}', $3::jsonb, $4)`,
+        [h.orgId, REPLY, JSON.stringify([{ type: 'user', id: h.owner }]), old2.proposalId],
+      ),
+    ).resolves.toMatchObject({ ok: false, code: '23514', message: 'PROPOSAL_STATUS_TRANSITION' });
   });
 
   it('puts no text of the call in the notification: the row holds ids and an empty detail, and the proposal\'s own text is nowhere in what a person is told', async () => {
