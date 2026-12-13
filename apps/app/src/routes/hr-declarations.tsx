@@ -18,6 +18,7 @@ import { Stepper } from '@ludy/ui/components/stepper';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { HrBhxhC12ReconcilePanel } from '../components/hr-bhxh-c12-panel.tsx';
+import { HrFilingPackCard } from '../components/hr-filing-pack-card.tsx';
 import { HrPitFinalizationPanel } from '../components/hr-pit-finalization-panel.tsx';
 import { DataTable, ErrorText, MoneyText, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -295,6 +296,7 @@ export function HrDeclarationsContent({ orgSlug }: { orgSlug: string }) {
           data-testid="hr-declarations-stepper"
         />
       </Card>
+      <HrFilingPackCard orgSlug={orgSlug} />
       <Card className="mb-6 block p-4 print:hidden" aria-label={t('kind')}>
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
