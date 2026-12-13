@@ -510,6 +510,10 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
 
     // Attaching a published welcome template clears the topic from email.wake.facts.
     await o.exec('email.topic.update', { id: plainTopic.id, welcomeTemplateId: welcomeTplId });
+    await rows(
+      `UPDATE ludy_kernel.agent_grant_wake SET signals_checked_at = now() - interval '6 minutes' WHERE org_id = $1 AND grant_id = $2`,
+      [o.orgId, grantId],
+    );
     const factsAfter = await worker.query<{ welcomeMissing: Array<{ topicId: string; on: string }> }>(
       'email.wake.facts',
       {},
@@ -518,7 +522,7 @@ suite('Email welcome email and chat opt-out/invite (#8187)', () => {
           type: 'user',
           userId: o.owner,
           aal: 'aal1',
-          mcp: { grantId, clientId: 'c1', clientName: 'Uy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
+          mcp: { grantId, clientId: `client-${grantId.slice(0, 8)}`, clientName: 'Uy', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
         },
         orgId: o.orgId,
       },

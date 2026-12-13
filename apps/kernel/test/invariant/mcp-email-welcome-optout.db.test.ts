@@ -436,11 +436,11 @@ suite('Email welcome, chat opt-out, invite, and wake invariants (#8187)', () => 
       [orgId, cp.id, topic.id],
     );
 
-    // Browser session and member-bound grant are refused.
+    // Browser session and standing member-bound grant (even an owner's own member grant) are refused with 403.
     await expect(runtime.query('email.wake.facts', {}, { actor: asUser('owner'), orgId })).rejects.toBeInstanceOf(DomainError);
-    const memberGrantId = await insertGrant(users.member!, 'member', ['ludy.member.read']);
+    const memberGrantId = await insertGrant(users.owner!, 'member', ['ludy.member.read']);
     await expect(
-      runtime.query('email.wake.facts', {}, { actor: grantActor('member', memberGrantId, 'member', ['ludy.member.read', 'ludy.engage.write']), orgId }),
+      runtime.query('email.wake.facts', {}, { actor: grantActor('owner', memberGrantId, 'member', ['ludy.member.read']), orgId }),
     ).rejects.toMatchObject({ status: 403 });
 
     // Company grant succeeds and returns only { topicId, on } (zero PII, zero topic names).
