@@ -140,7 +140,7 @@ suite('Projects Wave 18B Slice 2: VN Public Holidays & Privacy-Safe HR Leave Syn
         projectId,
         title: 'Triển khai cổng thanh toán',
         assigneePositionId: seatA,
-        due: '2026-04-27T10:00:00+07:00',
+        due: '2026-04-27T03:00:00.000Z',
         estimatedMinutes: 1200,
       })
     ).taskId;
@@ -152,7 +152,7 @@ suite('Projects Wave 18B Slice 2: VN Public Holidays & Privacy-Safe HR Leave Syn
         projectId,
         title: 'Chốt nghiệm thu lễ 30/4',
         assigneePositionId: seatA,
-        due: '2026-04-30T10:00:00+07:00',
+        due: '2026-04-30T03:00:00.000Z',
         estimatedMinutes: 600,
       })
     ).taskId;
