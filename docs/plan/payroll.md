@@ -462,3 +462,24 @@ Each step is one issue, one worktree, and one PR targeting `dev`:
 | `S25-1` | [#8575](https://github.com/DOS/Ludy/issues/8575) | Annual PIT-to-GL `3335` reconciliation, checklist readiness & inline Ly settlement note | none |
 | `S25-2` | [#8576](https://github.com/DOS/Ludy/issues/8576) | 1-click annual `05/QTT-TNCN` `.xlsx` pack (`3335` + `05-1` + `05-2` + `08-UQ/03-TNCN`) & batch `03/TNCN` issuance | none |
 | `S25-3` | [#8577](https://github.com/DOS/Ludy/issues/8577) | Stage 25 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S25-1` (#8575), `S25-2` (#8576) |
+
+## 22. Stage 26: BHXH C12-TS Fund Reconciliation (`3383`/`3384`/`3386`/`3382`) & `D02-LT` / `TK1-TS` Dossier Pack
+
+- **Owner decision (2026-12-13, `ask_question` popup `A1`):** Close the monthly social-insurance fund reconciliation and filing workflow on top of Stage 13B (`ludy_hr.c12_reconcile`) and Stage 24 (`payroll-gl-reconcile.ts`): break down social/health/unemployment/union obligations (`3383` BHXH, `3384` BHYT, `3385`/`3386` BHTN per TT133/TT99, `3382` KPCĐ) across frozen payroll runs, Finance GL `338x` ledger balances, and the imported BHXH `C12` statement; surface `D02-LT` headcount movement counts and missing-BHXH-number `TK1-TS` readiness without unsealing sealed IDs; and export a 1-click 4-sheet `.xlsx` BHXH Dossier Pack.
+- **Fit & smallest slice:**
+  - **BHXH Fund-by-Fund Reconciliation & Ly Explainer (`S26-1`):** Read-only query `hr.payroll.bhxh_reconcile.read` reading frozen `ludy_hr.payroll_run` lines via `@ludy/l10n-vn` `PAYROLL_POSTING_MAPS`, Finance GL `338x` balances via `finance.ledger.period` + `finance.payroll_posting.regime` (strictly zero cross-module SQL), latest `ludy_hr.c12_reconcile` statement (gracefully working when no `C12` file has been imported yet), `D02-LT` movement counts (`increase`, `adjust`, `decrease`), and `TK1-TS` missing-insurance-number readiness count. Works cleanly with AI off (`<HrBhxhFundReconcilePanel>` inside `/hr/declarations`).
+  - **1-Click BHXH Dossier Pack Export (`S26-2`):** Audited command `hr.payroll.bhxh_pack.export` (`risk: 'R2'`, `sideEffect: 'external'`, `MANAGERS`, `permission: 'hr.payroll.run'`, `HR_DECLARATION_MAX_PEOPLE = 5000` guard) generating a formula-injection-safe 4-sheet `.xlsx` (`Doi chieu 338x-C12`, `D02-LT`, `TK1-TS San sang`, `Chenh lech C12`) using boolean `hasInsuranceNumber` / `hasIdentityNumber` readiness status only (`openSealed: false`, PDPL `HR_ERASED_NAME` redaction, `DECLARATION_NOT_SENT` notices) and writing zero-PII `ctx.audit` before returning bytes. Surfaced in `<HrBhxhFundPackCard>` inside `/hr/declarations`.
+  - **AI part:** Core fund arithmetic (`decimal.js`), GL `338x` tie-out deltas, `C12` variance calculation, `D02-LT`/`TK1-TS` readiness checks, and `.xlsx` generation run 100% deterministically (core works with AI off). When AI is enabled, HR coworker **Ly** (`hr.payroll.bhxh_reconcile.explain`) receives strictly anonymized fund-level aggregates and movement counts (zero employee names, BHXH numbers, CCCD, or individual salaries) through the metered `packages/agent` runner to explain why `3383`/`3384`/`3386` differs from GL or `C12`; humans approve all vouchers and insurance filings.
+- **Schema & Security:**
+  - Zero database migrations and zero modifications to `modules/finance` or protected files (`http.ts` untouched).
+  - Enforces `MANAGERS` (`owner | admin`), `legalEntityScopeSql`, `assertLegalEntityAllowed`, `HR_DECLARATION_MAX_PEOPLE`, PDPL erasure redaction, zero `openMany` unsealing, and zero-PII audit metadata (`no name, BHXH number, CCCD, or individual wage`).
+
+### Stage 26 build issues
+
+Each step is one issue, one worktree, and one PR targeting `dev`:
+
+| Step | Issue | Scope | Depends on |
+| --- | --- | --- | --- |
+| `S26-1` | [#8608](https://github.com/DOS/Ludy/issues/8608) | BHXH C12-TS fund-by-fund reconciliation (`3383`/`3384`/`3386`/`3382`) & inline Ly variance explainer | none |
+| `S26-2` | [#8609](https://github.com/DOS/Ludy/issues/8609) | 1-click BHXH Dossier Pack `.xlsx` (`338x-C12` + `D02-LT` + `TK1-TS` readiness + `C12` variance) | none |
+| `S26-3` | [#8610](https://github.com/DOS/Ludy/issues/8610) | Stage 26 Playwright E2E + desktop & 375px mobile WCAG 2.2 AA | `S26-1` (#8608), `S26-2` (#8609) |

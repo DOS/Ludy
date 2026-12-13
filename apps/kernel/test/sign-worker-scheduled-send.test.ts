@@ -3,11 +3,15 @@
 // a refused send is recorded once through sign.envelope.scheduled_send_fail with a mapped code, a
 // transient error (RETRY, MODULE_OFF, 429, 5xx or non-domain) leaves the schedule for the next tick
 // until it is past the grace window.
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { DomainError } from '@ludy/kernel-runtime';
+import { resolveScheduledSendNow } from '@ludy/mod-sign';
 import {
   SIGN_SCHEDULED_SEND_BATCH,
+  SIGN_SCHEDULED_SEND_CANDIDATE_LIMIT,
   isTransientScheduledSendError,
+  orderScheduledSendCandidates,
+  resetScheduledSendTransientFailures,
   scheduledSendFailureCode,
   sweepSignScheduledSends,
   type SignSweepDeps,
@@ -103,15 +107,26 @@ describe('scheduledSendFailureCode (#8503)', () => {
     expect(isTransientScheduledSendError(new DomainError('NOT_FOUND', 404, 'x'))).toBe(false);
   });
 
-  it('bounds one tick to a small batch', () => {
+  it('bounds one tick to 50 executions while scanning up to 200 due candidates', () => {
     expect(SIGN_SCHEDULED_SEND_BATCH).toBe(50);
+    expect(SIGN_SCHEDULED_SEND_CANDIDATE_LIMIT).toBe(200);
   });
 });
 
 describe('sweepSignScheduledSends (#8503)', () => {
+  beforeEach(() => {
+    resetScheduledSendTransientFailures();
+  });
+
   it('sends each due draft through its own run command in its org and checks the app once per org', async () => {
     const seen: unknown[] = [];
-    const { runtime, calls, appOnCalls } = fakeRuntime({});
+    const seenClock: Date[] = [];
+    const { runtime, calls, appOnCalls } = fakeRuntime({
+      run: (input) => {
+        seenClock.push(resolveScheduledSendNow(new Date(0)));
+        return { envelopeId: input.envelopeId, status: 'sent' };
+      },
+    });
     const totals = await sweepSignScheduledSends({
       workerDb: fakeWorkerDb(
         [
@@ -127,9 +142,10 @@ describe('sweepSignScheduledSends (#8503)', () => {
     expect(seen).toHaveLength(1);
     expect(totals).toEqual({ due: 2, sent: 2, failed: 0, skipped: 0, errors: 0 });
     expect(appOnCalls).toEqual([ORG_A]);
+    expect(seenClock).toEqual([NOW, NOW]);
     expect(calls).toEqual([
-      { name: 'sign.envelope.scheduled_send_run', input: { envelopeId: ENV_1, now: NOW.toISOString() }, orgId: ORG_A },
-      { name: 'sign.envelope.scheduled_send_run', input: { envelopeId: ENV_2, now: NOW.toISOString() }, orgId: ORG_A },
+      { name: 'sign.envelope.scheduled_send_run', input: { envelopeId: ENV_1 }, orgId: ORG_A },
+      { name: 'sign.envelope.scheduled_send_run', input: { envelopeId: ENV_2 }, orgId: ORG_A },
     ]);
   });
 
@@ -244,7 +260,7 @@ describe('sweepSignScheduledSends (#8503)', () => {
     expect(totals).toEqual({ due: 3, sent: 1, failed: 0, skipped: 2, errors: 0 });
     expect(appOnCalls).toEqual([ORG_B, ORG_A]);
     expect(calls).toEqual([
-      { name: 'sign.envelope.scheduled_send_run', input: { envelopeId: ENV_2, now: NOW.toISOString() }, orgId: ORG_A },
+      { name: 'sign.envelope.scheduled_send_run', input: { envelopeId: ENV_2 }, orgId: ORG_A },
     ]);
   });
 
@@ -268,5 +284,97 @@ describe('sweepSignScheduledSends (#8503)', () => {
       log: silentLog,
     });
     expect(totals).toEqual({ due: 2, sent: 1, failed: 0, skipped: 0, errors: 1 });
+  });
+
+  it('prevents 50 transiently failing envelopes from starving newly due envelopes on subsequent ticks (#8588)', async () => {
+    const failingIds = Array.from(
+      { length: SIGN_SCHEDULED_SEND_BATCH },
+      (_, idx) => `22222222-3333-4444-8555-${String(idx + 1).padStart(12, '0')}`,
+    );
+    const failingSet = new Set(failingIds);
+    const freshIds = Array.from(
+      { length: 5 },
+      (_, idx) => `33333333-4444-4555-8666-${String(idx + 1).padStart(12, '0')}`,
+    );
+
+    const failingRows: DueRow[] = failingIds.map((id, idx) => ({
+      org_id: ORG_A,
+      envelope_id: id,
+      scheduled_send_at: new Date(NOW.getTime() - (60 - idx) * 1000).toISOString(),
+    }));
+
+    // Tick 1: all 50 earlier due rows fail transiently inside the 24 h grace window.
+    const tick1Runtime = fakeRuntime({
+      run: (input) => {
+        if (failingSet.has(String(input.envelopeId))) {
+          throw new DomainError('RETRY', 409, 'transient contention');
+        }
+        return { envelopeId: input.envelopeId, status: 'sent' };
+      },
+    });
+    const tick1 = await sweepSignScheduledSends({
+      workerDb: fakeWorkerDb(failingRows),
+      runtime: tick1Runtime.runtime,
+      now: NOW,
+      log: silentLog,
+    });
+    expect(tick1).toEqual({ due: 50, sent: 0, failed: 0, skipped: 0, errors: 50 });
+
+    // Tick 2 (5 minutes later): 5 newly due envelopes arrive behind the 50 failing ones in SQL order.
+    const tick2Now = new Date(NOW.getTime() + 5 * 60_000);
+    const freshRows: DueRow[] = freshIds.map((id, idx) => ({
+      org_id: ORG_B,
+      envelope_id: id,
+      scheduled_send_at: new Date(tick2Now.getTime() - (10 - idx) * 1000).toISOString(),
+    }));
+    const tick2Runtime = fakeRuntime({
+      run: (input) => {
+        if (failingSet.has(String(input.envelopeId))) {
+          throw new DomainError('OVERLOADED', 503, 'still overloaded');
+        }
+        return { envelopeId: input.envelopeId, status: 'sent' };
+      },
+    });
+    const tick2 = await sweepSignScheduledSends({
+      workerDb: fakeWorkerDb([...failingRows, ...freshRows]),
+      runtime: tick2Runtime.runtime,
+      now: tick2Now,
+      log: silentLog,
+    });
+    // Capped at 50 runs total: all 5 newly due envelopes run first and succeed, plus 45 retries.
+    expect(tick2).toEqual({ due: 55, sent: 5, failed: 0, skipped: 0, errors: 45 });
+    expect(tick2Runtime.calls).toHaveLength(SIGN_SCHEDULED_SEND_BATCH);
+    expect(tick2Runtime.calls.slice(0, 5).map((c) => c.input.envelopeId)).toEqual(freshIds);
+
+    // Tick 3: the 5 failing rows that waited on tick 2 (count = 1) retry ahead of the 45 that just failed twice (count = 2).
+    const tick3Now = new Date(NOW.getTime() + 10 * 60_000);
+    const tick3Runtime = fakeRuntime({
+      run: (input) => ({ envelopeId: input.envelopeId, status: 'sent' }),
+    });
+    const tick3 = await sweepSignScheduledSends({
+      workerDb: fakeWorkerDb(failingRows),
+      runtime: tick3Runtime.runtime,
+      now: tick3Now,
+      log: silentLog,
+    });
+    expect(tick3).toEqual({ due: 50, sent: 50, failed: 0, skipped: 0, errors: 0 });
+    expect(tick3Runtime.calls.slice(0, 5).map((c) => c.input.envelopeId)).toEqual(failingIds.slice(45));
+
+    // Also check pure ordering stability on equal failure counts.
+    const tracker = new Map([
+      [`${ORG_A}:${ENV_1}`, { count: 2, lastFailedAtMs: NOW.getTime() }],
+    ]);
+    expect(
+      orderScheduledSendCandidates(
+        [
+          { org_id: ORG_A, envelope_id: ENV_1 },
+          { org_id: ORG_A, envelope_id: ENV_2 },
+        ],
+        tracker,
+      ),
+    ).toEqual([
+      { org_id: ORG_A, envelope_id: ENV_2 },
+      { org_id: ORG_A, envelope_id: ENV_1 },
+    ]);
   });
 });

@@ -177,7 +177,8 @@ export function liveApprovalCommands(): string[] {
 // 32: the proposal-only twin that queues one rebook invite email for a no-show or cancelled booking (crm.booking.rebook_invite_approved, #8185, in ENGAGE_PROPOSALS) was given its approval policy.
 // 33: the proposal-only twin that creates a booking event type (default 30-minute type for a one-person shop, hosted by the approving owner or admin) (crm.event_type.create_approved, #8207, in ENGAGE_PROPOSALS) was given its approval policy.
 // 34: the proposal-only twin that sends a double opt-in invitation email for a chat contact (email.contact.invite_approved, #8187, in ENGAGE_PROPOSALS) was given its approval policy.
-export const APPROVAL_POLICY_VERSION = 34;
+// 35: the proposal-only twin that fills a contact's missing email or phone from an Inbox conversation after human confirmation (kernel.party.fill_contact_approved, #8311, in ENGAGE_PROPOSALS) was given its approval policy.
+export const APPROVAL_POLICY_VERSION = 35;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

@@ -16,6 +16,12 @@ interface HomeBridge {
   onHomeState(cb: (state: HomeViewState) => void): () => void;
 }
 
+/** Drops non-actionable updater-off developer lines from the Home status list when other status info exists. */
+export function visibleHomeStatusLines(lines: readonly string[]): string[] {
+  const filtered = lines.filter((line) => !line.startsWith('Tự cập nhật: tắt'));
+  return filtered.length > 0 ? filtered : [...lines];
+}
+
 export interface HomeDomElements {
   readonly dot: { dataset: Record<string, string | undefined> } | null;
   readonly statusSection: { setAttribute(name: string, value: string): void } | null;
@@ -276,7 +282,7 @@ function renderRecentMeetings(
 interface PermRowSpec {
   label: string;
   badge: string;
-  tone: 'ok' | 'warn';
+  tone: 'ok' | 'warn' | 'neutral';
   hint?: string;
   action?: {
     id: string;
@@ -300,7 +306,7 @@ function macPermissionRows(
         tone: 'warn',
         action: {
           id: 'request-mic',
-          label: 'Cấp quyền Micro',
+          label: 'Cấp quyền',
           onClick: () => callbacks.onRequestMacMic?.(),
         },
       };
@@ -312,7 +318,7 @@ function macPermissionRows(
       hint: 'Bật Ludy Desktop trong Cài đặt hệ thống -> Quyền riêng tư & Bảo mật -> Micrô.',
       action: {
         id: 'open-mic-settings',
-        label: 'Mở Cài đặt Micro',
+        label: 'Mở cài đặt',
         onClick: () => callbacks.onOpenMacSettings?.('microphone'),
       },
     };
@@ -337,12 +343,11 @@ function macPermissionRows(
     }
     return {
       label: 'Âm thanh hệ thống',
-      badge: 'Sẵn sàng (macOS 14.2+)',
-      tone: 'ok',
-      hint: 'Nếu không nghe âm thanh cuộc họp, hãy bật Ludy Desktop trong mục Chỉ ghi âm thanh hệ thống.',
+      badge: 'Hỏi khi ghi',
+      tone: 'neutral',
       action: {
         id: 'open-audio-settings',
-        label: 'Mở quyền Âm thanh hệ thống',
+        label: 'Cài đặt',
         onClick: () => callbacks.onOpenMacSettings?.('audio-capture'),
       },
     };
@@ -441,14 +446,18 @@ export function createHomeApplier(
     if (elements.statusSection) {
       elements.statusSection.setAttribute('aria-live', state.icon === 'recording' ? 'off' : 'polite');
     }
-    const nextStatusKey = JSON.stringify(state.statusLines);
+    const statusLines = visibleHomeStatusLines(state.statusLines);
+    const nextStatusKey = JSON.stringify(statusLines);
     if (nextStatusKey !== prevStatusKey) {
       prevStatusKey = nextStatusKey;
       elements.statusList.textContent = '';
-      for (const line of state.statusLines) {
+      for (const line of statusLines) {
         const li = doc.createElement('li');
         li.textContent = line;
         elements.statusList.appendChild(li);
+      }
+      if (elements.statusSection && 'classList' in elements.statusSection) {
+        (elements.statusSection as HTMLElement).classList.toggle('hidden', statusLines.length === 0);
       }
     }
     prevPrimaryKey = renderButtons(elements.primaryBox, state.primaryActions, callbacks.onAction, prevPrimaryKey, doc);

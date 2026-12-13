@@ -18,7 +18,7 @@ import { readOrgReminderDefaults } from './reminders.ts';
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
 export const DEFAULT_SIGNER_PROGRESS_EXPIRING_HOURS = 72;
-const SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT = 500;
+export const SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT = 500;
 const DEFAULT_SIGNER_PROGRESS_LIMIT = 100;
 
 const BUCKET_SORT_ORDER: Record<SignSignerProgressBucket, number> = {
@@ -131,14 +131,18 @@ export const envelopeSignerProgress = defineQuery({
     envQuery = applyEnvelopeVisibilityFilter(envQuery, ctx);
     envQuery = applyMeetingMinutesVisibilityFilter(envQuery, ctx);
 
-    const [envelopes, orgReminderDefaults] = await Promise.all([
+    const [scannedEnvelopes, orgReminderDefaults] = await Promise.all([
       envQuery
         .orderBy('created_at', 'desc')
         .orderBy('id', 'desc')
-        .limit(SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT)
+        .limit(SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT + 1)
         .execute(),
       readOrgReminderDefaults(ctx.trx, ctx.orgId),
     ]);
+    const scanTruncated = scannedEnvelopes.length > SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT;
+    const envelopes = scanTruncated
+      ? scannedEnvelopes.slice(0, SIGNER_PROGRESS_ENVELOPE_SCAN_LIMIT)
+      : scannedEnvelopes;
 
     const emptyCounts: SignSignerProgressCounts = {
       all: 0,
@@ -149,7 +153,7 @@ export const envelopeSignerProgress = defineQuery({
     };
 
     if (envelopes.length === 0) {
-      return { items: [], counts: emptyCounts, expiringWithinHours };
+      return { items: [], counts: emptyCounts, expiringWithinHours, scanTruncated: false };
     }
 
     const envelopeById = new Map(envelopes.map((env) => [env.id, env]));
@@ -264,6 +268,7 @@ export const envelopeSignerProgress = defineQuery({
       items: filtered.slice(0, limit),
       counts,
       expiringWithinHours,
+      scanTruncated,
     };
   },
 });

@@ -7,14 +7,15 @@
 // - Explicit selection helpers (batch only over what the person picked and is still listed)
 // - Copy-only VI/EN nudges (no em or en dashes, no link), Vy text with link sentences dropped plus the deadline
 // - SignExpiringLinksView SSR (rows, time left, writers only get extend, remind and selection, run summary, alerts)
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi as vitest } from 'vitest';
+import { afterEach, describe, expect, it, vi as vitest } from 'vitest';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 import {
   EXPIRING_LINKS_EXTEND_DAYS,
   EXPIRING_LINKS_WINDOWS,
@@ -74,14 +75,35 @@ vitest.mock('../src/lib/api.ts', async () => {
   };
 });
 
-vitest.mock('../src/lib/sign-api.ts', () => ({
-  signApi: {
-    getSignerProgress: vitest.fn(() => new Promise(() => undefined)),
-    getEnvelope: vitest.fn(),
-    extendEnvelopeExpiry: vitest.fn(),
-    remindEnvelope: vitest.fn(),
-  },
+const mockSignApi = vitest.hoisted(() => ({
+  getSignerProgress: vitest.fn(() => new Promise(() => undefined)),
+  getEnvelope: vitest.fn(),
+  extendEnvelopeExpiry: vitest.fn(),
+  remindEnvelope: vitest.fn(),
 }));
+
+vitest.mock('../src/lib/sign-api.ts', () => ({
+  signApi: mockSignApi,
+}));
+
+vitest.mock('../src/lib/toast.ts', () => ({ toast: vitest.fn() }));
+
+vitest.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  type Props = Record<string, unknown> & { children?: ReactNode };
+  const pass =
+    (tag: string) =>
+    ({ children, ...rest }: Props) =>
+      h(tag, rest, children);
+  return {
+    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? h('div', null, children) : null),
+    DialogContent: ({ children, closeLabel: _closeLabel, ...rest }: Props) => h('div', { role: 'dialog', ...rest }, children),
+    DialogHeader: pass('div'),
+    DialogTitle: pass('h2'),
+    DialogDescription: pass('p'),
+    DialogFooter: pass('div'),
+  };
+});
 
 // The real button reads the AI meter through a query; these tests only check where the Vy part shows.
 vitest.mock('../src/components/ai-action-button.tsx', async () => {
@@ -91,6 +113,13 @@ vitest.mock('../src/components/ai-action-button.tsx', async () => {
       h('button', { type: 'button', 'data-testid': testId }, children),
   };
 });
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 import {
   SignExpiringLinksPanel,
@@ -220,9 +249,12 @@ describe('expiring links queue: window, filters and order', () => {
     expect(buildExpiringLinksQueue({ items: null, nowMs: NOW_MS, windowHours: 72 }).rows).toEqual([]);
   });
 
-  it('flags a signer page that was cut off', () => {
+  it('flags a signer page or 500-envelope active scan that was cut off', () => {
     expect(expiringLinksTruncated({ items: [1, 2], counts: { expiring_soon: 3 } })).toBe(true);
     expect(expiringLinksTruncated({ items: [1, 2], counts: { expiring_soon: 2 } })).toBe(false);
+    expect(expiringLinksTruncated({ items: [1, 2], counts: { expiring_soon: 2 }, scanTruncated: true })).toBe(true);
+    expect(expiringLinksTruncated({ items: [], counts: { expiring_soon: 0 }, scanTruncated: true })).toBe(true);
+    expect(expiringLinksTruncated({ items: [1, 2], counts: { expiring_soon: 2 }, scanTruncated: false })).toBe(false);
     expect(expiringLinksTruncated({ items: [] })).toBe(false);
     expect(expiringLinksTruncated(undefined)).toBe(false);
   });
@@ -523,5 +555,240 @@ describe('SignExpiringLinksView SSR rendering and i18n parity', () => {
     }
     const viKeys = Object.keys(vi.sign);
     expect(viKeys.indexOf('expiringLinks')).toBe(viKeys.indexOf('closedRecovery') + 1);
+  });
+});
+
+describe('SignExpiringLinksPanel confirm -> onExtend/onRemind fallback, per-row errors, and selection (#8588)', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+    vitest.clearAllMocks();
+    mockSignApi.getSignerProgress.mockImplementation(() => new Promise(() => undefined));
+  });
+
+  function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
+    return container.querySelector(`[data-testid="${testId}"]`);
+  }
+
+  async function flushAsync(turns = 4): Promise<void> {
+    for (let i = 0; i < turns; i += 1) {
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  async function mountPanel(client: QueryClient) {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <SignExpiringLinksPanel slug="demo" canWriteSign canManageEnvelope={() => true} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+    return { container };
+  }
+
+  it('surfaces the truncation alert when scanTruncated is true even when expiring_soon equals items.length', async () => {
+    const liveExpiresAt = new Date(Date.now() + 8 * HOUR).toISOString();
+    const envA = uid(301);
+    mockSignApi.getSignerProgress.mockResolvedValue({
+      expiringWithinHours: 72,
+      scanTruncated: true,
+      counts: { all: 1, not_opened: 0, opened_not_signed: 0, expiring_soon: 1, signed: 0 },
+      items: [makeItem(1, 301, { expiresAt: liveExpiresAt })],
+    });
+    mockSignApi.getEnvelope.mockResolvedValue({
+      envelope: { id: envA, version: 2, sourceKind: 'standalone' },
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = await mountPanel(client);
+    expect(byTestId(container, 'sign-expiring-truncated')).not.toBeNull();
+    expect(byTestId(container, `sign-expiring-row-${envA}`)).not.toBeNull();
+  });
+
+  it('reads expectedVersion via fallback getEnvelope when detail failed to load, then reuses the version returned by extend', async () => {
+    const liveExpiresAt = new Date(Date.now() + 12 * HOUR).toISOString();
+    const envA = uid(310);
+    mockSignApi.getSignerProgress.mockResolvedValue({
+      expiringWithinHours: 72,
+      scanTruncated: false,
+      counts: { all: 1, not_opened: 0, opened_not_signed: 0, expiring_soon: 1, signed: 0 },
+      items: [makeItem(1, 310, { expiresAt: liveExpiresAt })],
+    });
+    // Initial background detail query rejects, leaving versions[envA] undefined; fallback read inside run() resolves v7.
+    // Subsequent background refetch after invalidateQueries still returns stale v7, so the second extend proves reuse of v8.
+    mockSignApi.getEnvelope
+      .mockRejectedValueOnce(new Error('temporary detail failure'))
+      .mockResolvedValue({ envelope: { id: envA, version: 7, sourceKind: 'standalone' } });
+    mockSignApi.extendEnvelopeExpiry
+      .mockResolvedValueOnce({
+        envelopeId: envA,
+        version: 8,
+        expiresAt: liveExpiresAt,
+        autoRemindBeforeExpiry: true,
+      })
+      .mockResolvedValueOnce({
+        envelopeId: envA,
+        version: 9,
+        expiresAt: liveExpiresAt,
+        autoRemindBeforeExpiry: true,
+      });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = await mountPanel(client);
+
+    // 1st extend (+3 days): triggers fallback getEnvelope(envA) -> sends expectedVersion: 7 -> stores returned version 8.
+    const extend3 = byTestId(container, `sign-expiring-extend-3-${envA}`);
+    expect(extend3).not.toBeNull();
+    await act(async () => {
+      extend3?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const confirmOk1 = byTestId(container, 'sign-expiring-confirm-ok');
+    expect(confirmOk1).not.toBeNull();
+    await act(async () => {
+      confirmOk1?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    expect(mockSignApi.getEnvelope).toHaveBeenCalledWith(envA);
+    expect(mockSignApi.extendEnvelopeExpiry).toHaveBeenNthCalledWith(1, {
+      envelopeId: envA,
+      addDays: 3,
+      expectedVersion: 7,
+    });
+    expect(byTestId(container, `sign-expiring-result-${envA}`)?.textContent).toContain('Đã gia hạn thêm 3 ngày.');
+
+    // 2nd extend (+7 days): detail query still has v7, but extendedVersionsRef holds v8 -> sends expectedVersion: 8.
+    const extend7 = byTestId(container, `sign-expiring-extend-7-${envA}`);
+    await act(async () => {
+      extend7?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const confirmOk2 = byTestId(container, 'sign-expiring-confirm-ok');
+    await act(async () => {
+      confirmOk2?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    expect(mockSignApi.extendEnvelopeExpiry).toHaveBeenNthCalledWith(2, {
+      envelopeId: envA,
+      addDays: 7,
+      expectedVersion: 8,
+    });
+  });
+
+  it('runs batch confirm -> onExtend and onRemind, shows per-row error messages, and keeps only failed contracts selected', async () => {
+    const liveSoon = new Date(Date.now() + 6 * HOUR).toISOString();
+    const liveLater = new Date(Date.now() + 18 * HOUR).toISOString();
+    const envOk = uid(320);
+    const envFail = uid(321);
+
+    mockSignApi.getSignerProgress.mockResolvedValue({
+      expiringWithinHours: 72,
+      scanTruncated: false,
+      counts: { all: 2, not_opened: 0, opened_not_signed: 0, expiring_soon: 2, signed: 0 },
+      items: [
+        makeItem(1, 320, { expiresAt: liveSoon }),
+        makeItem(2, 321, { expiresAt: liveLater }),
+      ],
+    });
+    mockSignApi.getEnvelope.mockImplementation(async (id: string) => ({
+      envelope: { id, version: 4, sourceKind: 'standalone' },
+    }));
+    mockSignApi.extendEnvelopeExpiry.mockImplementation(async (input: { envelopeId: string }) => {
+      if (input.envelopeId === envFail) {
+        throw { code: 'SIGN_VERSION_CONFLICT' };
+      }
+      return {
+        envelopeId: input.envelopeId,
+        version: 5,
+        expiresAt: liveSoon,
+        autoRemindBeforeExpiry: true,
+      };
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = await mountPanel(client);
+
+    // Select all 2 contracts and open batch extend (+3 days) confirmation.
+    const selectAll = byTestId(container, 'sign-expiring-select-all');
+    expect(selectAll).not.toBeNull();
+    await act(async () => {
+      selectAll?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(byTestId(container, 'sign-expiring-selected-count')?.textContent).toContain('Đã chọn 2 hợp đồng');
+
+    const batchExtend3 = byTestId(container, 'sign-expiring-batch-extend-3');
+    await act(async () => {
+      batchExtend3?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(byTestId(container, `sign-expiring-confirm-item-${envOk}`)).not.toBeNull();
+    expect(byTestId(container, `sign-expiring-confirm-item-${envFail}`)).not.toBeNull();
+
+    const confirmExtendOk = byTestId(container, 'sign-expiring-confirm-ok');
+    await act(async () => {
+      confirmExtendOk?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    // Per-row outcomes and mapped error wording.
+    expect(byTestId(container, `sign-expiring-result-${envOk}`)?.textContent).toContain('Đã gia hạn thêm 3 ngày.');
+    expect(byTestId(container, `sign-expiring-result-${envFail}`)?.textContent).toContain(
+      vi.sign.expiringLinks.errorVersionConflict,
+    );
+    expect(byTestId(container, 'sign-expiring-run-summary')?.textContent).toContain(
+      'Gia hạn +3 ngày: 1/2 hợp đồng thành công.',
+    );
+
+    // Succeeded contract leaves selection; failed contract stays selected for immediate retry.
+    expect(byTestId(container, 'sign-expiring-selected-count')?.textContent).toContain('Đã chọn 1 hợp đồng');
+    expect(byTestId(container, `sign-expiring-select-${envOk}`)?.getAttribute('aria-checked')).toBe('false');
+    expect(byTestId(container, `sign-expiring-select-${envFail}`)?.getAttribute('aria-checked')).toBe('true');
+
+    // Now select all again and run batch confirm -> onRemind where envOk succeeds and envFail is rate-limited.
+    mockSignApi.remindEnvelope.mockImplementation(async (envelopeId: string) => {
+      if (envelopeId === envFail) {
+        throw { code: 'SIGN_REMIND_RATE_LIMITED' };
+      }
+      return { remindedCount: 1 };
+    });
+
+    await act(async () => {
+      selectAll?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(byTestId(container, 'sign-expiring-selected-count')?.textContent).toContain('Đã chọn 2 hợp đồng');
+
+    const batchRemind = byTestId(container, 'sign-expiring-batch-remind');
+    await act(async () => {
+      batchRemind?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    const confirmRemindOk = byTestId(container, 'sign-expiring-confirm-ok');
+    await act(async () => {
+      confirmRemindOk?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    expect(mockSignApi.remindEnvelope).toHaveBeenCalledWith(envOk);
+    expect(mockSignApi.remindEnvelope).toHaveBeenCalledWith(envFail);
+    expect(byTestId(container, `sign-expiring-result-${envOk}`)?.textContent).toContain('Đã gửi nhắc.');
+    expect(byTestId(container, `sign-expiring-result-${envFail}`)?.textContent).toContain(
+      vi.sign.expiringLinks.errorRateLimited,
+    );
+    expect(byTestId(container, 'sign-expiring-run-summary')?.textContent).toContain(
+      'Nhắc: 1/2 hợp đồng thành công.',
+    );
+    expect(byTestId(container, 'sign-expiring-selected-count')?.textContent).toContain('Đã chọn 1 hợp đồng');
+    expect(byTestId(container, `sign-expiring-select-${envOk}`)?.getAttribute('aria-checked')).toBe('false');
+    expect(byTestId(container, `sign-expiring-select-${envFail}`)?.getAttribute('aria-checked')).toBe('true');
   });
 });

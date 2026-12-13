@@ -12,7 +12,7 @@ import {
   normalizeMacMicAccessStatus,
 } from '../src/capture/macos.ts';
 import { buildHomeViewState, MAX_HOME_UPCOMING_EVENTS } from '../src/capture/ui/home-model.ts';
-import { createHomeApplier } from '../src/capture/ui/home-ui.ts';
+import { createHomeApplier, visibleHomeStatusLines } from '../src/capture/ui/home-ui.ts';
 import { CAPTURE_UI_SPECS } from '../src/capture/desktop-capture.ts';
 import { resolveUiBundleFile } from '../src/capture/ui-bundle.ts';
 import { describeTray, type ShellModel } from '../src/tray-model.ts';
@@ -473,7 +473,13 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(micBtn.dataset.permAction).toBe('request-mic');
     micBtn.listeners.click?.[0]?.();
     expect(micRequests).toBe(1);
-    const audioBtn = macPermsList.children[1]!.children.find((c) => c.tagName === 'BUTTON')!;
+    const audioRow = macPermsList.children[1]!;
+    const audioHeader = audioRow.children[0]!;
+    const audioBadge = audioHeader.children[1]!;
+    expect(audioBadge.textContent).toBe('Hỏi khi ghi');
+    expect(audioBadge.dataset.tone).toBe('neutral');
+    expect(audioRow.children.some((c) => c.tagName === 'P')).toBe(false);
+    const audioBtn = audioRow.children.find((c) => c.tagName === 'BUTTON')!;
     expect(audioBtn.dataset.permAction).toBe('open-audio-settings');
     audioBtn.listeners.click?.[0]?.();
     expect(settingsTargets).toEqual(['audio-capture']);
@@ -821,5 +827,23 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(mainSrc).toContain('await win.loadURL(`${CAPTURE_UI_SPECS.origin}/home.html`)');
     expect(controllerSrc).toContain('preselectedEventId');
     expect(controllerSrc).toContain('onUploadComplete');
+  });
+
+  it('enforces DESIGN.md v4.3 styles, .hidden precedence, heading focus outline suppression, and clean Home status lines (#8612)', () => {
+    const css = readFileSync(fileURLToPath(new URL('../src/capture/ui/styles.css', import.meta.url)), 'utf8');
+    expect(css).toContain('display: none !important;');
+    expect(css).toContain("h1[tabindex='-1']:focus");
+    expect(css).not.toContain('ButtonFace');
+    expect(css).not.toContain('GrayText');
+    expect(css).toContain('--accent: oklch(0.75 0.13 293);');
+
+    expect(visibleHomeStatusLines(['Chưa đăng nhập', 'Tự cập nhật: tắt (chưa có địa chỉ cập nhật)'])).toEqual(['Chưa đăng nhập']);
+    expect(visibleHomeStatusLines(['Đã đăng nhập (dos)', 'Có bản cập nhật 0.4.0, sẵn sàng khởi động lại'])).toEqual([
+      'Đã đăng nhập (dos)',
+      'Có bản cập nhật 0.4.0, sẵn sàng khởi động lại',
+    ]);
+    expect(visibleHomeStatusLines(['Tự cập nhật: tắt (chưa có địa chỉ cập nhật)'])).toEqual([
+      'Tự cập nhật: tắt (chưa có địa chỉ cập nhật)',
+    ]);
   });
 });
