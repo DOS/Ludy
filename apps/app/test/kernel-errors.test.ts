@@ -310,6 +310,7 @@ describe('kernel error codes', () => {
       'SIGN_DEPOSIT_QR_FILE_INVALID',
       'SIGN_INVALID_BANK_ACCOUNT',
       'SIGN_INVALID_BANK_CODE',
+      'SIGN_SIGNER_HAS_FIELDS',
     ] as const;
 
     for (const code of slice6Codes) {

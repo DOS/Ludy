@@ -26,7 +26,7 @@ function signer(
     signerRole: extra.signerRole ?? 'signer',
     name,
     email: extra.email ?? `${id}@example.com`,
-    phone: extra.phone ?? '0900000001',
+    phone: extra.phone ?? '+84 901 234 56',
     roleLabel: extra.roleLabel ?? null,
   };
 }
@@ -212,7 +212,7 @@ describe('swapClonedSigner rollback (#8113)', () => {
     ).rejects.toBe(failure);
     expect(api.getEnvelope).toHaveBeenCalledWith('dup-1');
     expect(api.removeSigner).toHaveBeenCalledTimes(1);
-    expect(api.removeSigner).toHaveBeenCalledWith('dup-1', 'new-1');
+    expect(api.removeSigner).toHaveBeenCalledWith('dup-1', 'new-1', { onlyIfNoFields: true });
     expect(api.removeSigner).not.toHaveBeenCalledWith('dup-1', 'clone-old');
   });
 
@@ -231,7 +231,7 @@ describe('swapClonedSigner rollback (#8113)', () => {
         addNewSigner: () => Promise.resolve({ signerId: 'new-1' }),
       }),
     ).rejects.toBe(failure);
-    expect(api.removeSigner).toHaveBeenCalledWith('dup-1', 'new-1');
+    expect(api.removeSigner).toHaveBeenCalledWith('dup-1', 'new-1', { onlyIfNoFields: true });
   });
 
   it('keeps the new signer when the refused write still shows fields on it, so no fields are deleted', async () => {
