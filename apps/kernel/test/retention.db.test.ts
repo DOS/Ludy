@@ -134,6 +134,15 @@ suite('retention purges on PostgreSQL (#38)', () => {
            ($1, '0100000005', true, 'Cong ty Con Han', 'TP HCM', 'casso', now() - interval '1 hour', now() + interval '23 hours')`,
         [orgId],
       );
+      // Sliding-window abuse-limit rows in org_usage (#7274 N5): older than 7 days are purged; recent rows and ai_cost (even >30 days old) are kept.
+      await c.query(
+        `INSERT INTO ludy_kernel.org_usage (org_id, metric, amount, created_at) VALUES
+           ($1, 'upload_bytes', 1024, now() - interval '8 days'),
+           ($1, 'inbound_emails', 1, now() - interval '9 days'),
+           ($1, 'upload_bytes', 2048, now() - interval '6 days'),
+           ($1, 'ai_cost', 0.5, now() - interval '45 days')`,
+        [orgId],
+      );
       // Kept for good: an audit row, an outbox event and a balanced ledger entry, all years old.
       await c.query(
         `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, command, command_id, outcome, input_sha256)
@@ -180,6 +189,7 @@ suite('retention purges on PostgreSQL (#38)', () => {
         'kernel.member_invite': 2,
         'kernel.file_upload': 2,
         'kernel.tax_lookup_cache': 2,
+        'kernel.org_usage': 2,
       },
       remaining: [],
     });
@@ -196,6 +206,10 @@ suite('retention purges on PostgreSQL (#38)', () => {
     expect(await count('ludy_kernel.file_upload', "created_at < now() - interval '7 days'")).toBe(0);
     expect(await count('ludy_kernel.file_upload')).toBe(2);
     expect(await count('ludy_kernel.file_upload', 'used_at IS NULL')).toBe(1);
+    // org_usage (#7274 N5): old non-ai_cost rows went; recent upload_bytes and old ai_cost rows stay.
+    expect(await count('ludy_kernel.org_usage')).toBe(2);
+    expect(await count('ludy_kernel.org_usage', "metric = 'upload_bytes' AND amount = 2048")).toBe(1);
+    expect(await count('ludy_kernel.org_usage', "metric = 'ai_cost'")).toBe(1);
 
     // A second run finds nothing to do.
     const again = await sql<{ store: string; deleted: number; more: boolean }>`SELECT * FROM ludy_kernel.retention_purge(10000)`.execute(workerDb);

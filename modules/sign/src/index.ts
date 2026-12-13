@@ -65,9 +65,11 @@ export {
 } from './public-commands.ts';
 export {
   signAcceptanceAiStatus,
+  signAcceptanceCompletedRecent,
   signAcceptanceQueries,
   signAcceptanceSource,
   type SignAcceptanceAiStatus,
+  type SignAcceptanceCompletedRecentItem,
   type SignAcceptanceSource,
   type SignAcceptanceSourceTask,
 } from './acceptance.ts';

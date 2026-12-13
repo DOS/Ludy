@@ -35979,6 +35979,7 @@ export const en = {
     sign: {
       acceptance: {
         ai_status: 'Check whether Vy acceptance minutes drafting is available',
+        completed_recent: 'Read recently completed project acceptance envelopes for sync recovery',
         source: 'Read project details and completed tasks for acceptance minutes',
       },
       ai: {
