@@ -280,7 +280,7 @@ suite('grant-to-coworker link invariants (#8293)', () => {
     expect(newUnlinked.requestedByMcp).toEqual({ client: 'Claw Dy', host: 'coworker.example.test' });
   });
 
-  it('propagates owner/admin-chosen coworker through pairing code issuance and redemption', async () => {
+  it('propagates owner/admin-chosen coworker through pairing code issuance and redemption, with full parity to mcp_pairing_issue', async () => {
     const code = `LUDY-${randomBytes(8).toString('hex')}`;
     const token = `ludy_pair_${randomBytes(16).toString('hex')}`;
     await runtime.execute('kernel.mcp.pairing.issue', { label: 'Uy Pairing', codeHash: sha(code).toString('hex'), coworker: 'marketing' }, { actor: freshMfa('admin'), orgId: orgA });
@@ -294,6 +294,148 @@ suite('grant-to-coworker link invariants (#8293)', () => {
       [orgA, grantId],
     );
     expect(audit.rows[0]?.detail).toMatchObject({ mcpCoworker: 'marketing' });
+
+    // Non-admin (member, viewer) and MCP actors cannot issue coworker-linked pairing codes; stale MFA is refused.
+    for (const role of ['member', 'viewer']) {
+      const err = await refusal(
+        runtime.execute('kernel.mcp.pairing.issue', { label: 'Bad', codeHash: sha(randomUUID()).toString('hex'), coworker: 'sales' }, { actor: freshMfa(role), orgId: orgA }),
+      );
+      expect([err.code, err.status], role).toEqual(['FORBIDDEN', 403]);
+    }
+    const mcpPairingErr = await refusal(
+      runtime.execute('kernel.mcp.pairing.issue', { label: 'Bad MCP', codeHash: sha(randomUUID()).toString('hex'), coworker: 'sales' }, { actor: grantActor('owner', grantId as string), orgId: orgA }),
+    );
+    expect([mcpPairingErr.code, mcpPairingErr.status]).toEqual(['FORBIDDEN', 403]);
+    const staleMfaPairing = await refusal(
+      runtime.execute(
+        'kernel.mcp.pairing.issue',
+        { label: 'Stale MFA', codeHash: sha(randomUUID()).toString('hex'), coworker: 'sales' },
+        { actor: person('owner', { aal: 'aal2', mfaAt: Math.floor(Date.now() / 1000) - 600 }), orgId: orgA },
+      ),
+    );
+    expect([staleMfaPairing.code, staleMfaPairing.status]).toEqual(['STEP_UP_REQUIRED', 403]);
+
+    // Org AI kill switch blocks both coworker-linked pairing issuance and mcp_grant_set_coworker.
+    const liveGrant = await approveGrant('owner', orgA);
+    await q(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1::uuid, 'org', '*', $2)`, [orgA, users.owner]);
+    try {
+      const killedPairing = await refusal(
+        runtime.execute('kernel.mcp.pairing.issue', { label: 'Killed', codeHash: sha(randomUUID()).toString('hex'), coworker: 'sales' }, { actor: freshMfa('owner'), orgId: orgA }),
+      );
+      expect([killedPairing.code, killedPairing.status]).toEqual(['FORBIDDEN', 403]);
+      const killedSet = await refusal(
+        runtime.execute('kernel.mcp.grant.set_coworker', { grantId: liveGrant, coworker: 'sales' }, { actor: freshMfa('owner'), orgId: orgA }),
+      );
+      expect([killedSet.code, killedSet.status]).toEqual(['FORBIDDEN', 403]);
+    } finally {
+      await q(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgA, users.owner]);
+    }
+
+    // 5-live-code cap per org applies to coworker-linked pairing codes.
+    const capCodes: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const c = `LUDY-CAP-${randomBytes(8).toString('hex')}`;
+      capCodes.push(c);
+      await runtime.execute('kernel.mcp.pairing.issue', { label: `Cap ${i}`, codeHash: sha(c).toString('hex'), coworker: 'sales' }, { actor: freshMfa('owner'), orgId: orgA });
+    }
+    const sixth = await refusal(
+      runtime.execute('kernel.mcp.pairing.issue', { label: 'Cap 6', codeHash: sha(`LUDY-CAP-${randomBytes(8).toString('hex')}`).toString('hex'), coworker: 'sales' }, { actor: freshMfa('owner'), orgId: orgA }),
+    );
+    expect([sixth.code, sixth.status]).toEqual(['MCP_PAIRING_TOO_MANY', 409]);
+    await q(`DELETE FROM ludy_kernel.oauth_record WHERE model = 'PairingCode' AND payload ->> 'orgId' = $1`, [orgA]);
+
+    // Demoting an admin or disabling a user deletes their pending coworker-linked PairingCode so redemption yields nothing.
+    const adminCode = `LUDY-DEMOTE-${randomBytes(8).toString('hex')}`;
+    await runtime.execute('kernel.mcp.pairing.issue', { label: 'Admin Code', codeHash: sha(adminCode).toString('hex'), coworker: 'sales' }, { actor: freshMfa('admin'), orgId: orgA });
+    await q(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [orgA, users.admin]);
+    try {
+      const afterDemote = await appPool.query(`SELECT * FROM ludy_kernel.mcp_pairing_redeem($1::bytea, $2::bytea)`, [sha(adminCode), sha(randomUUID())]);
+      expect(afterDemote.rowCount).toBe(0);
+    } finally {
+      await q(`UPDATE ludy_kernel.tenant_member SET role = 'admin' WHERE org_id = $1 AND user_id = $2`, [orgA, users.admin]);
+    }
+
+    const disableCode = `LUDY-DISABLE-${randomBytes(8).toString('hex')}`;
+    await runtime.execute('kernel.mcp.pairing.issue', { label: 'Disable Code', codeHash: sha(disableCode).toString('hex'), coworker: 'marketing' }, { actor: freshMfa('admin'), orgId: orgA });
+    await q(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [users.admin]);
+    try {
+      const afterDisable = await appPool.query(`SELECT * FROM ludy_kernel.mcp_pairing_redeem($1::bytea, $2::bytea)`, [sha(disableCode), sha(randomUUID())]);
+      expect(afterDisable.rowCount).toBe(0);
+    } finally {
+      await q(`UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1`, [users.admin]);
+    }
+  });
+
+  it('refuses non-user contexts (no context, system, agent) and disallowed coworker keys directly on all three new definers', async () => {
+    const grantId = await approveGrant('owner', orgA);
+    const runAsAppNoCtx = async (sqlText: string, params: unknown[] = []): Promise<string> => {
+      const appUrl = new URL(adminUrl);
+      appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+      appUrl.password = 'test-app-pw';
+      const c = createDbClient({ connectionString: appUrl.toString() }, dbIds);
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        return await c.query(sqlText, params).then(() => 'ok', (e: Error) => e.message);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        await c.end();
+      }
+    };
+    const runInSealedCtx = async (ctxJson: Record<string, unknown>, sqlText: string, params: unknown[] = []): Promise<string> => {
+      const c = createDbClient({ connectionString: adminUrl }, dbIds);
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify(ctxJson)]);
+        await c.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}`);
+        return await c.query(sqlText, params).then(() => 'ok', (e: Error) => e.message);
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+        await c.end();
+      }
+    };
+
+    const calls: Array<[string, string, unknown[]]> = [
+      ['mcp_grant_coworkers', 'SELECT * FROM ludy_kernel.mcp_grant_coworkers()', []],
+      ['mcp_grant_set_coworker', 'SELECT ludy_kernel.mcp_grant_set_coworker($1::uuid, $2::text)', [grantId, 'sales']],
+      ['mcp_pairing_issue_coworker', 'SELECT ludy_kernel.mcp_pairing_issue_coworker($1::bytea, $2::text, $3::text)', [sha(randomUUID()), 'Test', 'sales']],
+    ];
+    for (const [name, text, params] of calls) {
+      expect(await runAsAppNoCtx(text, params), `${name}: no context`).toBe('NO_CONTEXT');
+      expect(
+        await runInSealedCtx({ v: 1, org: orgA, actor: 'system', user: null, role: null, agent: null, run: null, position: null, module: 'kernel', max_risk: 'R0', tainted: false, le_scope: ['*'], flags: [] }, text, params),
+        `${name}: system context`,
+      ).toBe('NO_CONTEXT');
+      expect(
+        await runInSealedCtx({ v: 1, org: orgA, actor: 'agent', user: null, role: 'owner', agent: grantId, run: null, position: null, module: 'kernel', max_risk: 'R0', tainted: true, le_scope: ['*'], flags: [], kind: 'mcp_company', grantor: users.owner }, text, params),
+        `${name}: agent context`,
+      ).toBe('NO_CONTEXT');
+    }
+
+    // Disallowed coworker keys (including reserved 'system' and aliases) are rejected with MCP_INVALID at the SQL definer boundary.
+    const ownerUserCtx = { v: 1, org: orgA, actor: 'user', user: users.owner, role: 'owner', le_scope: ['*'], flags: [] };
+    for (const bad of ['system', 'dy', 'uy', '']) {
+      expect(await runInSealedCtx(ownerUserCtx, 'SELECT ludy_kernel.mcp_grant_set_coworker($1::uuid, $2::text)', [grantId, bad]), `set_coworker ${bad}`).toBe('MCP_INVALID');
+      expect(await runInSealedCtx(ownerUserCtx, 'SELECT ludy_kernel.mcp_pairing_issue_coworker($1::bytea, $2::text, $3::text)', [sha(randomUUID()), 'Bad', bad]), `pairing_issue ${bad}`).toBe('MCP_INVALID');
+    }
+
+    // Cross-org isolation directly on mcp_grant_set_coworker and mcp_grant_coworkers.
+    const foreignUserCtx = { v: 1, org: orgB, actor: 'user', user: users.foreign, role: 'owner', le_scope: ['*'], flags: [] };
+    const foreignSet = await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query('SELECT ludy_kernel.ctx_write($1::jsonb)', [JSON.stringify(foreignUserCtx)]);
+        await c.query(`SET LOCAL ROLE ${dbIds ? dbIds.roleName('ludy_app') : 'ludy_app'}`);
+        const setRes = await c.query<{ updated: boolean }>('SELECT ludy_kernel.mcp_grant_set_coworker($1::uuid, $2::text) AS updated', [grantId, 'sales']);
+        const listRes = await c.query<{ id: string }>('SELECT id FROM ludy_kernel.mcp_grant_coworkers()');
+        return { updated: setRes.rows[0]?.updated, listedIds: listRes.rows.map((r) => r.id) };
+      } finally {
+        await c.query('ROLLBACK').catch(() => undefined);
+      }
+    });
+    expect(foreignSet.updated).toBe(false);
+    expect(foreignSet.listedIds).not.toContain(grantId);
   });
 
   it('pins search_path and EXECUTE privileges for every new definer and trigger function', async () => {
