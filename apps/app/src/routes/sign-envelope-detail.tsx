@@ -1846,6 +1846,7 @@ export function SignEnvelopeDetailPage() {
   const canScheduleSend =
     Boolean(envelope) &&
     isDraft &&
+    hasWriterRole &&
     envelope?.sourceKind !== 'meeting_minutes' &&
     envelope?.sourceKind !== 'external_archived' &&
     readinessIssue === null &&

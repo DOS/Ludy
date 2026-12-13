@@ -108,7 +108,7 @@ export interface SignExpiringLinksViewProps {
   onWindowChange: (hours: ExpiringLinksWindowHours) => void;
   isLoading?: boolean | undefined;
   isError?: boolean | undefined;
-  /** The signer page was cut off, so some expiring contracts may be missing. */
+  /** The signer page or the 500-envelope active scan was cut off, so some expiring contracts may be missing. */
   truncated?: boolean | undefined;
   /** Contracts shown (defaults to one page). */
   shownCount?: number | undefined;
@@ -1054,6 +1054,7 @@ export function SignExpiringLinksPanel({
             }}
             isLoading={supported && progressQuery.isPending}
             isError={!supported || progressQuery.isError}
+            // True when either counts.expiring_soon > items.length (100-signer page cap) or scanTruncated (500 active envelopes).
             truncated={expiringLinksTruncated(progressQuery.data)}
             shownCount={shownCount}
             onShowMore={() => setShownCount((count) => count + EXPIRING_LINKS_PAGE_SIZE)}

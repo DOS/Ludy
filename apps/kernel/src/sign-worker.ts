@@ -27,6 +27,7 @@ import {
 } from '@ludy/kernel-runtime';
 import {
   SIGN_ATTACHMENT_MAX_BYTES,
+  SIGN_SCHEDULE_GRACE_HOURS,
   SIGN_SCHEDULED_SEND_FAILURE_CODES,
   type SignEnvelopeScheduledSendFailResult,
   type SignEnvelopeScheduledSendRunResult,
@@ -42,6 +43,7 @@ import {
   generateCertificateCode,
   isScheduleMissed,
   verifyEventChain,
+  withScheduledSendClock,
   type SealedCaConnectionSecret,
   type SignCaJobBeginResult,
   type SignCaJobRecordResult,
@@ -898,6 +900,74 @@ export async function sweepSignCadenceReminders(deps: SignSweepDeps): Promise<Si
 
 /** Most scheduled sends one sweep tick sends; the rest wait for the next tick (every 5 minutes). */
 export const SIGN_SCHEDULED_SEND_BATCH = 50;
+/**
+ * Due candidates fetched per sweep tick (matching ludy_sign.scheduled_send_due's 200 cap) so up to
+ * 50 envelopes failing transiently inside the 24 h grace window never starve newly due envelopes.
+ */
+export const SIGN_SCHEDULED_SEND_CANDIDATE_LIMIT = 200;
+const SCHEDULED_SEND_TRANSIENT_TRACKER_MAX = 1000;
+const SCHEDULED_SEND_GRACE_MS = SIGN_SCHEDULE_GRACE_HOURS * 3_600_000;
+
+export interface ScheduledSendTransientState {
+  count: number;
+  lastFailedAtMs: number;
+}
+
+const defaultScheduledSendTransientFailures = new Map<string, ScheduledSendTransientState>();
+
+/** Clears the in-memory transient retry counter map (for isolated unit test runs). */
+export function resetScheduledSendTransientFailures(): void {
+  defaultScheduledSendTransientFailures.clear();
+}
+
+function scheduledSendRetryKey(orgId: string, envelopeId: string): string {
+  return `${orgId}:${envelopeId}`;
+}
+
+function pruneTransientFailures(
+  tracker: Map<string, ScheduledSendTransientState>,
+  nowMs: number,
+): void {
+  for (const [key, state] of tracker) {
+    if (nowMs < state.lastFailedAtMs || nowMs - state.lastFailedAtMs > SCHEDULED_SEND_GRACE_MS) {
+      tracker.delete(key);
+    }
+  }
+}
+
+function recordTransientFailure(
+  tracker: Map<string, ScheduledSendTransientState>,
+  key: string,
+  nowMs: number,
+): void {
+  const prev = tracker.get(key);
+  tracker.delete(key);
+  if (tracker.size >= SCHEDULED_SEND_TRANSIENT_TRACKER_MAX) {
+    const oldest = tracker.keys().next().value;
+    if (oldest !== undefined) tracker.delete(oldest);
+  }
+  tracker.set(key, { count: (prev?.count ?? 0) + 1, lastFailedAtMs: nowMs });
+}
+
+/**
+ * Orders due candidates so fresh rows (0 prior transient failures) run before rows that failed
+ * transiently on earlier ticks, and rows with fewer failures run before rows with more failures
+ * (round-robin fairness when > 50 rows fail transiently), preserving SQL due order within each tier.
+ */
+export function orderScheduledSendCandidates<T extends { org_id: string; envelope_id: string }>(
+  rows: readonly T[],
+  tracker: ReadonlyMap<string, ScheduledSendTransientState>,
+): T[] {
+  if (rows.length <= 1 || tracker.size === 0) return [...rows];
+  return rows
+    .map((row, index) => ({
+      row,
+      index,
+      failures: tracker.get(scheduledSendRetryKey(row.org_id, row.envelope_id))?.count ?? 0,
+    }))
+    .sort((a, b) => a.failures - b.failures || a.index - b.index)
+    .map((entry) => entry.row);
+}
 
 export interface SignScheduledSendSweepTotals {
   due: number;
@@ -933,21 +1003,43 @@ export function scheduledSendFailureCode(error: DomainError): SignScheduledSendF
 // member's send; the run command locks the row with SKIP LOCKED and clears the schedule in the send's
 // transaction, so two sweeps never send twice. A refused send (a 4xx DomainError) is recorded once by
 // sign.envelope.scheduled_send_fail, which clears the schedule and tells the member who scheduled it.
-// A transient error (RETRY, MODULE_OFF, 429 or 5xx) leaves the schedule for the next tick, until it is
-// too late and counts as missed.
-export async function sweepSignScheduledSends(deps: SignSweepDeps): Promise<SignScheduledSendSweepTotals> {
+// A transient error (RETRY, MODULE_OFF, 429 or 5xx) leaves the schedule for the next tick (deprioritized
+// behind newly due drafts so transient failures never starve the queue), until it is too late and counts
+// as missed.
+export async function sweepSignScheduledSends(
+  deps: SignSweepDeps & { transientFailures?: Map<string, ScheduledSendTransientState> | undefined },
+): Promise<SignScheduledSendSweepTotals> {
   const log = deps.log ?? console;
   const now = deps.now ?? new Date();
+  const nowMs = now.getTime();
+  const tracker = deps.transientFailures ?? defaultScheduledSendTransientFailures;
+  pruneTransientFailures(tracker, nowMs);
+
   const { rows } = await sql<{ org_id: string; envelope_id: string; scheduled_send_at: Date | string }>`
     SELECT org_id, envelope_id, scheduled_send_at
-    FROM ludy_sign.scheduled_send_due(${SIGN_SCHEDULED_SEND_BATCH}, ${deps.now ?? null}::timestamptz)
+    FROM ludy_sign.scheduled_send_due(${SIGN_SCHEDULED_SEND_CANDIDATE_LIMIT}, ${deps.now ?? null}::timestamptz)
   `.execute(deps.workerDb);
+  const candidates = orderScheduledSendCandidates(rows, tracker);
   const totals: SignScheduledSendSweepTotals = { due: rows.length, sent: 0, failed: 0, skipped: 0, errors: 0 };
   const appOnByOrg = new Map<string, boolean>();
-  for (const row of rows) {
+  const executeRun = (envelopeId: string, options: { actor: typeof SIGN_ACTOR; orgId: string }) => {
+    const invokeRun = () =>
+      deps.runtime.execute<SignEnvelopeScheduledSendRunResult>(
+        'sign.envelope.scheduled_send_run',
+        { envelopeId },
+        options,
+      );
+    return deps.now ? withScheduledSendClock(() => now, invokeRun) : invokeRun();
+  };
+
+  let attempted = 0;
+  for (const row of candidates) {
+    if (attempted >= SIGN_SCHEDULED_SEND_BATCH) break;
+    const retryKey = scheduledSendRetryKey(row.org_id, row.envelope_id);
     const scheduledAt = new Date(row.scheduled_send_at);
     const options = { actor: SIGN_ACTOR, orgId: row.org_id };
     const recordFailure = async (errorCode: SignScheduledSendFailureCode): Promise<void> => {
+      tracker.delete(retryKey);
       const res = await deps.runtime.execute<SignEnvelopeScheduledSendFailResult>(
         'sign.envelope.scheduled_send_fail',
         { envelopeId: row.envelope_id, scheduledSendAt: scheduledAt.toISOString(), errorCode },
@@ -966,11 +1058,9 @@ export async function sweepSignScheduledSends(deps: SignSweepDeps): Promise<Sign
         totals.skipped += 1;
         continue;
       }
-      const res = await deps.runtime.execute<SignEnvelopeScheduledSendRunResult>(
-        'sign.envelope.scheduled_send_run',
-        deps.now ? { envelopeId: row.envelope_id, now: deps.now.toISOString() } : { envelopeId: row.envelope_id },
-        options,
-      );
+      attempted += 1;
+      const res = await executeRun(row.envelope_id, options);
+      tracker.delete(retryKey);
       if (res.status === 'sent') totals.sent += 1;
       else totals.skipped += 1;
     } catch (error) {
@@ -985,6 +1075,8 @@ export async function sweepSignScheduledSends(deps: SignSweepDeps): Promise<Sign
           );
           if (isScheduleMissed(scheduledAt, now)) {
             await recordFailure('SIGN_SCHEDULE_MISSED');
+          } else {
+            recordTransientFailure(tracker, retryKey, nowMs);
           }
         }
       } catch (failError) {

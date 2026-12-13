@@ -1301,6 +1301,7 @@ export const zSignEnvelopeSignerProgressResult = z.strictObject({
   items: z.array(zSignSignerProgressItem),
   counts: zSignSignerProgressCounts,
   expiringWithinHours: z.number().int().min(1).max(720),
+  scanTruncated: z.boolean().optional(),
 });
 export type SignEnvelopeSignerProgressResult = z.infer<typeof zSignEnvelopeSignerProgressResult>;
 

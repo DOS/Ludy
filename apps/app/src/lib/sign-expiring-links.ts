@@ -131,11 +131,19 @@ export function buildExpiringLinksQueue(input: BuildExpiringLinksQueueInput): Ex
   return { windowHours: input.windowHours, rows };
 }
 
-/** True when the signer progress page was cut off, so some expiring signers may be missing. */
+/** True when the signer progress page or the 500-envelope active scan was cut off, so some expiring signers may be missing. */
 export function expiringLinksTruncated(
-  page: { items: readonly unknown[]; counts?: { expiring_soon?: number | undefined } | undefined } | null | undefined,
+  page:
+    | {
+        items: readonly unknown[];
+        counts?: { expiring_soon?: number | undefined } | undefined;
+        scanTruncated?: boolean | undefined;
+      }
+    | null
+    | undefined,
 ): boolean {
   if (!page) return false;
+  if (page.scanTruncated === true) return true;
   const total = page.counts?.expiring_soon;
   return typeof total === 'number' && total > page.items.length;
 }
