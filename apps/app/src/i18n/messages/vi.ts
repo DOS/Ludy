@@ -34709,6 +34709,7 @@ export const vi = {
         defer: 'Hoãn việc vì vượt hạn mức',
         over: 'Kiểm tra hạn mức sử dụng',
         record: 'Ghi mức sử dụng',
+        reserve: 'Giữ chỗ hạn mức sử dụng trong ngày',
       },
       user: {
         status_note: 'Ghi nhận khóa hoặc mở khóa tài khoản',
