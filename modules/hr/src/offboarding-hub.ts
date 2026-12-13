@@ -8,9 +8,9 @@
 // - Zero `ctx.tryRun` calls (satisfies `job-egress.test.ts`).
 import { sql } from 'kysely';
 import {
+  vietnamToday,
   zHrOffboardingAiAuditInput,
   zHrOffboardingSettlementHubInput,
-  zHrPayrollInputs,
   type HrOffboardingAiAuditInput,
   type HrOffboardingBlockerCode,
   type HrOffboardingCert03Readiness,
@@ -36,7 +36,7 @@ import {
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql, userOf } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth } from './payroll-dates.ts';
-import { computeOffboardingSettlementFromData } from './stage8d.ts';
+import { computeOffboardingSettlementFromData, safeParsePayrollInputs } from './stage8d.ts';
 
 export const HR_OFFBOARDING_HUB_MAX_EMPLOYEES = 200;
 const FROZEN_RUN_STATUSES = ['approved', 'paid', 'closed'] as const;
@@ -671,6 +671,9 @@ export async function computeOffboardingSettlementHub(
   }
 
   const c12Confirmed = Boolean(c12ConfirmedRow);
+  const today = vietnamToday(new Date());
+  const currentMonth = today.slice(0, 7);
+  const settlementToday = month < currentMonth ? monthEnd(month) : today;
 
   // 4. Assemble per-employee settlement rows using `decimal.js`.
   const employees: HrOffboardingHubEmployeeRow[] = activeCandidates.map((emp) => {
@@ -680,21 +683,22 @@ export async function computeOffboardingSettlementHub(
       leaveRows: leaveByEmp.get(emp.id) ?? [],
       payLines: frozenPayLinesByEmp.get(emp.id) ?? [],
       endedOn: emp.ended_on,
+      today: settlementToday,
       allowEndBeforeStartFallback: true,
     });
 
     const targetMonth = endedOn ? endedOn.slice(0, 7) : month;
     const payLine =
-      payLineCandidatesByEmpMonth.get(`${emp.id}:${month}`) ??
-      payLineCandidatesByEmpMonth.get(`${emp.id}:${targetMonth}`) ??
-      null;
+      endedOn !== null
+        ? (payLineCandidatesByEmpMonth.get(`${emp.id}:${targetMonth}`) ?? null)
+        : (payLineCandidatesByEmpMonth.get(`${emp.id}:${month}`) ?? null);
 
     const estimatedFinalPayNet = payLine ? toMoney(money(payLine.net)) : '0';
     let syncedLeaveAmount = '0';
     let syncedSeveranceAmount = '0';
     let syncedAdvanceAmount = '0';
     if (payLine) {
-      const parsedInputs = zHrPayrollInputs.parse(payLine.inputs ?? {});
+      const parsedInputs = safeParsePayrollInputs(payLine.inputs);
       syncedLeaveAmount = toMoney(money(parsedInputs.offboardingLeavePayout ?? '0'));
       syncedSeveranceAmount = toMoney(money(parsedInputs.offboardingSeverance ?? '0'));
       if (payLine.runStatus === 'draft' && parsedInputs.advanceFromRequests === true) {

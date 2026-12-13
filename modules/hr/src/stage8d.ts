@@ -12,6 +12,7 @@ import {
   tableWrite,
   validateHrChatSummaryMeta,
   vietnamToday,
+  type HrPayrollInputs,
   zHrOffboardingBootstrap,
   zHrOffboardingChecklistAsk,
   zHrOffboardingClearanceRemind,
@@ -151,6 +152,58 @@ async function resolveDefaultLegalEntity(ctx: QueryContext): Promise<string> {
   return row.id;
 }
 
+const DEFAULT_PAYROLL_INPUTS: HrPayrollInputs = zHrPayrollInputs.parse({
+  allowances: [],
+  advanceFromRequests: false,
+});
+
+export function safeParsePayrollInputs(raw: unknown): HrPayrollInputs {
+  let candidate: unknown = raw;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate) as unknown;
+    } catch {
+      return DEFAULT_PAYROLL_INPUTS;
+    }
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return DEFAULT_PAYROLL_INPUTS;
+  }
+  const direct = zHrPayrollInputs.safeParse(candidate);
+  if (direct.success) return direct.data;
+
+  // Salvage legacy/stringified/partial rows carrying extra keys or an unrelated invalid field.
+  const obj = candidate as Record<string, unknown>;
+  const rawAllowances = Array.isArray(obj.allowances)
+    ? obj.allowances.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+      )
+    : [];
+  const cleanAllowances = rawAllowances
+    .map((a) => ({
+      label: typeof a.label === 'string' ? a.label : 'Phụ cấp',
+      amount: typeof a.amount === 'string' ? a.amount : '0',
+      type: a.type === 'meal_cash' ? 'meal_cash' : 'other',
+      namedInContract: a.namedInContract === true,
+    }))
+    .filter((a) => zHrPayrollInputs.safeParse({ allowances: [a] }).success)
+    .slice(0, 20);
+
+  const salvaged = zHrPayrollInputs.safeParse({
+    allowances: cleanAllowances,
+    ...(typeof obj.offboardingLeavePayout === 'string'
+      ? { offboardingLeavePayout: obj.offboardingLeavePayout }
+      : {}),
+    ...(typeof obj.offboardingSeverance === 'string'
+      ? { offboardingSeverance: obj.offboardingSeverance }
+      : {}),
+    ...(typeof obj.advance === 'string' ? { advance: obj.advance } : {}),
+    advanceFromRequests: obj.advanceFromRequests === true,
+  });
+  return salvaged.success ? salvaged.data : DEFAULT_PAYROLL_INPUTS;
+}
+
 export function recentCompletedMonths(endedOn: string, count: number): string[] {
   const endMonth = endedOn.slice(0, 7);
   let cursor = endedOn === monthEnd(endMonth) ? endMonth : previousMonth(endMonth);
@@ -262,7 +315,7 @@ export function computeOffboardingSettlementFromData(opts: {
   const allowancesByMonth = new Map<string, string>();
   for (const line of opts.payLines) {
     if (!months.has(line.month)) continue;
-    const parsed = zHrPayrollInputs.parse(line.inputs ?? {});
+    const parsed = safeParsePayrollInputs(line.inputs);
     const named = parsed.allowances.filter((a) => a.namedInContract).map((a) => a.amount);
     allowancesByMonth.set(line.month, toMoney(sum(named)));
   }

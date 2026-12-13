@@ -9,6 +9,7 @@ import {
   deriveOffboardingBlockers,
   nextMonth,
 } from '../src/offboarding-hub.ts';
+import { computeOffboardingSettlementFromData, safeParsePayrollInputs } from '../src/stage8d.ts';
 import type { HrOffboardingHubEmployeeRow } from '@ludy/kernel-contract';
 
 describe('HR Stage 27 S27-1 offboarding settlement hub helpers (#8650)', () => {
@@ -212,5 +213,50 @@ describe('HR Stage 27 S27-1 offboarding settlement hub helpers (#8650)', () => {
     expect(agg.totals.d02ReportedCount).toBe(1);
     expect(agg.blockerCounts.unreturned_assets).toBe(1);
     expect(agg.blockerCounts.settlement_not_synced).toBe(1);
+  });
+
+  it('defensively parses malformed, stringified, and legacy-key payroll_line.inputs without throwing', () => {
+    expect(safeParsePayrollInputs(null)).toMatchObject({
+      allowances: [],
+      advance: '0',
+      advanceFromRequests: false,
+    });
+    expect(safeParsePayrollInputs('{not-valid-json')).toMatchObject({
+      allowances: [],
+      advance: '0',
+      advanceFromRequests: false,
+    });
+
+    const stringified = JSON.stringify({
+      allowances: [
+        { label: 'Phụ cấp trách nhiệm', amount: '1500000', type: 'other', namedInContract: true },
+      ],
+      offboardingLeavePayout: '2000000',
+      offboardingSeverance: '5000000',
+      advance: '1000000',
+      advanceFromRequests: true,
+      legacyUnknownField: 'legacy-value',
+    });
+    const parsedLegacy = safeParsePayrollInputs(stringified);
+    expect(parsedLegacy.allowances).toHaveLength(1);
+    expect(parsedLegacy.allowances[0]?.amount).toBe('1500000');
+    expect(parsedLegacy.offboardingLeavePayout).toBe('2000000');
+    expect(parsedLegacy.offboardingSeverance).toBe('5000000');
+    expect(parsedLegacy.advance).toBe('1000000');
+    expect(parsedLegacy.advanceFromRequests).toBe(true);
+
+    // Corrupted non-object JSON falls back cleanly in computeOffboardingSettlementFromData
+    const settlement = computeOffboardingSettlementFromData({
+      termsAsc: [{ effective_from: '2025-01-01', base_wage: '13000000' }],
+      leaveRows: [],
+      payLines: [
+        { month: '2026-02', inputs: '{broken' },
+        { month: '2026-01', inputs: { legacyUnknownKey: 123, allowances: [{ amount: 'bad' }] } },
+      ],
+      endedOn: '2026-03-20',
+      today: '2026-03-20',
+      allowEndBeforeStartFallback: true,
+    });
+    expect(settlement.asOfDate).toBe('2026-03-20');
   });
 });

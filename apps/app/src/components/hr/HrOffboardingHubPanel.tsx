@@ -192,7 +192,7 @@ export function HrOffboardingHubPanel({
       client.hr.offboarding.syncFinalSettlement({
         employeeId: row.employeeId,
         ...(row.payrollRunId ? { payrollRunId: row.payrollRunId } : {}),
-        ...(row.endedOn ? { endedOn: row.endedOn } : {}),
+        endedOn: row.endedOn ?? row.asOfDate,
         includeUnusedLeave: true,
         includeSeverance: true,
       }),
@@ -442,6 +442,7 @@ export function HrOffboardingHubPanel({
                   const canSyncDraft =
                     row.payrollRunStatus === 'draft' &&
                     !row.settlementSynced &&
+                    (row.endedOn !== null || row.asOfDate.slice(0, 7) === data.month) &&
                     (money(row.leavePayoutEstimate).gt(0) || money(row.severanceEstimate).gt(0));
                   const inspectHref = activeSlug
                     ? todayPath(
