@@ -9,7 +9,7 @@ import { useTranslations } from 'use-intl';
 import { BootFailed } from './components/boot-failed.tsx';
 import { brandName, setBrandName } from './i18n/brand.ts';
 import { I18nProvider } from './i18n/provider.tsx';
-import { startLocaleSync } from './i18n/runtime.ts';
+import { ensureLocaleLoaded, isLocaleLoaded, startLocaleSync } from './i18n/runtime.ts';
 import { startThemeSync } from './lib/theme-runtime.ts';
 import { queryClient } from './lib/api.ts';
 import { bootApp } from './lib/app-boot.ts';
@@ -31,6 +31,7 @@ function ServerUnreachable() {
 async function start() {
   await bootApp({
     loadConfig,
+    ensureLocaleLoaded,
     setBrandName,
     onBrandReady: () => {
       // The product name (issue #1040) fills every message from the first render on; index.html says "Ludy" until then.
@@ -65,6 +66,25 @@ async function start() {
       );
     },
     renderBootFailed: () => {
+      if (!isLocaleLoaded()) {
+        root.render(
+          <main className="flex min-h-full items-center justify-center bg-background px-4">
+            <div className="max-w-md text-center">
+              <h1 className="text-lg font-semibold text-foreground">Unable to load application</h1>
+              <div className="mt-6 flex justify-center">
+                <button
+                  type="button"
+                  className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  onClick={() => window.location.reload()}
+                >
+                  Reload
+                </button>
+              </div>
+            </div>
+          </main>,
+        );
+        return;
+      }
       root.render(
         <IconDefaults>
           <I18nProvider>
