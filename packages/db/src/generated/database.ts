@@ -5735,6 +5735,10 @@ export interface KernelPartyTable {
   job_title: string | null;
   website: string | null;
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  email_trust: string | null;
+  email_source_conversation_id: string | null;
+  phone_trust: string | null;
+  phone_source_conversation_id: string | null;
 }
 
 /** ludy_kernel.permission_catalog */

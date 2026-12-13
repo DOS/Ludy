@@ -136,17 +136,13 @@ describe('which commands an MCP grant may reach as a proposal (#3858 slice d)', 
       'crm.event_type.create_approved': 'ludy.engage.write',
       // #8187 (graduated from ENGAGE_TWINS_PENDING): the twin that queues one double opt-in invitation email for a chat contact (basis `double_opt_in` only, subscription stays `pending` until confirmed; R2: it runs only from an approved proposal, as the approver).
       'email.contact.invite_approved': 'ludy.engage.write',
-    };
-    // Step 0 two-step allowance for upcoming Engage twins before they are registered: existing twins and arbitrary commands remain strictly pinned by ENGAGE_TWINS.
-    const ENGAGE_TWINS_PENDING: Record<string, string> = {
-      // Step 0 (#8311): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click; graduates into ENGAGE_TWINS in Step 1.
+      // #8311 (graduated from ENGAGE_TWINS_PENDING): proposal-only twin for Dy to propose filling a missing contact email or phone from an Inbox thread (including unlinked or AI-linked threads), verified against thread evidence and confirmed by a person in one click.
       'kernel.party.fill_contact_approved': 'ludy.engage.write',
     };
-    const allowedTwins: Record<string, string> = { ...ENGAGE_TWINS, ...ENGAGE_TWINS_PENDING };
     const all = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...emailCommands];
     const declared = all.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
-    expect(declared.filter((c) => !Object.hasOwn(allowedTwins, c.name)).map((c) => c.name)).toEqual([]);
-    for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(allowedTwins[c.name]);
+    expect(declared.filter((c) => !Object.hasOwn(ENGAGE_TWINS, c.name)).map((c) => c.name)).toEqual([]);
+    for (const c of declared) expect((c as unknown as { mcp: { scope: string } }).mcp.scope, c.name).toBe(ENGAGE_TWINS[c.name]);
   });
 });
 
